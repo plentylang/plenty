@@ -1,0 +1,13 @@
+manifest-version = 1
+
+[package]
+name = "decimal"
+version = "0.0.1"
+plenty-version = "0.8.32"
+description = "Experimental allocation-free 38-digit decimal arithmetic"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+
+[lib]
+path = "src/lib.plenty"

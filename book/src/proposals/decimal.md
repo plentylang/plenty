@@ -1,10 +1,10 @@
 # Exact decimal arithmetic (`std.decimal`)
 
-> **Status: Not implemented.** Nothing shipped; no reference page exists.
-> Researched against local `main` at `70e85758` on 2026-10-31. Dataframe
-> decimal columns wait on this design ([B76](../backlog.md)). No backlog
-> entry exists yet. Revised twice on 2026-10-31 after review; every
-> [decision](#decisions) is now settled.
+> **Status: Numerical core prototyped.** The
+> [bounded decimal experiment](../completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020)
+> implements and tests the finite 38-digit arithmetic in a local package.
+> [B86](../backlog.md) tracks the compiler prerequisites and standard-library
+> delivery. Dataframe decimal columns follow the public core under B76.
 
 ## Recommendation
 

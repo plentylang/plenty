@@ -1,0 +1,563 @@
+# B86 bounded decimal core experiment.
+# API precedent: CPython decimal. Scale and rounding follow the applicable
+# finite subset of Mike Cowlishaw's General Decimal Arithmetic specification.
+# libmpdec's coefficient/scale representation and its exact-remainder rounding
+# are references. This implementation uses independent fixed-size arithmetic.
+from std.fmt import Formatter, FormatError
+
+const RADIX: u64 = 1000000000u64
+const WORD_RADIX: u64 = 10000000000000000000u64
+const WORD_SQUARE: u64 = 1000000000000000000u64
+const SPLIT: u64 = 100000000u64
+
+# The largest intermediate is a 38-digit coefficient scaled by up to 76
+# decimal places for division. Thirteen base-10**9 limbs hold 117 digits.
+# A multiply-accumulate of two limbs, an existing limb and a carry is < 10**18.
+type Magnitude = array[u64, 13]
+
+pub enum Rounding:
+    HalfEven
+    HalfAwayFromZero
+    HalfTowardZero
+    TowardZero
+    AwayFromZero
+    Floor
+    Ceiling
+
+pub enum Order:
+    Less
+    Equal
+    Greater
+
+def empty() -> Magnitude:
+    array[u64, 13].filled(0u64)
+
+def magnitude(high: u64, low: u64) -> Magnitude:
+    unchecked:
+        [low % RADIX, low // RADIX % RADIX,
+         low // WORD_SQUARE + 10u64 * (high % SPLIT),
+         high // SPLIT % RADIX, high // SPLIT // RADIX,
+         0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+
+def used(value: &Magnitude) -> i64:
+    unchecked:
+        mut size = len(value)
+        while size > 0 and value[size - 1] == 0u64:
+            size -= 1
+        size
+
+def compare_magnitude(left: &Magnitude, right: &Magnitude) -> Order:
+    unchecked:
+        for index in range(len(left) - 1, -1, -1):
+            if left[index] < right[index]:
+                return Order.Less
+            if left[index] > right[index]:
+                return Order.Greater
+        Order.Equal
+
+# Multiply by 2 or 10 and append a digit smaller than the factor.
+def push_digit(value: &mut Magnitude, digit: u64, factor: u64 = 10u64) -> ():
+    unchecked:
+        mut carry = digit
+        for index in range(len(value)):
+            limb = value[index] * factor + carry
+            value[index] = limb % RADIX
+            carry = limb // RADIX
+
+def shift(value: &mut Magnitude, places: i64) -> ():
+    # Move whole limbs first, then shift by the remaining decimal places.
+    unchecked:
+        whole = places // 9
+        if whole > 0:
+            for index in range(len(value) - 1, whole - 1, -1):
+                value[index] = value[index - whole]
+            for index in range(whole):
+                value[index] = 0u64
+        for _ in range(places % 9):
+            push_digit(value, 0u64)
+
+# Divide by 2 or 10, returning the exact discarded digit.
+def pop_digit(value: &mut Magnitude, factor: u64 = 10u64) -> u64:
+    unchecked:
+        mut carry = 0u64
+        for index in range(len(value) - 1, -1, -1):
+            limb = carry * RADIX + value[index]
+            value[index] = limb // factor
+            carry = limb % factor
+        carry
+
+def add_magnitude(left: &mut Magnitude, right: &Magnitude) -> ():
+    unchecked:
+        mut carry = 0u64
+        for index in range(len(left)):
+            sum = left[index] + right[index] + carry
+            left[index] = sum % RADIX
+            carry = sum // RADIX
+
+# Requires left >= right.
+def subtract_magnitude(left: &mut Magnitude, right: &Magnitude) -> ():
+    unchecked:
+        mut borrow = 0u64
+        for index in range(len(left)):
+            subtrahend = right[index] + borrow
+            if left[index] < subtrahend:
+                left[index] = left[index] + RADIX - subtrahend
+                borrow = 1u64
+            else:
+                left[index] -= subtrahend
+                borrow = 0u64
+
+def multiply_magnitude(left: &Magnitude, right: &Magnitude) -> Magnitude:
+    unchecked:
+        mut result = empty()
+        right_size = used(right)
+        for i in range(used(left)):
+            mut carry = 0u64
+            for j in range(right_size):
+                at = i + j
+                sum = result[at] + left[i] * right[j] + carry
+                result[at] = sum % RADIX
+                carry = sum // RADIX
+            result[i + right_size] = carry
+        result
+
+# Decimal long division. At each digit, the old remainder is less than the
+# divisor, so at most nine subtractions recover the next quotient digit.
+def divide_magnitude(numerator: &Magnitude, divisor: &Magnitude) -> (Magnitude, Magnitude):
+    unchecked:
+        mut quotient = empty()
+        mut remainder = empty()
+        for limb in range(used(numerator) - 1, -1, -1):
+            mut power = 100000000u64
+            while power > 0u64:
+                push_digit(&mut remainder, numerator[limb] // power % 10u64)
+                mut digit = 0u64
+                while compare_magnitude(&remainder, divisor) != Order.Less:
+                    subtract_magnitude(&mut remainder, divisor)
+                    digit += 1u64
+                push_digit(&mut quotient, digit)
+                power //= 10u64
+        (quotient, remainder)
+
+def should_increment(mode: Rounding, negative: bool, discarded: bool, half: Order, odd: bool) -> bool:
+    if not discarded:
+        return False
+    match mode:
+        case Rounding.TowardZero:
+            False
+        case Rounding.AwayFromZero:
+            True
+        case Rounding.Floor:
+            negative
+        case Rounding.Ceiling:
+            not negative
+        case Rounding.HalfTowardZero:
+            half == Order.Greater
+        case Rounding.HalfAwayFromZero:
+            half != Order.Less
+        case Rounding.HalfEven:
+            half == Order.Greater or (half == Order.Equal and odd)
+
+def increment(value: &mut Magnitude) -> ():
+    unchecked:
+        for index in range(len(value)):
+            if value[index] < RADIX - 1u64:
+                value[index] += 1u64
+                return
+            value[index] = 0u64
+
+def round_quotient(quotient: &Magnitude, remainder: &Magnitude, divisor: &Magnitude, negative: bool, mode: Rounding) -> bool:
+    if used(remainder) == 0:
+        return False
+    mut twice = *remainder
+    add_magnitude(&mut twice, remainder)
+    should_increment(mode, negative, True, compare_magnitude(&twice, divisor), quotient[0] % 2u64 == 1u64)
+
+def rounded(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode: Rounding) -> Result[Decimal, RangeError]:
+    unchecked:
+        if places >= scale:
+            shift(value, places - scale)
+        else:
+            mut sticky = False
+            for _ in range(scale - places - 1):
+                sticky = pop_digit(value) != 0u64 or sticky
+            digit = pop_digit(value)
+            mut half = Order.Less
+            if digit == 5u64 and not sticky:
+                half = Order.Equal
+            elif digit >= 5u64:
+                half = Order.Greater
+            if should_increment(mode, negative, digit != 0u64 or sticky, half, value[0] % 2u64 == 1u64):
+                increment(value)
+        pack(value, places, negative)
+
+def pack(value: &Magnitude, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
+    if scale < 0 or scale > 38 or used(value) > 5 or value[4] >= 100u64:
+        return Err(RangeError.OutOfRange)
+    # The boundary between the 19-digit words splits the third scratch limb.
+    unchecked:
+        low = value[0] + value[1] * RADIX + (value[2] % 10u64) * WORD_SQUARE
+        high = value[2] // 10u64 + value[3] * SPLIT + value[4] * SPLIT * RADIX
+        from_words(high, low, scale, negative)
+
+def from_words(high: u64, low: u64, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
+    if high >= WORD_RADIX or low >= WORD_RADIX or scale < 0 or scale > 38:
+        return Err(RangeError.OutOfRange)
+    Ok(Decimal(high, low, u8(scale), negative and (high != 0u64 or low != 0u64)))
+
+def is_digit(byte: u8) -> bool:
+    48u8 <= byte and byte <= 57u8
+
+def trimmed_range(text: &strview) -> (i64, i64):
+    unchecked:
+        mut start = 0
+        mut stop = 0
+        mut next_byte = 0
+        for scalar in text:
+            next_byte += scalar.byte_len()
+            if not scalar.isspace():
+                stop = next_byte
+            elif stop == 0:
+                start = next_byte
+        (start, stop)
+
+pub def from_parts(high: u64, low: u64, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
+    from_words(high, low, scale, negative)
+
+pub def of(units: i64, scale: i64) -> Result[Decimal, RangeError]:
+    # Two's complement minimum also has an unsigned magnitude.
+    unchecked:
+        magnitude = u64(-(units + 1)) + 1u64 if units < 0 else u64(units)
+        from_words(0u64, magnitude, scale, units < 0)
+
+pub def from_int(value: i64) -> Decimal:
+    of(value, 0).unwrap()
+
+pub def parse(text: &strview) -> Result[Decimal, ParseError]:
+    bytes = text.as_bytes()
+    unchecked:
+        (start, stop) = trimmed_range(text)
+        mut at = start
+        if at >= stop:
+            return Err(ParseError.Invalid)
+        negative = bytes[at] == 45u8
+        if negative or bytes[at] == 43u8:
+            at += 1
+        mut fraction = False
+        mut digits = 0
+        mut significant = 0
+        mut fractional_digits = 0u64
+        mut value = empty()
+        while at < stop:
+            byte = bytes[at]
+            if byte == 46u8 and not fraction:
+                fraction = True
+            elif is_digit(byte):
+                digit = u64(byte - 48u8)
+                digits += 1
+                if fraction:
+                    fractional_digits += 1u64
+                if significant != 0 or digit != 0u64:
+                    significant += 1
+                    if significant <= 38:
+                        push_digit(&mut value, digit)
+            else:
+                break
+            at += 1
+        if digits == 0:
+            return Err(ParseError.Invalid)
+        mut exponent = 0u64
+        mut negative_exponent = False
+        if at < stop and (bytes[at] == 69u8 or bytes[at] == 101u8):
+            at += 1
+            if at < stop and (bytes[at] == 43u8 or bytes[at] == 45u8):
+                negative_exponent = bytes[at] == 45u8
+                at += 1
+            first = at
+            # A larger exponent cannot produce a scale in 0..38 or keep a
+            # nonzero coefficient in range. Continue checking its syntax.
+            limit = u64(stop) + 39u64
+            while at < stop and is_digit(bytes[at]):
+                digit = u64(bytes[at] - 48u8)
+                if exponent > (limit - digit) // 10u64:
+                    exponent = limit
+                else:
+                    exponent = exponent * 10u64 + digit
+                at += 1
+            if at == first:
+                return Err(ParseError.Invalid)
+        if at != stop:
+            return Err(ParseError.Invalid)
+        if significant > 38:
+            return Err(ParseError.OutOfRange)
+        mut scale = 0u64
+        if negative_exponent:
+            if exponent > 38u64 or fractional_digits > 38u64 - exponent:
+                return Err(ParseError.OutOfRange)
+            scale = fractional_digits + exponent
+        elif exponent <= fractional_digits:
+            scale = fractional_digits - exponent
+        elif significant != 0:
+            extra = exponent - fractional_digits
+            if extra > u64(38 - significant):
+                return Err(ParseError.OutOfRange)
+            shift(&mut value, i64(extra))
+        if scale > 38u64:
+            return Err(ParseError.OutOfRange)
+        pack(&value, i64(scale), negative).map_error(def(error: RangeError) -> ParseError: ParseError.OutOfRange)
+
+pub def from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+    if places < 0 or places > 38:
+        return Err(RangeError.OutOfRange)
+    if value != value or value.fabs() >= 1e39:
+        return Err(RangeError.OutOfRange)
+    if value == 0.0:
+        return from_words(0u64, 0u64, places, False)
+    unchecked:
+        # Decompose value exactly, including subnormals. Both scaling steps
+        # stay representable, and the resulting significand is an integer.
+        mut significand = value.fabs()
+        mut exponent = 0
+        while significand < 4503599627370496.0:
+            significand *= 2.0
+            exponent -= 1
+        while significand >= 9007199254740992.0:
+            significand *= 0.5
+            exponent += 1
+
+        mut coefficient = magnitude(0u64, u64(significand))
+        shift(&mut coefficient, places)
+        negative = value < 0.0
+        if exponent >= 0:
+            for _ in range(exponent):
+                push_digit(&mut coefficient, 0u64, 2u64)
+        else:
+            mut sticky = False
+            for _ in range(-exponent - 1):
+                sticky = pop_digit(&mut coefficient, 2u64) != 0u64 or sticky
+                if used(&coefficient) == 0:
+                    break
+            digit = pop_digit(&mut coefficient, 2u64)
+            half = Order.Less if digit == 0u64 else (Order.Greater if sticky else Order.Equal)
+            if should_increment(mode, negative, digit != 0u64 or sticky, half, coefficient[0] % 2u64 == 1u64):
+                increment(&mut coefficient)
+        pack(&coefficient, places, negative)
+
+@copy
+pub class Decimal:
+    _high: u64
+    _low: u64
+    _scale: u8
+    _negative: bool
+
+    pub def parts(self) -> (u64, u64, i64, bool):
+        (self._high, self._low, self.scale(), self._negative)
+
+    pub def scale(self) -> i64:
+        i64(self._scale)
+
+    pub def is_zero(self) -> bool:
+        self._high == 0u64 and self._low == 0u64
+
+    pub def sign(self) -> i64:
+        if self.is_zero():
+            return 0
+        -1 if self._negative else 1
+
+    pub def abs(self) -> Decimal:
+        Decimal(self._high, self._low, self._scale, False)
+
+    pub def __neg__(self) -> Decimal:
+        Decimal(self._high, self._low, self._scale, not self._negative and not self.is_zero())
+
+    def coefficient(self) -> Magnitude:
+        magnitude(self._high, self._low)
+
+    pub def compare(self, other: &Decimal) -> Order:
+        left_sign = self.sign()
+        right_sign = other.sign()
+        if left_sign != right_sign:
+            return Order.Less if left_sign < right_sign else Order.Greater
+        (left, right, _) = align(self, other)
+        if self._negative:
+            return compare_magnitude(&right, &left)
+        compare_magnitude(&left, &right)
+
+    pub def normalize(self) -> Decimal:
+        if self.is_zero():
+            return from_int(0)
+        unchecked:
+            mut value = self.coefficient()
+            mut scale = self.scale()
+            while scale > 0 and value[0] % 10u64 == 0u64:
+                _ = pop_digit(&mut value)
+                scale -= 1
+            pack(&value, scale, self._negative).unwrap()
+
+    pub def is_integer(self) -> bool:
+        self.normalize().scale() == 0
+
+    pub def __add__(self, other: &Decimal) -> Result[Decimal, RangeError]:
+        (aligned_left, aligned_right, scale) = align(self, other)
+        mut left = aligned_left
+        mut right = aligned_right
+        if self._negative == other._negative:
+            add_magnitude(&mut left, &right)
+            return pack(&left, scale, self._negative)
+        if compare_magnitude(&left, &right) == Order.Less:
+            subtract_magnitude(&mut right, &left)
+            return pack(&right, scale, other._negative)
+        subtract_magnitude(&mut left, &right)
+        pack(&left, scale, self._negative)
+
+    pub def __sub__(self, other: &Decimal) -> Result[Decimal, RangeError]:
+        self + -other
+
+    pub def __mul__(self, other: &Decimal) -> Result[Decimal, RangeError]:
+        unchecked:
+            product = multiply_magnitude(&self.coefficient(), &other.coefficient())
+            pack(&product, self.scale() + other.scale(), self._negative != other._negative)
+
+    pub def quantize(self, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+        if places < 0 or places > 38:
+            return Err(RangeError.OutOfRange)
+        mut value = self.coefficient()
+        rounded(&mut value, self.scale(), places, self._negative, mode)
+
+    pub def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+        if places < 0 or places > 38:
+            return Err(RangeError.OutOfRange)
+        unchecked:
+            mut value = multiply_magnitude(&self.coefficient(), &other.coefficient())
+            rounded(&mut value, self.scale() + other.scale(), places, self._negative != other._negative, mode)
+
+    pub def div(self, divisor: &Divisor, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+        if places < 0 or places > 38:
+            return Err(RangeError.OutOfRange)
+        other = divisor._value
+        unchecked:
+            mut left = self.coefficient()
+            mut right = other.coefficient()
+            delta = places + other.scale() - self.scale()
+            if delta >= 0:
+                shift(&mut left, delta)
+            else:
+                shift(&mut right, -delta)
+            (truncated, remainder) = divide_magnitude(&left, &right)
+            mut quotient = truncated
+            negative = self._negative != other._negative
+            if round_quotient(&quotient, &remainder, &right, negative, mode):
+                increment(&mut quotient)
+            pack(&quotient, places, negative)
+
+    pub def div_rem(self, divisor: &Divisor, mode: Rounding) -> Result[(Decimal, Decimal), RangeError]:
+        other = divisor._value
+        (left, aligned_right, scale) = align(self, &other)
+        mut right = aligned_right
+        (truncated, remainder) = divide_magnitude(&left, &right)
+        mut quotient = truncated
+        negative = self._negative != other._negative
+        if round_quotient(&quotient, &remainder, &right, negative, mode):
+            increment(&mut quotient)
+            subtract_magnitude(&mut right, &remainder)
+            return Ok((pack(&quotient, 0, negative)?, pack(&right, scale, not self._negative)?))
+        Ok((pack(&quotient, 0, negative)?, pack(&remainder, scale, self._negative)?))
+
+    pub def to_units(self, scale: i64) -> Result[(u64, u64, bool), RangeError]:
+        if scale < 0 or scale > 38:
+            return Err(RangeError.OutOfRange)
+        unchecked:
+            mut value = self.coefficient()
+            if scale >= self.scale():
+                shift(&mut value, scale - self.scale())
+            else:
+                for _ in range(self.scale() - scale):
+                    if pop_digit(&mut value) != 0u64:
+                        return Err(RangeError.OutOfRange)
+            exact = pack(&value, scale, self._negative)?
+            Ok((exact._high, exact._low, exact._negative))
+
+    pub def to_i64(self, mode: Rounding) -> Result[i64, RangeError]:
+        integral = self.quantize(0, mode)?
+        if integral._high != 0u64:
+            return Err(RangeError.OutOfRange)
+        if integral._negative:
+            if integral._low == 9223372036854775808u64:
+                return Ok(i64.MIN)
+            value = i64.try_from(integral._low)?
+            unchecked:
+                return Ok(-value)
+        i64.try_from(integral._low)
+
+    pub def to_f64(self) -> f64:
+        if self.is_zero():
+            return 0.0
+        unchecked:
+            mut numerator = self.coefficient()
+            mut denominator = magnitude(0u64, 1u64)
+            shift(&mut denominator, self.scale())
+            mut exponent = 0
+            # Scale the exact ratio to [1, 2) before rounding its 53-bit
+            # significand. Each nonzero Decimal is in the normal f64 range.
+            while compare_magnitude(&numerator, &denominator) == Order.Less:
+                push_digit(&mut numerator, 0u64, 2u64)
+                exponent -= 1
+            mut twice_denominator = denominator
+            push_digit(&mut twice_denominator, 0u64, 2u64)
+            while compare_magnitude(&numerator, &twice_denominator) != Order.Less:
+                denominator = twice_denominator
+                push_digit(&mut twice_denominator, 0u64, 2u64)
+                exponent += 1
+            for _ in range(52):
+                push_digit(&mut numerator, 0u64, 2u64)
+            (truncated, remainder) = divide_magnitude(&numerator, &denominator)
+            mut rounded = truncated
+            if round_quotient(&rounded, &remainder, &denominator, False, Rounding.HalfEven):
+                increment(&mut rounded)
+            # The quotient is at most 2**53 and converts exactly.
+            mut value = f64(rounded[0] + RADIX * rounded[1])
+            if exponent >= 52:
+                for _ in range(exponent - 52):
+                    value *= 2.0
+            else:
+                for _ in range(52 - exponent):
+                    value *= 0.5
+            -value if self._negative else value
+
+    pub def display[W](self, out: &mut Formatter[W]) -> Result[(), FormatError]:
+        if self._negative:
+            out.text("-")?
+        unchecked:
+            mut value = self.coefficient()
+            mut digits = array[u64, 39].filled(0u64)
+            mut count = 0
+            while used(&value) != 0:
+                digits[count] = pop_digit(&mut value)
+                count += 1
+            scale = self.scale()
+            if count <= scale:
+                count = scale + 1
+            for at in range(count - 1, -1, -1):
+                if at == scale - 1:
+                    out.text(".")?
+                out.unsigned(digits[at], 10)?
+        Ok(())
+
+def align(left: &Decimal, right: &Decimal) -> (Magnitude, Magnitude, i64):
+    unchecked:
+        mut a = left.coefficient()
+        mut b = right.coefficient()
+        scale = left.scale() if left.scale() >= right.scale() else right.scale()
+        shift(&mut a, scale - left.scale())
+        shift(&mut b, scale - right.scale())
+        (a, b, scale)
+
+# Temporary checked divisor owner until the compiler supports NonZero[Decimal].
+@copy
+pub class Divisor:
+    _value: Decimal
+
+pub def nonzero(value: Decimal) -> Option[Divisor]:
+    if value.is_zero():
+        return Nothing
+    Some(Divisor(value))

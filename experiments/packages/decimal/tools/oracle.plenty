@@ -1,0 +1,97 @@
+# The Python driver sends one case per line and compares the results.
+import decimal
+import std.fmt
+
+type Problem = AllocError | IoError | ParseError | RangeError | std.fmt.FormatError
+
+def rounding(name: &str) -> Result[decimal.Rounding, ParseError]:
+    match name:
+        case "half_even":
+            Ok(decimal.Rounding.HalfEven)
+        case "half_up":
+            Ok(decimal.Rounding.HalfAwayFromZero)
+        case "half_down":
+            Ok(decimal.Rounding.HalfTowardZero)
+        case "down":
+            Ok(decimal.Rounding.TowardZero)
+        case "up":
+            Ok(decimal.Rounding.AwayFromZero)
+        case "floor":
+            Ok(decimal.Rounding.Floor)
+        case "ceiling":
+            Ok(decimal.Rounding.Ceiling)
+        case _:
+            Err(ParseError.Invalid)
+
+def render(value: Result[decimal.Decimal, RangeError]) -> Result[str, Problem]:
+    match value:
+        case Ok(number):
+            std.fmt.to_string(&number, 80, 4)
+        case Err(_):
+            copy("range")
+
+def evaluate(line: &strview) -> Result[str, Problem]:
+    fields = line.split("\t")?
+    operation = &fields[0]
+    if operation == "from_float":
+        places = i64.parse(&fields[2])?
+        mode = rounding(&fields[3])?
+        return render(decimal.from_f64(f64.parse(&fields[1])?, places, mode))
+
+    parsed = decimal.parse(&fields[1])
+    if operation == "parse":
+        match parsed:
+            case Ok(value):
+                return std.fmt.to_string(&value, 80, 4)
+            case Err(ParseError.OutOfRange):
+                return copy("range")
+            case Err(_):
+                return copy("invalid")
+    left = parsed?
+    match operation:
+        case "to_float":
+            f"{left.to_f64()}"
+        case "normalize":
+            std.fmt.to_string(&left.normalize(), 80, 4)
+        case "quantize":
+            render(left.quantize(i64.parse(&fields[2])?, rounding(&fields[3])?))
+        case _:
+            right = decimal.parse(&fields[2])?
+            match operation:
+                case "add":
+                    render(left + right)
+                case "subtract":
+                    render(left - right)
+                case "multiply":
+                    render(left * right)
+                case "compare":
+                    match left.compare(&right):
+                        case decimal.Order.Less:
+                            copy("-1")
+                        case decimal.Order.Equal:
+                            copy("0")
+                        case decimal.Order.Greater:
+                            copy("1")
+                case "mul_quantize":
+                    render(left.mul_quantize(&right, i64.parse(&fields[3])?, rounding(&fields[4])?))
+                case "divide":
+                    divisor = decimal.nonzero(right).unwrap()
+                    render(left.div(&divisor, i64.parse(&fields[3])?, rounding(&fields[4])?))
+                case "divmod":
+                    divisor = decimal.nonzero(right).unwrap()
+                    match left.div_rem(&divisor, rounding(&fields[3])?):
+                        case Ok(pair):
+                            (quotient, remainder) = pair
+                            f"{quotient} {remainder}"
+                        case Err(_):
+                            copy("range")
+                case _:
+                    Err(ParseError.Invalid)
+
+def main() -> Result[(), Problem]:
+    while True:
+        match input()?:
+            case Nothing:
+                return Ok(())
+            case Some(line):
+                print(evaluate(&line)?)?
