@@ -446,6 +446,7 @@
             - [Install the dataframe engine](design/stdlib/dataframe-engine.md)
             - [Ship a dataframe application](design/stdlib/dataframe-deployment.md)
         - [`std.db.sqlite`](design/stdlib/sqlite.md)
+        - [`std.db.sqlite.rows`](design/stdlib/sqlite-rows.md)
         - [`std.db.kv`](design/stdlib/kv.md)
             - [Choosing key-value storage](design/stdlib/kv-engine.md)
         - [`std.deque`](design/stdlib/deque.md)

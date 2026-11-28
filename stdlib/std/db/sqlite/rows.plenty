@@ -1,0 +1,133 @@
+# Decode a flat SQLite projection as a std.serial object. Advancing the
+# statement and publishing the decoded row are separate operations.
+import std.db.sqlite as sql
+import std.serial as serial
+
+pub enum ReadError:
+    Fetch(sql.DbError)
+    Column(sql.DbError)
+    Schema(serial.Fault)
+    Allocation(AllocError)
+
+def column[T](result: Result[T, sql.DbError]) -> Result[T, ReadError]:
+    match result:
+        case Ok(value):
+            Ok(value)
+        case Err(error):
+            Err(ReadError.Column(error))
+
+pub class Projection:
+    statement: sql.Statement
+    current: i64
+
+    pub def reject(self, fault: serial.Fault) -> ReadError:
+        ReadError.Schema(fault)
+
+    pub def allocation(self, cause: AllocError) -> ReadError:
+        ReadError.Allocation(cause)
+
+    pub def start_object(self: &mut Projection) -> Result[(), ReadError]:
+        if self.current != -2:
+            return Err(self.reject(serial.Fault.UnexpectedKind))
+        self.current = -1
+        Ok(())
+
+    pub def next_key(self: &mut Projection) -> Result[Option[str], ReadError]:
+        if self.current >= self.statement.column_count():
+            return Ok(Nothing)
+        self.current = unchecked:
+            self.current + 1
+        if self.current >= self.statement.column_count():
+            return Ok(Nothing)
+        Ok(Some(column(self.statement.column_name(self.current))?))
+
+    pub def unknown_key(self: &mut Projection, name: &str) -> Result[(), ReadError]:
+        Err(self.reject(serial.Fault.UnknownField(*name)))
+
+    pub def null(self: &mut Projection) -> Result[bool, ReadError]:
+        column(self.statement.is_null(self.current))
+
+    pub def integer(self: &mut Projection) -> Result[i64, ReadError]:
+        column(self.statement.integer(self.current))
+
+    pub def unsigned(self: &mut Projection) -> Result[u64, ReadError]:
+        value = self.integer()?
+        if value < 0:
+            return Err(self.reject(serial.Fault.OutOfRange))
+        Ok(u64(value))
+
+    pub def decimal(self: &mut Projection) -> Result[f64, ReadError]:
+        column(self.statement.real(self.current))
+
+    pub def boolean(self: &mut Projection) -> Result[bool, ReadError]:
+        value = self.integer()?
+        if value != 0 and value != 1:
+            return Err(self.reject(serial.Fault.OutOfRange))
+        Ok(value == 1)
+
+    pub def text(self: &mut Projection) -> Result[str, ReadError]:
+        column(self.statement.text(self.current))
+
+    pub def variant(self: &mut Projection) -> Result[(str, bool), ReadError]:
+        Err(self.reject(serial.Fault.Unrepresentable))
+
+    pub def start_array(self: &mut Projection) -> Result[(), ReadError]:
+        Err(self.reject(serial.Fault.Unrepresentable))
+
+    pub def next_element(self: &mut Projection) -> Result[bool, ReadError]:
+        Err(self.reject(serial.Fault.Unrepresentable))
+
+pub class Reader[T]:
+    _source: Projection
+    _pending: bool
+    _finished: bool
+
+    def ready(self: &mut Reader[T]) -> Result[bool, serial.SerialError[ReadError]]:
+        if self._finished:
+            return Ok(False)
+        if not self._pending:
+            match self._source.statement.step():
+                case Ok(advanced):
+                    self._pending = advanced
+                    self._finished = not advanced
+                case Err(error):
+                    self._finished = True
+                    return Err(serial.error(ReadError.Fetch(error)))
+        Ok(self._pending)
+
+    def decode(self: &mut Reader[T]) -> Result[T, serial.SerialError[ReadError]]:
+        self._source.current = -2
+        serial.decode[T, ReadError, Projection](&mut self._source)
+
+    pub def next(self: &mut Reader[T]) -> Result[Option[T], serial.SerialError[ReadError]]:
+        if not self.ready()?:
+            return Ok(Nothing)
+        value = self.decode()?
+        self._pending = False
+        Ok(Some(value))
+
+    pub def skip_pending(self: &mut Reader[T]) -> ():
+        self._pending = False
+
+    pub def collect_into(self: &mut Reader[T], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
+        while self.ready()?:
+            value = self.decode()?
+            match out.append(value):
+                case Err(cause):
+                    return Err(serial.error(ReadError.Allocation(cause)))
+                case Ok(_):
+                    self._pending = False
+        Ok(())
+
+    pub def collect(self: Reader[T]) -> Result[list[T], serial.SerialError[ReadError]]:
+        mut reader = self
+        mut out = match list[T].with_capacity(0):
+            case Ok(value):
+                value
+            case Err(cause):
+                return Err(serial.error(ReadError.Allocation(cause)))
+        reader.collect_into(&mut out)?
+        Ok(out)
+
+pub def reader[T](statement: sql.Statement) -> Reader[T]:
+    Reader[T](Projection(statement, -2), False, False)

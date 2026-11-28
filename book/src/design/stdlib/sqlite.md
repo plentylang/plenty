@@ -7,6 +7,8 @@ Read-only text inputs accept whole strings and scalar-aligned substring views; s
 prepared statements with typed parameters and typed column reads. It has one
 error type, `DbError`.
 
+For typed row collection by field name, see [SQLite row readers](sqlite-rows.md).
+
 For named byte-key maps without application SQL, use [`std.db.kv`](kv.md),
 which shares this engine. Use this module for relational schemas, SQL queries,
 or reusable prepared statements. See the [storage comparison](kv-engine.md).

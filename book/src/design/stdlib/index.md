@@ -40,6 +40,7 @@ the [prelude](../language/02-source/names.md) and are specified under
 | [`std.csv`](csv.md) | Streaming CSV readers and writers over `std.io` with explicit dialects, size limits, and positioned errors | `CsvError` |
 | [`std.dataframe`](dataframe.md) | Optional Polars analytical expression plans, typed nullable columns, schema inspection, grouping, and CSV/Parquet I/O | `DataFrameError` |
 | [`std.db.kv`](kv.md) | Ordered byte-key maps, atomic transactions and bounded scans over a versioned SQLite store | `KvError` |
+| [`std.db.sqlite.rows`](sqlite-rows.md) | Named SQL projections decoded into serial classes; fresh lists or atomic row append into an existing list | `SerialError[ReadError]` |
 | [`std.db.sqlite`](sqlite.md) | SQLite databases through prepared statements with typed parameters and reads, owned transactions that roll back on drop, and an explicit value-size limit | `DbError` |
 | [`std.deque`](deque.md) | Owned generic ring buffers with constant-time removal at either end | `AllocError` |
 | [`std.experimental.alloc`](experimental-alloc.md) | Experimental retained allocators, safe byte blocks and generic owned lists; not builtin allocator selection | `AllocError` |

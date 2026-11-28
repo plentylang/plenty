@@ -64,6 +64,31 @@ fn native(body: &str, expected: &str) {
     );
 }
 
+#[test]
+fn typed_rows_append_whole_rows_and_retry_before_skipping() {
+    let source = r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+
+@serial
+class Pair:
+    left: i64
+    right: i64
+
+def main() -> Result[(), IoError]:
+    mut db = sql.memory(1048576).unwrap()
+    stmt = db.prepare("SELECT 2 AS right, 1 AS left UNION ALL SELECT 4, 'bad' UNION ALL SELECT 6, 5").unwrap()
+    mut reader = rows.reader[Pair](stmt)
+    mut out = [Pair(0, 0)].unwrap()
+    print(reader.collect_into(&mut out).is_err(), len(out), out[1].left, out[1].right)?
+    print(reader.next().is_err())?
+    reader.skip_pending()
+    reader.collect_into(&mut out).unwrap()
+    print(len(out), out[2].left, out[2].right)?
+    Ok(())
+"#;
+    assert_eq!(output(source), "True 2 1 2\nTrue\n3 5 6");
+}
+
 /// A fresh directory for database files, and a Plenty string literal naming
 /// `name` inside it.
 fn database(name: &str) -> (tempfile::TempDir, String) {
