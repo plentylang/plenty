@@ -97,6 +97,9 @@ share the shorter operand's evaluations and roots for each prime, then reuse
 the inverse and partial-product buffers. Other shapes use Toom-3, Karatsuba,
 or schoolbook multiplication as applicable, including values above the
 transform's limb limit.
+Schoolbook multiplication writes the first product row directly, then accumulates
+two multiplier limbs per pass over the longer operand. An even multiplier
+width leaves one final row.
 Karatsuba and Toom-3 borrow operand limb views and write
 their low and high products (the evaluations at 0 and infinity) directly into
 disjoint regions of the final output, avoiding two owned recursive product
@@ -157,7 +160,10 @@ zeros count toward the digit cap and are skipped during construction.
 Bases 2, 4, 8, 16, and 32 pack digit bits directly into limbs. Other bases
 build a limb buffer by multiplying and adding groups of digits that fit in
 one word. Large inputs split recursively and share the radix power at each
-depth. Values in the signed 64-bit range are stored inline.
+depth. The parser writes the scaled high part into the destination, then
+reuses the high child’s storage for the low part. Sibling products share
+multiplication scratch that grows to the largest recursive split they need.
+Values in the signed 64-bit range are stored inline.
 
 Non-power-of-two rendering also uses one split exponent per depth and
 caches the normalized divisors. For qualifying repeated splits, it caches
@@ -226,7 +232,8 @@ numeric carry bit, not a mode selection.
   Algorithm 4, provides the two-word by one-word reciprocal division method.
 - [Malachite 0.14.0](https://docs.rs/crate/malachite-nz/0.14.0) informed
   bit-length sizing, direct bit packing and extraction, fractional digit
-  extraction, scratch reuse in recursive rendering and multiplication, radix-power squaring,
+  extraction, scratch reuse in recursive parsing, rendering and multiplication,
+  paired schoolbook product rows, radix-power squaring,
   cache-blocked vector multiplication, short-quotient division, and Barrett
   division with Newton reciprocals, cyclic corrections and equal-width blocks.
   This is an independent Plenty implementation.
