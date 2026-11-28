@@ -94,3 +94,48 @@ def main() -> ():
         assert_eq!(error, "error: main.plenty:4:9: arithmetic overflow\n");
     }
 }
+
+#[test]
+fn decimal_fixed_point_formats_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decimal.plenty");
+    std::fs::write(
+        &path,
+        r#"import std.decimal as decimal
+from std.fmt import FormatError
+
+def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
+    tie_even = decimal.of(1245, 3)
+    tie_odd = decimal.of(1235, 3)
+    large = decimal.parse("9999999999999999999.995")?
+    maximum = decimal.parse("99999999999999999999999999999999999999")?
+    negative = decimal.of(-1, 3)
+    places = 2
+    print(f"{tie_even:.2f}|{tie_odd:.{places}F}|{tie_even:.2}|{tie_even!s:.2}"?)?
+    print(f"{decimal.of(12501, 4):.1f}|{large:,.2f}|{maximum:.2f}"?)?
+    print(f"{negative:.2f}|{negative:z.2f}|{decimal.of(20, 0):+#08.0f}"?)?
+    print(f"{decimal.of(123450, 2):*>13_.2f}|{decimal.of(0, 38):.40f}"?)?
+    Ok(())
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_plenty"))
+        .env("PLENTY_CACHE_DIR", dir.path().join("cache"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!(
+            "1.24|1.24|1.24|1.\n",
+            "1.3|10,000,000,000,000,000,000.00|99999999999999999999999999999999999999.00\n",
+            "-0.00|0.00|+000020.\n",
+            "*****1_234.50|0.0000000000000000000000000000000000000000\n"
+        )
+    );
+}

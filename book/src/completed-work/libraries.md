@@ -52,8 +52,17 @@ module functions, consistent with Plenty's class support.
 Both native compiler profiles passed **38,899 differential cases each**,
 including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
-scaled zero divisors. [B86](../backlog.md) retains keys, format specs and
-interchange.
+scaled zero divisors. [B86](../backlog.md) tracks the remaining decimal integration.
+
+### Decimal fixed-point formatting (issue #1025)
+
+Decimal f-string fields accept fixed-point precision, sign, padding,
+alignment and grouping. The formatter rounds ties to even with the
+full coefficient, including across the two coefficient words. Precision
+can add trailing zeroes beyond the stored scale. The amount tutorial
+uses the fixed-point spec, and integration tests cover boundary rounding,
+dynamic precision and text conversion. [B86](../backlog.md) retains keys
+and interchange.
 
 ### Decimal arithmetic signatures (issue #1024)
 

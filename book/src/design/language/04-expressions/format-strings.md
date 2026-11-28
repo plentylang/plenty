@@ -135,7 +135,7 @@ A spec follows Python's
 - `align` is `<` (left), `>` (right), `^` (center; extra fill goes right), or
   `=` (fill between the sign and the digits, numbers only). Text defaults to
   left and numbers to right. `fill` is any single character.
-- `sign` is `-` (default), `+`, or a space. `z` (floats only) drops the sign
+- `sign` is `-` (default), `+`, or a space. `z` (floats and decimals) drops the sign
   of a result that rounds to zero, so `{-0.0001:z.2f}` is `0.00`; `-inf` keeps
   it. `#` adds `0b`, `0o`, `0x`, or `0X` to integers, and keeps the point or
   trailing zeros of floats.
@@ -173,6 +173,11 @@ for upper-case types). A float without a type or precision keeps the `print`
 spelling (`1e16`, `NaN`); with a precision it behaves as Python's `.Ng`
 with at least one digit after the point. Because Plenty has a `bool` type, a
 spec on a `bool` formats its text rather than the number 1 or 0.
+
+[`Decimal` fields](../../stdlib/decimal.md#conversion-and-display) accept
+fixed-point types `f` and `F` and the empty type. Precision sets the number
+of fractional places and rounds ties to even. With no precision the
+field keeps its scale. `!s` selects text formatting.
 
 An unsupported option for the field's type is a compile error at the spec,
 for example ``format spec `.2f` does not apply to i64: integers take no

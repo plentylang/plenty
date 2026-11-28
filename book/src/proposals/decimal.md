@@ -3,7 +3,7 @@
 > **Status: Bounded core implemented.** See the
 > [module reference](../design/stdlib/decimal.md) and
 > [delivery record](../completed-work/libraries.md#standard-library-decimal-core-issue-1023).
-> [B86](../backlog.md) tracks keys, numeric format specs and interchange.
+> [B86](../backlog.md) tracks keys and interchange.
 > Dataframe decimal columns follow under B76.
 
 ## Recommendation
@@ -37,7 +37,7 @@ Leave arbitrary precision to a separate, later design if a workload needs it.
 
 The core will use [standard-library arithmetic methods](../design/language/03-types/numbers.md#standard-library-arithmetic)
 for overflow. The wider `NonZero` bound is still needed for division.
-Dictionary keys and decimal format specs follow later.
+Dictionary key projection follows separately.
 
 ## What financial code needs
 
@@ -337,10 +337,9 @@ it never rounds. `inf`, `nan`, grouping and locale forms are
 exponent; Python switches to exponent form for small values (`1E-7`). To show
 a fixed number of places, quantize first: `total.quantize(2, Rounding.HalfEven)`.
 
-Today an f-string spec on a class applies to its text: probing with
-`std.complex`, `f"{Complex(1.25, 2.0):.3}"` prints `1.2`. For a decimal,
-`{total:.2}` would therefore cut `64.92` to `64`. Until format specs reach
-library types (stage 3), the reference must warn against specs on `Decimal`.
+A numeric f-string spec such as `{total:.2f}` rounds the output half-even.
+Text precision is available through explicit conversion, for example
+`{total!s:.2}`. See the [implemented options](../design/stdlib/decimal.md#conversion-and-display).
 
 ### Naming against Python
 
@@ -509,8 +508,8 @@ configuration.
    step in invoice arithmetic. The verifier uses CPython and compatible
    upstream test vectors.
 3. **Language integration.** Dictionary keys through `__key__` once B74 covers
-   classes; a format-spec hook so `{total:.2f}` quantizes (half-even, as
-   Python's `format` does) instead of truncating text.
+   classes. Issue #1025 delivers fixed-point formatting such as
+   `{total:.2f}` with half-even rounding.
 4. **Interchange.** Polars decimal columns (B76), JSON number text, CSV
    helpers.
 5. **Only on evidence.** A standalone arbitrary-precision decimal design, or a

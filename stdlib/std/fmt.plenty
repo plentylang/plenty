@@ -681,6 +681,59 @@ pub class Formatter[W]:
                 return self.number(signed, "", digits_end - 1, end - 1, suffix, 3, spec)
             self.number(False, "", digits_end, end, suffix, 3, spec)
 
+    def decimal_spec(self: &mut Formatter[W], parts: (u64, u64, i64, bool), spec: &Spec) -> Result[(), FormatError]:
+        if not valid_layout(spec) or (spec.kind != "" and spec.kind != "f" and spec.kind != "F"):
+            return Err(FormatError.InvalidSpec)
+        # Coefficient words are base 10**19. Dividing by ten carries one
+        # decimal digit into the low word. A rounded carry fits because it
+        # follows at least one removed place.
+        unchecked:
+            high, low, scale, negative = parts
+            places = scale if spec.precision < 0 else spec.precision
+            mut upper = high
+            mut lower = low
+            kept = scale if scale <= places else places
+            if kept < scale:
+                mut sticky = False
+                mut digit = 0u64
+                for _ in range(scale - kept):
+                    sticky = sticky or digit != 0u64
+                    digit = lower % 10u64
+                    lower = (upper % 10u64) * 1000000000000000000u64 + lower // 10u64
+                    upper //= 10u64
+                if digit > 5u64 or (digit == 5u64 and (sticky or lower % 2u64 != 0u64)):
+                    lower += 1u64
+                    if lower == 10000000000000000000u64:
+                        lower = 0u64
+                        upper += 1u64
+            signed = negative and (not spec.coerce_zero or upper != 0u64 or lower != 0u64)
+
+            # The complete spelling has at most 38 integer digits, a point
+            # and 4096 fractional digits. Fill the coefficient in reverse
+            # and let number() apply the same layout as other numeric fields.
+            mut reversed = array[u8, 39].filled(48u8)
+            mut used = 0
+            while upper != 0u64 or lower != 0u64:
+                reversed[used] = 48u8 + u8(lower % 10u64)
+                used += 1
+                lower = (upper % 10u64) * 1000000000000000000u64 + lower // 10u64
+                upper //= 10u64
+            integer_digits = used - kept if used > kept else 1
+            digits_end = SPELLING + integer_digits
+            point = places > 0 or spec.alternate
+            fraction_start = digits_end + (1 if point else 0)
+            end = fraction_start + places
+            self.ensure_scratch(end)?
+            for i in range(integer_digits):
+                self.scratch_set(SPELLING + i, reversed[integer_digits + kept - 1 - i])
+            if point:
+                self.scratch_set(digits_end, 46u8)
+            for i in range(kept):
+                self.scratch_set(fraction_start + i, reversed[kept - 1 - i])
+            for i in range(kept, places):
+                self.scratch_set(fraction_start + i, 48u8)
+            self.number(signed, "", digits_end, end, "", 3, spec)
+
     # Lays out an unsigned spelling held in scratch: integer digits from
     # SPELLING to `digits_end`, then the rest of the spelling to `end`.
     def number(self: &mut Formatter[W], negative: bool, prefix: &strview, digits_end: i64, end: i64, suffix: &strview, group: i64, spec: &Spec) -> Result[(), FormatError]:
@@ -1020,3 +1073,6 @@ def entry_display_record[T](value: &T, output: &mut Formatter[Stderr]) -> Result
     output.text("error: main returned ")?
     output.format(f"{value}")?
     output.text("\n")
+
+def _decimal_spec[W](out: &mut Formatter[W], parts: (u64, u64, i64, bool), spec: &Spec) -> Result[(), FormatError]:
+    out.decimal_spec(parts, spec)

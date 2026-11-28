@@ -869,6 +869,7 @@ enum Category {
     Signed,
     Unsigned,
     Float(bool),
+    Decimal,
     /// A user type with the `display` or `debug` method the conversion needs.
     Method,
     /// Anything else: the `str.repr` spelling that `print` uses.
@@ -944,8 +945,10 @@ impl Spec {
             ))
         };
         let kind = self.kind;
-        if self.coerce_zero && !matches!(category, Category::Float(_)) {
-            return Err(invalid("the `z` option applies to floats".into()));
+        if self.coerce_zero && !matches!(category, Category::Float(_) | Category::Decimal) {
+            return Err(invalid(
+                "the `z` option applies to floats and decimals".into(),
+            ));
         }
         if kind == Some('n') && self.grouping.is_some() {
             return Err(invalid(
@@ -1004,6 +1007,19 @@ impl Spec {
                 Some(k) => {
                     return Err(invalid(format!(
                         "type `{k}` formats integers; convert with i64(...)"
+                    )));
+                }
+            },
+            Category::Decimal => match kind {
+                None | Some('f' | 'F') => {}
+                Some('s') => {
+                    return Err(invalid(
+                        "type `s` formats text; use `!s` to format the value's text".into(),
+                    ));
+                }
+                Some(k) => {
+                    return Err(invalid(format!(
+                        "type `{k}` is unsupported for Decimal; use `f` or `F`"
                     )));
                 }
             },
@@ -1756,6 +1772,14 @@ impl Lower<'_> {
             t if t.is_int() => Category::Unsigned,
             Ty::F32 => Category::Float(true),
             Ty::F64 => Category::Float(false),
+            Ty::Class(class)
+                if class.name.as_ref() == "std.decimal.Decimal"
+                    && spec.is_some()
+                    && field.conversion == Conversion::None
+                    && !nonzero =>
+            {
+                Category::Decimal
+            }
             _ if wanted.is_some() => Category::Method,
             _ => Category::Repr,
         };
@@ -1967,6 +1991,7 @@ impl Lower<'_> {
                     if single { "float32_spec" } else { "float_spec" },
                     vec![scalar(), unary(at, "&", call(at, &fmt("spec"), vec![]))],
                 ),
+                Category::Decimal => unreachable!("decimal layout requires a spec"),
                 Category::Method => {
                     let caller = self.method_caller(wanted, HookOutput::Writer, at)?;
                     call(at, &caller, vec![value, out_mut()])
@@ -2017,6 +2042,15 @@ impl Lower<'_> {
                 out,
                 if single { "float32_spec" } else { "float_spec" },
                 vec![scalar(), spec_value(spec)],
+            ),
+            Category::Decimal => call(
+                at,
+                &fmt("_decimal_spec"),
+                vec![
+                    out_mut(),
+                    method(at, value, "parts", vec![]),
+                    spec_value(spec),
+                ],
             ),
             Category::Method => padded(self.hook_spelling(wanted, value, selected, at)?, spec),
             Category::Repr if hooked => padded(temporary("repr_result", vec![spelled()]), spec),
