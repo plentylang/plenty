@@ -311,7 +311,6 @@ def push_scalar(target: &mut Bytes, code: i64) -> Result[(), JsonFault]:
     push_byte(target, 128 | ((code >> 6) & 63))?
     push_byte(target, 128 | (code & 63))
 
-# The bytes in [low, high) other than a quotation mark and a reverse solidus.
 # The first index in [start, stop) that `found` located, or `stop`.
 def run_end(found: Option[i64], stop: i64) -> i64:
     match found:
