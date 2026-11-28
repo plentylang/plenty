@@ -874,6 +874,34 @@ true True
 }
 
 #[test]
+fn decoder_plain_runs_stop_at_controls_escapes_and_utf8() {
+    let mut body = String::from("bounds = std.json.limits()\n");
+    let mut expected = Vec::new();
+    for byte in 0..32 {
+        let digits = hex(&[b'"', byte, b'"']);
+        body.push_str(&format!("check(\"{digits}\", &bounds)?\n"));
+        expected.push("ControlCharacter 1 1 2".to_owned());
+    }
+    // check compares whole input against one- and three-byte reader chunks.
+    let plain: String = (32u8..=127)
+        .filter(|b| !matches!(b, b'"' | b'\\'))
+        .map(char::from)
+        .collect();
+    let document = format!("\"{plain}\\\"\\\\é\"");
+    body.push_str(&format!(
+        "check(\"{}\", &bounds)?\n",
+        hex(document.as_bytes())
+    ));
+    expected.push(document);
+    for optimize in [false, true] {
+        assert_eq!(
+            output_with_optimization(&program(&body), optimize),
+            expected.join("\n")
+        );
+    }
+}
+
+#[test]
 fn input_may_be_split_between_any_two_bytes() {
     let document = " {\"k\\u00e9\\ud83d\\ude00\\\\\":[-1.25e+10,0,true,false,null,\"\u{e9}\u{20ac}\u{1f600}\\n\",{}],\"\":[[]]} ";
     native(

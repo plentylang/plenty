@@ -312,20 +312,6 @@ def push_scalar(target: &mut Bytes, code: i64) -> Result[(), JsonFault]:
     push_byte(target, 128 | (code & 63))
 
 # The bytes in [low, high) other than a quotation mark and a reverse solidus.
-def byte_set(low: i64, high: i64, target: &mut Bytes) -> Result[(), JsonFault]:
-    for value in range(low, high):
-        if value != 34 and value != 92:
-            push_byte(target, value)?
-    Ok(())
-
-# String content that is copied unchanged: ASCII from space upward, less the
-# two bytes that end the run.
-def plain_bytes() -> Result[Bytes, JsonFault]:
-    mut set = reserved(std.bytes.with_capacity(96))?
-    byte_set(32, 128, &mut set)?
-    Ok(set)
-
-# The bytes an encoded string must escape.
 # The first index in [start, stop) that `found` located, or `stop`.
 def run_end(found: Option[i64], stop: i64) -> i64:
     match found:
@@ -367,7 +353,6 @@ pub class Decoder:
     _token_column: i64
     _stack: Bytes
     _scratch: Bytes
-    _plain: Bytes
     _expect: i64
     _mode: i64
     _is_key: bool
@@ -641,7 +626,9 @@ pub class Decoder:
         # Plain content: one scan and one copy for the whole run. Each byte is
         # one column, and none is a line feed.
         available = self._window.len()
-        stop = run_end(self._window.find_not_in(&self._plain, self._at, available), available)
+        # ASCII space through DEL, except double quote and backslash.
+        plain = b" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7f"
+        stop = run_end(self._window.find_not_in(plain, self._at, available), available)
         # find_not_in returns a position in [_at, available].
         count = unchecked:
             stop - self._at
@@ -791,8 +778,7 @@ pub def decoder(bounds: &Limits) -> Result[Decoder, JsonError]:
     window = unplaced(reserved(std.bytes.empty()))?
     stack = unplaced(reserved(std.bytes.empty()))?
     scratch = unplaced(reserved(std.bytes.empty()))?
-    plain = unplaced(plain_bytes())?
-    Ok(Decoder(window, 0, 0, False, False, 0, 1, 1, 0, 1, 1, stack, scratch, plain, expect_value, mode_none, False, 0, 0, 0, 0, 0, 0, 0, 0, 0, bounds.max_depth.get(), bounds.max_input.get()))
+    Ok(Decoder(window, 0, 0, False, False, 0, 1, 1, 0, 1, 1, stack, scratch, expect_value, mode_none, False, 0, 0, 0, 0, 0, 0, 0, 0, 0, bounds.max_depth.get(), bounds.max_input.get()))
 
 def is_pending(event: &Event) -> bool:
     match event:
