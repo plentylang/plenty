@@ -3,6 +3,7 @@
 Delivery history and retired backlog entries live here, separate from the
 [backlog](backlog.md), which is the single maintained list of future work.
 
+- [Bigint recursive multiplication workspace](completed-work/libraries.md#bigint-recursive-multiplication-workspace-issue-987).
 - [Standard-library decimal core](completed-work/libraries.md#standard-library-decimal-core-issue-1023).
 - [Bounded decimal core prototype](completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020).
 - [Buffered delimiter reads after refused growth](completed-work/language-and-tooling.md#buffered-delimiter-reads-after-refused-growth).

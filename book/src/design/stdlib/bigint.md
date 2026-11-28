@@ -100,7 +100,11 @@ transform's limb limit.
 Karatsuba and Toom-3 borrow operand limb views and write
 their low and high products (the evaluations at 0 and infinity) directly into
 disjoint regions of the final output, avoiding two owned recursive product
-arrays. Evaluation and interpolation scratch remains fallibly allocated.
+arrays. Each recursive product tree allocates one fallible workspace for
+Karatsuba and Toom-3. A node uses part of it for evaluation and
+interpolation and lends the rest to each child in turn. The workspace uses
+at most five limbs per limb of the longer operand. Transform kernels manage
+their own buffers.
 
 The public multiplication operator borrows the stored limbs and uses a
 single-limb loop when one operand is an inline integer. On Linux x86-64
@@ -222,7 +226,7 @@ numeric carry bit, not a mode selection.
   Algorithm 4, provides the two-word by one-word reciprocal division method.
 - [Malachite 0.14.0](https://docs.rs/crate/malachite-nz/0.14.0) informed
   bit-length sizing, direct bit packing and extraction, fractional digit
-  extraction, recursive rendering scratch reuse, radix-power squaring,
+  extraction, scratch reuse in recursive rendering and multiplication, radix-power squaring,
   cache-blocked vector multiplication, short-quotient division, and Barrett
   division with Newton reciprocals, cyclic corrections and equal-width blocks.
   This is an independent Plenty implementation.
