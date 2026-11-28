@@ -41,6 +41,7 @@ impl Budgets {
         protected: &HashSet<String>,
         box_releasers: &[(Ty, FuncId)],
         providers: ProviderEffects,
+        system_provider_only: bool,
     ) {
         if protected.is_empty() {
             return;
@@ -66,6 +67,7 @@ impl Budgets {
         for (name, body) in bodies {
             let function = &functions[name];
             let mut graph = Graph::new(functions, box_releasers, &targets, providers);
+            graph.system_provider_only = system_provider_only;
             graph.body(body);
             // Ownership cleanup can call native destructor adapters without an
             // explicit Call op. Include even conservative possible releases.
@@ -198,6 +200,7 @@ struct Graph<'a> {
     targets: &'a HashMap<String, Vec<String>>,
     edges: Vec<Edge>,
     providers: ProviderEffects,
+    system_provider_only: bool,
     arguments: u64,
     unknown: bool,
     released: HashSet<(u8, Arc<str>)>,
@@ -215,6 +218,7 @@ impl<'a> Graph<'a> {
             box_releasers,
             targets,
             providers,
+            system_provider_only: false,
             edges: Vec::new(),
             arguments: 0,
             unknown: false,
@@ -303,6 +307,19 @@ impl<'a> Graph<'a> {
                         _ => self.unknown = true,
                     }
                 }
+                // Without any emitted registration adapter the only retained
+                // allocator is the native system handle. These specific ops
+                // have no edge back into Plenty in that closed world.
+                Op::Thread(crate::threading::ThreadOp::AllocatorUse) => {} // Static effect marker; emits no code.
+                Op::ForeignCall { .. }
+                    if self.system_provider_only
+                        && matches!(
+                            crate::foreign::allocator_opcode(op),
+                            Some(
+                                crate::collection_opcodes::ALLOCATOR_SQLITE_TEXT
+                                    | crate::collection_opcodes::ALLOCATOR_RELEASE
+                            )
+                        ) => {}
                 Op::BoxedCallableCall(..)
                 | Op::ProtocolBoxCall(..)
                 | Op::Next(_)
@@ -668,6 +685,43 @@ mod tests {
         let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
         graph.body(&[Op::CallIndirect(callable)]);
         assert!(graph.unknown);
+    }
+
+    #[test]
+    fn selected_sqlite_text_and_handle_release_require_system_only_for_a_known_budget() {
+        use crate::collection_opcodes::{ALLOCATOR_RELEASE, ALLOCATOR_SQLITE_TEXT};
+        use crate::foreign::{Declaration, Intrinsic, Target};
+
+        let functions = HashMap::default();
+        let targets = HashMap::default();
+        for opcode in [ALLOCATOR_SQLITE_TEXT, ALLOCATOR_RELEASE] {
+            // Exercise the intrinsic alone, without a rejection bridge that
+            // could independently make the checked segment unbudgetable.
+            let op = Op::ForeignCall {
+                declaration: Declaration {
+                    target: Target::Intrinsic(Arc::new(Intrinsic::Allocator {
+                        opcode,
+                        descriptor: None,
+                    })),
+                    arguments: vec![],
+                    thread_safe: true,
+                    host_callback: false,
+                },
+                sig: Arc::new(FnSig {
+                    inputs: vec![],
+                    outputs: vec![],
+                }),
+            };
+            for system_only in [false, true] {
+                let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+                graph.system_provider_only = system_only;
+                graph.body(std::slice::from_ref(&op));
+                assert_eq!(
+                    graph.unknown, !system_only,
+                    "opcode {opcode}, system_only={system_only}"
+                );
+            }
+        }
     }
 
     #[test]

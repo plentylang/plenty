@@ -153,7 +153,7 @@ refuse each independently on row six. Check list contents, cleanup, cursor
 position, retry without duplicates and deliberate discard. Retain a result
 past statement destruction. Test a fetch failure separately. Check that the
 ordinary path introduces no retained-provider effect and that selected paths
-preserve the existing actor/arena exclusions. In a prototype, calling selected allocation directly from a checked serial field decoder returned `Fault.StackLimit` before provider entry: the callback segment had no certified stack bound. A configured reader must resolve that boundary, not disable the guard.
+preserve the existing actor/arena exclusions. In a prototype, calling selected allocation directly from a checked serial field decoder returned `Fault.StackLimit` before provider entry: the callback segment had no certified stack bound. A [system-only TEXT field read](../design/stdlib/serial.md) now has a budget. For a compiled provider, the rejection bridge itself can release text in a `Fault` variant, so certifying allocation alone is insufficient. A configured reader must resolve both boundaries, not disable the guard.
 
 Before standardizing
 a driver interface, show that a second producer can implement the same

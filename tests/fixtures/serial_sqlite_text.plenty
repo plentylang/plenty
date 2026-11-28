@@ -1,0 +1,73 @@
+import std.alloc as alloc
+import std.serial as serial
+import std.db.sqlite as sql
+
+@serial
+class Row:
+    name: str
+
+pub class Source:
+    stmt: sql.Statement
+    pool: alloc.Allocator
+    visited: bool
+
+    pub def text(self: &mut Source) -> Result[str, serial.Fault]:
+        match self.stmt.text_in(0, &self.pool):
+            case Ok(s):
+                Ok(s)
+            case Err(_):
+                Err(serial.Fault.Unrepresentable)
+
+    pub def start_object(self: &mut Source) -> Result[(), serial.Fault]:
+        Ok(())
+
+    pub def next_key(self: &mut Source) -> Result[Option[str], serial.Fault]:
+        if self.visited:
+            return Ok(Nothing)
+        self.visited = True
+        Ok(Some("name"))
+
+    pub def reject(self, fault: serial.Fault) -> serial.Fault:
+        fault
+
+    pub def allocation(self, cause: AllocError) -> serial.Fault:
+        serial.Fault.Unrepresentable
+
+    pub def variant(self: &mut Source) -> Result[(str, bool), serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def null(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def boolean(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def integer(self: &mut Source) -> Result[i64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def unsigned(self: &mut Source) -> Result[u64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def decimal(self: &mut Source) -> Result[f64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def start_array(self: &mut Source) -> Result[(), serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def next_element(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def unknown_key(self: &mut Source, name: &str) -> Result[(), serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+def main() -> Result[(), IoError | sql.DbError]:
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'café with milk' AS name")?
+    stmt.step()?
+    mut source = Source(stmt, alloc.system(), False)
+    match serial.decode[Row, serial.Fault, Source](&mut source):
+        case Ok(row):
+            print(row.name)?
+        case Err(e):
+            print(str.repr(e.cause).unwrap())?
+    Ok(())

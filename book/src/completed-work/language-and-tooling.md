@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Checked system-only SQLite TEXT reads
+
+A [checked decoder](../design/stdlib/serial.md) can now construct a non-inline SQLite TEXT field with a retained system handle when the emitted program has no compiled provider adapters. The compiler skips a code-free allocator use marker and recognizes the native-only TEXT read and handle release. It still rejects unbounded compiled provider cleanup on the fault-reporting path.
+
 ### SQLite row publication retry
 
 A [typed reader](../design/stdlib/sqlite-rows.md) collecting into a prepopulated selected list preserves five completed appends when its destination refuses growth on the sixth row. A same-reader retry publishes that row exactly once. A later SQLite step error terminates the reader without losing completed rows. This tests the destination's allocator, not a configured field allocator.
