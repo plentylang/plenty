@@ -1,6 +1,6 @@
 # Choosing storage for library results
 
-**Partially implemented:** [SQLite row collection](../design/stdlib/sqlite-rows.md) supports ordinary results (including native BLOB fields) and existing destination lists; configured field allocation remains proposed. Choose storage where a value is constructed.
+**Partially implemented:** [SQLite row collection](../design/stdlib/sqlite-rows.md) supports ordinary results (including native BLOB fields) and existing destination lists; [explicit TEXT column reads](../design/stdlib/sqlite.md) also support selected storage. Configured reader allocation remains proposed. Choose storage where a value is constructed.
 A reader can be configured to produce fresh values on a particular allocator;
 a caller that already owns a destination can pass it for reuse. Neither choice
 sets an allocator for the whole operation. This is an API design convention,
@@ -153,7 +153,9 @@ refuse each independently on row six. Check list contents, cleanup, cursor
 position, retry without duplicates and deliberate discard. Retain a result
 past statement destruction. Test a fetch failure separately. Check that the
 ordinary path introduces no retained-provider effect and that selected paths
-preserve the existing actor/arena exclusions. Before standardizing
+preserve the existing actor/arena exclusions. In a prototype, calling selected allocation directly from a checked serial field decoder returned `Fault.StackLimit` before provider entry: the callback segment had no certified stack bound. A configured reader must resolve that boundary, not disable the guard.
+
+Before standardizing
 a driver interface, show that a second producer can implement the same
 ownership and progress rules without hiding a full-result copy or pretending
 it can retry a lost row.

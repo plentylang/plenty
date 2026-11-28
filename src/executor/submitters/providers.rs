@@ -81,6 +81,7 @@ impl Callbacks {
                     || has(ALLOCATOR_TEXT_STRIP)
                     || has(ALLOCATOR_TEXT_CASE)
                     || has(ALLOCATOR_TEXT_QUOTE)
+                    || has(ALLOCATOR_SQLITE_TEXT)
                     || has(ALLOCATOR_FIELD_REPR)
                     || split
             }
@@ -126,6 +127,7 @@ impl Callbacks {
                     ALLOCATOR_BLOCK_RELEASE => release = true,
                     ALLOCATOR_LIST
                     | ALLOCATOR_BLOCK
+                    | ALLOCATOR_SQLITE_TEXT
                     | ALLOCATOR_REGISTER..=ALLOCATOR_FIELD_REPR => {
                         alloc = true;
                         release = true;

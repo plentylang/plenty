@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### SQLite selected text column reads
+
+[`Statement.text_in`](../design/stdlib/sqlite.md) constructs independent text in the selected allocator; validation, refusal, same-row retry and owner lifetime are tested. Ordinary statement use retains its existing effects.
+
 ### SQLite BLOB destination reuse
 
 [Statement.blob_append](../design/stdlib/sqlite.md) copies the current BLOB into caller storage. Counting-provider coverage distinguishes refused growth, same-row retry and capacity reuse.

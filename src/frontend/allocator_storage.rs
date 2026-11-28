@@ -94,6 +94,7 @@ pub(super) fn named(name: &str) -> bool {
             | "__allocator_text_quote"
             | "__allocator_text_strip"
             | "__allocator_text_repeat"
+            | "__allocator_sqlite_text"
             | "__allocator_text_finish"
             | "__allocator_text_join"
             | "__allocator_text_concat"

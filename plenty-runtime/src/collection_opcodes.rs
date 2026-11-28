@@ -61,6 +61,7 @@ pub const ALLOCATOR_INTO_VALUES: i64 = 681;
 /// Handle, borrowed field (reference or view), allocator reference, optional hook error cell.
 /// Both the render buffer and any non-inline temporary text use this handle.
 pub const ALLOCATOR_FIELD_REPR: i64 = 682;
+pub const ALLOCATOR_SQLITE_TEXT: i64 = 685;
 
 pub const SET_IS_SUBSET: i64 = 62;
 pub const SET_IS_SUPERSET: i64 = 63;

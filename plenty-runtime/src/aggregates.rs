@@ -3587,7 +3587,7 @@ operation_entries! {
 #[cfg(plenty_runtime_sqlite)]
 operation_entries! {
     440 441 442 443 444 445 446 447 448 449 450 451 452 453 454 455 456 457 458 459
-    460 461 462 463 464 465 466 467 468 469 683 684
+    460 461 462 463 464 465 466 467 468 469 683 684 685
 }
 
 /// Read only the words the compiler initializes for this opcode. The fixed
@@ -3645,6 +3645,7 @@ pub(crate) unsafe fn operation(
                 | ALLOCATOR_TEXT_CASE
                 | ALLOCATOR_TEXT_QUOTE
                 | ALLOCATOR_FIELD_REPR
+                | ALLOCATOR_SQLITE_TEXT
                 | ALLOCATOR_TEXT_SPLIT
                 | ALLOCATOR_TEXT_SPLIT_WHITESPACE
                 | ALLOCATOR_TEXT_SPLITLINES
@@ -3653,7 +3654,7 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
-        if matches!(op, 300..350 | 440..500 | 683..=684) {
+        if matches!(op, 300..350 | 440..500 | 683..=685) {
             let operands = read_operands::<4>(op, args);
             out.write(match op {
                 300..308 => crypto::call(op, operands),
@@ -3661,7 +3662,7 @@ pub(crate) unsafe fn operation(
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),
                 #[cfg(plenty_runtime_sqlite)]
-                440..470 | 683..=684 => sqlite::call(op, operands),
+                440..470 | 683..=685 => sqlite::call(op, operands),
                 470..500 => tls::call(op, operands),
                 _ => crate::fail("invalid runtime operation"),
             });
@@ -3917,6 +3918,10 @@ pub(crate) unsafe fn collection_at(
             // inspect a descriptor/operand if a host uses the wrong entry.
             crate::allocator::bindings::require_supported_context();
             crate::fail("selected slice requires five operands");
+        }
+        if op == ALLOCATOR_SQLITE_TEXT {
+            crate::allocator::bindings::require_supported_context();
+            crate::fail("selected SQLite text requires the SQLite operation entry");
         }
         if matches!(op, ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR) {
             crate::allocator::bindings::require_supported_context();
