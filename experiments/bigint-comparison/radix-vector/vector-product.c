@@ -10,7 +10,7 @@
 typedef __uint128_t u128;
 typedef __m256d Vec;
 enum { MAX_PRIMES = 6, MAX_WORDS = 6, TRUNCATION_BLOCK = 256 };
-typedef enum { FLAT, BLOCKED, PACKED, TRUNCATED } Mode;
+typedef enum { FLAT, BLOCKED, PACKED, TRUNCATED, ADAPTIVE } Mode;
 
 typedef struct {
     uint64_t modulus;
@@ -18,20 +18,16 @@ typedef struct {
 } Prime;
 
 static const Prime primes[MAX_PRIMES] = {
-    {1125844072267777, 5},
-    /* Each witness verifies a Proth prime. */
-    {1125818302464001, 7},
-    {1125809712529409, 3},
-    {1125629323902977, 3},
-    {1125122517762049, 17},
-    {1124907769397249, 3},
+#define VECTOR_PRIME(p, witness) {p, witness},
+#include "vector-primes.inc"
+#undef VECTOR_PRIME
 };
 
 typedef struct {
     uint64_t p;
     double reciprocal;
-    double *forward;
-    double *inverse;
+    const double *forward;
+    const double *inverse;
     double imag;
     double inv_length;
     double radix64;
@@ -52,6 +48,7 @@ typedef struct {
     double inverse[MAX_PRIMES][MAX_PRIMES];
     double *residues;
     double *right;
+    double *root_storage;
 } Plan;
 
 static uint64_t power(uint64_t value, uint64_t exponent, uint64_t prime) {
@@ -72,33 +69,59 @@ static size_t ceil_pow2(size_t n) {
 
 static unsigned log2_pow2(size_t n) { return __builtin_ctzll(n); }
 
-static Profile select_profile(size_t a, size_t b) {
-    static const struct {
-        unsigned count, bits;
-    } options[] = {
-        {4, 80},  {4, 84},  {4, 88},  {4, 92},  {5, 108},
-        {5, 112}, {5, 116}, {6, 132}, {6, 136}, {6, 140},
-    };
+static size_t round_up(size_t size, size_t block) {
+    return (size + block - 1) & ~(block - 1);
+}
+
+static const struct {
+    unsigned count, bits;
+} packing_options[] = {
+    {4, 80},  {4, 84},  {4, 88},  {4, 92},  {5, 108},
+    {5, 112}, {5, 116}, {6, 132}, {6, 136}, {6, 140},
+};
+
+enum { PACKING_OPTIONS = sizeof(packing_options) / sizeof(*packing_options) };
+
+static Profile packing_profile(size_t a, size_t b, size_t option, bool tight_bound) {
+    unsigned bits = packing_options[option].bits, count = packing_options[option].count;
+    size_t na = (64 * a + bits - 1) / bits;
+    size_t nb = (64 * b + bits - 1) / bits;
+    size_t short_len = na < nb ? na : nb;
+    // Each prime exceeds (15/16)*2^50 and (15/16)^6 > 1/2.
+    // The earlier bound used only p > 2^49 for each prime.
+    unsigned capacity = tight_bound ? 50 * count - 1 : 49 * count;
+    if (capacity < 2 * bits + log2_pow2(ceil_pow2(short_len)))
+        return (Profile){0};
+    size_t n = ceil_pow2(na + nb - 1);
+    if (n > (UINT64_C(1) << 32))
+        return (Profile){0};
+    return (Profile){n < 4 ? 4 : n, na, nb, bits, count};
+}
+
+static size_t transform_points(Profile profile, Mode mode) {
+    if (mode >= TRUNCATED && profile.n >= TRUNCATION_BLOCK)
+        return round_up(profile.na + profile.nb - 1, TRUNCATION_BLOCK);
+    return profile.n;
+}
+
+static Profile select_profile(size_t a, size_t b, Mode mode, unsigned forced_bits,
+                              bool tight_bound) {
     Profile best = {0};
-    size_t best_cost = SIZE_MAX;
-    for (size_t i = 0; i < sizeof(options) / sizeof(*options); ++i) {
-        unsigned bits = options[i].bits, count = options[i].count;
-        size_t na = (64 * a + bits - 1) / bits;
-        size_t nb = (64 * b + bits - 1) / bits;
-        size_t short_len = na < nb ? na : nb;
-        // Each prime exceeds 2^49. This bounds all integer coefficients.
-        if (49 * count < 2 * bits + log2_pow2(ceil_pow2(short_len)))
+    uint64_t best_cost = UINT64_MAX;
+    for (size_t i = 0; i < PACKING_OPTIONS; i++) {
+        Profile profile = packing_profile(a, b, i, tight_bound);
+        if (!profile.n || (forced_bits && profile.bits != forced_bits))
             continue;
-        size_t n = ceil_pow2(na + nb - 1);
-        if (n < 4)
-            n = 4;
-        size_t cost = count * n * log2_pow2(n);
-        if (cost < best_cost || (cost == best_cost && bits > best.bits)) {
-            best = (Profile){n, na, nb, bits, count};
+        size_t points = mode == ADAPTIVE ? transform_points(profile, mode) : profile.n;
+        uint64_t cost = profile.count * log2_pow2(profile.n) * points;
+        // Approximate Malachite's occupancy discount in fixed point.
+        if (mode == ADAPTIVE)
+            cost *= 1024 - 256 * points / profile.n;
+        if (cost < best_cost || (cost == best_cost && profile.bits > best.bits)) {
+            best = profile;
             best_cost = cost;
         }
     }
-    assert(best.n && best.n <= (1ULL << 32));
     return best;
 }
 
@@ -110,33 +133,55 @@ static void *allocate(size_t count, size_t size) {
 
 static void fill_roots(double *table, size_t count, uint64_t root, const Field *f);
 
-static Plan make_plan(size_t a, size_t b, Mode mode) {
-    Plan plan = {.profile = select_profile(a, b)};
+#ifdef VECTOR_ROOTS_HEADER
+#include VECTOR_ROOTS_HEADER
+#endif
+
+static Plan make_plan(Profile profile, Mode mode, bool dynamic_roots) {
+    Plan plan = {.profile = profile};
     size_t n = plan.profile.n;
     plan.residues = allocate(plan.profile.count * n, sizeof(double));
     plan.right = allocate((mode >= PACKED ? plan.profile.count : 1) * n, sizeof(double));
+    bool use_static = false;
+#ifdef VECTOR_ROOTS_HEADER
+    use_static = !dynamic_roots && n <= VECTOR_ROOT_LIMIT;
+#else
+    (void)dynamic_roots;
+#endif
+    if (!use_static)
+        plan.root_storage = allocate(2 * plan.profile.count * (n - 1), sizeof(double));
     for (unsigned i = 0; i < plan.profile.count; i++) {
         uint64_t p = primes[i].modulus;
         uint64_t g = primes[i].witness;
         // Proth's theorem proves primality and this witness supplies
         // a full-order root for each transform length.
-        assert((p & UINT64_C(0xffffffff)) == 1 && p > (1ULL << 49) && p < (1ULL << 50));
+        assert((p & UINT64_C(0xffffffff)) == 1 && p > (15ULL << 46) && p < (1ULL << 50));
         assert(power(g, (p - 1) / 2, p) == p - 1);
         Field *f = &plan.fields[i];
         f->p = p;
         f->reciprocal = 1.0 / p;
-        f->forward = allocate(n - 1, sizeof(double));
-        f->inverse = allocate(n - 1, sizeof(double));
         f->imag = power(g, (p - 1) / 4, p);
         f->inv_length = power(n, p - 2, p);
         f->radix64 = (UINT64_MAX % p + 1) % p;
         if (mode >= PACKED)
             f->radix96 = power(2, 96, p);
-        for (size_t h = 1; h < n; h *= 2) {
-            uint64_t w = power(g, (p - 1) / (2 * h), p);
-            uint64_t winv = power(w, p - 2, p);
-            fill_roots(f->forward + h - 1, h, w, f);
-            fill_roots(f->inverse + h - 1, h, winv, f);
+#ifdef VECTOR_ROOTS_HEADER
+        if (use_static) {
+            f->forward = vector_roots[i][0];
+            f->inverse = vector_roots[i][1];
+        } else
+#endif
+        {
+            double *forward = plan.root_storage + 2 * i * (n - 1);
+            double *inverse = forward + n - 1;
+            f->forward = forward;
+            f->inverse = inverse;
+            for (size_t h = 1; h < n; h *= 2) {
+                uint64_t w = power(g, (p - 1) / (2 * h), p);
+                uint64_t winv = power(w, p - 2, p);
+                fill_roots(forward + h - 1, h, w, f);
+                fill_roots(inverse + h - 1, h, winv, f);
+            }
         }
         for (unsigned j = 0; j < i; j++)
             plan.inverse[i][j] = power(primes[j].modulus % p, p - 2, p);
@@ -145,10 +190,7 @@ static Plan make_plan(size_t a, size_t b, Mode mode) {
 }
 
 static void free_plan(Plan *plan) {
-    for (unsigned i = 0; i < plan->profile.count; i++) {
-        free(plan->fields[i].forward);
-        free(plan->fields[i].inverse);
-    }
+    free(plan->root_storage);
     free(plan->residues);
     free(plan->right);
 }
@@ -463,10 +505,6 @@ static void pack(const uint64_t *words, size_t len, double *row, size_t count,
     memset(row + count, 0, (profile->n - count) * sizeof(*row));
 }
 
-static size_t round_up(size_t size, size_t block) {
-    return (size + block - 1) & ~(block - 1);
-}
-
 static void pack_rows(const uint64_t *words, size_t len, double *rows, size_t count,
                       const Plan *plan) {
     const Profile *profile = &plan->profile;
@@ -582,8 +620,7 @@ static void product(Plan *plan, const uint64_t *a, size_t na, const uint64_t *b,
                     uint64_t *output, Mode mode) {
     const Profile *profile = &plan->profile;
     size_t n = profile->n;
-    size_t count = mode == TRUNCATED && n >= TRUNCATION_BLOCK
-                       ? round_up(profile->na + profile->nb - 1, TRUNCATION_BLOCK) : n;
+    size_t count = transform_points(*profile, mode);
     void (*transform)(double *, size_t, const Field *, bool) =
         mode == FLAT ? flat_transform : blocked_transform;
     if (mode >= PACKED) {
@@ -649,28 +686,70 @@ static uint64_t *read_numbers(const char *path, size_t *len) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 5 || argc == 6);
-    const char *modes[] = {"flat", "blocked", "packed", "truncated"};
+    assert(argc >= 5);
+    const char *modes[] = {"flat", "blocked", "packed", "truncated", "adaptive"};
     Mode mode = FLAT;
-    while (mode <= TRUNCATED && strcmp(argv[1], modes[mode]))
+    while (mode <= ADAPTIVE && strcmp(argv[1], modes[mode]))
         mode++;
-    assert(mode <= TRUNCATED);
-    size_t na, nb;
-    uint64_t *a = read_numbers(argv[2], &na), *b = read_numbers(argv[3], &nb);
+    assert(mode <= ADAPTIVE);
     unsigned repeats = strtoul(argv[4], NULL, 10);
     assert(repeats);
+    bool exact = false, one_shot = false, dynamic_roots = false, list_profiles = false;
+    bool tight_bound = false;
+    unsigned forced_bits = 0;
+    for (int i = 5; i < argc; i++) {
+        if (!strcmp(argv[i], "exact"))
+            exact = true;
+        else if (!strcmp(argv[i], "--one-shot"))
+            one_shot = true;
+        else if (!strcmp(argv[i], "--dynamic-roots"))
+            dynamic_roots = true;
+        else if (!strcmp(argv[i], "--list-profiles"))
+            list_profiles = true;
+        else if (!strcmp(argv[i], "--tight-bound"))
+            tight_bound = true;
+        else if (!strcmp(argv[i], "--bits") && i + 1 < argc)
+            forced_bits = strtoul(argv[++i], NULL, 10);
+        else {
+            fprintf(stderr, "unknown argument: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    assert(!one_shot || (repeats == 1 && !exact));
+    size_t na, nb;
+    uint64_t *a = read_numbers(argv[2], &na), *b = read_numbers(argv[3], &nb);
+    if (list_profiles) {
+        for (size_t i = 0; i < PACKING_OPTIONS; i++) {
+            Profile profile = packing_profile(na, nb, i, tight_bound);
+            if (profile.n)
+                printf("%u\n", profile.bits);
+        }
+        free(a);
+        free(b);
+        return 0;
+    }
+    uint64_t call_start = now_ns();
+    Profile profile = select_profile(na, nb, mode, forced_bits, tight_bound);
+    if (!profile.n) {
+        fprintf(stderr, "unsupported packing profile\n");
+        free(a);
+        free(b);
+        return 2;
+    }
     uint64_t *output = allocate(na + nb, sizeof(uint64_t));
-    uint64_t now = now_ns();
-    Plan plan = make_plan(na, nb, mode);
-    uint64_t setup = now_ns() - now;
-    now = now_ns();
+    uint64_t start = now_ns();
+    Plan plan = make_plan(profile, mode, dynamic_roots);
+    uint64_t setup = now_ns() - start;
+    const char *roots = plan.root_storage ? "dynamic" : "static";
+    start = now_ns();
     for (unsigned j = 0; j < repeats; j++)
         product(&plan, a, na, b, nb, output, mode);
-    uint64_t elapsed = now_ns() - now;
+    uint64_t elapsed = now_ns() - start;
+    free_plan(&plan);
     size_t significant = na + nb;
     while (significant && !output[significant - 1])
         significant--;
-    if (argc == 6) {
+    if (exact) {
         if (!significant)
             puts("0");
         else {
@@ -679,16 +758,21 @@ int main(int argc, char **argv) {
                 printf("%016lx", output[--significant]);
             puts("");
         }
+        free(output);
     } else {
         unsigned bits = significant
                             ? 64 * (significant - 1) + 64 - __builtin_clzll(output[significant - 1])
                             : 0;
+        free(output);
+        if (one_shot)
+            elapsed = now_ns() - call_start;
         printf("%lu %u\n", elapsed, bits * repeats);
-        fprintf(stderr, "%u primes x %u bits, n=%zu, plan=%lu ns\n", plan.profile.count,
-                plan.profile.bits, plan.profile.n, setup);
+        fprintf(stderr, "%u primes x %u bits, n=%zu, plan=%lu ns", profile.count,
+                profile.bits, profile.n, setup);
+        if (one_shot)
+            fprintf(stderr, ", roots=%s", roots);
+        fputc('\n', stderr);
     }
-    free_plan(&plan);
-    free(output);
     free(a);
     free(b);
 }

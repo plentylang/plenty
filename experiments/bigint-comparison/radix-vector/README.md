@@ -148,6 +148,84 @@ the plan, including dense, sparse, all-one and unequal operands.
 Clang AddressSanitizer and UndefinedBehaviorSanitizer were enabled.
 Leak detection was disabled for the sandbox run.
 
+## Single-call latency with read-only twiddles
+
+Malachite 0.14.0 creates a local context for each multiply and borrows
+precomputed twiddles from static tables. The prototype now optionally
+generates exact forward and inverse stage tables at build time. A
+`2^L`-point table covers every smaller transform because each stage
+starts at the same offset for all lengths. The entries are integers
+below `2^50` and are stored exactly as doubles. Above the build-time
+limit, or with `--dynamic-roots`, the prototype generates the tables
+in one owned buffer. The static data takes 3 MiB at `L=15` and 6 MiB
+at `L=16`. [Pinned Malachite source](https://docs.rs/crate/malachite-nz/0.14.0)
+
+The original selector scores a profile by prime count times padded
+length times transform depth. The adaptive score uses the number
+of points rounded to a 256-point block and applies Malachite's
+occupancy discount `1 - points / (4 * length)`. Both selectors also
+support an optional tighter coefficient bound. Each of the six
+primes exceeds `(15/16) * 2^50`. Because `(15/16)^6 > 1/2`,
+the product of the first `s` primes exceeds `2^(50*s - 1)`.
+A profile qualifies when
+`2*w + ceil(log2(min(na, nb))) <= 50*s - 1`. This makes some
+wider profiles available while keeping each integer convolution
+coefficient below the CRT modulus.
+
+The single-call driver starts a process for each sample and times one
+multiplication in that process. The timed region includes profile
+selection, output and workspace allocation, table setup, the
+product, the bit-length checksum and cleanup. Operand parsing and
+process startup are outside the timer. File-backed table pages may
+already be in the OS page cache. The driver verifies each forced
+profile against the full Python product before collecting timings.
+
+These are elapsed milliseconds on the Ryzen 7 7840HS. The first sweep
+tested 36 shapes with 11 pinned and interleaved batches on CPU 12 and
+a 6 MiB table. The repeat tested 21 shapes with 15 batches on CPU 4
+and a 3 MiB table. Both used optimized GCC 16.2.1 builds and the existing
+optimized Plenty and Malachite 0.14.0 comparators. Static and dynamic
+results use the same prototype binary and the original packing score.
+
+| Operand bits | Ratio | Sweep | Plenty | Dynamic | Static | Static, tight bound and adaptive score | Malachite |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 524,288 | 1:1 | Repeat | 8.133 | 1.915 | 1.343 | 1.346 | 1.534 |
+| 577,536 | 1:1 | Repeat | 10.037 | 2.295 | 1.652 | 1.582 | 1.871 |
+| 720,960 | 1:1 | Repeat | 10.879 | 2.715 | 1.885 | 1.716 | 1.939 |
+| 770,048 | 2:1 | Repeat | 13.683 | 2.900 | 2.099 | 1.955 | 2.355 |
+| 1,048,576 | 1:1 | Repeat | 14.940 | 3.439 | 2.458 | 2.486 | 2.345 |
+| 1,048,576 | 3:1 | Repeat | 14.513 | 2.259 | 1.635 | 1.659 | 1.954 |
+| 3,145,728 | 1:1 | First | 75.990 | 13.884 | 8.994 | 9.410 | 8.962 |
+| 3,145,728 | 2:1 | First | 42.036 | 9.625 | 6.772 | 6.551 | 6.183 |
+
+For shapes covered by each table, geometric mean latency fell 28% in
+the first sweep and 29% in the repeat. The repeat's 3 MiB table falls
+back to dynamic roots for equal-width products at 3,145,728 bits. There,
+the comparable original-score medians were 11.842 ms with dynamic
+roots and 11.861 ms with the fallback. At 720,960 equal bits, the
+repeat's setup medians were 0.727 ms with dynamic roots and 0.019 ms
+with the table. The overall dynamic, static and tight/adaptive calls
+ranged from 2.550–3.266, 1.802–2.274 and 1.629–3.834 ms respectively.
+
+At 720,960 equal bits the tighter bound permits four primes with
+92-bit coefficients in place of five primes with 116-bit coefficients,
+with the same padded length. That profile reduced the static-table
+median by about 9% in the repeat, using either score. The adaptive
+score alone chose a different profile on five shapes in the first sweep
+and two in the repeat. Its timing at 577,536 equal bits improved in the
+first sweep and regressed in the repeat. Neither score has a clear
+sweep-wide advantage. The geometric mean for the tight bound with
+either score was within 2% of the original selector in both sweeps.
+
+The two table builds each matched 734 exact Python products under
+Clang AddressSanitizer and UndefinedBehaviorSanitizer, with leak
+detection disabled in the sandbox. The checks cover buffer reuse,
+forced wider profiles on all-one limbs, and fallback beyond the
+table limit. This experiment measures unsigned Linux x86-64 products
+on one AVX2/FMA host. It leaves timing in division and radix conversion
+and the choice of a production table footprint and dispatch threshold
+to later work.
+
 ## Rendering workspace trial
 
 The renderer copies the magnitude once and normalizes each dividend in
@@ -243,7 +321,24 @@ python3 -B experiments/bigint-comparison/radix-vector/measure-vector.py \
 python3 -B experiments/bigint-comparison/radix-vector/check-vector.py ./vector-product
 ```
 
+Build the version with read-only tables and run the single-call sweep from
+the prototype directory. Use `--log-length 15` and a different output file
+to measure the smaller table and its runtime fallback.
+
+```sh
+python3 -B generate-roots.py /tmp/vector-roots.h --log-length 16
+cc -std=gnu17 -O3 -mavx2 -mfma -ffp-contract=off -Wall -Wextra -Werror \
+  '-DVECTOR_ROOTS_HEADER="vector-roots.h"' -I /tmp vector-product.c -o /tmp/vector-static
+python3 -B measure-one-shot.py /tmp/vector-one-shot.csv \
+  --plenty /path/to/plenty-bench --malachite /path/to/malachite-bench \
+  --vector /tmp/vector-static --cpu 12 --batches 11 --force-profiles \
+  --bits 65536 262144 293120 524288 577536 720896 720960 770048 786432 \
+         1048576 1572864 3145728 --ratios 1 2 3
+python3 -B check-vector.py /tmp/vector-static
+```
+
 The drivers check timed results and interleave executables after one warmup
 batch. The vector driver checks each full product against Python before
-timing it. Raw measurements are in `target/issue-987-radix-vector/`
-and `target/issue-987-pack-crt/` in the primary checkout.
+timing it. Raw measurements are in `target/issue-987-radix-vector/`,
+`target/issue-987-pack-crt/` and `target/issue-987-vector-tables/` in
+the primary checkout.

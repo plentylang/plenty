@@ -13,6 +13,10 @@ def check(binary):
         131072, 196608, 262144, 393216, 524288, 720960, 786432, 1048576,
         1179648, 1572864, 3145728, 3670080,
     )
+    modes = (
+        ("flat",), ("blocked",), ("packed",), ("truncated",), ("adaptive",),
+        ("adaptive", "--tight-bound"), ("adaptive", "--tight-bound", "--dynamic-roots"),
+    )
     checked = 0
     with tempfile.TemporaryDirectory() as work:
         a_path, b_path = Path(work, "a"), Path(work, "b")
@@ -29,12 +33,26 @@ def check(binary):
                 a_path.write_text(f"{a:x}")
                 b_path.write_text(f"{b:x}")
                 expected = f"{a * b:x}"
-                for mode in ("flat", "blocked", "packed", "truncated"):
+                for mode, *options in modes:
                     actual = subprocess.check_output(
-                        [binary, mode, a_path, b_path, "2", "exact"], text=True
+                        [binary, mode, a_path, b_path, "2", "exact", *options], text=True
                     ).strip()
-                    assert actual == expected, (width, shape, ratio, mode, actual[:64], expected[:64])
+                    assert actual == expected, (width, shape, ratio, mode, options,
+                                                actual[:64], expected[:64])
                     checked += 1
+        # Force profiles that the old conservative CRT bound excludes for these widths.
+        for width, bits in ((720960, 92), (1048576, 116), (3145728, 140)):
+            value = (1 << width) - 1
+            for path in (a_path, b_path):
+                path.write_text(f"{value:x}")
+            expected = f"{value * value:x}"
+            for options in ([], ["--dynamic-roots"]):
+                actual = subprocess.check_output(
+                    [binary, "adaptive", a_path, b_path, "2", "exact", "--tight-bound",
+                     "--bits", str(bits), *options], text=True
+                ).strip()
+                assert actual == expected, (width, bits, options, actual[:64], expected[:64])
+                checked += 1
     print(f"{checked} exact products verified")
 
 

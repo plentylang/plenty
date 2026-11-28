@@ -281,6 +281,17 @@ comparison are recorded in `experiments/bigint-comparison/radix-vector/`.
 Issue #987 remains open for production multiplication and the remaining
 rendering and division latency gap.
 
+### Bigint single-call vector multiplication experiment (issue #987)
+
+The standalone AVX2/FMA prototype can use generated, read-only twiddle tables
+and falls back to runtime generation above the table's supported length.
+The single-call benchmark includes allocations, setup, exact multiplication
+and cleanup. It compares padded-length and truncation-aware profile scoring
+and sweeps the valid profiles, including wider coefficients enabled by a
+tighter CRT bound. The reproduction commands and results are in
+`experiments/bigint-comparison/radix-vector/`. Production dispatch and the
+remaining arithmetic and radix conversion gap stay open in issue #987.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary
