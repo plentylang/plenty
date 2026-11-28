@@ -397,6 +397,64 @@ print(dest.len(), dest.capacity(), dest.get(0), dest.get(2), reader.inner.calls)
 }
 
 #[test]
+fn gzip_finish_retries_only_unaccepted_bytes_after_growth_refusal() {
+    let probes = r#"import std.alloc as alloc
+
+pub class RefuseOnce:
+    root: alloc.Allocator
+    calls: i64
+    pub def allocate(self: &mut RefuseOnce, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        if self.calls == 3:
+            print("refused").unwrap()
+            return Err(AllocError.OutOfMemory)
+        self.root.block(request)
+    pub def release(self: &mut RefuseOnce, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+pub class Sink:
+    out: Bytes
+    flushes: i64
+    pub def write(self: &mut Sink, source: &[u8]) -> Result[i64, StreamError]:
+        if len(source) == 0:
+            return Ok(0)
+        self.out.extend(&source[:1]).map_error(StreamError.Allocation)?
+        Ok(1)
+    pub def flush(self: &mut Sink) -> Result[(), StreamError]:
+        unchecked:
+            self.flushes += 1
+        Ok(())
+"#;
+    let body = program(
+        r#"
+root = alloc.system()
+owner = alloc.allocator(&root, RefuseOnce(root.share(), 0)).unwrap()
+payload = std.bytes.from_text("payload for a recoverable finish")?
+mut baseline = std.compress.compressor(Format.Gzip, Sink(std.bytes.with_capacity(12)?, 0), 6)?
+std.io.write_all(&mut baseline, &payload)?
+baseline.finish()?
+mut writer = std.compress.compressor(Format.Gzip, Sink(owner.bytes_with_capacity(12)?, 0), 6)?
+std.io.write_all(&mut writer, &payload)?
+print("finishing")?
+failed = writer.finish()
+prefix = writer.inner.out.copy()?
+expected_prefix = baseline.inner.out[:12]?
+print(str.repr(failed)?, prefix.len(), writer.inner.flushes, prefix == expected_prefix)?
+writer.finish()?
+print(writer.inner.out == baseline.inner.out, writer.inner.flushes, std.compress.decompress(Format.Gzip, &writer.inner.out, 100)? == payload)?
+"#,
+    );
+    let source = format!("{HEADER}{probes}{}", body.strip_prefix(HEADER).unwrap());
+    for optimize in [false, true] {
+        assert_eq!(
+            output_in_mode(&source, optimize),
+            "finishing\nrefused\nResult[(), std.io.StreamError].Err(std.io.StreamError.Allocation(AllocError.OutOfMemory)) 12 0 True\nTrue 1 True"
+        );
+    }
+}
+
+#[test]
 fn short_and_interrupted_io_preserves_the_stream() {
     native(
         r#"
