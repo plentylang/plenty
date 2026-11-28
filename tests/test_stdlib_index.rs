@@ -119,6 +119,19 @@ fn declarations(module: &str, symbols: &[Symbol]) -> Vec<String> {
         if !member_public {
             continue;
         }
+        let caller;
+        let shown = if symbol.arithmetic {
+            let (signature, result) = shown
+                .rsplit_once(" -> Result[")
+                .expect("standard arithmetic method must declare Result directly");
+            let (success, _) = result
+                .rsplit_once(", OverflowError[")
+                .expect("standard arithmetic method must declare OverflowError directly");
+            caller = format!("{signature} -> {success}  [checked overflow]");
+            &caller
+        } else {
+            shown
+        };
         let variant = symbol.kind == SymbolKind::Variant;
         match lines.last_mut() {
             Some(line) if variant && variants_of == Some(&owner.name) => {
@@ -194,7 +207,9 @@ fn render(rows: &[Row], listings: &[Vec<String>], provided: &[Vec<&str>]) -> Str
          module page. The page states the contracts: ownership, allocation, error\n\
          variants, and limits. `pub` is omitted. Fields, methods, and variants are\n\
          indented under their owner. Summaries come from the\n\
-         [module table](index.md#modules).\n\n\
+         [module table](index.md#modules). Methods marked `[checked overflow]`\n\
+         yield the listed type. A [`checked:` block](../language/03-types/numbers.md#checked-blocks)\n\
+         captures their typed overflow.\n\n\
          <!-- contributors-only -->\n\
          After changing a standard module, regenerate this page with\n\
          `UPDATE_STDLIB_INDEX=1 cargo test --locked --test integration test_stdlib_index::`.\n\
@@ -270,6 +285,18 @@ fn unused_public_enum_methods_are_indexed() {
     assert!(lines.iter().any(|line| line.contains("def wrapping_add(")));
     assert!(lines.iter().any(|line| line.contains("def select[")));
     assert!(!lines.iter().any(|line| line.contains("def selected(")));
+}
+
+#[test]
+fn decimal_arithmetic_shows_call_site_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = analyze("std.decimal", dir.path());
+    assert!(lines.iter().any(|line| line
+        == "    def quantize(self, places: i64, mode: Rounding) -> Decimal  [checked overflow]"));
+    assert!(lines.iter().any(|line| line
+        == "    def div_rem(self, divisor: &NonZero[Decimal], mode: Rounding) -> (Decimal, Decimal)  [checked overflow]"));
+    assert!(lines.iter().any(|line| line
+        == "    def allocate(self, parts: Positive[i64]) -> Result[list[Decimal], AllocError]"));
 }
 
 #[test]

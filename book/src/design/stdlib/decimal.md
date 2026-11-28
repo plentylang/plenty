@@ -45,8 +45,8 @@ Exact operations preserve the stated result scale even when trailing zeros
 push the coefficient over 38 digits. A result outside the representation
 traps at the call site. Within a
 [`checked:` block](../language/03-types/numbers.md#checked-blocks), it returns
-`OverflowError[Decimal]`. The signature index shows the underlying Result
-declarations for these methods. A direct call yields the success value.
+`OverflowError[Decimal]`. The [signature index](signatures.md#stddecimal)
+lists the value yielded by direct calls and marks operations that can overflow.
 
 The error's `wrapped` value truncates excess fractional places toward zero
 to scale 38, then reduces the coefficient magnitude modulo 10<sup>38</sup>.

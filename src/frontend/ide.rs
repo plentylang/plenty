@@ -65,6 +65,8 @@ pub struct Symbol {
     pub kind: SymbolKind,
     pub name: String,
     pub declaration: String,
+    /// The written Result is unpacked at the call site by the arithmetic mode.
+    pub arithmetic: bool,
     pub doc: String,
     pub location: Option<Location>,
     /// A parameter of a callable another module can call, so named arguments
@@ -161,6 +163,7 @@ pub(super) enum Find {
 pub(super) enum Shape {
     /// From the name's keyword to the `:` that ends the header.
     Header,
+    ArithmeticHeader,
     /// The name's line.
     Line,
     /// Given text.
@@ -827,7 +830,11 @@ fn declare_function(key: &str, kind: SymbolKind, name: &str, f: &Function) {
         name,
         &f.at,
         Find::After(short),
-        Shape::Header,
+        if f.output.arithmetic() {
+            Shape::ArithmeticHeader
+        } else {
+            Shape::Header
+        },
         &f.doc,
     );
 }
@@ -911,7 +918,7 @@ fn finish(recorder: Recorder) -> Analysis {
                 }
                 _ => text.clone(),
             },
-            (Shape::Header, Some((a, (_, offset)))) => {
+            (Shape::Header | Shape::ArithmeticHeader, Some((a, (_, offset)))) => {
                 // Show `pub` written before the keyword.
                 let text = &texts[&a.source].1;
                 let start = starts_of_line(&lines[&a.source], *offset);
@@ -936,6 +943,7 @@ fn finish(recorder: Recorder) -> Analysis {
             kind: d.kind,
             name: d.name.clone(),
             declaration,
+            arithmetic: matches!(d.shape, Shape::ArithmeticHeader),
             doc: d.doc.clone(),
             location: found.map(|(_, (location, _))| location),
             exported: exported.contains(&index),
