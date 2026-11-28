@@ -745,9 +745,10 @@ amount = std.json.parse_decimal(b"1.25", &bounds)?
 mut encoder = std.json.encoder(&bounds)?
 print("__test_fail_allocations_after_0__")?
 failed = encoder.exact_decimal(amount)
+retry = encoder.exact_decimal(amount)
 print("__test_restore_allocations__")?
 print(settled(failed)?)?
-print(settled(encoder.exact_decimal(amount))?, encoder.written())?
+print(settled(retry)?, encoder.written())?
 "#,
     );
     for optimize in [false, true] {

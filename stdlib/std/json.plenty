@@ -1196,8 +1196,10 @@ pub class Encoder:
         self.scalar(&text)
 
     def emit_exact_decimal(self: &mut Encoder, value: Decimal) -> Result[(), JsonFault]:
+        self.before_value()?
         text = reserved(value.to_string())?
-        self.scalar(&text)
+        self.raw(&text)?
+        self.after_value()
 
     def emit_number(self: &mut Encoder, text: &strview) -> Result[(), JsonFault]:
         source = text.as_bytes()
