@@ -4,6 +4,8 @@
 # Dialect. Fields are bytes; text is validated only where it is requested.
 # See book/src/design/stdlib/csv.md.
 import std.bytes
+import std.decimal as exact
+from std.decimal import Decimal
 from std.bytes import Bytes, BytesError
 from std.io import StreamError
 
@@ -34,6 +36,7 @@ pub enum CsvError:
     EmptyRecord(i64)
     # Record number and field index.
     InvalidUtf8(i64, i64)
+    InvalidDecimal(i64, i64, ParseError)
     InvalidDialect
     Stopped
     Stream(StreamError)
@@ -237,6 +240,14 @@ pub class Record:
                         Err(CsvError.Allocation(cause))
                     case _:
                         Err(CsvError.InvalidUtf8(self._number, index))
+
+    pub def decimal(self, index: i64) -> Result[Decimal, CsvError]:
+        text = self.text(index)?
+        match exact.parse(&text):
+            case Ok(value):
+                Ok(value)
+            case Err(cause):
+                Err(CsvError.InvalidDecimal(self._number, index, cause))
 
     pub def texts(self) -> Result[list[str], CsvError]:
         mut fields = listed(list[str].new())?
@@ -606,6 +617,11 @@ pub class Writer[W]:
         drop(position_after(self._records, 1)?)
         encoded = value.as_bytes()
         self.field(encoded)
+
+    pub def decimal(self: &mut Writer[W], value: Decimal) -> Result[(), CsvError]:
+        drop(position_after(self._records, 1)?)
+        text = listed(value.to_string())?
+        self.field(text.as_bytes())
 
     def terminate(self: &mut Writer[W]) -> Result[(), CsvError]:
         # A lone empty field would otherwise be an empty line.

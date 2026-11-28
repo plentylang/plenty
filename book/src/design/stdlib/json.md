@@ -236,6 +236,7 @@ takes an exclusive receiver and returns `Result[(), JsonError]`.
 | `null()`, `boolean(value: bool)` | A literal |
 | `integer(value: i64)`, `unsigned(value: u64)` | Decimal digits |
 | `decimal(value: f64)` | The shortest text that parses back to the same value, as `str.from`; non-finite is `NonFiniteNumber` |
+| `exact_decimal(value: Decimal)` | A JSON number with the stored decimal scale |
 | `number(text: &strview)` | The text unchanged, after checking the number grammar |
 | `text(value: &str)` | A string |
 | `key(name: &str)` | A member name; only valid where an object expects one |
@@ -259,6 +260,42 @@ duplicates.
 writes every pending byte with `std.io.write_all` and keeps the buffer's
 capacity. It does not flush. If the writer fails, the bytes it accepted are
 removed and the rest stay pending.
+
+## Exact decimal numbers
+
+`parse_decimal(source: &[u8], bounds: &Limits)` and
+`read_decimal(reader: &mut R, bounds: &Limits)` return
+`Result[Decimal, JsonError]`. Each reads one complete JSON document
+containing a number. `read_decimal` borrows a `std.io.Reader` and checks
+through EOF. To read a decimal inside an array or object, call
+`exact_decimal()` on the `CodecDecoder` returned by `codec_decoder`.
+
+The decoder checks the JSON grammar and input budget before converting the
+number text with [`std.decimal.parse`](decimal.md). A different JSON value
+kind produces `Serialization(KindMismatch)`. A coefficient or scale outside
+the Decimal range produces `Serialization(OutOfRange)` at the token start.
+The usual JSON syntax, stream, and allocation errors still apply.
+
+`Encoder.exact_decimal(value)` copies the small `Decimal` and writes its
+plain decimal spelling as a number token. It preserves trailing zeroes and
+uses the normal JSON output limit, state checks, and allocation errors.
+The `Json` tree still stores numbers as `i64` or `f64`.
+
+```plenty
+import std.json as json
+from std.bytes import BytesError
+
+def main() -> Result[(), json.JsonError | BytesError | IoError]:
+    bounds = json.limits()
+    amount = json.parse_decimal(b"9007199254740993.20", &bounds)?
+    mut output = json.encoder(&bounds)?
+    output.exact_decimal(amount)?
+    print(output.take()?.to_text()?)?
+    Ok(())
+```
+```output
+9007199254740993.20
+```
 
 ## Value tree
 

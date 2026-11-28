@@ -598,6 +598,91 @@ Result[list[str], std.csv.CsvError].Err(std.csv.CsvError.InvalidUtf8(1, 1))
 }
 
 #[test]
+fn exact_decimal_fields_respect_csv_quoting_and_parse_errors() {
+    let source = program(
+        r#"
+mut dialect = loose()
+dialect.delimiter = 46u8
+dialect.max_field = 40
+mut out = std.csv.writer(std.io.cursor(std.bytes.empty()?), &dialect)?
+out.text("total")?
+too_long = std.decimal.parse("-1e-38")?
+match out.decimal(too_long):
+    case Err(CsvError.Rejected(std.csv.Fault.FieldTooLong, record, field)):
+        print(record, field)?
+    case _:
+        print("field limit ignored")?
+amount = std.decimal.parse("-123456789012345678901234567890123456.10")?
+out.decimal(amount)?
+out.end_record()?
+print(str.repr(out.inner.data.to_text()?)?)?
+mut input = std.csv.reader(std.io.cursor(out.inner.data), &dialect, 3)?
+mut record = std.csv.record()?
+input.read(&mut record)?
+found = record.decimal(1)?
+print(found.to_string()?, found.parts() == amount.parts())?
+
+raw = std.bytes.from_bytes(b" 1.20e1 ,not-decimal,1e-39,\xff,\n")?
+mut more = std.csv.reader(std.io.cursor(raw), &loose(), 2)?
+more.read(&mut record)?
+print(record.decimal(0)?.to_string()?)?
+for field in range(1, record.len()):
+    match record.decimal(field):
+        case Err(CsvError.InvalidDecimal(row, column, cause)):
+            print(row, column, cause)?
+        case Err(CsvError.InvalidUtf8(row, column)):
+            print(row, column, "UTF-8")?
+        case _:
+            print("unexpected success")?
+"#,
+    );
+    let source = format!("import std.decimal\n{source}");
+    let expected = r#"1 1
+"total.\"-123456789012345678901234567890123456.10\"\r\n"
+-123456789012345678901234567890123456.10 True
+12.0
+1 1 ParseError.Invalid
+1 2 ParseError.OutOfRange
+1 3 UTF-8
+1 4 ParseError.Invalid"#;
+    for optimize in [false, true] {
+        assert_eq!(output_with_optimization(&source, optimize), expected);
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn decimal_field_allocation_errors_keep_writer_state() {
+    let source = format!(
+        "import std.decimal\n{}",
+        program(
+            r#"
+mut out = std.csv.writer(std.io.cursor(std.bytes.empty()?), &loose())?
+out.text("start")?
+amount = std.decimal.of(225, 2)
+print("__test_fail_allocations_after_0__")?
+failed = out.decimal(amount)
+print("__test_restore_allocations__")?
+match failed:
+    case Err(CsvError.Allocation(AllocError.OutOfMemory)):
+        print("allocation failed")?
+    case _:
+        print("unexpected success")?
+out.decimal(amount)?
+out.end_record()?
+print(str.repr(out.inner.data.to_text()?)?)?
+"#,
+        )
+    );
+    for optimize in [false, true] {
+        assert_eq!(
+            output_with_optimization(&source, optimize),
+            "allocation failed\n\"start,2.25\\r\\n\""
+        );
+    }
+}
+
+#[test]
 fn writers_quote_only_what_needs_it() {
     native(
         r#"
@@ -1041,6 +1126,7 @@ from std.bytes import Bytes, BytesError
 from std.io import StreamError
 from std.csv import CsvError, Fault, Position, Dialect, Width, Newline, Quoting
 import std.csv
+from std.decimal import Decimal
 const line_feed: u8 = 10u8
 const carriage_return: u8 = 13u8
 {helpers}

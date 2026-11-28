@@ -3,6 +3,8 @@
 # skipped or repaired. Every size the input controls is bounded by `Limits`.
 # See book/src/design/stdlib/json.md.
 import std.bytes
+import std.decimal as fixed
+from std.decimal import Decimal
 import std.error
 import std.io
 import std.serial
@@ -1193,6 +1195,10 @@ pub class Encoder:
         text = reserved(str.from(value))?
         self.scalar(&text)
 
+    def emit_exact_decimal(self: &mut Encoder, value: Decimal) -> Result[(), JsonFault]:
+        text = reserved(value.to_string())?
+        self.scalar(&text)
+
     def emit_number(self: &mut Encoder, text: &strview) -> Result[(), JsonFault]:
         source = text.as_bytes()
         mut state = 0
@@ -1337,6 +1343,10 @@ pub class Encoder:
         result = self.emit_decimal(value)
         self.settle(result)
 
+    pub def exact_decimal(self: &mut Encoder, value: Decimal) -> Result[(), JsonError]:
+        result = self.emit_exact_decimal(value)
+        self.settle(result)
+
     # A number already in JSON syntax, copied unchanged.
     pub def number(self: &mut Encoder, text: &strview) -> Result[(), JsonError]:
         result = self.emit_number(text)
@@ -1473,6 +1483,37 @@ def event_kind(event: &Event) -> std.serial.Kind:
         case _:
             std.serial.Kind.End
 
+def decimal_event(event: Event, source: &Decoder) -> Result[Decimal, JsonError]:
+    match event:
+        case Event.Number(text):
+            match fixed.parse(&text):
+                case Ok(value):
+                    Ok(value)
+                case Err(_):
+                    Err(source.reject(JsonFault.Serialization(std.serial.Fault.OutOfRange)))
+        case _ as other:
+            Err(source.reject(JsonFault.Serialization(std.serial.Fault.KindMismatch(std.serial.Kind.Number, event_kind(&other)))))
+
+# Parse a complete document containing a single bounded decimal number.
+pub def parse_decimal(source: &[u8], bounds: &Limits) -> Result[Decimal, JsonError]:
+    mut events = decoder(bounds)?
+    events.feed(source)?
+    events.finish()
+    event = events.next()?
+    value = decimal_event(event, &events)?
+    if not is_end(&events.next()?):
+        return Err(events.reject(JsonFault.TrailingData))
+    Ok(value)
+
+# Read the same form through EOF, with the normal streaming input budget.
+pub def read_decimal[R: Reader](reader: &mut R, bounds: &Limits) -> Result[Decimal, JsonError]:
+    mut events = decoder(bounds)?
+    event = read_event(&mut events, reader)?
+    value = decimal_event(event, &events)?
+    if not is_end(&read_event(&mut events, reader)?):
+        return Err(events.reject(JsonFault.TrailingData))
+    Ok(value)
+
 def value_kind(value: &Json) -> std.serial.Kind:
     match value:
         case Json.Null:
@@ -1558,6 +1599,10 @@ pub class CodecDecoder:
                         Err(self.reject(std.serial.Fault.OutOfRange))
             case _ as other:
                 Err(self.reject(std.serial.Fault.KindMismatch(std.serial.Kind.Number, event_kind(&other))))
+
+    pub def exact_decimal(self: &mut CodecDecoder) -> Result[Decimal, JsonError]:
+        event = self.take()?
+        decimal_event(event, &self._source)
 
     pub def variant(self: &mut CodecDecoder) -> Result[(str, bool), JsonError]:
         match self.take()?:

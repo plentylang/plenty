@@ -666,6 +666,99 @@ StartObject Key("a") Number("1") Key("a") Number("2") EndObject
 }
 
 #[test]
+fn exact_decimal_interchange_preserves_digits_and_scale() {
+    let source = program(
+        r#"
+bounds = std.json.limits()
+maximum = std.json.parse_decimal(b"99999999999999999999999999999999999999", &bounds)?
+unit = std.json.parse_decimal(b"-1e-38", &bounds)?
+scaled = std.json.parse_decimal(b" -1.2340e+2 ", &bounds)?
+zero = std.json.parse_decimal(b"-0.000", &bounds)?
+mut encoder = std.json.encoder(&bounds)?
+encoder.start_array()?
+encoder.exact_decimal(maximum)?
+encoder.exact_decimal(unit)?
+encoder.exact_decimal(scaled)?
+encoder.exact_decimal(zero)?
+encoder.decimal(1.5)?
+encoder.end_array()?
+mut sink = std.io.cursor(std.bytes.empty()?)
+std.json.write_pending(&mut encoder, &mut sink)?
+print(sink.data.to_text()?)?
+
+options = std.json.codec_options()
+mut codec = std.json.codec_decoder(&sink.data, &options)?
+codec.start_array()?
+for expected in [maximum, unit, scaled, zero]?:
+    found = codec.next_element()?
+    actual = codec.exact_decimal()?
+    print(found, actual.parts() == expected.parts())?
+print(codec.decimal()?, codec.next_element()?)?
+codec.finish()?
+
+mut stream = Trickle(std.bytes.from_text(" 1.2345678901234567890123456789012345678e-1 \n")?, 0, 1)
+exact = std.json.read_decimal(&mut stream, &bounds)?
+print(exact.to_string()?, exact.scale())?
+
+for text in [" \n1e-39", " \n100000000000000000000000000000000000000", " \n\"1.2\"", "+1", "01", "1 2"]?:
+    match std.json.parse_decimal(text.as_bytes(), &bounds):
+        case Err(error):
+            print(placed(&error)?)?
+        case Ok(value):
+            print("accepted", value.to_string()?)?
+mut limited = std.json.limits()
+limited.max_output = 2
+mut short = std.json.encoder(&limited)?
+print(settled(short.exact_decimal(maximum))?, short.is_complete())?
+limited.max_input = 2
+mut long = Trickle(std.bytes.from_text("1.0")?, 0, 1)
+print(std.json.read_decimal(&mut long, &limited).is_err())?
+"#,
+    );
+    let expected = r#"[99999999999999999999999999999999999999,-0.00000000000000000000000000000000000001,-123.40,0.000,1.5]
+True True
+True True
+True True
+True True
+1.5 False
+0.12345678901234567890123456789012345678 38
+Serialization(std.serial.Fault.OutOfRange) 2 2 1
+Serialization(std.serial.Fault.OutOfRange) 2 2 1
+Serialization(std.serial.Fault.KindMismatch(std.serial.Kind.Number, std.serial.Kind.Text)) 2 2 1
+UnexpectedByte 0 1 1
+InvalidNumber 1 1 2
+TrailingData 2 1 3
+OutputTooLarge 0 0 0 False
+True"#;
+    for optimize in [false, true] {
+        assert_eq!(output_with_optimization(&source, optimize), expected);
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn exact_decimal_encoder_reports_allocation_failure() {
+    let source = program(
+        r#"
+bounds = std.json.limits()
+amount = std.json.parse_decimal(b"1.25", &bounds)?
+mut encoder = std.json.encoder(&bounds)?
+print("__test_fail_allocations_after_0__")?
+failed = encoder.exact_decimal(amount)
+print("__test_restore_allocations__")?
+print(settled(failed)?)?
+print(settled(encoder.exact_decimal(amount))?, encoder.written())?
+"#,
+    );
+    for optimize in [false, true] {
+        assert_eq!(
+            output_with_optimization(&source, optimize),
+            "Allocation(AllocError.OutOfMemory) 0 0 0\nInvalidState 0 0 0 0"
+        );
+    }
+}
+
+#[test]
 fn integers_are_exact_and_floats_are_finite() {
     table(
         &[

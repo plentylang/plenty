@@ -108,6 +108,10 @@ places. A negative value rounded to zero retains its sign unless the spec
 includes `z`. Use the `s` type or the `!s` conversion to apply a text spec to
 the plain display form.
 
+`value.to_string() -> Result[str, AllocError]` returns an owned string with
+the same plain spelling as display, at most 41 ASCII bytes. It preserves
+the stored scale and allocates the resulting text.
+
 Use `quantize` when the rounded amount will be stored or used in arithmetic.
 
 See [Calculate exact decimal amounts](../../tutorial/07-modules/decimal-amounts.md)
@@ -115,6 +119,9 @@ for a worked example.
 
 [Dataframe decimal columns](dataframe-types.md#fixed-point-decimal-columns)
 provide fixed-precision storage and Parquet interchange.
+[JSON](json.md#exact-decimal-numbers) reads and writes exact number tokens.
+[CSV records](csv.md#records) and [writers](csv.md#writing) convert decimal
+fields through text.
 
 ## Acknowledgements
 
