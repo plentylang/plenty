@@ -216,6 +216,14 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 }
 
 #[test]
+fn nested_text_backing_can_reenter_the_same_release_method_on_another_instance() {
+    super::test_std_alloc::assert_stdout(
+        include_str!("fixtures/sqlite_nested_provider.plenty"),
+        "allocate inner\nallocate outer\ncafé with milk\nrelease outer\nrelease inner\nallocate outer\nTrue\n",
+    );
+}
+
+#[test]
 fn checked_sqlite_text_accepts_a_system_only_handle() {
     let source = include_str!("fixtures/serial_sqlite_text.plenty");
     super::test_std_alloc::assert_stdout(source, "café with milk\n");

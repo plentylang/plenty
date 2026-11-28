@@ -41,7 +41,7 @@ impl Budgets {
         protected: &HashSet<String>,
         box_releasers: &[(Ty, FuncId)],
         providers: ProviderEffects,
-        system_provider_only: bool,
+        adapters: &[(Arc<crate::threading::AllocatorProvider>, bool, FuncId)],
     ) {
         if protected.is_empty() {
             return;
@@ -67,7 +67,7 @@ impl Budgets {
         for (name, body) in bodies {
             let function = &functions[name];
             let mut graph = Graph::new(functions, box_releasers, &targets, providers);
-            graph.system_provider_only = system_provider_only;
+            graph.system_provider_only = adapters.is_empty();
             graph.body(body);
             // Ownership cleanup can call native destructor adapters without an
             // explicit Call op. Include even conservative possible releases.
@@ -93,12 +93,42 @@ impl Budgets {
                 self.tail_arguments.insert(adapter, 16);
             }
         }
+        // Register the emitted C entry frames separately from their Plenty
+        // wrappers. Knowing a frame does not prove the origin of a provider's
+        // bootstrap storage or the blocks its release method drops.
+        for (provider, allocate, id) in adapters {
+            let wrapper = &functions[if *allocate {
+                &provider.allocate
+            } else {
+                &provider.release
+            }];
+            self.provider_adapter(
+                *id,
+                wrapper.id,
+                *allocate,
+                crate::tail_abi::layout(&wrapper.sig).inputs.len(),
+            );
+        }
         // These adapters release heap children through the runtime's iterative
         // destruction queue and never call user code (box_release::children).
         for (_, adapter) in box_releasers {
             self.calls.insert(*adapter, Vec::new());
             self.tail_arguments.insert(*adapter, 16);
         }
+    }
+
+    fn provider_adapter(
+        &mut self,
+        adapter: FuncId,
+        wrapper: FuncId,
+        allocate: bool,
+        outgoing: usize,
+    ) {
+        self.calls.insert(adapter, vec![Edge::direct(wrapper)]);
+        self.tail_arguments.insert(
+            adapter,
+            16 * outgoing.max(super::allocator_providers::native_arguments(allocate)) as u64,
+        );
     }
 
     pub(super) fn frame(&mut self, function: FuncId, bytes: Option<u64>) {
@@ -548,6 +578,28 @@ mod tests {
             ),
         ]);
         (budgets, a, b)
+    }
+
+    #[test]
+    fn provider_entries_include_adapter_wrapper_and_argument_space_and_reject_cycles() {
+        for (allocate, outgoing, arg_bytes) in [(true, 2, 64), (false, 5, 80)] {
+            let (mut budgets, wrapper, child) = sample();
+            let adapter = FuncId::from_u32(2);
+            budgets.provider_adapter(adapter, wrapper, allocate, outgoing);
+            let segment = |b: &Budgets| {
+                b.segment(
+                    adapter,
+                    &mut HashSet::default(),
+                    &mut HashMap::default(),
+                    false,
+                )
+            };
+            assert_eq!(segment(&budgets), None);
+            budgets.frame(adapter, Some(80));
+            assert_eq!(segment(&budgets), Some(80 + arg_bytes + 348));
+            budgets.calls.insert(child, vec![Edge::direct(adapter)]);
+            assert_eq!(segment(&budgets), None);
+        }
     }
 
     #[test]

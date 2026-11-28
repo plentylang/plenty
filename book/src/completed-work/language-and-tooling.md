@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Compiled provider entry frames
+
+The [checked serialization](../design/stdlib/serial.md) budget graph now records each native allocation and release entry, the call to its Plenty wrapper, and argument space. Missing frames and unguarded cycles are not finite bounds. A SQLite TEXT test demonstrates nested release through a second instance of the same preallocated provider. No new custom-provider codec path is admitted by frame accounting alone.
+
 ### Checked system-only SQLite TEXT reads
 
 A [checked decoder](../design/stdlib/serial.md) can now construct a non-inline SQLite TEXT field with a retained system handle when the emitted program has no compiled provider adapters. The compiler skips a code-free allocator use marker and recognizes the native-only TEXT read and handle release. It still rejects unbounded compiled provider cleanup on the fault-reporting path.

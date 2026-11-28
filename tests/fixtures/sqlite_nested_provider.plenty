@@ -1,0 +1,25 @@
+import std.alloc as alloc
+import std.db.sqlite as sql
+
+pub class Counted:
+    spare: list[alloc.ByteBlock]
+    label: str
+    pub def allocate(self: &mut Counted, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        print("allocate", self.label).unwrap()
+        self.spare.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Counted, storage: alloc.ByteBlock) -> ():
+        print("release", self.label).unwrap()
+        drop(storage)
+
+def main() -> Result[(), IoError | sql.DbError]:
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'café with milk'")?
+    stmt.step()?
+    root = alloc.system()
+    backing = root.block(&alloc.layout(4096,64).unwrap()).unwrap()
+    inner = alloc.allocator(&root, Counted([backing].unwrap(), "inner")).unwrap()
+    block = inner.block(&alloc.layout(1024,64).unwrap()).unwrap()
+    outer = alloc.allocator(&root, Counted([block].unwrap(), "outer")).unwrap()
+    print(stmt.text_in(0, &outer)?)?
+    print(stmt.text_in(0, &outer).is_err())?
+    Ok(())
