@@ -434,12 +434,33 @@ fn try_build_in(
     scalar_len: u64,
     fill: impl FnOnce(&mut [MaybeUninit<u8>]),
 ) -> Result<*mut Text, AllocError> {
+    match unsafe {
+        try_fill_utf8(allocator, byte_len, scalar_len, |out| {
+            fill(out);
+            Ok::<(), std::convert::Infallible>(())
+        })?
+    } {
+        Ok(text) => Ok(text),
+        Err(impossible) => match impossible {},
+    }
+}
+
+/// The fill must initialize the measured UTF-8 and scalar count on success.
+/// Allocation happens before fill. A failed fill never publishes a Text.
+pub(crate) unsafe fn try_fill_utf8<E>(
+    allocator: Option<&Allocator>,
+    byte_len: u64,
+    scalar_len: u64,
+    fill: impl FnOnce(&mut [MaybeUninit<u8>]) -> Result<(), E>,
+) -> Result<Result<*mut Text, E>, AllocError> {
     if byte_len as usize <= INLINE_MAX {
         let mut data = [MaybeUninit::new(0u8); INLINE_MAX];
-        fill(&mut data[..byte_len as usize]);
+        if let Err(err) = fill(&mut data[..byte_len as usize]) {
+            return Ok(Err(err));
+        }
         // SAFETY: the buffer starts zeroed and `fill` stores only bytes.
         let data = data.map(|byte| unsafe { byte.assume_init() });
-        return Ok(pack(&data[..byte_len as usize]));
+        return Ok(Ok(pack(&data[..byte_len as usize])));
     }
     let (out, header) = if let Some(allocator) = allocator {
         // Keep Text (and its compiler-visible offsets) unchanged. The prefix
@@ -472,12 +493,16 @@ fn try_build_in(
             scalar_len,
             data: [],
         });
-        fill(slice::from_raw_parts_mut(
+        if let Err(err) = fill(slice::from_raw_parts_mut(
             ptr::addr_of_mut!((*out).data).cast::<MaybeUninit<u8>>(),
             byte_len as usize,
-        ));
+        )) {
+            // Text destruction needs only the initialized header, not the payload.
+            release_text(out);
+            return Ok(Err(err));
+        }
     }
-    Ok(out)
+    Ok(Ok(out))
 }
 /// A new owner holding the same text, for a copy that must not share storage
 /// with another actor heap.

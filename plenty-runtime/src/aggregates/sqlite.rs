@@ -673,7 +673,11 @@ fn text_result(text: Result<&str, i64>) -> u128 {
     }
 }
 
-unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
+unsafe fn with_column_text<R>(
+    stmt: *mut Stmt,
+    column: c_int,
+    read: impl FnOnce(&str) -> R,
+) -> Result<R, i64> {
     unsafe {
         let db = sqlite3_db_handle(stmt);
         locked(db, || {
@@ -682,17 +686,52 @@ unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
             let data = sqlite3_column_text(stmt, column);
             if data.is_null() {
                 if sqlite3_column_type(stmt, column) != NULL {
-                    return text_result(Err(checked(db, NOMEM)));
+                    return Err(checked(db, NOMEM));
                 }
-                return text_result(Ok(""));
+                return Ok(read(""));
             }
             let length = sqlite3_column_bytes(stmt, column).max(0) as usize;
             let bytes = std::slice::from_raw_parts(data, length);
-            text_result(std::str::from_utf8(bytes).map_err(|_| {
+            std::str::from_utf8(bytes).map(read).map_err(|_| {
                 remember(b"stored text is not valid UTF-8");
                 INVALID_UTF8
-            }))
+            })
         })
+    }
+}
+
+unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
+    unsafe {
+        match with_column_text(stmt, column, |text| text_result(Ok(text))) {
+            Ok(value) => value,
+            Err(code) => text_result(Err(code)),
+        }
+    }
+}
+
+// Measure while locked, allocate outside the lock, then borrow SQLite's
+// column again to fill the final owner. The reader holds the same row.
+unsafe fn selected_column_text(a: u128, b: u128, c: u128) -> u128 {
+    unsafe {
+        let pool = crate::allocator::bindings::borrow_handle(a);
+        let stmt = statement(b);
+        let col = column(stmt, c);
+        let shape = with_column_text(stmt, col, |s| (s.len(), s.chars().count()));
+        let value = shape.and_then(|(bytes, scalars)| {
+            strings::try_fill_utf8(Some(&pool), bytes as u64, scalars as u64, |out| {
+                with_column_text(stmt, col, |s| {
+                    out.write_copy_of_slice(s.as_bytes());
+                })
+            })
+            .map_err(|cause| match cause {
+                AllocError::OutOfMemory => i64::from(NOMEM),
+                AllocError::CapacityOverflow => -10,
+            })?
+        });
+        match value {
+            Ok(text) => wrap(text as u128, 0),
+            Err(code) => wrap(code as u64 as u128, 1),
+        }
     }
 }
 
@@ -834,6 +873,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                 let db = sqlite3_db_handle(stmt);
                 result(locked(db, || with_blob(stmt, column, from_slice)))
             }
+            crate::collection_opcodes::ALLOCATOR_SQLITE_TEXT => selected_column_text(a, b, c),
             683 | 684 => {
                 let stmt = statement(a);
                 let column = column(stmt, b);

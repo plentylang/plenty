@@ -40,6 +40,8 @@ result allocation tests Plenty storage, not SQLite's C-allocated workspace.
 
 `blob_append` measures the BLOB under the connection lock, releases that lock before growing the caller’s buffer, and obtains the column pointer under lock to copy the suffix. No SQLite pointer spans a provider callback. Neither step allocates an ordinary Plenty result. Measuring a zeroblob does not expand it. SQLite may materialize it internally when copying, after the destination has accepted growth.
 
+`Statement.text_in` measures valid UTF-8 and its scalar count under the connection lock. With the lock released, it allocates final text storage, then reacquires the current column to fill it. Neither a SQLite pointer nor the lock spans an allocator callback. Inline text has no provider request; non-inline text has no intermediate Plenty owner.
+
 ## Streaming gzip into an existing buffer
 
 [`Decompressor.read`](../../stdlib/compress.md) overwrites the caller's range;

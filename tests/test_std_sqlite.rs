@@ -115,6 +115,134 @@ def main() -> Result[(), IoError | AllocError]:
 }
 
 #[test]
+fn selected_text_reads_validate_before_allocating_and_retry_the_row() {
+    let source = r#"import std.alloc as alloc
+import std.db.sqlite as sql
+
+pub class Counted:
+    root: alloc.Allocator
+    calls: i64
+
+    pub def allocate(self: &mut Counted, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        print("request", self.calls).unwrap()
+        if self.calls == 1:
+            return Err(AllocError.CapacityOverflow)
+        self.root.block(layout)
+
+    pub def release(self: &mut Counted, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main() -> Result[(), IoError | AllocError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Counted(root.share(), 0)).unwrap()
+    mut db = sql.memory(4096).unwrap()
+    mut stmt = db.prepare("SELECT 'café with milk', x'00', 'tiny', CAST(x'c080' AS TEXT)").unwrap()
+    print(stmt.step().unwrap(), stmt.text_in(2, &pool).unwrap())?
+    print(str.repr(stmt.text_in(1, &pool))?, str.repr(stmt.text_in(3, &pool))?)?
+    print(str.repr(stmt.text_in(0, &pool))?)?
+    text = stmt.text_in(0, &pool).unwrap()
+    drop(stmt)
+    drop(pool)
+    print(text)?
+    Ok(())
+"#;
+    for optimize in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        let exe = dir.path().join("program");
+        std::fs::write(&path, source).unwrap();
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &exe,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = std::process::Command::new(exe).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            concat!(
+                "True tiny\n",
+                "Result[str, std.db.sqlite.DbError].Err(std.db.sqlite.DbError.TypeMismatch(std.db.sqlite.ValueType.Blob)) ",
+                "Result[str, std.db.sqlite.DbError].Err(std.db.sqlite.DbError.InvalidUtf8)\nrequest 1\n",
+                "Result[str, std.db.sqlite.DbError].Err(std.db.sqlite.DbError.Allocation(AllocError.CapacityOverflow))\nrequest 2\ncafé with milk\n"
+            )
+        );
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_text_reads_without_an_ordinary_result_copy() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+
+pub class Preallocated:
+    blocks: list[alloc.ByteBlock]
+
+    pub def allocate(self: &mut Preallocated, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Preallocated, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    blocks = [root.block(&layout)?]?
+    pool = alloc.allocator(&root, Preallocated(blocks)).unwrap()
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'café with milk'")?
+    stmt.step()?
+    print("__test_fail_allocations_after_0__")?
+    selected = stmt.text_in(0, &pool)
+    ordinary = stmt.text(0)
+    print("__test_restore_allocations__")?
+    print(selected?, str.repr(ordinary)?)?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_restore_allocations__\n",
+            "café with milk Result[str, std.db.sqlite.DbError].Err(std.db.sqlite.DbError.Allocation(AllocError.OutOfMemory))\n"
+        ),
+    );
+}
+
+#[test]
+fn ordinary_sqlite_text_does_not_activate_selected_allocator_effects() {
+    let source = r#"import std.actor as actors
+import std.db.sqlite as sql
+
+def main() -> Result[(), sql.DbError]:
+    drop(actors.heaps_live())
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'plain'")?
+    stmt.step()?
+    drop(stmt.text(0)?)
+    Ok(())
+"#;
+    drop(build(source));
+    let selected = r#"import std.actor as actors
+import std.alloc as alloc
+import std.db.sqlite as sql
+
+def read(stmt: &sql.Statement, pool: &alloc.Allocator) -> ():
+    drop(stmt.text_in(0, pool))
+
+def main() -> ():
+    drop(actors.heaps_live())
+"#;
+    assert!(support::check_error(selected).contains("retained allocator use cannot be combined"));
+}
+
+#[test]
 fn typed_rows_append_whole_rows_and_retry_before_skipping() {
     let source = r#"import std.db.sqlite as sql
 import std.db.sqlite.rows as rows

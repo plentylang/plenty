@@ -241,6 +241,12 @@ impl Lower<'_> {
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error())),
                 None,
             ),
+            "__allocator_sqlite_text" => (
+                code::ALLOCATOR_SQLITE_TEXT,
+                vec![handle, Ty::Ref(Arc::new(Ty::ByteStorage), false), Ty::I64],
+                Some(crate::sum::result(Ty::Str, Ty::I64)),
+                None,
+            ),
             "__allocator_text_finish" => (
                 code::ALLOCATOR_TEXT_FINISH,
                 vec![handle, crate::bytes::byte_view(), Ty::Bool],
@@ -377,6 +383,26 @@ impl Lower<'_> {
         }
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
             let actual = self.value(arg, ops)?;
+            if opcode == code::ALLOCATOR_SQLITE_TEXT && index == 0 {
+                let Ty::Ref(owner, false) = actual else {
+                    return Err(at.error("expected a shared allocator reference"));
+                };
+                let Ty::Class(class) = &*owner else {
+                    return Err(at.error("expected std.alloc.Allocator"));
+                };
+                if class.name.as_ref() != "std.alloc.Allocator"
+                    || class.get().fields.first().map(|(_, ty)| ty) != Some(expected)
+                {
+                    return Err(at.error("expected std.alloc.Allocator"));
+                }
+                ops.push(Op::Class(crate::record::ClassOp::FieldRef(
+                    class.clone(),
+                    0,
+                    false,
+                )));
+                ops.push(Op::ReadRef(expected.clone()));
+                continue;
+            }
             if matches!(
                 opcode,
                 code::ALLOCATOR_SET_UNION..=code::ALLOCATOR_SET_SYMMETRIC_DIFFERENCE

@@ -359,6 +359,24 @@ pub class Statement:
             case Err(code):
                 Err(failure(code))
 
+    # Validate UTF-8 before allocating the final independent text.
+    # Specialize only on use: ordinary SQLite readers must not activate
+    # retained-provider effects. The intrinsic requires std.alloc.Allocator.
+    pub def text_in[A](self, column: i64, pool: &A) -> Result[str, DbError]:
+        found = self.kind(column)?
+        match found:
+            case ValueType.Text:
+                pass
+            case _:
+                return Err(DbError.TypeMismatch(found))
+        match __allocator_sqlite_text(pool, &self._handle, column):
+            case Ok(value):
+                Ok(value)
+            case Err(-10):
+                Err(DbError.Allocation(AllocError.CapacityOverflow))
+            case Err(code):
+                Err(failure(code))
+
     # Reserve outside the connection lock; SQLite pointers never cross provider callbacks.
     pub def blob_append(self, column: i64, out: &mut Bytes) -> Result[(), DbError]:
         found = self.kind(column)?

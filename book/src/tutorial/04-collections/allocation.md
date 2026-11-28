@@ -821,6 +821,11 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 1
 ```
 
+For an independent SQLite TEXT result, call `stmt.text_in(column, &pool)?`
+while positioned on the row. Unlike reading ordinary text and then copying it
+into the pool, this constructs the final string directly. Storage selection
+does not affect SQLite's own memory use.
+
 ## Box a value and collect a generator
 
 `owner.box(value)` moves a value into an ordinary `Box[T]` allocated through the
