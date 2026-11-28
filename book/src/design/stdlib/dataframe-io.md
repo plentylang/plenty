@@ -39,9 +39,10 @@ The path names one file; wildcard characters are literal, not a glob.
 Overrides reuse [schema fields](dataframe-types.md). The optional list is
 consumed, so `schema_overrides=Some(frame.schema()?)` is convenient for
 CSV round-trips that must preserve these scalar override types. Duplicate or
-unknown override names, temporal targets and `DType.Other` fail with `Schema`.
+unknown override names, temporal and decimal targets, and `DType.Other` fail with `Schema`.
 For [temporal columns](dataframe-datetime.md), explicitly format to strings
-before CSV output and parse those strings after input; Parquet preserves their metadata.
+before CSV output and parse those strings after input. Parquet preserves
+temporal and [decimal](dataframe-types.md#fixed-point-decimal-columns) metadata.
 Overrides select types by name; they are not a full schema or a column
 rename/reorder facility. Headerless empty input has no width/names to infer.
 
@@ -77,6 +78,8 @@ fields still follow the native missing-is-null policy.
 returns `Result[(), DataFrameError]`. It writes a new local UTF-8 file,
 with double-quote escaping and LF record endings. This starts from an
 already collected dataframe; it is not a query sink.
+A Decimal column returns `DataFrameError.Schema` before the output file is
+created. Use Parquet for fixed-precision columns.
 
 The output null token is written verbatim. It cannot contain the separator,
 double quote, CR or LF; invalid options fail before creating a file.

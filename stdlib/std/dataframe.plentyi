@@ -7,6 +7,8 @@
 # its shareable type without copying.
 import std.bytes as buffers
 from std.bytes import Bytes
+import std.decimal as decimal
+from std.decimal import Decimal
 
 @thread_shareable
 opaque RawBinaryValues
@@ -350,6 +352,12 @@ extern def native_bool_nullable(name: &str as utf8, values: &list[u8] as strided
 extern def values_bool_nullable_raw(frame: RawFrame, name: &str as utf8, values: &mut list[u8] as strided, valid: &mut list[u8] as strided) -> RawError = "pldf_v1_values_bool_nullable"
 
 @thread_safe
+extern def decimal_raw(name: &str as utf8, precision: i64, scale: i64, words: &list[u64] as strided, tags: &list[u8] as strided, out: &mut RawColumn) -> RawError = "pldf_v1_decimal"
+@thread_safe
+extern def get_decimal_raw(frame: RawFrame, name: &str as utf8, row: i64, high: &mut u64, low: &mut u64, tag: &mut u8, scale: &mut i64) -> RawError = "pldf_v1_get_decimal"
+@thread_safe
+extern def values_decimal_raw(frame: RawFrame, name: &str as utf8, nullable: u8, words: &mut list[u64] as strided, tags: &mut list[u8] as strided, scale: &mut i64) -> RawError = "pldf_v1_values_decimal"
+@thread_safe
 extern def date_raw(name: &str as utf8, days: &list[i32] as strided, valid: &list[u8] as strided, out: &mut RawColumn) -> RawError = "pldf_v1_date"
 @thread_safe
 extern def datetime_raw(name: &str as utf8, ticks: &list[i64] as strided, valid: &list[u8] as strided, unit: i32, utc: u8, out: &mut RawColumn) -> RawError = "pldf_v1_datetime"
@@ -402,6 +410,7 @@ pub enum DType:
     Binary
     Date
     Datetime(TimeUnit, Option[str])
+    Decimal(i64, i64)
     List
     Struct
     Other(str)
@@ -661,13 +670,21 @@ def datetime_dtype(native: &str, unit: TimeUnit) -> Result[DType, DataFrameError
     zone = allocated(native.slice(12, len(native)))?
     Ok(DType.Datetime(unit, Nothing if len(zone) == 0 else Some(zone)))
 
-def temporal_dtype(native: &str) -> Result[DType, DataFrameError]:
+def parameterized_dtype(native: &str) -> Result[DType, DataFrameError]:
     if native.startswith("Datetime:ms:"):
         return datetime_dtype(native, TimeUnit.Milliseconds)
     elif native.startswith("Datetime:us:"):
         return datetime_dtype(native, TimeUnit.Microseconds)
     elif native.startswith("Datetime:ns:"):
         return datetime_dtype(native, TimeUnit.Nanoseconds)
+    elif native.startswith("Decimal:"):
+        parts = allocated(native.split(":"))?
+        if len(parts) == 3:
+            match (i64.parse(&parts[1]), i64.parse(&parts[2])):
+                case (Ok(precision), Ok(scale)):
+                    return Ok(DType.Decimal(precision, scale))
+                case _:
+                    pass
     Ok(DType.Other(*native))
 
 def fields(strings: &Strings) -> Result[list[Field], DataFrameError]:
@@ -713,7 +730,7 @@ def fields(strings: &Strings) -> Result[list[Field], DataFrameError]:
             case "Struct":
                 DType.Struct
             case _:
-                temporal_dtype(native)?
+                parameterized_dtype(native)?
         allocated(out.append(Field(name, dtype)))?
     Ok(out)
 
@@ -781,6 +798,44 @@ pub class DataFrame:
         checked(write_raw(self.raw, path))
     pub def write_csv(self, path: &str, has_header: bool = True, separator: &str = ",", null_value: &str = "") -> Result[(), DataFrameError]:
         checked(write_csv_raw(self.raw, path, 1u8 if has_header else 0u8, separator, null_value))
+    pub def get_decimal(self, name: &str, row: i64) -> Result[Option[Decimal], DataFrameError]:
+        mut high = 0u64
+        mut low = 0u64
+        mut tag = 0u8
+        mut scale = 0
+        checked(get_decimal_raw(self.raw, name, row, &mut high, &mut low, &mut tag, &mut scale))?
+        if tag == 0u8:
+            return Ok(Nothing)
+        Ok(Some(unpack_decimal(high, low, scale, tag)?))
+    def decimal_values(self, name: &str, nullable: u8) -> Result[(list[u64], list[u8], i64), DataFrameError]:
+        count = self.height()?
+        mut words = allocated([0u64 for _ in range(extent_add(count, count)?)])?
+        mut tags = allocated([0u8 for _ in range(count)])?
+        mut scale = 0
+        checked(values_decimal_raw(self.raw, name, nullable, &mut words, &mut tags, &mut scale))?
+        Ok((words, tags, scale))
+    pub def values_decimal(self, name: &str) -> Result[list[Decimal], DataFrameError]:
+        words, tags, scale = self.decimal_values(name, 0u8)?
+        mut out = allocated(list[Decimal].with_capacity(len(tags)))?
+        for i in range(len(tags)):
+            # The word buffer has exactly two entries per tag.
+            value = unchecked:
+                unpack_decimal(words[2 * i], words[2 * i + 1], scale, tags[i])?
+            allocated(out.append(value))?
+        Ok(out)
+    pub def values_decimal_nullable(self, name: &str) -> Result[list[Option[Decimal]], DataFrameError]:
+        words, tags, scale = self.decimal_values(name, 1u8)?
+        mut out = allocated(list[Option[Decimal]].with_capacity(len(tags)))?
+        for i in range(len(tags)):
+            tag = tags[i]
+            if tag == 0u8:
+                allocated(out.append(Nothing))?
+            else:
+                # The word buffer has exactly two entries per tag.
+                value = unchecked:
+                    unpack_decimal(words[2 * i], words[2 * i + 1], scale, tag)?
+                allocated(out.append(Some(value)))?
+        Ok(out)
     pub def get_date_days(self, name: &str, row: i64) -> Result[Option[i32], DataFrameError]:
         mut out = 0i32
         mut valid = 0u8
@@ -1510,6 +1565,54 @@ pub def lit_f32(value: f32) -> Result[Expr, DataFrameError]:
 pub def column_i64(name: &str, values: &list[i64]) -> Result[Column, DataFrameError]:
     mut out = Column()
     checked(native_i64(name, values, &mut out.raw))?
+    Ok(out)
+
+def check_decimal_shape(precision: i64, scale: i64) -> Result[(), DataFrameError]:
+    if precision < 1 or precision > 38 or scale < 0 or scale > precision:
+        return Err(DataFrameError.Schema("decimal columns require 1 <= precision <= 38 and 0 <= scale <= precision"))
+    Ok(())
+
+def append_decimal(value: Decimal, scale: i64, words: &mut list[u64], tags: &mut list[u8]) -> Result[(), DataFrameError]:
+    match value.to_units(scale):
+        case Err(_):
+            Err(DataFrameError.Schema("value cannot be represented exactly at decimal column scale"))
+        case Ok(units):
+            high, low, negative = units
+            allocated(words.append(high))?
+            allocated(words.append(low))?
+            allocated(tags.append(2u8 if negative else 1u8))
+
+def unpack_decimal(high: u64, low: u64, scale: i64, tag: u8) -> Result[Decimal, DataFrameError]:
+    match decimal.from_parts(high, low, scale, tag == 2u8):
+        case Ok(value):
+            Ok(value)
+        case Err(_):
+            Err(DataFrameError.Schema("invalid decimal coefficient or scale from engine"))
+
+pub def column_decimal(name: &str, values: &list[Decimal], precision: i64, scale: i64) -> Result[Column, DataFrameError]:
+    check_decimal_shape(precision, scale)?
+    mut words = allocated(list[u64].with_capacity(extent_add(len(values), len(values))?))?
+    mut tags = allocated(list[u8].with_capacity(len(values)))?
+    for value in values:
+        append_decimal(*value, scale, &mut words, &mut tags)?
+    mut out = Column()
+    checked(decimal_raw(name, precision, scale, &words, &tags, &mut out.raw))?
+    Ok(out)
+
+pub def column_decimal_nullable(name: &str, values: &list[Option[Decimal]], precision: i64, scale: i64) -> Result[Column, DataFrameError]:
+    check_decimal_shape(precision, scale)?
+    mut words = allocated(list[u64].with_capacity(extent_add(len(values), len(values))?))?
+    mut tags = allocated(list[u8].with_capacity(len(values)))?
+    for value in values:
+        match *value:
+            case Some(present):
+                append_decimal(present, scale, &mut words, &mut tags)?
+            case Nothing:
+                allocated(words.append(0u64))?
+                allocated(words.append(0u64))?
+                allocated(tags.append(0u8))?
+    mut out = Column()
+    checked(decimal_raw(name, precision, scale, &words, &tags, &mut out.raw))?
     Ok(out)
 
 pub def column_date(name: &str, days: &list[i32]) -> Result[Column, DataFrameError]:

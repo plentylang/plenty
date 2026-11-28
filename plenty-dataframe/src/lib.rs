@@ -197,6 +197,8 @@ mod asof;
 pub use asof::*;
 mod temporal;
 pub use temporal::*;
+mod decimal;
+pub use decimal::*;
 mod nested;
 pub use nested::*;
 
