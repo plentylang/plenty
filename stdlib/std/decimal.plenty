@@ -1,4 +1,4 @@
-# B86 bounded decimal core experiment.
+# Fixed-precision decimal arithmetic.
 # API precedent: CPython decimal. Scale and rounding follow the applicable
 # finite subset of Mike Cowlishaw's General Decimal Arithmetic specification.
 # libmpdec's coefficient/scale representation and its exact-remainder rounding
@@ -173,7 +173,7 @@ def round_quotient(quotient: &Magnitude, remainder: &Magnitude, divisor: &Magnit
     add_magnitude(&mut twice, remainder)
     should_increment(mode, negative, True, compare_magnitude(&twice, divisor), quotient[0] % 2u64 == 1u64)
 
-def rounded(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode: Rounding) -> Result[Decimal, RangeError]:
+def round_to_places(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode: Rounding) -> ():
     unchecked:
         if places >= scale:
             shift(value, places - scale)
@@ -189,21 +189,39 @@ def rounded(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode
                 half = Order.Greater
             if should_increment(mode, negative, digit != 0u64 or sticky, half, value[0] % 2u64 == 1u64):
                 increment(value)
-        pack(value, places, negative)
 
 def pack(value: &Magnitude, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
     if scale < 0 or scale > 38 or used(value) > 5 or value[4] >= 100u64:
         return Err(RangeError.OutOfRange)
-    # The boundary between the 19-digit words splits the third scratch limb.
+    Ok(pack_low_digits(value, scale, negative))
+
+# Keep the low 38 digits. The boundary between the 19-digit words
+# splits the third scratch limb.
+def pack_low_digits(value: &Magnitude, scale: i64, negative: bool) -> Decimal:
     unchecked:
         low = value[0] + value[1] * RADIX + (value[2] % 10u64) * WORD_SQUARE
-        high = value[2] // 10u64 + value[3] * SPLIT + value[4] * SPLIT * RADIX
-        from_words(high, low, scale, negative)
+        high = value[2] // 10u64 + value[3] * SPLIT + (value[4] % 100u64) * SPLIT * RADIX
+        words(high, low, scale, negative)
+
+def pack_arithmetic(value: &Magnitude, scale: i64, negative: bool) -> Result[Decimal, OverflowError[Decimal]]:
+    if scale > 38:
+        mut truncated = *value
+        for _place in range(scale - 38):
+            _ = pop_digit(&mut truncated)
+        return Err(OverflowError(pack_low_digits(&truncated, 38, negative)))
+    result = pack_low_digits(value, scale, negative)
+    if used(value) > 5 or value[4] >= 100u64:
+        return Err(OverflowError(result))
+    Ok(result)
 
 def from_words(high: u64, low: u64, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
     if high >= WORD_RADIX or low >= WORD_RADIX or scale < 0 or scale > 38:
         return Err(RangeError.OutOfRange)
-    Ok(Decimal(high, low, u8(scale), negative and (high != 0u64 or low != 0u64)))
+    Ok(words(high, low, scale, negative))
+
+def words(high: u64, low: u64, scale: i64, negative: bool) -> Decimal:
+    unchecked:
+        Decimal(high, low, u8(scale), negative and (high != 0u64 or low != 0u64))
 
 def is_digit(byte: u8) -> bool:
     48u8 <= byte and byte <= 57u8
@@ -221,17 +239,27 @@ def trimmed_range(text: &strview) -> (i64, i64):
                 start = next_byte
         (start, stop)
 
-pub def from_parts(high: u64, low: u64, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
+pub def from_parts(high: u64, low: u64, scale: i64, negative: bool = False) -> Result[Decimal, RangeError]:
     from_words(high, low, scale, negative)
 
-pub def of(units: i64, scale: i64) -> Result[Decimal, RangeError]:
+pub def of(units: i64, scale: i64) -> Decimal:
+    if scale < 0 or scale > 38:
+        __trap("std.decimal.of: scale is outside 0..38")
     # Two's complement minimum also has an unsigned magnitude.
     unchecked:
         magnitude = u64(-(units + 1)) + 1u64 if units < 0 else u64(units)
-        from_words(0u64, magnitude, scale, units < 0)
+        words(0u64, magnitude, scale, units < 0)
 
 pub def from_int(value: i64) -> Decimal:
-    of(value, 0).unwrap()
+    of(value, 0)
+
+pub def nonzero(units: NonZero[i64], scale: i64) -> NonZero[Decimal]:
+    if scale < 0 or scale > 38:
+        __trap("std.decimal.nonzero: scale is outside 0..38")
+    NonZero.try_from(of(units.get(), scale)).unwrap()
+
+pub def nonzero_int(value: NonZero[i64]) -> NonZero[Decimal]:
+    nonzero(value, 0)
 
 pub def parse(text: &strview) -> Result[Decimal, ParseError]:
     bytes = text.as_bytes()
@@ -345,6 +373,7 @@ pub def from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, Ran
 
 @copy
 @no_equality
+@zero_test
 pub class Decimal:
     _high: u64
     _low: u64
@@ -398,44 +427,54 @@ pub class Decimal:
     pub def is_integer(self) -> bool:
         self.normalize().scale() == 0
 
-    pub def __add__(self, other: &Decimal) -> Result[Decimal, RangeError]:
+    @arithmetic
+    pub def __add__(self, other: &Decimal) -> Result[Decimal, OverflowError[Decimal]]:
         (aligned_left, aligned_right, scale) = align(self, other)
         mut left = aligned_left
         mut right = aligned_right
         if self._negative == other._negative:
             add_magnitude(&mut left, &right)
-            return pack(&left, scale, self._negative)
+            return pack_arithmetic(&left, scale, self._negative)
         if compare_magnitude(&left, &right) == Order.Less:
             subtract_magnitude(&mut right, &left)
-            return pack(&right, scale, other._negative)
+            return pack_arithmetic(&right, scale, other._negative)
         subtract_magnitude(&mut left, &right)
-        pack(&left, scale, self._negative)
+        pack_arithmetic(&left, scale, self._negative)
 
-    pub def __sub__(self, other: &Decimal) -> Result[Decimal, RangeError]:
-        self + -other
+    @arithmetic
+    pub def __sub__(self, other: &Decimal) -> Result[Decimal, OverflowError[Decimal]]:
+        checked:
+            self + -other
 
-    pub def __mul__(self, other: &Decimal) -> Result[Decimal, RangeError]:
+    @arithmetic
+    pub def __mul__(self, other: &Decimal) -> Result[Decimal, OverflowError[Decimal]]:
         unchecked:
             product = multiply_magnitude(&self.coefficient(), &other.coefficient())
-            pack(&product, self.scale() + other.scale(), self._negative != other._negative)
+            pack_arithmetic(&product, self.scale() + other.scale(), self._negative != other._negative)
 
-    pub def quantize(self, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+    @arithmetic
+    pub def quantize(self, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            return Err(RangeError.OutOfRange)
+            __trap("Decimal.quantize: places is outside 0..38")
         mut value = self.coefficient()
-        rounded(&mut value, self.scale(), places, self._negative, mode)
+        round_to_places(&mut value, self.scale(), places, self._negative, mode)
+        pack_arithmetic(&value, places, self._negative)
 
-    pub def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+    @arithmetic
+    pub def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            return Err(RangeError.OutOfRange)
+            __trap("Decimal.mul_quantize: places is outside 0..38")
         unchecked:
             mut value = multiply_magnitude(&self.coefficient(), &other.coefficient())
-            rounded(&mut value, self.scale() + other.scale(), places, self._negative != other._negative, mode)
+            negative = self._negative != other._negative
+            round_to_places(&mut value, self.scale() + other.scale(), places, negative, mode)
+            pack_arithmetic(&value, places, negative)
 
-    pub def div(self, divisor: &Divisor, places: i64, mode: Rounding) -> Result[Decimal, RangeError]:
+    @arithmetic
+    pub def div(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            return Err(RangeError.OutOfRange)
-        other = divisor._value
+            __trap("Decimal.div: places is outside 0..38")
+        other = divisor.get()
         unchecked:
             mut left = self.coefficient()
             mut right = other.coefficient()
@@ -449,10 +488,11 @@ pub class Decimal:
             negative = self._negative != other._negative
             if round_quotient(&quotient, &remainder, &right, negative, mode):
                 increment(&mut quotient)
-            pack(&quotient, places, negative)
+            pack_arithmetic(&quotient, places, negative)
 
-    pub def div_rem(self, divisor: &Divisor, mode: Rounding) -> Result[(Decimal, Decimal), RangeError]:
-        other = divisor._value
+    @arithmetic
+    pub def div_rem(self, divisor: &NonZero[Decimal], mode: Rounding) -> Result[(Decimal, Decimal), OverflowError[Decimal]]:
+        other = divisor.get()
         (left, aligned_right, scale) = align(self, &other)
         mut right = aligned_right
         (truncated, remainder) = divide_magnitude(&left, &right)
@@ -461,8 +501,26 @@ pub class Decimal:
         if round_quotient(&quotient, &remainder, &right, negative, mode):
             increment(&mut quotient)
             subtract_magnitude(&mut right, &remainder)
-            return Ok((pack(&quotient, 0, negative)?, pack(&right, scale, not self._negative)?))
-        Ok((pack(&quotient, 0, negative)?, pack(&remainder, scale, self._negative)?))
+            return Ok((pack_arithmetic(&quotient, 0, negative)?, pack_arithmetic(&right, scale, not self._negative)?))
+        Ok((pack_arithmetic(&quotient, 0, negative)?, pack_arithmetic(&remainder, scale, self._negative)?))
+
+    pub def allocate(self, parts: Positive[i64]) -> Result[list[Decimal], AllocError]:
+        count = parts.get()
+        mut result = list[Decimal].with_capacity(count)?
+        divisor = magnitude(0u64, u64(count))
+        (quotient, remainder) = divide_magnitude(&self.coefficient(), &divisor)
+        share = pack_low_digits(&quotient, self.scale(), self._negative)
+        # The remainder is less than count, which fits in a single word.
+        extra_count = i64(pack_low_digits(&remainder, 0, False)._low)
+        if extra_count > 0:
+            mut increased = quotient
+            increment(&mut increased)
+            extra = pack_low_digits(&increased, self.scale(), self._negative)
+            for _ in range(extra_count):
+                result.append(extra)?
+        for _ in range(extra_count, count):
+            result.append(share)?
+        Ok(result)
 
     pub def to_units(self, scale: i64) -> Result[(u64, u64, bool), RangeError]:
         if scale < 0 or scale > 38:
@@ -479,15 +537,17 @@ pub class Decimal:
             Ok((exact._high, exact._low, exact._negative))
 
     pub def to_i64(self, mode: Rounding) -> Result[i64, RangeError]:
-        integral = self.quantize(0, mode)?
+        mut value = self.coefficient()
+        round_to_places(&mut value, self.scale(), 0, self._negative, mode)
+        integral = pack(&value, 0, self._negative)?
         if integral._high != 0u64:
             return Err(RangeError.OutOfRange)
         if integral._negative:
             if integral._low == 9223372036854775808u64:
                 return Ok(i64.MIN)
-            value = i64.try_from(integral._low)?
+            units = i64.try_from(integral._low)?
             unchecked:
-                return Ok(-value)
+                return Ok(-units)
         i64.try_from(integral._low)
 
     pub def to_f64(self) -> f64:
@@ -552,13 +612,3 @@ def align(left: &Decimal, right: &Decimal) -> (Magnitude, Magnitude, i64):
         shift(&mut a, scale - left.scale())
         shift(&mut b, scale - right.scale())
         (a, b, scale)
-
-# Temporary checked divisor owner until the compiler supports NonZero[Decimal].
-@copy
-pub class Divisor:
-    _value: Decimal
-
-pub def nonzero(value: Decimal) -> Option[Divisor]:
-    if value.is_zero():
-        return Nothing
-    Some(Divisor(value))

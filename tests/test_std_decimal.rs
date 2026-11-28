@@ -1,0 +1,96 @@
+//! Exercise the shipped decimal module in both native compiler profiles.
+use std::process::Command;
+
+const PACKAGE: &str = "experiments/packages/decimal";
+
+#[test]
+fn numeric_core_and_allocation_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PACKAGE);
+    for path in [
+        "plenty.toml",
+        "plenty.lock",
+        "src/main.plenty",
+        "tests/test_decimal.plenty",
+    ] {
+        let destination = root.join(path);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::copy(package.join(path), destination).unwrap();
+    }
+    for fast in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plenty"));
+        command
+            .current_dir(root)
+            .env("PLENTY_CACHE_DIR", root.join("cache"))
+            .env_remove("PLENTY_TEST_SEED")
+            .args(["test", "--locked", "--offline"]);
+        if fast {
+            command.arg("--fast-compile");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "fast-compile={fast}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains("test_core_does_not_allocate"), "{report}");
+    }
+}
+
+#[test]
+fn decimal_comparison_and_divisor_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decimal.plenty");
+    for (expression, expected) in [
+        ("left == right", "compare()"),
+        ("left != right", "compare()"),
+        ("decimal.nonzero_int(0)", "NonZero"),
+        ("left.div(&right, 2, decimal.Rounding.HalfEven)", "NonZero"),
+        ("left.allocate(0)", "Positive"),
+    ] {
+        std::fs::write(
+            &path,
+            format!(
+                "import std.decimal as decimal\ndef main() -> ():\n    left = decimal.of(10, 1)\n    right = decimal.of(100, 2)\n    _ = {expression}\n"
+            ),
+        )
+        .unwrap();
+        let error = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expression}: {error}");
+    }
+}
+
+#[test]
+fn overflow_traps_with_the_decimal_call_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    let program = dir.path().join("program");
+    std::fs::write(
+        &path,
+        r#"import std.decimal as decimal
+def main() -> ():
+    value = decimal.parse("99999999999999999999999999999999999999").unwrap()
+    _ = value + decimal.from_int(1)
+"#,
+    )
+    .unwrap();
+    for optimize in [false, true] {
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &program,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let result = Command::new(&program).output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{error}");
+        assert_eq!(error, "error: main.plenty:4:9: arithmetic overflow\n");
+    }
+}

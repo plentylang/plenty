@@ -1,10 +1,10 @@
 # Exact decimal arithmetic (`std.decimal`)
 
-> **Status: Numerical core prototyped.** The
-> [bounded decimal experiment](../completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020)
-> implements and tests the finite 38-digit arithmetic in a local package.
-> [B86](../backlog.md) tracks the compiler prerequisites and standard-library
-> delivery. Dataframe decimal columns follow the public core under B76.
+> **Status: Bounded core implemented.** See the
+> [module reference](../design/stdlib/decimal.md) and
+> [delivery record](../completed-work/libraries.md#standard-library-decimal-core-issue-1023).
+> [B86](../backlog.md) tracks keys, numeric format specs and interchange.
+> Dataframe decimal columns follow under B76.
 
 ## Recommendation
 
@@ -14,7 +14,7 @@ allocation-free [copy class](../design/language/03-types/classes.md#copy-classes
 It follows CPython's `decimal` wherever that does not conflict with the rules
 below, since CPython's semantics are the most widely used and tested:
 
-- The scale is kept, as in Python: `Decimal.parse("1.50")` displays as
+- The scale is kept, as in Python: `decimal.parse("1.50")` displays as
   `1.50`, and `1.5 * 2.00` is `3.000`. The `compare()` method compares
   numeric values across scales. The compiler rejects `==` and `!=` on
   `Decimal`.
@@ -188,12 +188,12 @@ to avoid, and at 55 digits it does not fit anyway.
 
 `Decimal` has no implicit or exact float conversion:
 
-- `Decimal.from_f64(value, places, mode)` rounds the float's exact binary value
+- `decimal.from_f64(value, places, mode)` rounds the float's exact binary value
   to `places` with `mode`: `from_f64(0.1, 2, Rounding.HalfEven)` is `0.10`.
   NaN, infinity, or a result over 38 digits is `Err(RangeError.OutOfRange)`.
 - Operators and comparisons never accept `f64`; mixing is a compile error, as
   mixing `i64` and `f64` is.
-- `parse` is the way to write a decimal constant: `Decimal.parse("0.1")`.
+- `parse` is the way to write a decimal constant: `decimal.parse("0.1")`.
 - `to_f64()` returns the nearest `f64`.
 
 ### Overflow: the integer trap and `checked:`
@@ -201,11 +201,10 @@ to avoid, and at 55 digits it does not fit anyway.
 `+`, `-`, `*` and unary `-` on `Decimal` follow the
 [integer rules](../design/language/03-types/numbers.md#checked-blocks):
 
-- Outside a `checked:` block, an unrepresentable result is an arithmetic trap
-  at the caller's position, with the
-  [standard-library caller note](../design/language/08-errors/02-allocation-and-traps.md#trap-reports).
-  Actors and test harnesses see it as `TrapKind.Arithmetic`, like integer
-  overflow.
+- Outside a `checked:` block, an unrepresentable result is an
+  [arithmetic trap](../design/language/08-errors/02-allocation-and-traps.md#trap-reports)
+  at the caller's position. Actors and test harnesses see
+  `TrapKind.Arithmetic`, as with integer overflow.
 - Written inside a `checked:` block, the same expression makes the block
   `Err(OverflowError[Decimal])`. A block mixing integer and decimal
   arithmetic gets both errors in its anonymous sum, for example
@@ -271,7 +270,7 @@ built from `T`'s methods:
 
 | `NonZero[i64]` | `NonZero[Decimal]` |
 |---|---|
-| Literal converts at compile time; `0` is a compile error | No decimal literals. `Decimal.nonzero(units: NonZero[i64], scale)` and `Decimal.nonzero_int(value: NonZero[i64])` take integer units, so `Decimal.nonzero(0, 2)` is a compile error |
+| Literal converts at compile time; `0` is a compile error | No decimal literals. `decimal.nonzero(units: NonZero[i64], scale)` and `decimal.nonzero_int(value: NonZero[i64])` take integer units, so `decimal.nonzero(0, 2)` is a compile error |
 | `NonZero.try_from(value) -> Result[NonZero[i64], RangeError]` | Same; `OutOfRange` when `is_zero()`, so `0.00` is rejected |
 | `.get() -> i64` | `.get() -> Decimal` |
 | `*` and unary `-` keep the type; `+` and `-` return `T` | Same, through `Decimal`'s hooks |
@@ -292,10 +291,10 @@ whose `*` can produce zero (a matrix, a modular integer) would make
 
 Issue #1022 delivers the bound, conversion through `is_zero`, and
 forwarding of arithmetic to the class. Literal conversion stays
-integer-only. The decimal module will opt in once its hooks are integrated.
+integer-only. The decimal module opts in through its public arithmetic hooks.
 
 There is no flow narrowing (`if d != 0:` does not change `d`'s type), as for
-integers. A runtime count converts once: `Decimal.nonzero_int(NonZero.try_from(n)?)`.
+integers. A runtime count converts once: `decimal.nonzero_int(NonZero.try_from(n)?)`.
 
 #### Division API
 
@@ -325,7 +324,7 @@ and asks the caller to choose the rounding mode.
 
 ### Parsing and formatting
 
-`Decimal.parse(text)` follows the [numeric parsing contract](../design/facilities/01-builtins/numbers.md#parsing):
+`decimal.parse(text)` follows the [numeric parsing contract](../design/facilities/01-builtins/numbers.md#parsing):
 it allocates nothing, trims white space, and accepts an optional sign, digits,
 an optional fraction, and an optional exponent (`1.5e3`). The scale is the
 written one, adjusted by the exponent and never below 0: `"1.50"` has scale 2,
@@ -365,13 +364,25 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
 | Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
 | Non-zero divisor | `NonZero[T: ZeroTest]` for integers and opted-in standard-library classes | Decimal implements the zero test and nonzero-preserving hooks |
-| Literals and constants | `const` accepts only scalars, `str`, `bytes` | `Decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
+| Literals and constants | `const` accepts only scalars, `str`, `bytes` | `decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
 | Format specs | Applied to display text | `quantize` then display; later a spec hook |
 
-## API sketch
+## Core API
+
+Constructors are module functions. Classes do not support static methods or
+class constants. Use `decimal.from_int(0)` and `decimal.from_int(1)` for zero
+and one.
 
 ```text
-from std.decimal import Decimal, Rounding
+import std.decimal as decimal
+
+decimal.of(units: i64, scale: i64) -> Decimal
+decimal.from_int(value: i64) -> Decimal
+decimal.nonzero(units: NonZero[i64], scale: i64) -> NonZero[Decimal]
+decimal.nonzero_int(value: NonZero[i64]) -> NonZero[Decimal]
+decimal.parse(text: &strview) -> Result[Decimal, ParseError]
+decimal.from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, RangeError]
+decimal.from_parts(high: u64, low: u64, scale: i64, negative: bool = False) -> Result[Decimal, RangeError]
 
 pub enum Rounding:
     HalfEven
@@ -385,16 +396,6 @@ pub enum Rounding:
 @copy
 pub class Decimal:
     # private: _high: u64, _low: u64 (base 10**19), _scale: u8, _negative: bool
-
-    # Construction: allocation-free.
-    Decimal.ZERO, Decimal.ONE
-    Decimal.of(units: i64, scale: i64) -> Decimal        # of(1999, 2) is 19.99; traps outside 0..38
-    Decimal.from_int(value: i64) -> Decimal
-    Decimal.nonzero(units: NonZero[i64], scale: i64) -> NonZero[Decimal]
-    Decimal.nonzero_int(value: NonZero[i64]) -> NonZero[Decimal]
-    Decimal.parse(text: str) -> Result[Decimal, ParseError]
-    Decimal.from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, RangeError]
-    Decimal.from_parts(high: u64, low: u64, scale: i64, negative: bool) -> Result[Decimal, RangeError]
 
     # Exact arithmetic. @arithmetic: traps on overflow; Err(OverflowError[Decimal]) inside checked:.
     a + b, a - b, a * b, -a
@@ -420,6 +421,9 @@ pub class Decimal:
     a.to_f64() -> f64                 # nearest f64
     a.to_units(scale: i64) -> Result[(u64, u64, bool), RangeError]   # unscaled value at a fixed scale; fails if not exact
 
+    # Split at the stored scale.
+    a.allocate(parts: Positive[i64]) -> Result[list[Decimal], AllocError]
+
     # Text.
     a.display(out)                    # plain form with the stored scale
 ```
@@ -428,36 +432,37 @@ Conversions report `RangeError.OutOfRange`, as integer `try_from` does; there
 is no `DecimalError`. No arithmetic reports division by zero, since no
 operation accepts a zero divisor.
 
-Example, in the proposed API:
+Example with the public API:
 
 ```text
+import std.decimal as decimal
 from std.decimal import Decimal, Order, Rounding
 from std.fmt import FormatError
 
 def unit_price(total: Decimal, count: i64) -> Result[Decimal, RangeError]:
-    per = Decimal.nonzero_int(NonZero.try_from(count)?)
+    per = decimal.nonzero_int(NonZero.try_from(count)?)
     Ok(total.div(&per, 2, Rounding.HalfEven))
 
-def main() -> Result[(), IoError | ParseError | RangeError | FormatError]:
-    price = Decimal.parse("19.99")?
-    rate = Decimal.parse("0.0825")?
-    subtotal = price * Decimal.from_int(3)                 # 59.97
+def main() -> Result[(), AllocError | IoError | ParseError | RangeError | FormatError]:
+    price = decimal.parse("19.99")?
+    rate = decimal.parse("0.0825")?
+    subtotal = price * decimal.from_int(3)                 # 59.97
     tax = (subtotal * rate).quantize(2, Rounding.HalfEven) # 4.947525 -> 4.95
     total = subtotal + tax
     print(f"{total}"?)?                                    # 64.92
     print(f"{unit_price(total, 7)?}"?)?                    # 9.27
-    half = Decimal.parse("1.50")?
+    half = decimal.parse("1.50")?
     print(f"{half}"?)?                                     # 1.50
-    equal = half.compare(&Decimal.of(15, 1))
+    equal = half.compare(&decimal.of(15, 1))
     print(equal == Order.Equal)?                      # True
     Ok(())
 
 # Errors as values instead of a trap, with the integer rule.
 def grand_total(lines: &list[Decimal]) -> Result[Decimal, OverflowError[Decimal]]:
     checked:
-        total = Decimal.ZERO
+        mut total = decimal.from_int(0)
         for line in lines:
-            total += line
+            total = total + *line
         total
 ```
 
@@ -482,11 +487,11 @@ A Plenty implementation ships no third-party code. If it ports algorithms from
 Polars' `decimal.rs` (MIT), credit Polars in the module header, the reference
 page's acknowledgements and `scripts/release/third_party_notices.py`. Tests
 can use the GDA `decTest` vectors and CPython's `decimal` as a differential
-oracle (configured to 38 digits with traps for `Inexact`), without shipping
-either. Code size reaches only programs that import the module. The
-implementation uses only integer operations, so it behaves identically on
-Linux x86-64 and ARM64, macOS ARM64 and Windows MSVC; C candidates would need
-per-target builds and MSVC configuration.
+oracle at higher precision before checking the 38-digit boundary. The harness
+reads upstream vectors from local checkouts. Code size reaches only programs that import the module. The
+core uses portable integer operations and the float conversions use
+binary64 operations. A C dependency would need per-target builds and MSVC
+configuration.
 
 
 ## Staged plan
@@ -497,12 +502,12 @@ per-target builds and MSVC configuration.
      boundary tests.
    - Delivered in issue #1022. [`ZeroTest` support](#widening-the-nonzero-bound)
      verifies divisors for integer and trusted standard-library types.
-2. **Core module.** `Decimal` and `Rounding`; parsing and display with the
-   stored scale; exact `+ - *`; `quantize`, `div`, `mul_quantize`, `div_rem`,
-   `normalize`, conversions; `allocate(parts)` for splitting an amount into
-   parts that sum exactly. Reference page, a tutorial lesson replacing `f64`
-   money arithmetic, differential tests against CPython (38 digits, traps for
-   `Inexact` and `Rounded`), allocation tests proving no allocation.
+2. **Core module.** Delivered in issue #1023. `Decimal` and `Rounding`
+   provide fixed-storage arithmetic, parsing, display, comparison and
+   conversions. `allocate(parts)` splits an amount at its stored scale,
+   giving earlier parts any extra units. The tutorial shows one rounding
+   step in invoice arithmetic. The verifier uses CPython and compatible
+   upstream test vectors.
 3. **Language integration.** Dictionary keys through `__key__` once B74 covers
    classes; a format-spec hook so `{total:.2f}` quantizes (half-even, as
    Python's `format` does) instead of truncating text.
@@ -523,8 +528,9 @@ Decided in review (2026-10-31):
    normalized value.
 2. **Digit limit.** 38 digits.
 3. **Rounding mode.** Always explicit, including `from_f64` and `div_rem`.
-4. **Multiply primitive.** `u64.widening_mul`, as libmpdec uses a double-word
-   multiply on base-10<sup>19</sup> words.
+4. **Multiply primitive.** The core uses base-10<sup>9</sup> scratch limbs
+   so the multiply-accumulate fits in `u64`. The stored coefficient keeps
+   two base-10<sup>19</sup> words.
 5. **Non-zero divisor.** `NonZero[Decimal]`, through a `ZeroTest` bound;
    `std` classes now, user types later.
 6. **`wrapped`.** Truncated to 38 fractional digits, coefficient modulo
@@ -536,12 +542,6 @@ Decided in review (2026-10-31):
 10. **No coupling to other numeric proposals.** Arbitrary precision is a
     separate later design.
 
-Still open, none blocking stage 1:
-
-1. **Rounding names.** Direction names (recommended) or CPython's
-   `ROUND_HALF_UP` style.
-2. **User types.** The rule for opening `@arithmetic`, `ZeroTest` and
-   `__key__` to user code: each rests on a contract the compiler cannot check
-   (non-zero-preserving `*`, `__key__` agreeing with numeric equality).
-3. **Word base.** Base 10<sup>19</sup> (recommended, as libmpdec) or binary
-   words, settled by the prototype; not user-visible.
+Opening `@arithmetic`, `ZeroTest` and `__key__` to user code requires a
+rule for their semantic contracts, such as multiplication preserving nonzero
+values and a key projection agreeing with numeric equality.

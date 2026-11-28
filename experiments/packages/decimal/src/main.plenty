@@ -1,5 +1,5 @@
 # The Python driver sends one case per line and compares the results.
-import decimal
+import std.decimal as decimal
 import std.fmt
 
 type Problem = AllocError | IoError | ParseError | RangeError | std.fmt.FormatError
@@ -30,6 +30,13 @@ def render(value: Result[decimal.Decimal, RangeError]) -> Result[str, Problem]:
         case Err(_):
             copy("range")
 
+def render_arithmetic(value: Result[decimal.Decimal, OverflowError[decimal.Decimal]]) -> Result[str, Problem]:
+    match value:
+        case Ok(number):
+            std.fmt.to_string(&number, 80, 4)
+        case Err(error):
+            f"range {error.wrapped}"
+
 def evaluate(line: &strview) -> Result[str, Problem]:
     fields = line.split("\t")?
     operation = &fields[0]
@@ -54,16 +61,35 @@ def evaluate(line: &strview) -> Result[str, Problem]:
         case "normalize":
             std.fmt.to_string(&left.normalize(), 80, 4)
         case "quantize":
-            render(left.quantize(i64.parse(&fields[2])?, rounding(&fields[3])?))
+            places = i64.parse(&fields[2])?
+            mode = rounding(&fields[3])?
+            result = checked:
+                left.quantize(places, mode)
+            render_arithmetic(result)
+        case "allocate":
+            parts = Positive.try_from(i64.parse(&fields[2])?)?
+            values = left.allocate(parts)?
+            mut joined = copy("")?
+            for value in &values:
+                formatted = f"{value}"?
+                separator = " " if len(joined) > 0 else ""
+                joined = f"{joined}{separator}{formatted}"?
+            Ok(joined)
         case _:
             right = decimal.parse(&fields[2])?
             match operation:
                 case "add":
-                    render(left + right)
+                    result = checked:
+                        left + right
+                    render_arithmetic(result)
                 case "subtract":
-                    render(left - right)
+                    result = checked:
+                        left - right
+                    render_arithmetic(result)
                 case "multiply":
-                    render(left * right)
+                    result = checked:
+                        left * right
+                    render_arithmetic(result)
                 case "compare":
                     match left.compare(&right):
                         case decimal.Order.Less:
@@ -73,18 +99,29 @@ def evaluate(line: &strview) -> Result[str, Problem]:
                         case decimal.Order.Greater:
                             copy("1")
                 case "mul_quantize":
-                    render(left.mul_quantize(&right, i64.parse(&fields[3])?, rounding(&fields[4])?))
+                    places = i64.parse(&fields[3])?
+                    mode = rounding(&fields[4])?
+                    result = checked:
+                        left.mul_quantize(&right, places, mode)
+                    render_arithmetic(result)
                 case "divide":
-                    divisor = decimal.nonzero(right).unwrap()
-                    render(left.div(&divisor, i64.parse(&fields[3])?, rounding(&fields[4])?))
+                    divisor = NonZero.try_from(right)?
+                    places = i64.parse(&fields[3])?
+                    mode = rounding(&fields[4])?
+                    result = checked:
+                        left.div(&divisor, places, mode)
+                    render_arithmetic(result)
                 case "divmod":
-                    divisor = decimal.nonzero(right).unwrap()
-                    match left.div_rem(&divisor, rounding(&fields[3])?):
+                    divisor = NonZero.try_from(right)?
+                    mode = rounding(&fields[3])?
+                    result = checked:
+                        left.div_rem(&divisor, mode)
+                    match result:
                         case Ok(pair):
                             (quotient, remainder) = pair
                             f"{quotient} {remainder}"
-                        case Err(_):
-                            copy("range")
+                        case Err(error):
+                            f"range {error.wrapped}"
                 case _:
                     Err(ParseError.Invalid)
 

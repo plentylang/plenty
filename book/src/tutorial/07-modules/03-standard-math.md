@@ -2,6 +2,7 @@
 
 The compiler includes `std.math`. Import it like any other module; no companion
 source file or download is needed. Its floating-point API accepts `f64`.
+For money and other exact decimal amounts, use [`std.decimal`](decimal-amounts.md).
 
 ```plenty
 import std.math as math

@@ -35,10 +35,30 @@ scope decision, not a second task list.
 
 Remaining breadth is **B38** in the [backlog](../backlog.md).
 
+### Standard-library decimal core (issue #1023)
+
+[`std.decimal`](../design/stdlib/decimal.md) makes the 38-digit core available
+through a standard import. Construction and numerical operations use fixed
+storage. Scale-preserving display, explicit rounding, binary64 conversion
+and numeric `compare` are part of the public API. The compiler rejects
+`==` and `!=` with a hint to compare numerically.
+
+Arithmetic uses the caller's trap or `checked:` boundary and supplies a
+deterministic wrapped result. Division requires `NonZero[Decimal]`.
+`allocate` splits an amount exactly at its stored scale, giving the earliest
+shares any extra units and propagating allocator failure. Constructors are
+module functions, consistent with Plenty's class support.
+
+Both native compiler profiles passed **38,899 differential cases each**,
+including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
+The verification package also tests allocation denial, typed overflow and
+scaled zero divisors. [B86](../backlog.md) retains keys, format specs and
+interchange.
+
 ### Bounded decimal core prototype (issue #1020)
 
-The [decimal proposal](../proposals/decimal.md) now has a runnable Plenty-only
-prototype in `experiments/packages/decimal/`. It stores up to 38 digits and
+The [decimal proposal](../proposals/decimal.md) first had a runnable
+Plenty-only prototype in `experiments/packages/decimal/`. It stores up to 38 digits and
 0–38 fractional places in a copyable value. Parsing, exact arithmetic,
 comparison, explicit rounding, division and integer and binary64 conversions
 use fixed stack storage. The consumer can print the preserved scale through
@@ -51,12 +71,11 @@ and 184 supplied with libmpdec 4.0.1. A second seed checked 14,519 more generate
 cases per profile. The package tests also run the numerical core with further
 allocations refused.
 
-The prototype uses explicit `Result` overflow, a named numeric comparison and
+The prototype used explicit `Result` overflow, a named numeric comparison and
 a validated divisor owner. The compiler rejects structural equality for
 `Decimal` and values containing it, including equality-based searches.
-[B86](../backlog.md) retains promotion to `std.decimal`, including
-`NonZero[Decimal]`. Formatter specs, decimal keys and data-format
-integration have separate gates.
+The [standard-library core](#standard-library-decimal-core-issue-1023)
+supersedes the path dependency. The package remains a verification harness.
 
 ### Caller-site library arithmetic (issue #1021)
 
@@ -67,8 +86,8 @@ from an explicit `checked:` block or reports an arithmetic trap at the call.
 The std-only annotation supports the bounded decimal core's planned
 overflow contract. The test fixture exercises class and tuple results,
 wrapped values, named arguments, local recovery and the caller note in both
-compiler profiles. [B86](../backlog.md) tracks applying the mechanism to
-`std.decimal`.
+compiler profiles. The [decimal core](#standard-library-decimal-core-issue-1023)
+uses the mechanism for its overflow contract.
 
 ### Nonzero standard-library values (issue #1022)
 
@@ -78,8 +97,8 @@ class's predicate. Successful multiplication and negation preserve the wrapper
 and return typed overflow from a `checked:` block. A fixed-storage fixture
 exercises the contract in both compiler profiles, including scaled zeros.
 Integer literal conversion and integer divisor proofs retain their existing
-contracts. The decimal module's opt-in is part of the remaining [B86](../backlog.md)
-integration.
+contracts. The [decimal core](#standard-library-decimal-core-issue-1023)
+opts in for validated divisors.
 
 ### Bigint scratch and limb costs (issue #987)
 
