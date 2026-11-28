@@ -20,6 +20,7 @@ static ENUM: Type = Type {
     plan: None,
     redacted: false,
     transparent: false,
+    decimal_key: false,
     debug: None,
     display: None,
     selected_debug: None,

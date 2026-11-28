@@ -112,8 +112,9 @@ A class with this annotation cannot be compared with `==` or `!=`, including
 through structural equality of a containing value. Searches that use automatic
 equality, such as list membership, are rejected for the same reason. The class
 and any containing class, enum, or tuple are ineligible as dictionary keys or
-set elements. The annotation composes with `@copy` and leaves storage and
-formatting alone.
+set elements unless the compiler provides a key projection, as it does for
+[`std.decimal.Decimal`](../../stdlib/decimal.md#construction-and-comparison).
+The annotation composes with `@copy` and leaves storage and formatting alone.
 
 ## Copy classes
 
@@ -178,8 +179,10 @@ Pair[i64](left=1, right=2) Pair[i64](left=1, right=2) Pair[list[i64]](left=[1], 
 ```
 
 Equality, printing, field access, and matching are unchanged. Classes are
-[collection keys](../../facilities/01-builtins/collections.md) when they
-support equality and every field is a supported key type. Custom `__del__` cleanup is allowed, including in
+[collection keys](../../facilities/01-builtins/collections.md) when every
+field is a supported key type and the class does not opt out of equality.
+A class containing decimals can be a key using their numeric projection even
+though automatic equality is disabled. Custom `__del__` cleanup is allowed, including in
 nested fields; such keys cannot be copied for set algebra or key-view `to_set()`.
 Hashing reads their
 fields structurally, just as equality does. Ordinary instances move into the

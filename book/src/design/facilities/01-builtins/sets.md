@@ -2,11 +2,11 @@
 
 Dictionary [`KeyView[K]`](dictionaries.md#snapshots-and-views) values borrow
 their dictionary's keys without allocating and provide the same relationship
-and algebra methods. Their operations accept `&set[K]` or `&KeyView[K]`;
-equality also compares a key view and a set in either operand order.
+and algebra methods. Their operations accept `&set[K]` or `&KeyView[K]`.
+When the key type supports automatic equality, a key view and a set compare
+with `==` and `!=` in either operand order.
 
-Sets use the [common collection rules](collections.md); members are integers,
-booleans, strings, `bytes`, or tuples, classes, enums and anonymous sums recursively containing those types.
+Sets accept the [supported collection key types](collections.md).
 Iteration order is unspecified. `add` and `reserve` follow
 the [recoverable growth contract](construction-copy.md).
 

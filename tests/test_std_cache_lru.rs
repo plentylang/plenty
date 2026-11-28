@@ -534,7 +534,8 @@ fn references_and_unhashable_keys_are_rejected() {
     assert!(escaping.contains("borrow"), "{escaping}");
     let float_keys = rejected("cache = LruCache[f64, i64](1)?");
     assert!(
-        float_keys.contains("dictionary keys must be integers"),
+        float_keys.contains("dictionary keys must satisfy KeyType")
+            && float_keys.contains("f64 is not a supported key type"),
         "{float_keys}"
     );
 }

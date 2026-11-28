@@ -173,3 +173,119 @@ def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
         )
     );
 }
+
+#[test]
+fn decimal_key_views_reject_automatic_equality() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.plenty");
+    for (short, long) in [("short", "long"), ("(1, short)", "(1, long)")] {
+        for (left, right) in [
+            ("left.keys()", "right.keys()"),
+            ("left.keys()", "members"),
+            ("members", "left.keys()"),
+        ] {
+            for op in ["==", "!="] {
+                let expression = format!("{left} {op} {right}");
+                std::fs::write(
+                    &path,
+                    format!(
+                        r#"import std.decimal as decimal
+def main() -> Result[(), AllocError]:
+    short = decimal.of(10, 1)
+    long = decimal.of(100, 2)
+    left = {{{short}: 1}}?
+    right = {{{long}: 1}}?
+    members = {{{long}}}?
+    _ = {expression}
+    Ok(())
+"#
+                    ),
+                )
+                .unwrap();
+                let error = plenty::check_file(&path, None).unwrap_err().to_string();
+                assert!(
+                    error.contains("automatic equality is disabled") && error.contains("Decimal"),
+                    "key {short}: {expression}: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn decimal_collection_keys_use_numeric_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.plenty");
+    std::fs::write(
+        &path,
+        r#"import std.decimal as decimal
+from std.decimal import Decimal
+from std.test import check, TestError
+
+@copy
+class Key:
+    amount: Decimal
+
+@copy
+enum Item:
+    Amount(Key)
+    Other(Key)
+
+def main() -> Result[(), AllocError | IoError | ParseError | TestError]:
+    short = decimal.of(10, 1)
+    long = decimal.of(100, 2)
+    mut totals = dict[Decimal, i64]()?
+    totals.insert(short, 1)?
+    for i in range(2, 256):
+        totals.insert(decimal.from_int(i), i)?
+    totals.insert(long, 8)?
+    check(len(totals) == 255, "replacement count")?
+    check(long in totals, "dictionary membership")?
+    check(long in totals.keys(), "key view membership")?
+    equivalent = {long}?
+    check(equivalent.issubset(totals.keys()), "set subset of key view")?
+    check(totals.keys().issuperset(&equivalent), "key view superset of set")?
+    check(not totals.keys().isdisjoint(&equivalent), "key view overlaps set")?
+    check(totals[long] == 8, "replacement value")?
+    for key in totals.keys():
+        check(key.scale() == 1, "original key scale")?
+        break
+    check(totals.pop(long).unwrap() == 8, "removal value")?
+    check(short not in totals, "removed key")?
+    mut amounts = set[Decimal]()?
+    amounts.add(decimal.of(0, 38))?
+    amounts.add(decimal.from_int(0))?
+    amounts.add(short)?
+    amounts.add(long)?
+    amounts.add(-long)?
+    check(len(amounts) == 3, "set deduplication")?
+    check(decimal.of(0, 10) in amounts, "scaled zero")?
+    check(-short in amounts, "negative equivalent")?
+    check(decimal.from_int(10) not in amounts, "distinct numeric member")?
+    large = decimal.parse("1234567890123456789.123456789012345678")?
+    scaled = decimal.parse("1234567890123456789.1234567890123456780")?
+    mut nested = dict[(i64, Item), i64]()?
+    nested.insert((2, Item.Amount(Key(large))), 4)?
+    check(nested[(2, Item.Amount(Key(scaled)))] == 4, "nested projection")?
+    check((2, Item.Other(Key(scaled))) not in nested, "variant identity")?
+    check((3, Item.Amount(Key(scaled))) not in nested, "tuple identity")?
+    print("numeric keys ok")?
+    Ok(())
+"#,
+    )
+    .unwrap();
+    for fast in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plenty"));
+        command.env("PLENTY_CACHE_DIR", dir.path().join("cache"));
+        if fast {
+            command.arg("--fast-compile");
+        }
+        let output = command.arg(&path).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"numeric keys ok\n");
+    }
+}

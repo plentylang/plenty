@@ -40,9 +40,11 @@ returns `NonZero[T]`.
 
 ## KeyType
 
-`KeyType` accepts exactly the [supported dictionary keys and set members](../../facilities/01-builtins/collections.md):
-integers and their supported domains, `bool`, `str`, `bytes`, and tuples,
-classes, enums or anonymous sums whose every field, payload or member is a supported key type.
+`KeyType` accepts exactly the [supported dictionary keys and set members](../../facilities/01-builtins/collections.md),
+including integers and their supported domains, `bool`, `str`, `bytes`,
+and [`Decimal`](../../stdlib/decimal.md#construction-and-comparison). Tuples,
+classes, enums and anonymous sums must satisfy the same rule for every field,
+payload or member. `KeyType` alone does not guarantee automatic equality.
 Floats, collections, boxes and recursive types remain excluded. Custom cleanup
 is allowed, but copying operations still reject such keys. It is a built-in constraint, not a protocol or a stored value type;
 no `__hash__` method is needed or accepted.

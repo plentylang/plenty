@@ -557,16 +557,16 @@ impl TypeRef {
                 "list" => Ty::List(Arc::new(args[0].clone())),
                 "set" => {
                     if !args[0].hashable() {
-                        return Err(self.at.error(
-                            args[0].key_type_error("set elements must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types"),
-                        ));
+                        return Err(self
+                            .at
+                            .error(args[0].key_type_error("set elements must satisfy KeyType")));
                     }
                     Ty::Set(Arc::new(args[0].clone()))
                 }
                 _ => {
                     if !args[0].hashable() {
                         return Err(self.at.error(
-                            args[0].key_type_error("dictionary keys must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types"),
+                            args[0].key_type_error("dictionary keys must satisfy KeyType"),
                         ));
                     }
                     Ty::Dict(Arc::new(args[0].clone()), Arc::new(args[1].clone()))
@@ -2718,7 +2718,11 @@ impl Lower<'_> {
                         "membership is not defined for `{b}`; `in` and `not in` do not call user methods; search explicitly using the container's API"
                     ))
                 })?;
-            Self::membership_equality(&element, &e.at)?;
+            // Hash collections use the key type's identity. Sequence scans
+            // still require ordinary element equality.
+            if !matches!(b, Ty::Dict(..) | Ty::Set(_) | Ty::KeyView(_)) {
+                Self::membership_equality(&element, &e.at)?;
+            }
             // Preserve left-to-right evaluation: the observed collection is
             // already on top, so retag the probe beneath it in place.
             let a = if a != element && matches!(&element, Ty::Enum(sum) if sum.anonymous()) {

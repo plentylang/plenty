@@ -163,6 +163,11 @@ fn define_type(
         Ty::Atomic(t) => &**t,
         _ => ty,
     };
+    // The descriptor keeps Decimal's normal record layout. Hash and key
+    // comparisons use its numeric value while storage retains the source scale.
+    bytes[82] = u8::from(matches!(
+        ty, Ty::Class(class) if class.name.as_ref() == crate::record::DECIMAL_CLASS
+    ));
     bytes[0] = kind_code(ty);
     bytes[1] = u8::from(affine);
     bytes[2] = u8::from(ty.facts().reflexive);

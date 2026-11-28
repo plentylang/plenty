@@ -6,10 +6,12 @@ have a deliberately smaller interface than ordinary lists.
 
 `list[T]`, `dict[K, V]`, and `set[T]` have concrete element types, including
 nested collections. Dictionary keys and set members are integers, `bool`, `str`,
-`bytes`, or tuples, classes, enums and anonymous sums recursively containing those types.
+`bytes`, [`Decimal`](../../stdlib/decimal.md#construction-and-comparison), or
+tuples, classes, enums and anonymous sums recursively containing those types.
 Every class field and every payload of every variant must be a supported key
 type. Hashing includes class fields, variant tags and payload contents,
-independently of where the value is stored. Ordinary classes move into a
+independently of where the value is stored. A decimal key or field is
+identified by its numeric value across scales. Ordinary classes move into a
 collection; `@copy` classes keep their usual copy behavior. Stored keys are
 exposed only through shared borrows, so their identity cannot change in place.
 Floats, collections, boxes and recursive types are not supported keys.
@@ -40,9 +42,10 @@ independent of buckets. Set iteration order remains unspecified.
 
 Lists preserve order and duplicates. Dictionaries preserve first insertion
 order: replacing a value keeps its key's position. Sets remove duplicates and
-promise no iteration order. Equality is structural: list order matters;
-dictionary insertion order and set order do not. Structural comparisons allocate
-nothing. Collections have no identity test.
+promise no iteration order. When the element, key, and value types support
+automatic equality, collections compare structurally. List order matters,
+while dictionary insertion order and set order are ignored. Structural
+comparisons allocate nothing. Collections have no identity test.
 
 `len(collection) -> i64`, `in`, and `not in` observe collections. Dictionary
 membership tests keys. Indexed reads use `i64` list indices (including negative

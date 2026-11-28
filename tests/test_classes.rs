@@ -95,11 +95,11 @@ class Invoice:
     }
     reject(
         &format!("{types}\nitems: dict[Exact[i64], i64] = {{}}.unwrap()"),
-        "`@no_equality` classes cannot be keys",
+        "this `@no_equality` class has no key projection",
     );
     reject(
         &format!("{types}\nitems: set[(Exact[i64], i64)] = set().unwrap()"),
-        "`@no_equality` classes cannot be keys",
+        "this `@no_equality` class has no key projection",
     );
     reject(
         &format!("{types}\nrows = clist[Exact[i64]]()\nprint(rows == rows).unwrap()"),

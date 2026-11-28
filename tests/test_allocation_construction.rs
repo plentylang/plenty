@@ -229,7 +229,7 @@ print(str.repr(build(False)).unwrap()).unwrap()
 #[case("mut values = [1].unwrap()\nvalues.new()", "unsupported method")]
 #[case(
     "print(set[list[i64]].new()).unwrap()",
-    "set elements must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types"
+    "set elements must satisfy KeyType"
 )]
 #[case("values: list[i64] = list[i64].new()", "expected list[i64]")]
 #[case(

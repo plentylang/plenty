@@ -3,6 +3,8 @@ use crate::op::Ty;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+pub(crate) const DECIMAL_CLASS: &str = "std.decimal.Decimal";
+
 #[derive(Clone, Debug)]
 pub struct ClassType {
     pub name: String,

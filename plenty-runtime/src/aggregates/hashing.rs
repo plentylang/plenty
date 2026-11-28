@@ -234,9 +234,37 @@ fn scalar(value: u128, kind: u8) -> u64 {
     }
 }
 
+/// Decode the private Decimal record, then project its value to canonical
+/// units. The compiler marks only the standard Decimal layout.
+pub(super) unsafe fn decimal_key(value: u128, ty: &Type) -> (u128, u8, bool) {
+    let record = ty.record(value).expect("initialized Decimal key");
+    let mut fields = record.slots();
+    // SAFETY: all four scalar slots belong to this live, typed record.
+    let mut read = || unsafe { fields.next().expect("Decimal field").0.read() };
+    let high = u128::from(read() as u64);
+    let low = u128::from(read() as u64);
+    let mut scale = read() as u8;
+    let negative = read() as u8 != 0;
+    let mut coefficient = high * 10_000_000_000_000_000_000 + low;
+    if coefficient == 0 {
+        return (0, 0, false);
+    }
+    while scale > 0 && coefficient.is_multiple_of(10) {
+        coefficient /= 10;
+        scale -= 1;
+    }
+    (coefficient, scale, negative)
+}
+
 unsafe fn write_key(state: &mut SipHasher13, value: u128, ty: &Type) {
     state.write_u8(ty.kind);
-    if ty.kind == b'C' {
+    if ty.decimal_key {
+        // SAFETY: the descriptor marks this as a live Decimal record.
+        let (coefficient, scale, negative) = unsafe { decimal_key(value, ty) };
+        state.write_u128(coefficient);
+        state.write_u8(scale);
+        state.write_u8(u8::from(negative));
+    } else if ty.kind == b'C' {
         if let Some(record) = ty.record(value) {
             state.write_usize(record.len());
             for (field, ty) in record.slots() {
@@ -330,6 +358,7 @@ mod tests {
             plan: None,
             redacted: false,
             transparent: false,
+            decimal_key: false,
             debug: None,
             display: None,
             selected_debug: None,
