@@ -6,6 +6,9 @@ scale. The scale survives arithmetic and formatting. For example, parsing
 `"1.50"` preserves two fractional places. Zero has a nonnegative sign at
 every scale.
 
+The [decimal quick start](decimal-quick-start.md) walks through reading a
+measurement, rounding a charge and dividing a bill.
+
 ## Construction and comparison
 
 | Call | Contract |

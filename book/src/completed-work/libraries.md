@@ -47,12 +47,13 @@ Arithmetic uses the caller's trap or `checked:` boundary and supplies a
 deterministic wrapped result. Division requires `NonZero[Decimal]`.
 `allocate` splits an amount exactly at its stored scale, giving the earliest
 shares any extra units and propagating allocator failure. Constructors are
-module functions, consistent with Plenty's class support.
+module functions, consistent with Plenty's class support. The [decimal quick start](../design/stdlib/decimal-quick-start.md)
+uses a parcel bill to teach scale, rounding and exact splitting.
 
 Both native compiler profiles passed **38,899 differential cases each**,
 including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
-scaled zero divisors. [B86](../backlog.md) tracks the remaining decimal integration.
+scaled zero divisors. [B86](../backlog.md) records the workload evidence needed to pursue arbitrary precision or the full General Decimal Arithmetic operation set.
 
 ### Decimal JSON and CSV interchange (issue #1028)
 
