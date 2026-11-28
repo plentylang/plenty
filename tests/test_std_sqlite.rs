@@ -268,6 +268,69 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn typed_rows_retry_destination_growth_but_never_restart_after_fetch_error() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+import std.alloc as alloc
+
+pub class RefuseGrowth:
+    root: alloc.Allocator
+    requests: i64
+
+    pub def allocate(self: &mut RefuseGrowth, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.requests += 1
+        # The first three requests establish the eight-slot list.
+        if self.requests == 4:
+            return Err(AllocError.CapacityOverflow)
+        self.root.block(layout)
+
+    pub def release(self: &mut RefuseGrowth, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+@serial
+class Row:
+    id: i64
+
+def main() -> Result[(), AllocError | IoError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, RefuseGrowth(root.share(), 0)).unwrap()
+    mut out = pool.list_with_capacity[Row](8)?
+    out.append(Row(-2))?
+    out.append(Row(-1))?
+    out.append(Row(0))?
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<8) SELECT CASE WHEN x=8 THEN abs(-9223372036854775808) ELSE x END AS id FROM n")?
+    mut reader = rows.reader[Row](stmt)
+    match reader.collect_into(&mut out):
+        case Err(error):
+            match error.cause:
+                case rows.ReadError.Allocation(cause):
+                    print(str.repr(cause)?, len(out))?
+                case _:
+                    print("unexpected first error")?
+        case Ok(_):
+            print("unexpected success")?
+    match reader.collect_into(&mut out):
+        case Err(error):
+            match error.cause:
+                case rows.ReadError.Fetch(_):
+                    print("fetch", len(out))?
+                case _:
+                    print("unexpected second error")?
+        case Ok(_):
+            print("unexpected success")?
+    for row in &out:
+        print(row.id)?
+    print(reader.next().unwrap().is_none())?
+    Ok(())
+"#,
+        "AllocError.CapacityOverflow 8\nfetch 10\n-2\n-1\n0\n1\n2\n3\n4\n5\n6\n7\nTrue\n",
+    );
+}
+
+#[test]
 fn blob_append_uses_destination_and_retries_without_stepping() {
     let source = r#"import std.alloc as alloc
 
