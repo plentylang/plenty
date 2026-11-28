@@ -41,7 +41,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.dataframe",
         include_str!("../../stdlib/std/dataframe.plentyi"),
     ),
-    ("std.bigint", include_str!("../../stdlib/std/bigint.plenty")),
+    (
+        "std.bigint",
+        include_str!("../../stdlib/std/bigint.plentyi"),
+    ),
     ("std.math", include_str!("../../stdlib/std/math.plenty")),
     (
         "std.complex",
@@ -268,6 +271,7 @@ impl ModuleSource {
                 // declarations. The latter keeps raw storage private to std.
                 let extension = if *name == "std.experimental.alloc"
                     || *name == "std.alloc"
+                    || *name == "std.bigint"
                     || crate::toolchain::gui::Backend::for_module(name).is_some()
                     || crate::toolchain::ENGINES
                         .iter()

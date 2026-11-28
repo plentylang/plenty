@@ -7,9 +7,15 @@
 # https://flintlib.org/doc/algorithms/fft/multimodular.html
 # Malachite 0.14 informed grouped conversion, bit packing, radix-power squaring,
 # fractional digit extraction, and Barrett division with reused reciprocals.
+# Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
+# inspired by Malachite's use of FLINT's blocked and truncated transforms.
 # No third-party code or data is included.
 from std.bytes import to_text, BytesError
 from std.fmt import Formatter, FormatError
+
+if const target.os == "linux" and target.arch == "x86_64":
+    @thread_safe
+    extern def vector_product(a: &list[u64] as strided, b: &list[u64] as strided, out: &mut list[u64] as strided) -> u32 = "plbi_vector_product"
 
 @copy
 pub enum BigIntError:
@@ -53,8 +59,7 @@ pub class BigInt:
             return 0u64
         match &self._value:
             case Value.Small(n):
-                unchecked:
-                    u64(-(*n + 1)) + 1u64 if *n < 0 else u64(*n)
+                small_magnitude(*n)
             case Value.Large(_, words):
                 words[index]
 
@@ -180,10 +185,10 @@ pub class BigInt:
             Ok(canonical(not self.is_negative(), magnitude_sub(other, self)?))
 
     pub def __mul__(self, other: &BigInt) -> Result[BigInt, AllocError]:
-        if self.is_zero() or other.is_zero():
-            return Ok(from_i64(0))
         match &self._value:
             case Value.Small(a):
+                if *a == 0:
+                    return Ok(from_i64(0))
                 match &other._value:
                     case Value.Small(b):
                         result = checked:
@@ -192,14 +197,18 @@ pub class BigInt:
                             case Ok(n):
                                 return Ok(from_i64(n))
                             case Err(_):
-                                pass
-                    case _:
-                        pass
-            case _:
-                pass
-        a = words(self)?
-        b = words(other)?
-        Ok(canonical(self.is_negative() != other.is_negative(), multiply(&a, &b)?))
+                                (low, high) = small_magnitude(*a).widening_mul(small_magnitude(*b))
+                                return Ok(canonical((*a < 0) != (*b < 0), [low, high]?))
+                    case Value.Large(negative, limbs):
+                        return Ok(canonical((*a < 0) != *negative, multiply_word(limbs, small_magnitude(*a))?))
+            case Value.Large(negative, limbs):
+                match &other._value:
+                    case Value.Small(b):
+                        if *b == 0:
+                            return Ok(from_i64(0))
+                        return Ok(canonical(*negative != (*b < 0), multiply_word(limbs, small_magnitude(*b))?))
+                    case Value.Large(other_negative, other_limbs):
+                        return Ok(canonical(*negative != *other_negative, multiply_large(limbs, other_limbs)?))
 
     pub def add_assign(self: &mut BigInt, other: &BigInt) -> Result[(), AllocError]:
         result = (self + other)?
@@ -861,6 +870,10 @@ def trim(value: &mut list[u64]) -> ():
 def zeros(length: i64) -> Result[list[u64], AllocError]:
     [0u64 for _ in range(length)]
 
+def small_magnitude(n: i64) -> u64:
+    unchecked:
+        u64(-(n + 1)) + 1u64 if n < 0 else u64(n)
+
 def words(value: &BigInt) -> Result[list[u64], AllocError]:
     mut result = list[u64].with_capacity(value.word_len())?
     for i in range(value.word_len()):
@@ -946,6 +959,33 @@ def add_shifted(out: &mut [u64], value: &[u64], offset: i64) -> ():
             out[position] = word
             carry = overflow
             position += 1
+
+def multiply_large(a: &list[u64], b: &list[u64]) -> Result[list[u64], AllocError]:
+    if const target.os == "linux" and target.arch == "x86_64":
+        unchecked:
+            if len(a) >= TRANSFORM_MIN_LIMBS and len(b) >= TRANSFORM_MIN_LIMBS:
+                mut out = zeros(len(a) + len(b))?
+                status = vector_product(a, b, &mut out)
+                if status == 2u32:
+                    return Err(AllocError.OutOfMemory)
+                if status == 0u32:
+                    # Both operands meet the recursive multiplication cutoff.
+                    # A declined native call leaves the zeroed output untouched.
+                    multiply_into(a, b, &mut out)?
+                return Ok(out)
+    multiply(a, b)
+
+def multiply_word(limbs: &[u64], factor: u64) -> Result[list[u64], AllocError]:
+    unchecked:
+        mut out = zeros(len(limbs) + 1)?
+        mut carry = 0u64
+        for i in range(len(limbs)):
+            (low, high) = limbs[i].widening_mul(factor)
+            (word, overflow) = low.carrying_add(carry, False)
+            out[i] = word
+            carry = high + (1u64 if overflow else 0u64)
+        out[-1] = carry
+        Ok(out)
 
 def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
     unchecked:

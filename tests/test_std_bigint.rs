@@ -672,6 +672,24 @@ fn toom3_products_cover_thirds_signs_and_carry_chains() {
 }
 
 #[test]
+fn multiplication_preserves_inline_boundaries_and_borrowed_operands() {
+    let body = r#"    min = from_i64(i64.MIN)
+    neg_one = from_i64(-1)
+    zero = from_i64(0)
+    positive_boundary = parse("8000000000000000", 16)?
+    many = parse("1ffffffffffffffff", 16)?
+    negative_many = (-many)?
+    wide_product = parse("ffffffffffffffff8000000000000000", 16)?
+    print((min * neg_one)? == positive_boundary, (positive_boundary * neg_one)?.to_i64()? == i64.MIN)?
+    print((min * negative_many)? == wide_product, (negative_many * min)? == wide_product)?
+    print((zero * many)? == zero, (negative_many * zero)? == zero, (-negative_many)? == many)?
+"#;
+    let expected = "True True\nTrue True\nTrue True True\n";
+    assert_eq!(run(body, false), expected);
+    assert_eq!(run(body, true), expected);
+}
+
+#[test]
 fn transform_products_cover_padding_carries_signs_and_unequal_operands() {
     let mut body = String::new();
     let mut expected = String::new();
@@ -691,6 +709,8 @@ fn transform_products_cover_padding_carries_signs_and_unequal_operands() {
         (2048, 1024),
         (1024, 2048),
         (1025, 3092),
+        (1024, 4096),
+        (4097, 1024),
     ]
     .into_iter()
     .enumerate()

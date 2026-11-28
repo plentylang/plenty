@@ -1,3 +1,5 @@
+#[path = "native/bigint_vector_build.rs"]
+mod bigint_vector_build;
 #[path = "native/brotli_build.rs"]
 mod brotli_build;
 #[path = "native/cc_build.rs"]
@@ -15,5 +17,11 @@ fn main() {
         println!("cargo:rustc-link-lib=static={}", sqlite_build::ARCHIVE);
     }
     brotli_build::build(&root.join("native"), &out);
+    bigint_vector_build::build(&root.join("native"), &out);
+    if bigint_vector_build::supported() {
+        for archive in bigint_vector_build::ARCHIVES {
+            println!("cargo:rustc-link-lib=static={archive}");
+        }
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
 }

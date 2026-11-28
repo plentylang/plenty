@@ -25,7 +25,8 @@ def main():
     parser.add_argument("--log-length", type=int, choices=range(2, 18), default=15,
                         metavar="2..17")
     args = parser.parse_args()
-    prime_source = Path(__file__).with_name("vector-primes.inc").read_text()
+    prime_source = (Path(__file__).resolve().parents[3] /
+                    "plenty-runtime/native/bigint_vector_primes.inc").read_text()
     primes = re.findall(r"^VECTOR_PRIME\((\d+), (\d+)\)$", prime_source, re.MULTILINE)
     limit = 1 << args.log_length
     assert primes

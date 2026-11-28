@@ -285,6 +285,57 @@ Garner reconstruction.
 | Equal multiplication | 1,572,864 | 25.108 | 24.250 | 23.214 |
 | Balanced division | 720,960 | 66.579 | 78.963 | 82.390 |
 
+## Public multiplication operator
+
+The public operator now handles an overflowing inline product with one
+widening multiply, multiplies a heap magnitude by an inline value with a
+single carry loop, and borrows both magnitudes for a heap-by-heap product.
+On Linux x86-64, the operator selects the truncated vector kernel when the
+CPU and OS support AVX2/FMA, MXCSR has the required rounding and exception
+settings, both operands have at least 1,024 limbs, the longer has at most
+262,144 limbs, and the width ratio is at most 4:1. The kernel uses the
+tighter coefficient bound and the original padded-length score. It fills
+scratch from a fallible runtime allocation and generates twiddles per call.
+This avoids embedding the prototype's multi-megabyte root tables.
+
+These are median elapsed milliseconds for the public multiplication
+operator on a Ryzen 7 7840HS, including allocation, root generation,
+and cleanup. The first sweep ran 11 interleaved batches on CPU 4. The
+repeat ran nine batches on CPU 12. Malachite is pinned to 0.14.0.
+
+| Longer operand bits | Shorter operand | Previous Plenty | AVX2 and borrowed limbs | Malachite |
+| ---: | --- | ---: | ---: | ---: |
+| 4,096 | Equal | 0.0239 | 0.0195 | 0.0021 |
+| 65,536 | Equal | 0.8229 | 0.2171 | 0.0628 |
+| 524,288 | Equal | 7.9851 | 1.7439 | 1.2026 |
+| 1,048,576 | One word | 0.9390 | 0.4330 | 0.0320 |
+| 1,048,576 | One eighth | 8.5969 | 7.9277 | 1.2024 |
+| 1,048,576 | One quarter | 10.2354 | 2.5347 | 1.5272 |
+| 1,048,576 | One third | 15.1739 | 2.6491 | 1.7493 |
+| 1,048,576 | Equal | 15.6017 | 4.1355 | 2.2067 |
+| 2,097,152 | Equal | 32.8045 | 8.5061 | 4.4998 |
+
+The equal-width million-bit case measured 16.58, 4.44, and 2.55 ms
+respectively in the repeat. At a 4:1 ratio, the 131,072-bit case has a
+short operand below the native cutoff and its timing fluctuated near
+the baseline. The exact-product oracle compared 608 complete signed
+products against Python and Malachite. The same executable produced
+identical signed products on an emulated Nehalem CPU without AVX2.
+Three additional signed products at one to two million bits matched
+Python exactly. The stripped benchmark executable grew by 32,272 bytes.
+
+## Reusing division arithmetic scratch during rendering
+
+A follow-up trial reused a growable limb workspace for division products
+and transforms across recursive radix splits. A second variant used
+pre-sized scratch with a Barrett reciprocal at the root. At 1,048,576
+bits, decimal medians were 92.98 ms for the existing renderer, 92.17 ms
+with shared scratch, and 93.31 ms with the root reciprocal. Ternary medians
+were 135.89, 132.64, and 127.48 ms in the same run. An earlier ternary
+repeat went from 147.73 to 165.51 ms with shared scratch. The shipped
+renderer kept its existing workspace after the mixed results. A separate
+decimal run attributed 54% of sampled cycles to normalized long division.
+
 ## Reproduction
 
 Build an optimized Plenty compiler from both revisions. With each one,
@@ -312,6 +363,11 @@ python3 -B experiments/bigint-comparison/block-division/measure.py \
   malachite=plenty-bigint-comparison --cpu 4 --batches 11 \
   --bits 4096 8192 16384 65536 262144 1048576 \
   --cases render/decimal render/ternary render/base36
+python3 -B experiments/bigint-comparison/block-division/measure.py \
+  operator.csv baseline=baseline-bench candidate=candidate-bench \
+  malachite=plenty-bigint-comparison --cpu 4 --batches 11 --shape-sweep \
+  --bits 64 128 1024 4096 65536 131072 262144 524288 720960 1048576 2097152 \
+  --cases mul/dense mul/word mul/ratio-3 mul/ratio-4 mul/ratio-8
 cc -std=gnu17 -O3 -mavx2 -mfma -ffp-contract=off -Wall -Wextra -Werror \
   experiments/bigint-comparison/radix-vector/vector-product.c -o vector-product
 python3 -B experiments/bigint-comparison/radix-vector/measure-vector.py \
@@ -340,5 +396,5 @@ python3 -B check-vector.py /tmp/vector-static
 The drivers check timed results and interleave executables after one warmup
 batch. The vector driver checks each full product against Python before
 timing it. Raw measurements are in `target/issue-987-radix-vector/`,
-`target/issue-987-pack-crt/` and `target/issue-987-vector-tables/` in
-the primary checkout.
+`target/issue-987-pack-crt/`, `target/issue-987-vector-tables/`, and
+`target/issue-987-dispatch-workspace/` in the primary checkout.
