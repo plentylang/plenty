@@ -80,6 +80,10 @@ export!(pldf_v1_write_csv(frame: *const DataFrame, path: *const u8, path_len: us
         return Err(NativeError::new(1, "CSV output null token cannot contain the separator, quote, CR or LF"));
     }
     let frame = get(frame)?;
+    // Decimal128 is enabled in Polars' query engine and Parquet path.
+    if frame.columns().iter().any(|column| matches!(column.dtype(), DataType::Decimal(_, _))) {
+        return Err(NativeError::new(1, "dataframe CSV output does not support Decimal columns"));
+    }
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(text(path, path_len)?)?;
     CsvWriter::new(file).include_header(header).with_separator(separator).with_null_value(null.into()).finish(&mut frame.clone())?;
     Ok(())

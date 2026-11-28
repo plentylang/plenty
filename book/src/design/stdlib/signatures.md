@@ -41,82 +41,82 @@ Each section's lines in this file, so one module can be read alone.
 - [`std.concurrent`](#stdconcurrent): 862-866
 - [`std.crypto`](#stdcrypto): 868-949
 - [`std.csv`](#stdcsv): 951-1014
-- [`std.dataframe`](#stddataframe): 1016-1215
-- [`std.db.kv`](#stddbkv): 1217-1249
-- [`std.db.sqlite.rows`](#stddbsqliterows): 1251-1280
-- [`std.db.sqlite`](#stddbsqlite): 1282-1347
-- [`std.deque`](#stddeque): 1349-1363
-- [`std.experimental.alloc`](#stdexperimentalalloc): 1365-1411
-- [`std.diff`](#stddiff): 1413-1442
-- [`std.encoding`](#stdencoding): 1444-1513
-- [`std.env`](#stdenv): 1515-1529
-- [`std.error`](#stderror): 1531-1552
-- [`std.fmt`](#stdfmt): 1554-1625
-- [`std.fs`](#stdfs): 1627-1728
-- [`std.fs.dirs`](#stdfsdirs): 1730-1740
-- [`std.fs.lock`](#stdfslock): 1742-1757
-- [`std.fs.watch`](#stdfswatch): 1759-1794
-- [`std.graph`](#stdgraph): 1796-1884
-- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1886-1912
-- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1914-1920
-- [`std.gui.retained.iced`](#stdguiretainediced): 1922-1972
-- [`std.http`](#stdhttp): 1974-2045
-- [`std.http.decoder`](#stdhttpdecoder): 2047-2064
-- [`std.http.body`](#stdhttpbody): 2066-2101
-- [`std.http.client`](#stdhttpclient): 2103-2213
-- [`std.http.cookie`](#stdhttpcookie): 2215-2247
-- [`std.http.files`](#stdhttpfiles): 2249-2262
-- [`std.http.https`](#stdhttphttps): 2264-2278
-- [`std.http.proxy`](#stdhttpproxy): 2280-2301
-- [`std.http.server`](#stdhttpserver): 2303-2404
-- [`std.http.sse`](#stdhttpsse): 2406-2425
-- [`std.http.tls`](#stdhttptls): 2427-2444
-- [`std.http.typed`](#stdhttptyped): 2446-2479
-- [`std.http.websocket`](#stdhttpwebsocket): 2481-2516
-- [`std.http.wss`](#stdhttpwss): 2518-2524
-- [`std.image`](#stdimage): 2526-2572
-- [`std.io`](#stdio): 2574-2680
-- [`std.io.typed`](#stdiotyped): 2682-2720
-- [`std.serial`](#stdserial): 2722-2788
-- [`std.json`](#stdjson): 2790-2942
-- [`std.jwt`](#stdjwt): 2944-2991
-- [`std.log`](#stdlog): 2993-3060
-- [`std.markdown`](#stdmarkdown): 3062-3096
-- [`std.template`](#stdtemplate): 3098-3135
-- [`std.math`](#stdmath): 3137-3208
-- [`std.mime`](#stdmime): 3210-3236
-- [`std.net`](#stdnet): 3238-3320
-- [`std.path`](#stdpath): 3322-3339
-- [`std.process`](#stdprocess): 3341-3400
-- [`std.random`](#stdrandom): 3402-3423
-- [`std.ready`](#stdready): 3425-3456
-- [`std.regex`](#stdregex): 3458-3511
-- [`std.report`](#stdreport): 3513-3524
-- [`std.secrets`](#stdsecrets): 3526-3552
-- [`std.shlex`](#stdshlex): 3554-3563
-- [`std.sketch`](#stdsketch): 3565-3603
-- [`std.sketch.xor`](#stdsketchxor): 3605-3616
-- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3618-3633
-- [`std.signal`](#stdsignal): 3635-3652
-- [`std.simd`](#stdsimd): 3654-3813
-- [`std.stat`](#stdstat): 3815-3848
-- [`std.plot`](#stdplot): 3850-3939
-- [`std.linalg`](#stdlinalg): 3941-3982
-- [`std.sync`](#stdsync): 3984-4016
-- [`std.system`](#stdsystem): 4018-4077
-- [`std.tempfile`](#stdtempfile): 4079-4111
-- [`std.test`](#stdtest): 4113-4155
-- [`std.text`](#stdtext): 4157-4200
-- [`std.thread`](#stdthread): 4202-4206
-- [`std.time`](#stdtime): 4208-4252
-- [`std.tls`](#stdtls): 4254-4336
-- [`std.toml`](#stdtoml): 4338-4437
-- [`std.unicode`](#stdunicode): 4439-4451
-- [`std.units`](#stdunits): 4453-4690
-- [`std.units.catalogue`](#stdunitscatalogue): 4692-5470
-- [`std.url`](#stdurl): 5472-5500
-- [`std.uuid`](#stduuid): 5502-5525
-- [`std.xml`](#stdxml): 5527-5560
+- [`std.dataframe`](#stddataframe): 1016-1220
+- [`std.db.kv`](#stddbkv): 1222-1254
+- [`std.db.sqlite.rows`](#stddbsqliterows): 1256-1285
+- [`std.db.sqlite`](#stddbsqlite): 1287-1352
+- [`std.deque`](#stddeque): 1354-1368
+- [`std.experimental.alloc`](#stdexperimentalalloc): 1370-1416
+- [`std.diff`](#stddiff): 1418-1447
+- [`std.encoding`](#stdencoding): 1449-1518
+- [`std.env`](#stdenv): 1520-1534
+- [`std.error`](#stderror): 1536-1557
+- [`std.fmt`](#stdfmt): 1559-1630
+- [`std.fs`](#stdfs): 1632-1733
+- [`std.fs.dirs`](#stdfsdirs): 1735-1745
+- [`std.fs.lock`](#stdfslock): 1747-1762
+- [`std.fs.watch`](#stdfswatch): 1764-1799
+- [`std.graph`](#stdgraph): 1801-1889
+- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1891-1917
+- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1919-1925
+- [`std.gui.retained.iced`](#stdguiretainediced): 1927-1977
+- [`std.http`](#stdhttp): 1979-2050
+- [`std.http.decoder`](#stdhttpdecoder): 2052-2069
+- [`std.http.body`](#stdhttpbody): 2071-2106
+- [`std.http.client`](#stdhttpclient): 2108-2218
+- [`std.http.cookie`](#stdhttpcookie): 2220-2252
+- [`std.http.files`](#stdhttpfiles): 2254-2267
+- [`std.http.https`](#stdhttphttps): 2269-2283
+- [`std.http.proxy`](#stdhttpproxy): 2285-2306
+- [`std.http.server`](#stdhttpserver): 2308-2409
+- [`std.http.sse`](#stdhttpsse): 2411-2430
+- [`std.http.tls`](#stdhttptls): 2432-2449
+- [`std.http.typed`](#stdhttptyped): 2451-2484
+- [`std.http.websocket`](#stdhttpwebsocket): 2486-2521
+- [`std.http.wss`](#stdhttpwss): 2523-2529
+- [`std.image`](#stdimage): 2531-2577
+- [`std.io`](#stdio): 2579-2685
+- [`std.io.typed`](#stdiotyped): 2687-2725
+- [`std.serial`](#stdserial): 2727-2793
+- [`std.json`](#stdjson): 2795-2947
+- [`std.jwt`](#stdjwt): 2949-2996
+- [`std.log`](#stdlog): 2998-3065
+- [`std.markdown`](#stdmarkdown): 3067-3101
+- [`std.template`](#stdtemplate): 3103-3140
+- [`std.math`](#stdmath): 3142-3213
+- [`std.mime`](#stdmime): 3215-3241
+- [`std.net`](#stdnet): 3243-3325
+- [`std.path`](#stdpath): 3327-3344
+- [`std.process`](#stdprocess): 3346-3405
+- [`std.random`](#stdrandom): 3407-3428
+- [`std.ready`](#stdready): 3430-3461
+- [`std.regex`](#stdregex): 3463-3516
+- [`std.report`](#stdreport): 3518-3529
+- [`std.secrets`](#stdsecrets): 3531-3557
+- [`std.shlex`](#stdshlex): 3559-3568
+- [`std.sketch`](#stdsketch): 3570-3608
+- [`std.sketch.xor`](#stdsketchxor): 3610-3621
+- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3623-3638
+- [`std.signal`](#stdsignal): 3640-3657
+- [`std.simd`](#stdsimd): 3659-3818
+- [`std.stat`](#stdstat): 3820-3853
+- [`std.plot`](#stdplot): 3855-3944
+- [`std.linalg`](#stdlinalg): 3946-3987
+- [`std.sync`](#stdsync): 3989-4021
+- [`std.system`](#stdsystem): 4023-4082
+- [`std.tempfile`](#stdtempfile): 4084-4116
+- [`std.test`](#stdtest): 4118-4160
+- [`std.text`](#stdtext): 4162-4205
+- [`std.thread`](#stdthread): 4207-4211
+- [`std.time`](#stdtime): 4213-4257
+- [`std.tls`](#stdtls): 4259-4341
+- [`std.toml`](#stdtoml): 4343-4442
+- [`std.unicode`](#stdunicode): 4444-4456
+- [`std.units`](#stdunits): 4458-4695
+- [`std.units.catalogue`](#stdunitscatalogue): 4697-5475
+- [`std.url`](#stdurl): 5477-5505
+- [`std.uuid`](#stduuid): 5507-5530
+- [`std.xml`](#stdxml): 5532-5565
 
 ## `std.actor`
 
@@ -1021,7 +1021,7 @@ Optional Polars analytical expression plans, typed nullable columns, schema insp
 enum TimeUnit
     Milliseconds | Microseconds | Nanoseconds
 enum DType
-    I8 | I16 | I32 | U8 | U16 | U32 | U64 | F32 | I64 | F64 | Bool | String | Binary | Date | Datetime(TimeUnit, Option[str]) | List | Struct | Other(str)
+    I8 | I16 | I32 | U8 | U16 | U32 | U64 | F32 | I64 | F64 | Bool | String | Binary | Date | Datetime(TimeUnit, Option[str]) | Decimal(i64, i64) | List | Struct | Other(str)
 class Field
     name: str
     dtype: DType
@@ -1056,6 +1056,9 @@ class DataFrame
     def lazy(self) -> Result[Query, DataFrameError]
     def write_parquet(self, path: &str) -> Result[(), DataFrameError]
     def write_csv(self, path: &str, has_header: bool = True, separator: &str = ",", null_value: &str = "") -> Result[(), DataFrameError]
+    def get_decimal(self, name: &str, row: i64) -> Result[Option[Decimal], DataFrameError]
+    def values_decimal(self, name: &str) -> Result[list[Decimal], DataFrameError]
+    def values_decimal_nullable(self, name: &str) -> Result[list[Option[Decimal]], DataFrameError]
     def get_date_days(self, name: &str, row: i64) -> Result[Option[i32], DataFrameError]
     def get_datetime_ticks(self, name: &str, row: i64, unit: TimeUnit, utc: bool = False) -> Result[Option[i64], DataFrameError]
     def values_date_days(self, name: &str) -> Result[list[i32], DataFrameError]
@@ -1189,6 +1192,8 @@ def column_f32(name: &str, values: &list[f32]) -> Result[Column, DataFrameError]
 def column_f32_nullable(name: &str, values: &list[Option[f32]]) -> Result[Column, DataFrameError]
 def lit_f32(value: f32) -> Result[Expr, DataFrameError]
 def column_i64(name: &str, values: &list[i64]) -> Result[Column, DataFrameError]
+def column_decimal(name: &str, values: &list[Decimal], precision: i64, scale: i64) -> Result[Column, DataFrameError]
+def column_decimal_nullable(name: &str, values: &list[Option[Decimal]], precision: i64, scale: i64) -> Result[Column, DataFrameError]
 def column_date(name: &str, days: &list[i32]) -> Result[Column, DataFrameError]
 def column_date_nullable(name: &str, days: &list[Option[i32]]) -> Result[Column, DataFrameError]
 def column_datetime(name: &str, ticks: &list[i64], unit: TimeUnit, utc: bool = False) -> Result[Column, DataFrameError]

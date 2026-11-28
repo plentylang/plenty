@@ -130,7 +130,7 @@ export!(pldf_v1_get_bool(frame: *const DataFrame, name: *const u8, name_len: usi
     *valid = u8::from(value.is_some());
     Ok(())
 });
-fn checked_row(frame: &DataFrame, row: i64) -> Result<usize> {
+pub(super) fn checked_row(frame: &DataFrame, row: i64) -> Result<usize> {
     usize::try_from(row)
         .ok()
         .filter(|row| *row < frame.height())

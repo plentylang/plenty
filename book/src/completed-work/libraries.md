@@ -54,6 +54,17 @@ including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
 scaled zero divisors. [B86](../backlog.md) tracks the remaining decimal integration.
 
+### Decimal dataframe columns (issue #1027)
+
+The optional Polars engine exposes [Decimal128 columns](../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)
+with exact rescaling and typed scalar, bulk and nullable extraction.
+Frame and query schemas report precision and scale. Parquet preserves
+the coefficients, precision, scale and null values. The native integration
+probe verifies the full 38-digit coefficient, scale 38, nulls, and streaming
+Parquet scans in both compiler profiles. On x86-64 GNU/Linux the engine
+grew from 151,591,152 to 160,897,704 bytes. The existing nested-column
+fixture executable was 527,192 bytes in both builds.
+
 ### Decimal collection keys (issue #1026)
 
 Dictionaries and sets use an allocation-free canonical projection of a

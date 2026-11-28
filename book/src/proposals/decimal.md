@@ -464,13 +464,10 @@ def grand_total(lines: &list[Decimal]) -> Result[Decimal, OverflowError[Decimal]
 
 ### Interchange
 
-- **Polars/Parquet** ([B76](../backlog.md)): enable Polars' `dtype-decimal`
-  feature in `plenty-dataframe` and measure the dataframe executable's growth.
-  A column `Decimal(p, s)` reads as `Decimal` values with scale `s`, since
-  the scale is kept; writing to a column needs each value at scale `s`
-  exactly (`to_units(s)` fails with `RangeError` otherwise), so the caller
-  quantizes first. Column arithmetic stays in Polars, with its own
-  half-even rounding to the column scale, and the reference must say so.
+- **Polars/Parquet** (issue #1027): the optional dataframe engine uses Polars
+  Decimal128. [Decimal columns](../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)
+  preserve precision and scale in Parquet. Input conversion uses `to_units(s)`
+  and rejects values that require rounding. Query arithmetic follows Polars.
 - **JSON**: `Event.Number` already exposes number text
   ([std.json](../design/stdlib/json.md)); add a decimal reader and writer
   without going through `f64`.
@@ -507,8 +504,8 @@ configuration.
 3. **Language integration.** Issue #1026 delivers dictionary keys and set
    members. Issue #1025 delivers fixed-point formatting such as
    `{total:.2f}` with half-even rounding.
-4. **Interchange.** Polars decimal columns (B76), JSON number text, CSV
-   helpers.
+4. **Interchange.** Issue #1027 delivers Polars and Parquet decimal columns.
+   JSON number text and CSV helpers are tracked in issue #1028.
 5. **Only on evidence.** A standalone arbitrary-precision decimal design, or a
    fallible libmpdec wrapper for the full GDA operation set; a decimal literal
    suffix (`19.99d`) if `parse` and `of` prove too noisy; `@arithmetic` and

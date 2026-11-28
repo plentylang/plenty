@@ -69,6 +69,30 @@ apply inside queries.
 `lit_i8/i16/i32/i64`, `lit_u8/u16/u32/u64` and `lit_f32` create expressions
 with those exact types; `lit(value)` remains the `f64` literal constructor.
 
+## Fixed-point decimal columns
+
+`column_decimal(name, values, precision, scale)` and
+`column_decimal_nullable(name, values, precision, scale)` borrow lists of
+[`Decimal`](decimal.md) or `Option[Decimal]`. Precision counts coefficient
+digits and must be from 1 to 38. Scale counts fractional places and must
+be from zero to precision. A value with a different stored scale is
+accepted if it can be rescaled exactly and its coefficient fits the
+declared precision. Invalid metadata, values that require rounding, and
+coefficients that exceed precision return `DataFrameError.Schema`.
+Use `Decimal.quantize` first when you intend to round.
+
+`frame.get_decimal(name, row)`, `frame.values_decimal(name)` and
+`frame.values_decimal_nullable(name)` return values at the column's
+declared scale. Nulls follow the same rules as the other typed getters.
+The frame and query schemas expose `DType.Decimal(precision, scale)`,
+including within nested schemas. Parquet stores the precision, scale,
+coefficients and nulls, and loading a Parquet decimal column preserves them.
+
+Queries use Polars' Decimal128 operations. For example, its decimal
+multiplication and division kernels round half-even to the result scale.
+Check the result schema before extraction. The scalar expression casts and
+dataframe CSV schema overrides do not accept Decimal targets.
+
 ## Text, booleans and missing values
 
 Strings are UTF-8, preserving Unicode scalars and embedded NUL bytes.

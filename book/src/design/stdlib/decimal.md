@@ -113,6 +113,9 @@ Use `quantize` when the rounded amount will be stored or used in arithmetic.
 See [Calculate exact decimal amounts](../../tutorial/07-modules/decimal-amounts.md)
 for a worked example.
 
+[Dataframe decimal columns](dataframe-types.md#fixed-point-decimal-columns)
+provide fixed-precision storage and Parquet interchange.
+
 ## Acknowledgements
 
 - CPython's decimal module informed the API and serves as the differential oracle. [Python decimal](https://docs.python.org/3/library/decimal.html)
