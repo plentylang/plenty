@@ -6,8 +6,8 @@
 # 128-bit digit packing and exact Montgomery reduction:
 # https://flintlib.org/doc/algorithms/fft/multimodular.html
 # Malachite 0.14 informed grouped conversion, bit packing, radix-power squaring,
-# fractional digit extraction, shared recursive multiplication scratch, and
-# Barrett division with reused reciprocals.
+# fractional digit extraction, shared recursive parsing and multiplication scratch,
+# paired schoolbook rows, and Barrett division with reused reciprocals.
 # Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
 # inspired by Malachite's use of FLINT's blocked and truncated transforms.
 # Two-by-one division uses Möller and Granlund, Improved Division by
@@ -374,8 +374,7 @@ pub def parse(text: &strview, radix: i64 = 10, max_digits: NonNegative[i64] = 10
         (width, factor) = radix_group(u64(radix))
         if len(digits) <= width:
             return signed_word(negative, parse_word(digits, u64(radix))).map_error(BigIntError.Allocation)
-        mut powers = RadixPowers(radix, dict[i64, BigInt]().map_error(BigIntError.Allocation)?, Nothing)
-        limbs = parse_digits(digits, len(digits) // 2, u64(radix), width, factor, &mut powers).map_error(BigIntError.Allocation)?
+        limbs = parse_magnitude(digits, u64(radix), width, factor).map_error(BigIntError.Allocation)?
         Ok(canonical(negative, limbs))
 
 def digit_value(ch: u8) -> i64:
@@ -529,42 +528,87 @@ def parse_power_of_two(data: &[u8], radix: u64, negative: bool) -> Result[BigInt
 
 const PARSE_LEAF_GROUPS: i64 = 112
 
-def parse_digits(data: &[u8], split: i64, radix: u64, width: i64, factor: u64, powers: &mut RadixPowers) -> Result[list[u64], AllocError]:
+# One group of width digits fits in one limb. At a combine, independently
+# rounding the high part and the power can require one extra product limb.
+def parse_room(digits: i64, width: i64) -> i64:
+    unchecked:
+        (digits - 1) // width + 2
+
+def parse_magnitude(data: &[u8], radix: u64, width: i64, factor: u64) -> Result[list[u64], AllocError]:
     unchecked:
         if len(data) <= PARSE_LEAF_GROUPS * width:
-            return parse_leaf(data, radix, width, factor)
-        # The right-hand width is shared across each depth. The left
-        # child absorbs the extra digit whenever the width is odd.
-        middle = len(data) - split
-        left = parse_digits(&data[:middle], split // 2, radix, width, factor, &mut powers)?
-        right = parse_digits(&data[middle:], split // 2, radix, width, factor, &mut powers)?
-        if len(left) == 0:
-            return Ok(right)
-        power = powers.power(split)?
-        match &power._value:
-            case Value.Large(_, scale):
-                combine_parse_words(&left, &right, &scale)
-            case Value.Small(_):
-                scale = [power.word(0)]?
-                combine_parse_words(&left, &right, &scale)
+            mut limbs = zeros((len(data) - 1) // width + 1)?
+            drop(parse_leaf(data, radix, width, factor, &mut limbs))
+            return Ok(limbs)
+        # Only one child is live at a time. At each depth the high child
+        # has the most digits, including any rounding from earlier splits.
+        mut digits = len(data)
+        mut split = digits // 2
+        mut size = 0
+        while digits > PARSE_LEAF_GROUPS * width:
+            digits -= split
+            room = parse_room(digits, width)
+            if room > i64.MAX - size:
+                return Err(AllocError.CapacityOverflow)
+            size += room
+            split //= 2
+        mut out = zeros(parse_room(len(data), width))?
+        mut children = zeros(size)?
+        powers = RadixPowers(i64(radix), dict[i64, BigInt]()?, Nothing)
+        mut parser = RadixParser(width, factor, powers, list[u64]()?)
+        drop(parser.parse_into(data, len(data) // 2, &mut out, &mut children)?)
+        Ok(out)
 
-def combine_parse_words(left: &[u64], right: &[u64], scale: &[u64]) -> Result[list[u64], AllocError]:
+class RadixParser:
+    width: i64
+    factor: u64
+    powers: RadixPowers
+    products: list[u64]
+
+    # Return the number of live limbs. Each child may leave older words
+    # above that length. Only the root destination starts entirely zeroed.
+    def parse_into(self: &mut RadixParser, data: &[u8], split: i64, out: &mut [u64], children: &mut [u64]) -> Result[i64, AllocError]:
+        unchecked:
+            if len(data) <= PARSE_LEAF_GROUPS * self.width:
+                return Ok(parse_leaf(data, u64(self.powers.radix), self.width, self.factor, out))
+            middle = len(data) - split
+            room = parse_room(middle, self.width)
+            child = &mut children[:room]
+            rest = &mut children[room:]
+            high = self.parse_into(&data[:middle], split // 2, child, rest)?
+            if high == 0:
+                return self.parse_into(&data[middle:], split // 2, out, rest)
+            power = self.powers.power(split)?
+            size = match &power._value:
+                case Value.Large(_, scale):
+                    scale_parse_words(&child[:high], &scale, out, &mut self.products)?
+                case Value.Small(_):
+                    scale = [power.word(0)]?
+                    scale_parse_words(&child[:high], &scale, out, &mut self.products)?
+            low = self.parse_into(&data[middle:], split // 2, child, rest)?
+            # low < power, so high * power + low fits in size limbs.
+            add_shifted(out, &child[:low], 0)
+            Ok(used_words(&out[:size]))
+
+def scale_parse_words(high: &[u64], scale: &[u64], out: &mut [u64], scratch: &mut list[u64]) -> Result[i64, AllocError]:
     unchecked:
         mut shift = first_nonzero_word(scale)
-        # Stripping zero limbs from even radix powers is useful unless
-        # doing so would send a balanced product to schoolbook.
-        if len(scale) - shift < (len(left) + 1) // 2:
+        if len(scale) - shift < (len(high) + 1) // 2:
             shift = 0
-        mut result = zeros(len(left) + len(scale))?
-        multiply_into(left, &scale[shift:], &mut result[shift:])?
-        add_shifted(&mut result, right, 0)
-        trim(&mut result)
-        Ok(result)
+        size = len(high) + len(scale)
+        clear_words(&mut out[:size])
+        digits = &scale[shift:]
+        product = &mut out[shift:size]
+        if not multiply_without_split(high, digits, product)?:
+            needed = split_scratch_size(len(high), len(digits))
+            while len(scratch) < needed:
+                scratch.append(0u64)?
+            multiply_split_into(high, digits, product, &mut scratch[:needed])?
+        Ok(size)
 
-def parse_leaf(data: &[u8], radix: u64, width: i64, factor: u64) -> Result[list[u64], AllocError]:
+def parse_leaf(data: &[u8], radix: u64, width: i64, factor: u64, limbs: &mut [u64]) -> i64:
     unchecked:
         first = (len(data) - 1) % width + 1
-        mut limbs = zeros((len(data) - 1) // width + 1)?
         head = parse_word(&data[:first], radix)
         limbs[0] = head
         mut used = 0 if head == 0u64 else 1
@@ -577,8 +621,7 @@ def parse_leaf(data: &[u8], radix: u64, width: i64, factor: u64) -> Result[list[
                 limbs[used] = carry
                 used += 1
             end = next
-        trim(&mut limbs)
-        Ok(limbs)
+        used
 
 # With B = 2^64, (B-1)^2 + (B-1) < B^2.
 def multiply_word_add(limbs: &mut [u64], factor: u64, addend: u64) -> u64:
@@ -987,21 +1030,32 @@ def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
 # products occupy disjoint final regions; interpolation reads them before
 # adding the middle coefficients, eliminating two owning arrays per node.
 def multiply_into(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
+    if multiply_without_split(a, b, out)?:
+        return Ok(())
+    mut scratch = zeros(split_scratch_size(len(a), len(b)))?
+    multiply_split_into(a, b, out, &mut scratch)?
+    Ok(())
+
+def multiply_without_split(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[bool, AllocError]:
     unchecked:
         n = len(a) if len(a) > len(b) else len(b)
         shorter = len(a) if len(a) < len(b) else len(b)
         if shorter >= TRANSFORM_MIN_LIMBS and try_large_product(a, b, out)?:
-            return Ok(())
+            return Ok(True)
         if shorter < KARATSUBA_MIN_LIMBS or n > 2 * shorter:
             multiply_schoolbook(a, b, out)
-            return Ok(())
+            return Ok(True)
+        Ok(False)
+
+def split_scratch_size(a: i64, b: i64) -> i64:
+    unchecked:
+        n = a if a > b else b
+        shorter = a if a < b else b
         toom = use_toom3(n, shorter)
         child_width = (n + 2) // 3 + 1 if toom else (n + 1) // 2 + 1
         local = 8 * child_width if toom else 4 * child_width
         tail = 5 * child_width if child_width >= KARATSUBA_MIN_LIMBS else 0
-        mut scratch = zeros(local + tail)?
-        multiply_split_into(a, b, out, &mut scratch)?
-        Ok(())
+        local + tail
 
 const KARATSUBA_MIN_LIMBS: i64 = 32
 
@@ -1645,20 +1699,63 @@ def transform_wide_recover(a: &[u64], b: &[u64], c: &[u64], d: &[u64], e: &[u64]
         (carry0, carry1, carry2)
 
 def multiply_schoolbook(a: &[u64], b: &[u64], out: &mut [u64]) -> ():
+    if len(a) < len(b):
+        multiply_rows(b, a, out)
+    else:
+        multiply_rows(a, b, out)
+
+def multiply_rows(longer: &[u64], shorter: &[u64], out: &mut [u64]) -> ():
     unchecked:
-        for i in range(len(a)):
-            x = a[i]
-            mut carry = 0u64
-            for j in range(len(b)):
-                (low, high) = x.widening_mul(b[j])
-                previous = out[i + j]
-                sum = low.wrapping_add(previous)
-                total = sum.wrapping_add(carry)
-                out[i + j] = total
-                # An addition carries when its wrapped sum is below its
-                # first operand. The second operand is their difference.
-                carry = high + borrow_bit(sum, low, previous) + borrow_bit(total, sum, carry)
-            out[i + len(b)] = carry
+        if len(shorter) == 0:
+            return
+        n = len(longer)
+        first = shorter[0]
+        mut carry = 0u64
+        for j in range(n):
+            (lo, hi) = longer[j].widening_mul(first)
+            (sum, overflow) = lo.carrying_add(carry, False)
+            out[j] = sum
+            (carry, _) = hi.carrying_add(0u64, overflow)
+        out[n] = carry
+        # Add the remaining shifted product rows in pairs. Each loaded limb
+        # contributes to two columns. The low half of the second sum feeds
+        # the first sum in the next column. Both sums fit in two limbs:
+        # (B-1)^2 + 2*(B-1) = B^2-1, where B = 2^64.
+        mut i = 1
+        while i + 1 < len(shorter):
+            x = shorter[i]
+            y = shorter[i + 1]
+            mut carry_lo = 0u64
+            mut carry_hi = 0u64
+            row = &mut out[i:i + n]
+            for j in range(n):
+                v = longer[j]
+                (p, ph) = v.widening_mul(x)
+                (q, qh) = v.widening_mul(y)
+                (s, b0) = p.carrying_add(row[j], False)
+                (word, b1) = s.carrying_add(carry_lo, False)
+                (hi0, _) = ph.carrying_add(0u64, b0)
+                (top, _) = hi0.carrying_add(0u64, b1)
+                row[j] = word
+                (t, b2) = q.carrying_add(top, False)
+                (next, b3) = t.carrying_add(carry_hi, False)
+                carry_lo = next
+                (hi1, _) = qh.carrying_add(0u64, b2)
+                (carry_hi, _) = hi1.carrying_add(0u64, b3)
+            out[i + n] = carry_lo
+            out[i + n + 1] = carry_hi
+            i += 2
+        if i < len(shorter):
+            x = shorter[i]
+            carry = 0u64
+            for j in range(n):
+                (lo, hi) = longer[j].widening_mul(x)
+                prev = out[i + j]
+                sum = lo.wrapping_add(prev)
+                word = sum.wrapping_add(carry)
+                out[i + j] = word
+                carry = hi + borrow_bit(sum, lo, prev) + borrow_bit(word, sum, carry)
+            out[i + n] = carry
 
 def quotient_remainder(a: &BigInt, b: &BigInt) -> Result[(BigInt, BigInt), AllocError]:
     match &a._value:

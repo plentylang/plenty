@@ -235,6 +235,31 @@ fn large_radix_parsing_matches_independent_power_expansion() {
 }
 
 #[test]
+fn recursive_parser_reuses_rows_for_sparse_siblings() {
+    let mut body = String::new();
+    let mut expected = String::new();
+    // A dense high child leaves nonzero limbs in the row reused by its
+    // low sibling. Vary the split parity and the position of its only digit.
+    for (radix, digit, half) in [(3, '2', 9001), (10, '9', 4257), (36, 'z', 2690)] {
+        let high = digit.to_string().repeat(half);
+        for low in [
+            "0".repeat(half),
+            format!("{}1", "0".repeat(half)),
+            format!("1{}", "0".repeat(half - 1)),
+        ] {
+            let digits = format!("-{high}{low}");
+            body.push_str(&format!(
+                "    print(parse(\"{digits}\", {radix}, 20000)?.to_string({radix}, 20000)?)?\n"
+            ));
+            expected.push_str(&digits);
+            expected.push('\n');
+        }
+    }
+    assert_eq!(run(&body, false), expected);
+    assert_eq!(run(&body, true), expected);
+}
+
+#[test]
 fn radix_rendering_preserves_exact_caps_and_internal_zeroes() {
     let mut source = String::from(
         r#"from std.bigint import BigIntError, parse
@@ -628,14 +653,26 @@ fn division_adds_back_when_the_low_digit_invalidates_the_estimate() {
 }
 
 #[test]
-fn karatsuba_unequal_halves_and_carry_chains() {
+fn schoolbook_rows_and_unequal_karatsuba_halves_propagate_carries() {
     let mut body = String::new();
     let mut expected = String::new();
     // At exactly 2:1 the shorter operand has an empty high half. Adjacent
     // sizes exercise both sides of the balanced-Karatsuba condition.
-    for (index, (a, b)) in [(63, 32), (64, 32), (65, 32), (65, 33), (127, 64)]
-        .into_iter()
-        .enumerate()
+    // The smaller widths also cover a final paired row and a lone last row.
+    for (index, (a, b)) in [
+        (4, 2),
+        (4, 3),
+        (5, 4),
+        (31, 31),
+        (65, 8),
+        (63, 32),
+        (64, 32),
+        (65, 32),
+        (65, 33),
+        (127, 64),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let x = "f".repeat(a * 16);
         let y = "f".repeat(b * 16);
@@ -646,8 +683,8 @@ fn karatsuba_unequal_halves_and_carry_chains() {
             "f".repeat((a - b) * 16),
             "0".repeat(b * 16 - 1)
         );
-        body.push_str(&format!("    x{index} = parse(\"{x}\", 16)?\n    y{index} = parse(\"{y}\", 16)?\n    p{index} = (x{index} * y{index})?\n    print(p{index}.to_string(16, 10000)? == \"{product}\", (p{index} // y{index})? == x{index}, (p{index} % y{index})? == from_i64(0))?\n"));
-        expected.push_str("True True True\n");
+        body.push_str(&format!("    x{index} = parse(\"{x}\", 16)?\n    y{index} = parse(\"{y}\", 16)?\n    p{index} = (x{index} * y{index})?\n    print(p{index} == (y{index} * x{index})?, p{index}.to_string(16, 10000)? == \"{product}\", (p{index} // y{index})? == x{index}, (p{index} % y{index})? == from_i64(0))?\n"));
+        expected.push_str("True True True True\n");
     }
     assert_eq!(run(&body, false), expected);
     assert_eq!(run(&body, true), expected);

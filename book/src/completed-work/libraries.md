@@ -443,6 +443,14 @@ large non-power-of-two parses. The elapsed-time comparisons with the prior
 implementation and Malachite are in
 `experiments/bigint-comparison/toom-workspace/README.md`.
 
+### Bigint parser workspace and paired product rows (issue #987)
+
+Recursive non-power-of-two parsing reuses limb storage for the high and low
+children and shares Karatsuba and Toom-3 scratch across radix splits.
+Schoolbook multiplication consumes two multiplier limbs per pass over the
+longer input. The independent and combined elapsed-time measurements are in
+`experiments/bigint-comparison/parse-workspace/README.md`.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary
