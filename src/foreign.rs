@@ -10,9 +10,9 @@ pub enum Argument {
     CStrings,
     /// Plenty-only mutable i32 output: snapshot errno immediately after C returns.
     Errno,
-    /// Borrow numeric list elements or a shared byte view as (data, length,
-    /// byte stride). Views have stride 1. A mutable list loan permits scalar
-    /// writes only; no form permits retention/resizing.
+    /// Lend a numeric list or view as (data, length, byte stride) for the
+    /// duration of the call. An exclusive loan permits writes to the scalar
+    /// elements within the selected range.
     Strided,
     /// Loan an existing boxed class to a synchronous checked export adapter.
     ScopedBox,

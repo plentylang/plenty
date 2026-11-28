@@ -17,9 +17,15 @@ unsafe extern "C" {
     ) -> bool;
 }
 
+/// Shared by the Rust allocation adapter and the native prepared-product dispatcher.
+#[unsafe(no_mangle)]
+pub extern "C" fn bigint_vector_available() -> bool {
+    std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
+}
+
 /// Return 0 when the portable path should run, 1 on success or 2 on OOM.
 ///
-/// The first nine arguments are the Plenty strided-list ABI. Only the checked
+/// The first nine arguments are the Plenty strided numeric view ABI. Only the checked
 /// std.bigint module supplies these input loans and exclusive output loan.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn plbi_vector_product(
@@ -33,7 +39,7 @@ pub unsafe extern "C" fn plbi_vector_product(
     no: usize,
     out_stride: usize,
 ) -> u32 {
-    if !std::is_x86_feature_detected!("avx2") || !std::is_x86_feature_detected!("fma") {
+    if !bigint_vector_available() {
         return 0;
     }
     // The shape check bounds the scratch size. Reserving a length-zero Vec

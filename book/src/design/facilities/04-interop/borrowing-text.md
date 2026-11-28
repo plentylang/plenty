@@ -40,13 +40,14 @@ Returned native strings are not implicitly decoded. Returned pointers need an
 independent lifetime. Retained/returned buffer loans and copying arbitrary C
 bytes directly into str are unsupported.
 
-## Strided numeric lists and byte views
+## Strided numeric lists and views
 
-`&list[T] as strided` and `&mut list[T] as strided`, for primitive numeric
-`T`, pass three C arguments: a data pointer, `size_t len`, and
-`size_t stride_bytes`. Element `i` lives at `data + i * stride_bytes`.
-The pointer may be null for an empty list and must then not be dereferenced.
-The stride describes Plenty storage; it is not necessarily `sizeof(T)`.
+The `strided` adapter accepts shared and mutable loans of `list[T]` and
+slice views `&[T]` and `&mut [T]` for primitive numeric `T`. It passes a
+data pointer, `size_t len`, and `size_t stride_bytes`. Element `i` lives
+at `data + i * stride_bytes`. An empty loan must never be dereferenced.
+The stride describes Plenty storage and native code uses it to find each
+element.
 
 The adapter does not allocate or pack a temporary collection. Native code
 may read only each declared scalar's bytes and may write those bytes only
@@ -60,12 +61,10 @@ directly, so mutable views need no post-call normalization pass.
 The optional [dataframe engine](../../stdlib/dataframe.md) uses this adapter
 for bulk transfer.
 
-`&[u8] as strided` uses the same three C arguments with a byte stride of 1.
-It borrows a literal, a `Bytes` buffer, a `list[u8]`, or a subview without
-allocation or copying. The native call may read exactly `len` bytes and must
-not retain the pointer. Empty views must not be dereferenced. Mutable byte
-views and views of other element types are not admitted by this adapter;
-mutable numeric lists retain the contract above.
+`&[u8] as strided` has a byte stride of 1. It borrows a literal, a
+`Bytes` buffer, a `list[u8]`, or a subview. `&mut [u8] as strided`
+borrows a writable view, including a slice of a mutable `Bytes` buffer.
+Loan bounds and mutability apply to the selected range.
 
 ## C string vectors
 
