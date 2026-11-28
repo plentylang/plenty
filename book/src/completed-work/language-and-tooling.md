@@ -21,7 +21,7 @@ Native tests for `read_up_to` distinguish refused growth after a short read from
 
 ### SQLite named row collection
 
-[SQLite row readers](../design/stdlib/sqlite-rows.md) derive field mapping from std.serial, retain unpublished rows for retry and respect an existing destination list’s allocator. Field storage remains ordinary.
+[SQLite row readers](../design/stdlib/sqlite-rows.md) derive field mapping from std.serial, retain unpublished rows for retry and respect an existing destination list’s allocator. `Bytes` fields accept native BLOBs directly and retain Base64 TEXT compatibility. Field storage remains ordinary.
 
 ### SQLite BLOB retry on the current row
 

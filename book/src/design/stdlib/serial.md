@@ -25,7 +25,7 @@ staged design and rationale.
 | Tuple | Fixed-length array |
 | `Option[T]` | `Nothing` is null; `Some` uses `T`'s representation |
 | `Box[T]` | `T`'s representation |
-| `std.bytes.Bytes` | Canonical, padded base64 text |
+| `std.bytes.Bytes` | Canonical, padded base64 text by default; decoding can use a format-native byte value |
 | `bytes` | Base64 encoding only; decode into owning `Bytes` |
 | Class or enum | Derived or handwritten hooks |
 
@@ -36,7 +36,9 @@ strings, and classes or enums without hooks have no automatic representation.
 Collection ordering follows the collection's iteration order.
 
 `bytes` denotes read-only static literal storage, which cannot be created from
-runtime input. `Bytes` is the runtime-owned representation. Invalid base64
+runtime input. For an owned `Bytes` field, a concrete decoder can supply the public, non-generic method `decode_owned_bytes(self: &mut D) -> Result[Bytes, SerialError[E]]`. Derived and built-in decoding statically dispatch to this method instead of decoding text. A decoder without the method retains the default text representation. Inside an adapter, `std.serial.decode_bytes[E, D](source)` explicitly uses the Base64 text path and does not redispatch. Encoding is unchanged.
+
+`Bytes` is the runtime-owned representation. Invalid base64
 returns `Fault.InvalidBase64(EncodingError)` with the precise cause; allocation
 failures remain in the adapter's allocation-error domain. Both forms use the
 existing [`std.encoding`](encoding.md) implementation, including canonical

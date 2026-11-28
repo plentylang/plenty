@@ -40,6 +40,8 @@ Errors retain the serial field path when available.
 
 Use scalar integer, real and text columns; booleans require integer 0 or 1.
 NULL maps to an optional field. This decoder currently uses ordinary column
-copies. Native BLOB fields, selected field backing and nested SQL projections
-are not implemented; the standard serial Bytes codec expects Base64 text.
+copies. A `Bytes` field accepts a native BLOB directly, including empty BLOBs;
+TEXT still accepts canonical padded Base64. Neither storage class requires a
+change to the row declaration. Selected field backing and nested SQL projections
+are not implemented.
 Use the [statement API](sqlite.md) for native BLOB reads, including direct append into selected storage.
