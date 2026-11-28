@@ -274,18 +274,22 @@ impl Ty {
             _ => None,
         }
     }
-    /// The domain and underlying integer of a builtin integer domain type.
-    pub fn integer_domain(&self) -> Option<(IntegerDomain, Ty)> {
+    /// The domain and underlying value of a builtin numeric domain type.
+    pub fn value_domain(&self) -> Option<(IntegerDomain, Ty)> {
         let Self::Class(t) = self else { return None };
         let (name, _) = t.name.split_once('[')?;
         Some((IntegerDomain::named(name)?, t.get().fields[0].1.clone()))
+    }
+    /// The integer domain proof used by integer literals and arithmetic.
+    pub fn integer_domain(&self) -> Option<(IntegerDomain, Ty)> {
+        self.value_domain().filter(|(_, element)| element.is_int())
     }
     /// The integer domain type a C signature would expose through `self`,
     /// with its underlying integer: `self`, a quantity's storage, or either
     /// behind a reference, list, view, `Option` or `Result`. Foreign code is
     /// unchecked, so such a type has no C ABI in either direction (issue #956).
     pub fn foreign_domain(&self) -> Option<(Ty, Ty)> {
-        if let Some((_, element)) = self.integer_domain() {
+        if let Some((_, element)) = self.value_domain() {
             return Some((self.clone(), element));
         }
         // `Bounded` is a reserved name, as `NonZero` is above.

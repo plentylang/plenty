@@ -107,7 +107,8 @@ bounds, defaults, and lifecycle requirements are unsupported.
 
 Generic bodies are checked per concrete instance. Requirements express the
 minimum interface rather than a separately checked abstract body. `IntType`,
-`FloatType`, [`CopyType`](index.md#copytype), and [`KeyType`](index.md#keytype)
+`FloatType`, [`CopyType`](index.md#copytype), [`KeyType`](index.md#keytype),
+and [`ZeroTest`](index.md#zerotest)
 remain separate built-in constraints.
 
 ## Associated types
@@ -137,7 +138,7 @@ dimension formula needs another occurrence to determine it. The inferred type
 cannot contain references, views, generators, or closure environments.
 
 A bound can require the inferred type to satisfy `IntType`, `FloatType`,
-`CopyType`, or `KeyType`. Write `S: Source[Item = i64]` to require an exact
+`CopyType`, `KeyType`, or `ZeroTest`. Write `S: Source[Item = i64]` to require an exact
 associated type, or `D: Sink[Input = S.Item]` to require agreement with another
 projection. Ordinary protocol arguments come first, as in
 `S: TaggedSource[str, Item = i64]`. Equalities and a call's expected result

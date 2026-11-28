@@ -53,7 +53,8 @@ generic method calls; returned references retain their ordinary named-receiver
 and lifetime restrictions. Brackets beginning with a local binding index a
 callable field instead, as in `table.callbacks[index](argument)`.
 
-Data parameters accept `IntType`, `FloatType`, `CopyType`, `KeyType`, `Callable`, and `OnceCallable` constraints;
+Data parameters accept `IntType`, `FloatType`, `CopyType`, `KeyType`,
+[`ZeroTest`](index.md#zerotest), `Callable`, and `OnceCallable` constraints;
 protocol bounds on data are unsupported. Callable signatures may mention other
 data parameters and contribute constructor inference evidence. Explicit instances
 and aliases are checked too; unused declaration bounds still require valid

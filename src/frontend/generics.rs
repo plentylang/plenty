@@ -30,14 +30,15 @@ pub(super) fn callable_bound(bound: &TypeRef) -> bool {
 }
 
 /// The test a type must pass to satisfy the built-in constraint `bound`
-/// names: `IntType`, `FloatType`, `CopyType`, `KeyType`, or `Dimension`.
-pub(super) fn builtin_bound(bound: &TypeRef) -> Option<fn(&Ty) -> bool> {
+/// names.
+pub(super) fn builtin_bound(bound: &TypeRef) -> Option<fn(&Ty, &TypeAliases) -> bool> {
     match bound.name.as_deref() {
-        Some("IntType") => Some(Ty::is_int),
-        Some("FloatType") => Some(Ty::is_float),
-        Some("CopyType") => Some(copies),
-        Some("KeyType") => Some(Ty::hashable),
-        Some("Dimension") => Some(dimensions::is_dimension),
+        Some("IntType") => Some(|ty, _| ty.is_int()),
+        Some("FloatType") => Some(|ty, _| ty.is_float()),
+        Some("CopyType") => Some(|ty, _| copies(ty)),
+        Some("KeyType") => Some(|ty, _| ty.hashable()),
+        Some("ZeroTest") => Some(|ty, aliases| aliases.supports_zero_test(ty)),
+        Some("Dimension") => Some(|ty, _| dimensions::is_dimension(ty)),
         _ => None,
     }
 }
@@ -2387,7 +2388,7 @@ impl Engine {
             {
                 protocols::validate_application(protocol, bound)?;
             } else if builtin_bound(bound).is_none() || !bound.args.is_empty() {
-                return Err(bound.at.error("generic constraints require IntType, FloatType, CopyType, KeyType, Dimension, Callable, OnceCallable, or a declared protocol"));
+                return Err(bound.at.error("generic constraints require IntType, FloatType, CopyType, KeyType, ZeroTest, Dimension, Callable, OnceCallable, or a declared protocol"));
             }
         }
         Ok(())
@@ -2614,7 +2615,7 @@ impl Engine {
             }
             if let Some(bound) = bound {
                 if let Some(satisfies) = builtin_bound(bound) {
-                    if !satisfies(ty) {
+                    if !satisfies(ty, aliases) {
                         return Err(at.error(unsatisfied_builtin(bound, ty)));
                     }
                 } else if callable_bound(bound) {

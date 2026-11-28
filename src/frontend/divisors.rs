@@ -85,6 +85,7 @@ impl Lower<'_> {
             _ => &ty,
         };
         ty.nonzero_element()
+            .filter(Ty::is_int)
             .map(|element| (element, Divisor::NonZero))
             .or_else(|| {
                 ty.positive_element()
@@ -130,7 +131,7 @@ impl Lower<'_> {
     ) -> Result<()> {
         let (ty, loans) = self.observe(value, ops)?;
         let actual = match proof {
-            Divisor::NonZero => ty.nonzero_element(),
+            Divisor::NonZero => ty.nonzero_element().filter(Ty::is_int),
             Divisor::Positive => ty.positive_element(),
             Divisor::Any | Divisor::BelowMinusOne | Divisor::Fits | Divisor::NonZeroFits => {
                 unreachable!("domain divisors carry a type proof")

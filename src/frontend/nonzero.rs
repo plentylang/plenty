@@ -1,9 +1,58 @@
-//! Builtin integer domains: NonZero, Positive and NonNegative. Private
-//! `@newtype @copy` classes share their integer's layout. Only checked
+//! Builtin numeric domains: NonZero, Positive and NonNegative. Private
+//! `@newtype @copy` classes share their value's layout. Only checked
 //! literals, fallible conversion and explicit proven widening construct them.
 //! See book/src/design/language/03-types/numbers.md.
 use super::*;
 use crate::op::IntegerDomain;
+
+/// Verify the signatures behind the standard library's promise. The library
+/// is responsible for a pure zero test and exact, nonzero-preserving arithmetic.
+pub(super) fn validate_class(
+    class: &classes::ClassDecl,
+    owner: &Ty,
+    aliases: &TypeAliases,
+    at: &Token,
+) -> Result<()> {
+    let shared = Ty::Ref(Arc::new(owner.clone()), false);
+    for (name, inputs) in [
+        ("is_zero", std::slice::from_ref(&shared)),
+        ("__neg__", std::slice::from_ref(&shared)),
+        ("__mul__", &[shared.clone(), shared.clone()][..]),
+    ] {
+        let Some(method) = class.methods.iter().find(|method| {
+            method.name == name
+                && class.public_members.contains(name)
+                && method.type_params.is_empty()
+                && method.inputs.len() == inputs.len()
+        }) else {
+            return Err(at.error(format!("`@zero_test` requires a public `{name}` method")));
+        };
+        for ((_, declared), expected) in method.inputs.iter().zip(inputs) {
+            if declared.resolve(aliases)?.as_ref() != Some(expected) {
+                return Err(method.at.error(format!(
+                    "`@zero_test` requires shared operands of type `{owner}` for `{name}`"
+                )));
+            }
+        }
+        let output = method.output.resolve(aliases)?;
+        if name == "is_zero" {
+            if output != Some(Ty::Bool) || generators::yields(&method.body) {
+                return Err(method
+                    .at
+                    .error("`@zero_test` requires `is_zero(self) -> bool`"));
+            }
+        } else if output.as_ref() != Some(owner)
+            && !(method.output.arithmetic()
+                && matches!(output, Some(Ty::Enum(result)) if result.is_result()
+                    && &result.get().variants[0].fields[0] == owner))
+        {
+            return Err(method.at.error(format!(
+                "`@zero_test` requires `{name}` to yield `{owner}` directly or through `@arithmetic`"
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Operators a `NonZero` forwards: those that cannot produce zero from two
 /// nonzero operands, plus the comparisons. `+` and `-` forward but give `T`.
@@ -13,7 +62,8 @@ pub(super) fn forwards(op: &str) -> bool {
 
 pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
     let hint = if matches!(op, "//" | "%" | "//=" | "%=")
-        && (ty.nonzero_element().is_some() || ty.positive_element().is_some())
+        && (ty.nonzero_element().is_some_and(|element| element.is_int())
+            || ty.positive_element().is_some())
     {
         format!(
             "; a plain integer dividend accepts this divisor as `T {} {ty}`",
@@ -22,6 +72,14 @@ pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
     } else {
         String::new()
     };
+    if ty
+        .nonzero_element()
+        .is_some_and(|element| !element.is_int())
+    {
+        return format!(
+            "operator `{op}` does not accept `{ty}`; read the wrapped value with `.get()`"
+        );
+    }
     if ty.nonzero_element().is_some() {
         format!(
             "operator `{op}` does not accept `{ty}`, since its result could be zero; read the integer with `.get()`{hint}"
@@ -146,15 +204,26 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let class = domain.name();
         let [value] = args else {
-            return Err(at.error(format!("{class}.try_from takes one integer")));
+            let item = if domain == IntegerDomain::NonZero {
+                "value"
+            } else {
+                "integer"
+            };
+            return Err(at.error(format!("{class}.try_from takes one {item}")));
         };
         let actual = self.expr_expected(value, element.clone(), ops)?;
+        let accepts = |ty: &Ty| {
+            ty.is_int() || (domain == IntegerDomain::NonZero && self.aliases.supports_zero_test(ty))
+        };
         let actual = match actual {
-            Some(Ty::Ref(inner, _)) if inner.is_int() => {
+            Some(Ty::Ref(inner, _)) if accepts(&inner) => {
                 ops.push(Op::ReadRef((*inner).clone()));
                 (*inner).clone()
             }
-            Some(ty) if ty.is_int() => ty,
+            Some(ty) if accepts(&ty) => ty,
+            Some(ty @ Ty::Class(_)) if domain == IntegerDomain::NonZero => {
+                return Err(value.at.error(format!("{ty} does not satisfy ZeroTest")));
+            }
             other => {
                 return Err(value.at.error(format!(
                     "{class}.try_from takes an integer, not {}",
@@ -169,9 +238,13 @@ impl Lower<'_> {
                 "`{class}[{element}].try_from` takes `{element}`, not `{actual}`; convert it first with `{element}.try_from(value)?`"
             )));
         }
+        let integer = actual.is_int();
         let ty = self.domain_type(domain, &actual, at)?;
         let slot = self.slot(actual.clone(), at)?;
         ops.push(Op::StoreLocal(slot));
+        if actual.managed() {
+            self.expression_temps.push(slot);
+        }
         let held = format!("$nonzero{slot}");
         self.bind(
             held.clone(),
@@ -198,8 +271,8 @@ impl Lower<'_> {
             "Ok".into(),
             vec![self.nonzero_construct(&ty, name())?],
         ));
-        let conversion = expression(Expression::Conditional {
-            condition: Box::new(expression(Expression::Binary(
+        let condition = if integer {
+            Expression::Binary(
                 match domain {
                     IntegerDomain::NonZero => "==",
                     IntegerDomain::Positive => "<=",
@@ -208,7 +281,17 @@ impl Lower<'_> {
                 .into(),
                 Box::new(name()),
                 Box::new(expression(Expression::Number("0".into()))),
-            ))),
+            )
+        } else {
+            Expression::Method(
+                Box::new(name()),
+                "is_zero".into(),
+                Vec::new(),
+                Pos::default(),
+            )
+        };
+        let conversion = expression(Expression::Conditional {
+            condition: Box::new(expression(condition)),
             yes: Box::new(rejected),
             no: Box::new(accepted),
         });

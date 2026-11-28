@@ -28,3 +28,39 @@ pub class TestNumber:
 
 pub def plain_offset(value: TestNumber, delta: i64) -> TestNumber:
     value.offset(delta)
+
+# The scale is independent of whether the coefficient is zero.
+@copy
+@no_equality
+@zero_test
+pub class TestDivisor:
+    pub coefficient: i64
+    pub scale: u8
+
+    pub def is_zero(self) -> bool:
+        self.coefficient == 0
+
+    @arithmetic
+    pub def __mul__(self, other: &TestDivisor) -> Result[TestDivisor, OverflowError[TestDivisor]]:
+        value = checked:
+            self.coefficient * other.coefficient
+        self.finish(value)
+
+    @arithmetic
+    pub def __neg__(self) -> Result[TestDivisor, OverflowError[TestDivisor]]:
+        value = checked:
+            -self.coefficient
+        self.finish(value)
+
+    @arithmetic
+    pub def __add__(self, other: &TestDivisor) -> Result[TestDivisor, OverflowError[TestDivisor]]:
+        value = checked:
+            self.coefficient + other.coefficient
+        self.finish(value)
+
+    def finish(self, value: Result[i64, OverflowError[i64]]) -> Result[TestDivisor, OverflowError[TestDivisor]]:
+        match value:
+            case Ok(coefficient):
+                Ok(TestDivisor(coefficient, self.scale))
+            case Err(e):
+                Err(OverflowError(TestDivisor(e.wrapped, self.scale)))

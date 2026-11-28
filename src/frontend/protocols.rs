@@ -215,11 +215,11 @@ pub(super) fn validate_associated(protocol: &Protocol) -> Result<()> {
             && (!bound.args.is_empty()
                 || !matches!(
                     bound.name.as_deref(),
-                    Some("IntType" | "FloatType" | "CopyType" | "KeyType")
+                    Some("IntType" | "FloatType" | "CopyType" | "KeyType" | "ZeroTest")
                 ))
         {
             return Err(bound.at.error(
-                "an associated type bound must be IntType, FloatType, CopyType, or KeyType",
+                "an associated type bound must be IntType, FloatType, CopyType, KeyType, or ZeroTest",
             ));
         }
         if !protocol.methods.iter().any(|method| {
@@ -319,7 +319,7 @@ pub(super) fn project(
             )));
         }
         if let Some(bound) = &member.bound
-            && !generics::builtin_bound(bound).unwrap()(&ty)
+            && !generics::builtin_bound(bound).unwrap()(&ty, aliases)
         {
             return Err(call.error(format!(
                 "associated type `{}.{name}`: {}",

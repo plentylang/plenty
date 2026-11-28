@@ -571,4 +571,83 @@ def main() -> ():
             "{error}"
         );
     }
+
+    #[test]
+    fn class_nonzero_conversion_and_arithmetic() {
+        let source = r#"from std.test.arithmetic import TestDivisor
+
+def divisor[T: ZeroTest](value: T) -> Result[NonZero[T], RangeError]:
+    NonZero.try_from(value)
+
+def main() -> Result[(), IoError | RangeError]:
+    print(NonZero.try_from(TestDivisor(0, 2u8)).is_err())?
+    print(NonZero[TestDivisor].try_from(TestDivisor(0, 38u8)).is_err())?
+    value = TestDivisor(3, 2u8)
+    a = NonZero[TestDivisor].try_from(&value)?
+    b = divisor(TestDivisor(-3, 2u8))?
+    product: NonZero[TestDivisor] = a * b
+    negative: NonZero[TestDivisor] = -a
+    sum: TestDivisor = a + b
+    print(product.get().coefficient, negative.get().coefficient, sum.is_zero())?
+    print(a.get().scale, divisor(2)?.get())?
+    large = divisor(TestDivisor(i64.MAX, 2u8))?
+    result: Result[NonZero[TestDivisor], OverflowError[TestDivisor]] = checked:
+        large * a
+    match result:
+        case Ok(value):
+            print(value.get().coefficient)?
+        case Err(error):
+            print(error.wrapped.coefficient, error.wrapped.scale)?
+    Ok(())
+"#;
+        for optimize in [false, true] {
+            let output = run(source, optimize);
+            assert!(output.status.success(), "{:?}", output);
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "True\nTrue\n-9 -3 True\n2 2\n9223372036854775805 2\n"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_test_is_reserved_for_std_classes() {
+        let error = crate::check_source(
+            r#"@copy
+@zero_test
+class Counter:
+    n: i64
+    pub def is_zero(self) -> bool:
+        self.n == 0
+def main() -> ():
+    pass
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("`@zero_test` is reserved for the standard library"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn class_nonzero_keeps_the_constructor_private_and_rejects_integer_operations() {
+        for (body, diagnostic) in [
+            ("drop(NonZero[TestDivisor](value))", "NonZero.try_from"),
+            ("d: NonZero[TestDivisor] = 1", "NonZero"),
+            ("drop(12 // d)", "NonZero"),
+            ("drop(d == d)", "equality"),
+            ("d *= d", "use explicit assignment"),
+        ] {
+            let source = format!(
+                "from std.test.arithmetic import TestDivisor\n\n\
+                 def main() -> ():\n    value = TestDivisor(3, 2u8)\n\
+                 \x20   mut d = NonZero.try_from(value).unwrap()\n    {body}\n"
+            );
+            let error = crate::check_source(&source).unwrap_err().to_string();
+            assert!(error.contains(diagnostic), "{body}: {error}");
+        }
+    }
 }

@@ -810,6 +810,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "FloatType"
                 | "CopyType"
                 | "KeyType"
+                | "ZeroTest"
                 | "Dimension"
                 | "One"
                 | "next"

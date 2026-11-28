@@ -4703,13 +4703,16 @@ impl Lower<'_> {
             if let Some(result) = self.quantity_static(&ty, name, args, &base.at, ops)? {
                 return Ok(Some(result));
             }
-            if let Some((domain, element)) = ty.integer_domain() {
+            if let Some((domain, element)) = ty.value_domain() {
                 if name == "try_from" {
                     return self
                         .domain_try_from(domain, Some(element), args, &base.at, ops)
                         .map(Some);
                 }
-                if name == "from" && domain != crate::op::IntegerDomain::Positive {
+                if name == "from"
+                    && element.is_int()
+                    && domain != crate::op::IntegerDomain::Positive
+                {
                     return self
                         .domain_from_positive(domain, Some(element), args, &base.at, ops)
                         .map(Some);
