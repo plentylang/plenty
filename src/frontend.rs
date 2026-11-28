@@ -3059,7 +3059,13 @@ impl Lower<'_> {
             }
             if let Some(operation) = crate::sqlite::SqliteOp::named(name) {
                 return self
-                    .system_call(CollectionOp::Sqlite(operation), args, &e.at, ops)
+                    .exclusive_call(
+                        CollectionOp::Sqlite(operation),
+                        &|index| operation == crate::sqlite::SqliteOp::BlobCopy && index == 2,
+                        args,
+                        &e.at,
+                        ops,
+                    )
                     .map(Some);
             }
             if let Some(operation) = crate::tls::TlsOp::named(name) {

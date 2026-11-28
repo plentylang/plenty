@@ -89,6 +89,68 @@ def main() -> Result[(), IoError]:
     assert_eq!(output(source), "True 2 1 2\nTrue\n3 5 6");
 }
 
+#[test]
+fn blob_append_uses_destination_and_retries_without_stepping() {
+    let source = r#"import std.alloc as alloc
+
+pub class Counting:
+    root: alloc.Allocator
+    calls: i64
+
+    pub def allocate(self: &mut Counting, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        print("request", self.calls).unwrap()
+        if self.calls == 3:
+            return Err(AllocError.OutOfMemory)
+        self.root.block(request)
+
+    pub def release(self: &mut Counting, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+import std.db.sqlite as sql
+def main() -> Result[(), IoError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Counting(root.share(), 0)).unwrap()
+    mut buf = pool.bytes_with_capacity(2).unwrap()
+    buf.extend(b"H:").unwrap()
+    mut db = sql.memory(4096).unwrap()
+    mut stmt = db.prepare("SELECT x'0061ff', '', x''").unwrap()
+    print(stmt.blob_append(0, &mut buf).is_err(), stmt.step().unwrap())?
+    print(stmt.blob_append(1, &mut buf).is_err(), stmt.blob_append(2, &mut buf).is_ok())?
+    print(stmt.blob_append(0, &mut buf).is_err(), buf.len(), buf.capacity())?
+    stmt.blob_append(0, &mut buf).unwrap()
+    print(buf.to_list().unwrap())?
+    buf.clear()
+    stmt.blob_append(0, &mut buf).unwrap()
+    drop(stmt)
+    print(buf.to_list().unwrap())?
+    Ok(())
+"#;
+    for optimize in [false, true] {
+        let options = plenty::CompileOptions {
+            optimize,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        let executable = dir.path().join("program");
+        std::fs::write(&path, source).unwrap();
+        plenty::compile_file_to_executable_with_options(&path, &executable, None, &options)
+            .unwrap();
+        let run = std::process::Command::new(executable).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim_end(),
+            "request 1\nrequest 2\nTrue True\nTrue True\nrequest 3\nTrue 2 2\nrequest 4\n[72, 58, 0, 97, 255]\n[0, 97, 255]"
+        );
+    }
+}
+
 /// A fresh directory for database files, and a Plenty string literal naming
 /// `name` inside it.
 fn database(name: &str) -> (tempfile::TempDir, String) {

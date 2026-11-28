@@ -44,5 +44,5 @@ fn scratch_operand_contract_matches_typed_primitives() {
         BusyTimeout, Close, Begin, Commit, Rollback, Step, Reset, ClearBindings,
         ParameterCount, ParameterIndex, BindNull, BindInteger, BindReal, BindText,
         BindBlob, ColumnCount, ColumnType, ColumnInteger, ColumnReal, ColumnText,
-        ColumnBlob, ColumnName, LoadExtension);
+        ColumnBlob, ColumnName, LoadExtension, BlobLength, BlobCopy);
 }

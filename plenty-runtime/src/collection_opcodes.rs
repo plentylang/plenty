@@ -173,7 +173,7 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         // Readiness and selectors.
         | 419 | 421 | 422
         // TLS buffer transfers and details; primitive column assignment.
-        | 477 | 478 | 490..=492 | 527 => 1,
+        | 477 | 478 | 490..=492 | 527 | 684 => 1,
         _ => 0,
     }
 }

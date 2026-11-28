@@ -38,6 +38,8 @@ copies its bytes into a new ordinary Plenty owner. In
 run under the connection lock; neither advances the statement. Refusing this
 result allocation tests Plenty storage, not SQLite's C-allocated workspace.
 
+`blob_append` measures the BLOB under the connection lock, releases that lock before growing the caller’s buffer, and reacquires the column pointer under lock to copy the suffix. No SQLite pointer spans a provider callback. Neither step allocates an ordinary Plenty result. SQLite may still materialize a zeroblob internally.
+
 ## Streaming gzip into an existing buffer
 
 [`Decompressor.read`](../../stdlib/compress.md) overwrites the caller's range;

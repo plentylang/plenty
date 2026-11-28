@@ -3587,7 +3587,7 @@ operation_entries! {
 #[cfg(plenty_runtime_sqlite)]
 operation_entries! {
     440 441 442 443 444 445 446 447 448 449 450 451 452 453 454 455 456 457 458 459
-    460 461 462 463 464 465 466 467 468 469
+    460 461 462 463 464 465 466 467 468 469 683 684
 }
 
 /// Read only the words the compiler initializes for this opcode. The fixed
@@ -3653,7 +3653,7 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
-        if matches!(op, 300..350 | 440..500) {
+        if matches!(op, 300..350 | 440..500 | 683..=684) {
             let operands = read_operands::<4>(op, args);
             out.write(match op {
                 300..308 => crypto::call(op, operands),
@@ -3661,7 +3661,7 @@ pub(crate) unsafe fn operation(
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),
                 #[cfg(plenty_runtime_sqlite)]
-                440..470 => sqlite::call(op, operands),
+                440..470 | 683..=684 => sqlite::call(op, operands),
                 470..500 => tls::call(op, operands),
                 _ => crate::fail("invalid runtime operation"),
             });

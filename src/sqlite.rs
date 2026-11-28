@@ -36,6 +36,8 @@ pub enum SqliteOp {
     ColumnBlob,
     ColumnName,
     LoadExtension,
+    BlobLength = 243, // Runtime opcodes 683 and 684, outside the original SQLite block.
+    BlobCopy,
 }
 
 impl SqliteOp {
@@ -62,6 +64,8 @@ impl SqliteOp {
             "__sqlite_bind_real" => Self::BindReal,
             "__sqlite_bind_text" => Self::BindText,
             "__sqlite_bind_blob" => Self::BindBlob,
+            "__sqlite_blob_length" => Self::BlobLength,
+            "__sqlite_blob_copy" => Self::BlobCopy,
             "__sqlite_column_count" => Self::ColumnCount,
             "__sqlite_column_type" => Self::ColumnType,
             "__sqlite_column_integer" => Self::ColumnInteger,
@@ -121,6 +125,8 @@ impl SqliteOp {
             ),
             // The blob is a read-only `&[u8]` view, copied by SQLite (B90).
             Self::BindBlob => (vec![handle(), Ty::I64, crate::bytes::byte_view()], Ty::I64),
+            Self::BlobLength => (vec![handle(), Ty::I64], Ty::I64),
+            Self::BlobCopy => (vec![handle(), Ty::I64, handle(), Ty::I64], Ty::I64),
             Self::ColumnReal => (vec![handle(), Ty::I64], Ty::F64),
             Self::ColumnText | Self::ColumnName => {
                 (vec![handle(), Ty::I64], sum::result(Ty::Str, Ty::I64))
@@ -158,6 +164,8 @@ impl SqliteOp {
             | Self::BindReal
             | Self::BindText
             | Self::BindBlob
+            | Self::BlobLength
+            | Self::BlobCopy
             | Self::ColumnCount
             | Self::ColumnType
             | Self::ColumnInteger

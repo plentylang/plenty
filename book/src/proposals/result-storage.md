@@ -55,7 +55,7 @@ its own allocator for growth, even if the reader uses a different allocator
 for field backing. This operation **appends**; it neither clears the list nor
 rebuilds existing rows. Reading one row at a time should use the same decoder
 without constructing a list. For a caller processing one photo at a time, a
-separate `query.blob_append(column, &mut photo)` could append directly into a
+shipped `query.blob_append(column, &mut photo)` appends directly into a
 reusable byte buffer. Clear it between photos to retain its capacity.
 
 Use configured setup for repeated fresh reads, not a connection-wide setter
