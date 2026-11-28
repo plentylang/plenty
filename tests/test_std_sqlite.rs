@@ -274,15 +274,14 @@ fn typed_rows_retry_destination_growth_but_never_restart_after_fetch_error() {
 import std.db.sqlite.rows as rows
 import std.alloc as alloc
 
+from std.atomic import Atomic, Ordering
+
 pub class RefuseGrowth:
     root: alloc.Allocator
-    requests: i64
+    armed: Shared[Atomic[bool]]
 
     pub def allocate(self: &mut RefuseGrowth, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
-        unchecked:
-            self.requests += 1
-        # The first three requests establish the eight-slot list.
-        if self.requests == 4:
+        if self.armed.swap(False, Ordering.Relaxed):
             return Err(AllocError.CapacityOverflow)
         self.root.block(layout)
 
@@ -295,7 +294,8 @@ class Row:
 
 def main() -> Result[(), AllocError | IoError | sql.DbError]:
     root = alloc.system()
-    pool = alloc.allocator(&root, RefuseGrowth(root.share(), 0)).unwrap()
+    armed = Shared(Atomic[bool](False))?
+    pool = alloc.allocator(&root, RefuseGrowth(root.share(), armed.share())).unwrap()
     mut out = pool.list_with_capacity[Row](8)?
     out.append(Row(-2))?
     out.append(Row(-1))?
@@ -303,6 +303,7 @@ def main() -> Result[(), AllocError | IoError | sql.DbError]:
     mut db = sql.memory(65536)?
     stmt = db.prepare("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<8) SELECT CASE WHEN x=8 THEN abs(-9223372036854775808) ELSE x END AS id FROM n")?
     mut reader = rows.reader[Row](stmt)
+    armed.store(True, Ordering.Relaxed)
     match reader.collect_into(&mut out):
         case Err(error):
             match error.cause:
