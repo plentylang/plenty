@@ -55,6 +55,14 @@ The verification package also tests allocation denial, typed overflow and
 scaled zero divisors. [B86](../backlog.md) retains keys, format specs and
 interchange.
 
+### Decimal arithmetic signatures (issue #1024)
+
+The [signature index](../design/stdlib/signatures.md#stddecimal) shows
+the result type of ordinary calls to arithmetic methods. It marks the
+operations whose typed overflow can be captured in `checked:` and
+keeps ordinary fallible signatures visible, including `allocate`.
+The generator's tests cover scalar and tuple results.
+
 ### Bounded decimal core prototype (issue #1020)
 
 The [decimal proposal](../proposals/decimal.md) first had a runnable

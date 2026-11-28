@@ -65,6 +65,8 @@ pub struct Symbol {
     pub kind: SymbolKind,
     pub name: String,
     pub declaration: String,
+    /// For an arithmetic method, its declaration with the call-site result type.
+    pub arithmetic_declaration: Option<String>,
     pub doc: String,
     pub location: Option<Location>,
     /// A parameter of a callable another module can call, so named arguments
@@ -210,6 +212,7 @@ struct Recorder {
     references: Vec<(Anchor, Find, String)>,
     /// Types of locals, by the anchor of their binding or of a read.
     types: HashMap<Anchor, String>,
+    arithmetic_results: HashMap<Anchor, String>,
     /// None also remembers disagreement between generic instantiations.
     inferred_bindings: HashMap<(Anchor, String), Option<String>>,
     /// The key of each parameter a named argument can name, by the callee's
@@ -386,6 +389,38 @@ pub(super) fn local_type(at: &Token, ty: &Ty) {
     with(|r| {
         if let Some(anchor) = Anchor::of(at) {
             r.types.insert(anchor, ty.to_string());
+        }
+    })
+}
+
+pub(super) fn arithmetic_result(at: &Token, owner: &str, success: &Ty) {
+    fn spelling(ty: &Ty, module: &str) -> String {
+        if let Ty::Enum(tuple) = ty
+            && tuple.tuple()
+        {
+            let fields = &tuple.local().variants[0].fields;
+            let items = fields
+                .iter()
+                .map(|field| spelling(field, module))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let comma = if fields.len() == 1 { "," } else { "" };
+            return format!("({items}{comma})");
+        }
+        let name = ty.to_string();
+        // The index already groups declarations by module.
+        if let Some((qualified, local)) = name.rsplit_once('.')
+            && qualified == module
+        {
+            return local.into();
+        }
+        name
+    }
+    with(|r| {
+        if let Some(anchor) = Anchor::of(at) {
+            let module = owner.rsplit_once('.').map_or("", |(module, _)| module);
+            r.arithmetic_results
+                .insert(anchor, spelling(success, module));
         }
     })
 }
@@ -839,6 +874,7 @@ fn finish(recorder: Recorder) -> Analysis {
         declared,
         references,
         types,
+        arithmetic_results,
         inferred_bindings,
         diagnostics,
         warnings,
@@ -901,6 +937,7 @@ fn finish(recorder: Recorder) -> Analysis {
             .anchor
             .as_ref()
             .and_then(|(a, f)| Some((a, locate(a, f)?)));
+        let mut arithmetic_declaration = None;
         let declaration = match (&d.shape, &found) {
             (Shape::Text(text), _) => match (d.kind, &d.anchor) {
                 (SymbolKind::Local | SymbolKind::Parameter, Some((anchor, _))) => {
@@ -921,7 +958,10 @@ fn finish(recorder: Recorder) -> Analysis {
                 } else {
                     *offset
                 };
-                header(text, from)
+                if let Some(success) = arithmetic_results.get(a) {
+                    arithmetic_declaration = Some(header(text, from, Some(success)));
+                }
+                header(text, from, None)
             }
             (Shape::Line, Some((a, (location, _)))) => {
                 let text = &texts[&a.source].1;
@@ -936,6 +976,7 @@ fn finish(recorder: Recorder) -> Analysis {
             kind: d.kind,
             name: d.name.clone(),
             declaration,
+            arithmetic_declaration,
             doc: d.doc.clone(),
             location: found.map(|(_, (location, _))| location),
             exported: exported.contains(&index),
@@ -1089,8 +1130,9 @@ fn find_name(
 }
 
 /// A declaration's header from its keyword up to the `:` that ends it,
-/// outside brackets and strings, with runs of whitespace collapsed.
-fn header(text: &str, offset: usize) -> String {
+/// outside brackets and strings, with runs of whitespace collapsed. With an
+/// arithmetic result, replace the written return annotation at the outer arrow.
+fn header(text: &str, offset: usize, arithmetic_result: Option<&str>) -> String {
     let mut out = String::new();
     let mut depth = 0i32;
     let mut quote = None;
@@ -1108,6 +1150,16 @@ fn header(text: &str, offset: usize) -> String {
                 quote = None;
             }
             continue;
+        }
+        if let Some(success) = arithmetic_result
+            && depth == 0
+            && c == '-'
+            && chars.as_str().starts_with('>')
+        {
+            out.truncate(out.trim_end().len());
+            out.push_str(" -> ");
+            out.push_str(success);
+            break;
         }
         match c {
             '"' | '\'' => quote = Some(c),
@@ -1222,7 +1274,7 @@ mod tests {
     fn a_header_ends_at_its_colon_outside_brackets() {
         let text = "pub def f[T: Show](a: dict[str, i64] = {\"k\": 1},\n    b: &mut T) -> i64:\n    pass\n";
         assert_eq!(
-            header(text, 4),
+            header(text, 4, None),
             "def f[T: Show](a: dict[str, i64] = {\"k\": 1}, b: &mut T) -> i64"
         );
     }
@@ -1232,7 +1284,7 @@ mod tests {
         let text =
             "def f(n: Positive[i64] __max(64), label: str = \"__max(10)\") -> ():\n    pass\n";
         assert_eq!(
-            header(text, 0),
+            header(text, 0, None),
             "def f(n: Positive[i64], label: str = \"__max(10)\") -> ()"
         );
         assert_eq!(
@@ -1242,9 +1294,46 @@ mod tests {
         assert_eq!(
             header(
                 "def open(path: &str, mode: &str __open_mode, note: str = \"__open_mode\") -> ():\n    pass\n",
-                0
+                0,
+                None,
             ),
             "def open(path: &str, mode: &str, note: str = \"__open_mode\") -> ()"
+        );
+    }
+
+    #[test]
+    fn arithmetic_declarations_use_the_checked_success_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.plenty");
+        std::fs::write(&path, "import std.test.arithmetic\n").unwrap();
+        let analysis = analyze(&path, None, HashMap::default());
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+
+        let symbol = |name| analysis.symbols.iter().find(|s| s.name == name).unwrap();
+        let offset = symbol("std.test.arithmetic.TestNumber.offset");
+        assert!(
+            offset
+                .declaration
+                .ends_with("->Result[TestNumber,OverflowError[TestNumber]]")
+        );
+        assert_eq!(
+            offset.arithmetic_declaration.as_deref(),
+            Some("pub def offset(self, delta: i64, bias: i64 = 0) -> TestNumber")
+        );
+        let pair = symbol("std.test.arithmetic.TestNumber.pair");
+        assert!(pair.declaration.ends_with("-> (PairOutcome)"));
+        assert_eq!(
+            pair.arithmetic_declaration.as_deref(),
+            Some("pub def pair(self, delta: i64) -> (TestNumber, i64)")
+        );
+        assert!(
+            symbol("std.test.arithmetic.plain_offset")
+                .arithmetic_declaration
+                .is_none()
         );
     }
 
