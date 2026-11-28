@@ -434,6 +434,15 @@ the low limbs. Portable division retains cyclic reconstruction. End-to-end
 division timings and the schoolbook quotient and borrow experiments are in
 `experiments/bigint-comparison/vector-division/README.md`.
 
+### Bigint recursive multiplication workspace (issue #987)
+
+Karatsuba and Toom-3 share one workspace across recursive calls. Toom-3
+also reuses the product at −1 when it evaluates at 2. This speeds up dense
+products below the transform threshold and the intermediate products in
+large non-power-of-two parses. The elapsed-time comparisons with the prior
+implementation and Malachite are in
+`experiments/bigint-comparison/toom-workspace/README.md`.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary

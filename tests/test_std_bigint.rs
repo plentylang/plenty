@@ -700,6 +700,24 @@ fn toom3_products_cover_thirds_signs_and_carry_chains() {
         body.push_str(&format!("    high{index} = (from_i64(1) << {shift})?\n    middle{index} = (((from_i64(1) << {third_shift})? - from_i64(1))? << {third_shift})?\n    a{index} = ((high{index} + middle{index})? + from_i64(1))?\n    b{index} = (high{index} + from_i64(1))?\n    want{index} = ((a{index} << {shift})? + a{index})?\n    print((a{index} * b{index})? == want{index}, ((-a{index})? * b{index})? == (-want{index})?)?\n"));
         expected.push_str("True True\n");
     }
+    // At -1 the chunks cancel exactly. Neighbouring evaluations leave
+    // nonzero words in the same scratch storage. Use a shift/add oracle.
+    body.push_str(
+        r#"    one = from_i64(1)
+    for k in [43, 171]?:
+        unchecked:
+            shift = 64 * k
+            top = 3 * shift - 2
+            h = (one << (shift - 2))?
+            lo = (h + one)?
+            mid = (lo + h)?
+            upper = ((h << (2 * shift))? + (mid << shift)?)?
+            x = (upper + lo)?
+            factor = ((one << top)? + one)?
+            print((x * factor)? == ((x << top)? + x)?)?
+"#,
+    );
+    expected.push_str("True\nTrue\n");
     assert_eq!(run(&body, false), expected);
     assert_eq!(run(&body, true), expected);
 }

@@ -6,7 +6,8 @@
 # 128-bit digit packing and exact Montgomery reduction:
 # https://flintlib.org/doc/algorithms/fft/multimodular.html
 # Malachite 0.14 informed grouped conversion, bit packing, radix-power squaring,
-# fractional digit extraction, and Barrett division with reused reciprocals.
+# fractional digit extraction, shared recursive multiplication scratch, and
+# Barrett division with reused reciprocals.
 # Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
 # inspired by Malachite's use of FLINT's blocked and truncated transforms.
 # Two-by-one division uses Möller and Granlund, Improved Division by
@@ -924,16 +925,7 @@ def magnitude_sub(a: &BigInt, b: &BigInt) -> Result[list[u64], AllocError]:
         borrow = x < y or (borrow and difference == 0u64)
     Ok(result)
 
-# Borrow limbs directly through recursion. The result has enough room for
-# every partial product; the final public constructor trims leading zeroes.
-def add_words(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
-    unchecked:
-        n = len(a) if len(a) > len(b) else len(b)
-        mut out = zeros(n + 1)?
-        add_words_into(a, b, &mut out)
-        trim(&mut out)
-        Ok(out)
-
+# out has room for both inputs and a final carry word.
 def add_words_into(a: &[u64], b: &[u64], out: &mut [u64]) -> ():
     unchecked:
         mut carry = False
@@ -985,7 +977,7 @@ def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
     unchecked:
         mut out = zeros(len(a) + len(b))?
         shorter = len(a) if len(a) < len(b) else len(b)
-        if shorter < 32 or (shorter < TRANSFORM_MIN_LIMBS and len(out) > 3 * shorter):
+        if shorter < KARATSUBA_MIN_LIMBS or (shorter < TRANSFORM_MIN_LIMBS and len(out) > 3 * shorter):
             multiply_schoolbook(a, b, &mut out)
         else:
             multiply_into(a, b, &mut out)?
@@ -996,39 +988,101 @@ def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
 # adding the middle coefficients, eliminating two owning arrays per node.
 def multiply_into(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
     unchecked:
-        if const target.os == "linux" and target.arch == "x86_64":
-            if len(a) >= TRANSFORM_MIN_LIMBS and len(b) >= TRANSFORM_MIN_LIMBS:
-                status = vector_product(a, b, out)
-                if status == 2u32:
-                    return Err(AllocError.OutOfMemory)
-                if status == 1u32:
-                    return Ok(())
-        if use_transform(len(a), len(b)):
-            return multiply_transform_wide_into(a, b, out)
         n = len(a) if len(a) > len(b) else len(b)
-        third = (n + 2) // 3
         shorter = len(a) if len(a) < len(b) else len(b)
-        if use_skewed_product(n, shorter):
-            if len(a) > len(b):
-                return multiply_skewed_into(a, b, out)
-            return multiply_skewed_into(b, a, out)
-        if n >= 128 and len(a) > 2 * third and len(b) > 2 * third and 4 * n <= 5 * shorter:
-            return multiply_toom3_into(a, b, third, out)
-        if len(a) >= 32 and len(b) >= 32 and len(a) <= 2 * len(b) and len(b) <= 2 * len(a):
-            half = n // 2
-            middle_start = half * 2
-            multiply_into(&a[:half], &b[:half], &mut out[:middle_start])?
-            multiply_into(&a[half:], &b[half:], &mut out[middle_start:])?
-            sum_a = add_words(&a[:half], &a[half:])?
-            sum_b = add_words(&b[:half], &b[half:])?
-            mut middle = multiply(&sum_a, &sum_b)?
-            subtract_words(&mut middle, &out[:middle_start])
-            subtract_words(&mut middle, &out[middle_start:])
-            trim(&mut middle)
-            add_shifted(out, &middle, half)
-        else:
+        if shorter >= TRANSFORM_MIN_LIMBS and try_large_product(a, b, out)?:
+            return Ok(())
+        if shorter < KARATSUBA_MIN_LIMBS or n > 2 * shorter:
             multiply_schoolbook(a, b, out)
+            return Ok(())
+        toom = use_toom3(n, shorter)
+        child_width = (n + 2) // 3 + 1 if toom else (n + 1) // 2 + 1
+        local = 8 * child_width if toom else 4 * child_width
+        tail = 5 * child_width if child_width >= KARATSUBA_MIN_LIMBS else 0
+        mut scratch = zeros(local + tail)?
+        multiply_split_into(a, b, out, &mut scratch)?
         Ok(())
+
+const KARATSUBA_MIN_LIMBS: i64 = 32
+
+def use_toom3(n: i64, shorter: i64) -> bool:
+    unchecked:
+        n >= 128 and shorter > 2 * ((n + 2) // 3) and 4 * n <= 5 * shorter
+
+def try_large_product(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[bool, AllocError]:
+    if const target.os == "linux" and target.arch == "x86_64":
+        status = vector_product(a, b, out)
+        if status == 2u32:
+            return Err(AllocError.OutOfMemory)
+        if status == 1u32:
+            return Ok(True)
+    if use_transform(len(a), len(b)):
+        multiply_transform_wide_into(a, b, out)?
+        return Ok(True)
+    longer = len(a) if len(a) > len(b) else len(b)
+    shorter = len(a) if len(a) < len(b) else len(b)
+    if use_skewed_product(longer, shorter):
+        if len(a) > len(b):
+            multiply_skewed_into(a, b, out)?
+        else:
+            multiply_skewed_into(b, a, out)?
+        return Ok(True)
+    Ok(False)
+
+# Only one child runs at a time. With n the larger input width, a Toom
+# node uses 8*w words with w=ceil(n/3)+1. A Karatsuba node uses 4*w
+# with w=ceil(n/2)+1. Each child has width at most w. In their respective
+# ranges (n>=128 and n>=32), the node plus 5*w words fits in 5*n.
+def multiply_split_into(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]) -> Result[(), AllocError]:
+    unchecked:
+        n = len(a) if len(a) > len(b) else len(b)
+        shorter = len(a) if len(a) < len(b) else len(b)
+        if shorter < KARATSUBA_MIN_LIMBS or n > 2 * shorter:
+            multiply_schoolbook(a, b, out)
+            return Ok(())
+        if use_toom3(n, shorter):
+            return multiply_toom3_into(a, b, (n + 2) // 3, out, scratch)
+        half = n // 2
+        middle_start = half * 2
+        w = n - half + 1
+        sum_a = &mut scratch[:w]
+        after_a = &mut scratch[w:]
+        sum_b = &mut after_a[:w]
+        rest = &mut after_a[w:]
+        pair = 2 * w
+        middle = &mut rest[:pair]
+        child = &mut rest[pair:]
+        multiply_child(&a[:half], &b[:half], &mut out[:middle_start], child)?
+        multiply_child(&a[half:], &b[half:], &mut out[middle_start:], child)?
+        add_words_into(&a[:half], &a[half:], sum_a)
+        add_words_into(&b[:half], &b[half:], sum_b)
+        evaluated_product(sum_a, sum_b, middle, child)?
+        subtract_words(middle, &out[:middle_start])
+        subtract_words(middle, &out[middle_start:])
+        add_shifted(out, &middle[:used_words(middle)], half)
+        Ok(())
+
+# Large children can qualify for a transform even if their parent could
+# not. Smaller children use the remainder of the parent's scratch row.
+def multiply_child(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]) -> Result[(), AllocError]:
+    if len(a) >= TRANSFORM_MIN_LIMBS and len(b) >= TRANSFORM_MIN_LIMBS:
+        if try_large_product(a, b, out)?:
+            return Ok(())
+    multiply_split_into(a, b, out, scratch)
+
+def used_words(words: &[u64]) -> i64:
+    unchecked:
+        mut n = len(words)
+        while n > 0 and words[n - 1] == 0u64:
+            n -= 1
+        n
+
+def evaluated_product(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]) -> Result[(), AllocError]:
+    unchecked:
+        an = used_words(a)
+        bn = used_words(b)
+        clear_words(out)
+        multiply_child(&a[:an], &b[:bn], &mut out[:an + bn], scratch)
 
 # Full blocks share the short operand's transform and the roots for each
 # prime. One set of inverse rows serves every block, independent of the
@@ -1057,7 +1111,7 @@ def multiply_skewed_into(longer: &[u64], shorter: &[u64], out: &mut [u64]) -> Re
 # Signed evaluation is represented only by a magnitude and one sign bit;
 # interpolation coefficients are nonnegative. No public BigInt temporaries
 # or copying operand slices are needed in this recursion.
-def multiply_toom3_into(a: &[u64], b: &[u64], k: i64, out: &mut [u64]) -> Result[(), AllocError]:
+def multiply_toom3_into(a: &[u64], b: &[u64], k: i64, out: &mut [u64], scratch: &mut [u64]) -> Result[(), AllocError]:
     unchecked:
         a0 = &a[:k]
         a1 = &a[k:2 * k]
@@ -1067,74 +1121,74 @@ def multiply_toom3_into(a: &[u64], b: &[u64], k: i64, out: &mut [u64]) -> Result
         b2 = &b[2 * k:]
         low_end = 2 * k
         high_start = 4 * k
-        multiply_into(a0, b0, &mut out[:low_end])?
-        multiply_into(a2, b2, &mut out[high_start:])?
-        a_sum = add_words(a0, a2)?
-        b_sum = add_words(b0, b2)?
-        a_one = add_words(&a_sum, a1)?
-        b_one = add_words(&b_sum, b1)?
-        mut v1 = multiply(&a_one, &b_one)?
-        (a_negative, a_minus) = absolute_difference(&a_sum, a1)?
-        (b_negative, b_minus) = absolute_difference(&b_sum, b1)?
-        vm = multiply(&a_minus, &b_minus)?
-        mut odd = zeros(len(v1) + 1)?
+        # The evaluations fit in k+1 words even at 2. The -1 product
+        # dies after forming odd, so its slot can also hold the 2 product.
+        w = k + 1
+        pair = 2 * w
+        x = &mut scratch[:w]
+        rest_x = &mut scratch[w:]
+        y = &mut rest_x[:w]
+        rows = &mut rest_x[w:]
+        v1 = &mut rows[:pair]
+        rest_v1 = &mut rows[pair:]
+        odd = &mut rest_v1[:pair]
+        rest_odd = &mut rest_v1[pair:]
+        cubic = &mut rest_odd[:pair]
+        child = &mut rest_odd[pair:]
+        multiply_child(a0, b0, &mut out[:low_end], child)?
+        multiply_child(a2, b2, &mut out[high_start:], child)?
+        drop(evaluate_unit(a0, a1, a2, False, x))
+        drop(evaluate_unit(b0, b1, b2, False, y))
+        evaluated_product(x, y, v1, child)?
+        a_negative = evaluate_unit(a0, a1, a2, True, x)
+        b_negative = evaluate_unit(b0, b1, b2, True, y)
+        evaluated_product(x, y, cubic, child)?
+        copy_words(v1, odd)
         if a_negative != b_negative:
-            add_words_into(&v1, &vm, &mut odd)
+            drop(add_division_words(odd, cubic))
         else:
-            copy_words(&v1, &mut odd[:len(v1)])
-            subtract_words(&mut odd, &vm)
-        divide_words_two(&mut odd)
-        trim(&mut odd)
-        subtract_words(&mut v1, &out[:low_end])
-        subtract_words(&mut v1, &out[high_start:])
-        subtract_words(&mut v1, &odd)
-        trim(&mut v1)
-        a_two = evaluate_two(a0, a1, a2)?
-        b_two = evaluate_two(b0, b1, b2)?
-        mut cubic = multiply(&a_two, &b_two)?
-        subtract_words(&mut cubic, &out[:low_end])
-        subtract_scaled(&mut cubic, &out[high_start:], 16u64)
-        divide_words_two(&mut cubic)
-        subtract_words(&mut cubic, &odd)
-        subtract_scaled(&mut cubic, &v1, 2u64)
-        divide_words_three(&mut cubic)
-        trim(&mut cubic)
-        subtract_words(&mut odd, &cubic)
-        trim(&mut odd)
-        add_shifted(out, &odd, k)
-        add_shifted(out, &v1, 2 * k)
-        add_shifted(out, &cubic, 3 * k)
+            subtract_words(odd, cubic)
+        divide_words_two(odd)
+        subtract_words(v1, &out[:low_end])
+        subtract_words(v1, &out[high_start:])
+        subtract_words(v1, odd)
+        evaluate_two(a0, a1, a2, x)
+        evaluate_two(b0, b1, b2, y)
+        evaluated_product(x, y, cubic, child)?
+        subtract_words(cubic, &out[:low_end])
+        subtract_scaled(cubic, &out[high_start:], 16u64)
+        divide_words_two(cubic)
+        subtract_words(cubic, odd)
+        subtract_scaled(cubic, v1, 2u64)
+        divide_words_three(cubic)
+        subtract_words(odd, cubic)
+        add_shifted(out, &odd[:used_words(odd)], k)
+        add_shifted(out, &v1[:used_words(v1)], 2 * k)
+        add_shifted(out, &cubic[:used_words(cubic)], 3 * k)
         Ok(())
 
-def absolute_difference(a: &[u64], b: &[u64]) -> Result[(bool, list[u64]), AllocError]:
+# Evaluate at +1 or -1. In the negative case, a borrow from the
+# extra limb gives a two's complement value. Return its magnitude and sign.
+def evaluate_unit(a: &[u64], b: &[u64], c: &[u64], minus: bool, out: &mut [u64]) -> bool:
     unchecked:
-        mut an = len(a)
-        mut bn = len(b)
-        while an > 0 and a[an - 1] == 0u64:
-            an -= 1
-        while bn > 0 and b[bn - 1] == 0u64:
-            bn -= 1
-        mut negative = an < bn
-        if an == bn:
-            mut i = an
-            while i > 0:
-                i -= 1
-                if a[i] != b[i]:
-                    negative = a[i] < b[i]
-                    break
-        mut out = zeros(an if an > bn else bn)?
-        if negative:
-            copy_words(&b[:bn], &mut out[:bn])
-            subtract_words(&mut out, &a[:an])
-        else:
-            copy_words(&a[:an], &mut out[:an])
-            subtract_words(&mut out, &b[:bn])
-        trim(&mut out)
-        Ok((negative, out))
+        add_words_into(a, c, out)
+        low = &mut out[:len(b)]
+        if not minus:
+            if add_division_words(low, b):
+                out[-1] += 1u64
+            return False
+        if subtract_division_words(low, b) == 0u64:
+            return False
+        if out[-1] != 0u64:
+            out[-1] -= 1u64
+            return False
+        for word in low:
+            *word = *word ^ u64.MAX
+        drop(increment_words(low))
+        True
 
-def evaluate_two(a: &[u64], b: &[u64], c: &[u64]) -> Result[list[u64], AllocError]:
+def evaluate_two(a: &[u64], b: &[u64], c: &[u64], out: &mut [u64]) -> ():
     unchecked:
-        mut out = zeros(len(a) + 1)?
         mut carry = 0u64
         for i in range(len(a)):
             x = b[i]
@@ -1145,8 +1199,6 @@ def evaluate_two(a: &[u64], b: &[u64], c: &[u64]) -> Result[list[u64], AllocErro
             out[i] = word
             carry = (x >> 63u64) + (y >> 62u64) + (1u64 if c1 else 0u64) + (1u64 if c2 else 0u64) + (1u64 if c3 else 0u64)
         out[len(a)] = carry
-        trim(&mut out)
-        Ok(out)
 
 # Subtract a small multiple without constructing another limb array.
 def subtract_scaled(out: &mut [u64], value: &[u64], factor: u64) -> ():
