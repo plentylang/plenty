@@ -14,6 +14,8 @@ pub(super) struct ClassDecl {
     pub(super) public_members: HashSet<String>,
     /// The `@copy` annotation, if the declaration has one.
     pub(super) copy: Option<Token>,
+    /// Standard-library opt-in to zero testing and nonzero-preserving arithmetic.
+    pub(super) zero_test: Option<Token>,
     /// The `@newtype` annotation, if the declaration has one. Forwarded
     /// operators are lowered as if written at this token, in the class's
     /// own module; see `operators::Lower::forward_binary`.
@@ -45,6 +47,7 @@ impl ClassDecl {
             methods: self.methods.iter().map(header).collect(),
             public_members: self.public_members.clone(),
             copy: self.copy.clone(),
+            zero_test: self.zero_test.clone(),
             newtype: self.newtype.clone(),
             redacted: self.redacted,
             no_equality: self.no_equality,
@@ -186,6 +189,7 @@ impl Parser {
             methods,
             public_members,
             copy: None,
+            zero_test: None,
             newtype: None,
             redacted: false,
             no_equality: false,
@@ -474,6 +478,9 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
             unreachable!()
         };
         let at = &class.at;
+        if let Some(at) = &class.zero_test {
+            nonzero::validate_class(&class, &Ty::Class(ty.clone()), aliases, at)?;
+        }
         let mut methods = class.methods;
         if !methods.iter().any(|m| m.name == "__init__") {
             let mut inputs = vec![(

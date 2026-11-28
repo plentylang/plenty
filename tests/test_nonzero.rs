@@ -143,7 +143,7 @@ fn copy_classes_hold_nonzero_fields() {
     "a NonZero value cannot be zero"
 )]
 #[case::out_of_range("a: NonZero[u8] = 300", "out of range")]
-#[case::float_element("a: NonZero[f64] = 1", "f64 does not satisfy IntType")]
+#[case::float_element("a: NonZero[f64] = 1", "f64 does not satisfy ZeroTest")]
 #[case::plain_value(
     "n = 3\na: NonZero[i64] = n",
     "convert it with `NonZero.try_from(value)?`, which rejects zero"

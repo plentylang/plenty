@@ -34,7 +34,8 @@ Delivery history and retired backlog entries live here, separate from the
 - [Libraries and applications](completed-work/libraries.md): shipped library
   slices, HTTP acceptance, dataframes, plotting and actors.
   [Caller-site library arithmetic](completed-work/libraries.md#caller-site-library-arithmetic-issue-1021)
-  delivers the overflow mechanism planned for `std.decimal`.
+  and [nonzero standard-library values](completed-work/libraries.md#nonzero-standard-library-values-issue-1022)
+  deliver the compiler prerequisites for `std.decimal`.
 - [Compiler performance and SIMD](completed-work/performance.md): delivered
   optimizations, measurements and investigations that were closed or deferred,
   including the [k-nucleotide counting-loop investigation](completed-work/performance.md#k-nucleotide-counting-loop-investigation-issue-743)

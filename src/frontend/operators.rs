@@ -864,7 +864,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let domain = Ty::Class(class.clone())
-            .integer_domain()
+            .value_domain()
             .map(|(domain, _)| domain);
         let nonzero = domain.is_some();
         if nonzero && !nonzero::forwards(op) {
@@ -1090,7 +1090,7 @@ impl Lower<'_> {
             let Some((class, declared)) = self.forwarding(&ty) else {
                 return Ok(None);
             };
-            if op == "~" && unreferenced(&ty).domain_element().is_some() {
+            if op == "~" && unreferenced(&ty).value_domain().is_some() {
                 return Err(value.at.error(nonzero::unsupported(op, unreferenced(&ty))));
             }
             let (held, loan) = self.hold_operator_operand(value, ops)?;
@@ -1153,6 +1153,15 @@ impl Lower<'_> {
             return Ok(false);
         };
         if self.operator_symbol(&ty, hook, &target.at)?.is_none() {
+            if unreferenced(&ty)
+                .nonzero_element()
+                .is_some_and(|element| !element.is_int())
+            {
+                return Err(target.at.error(format!(
+                    "operator `{op}=` does not accept `{}`; use explicit assignment with a nonzero result",
+                    unreferenced(&ty)
+                )));
+            }
             if let Some((domain, _)) = unreferenced(&ty).integer_domain() {
                 if op != "*" && !(op == "+" && domain != crate::op::IntegerDomain::NonZero) {
                     return Err(target

@@ -473,6 +473,23 @@ operations that cannot fail is rejected, as with other checked arithmetic.
 A [range](../../facilities/01-builtins/ranges.md) step is `NonZero[i64]`.
 `NonZero` is a builtin name and cannot be redefined.
 
+### Nonzero standard-library values
+
+`NonZero[T]` uses the [`ZeroTest` bound](../07-generics/index.md#zerotest).
+A nongeneric `@copy` class in the standard library can opt in with
+`@zero_test`. Its public `is_zero(self) -> bool` is the zero test for
+`NonZero.try_from(value)`. Conversion returns `RangeError.OutOfRange` for
+zero, and `.get()` returns the wrapped value. Construction from an integer
+literal applies only to integer specializations.
+
+The class supplies public multiplication and negation hooks. Fallible hooks
+use [`@arithmetic`](#standard-library-arithmetic). Successful results must
+preserve nonzero operands, so multiplication and negation of wrapped values
+return `NonZero[T]`. Addition and subtraction return the underlying
+result. Overflow is `OverflowError[T]` inside `checked:`. Use explicit
+assignment to store a product back into a mutable binding. Equality follows
+the wrapped type's eligibility, including `@no_equality`.
+
 ## Positive and non-negative integers
 
 `Positive[T]` holds an integer greater than zero; `NonNegative[T]` holds an

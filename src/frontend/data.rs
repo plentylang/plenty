@@ -316,6 +316,14 @@ impl TypeAliases {
         self.data.classes.get(base)?.newtype.clone()
     }
 
+    /// Use declarations because a bound can be checked before a nominal's
+    /// fields and methods have been resolved.
+    pub(super) fn supports_zero_test(&self, ty: &Ty) -> bool {
+        ty.is_int()
+            || matches!(ty, Ty::Class(class)
+                if self.data.classes.get(class.name.as_ref()).is_some_and(|c| c.zero_test.is_some()))
+    }
+
     pub(super) fn validate_data_bounds(&self) -> Result<()> {
         let mut declarations: Vec<_> = self
             .data
@@ -747,7 +755,7 @@ impl TypeAliases {
                                     &at,
                                 )?;
                             } else if generics::builtin_bound(bound)
-                                .is_some_and(|satisfies| !satisfies(ty))
+                                .is_some_and(|satisfies| !satisfies(ty, self))
                             {
                                 return Err(at.error(generics::unsatisfied_builtin(bound, ty)));
                             }
@@ -1040,7 +1048,7 @@ fn validate_parameters(name: &str, params: &[(String, Option<TypeRef>)], at: &To
             || generics::callable_bound(bound))
         {
             return Err(bound.at.error(
-                "generic data constraints currently require IntType, FloatType, CopyType, KeyType, Dimension, Callable, or OnceCallable",
+                "generic data constraints currently require IntType, FloatType, CopyType, KeyType, ZeroTest, Dimension, Callable, or OnceCallable",
             ));
         }
     }

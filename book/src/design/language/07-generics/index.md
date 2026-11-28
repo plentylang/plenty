@@ -23,13 +23,20 @@ library function's parameter `G`.
 The toolchain documents [specialization limits and caching](../../toolchain/02-architecture/emission.md).
 
 Functions and methods accept unconstrained parameters, `IntType`, `FloatType`,
-`CopyType`, `KeyType`, `Dimension`, structural protocol constraints, and callable constraints.
+`CopyType`, `KeyType`, `ZeroTest`, `Dimension`, structural protocol constraints, and callable constraints.
 `Dimension` accepts [compile-time dimensions](../03-types/dimensions.md), which
 have no values. `IntType` accepts the
 eight fixed-width integer types and `FloatType` accepts `f32` and `f64`,
 including aliases; each is a constraint rather than a value type. No constraint
 admits both integers and floats; an unconstrained parameter does, because a
 body is checked for each instance. Callable capabilities follow [functions](../06-functions/index.md).
+
+## ZeroTest
+
+`ZeroTest` accepts all fixed-width integers and standard-library classes
+that provide [trusted nonzero operations](../03-types/numbers.md#nonzero-standard-library-values).
+Use it as the bound on a type parameter in a signature that accepts or
+returns `NonZero[T]`.
 
 ## KeyType
 

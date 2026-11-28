@@ -257,14 +257,14 @@ define non-zero forms of their own numeric types.
 
 #### Widening the `NonZero` bound
 
-`NonZero[T: IntType]` becomes `NonZero[T: ZeroTest]`. `ZeroTest` is a built-in
-constraint, like `IntType` and the proposed `KeyType`, because a protocol cannot
-admit integers (they have no methods). It is satisfied by:
+`NonZero[T: ZeroTest]` uses a [built-in constraint](../design/language/07-generics/index.md#zerotest)
+that admits integers and standard-library classes:
 
 - every integer type, unchanged: literals convert at compile time, `0` is a
   compile error, and operators forward to the builtin integer operators;
-- a `@copy` class that defines `def is_zero(self) -> bool`, computation only
-  (no I/O, clock, entropy or process effects).
+- a nongeneric `@copy` class with [`@zero_test`](../design/language/03-types/numbers.md#nonzero-standard-library-values),
+  a public, computation-only `is_zero(self) -> bool`, and public
+  multiplication and negation hooks. Fallible hooks use `@arithmetic`.
 
 For such a class `T`, `NonZero[T]` provides what it provides for integers,
 built from `T`'s methods:
@@ -290,10 +290,9 @@ whose `*` can produce zero (a matrix, a modular integer) would make
 `NonZero[T]` lie. So `ZeroTest` for classes is `std`-only at first, like
 `@arithmetic`; opening it to user types needs a rule for that contract.
 
-The compiler work is in `src/frontend/nonzero.rs`: the bound, `try_from`
-through `is_zero`, forwarding `*`, unary `-`, `+`, `-` and comparisons through
-the class's hooks rather than the integer operators, and the compile-time
-`0` check staying integer-only.
+Issue #1022 delivers the bound, conversion through `is_zero`, and
+forwarding of arithmetic to the class. Literal conversion stays
+integer-only. The decimal module will opt in once its hooks are integrated.
 
 There is no flow narrowing (`if d != 0:` does not change `d`'s type), as for
 integers. A runtime count converts once: `Decimal.nonzero_int(NonZero.try_from(n)?)`.
@@ -365,7 +364,7 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 | `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding and standard-library `@arithmetic` methods and hooks | Decimal methods and operator hooks can return typed overflow at the caller |
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
 | Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
-| Non-zero divisor | `NonZero[T]` for integer `T` only | `ZeroTest` bound, `std` classes only |
+| Non-zero divisor | `NonZero[T: ZeroTest]` for integers and opted-in standard-library classes | Decimal implements the zero test and nonzero-preserving hooks |
 | Literals and constants | `const` accepts only scalars, `str`, `bytes` | `Decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
 | Format specs | Applied to display text | `quantize` then display; later a spec hook |
 
@@ -496,7 +495,8 @@ per-target builds and MSVC configuration.
    - Delivered in issue #1021: [`@arithmetic` methods and operator hooks](#library-types-in-the-trap-rules),
      including caller-site overflow, typed `checked:` errors and lexical
      boundary tests.
-   - The `ZeroTest` bound for `NonZero`, `std` classes only.
+   - Delivered in issue #1022. [`ZeroTest` support](#widening-the-nonzero-bound)
+     verifies divisors for integer and trusted standard-library types.
 2. **Core module.** `Decimal` and `Rounding`; parsing and display with the
    stored scale; exact `+ - *`; `quantize`, `div`, `mul_quantize`, `div_rem`,
    `normalize`, conversions; `allocate(parts)` for splitting an amount into

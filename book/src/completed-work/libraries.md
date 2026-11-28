@@ -68,7 +68,18 @@ The std-only annotation supports the bounded decimal core's planned
 overflow contract. The test fixture exercises class and tuple results,
 wrapped values, named arguments, local recovery and the caller note in both
 compiler profiles. [B86](../backlog.md) tracks applying the mechanism to
-`std.decimal` and the remaining division prerequisite.
+`std.decimal`.
+
+### Nonzero standard-library values (issue #1022)
+
+[`ZeroTest`](../design/language/07-generics/index.md#zerotest) lets a trusted
+standard-library class use `NonZero[T]`. Conversion rejects zero through the
+class's predicate. Successful multiplication and negation preserve the wrapper
+and return typed overflow from a `checked:` block. A fixed-storage fixture
+exercises the contract in both compiler profiles, including scaled zeros.
+Integer literal conversion and integer divisor proofs retain their existing
+contracts. The decimal module's opt-in is part of the remaining [B86](../backlog.md)
+integration.
 
 ### Bigint scratch and limb costs (issue #987)
 

@@ -765,9 +765,9 @@ impl Items<'_, '_> {
                 annotations::Annotation::Redacted
                 | annotations::Annotation::Serial
                 | annotations::Annotation::Copy => token.is("class") || token.is("enum"),
-                annotations::Annotation::Newtype | annotations::Annotation::NoEquality => {
-                    token.is("class")
-                }
+                annotations::Annotation::Newtype
+                | annotations::Annotation::NoEquality
+                | annotations::Annotation::ZeroTest => token.is("class"),
             });
             if !applies {
                 let hint = if *annotation == annotations::Annotation::ThreadSafe
@@ -918,6 +918,18 @@ impl Items<'_, '_> {
                 .iter()
                 .find(|(_, a)| *a == annotations::Annotation::Copy)
                 .map(|(at, _)| at.clone());
+            if let Some((at, _)) = annotations
+                .iter()
+                .find(|(_, a)| *a == annotations::Annotation::ZeroTest)
+            {
+                if !self.parser.standard {
+                    return Err(at.error("`@zero_test` is reserved for the standard library"));
+                }
+                if c.copy.is_none() || !c.type_params.is_empty() {
+                    return Err(at.error("`@zero_test` requires a non-generic `@copy` class"));
+                }
+                c.zero_test = Some(at.clone());
+            }
             if let Some(f) = c
                 .methods
                 .iter()
@@ -2873,7 +2885,7 @@ pub class Quantity[T, D: Dimension]:
 
 @newtype
 @copy
-pub class NonZero[T: IntType]:
+pub class NonZero[T: ZeroTest]:
     value: T
 
     pub def get(self) -> T:
