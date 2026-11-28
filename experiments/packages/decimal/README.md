@@ -43,9 +43,11 @@ has a nonnegative sign. Decimal places outside 0–38 report `OutOfRange`.
 Formatting into caller-selected storage follows the formatter's own output
 and allocation rules.
 
-Compiler integration is tracked under B86. The prototype's class operators
-follow Plenty's existing rules, so `==` compares representation fields and
-`compare` handles numeric equality. The validated `Divisor` carries the
+Use `a.compare(&b) == decimal.Order.Equal` to test numeric equality across
+scales, including for `1.0` and `1.00`. The compiler rejects `==` and `!=`
+on `Decimal`. Run the prototype with a compiler built from this branch.
+
+Compiler integration is tracked under B86. The validated `Divisor` carries the
 nonzero invariant while `NonZero[Decimal]` is pending. Use plain formatting
 or call `quantize` before formatting at a fixed scale. Class format
 specifiers operate on the rendered text.
@@ -62,8 +64,8 @@ python3 -B tools/verify.py --compiler plenty \
   --dectest /path/to/mpdecimal-4.0.1/tests/testdata_dist
 ```
 
-The Python driver builds a temporary Plenty consumer in both profiles.
-Generated cases use CPython's `decimal` as an oracle and record the seed.
+The Python driver builds a temporary Plenty consumer in both profiles and
+checks that both equality operators are rejected. Generated cases use CPython's `decimal` as an oracle and record the seed.
 Each optional `--dectest` directory contributes vectors whose operands,
 results, flags and rounding rules fit the bounded contract. The harness
 filters out GDA-specific special values, context-rounded exact operations,

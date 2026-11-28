@@ -318,7 +318,7 @@ fn invalid_newtype_declarations_are_diagnosed() {
         ("@newtype\n@newtype\nclass D:\n    x: i64", "duplicate"),
         (
             "@final\nclass U:\n    x: i64",
-            "the annotations are `@copy`, `@newtype`, `@redacted`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`",
+            "the annotations are `@copy`, `@newtype`, `@no_equality`, `@redacted`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`",
         ),
     ] {
         let error = support::check_source(source).unwrap_err().to_string();

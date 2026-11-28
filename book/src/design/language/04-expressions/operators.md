@@ -94,7 +94,7 @@ ordinary operator rules for the field type, then wraps the result:
 - Any other result is returned as is, such as the `f64` from a field hook
   `__mul__(self, other: &Vec2) -> f64`.
 - `<`, `<=`, `>`, and `>=` forward and return `bool`. `==` and `!=` stay
-  structural, as for every class.
+  structural where the class supports equality.
 - Unary `+`, `-`, and `~` forward in the same way.
 - `target += value` performs the field's own in-place operation,
   `target.value += value.value`, so it follows the field type's `+=`.
@@ -125,8 +125,10 @@ Equality, ordering and hashing never call user code:
 - `==` and `!=` compare fields structurally, including inside collections.
 - `<`, `<=`, `>` and `>=` on a class come only from
   [newtype forwarding](#newtype-forwarding).
+- A class annotated with [`@no_equality`](../03-types/classes.md#opting-out-of-equality)
+  opts out of structural comparison, membership searches, and use as a key.
 - Dictionary keys and set elements use built-in structural hashing. Classes
-  are not keys yet; named enums with supported key payloads are accepted.
+  and named enums qualify when their fields or payloads are supported key types.
 
 A class, enum or protocol that declares `__eq__`, `__ne__`, `__lt__`,
 `__le__`, `__gt__`, `__ge__`, `__cmp__`, `__hash__` or `__key__` is rejected,

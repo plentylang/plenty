@@ -758,7 +758,9 @@ impl Items<'_, '_> {
                 annotations::Annotation::Redacted
                 | annotations::Annotation::Serial
                 | annotations::Annotation::Copy => token.is("class") || token.is("enum"),
-                annotations::Annotation::Newtype => token.is("class"),
+                annotations::Annotation::Newtype | annotations::Annotation::NoEquality => {
+                    token.is("class")
+                }
             });
             if !applies {
                 let hint = if *annotation == annotations::Annotation::ThreadSafe
@@ -949,6 +951,9 @@ impl Items<'_, '_> {
                 return Err(wire.at.error(annotations::WIRE_NAME_PLACE));
             }
             c.redacted = redacted;
+            c.no_equality = annotations
+                .iter()
+                .any(|(_, a)| *a == annotations::Annotation::NoEquality);
             let name = c.name.clone();
             module.classes.push(c);
             name

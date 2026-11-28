@@ -20,6 +20,7 @@ pub(super) struct ClassDecl {
     pub(super) newtype: Option<Token>,
     /// Declared `@redacted`: automatic formatting writes `Name(@redacted)`.
     pub(super) redacted: bool,
+    pub(super) no_equality: bool,
     /// A generated decode hook must satisfy exact constructor types, and the
     /// error domain it was generated for, at specialization.
     pub(super) derived_decode: Option<super::serial_derive::Domain>,
@@ -46,6 +47,7 @@ impl ClassDecl {
             copy: self.copy.clone(),
             newtype: self.newtype.clone(),
             redacted: self.redacted,
+            no_equality: self.no_equality,
             derived_decode: self.derived_decode,
             derived_encode: self.derived_encode,
         }
@@ -154,6 +156,7 @@ impl Parser {
             copy: None,
             newtype: None,
             redacted: false,
+            no_equality: false,
             derived_decode: None,
             derived_encode: false,
         })
@@ -214,6 +217,7 @@ impl ClassDecl {
             copy: self.copy.is_some(),
             forwards_operators: self.newtype.is_some(),
             redacted: self.redacted,
+            no_equality: self.no_equality,
             quantity: None,
             bounds: None,
             bytes: std::sync::OnceLock::new(),

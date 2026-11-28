@@ -18,6 +18,8 @@ pub struct Facts {
     pub complete: bool,
     pub depth: usize,
     pub reflexive: bool,
+    /// Reaches a class that opts out of structural equality.
+    pub no_equality: bool,
     /// Closures or erased protocol owners, which do not have value equality.
     pub closure: bool,
     pub concurrent_handle: bool,
@@ -58,6 +60,7 @@ impl Ty {
                 owned_text: matches!(self, Self::Str),
                 complete: true,
                 reflexive: !self.is_float() && !matches!(self, Self::Clist(_)),
+                no_equality: self.columnar_equality_disabled(),
                 closure: matches!(
                     self,
                     Self::Closure(_) | Self::BoxedCallable(..) | Self::BoxedProtocol(_)
@@ -158,6 +161,7 @@ impl Ty {
             facts.complete &= part.complete;
             facts.depth = facts.depth.max(part.depth);
             facts.reflexive &= part.reflexive;
+            facts.no_equality |= part.no_equality;
             facts.closure |= part.closure;
             facts.concurrent_handle |= part.concurrent_handle;
             facts.atomic |= part.atomic;
@@ -167,6 +171,12 @@ impl Ty {
         // before measuring depth.
         facts.depth = if facts.recursive { 1 } else { 1 + facts.depth };
         facts
+    }
+    // A columnar list compares its rows, which must be classes with scalar fields.
+    fn columnar_equality_disabled(&self) -> bool {
+        matches!(self, Self::Clist(row) if matches!(
+            row.as_ref(), Self::Class(class) if class.try_get().is_some_and(|c| c.no_equality)
+        ))
     }
     fn walk(&self) -> Facts {
         self.walk_from(false)
@@ -211,6 +221,7 @@ impl Ty {
             facts.concurrent_handle |= nodes[i].is_concurrent_handle();
             facts.atomic |= matches!(nodes[i], Self::Atomic(_));
             facts.shared |= matches!(nodes[i], Self::Shared(_));
+            facts.no_equality |= nodes[i].columnar_equality_disabled();
             facts.owned_text |= matches!(nodes[i], Self::Str);
             facts.reflexive &= !nodes[i].is_float() && !matches!(nodes[i], Self::Clist(_));
             let weight = match &nodes[i] {
@@ -242,6 +253,7 @@ impl Ty {
                 Self::Class(t) => match t.try_get() {
                     Some(t) => {
                         facts.affine |= !t.copy;
+                        facts.no_equality |= t.no_equality;
                         facts.destructor |= t.destructor.is_some();
                         facts.copyable &= t.destructor.is_none();
                         t.fields.iter().map(|(_, t)| t.clone()).collect()
@@ -422,6 +434,7 @@ mod tests {
             copy: false,
             forwards_operators: false,
             redacted: false,
+            no_equality: false,
             quantity: None,
             bounds: None,
             bytes: OnceLock::new(),

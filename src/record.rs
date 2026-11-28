@@ -22,6 +22,8 @@ pub struct ClassType {
     /// f-string fields) writes `Name(@redacted)` instead of the fields, at any
     /// depth. See book/src/design/language/03-types/classes.md#redacted-types.
     pub redacted: bool,
+    /// A declared `@no_equality` disables automatic equality and hashing.
+    pub no_equality: bool,
     /// Builtin Quantity's compile-time dimension. Its presence selects the
     /// storage type's native ABI; the dimension itself is used only for formatting.
     pub quantity: Option<Arc<crate::dimension::Dimension>>,
@@ -157,6 +159,7 @@ mod view_layout_tests {
             copy: false,
             forwards_operators: false,
             redacted: false,
+            no_equality: false,
             quantity: None,
             bounds: None,
             bytes: Default::default(),

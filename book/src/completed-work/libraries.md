@@ -52,9 +52,11 @@ cases per profile. The package tests also run the numerical core with further
 allocations refused.
 
 The prototype uses explicit `Result` overflow, a named numeric comparison and
-a validated divisor owner. [B86](../backlog.md) retains compiler integration
-for arithmetic traps and `checked:`, numeric operators and `NonZero[Decimal]`.
-Formatter specs, decimal keys and data-format integration have separate gates.
+a validated divisor owner. The compiler rejects structural equality for
+`Decimal` and values containing it, including equality-based searches.
+[B86](../backlog.md) retains compiler integration for arithmetic traps and
+`checked:` and for `NonZero[Decimal]`. Formatter specs, decimal keys and
+data-format integration have separate gates.
 
 ### Bigint scratch and limb costs (issue #987)
 

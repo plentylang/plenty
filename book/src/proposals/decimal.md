@@ -15,8 +15,9 @@ It follows CPython's `decimal` wherever that does not conflict with the rules
 below, since CPython's semantics are the most widely used and tested:
 
 - The scale is kept, as in Python: `Decimal.parse("1.50")` displays as
-  `1.50`, and `1.5 * 2.00` is `3.000`. Equality and ordering are numeric
-  across scales (`1.0 == 1.00`), and equal values hash equal, as in Python.
+  `1.50`, and `1.5 * 2.00` is `3.000`. The `compare()` method compares
+  numeric values across scales. The compiler rejects `==` and `!=` on
+  `Decimal`.
 - `+`, `-` and `*` are exact. A result that does not fit traps as integer
   overflow does, and inside a [`checked:` block](../design/language/03-types/numbers.md#checked-blocks)
   it becomes `Err(OverflowError[Decimal])`, as for `i64`. There are no
@@ -34,11 +35,9 @@ below, since CPython's semantics are the most widely used and tested:
 Do not wrap `rust_decimal`, libmpdec, or decNumber for the default type.
 Leave arbitrary precision to a separate, later design if a workload needs it.
 
-The type needs language work first (staged plan below): a 64×64→128-bit
-integer multiply; `@arithmetic` methods and hooks, so library types join the
-integer trap and `checked:` rules; the `__cmp__` hook from the
-[ordering proposal](user-type-ordering.md), so `==` is numeric; and a wider
-`NonZero` bound. Dictionary keys and decimal format specs follow later.
+The type still needs `@arithmetic` methods and hooks so that library types
+join the integer trap and `checked:` rules, along with a wider `NonZero`
+bound. Dictionary keys and decimal format specs follow later.
 
 ## What financial code needs
 
@@ -149,35 +148,25 @@ fractional digits overflows. Python would round it to the context precision
 instead; here that is a trap, or `Err` in `checked:`.
 
 Python compares numerically: `Decimal("1.0") == Decimal("1.00")` is `True`
-and `hash(Decimal("1.0")) == hash(Decimal("1.00"))` (`__eq__` uses `_cmp`;
-`__hash__` hashes coefficient × 10<sup>-exp</sup> modulo the hash prime).
-`Decimal` matches both. This needs three things from Plenty:
+and the two values hash equally. Plenty exposes the numeric comparison through
+`a.compare(&b)`.
 
-1. **Equality and ordering: `__cmp__`.** Plenty's `==` on classes is
-   structural and cannot be overridden
-   ([operator boundaries](../design/language/04-expressions/operators.md#boundaries)),
-   so with the scale kept, structural `==` would make `1.0 == 1.00` false.
-   The [ordering proposal](user-type-ordering.md) (B37) already gives the fix:
-   defining `__cmp__(self, other: &T) -> Order` derives all six comparisons,
-   and replaces structural `==` and `!=` for the type (its rule 3), including
-   inside collections. `Decimal.__cmp__` aligns scales and compares
-   coefficients; it allocates nothing. `Decimal` cannot ship before this,
-   because its `==` would be wrong. A separate `__eq__` is not needed and the
-   ordering proposal rejects one; Python's own six methods all reduce to
-   `_cmp`.
+1. **Equality and ordering.** `compare()` aligns scales and compares
+   coefficients without allocating. `1.0` and `1.00` give `Order.Equal`.
+   [`@no_equality`](../design/language/03-types/classes.md#opting-out-of-equality)
+   makes `==` and `!=` a compile-time error, including for containers of
+   decimals. Numeric operators through the [ordering proposal](user-type-ordering.md)
+   (B37) can be considered separately.
 2. **Keys: a key projection.** Under the [hashing proposal](completed/user-type-hashing.md)
-   (B74), keys hash structurally, so a type defining `__cmp__` is not a key
-   type. Its [key projection](completed/user-type-hashing.md#possible-later-extension-key-projection)
+   (B74), keys hash structurally. Its [key projection](completed/user-type-hashing.md#possible-later-extension-key-projection)
    extension is the consistent route: `Decimal.__key__()` returns the
    normalized parts (coefficient without trailing zeros, scale, sign), a
    structural key value, so equal decimals hash and look up equally. That
    proposal's main objection, that projections usually allocate, does not
    apply: normalizing is integer division by ten on two words. Until it lands,
    `Decimal` is not a key; code can key on `d.normalize().parts()`.
-3. **Consistency.** `__key__` equality and `__cmp__` equality must agree,
-   which the compiler cannot check. Restrict both hooks to `std` at first, as
-   for `@arithmetic`, and test the agreement with differential tests against
-   CPython.
+3. **Consistency.** If decimal keys are added, their projected equality
+   must agree with `compare()`. Test that agreement against CPython.
 
 ### No context, no special values
 
@@ -298,7 +287,7 @@ admit integers (they have no methods). It is satisfied by:
 - every integer type, unchanged: literals convert at compile time, `0` is a
   compile error, and operators forward to the builtin integer operators;
 - a `@copy` class that defines `def is_zero(self) -> bool`, computation only
-  (no I/O, clock, entropy or process effects, as `__cmp__` requires).
+  (no I/O, clock, entropy or process effects).
 
 For such a class `T`, `NonZero[T]` provides what it provides for integers,
 built from `T`'s methods:
@@ -310,7 +299,7 @@ built from `T`'s methods:
 | `.get() -> i64` | `.get() -> Decimal` |
 | `*` and unary `-` keep the type; `+` and `-` return `T` | Same, through `Decimal`'s hooks |
 | Mixed `NonZero[T]` and `T` operands are a compile error suggesting `.get()` | Same |
-| Copy, `==`, ordering, printing, dictionary key | Copy; `==` and ordering from `Decimal.__cmp__`; printing; keys when `Decimal` is one |
+| Copy, comparison, printing, dictionary key | Copy; numeric comparison through the underlying decimal’s `compare()`; printing; keys when `Decimal` supports them |
 
 `Decimal` must provide `@copy`, `is_zero` (the coefficient is zero, at any
 scale), and `*` and unary `-` hooks that never turn non-zero operands into
@@ -386,7 +375,7 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 | `quantize(Decimal("0.01"), rounding)` | `quantize(2, mode)` | Same operation and name; places as a count, since scale is never negative |
 | `round(d, n)` | Not provided | Python's uses the context's rounding, and `round(d)` returns `int` |
 | `normalize()` | `normalize()` | Same, but exact: no rounding to a precision |
-| `compare`, `<`, `==` | `compare`, `<`, `==` from `__cmp__` | Same |
+| `compare`, `<`, `==` | `compare(&other)` | The named method supplies numeric equality and order |
 | `int(d)` | `to_i64(mode)` | `int` truncates silently |
 | `as_tuple()` | `parts()` | Coefficient words, scale, sign |
 | `ROUND_HALF_UP` etc. | `Rounding.HalfAwayFromZero` etc. | Python's `UP`/`DOWN` names read as directions they are not |
@@ -398,7 +387,7 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 | 128-bit coefficient | No `u128`/`i128`; `u64` has wrapping and checked operations but no high product | Two `u64` words; add `u64.widening_mul` (Cranelift `umulhi`, available on x86-64 and AArch64 in the pinned 0.137) |
 | Arithmetic operators | [Operator hooks](../design/language/04-expressions/operators.md) as in `std.complex` | `+ - *` and unary `-` |
 | `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding; hooks keep trapping; std cannot raise the arithmetic trap | `@arithmetic` methods and hooks, `std` only |
-| Numeric `==` and `<` | Structural `==` only; no ordering hooks ([B37](../backlog.md)) | `__cmp__` from the [ordering proposal](user-type-ordering.md); a prerequisite |
+| Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
 | Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
 | Non-zero divisor | `NonZero[T]` for integer `T` only | `ZeroTest` bound, `std` classes only |
 | Literals and constants | `const` accepts only scalars, `str`, `bytes` | `Decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
@@ -446,7 +435,7 @@ pub class Decimal:
     a.mul_quantize(&b, places: i64, mode: Rounding) -> Decimal   # exact product, then quantize
     a.div_rem(divisor: &NonZero[Decimal], mode: Rounding) -> (Decimal, Decimal)
 
-    # Comparison: __cmp__ gives == != < <= > >= numerically across scales.
+    # Comparison uses numeric value across scales.
     a.compare(&b) -> Order
     a.is_zero() -> bool               # ZeroTest
     a.normalize() -> Decimal          # strip trailing fractional zeros; exact
@@ -471,7 +460,7 @@ operation accepts a zero divisor.
 Example, in the proposed API:
 
 ```text
-from std.decimal import Decimal, Rounding
+from std.decimal import Decimal, Order, Rounding
 from std.fmt import FormatError
 
 def unit_price(total: Decimal, count: i64) -> Result[Decimal, RangeError]:
@@ -488,7 +477,8 @@ def main() -> Result[(), IoError | ParseError | RangeError | FormatError]:
     print(f"{unit_price(total, 7)?}"?)?                    # 9.27
     half = Decimal.parse("1.50")?
     print(f"{half}"?)?                                     # 1.50
-    print(half == Decimal.of(15, 1))?                      # True
+    equal = half.compare(&Decimal.of(15, 1))
+    print(equal == Order.Equal)?                      # True
     Ok(())
 
 # Errors as values instead of a trap, with the integer rule.
@@ -537,8 +527,6 @@ per-target builds and MSVC configuration.
      ([gap](#gap-library-types-in-the-trap-rules)), with tests on a small
      test-only class: trap position and caller note, `TrapKind.Arithmetic`,
      `checked:` error types, and the lexical rule.
-   - `__cmp__` from the [ordering proposal](user-type-ordering.md), at least
-     for `std` classes, so `Decimal`'s `==` is numeric.
    - The `ZeroTest` bound for `NonZero`, `std` classes only.
 2. **Core module.** `Decimal` and `Rounding`; parsing and display with the
    stored scale; exact `+ - *`; `quantize`, `div`, `mul_quantize`, `div_rem`,
@@ -560,9 +548,10 @@ per-target builds and MSVC configuration.
 
 Decided in review (2026-10-31):
 
-1. **Scale.** Kept, as in Python. Equality and ordering are numeric across
-   scales through `__cmp__`, and keys hash the normalized value through
-   `__key__`.
+1. **Scale.** Kept, as in Python. The 2026-11-28 follow-up chose
+   `compare()` for numeric equality and ordering across scales, with compiler
+   rejection of `==` and `!=`. A future key projection would hash the
+   normalized value.
 2. **Digit limit.** 38 digits.
 3. **Rounding mode.** Always explicit, including `from_f64` and `div_rem`.
 4. **Multiply primitive.** `u64.widening_mul`, as libmpdec uses a double-word
@@ -584,6 +573,6 @@ Still open, none blocking stage 1:
    `ROUND_HALF_UP` style.
 2. **User types.** The rule for opening `@arithmetic`, `ZeroTest` and
    `__key__` to user code: each rests on a contract the compiler cannot check
-   (non-zero-preserving `*`, `__key__` agreeing with `__cmp__`).
+   (non-zero-preserving `*`, `__key__` agreeing with numeric equality).
 3. **Word base.** Base 10<sup>19</sup> (recommended, as libmpdec) or binary
    words, settled by the prototype; not user-visible.

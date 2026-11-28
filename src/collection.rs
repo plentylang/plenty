@@ -569,6 +569,9 @@ impl Ty {
                 },
                 Ty::Class(t) => match t.try_get() {
                     None => format!("{path}: type declaration is not complete"),
+                    Some(data) if data.no_equality => {
+                        format!("{path}: `@no_equality` classes cannot be keys")
+                    }
                     Some(data) => data
                         .fields
                         .iter()
@@ -598,6 +601,7 @@ impl Ty {
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
+                && !facts.no_equality
                 && t.get()
                     .variants
                     .iter()
@@ -607,6 +611,7 @@ impl Ty {
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
+                && !facts.no_equality
                 && t.get().fields.iter().all(|(_, ty)| ty.hashable());
         }
         self.is_int()

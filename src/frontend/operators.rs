@@ -328,33 +328,37 @@ impl Lower<'_> {
             }
         }
         self.same(Some(b.clone()), Some(a.clone()), &e.at)?;
-        if matches!(op.as_str(), "==" | "!=") && a.facts().closure {
-            return Err(e
-                .at
-                .error("values containing closures do not support equality"));
-        }
-        if matches!(op.as_str(), "==" | "!=") && a.facts().concurrent_handle {
-            return Err(e
-                .at
-                .error("values containing channel endpoints, executors, or futures do not support equality"));
-        }
-        if matches!(op.as_str(), "==" | "!=") && a.facts().shared {
-            return Err(e.at.error(shared::EQUALITY));
-        }
-        if matches!(op.as_str(), "==" | "!=") && a.facts().atomic {
-            if mutex::holds_mutex(&a) {
+        if matches!(op.as_str(), "==" | "!=") {
+            let facts = a.facts();
+            Self::check_equality_opt_out(&a, facts, &e.at)?;
+            if facts.closure {
+                return Err(e
+                    .at
+                    .error("values containing closures do not support equality"));
+            }
+            if facts.concurrent_handle {
+                return Err(e
+                    .at
+                    .error("values containing channel endpoints, executors, or futures do not support equality"));
+            }
+            if facts.shared {
+                return Err(e.at.error(shared::EQUALITY));
+            }
+            if facts.atomic {
+                if mutex::holds_mutex(&a) {
+                    return Err(e.at.error(
+                        "values containing mutexes do not support equality; compare values read inside `with mutex.lock() as value:`",
+                    ));
+                }
                 return Err(e.at.error(
-                    "values containing mutexes do not support equality; compare values read inside `with mutex.lock() as value:`",
+                    "values containing atomics do not support equality; compare values read with load()",
                 ));
             }
-            return Err(e.at.error(
-                "values containing atomics do not support equality; compare values read with load()",
-            ));
-        }
-        if matches!(op.as_str(), "==" | "!=") && a.recursive_data() {
-            return Err(e.at.error(
-                "automatic equality is not supported for recursive data; compare fields explicitly",
-            ));
+            if facts.recursive {
+                return Err(e.at.error(
+                    "automatic equality is not supported for recursive data; compare fields explicitly",
+                ));
+            }
         }
         Ok(if op == "and" || op == "or" {
             self.same(Some(a.clone()), Some(Ty::Bool), &e.at)?;

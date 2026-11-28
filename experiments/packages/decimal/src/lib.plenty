@@ -344,6 +344,7 @@ pub def from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, Ran
         pack(&coefficient, places, negative)
 
 @copy
+@no_equality
 pub class Decimal:
     _high: u64
     _low: u64

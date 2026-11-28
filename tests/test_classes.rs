@@ -59,6 +59,59 @@ fn fields_constructors_methods_and_copy() {
 }
 
 #[test]
+fn equality_opt_out_propagates_through_containers() {
+    let types = r#"
+@copy
+@no_equality
+class Exact[T]:
+    value: T
+    def same_value(self, other: &Exact[T]) -> bool:
+        self.value == other.value
+
+class Invoice:
+    amount: Exact[i64]
+"#;
+    for expression in [
+        "a == b",
+        "a != b",
+        "left == right",
+        "(a, 1) == (b, 1)",
+        "Some(a) == Some(b)",
+        "Invoice(a) == Invoice(b)",
+        "{1: a}.unwrap() == {1: b}.unwrap()",
+        "[a].unwrap() == [b].unwrap()",
+        "&items[:] == &items[:]",
+        "a in items",
+        "a in &items[:]",
+        "items.count(a)",
+        "[a].unwrap().count(a)",
+    ] {
+        reject(
+            &format!(
+                "{types}\na = Exact(1)\nb = Exact(1)\nleft = &a\nright = &b\nitems = [a].unwrap()\nprint({expression}).unwrap()"
+            ),
+            "automatic equality is disabled",
+        );
+    }
+    reject(
+        &format!("{types}\nitems: dict[Exact[i64], i64] = {{}}.unwrap()"),
+        "`@no_equality` classes cannot be keys",
+    );
+    reject(
+        &format!("{types}\nitems: set[(Exact[i64], i64)] = set().unwrap()"),
+        "`@no_equality` classes cannot be keys",
+    );
+    reject(
+        &format!("{types}\nrows = clist[Exact[i64]]()\nprint(rows == rows).unwrap()"),
+        "automatic equality is disabled",
+    );
+    run(
+        &format!("{types}\na = Exact(1)\nb = a\nprint(a.same_value(&b)).unwrap()"),
+        "True\n",
+    );
+}
+
+#[test]
 fn wrapping_method_names_use_class_signatures() {
     run(
         r#"

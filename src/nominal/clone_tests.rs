@@ -9,6 +9,7 @@ fn definition(name: &str, fields: Vec<(String, Ty)>) -> ClassType {
         copy: false,
         forwards_operators: false,
         redacted: false,
+        no_equality: false,
         quantity: None,
         bounds: None,
         bytes: OnceLock::new(),

@@ -243,6 +243,31 @@ path = "src/main.plenty"
     return directory / "target" / ("fast-compile" if fast else "optimized") / "decimal_oracle"
 
 
+def verify_comparison_diagnostics(compiler, consumer):
+    for operator in ("==", "!="):
+        (consumer / "src" / "main.plenty").write_text(f"""import decimal
+
+def main() -> Result[(), ParseError | IoError]:
+    a = decimal.parse("1.0")?
+    b = decimal.parse("1.00")?
+    print(a {operator} b)?
+    Ok(())
+""")
+        result = subprocess.run(
+            [compiler, "check", "--locked", "--offline"],
+            cwd=consumer,
+            capture_output=True,
+            text=True,
+        )
+        if (
+            result.returncode == 0
+            or "automatic equality is disabled for" not in result.stderr
+            or "compare()" not in result.stderr
+        ):
+            raise SystemExit(f"expected Decimal {operator} to point to compare():\n{result.stderr}")
+    print("Decimal == and != rejected with a compare() hint", flush=True)
+
+
 def verify(program, cases):
     output = subprocess.run(
         [program],
@@ -309,6 +334,7 @@ def main():
             program = build_probe(compiler, consumer, fast, temp / "cache")
             verify(program, cases)
             print(f"{len(cases)} cases passed in {program.parent.name}", flush=True)
+        verify_comparison_diagnostics(compiler, consumer)
 
 
 if __name__ == "__main__":
