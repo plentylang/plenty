@@ -334,6 +334,21 @@ tighter CRT bound. The reproduction commands and results are in
 `experiments/bigint-comparison/radix-vector/`. Production dispatch and the
 remaining arithmetic and radix conversion gap stay open in issue #987.
 
+### Bigint borrowed inputs and AVX2 multiplication (issue #987)
+
+The multiplication operator borrows stored limbs and uses a direct
+carry loop for a mixed inline and heap-backed product. An overflowing
+inline product uses one widening multiply. Large products within the
+native kernel's bounds use AVX2/FMA at runtime on Linux x86-64, with
+fallible scratch allocation and a portable fallback. The kernel is
+shared with the standalone experiment and generates roots as needed.
+
+The benchmark and exact-product verification are recorded in
+`experiments/bigint-comparison/radix-vector/`. Reusing division
+arithmetic scratch across rendering splits produced mixed latency
+results. Profiling the million-bit decimal conversion attributed about
+54% of user-mode sampled cycles to normalized long division.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary

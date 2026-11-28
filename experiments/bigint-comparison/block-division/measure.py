@@ -22,6 +22,8 @@ def workloads(bits, rng, shape_sweep):
     ]:
         yield case, "parse", a, b, radix
     if shape_sweep:
+        # Keep the shorter operand inline and nonzero at every width.
+        yield "word", "mul", a, (b & ((1 << 62) - 1)) | (1 << 62), 10
         if bits > 64:
             yield "quotient-one-limb-shorter", "div", b * (q >> 64) + 42, b, 10
         yield "quotient-three-quarters", "div", b * (q >> (bits - (3 * bits) // 4)) + 42, b, 10

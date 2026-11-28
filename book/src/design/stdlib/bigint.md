@@ -101,6 +101,15 @@ Karatsuba and Toom-3 borrow operand limb views and write
 their low and high products (the evaluations at 0 and infinity) directly into
 disjoint regions of the final output, avoiding two owned recursive product
 arrays. Evaluation and interpolation scratch remains fallibly allocated.
+
+The public multiplication operator borrows the stored limbs and uses a
+single-limb loop when one operand is an inline integer. On Linux x86-64
+with AVX2 and FMA, qualifying large products use a cache-blocked small-prime
+transform. It evaluates exact modular arithmetic in vector lanes and
+reconstructs the integer product with CRT. The Plenty implementation
+handles other targets, CPUs and operand shapes. Both paths return
+`AllocError` on allocation failure.
+
 The base case for multiword division uses Knuth's Algorithm D on the stored
 64-bit limbs. It shifts the divisor so its top bit is set, then reuses one
 reciprocal of the leading limb to estimate each quotient digit. It subtracts
@@ -191,8 +200,8 @@ numeric carry bit, not a mode selection.
   or data ships.
 - [FLINT: Multiplication with several primes and CRT](https://flintlib.org/doc/algorithms/fft/multimodular.html):
   the published multimodular convolution method used for large multiplication,
-  also used by Malachite’s FLINT-derived small-prime FFT. This is an independent
-  integer radix-2 implementation; no FLINT/Malachite code or tables ship.
+  also used by Malachite’s FLINT-derived small-prime FFT. Plenty independently
+  implements the method with Montgomery limbs and with AVX2/FMA vector lanes.
 - Joris van der Hoeven, [Truncated FFTs](https://www.texmacs.org/joris/issac04/issac04.html),
   describes how to recover a linear convolution from a truncated transform.
   Plenty applies the algorithm over its exact prime fields.
@@ -201,6 +210,6 @@ numeric carry bit, not a mode selection.
 - [Malachite 0.14.0](https://docs.rs/crate/malachite-nz/0.14.0) informed
   bit-length sizing, direct bit packing and extraction, fractional digit
   extraction, recursive rendering scratch reuse, radix-power squaring,
-  short-quotient division, and Barrett
+  cache-blocked vector multiplication, short-quotient division, and Barrett
   division with Newton reciprocals, cyclic corrections and equal-width blocks.
   This is an independent Plenty implementation.

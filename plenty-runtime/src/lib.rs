@@ -21,6 +21,8 @@ mod aggregates;
     )
 )]
 mod allocator;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod bigint;
 mod channels;
 mod clist_layout;
 mod closures;

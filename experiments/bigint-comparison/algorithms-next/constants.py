@@ -22,7 +22,7 @@ for k in range((1 << 20) - 1, 1, -2):
                            r=R % p, r2=R**2 % p, r3=R**3 % p))
         if len(primes) == 5:
             break
-source = (Path(__file__).resolve().parents[3] / 'stdlib/std/bigint.plenty').read_text()
+source = (Path(__file__).resolve().parents[3] / 'stdlib/std/bigint.plentyi').read_text()
 calls = [line for line in source.splitlines() if line.strip().startswith('TransformPrime(')]
 expected = [[d[key] for key in ('p','witness','inverse','r','r2','r3')] for d in primes]
 assert [[int(n) for n in re.findall(r'(\d+)u64', line)] for line in calls] == expected

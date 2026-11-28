@@ -104,7 +104,7 @@ def main():
     meta={'cpu_affinity':cpu,'binaries':{name:{'path':str(v),'sha256':hashlib.sha256(v.read_bytes()).hexdigest()} for name,v in bins.items()},'rustc':run(['rustc','--version']).stdout,'host':run(['uname','-a']).stdout}
     if a.compiler:
         meta['compiler_sha256']=hashlib.sha256(a.compiler.read_bytes()).hexdigest()
-    source=Path(__file__).resolve().parents[3]/'stdlib/std/bigint.plenty'
+    source=Path(__file__).resolve().parents[3]/'stdlib/std/bigint.plentyi'
     meta['bigint_source_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
     meta['gcc']=run(['gcc','--version']).stdout.splitlines()[0]
     meta['program_profile']='optimized default; no runtime-checks; scalar exact integer transforms'

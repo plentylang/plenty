@@ -4,6 +4,8 @@
 //! package locks.
 use std::path::{Path, PathBuf};
 
+#[path = "plenty-runtime/native/bigint_vector_build.rs"]
+mod bigint_vector_build;
 #[path = "plenty-runtime/native/brotli_build.rs"]
 mod brotli_build;
 #[path = "plenty-runtime/native/cc_build.rs"]
@@ -250,6 +252,9 @@ fn main() {
         brotli_build::build(Path::new("plenty-runtime/native"), &vendor)
     });
     timed("ring", || build_ring(&vendor));
+    timed("bigint vector kernel", || {
+        bigint_vector_build::build(Path::new("plenty-runtime/native"), &vendor)
+    });
     build_cached_runtime(&out, &vendor, true);
     build_cached_runtime(&out, &vendor, false);
     // These objects implement GNU ld --wrap interposition; target admission
@@ -705,6 +710,11 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
     rustc.arg(&archive);
     rustc.arg(format!("-lstatic={}", sqlite_build::ARCHIVE));
     rustc.arg(format!("-lstatic={RING_ARCHIVE}"));
+    if bigint_vector_build::supported() {
+        for archive in bigint_vector_build::ARCHIVES {
+            rustc.arg(format!("-lstatic={archive}"));
+        }
+    }
     rustc.arg(format!("-Ldependency={}", vendor.display()));
     rustc.arg(format!("-Lnative={}", vendor.display()));
     for name in RUNTIME_EXTERNS {
