@@ -101,6 +101,10 @@ keeps the undelivered bytes, so calling the method again resumes where it
 stopped. Interrupted inner writes are retried; a zero-byte inner write is
 `WriteZero`.
 
+If the inner writer accepts a prefix and then refuses buffer growth during
+`finish`, leave that prefix in place and retry `finish` on the same compressor
+once growth can succeed. Do not resubmit the input: it was already consumed.
+
 Call `finish` before using the result. Dropping a compressor without it
 leaves `inner` holding an incomplete stream, which a decoder reports as
 `Truncated`. After `finish`, `write` is `StreamError.Io(IoError.Closed)` and

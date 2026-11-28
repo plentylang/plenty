@@ -40,6 +40,12 @@ separate output vector, allocates the native state and calls zlib-rs
 `inflate::init` for codec workspace. None uses the destination's provider.
 A provider count measures only the destination, not total decoder memory.
 
+On gzip output, an inner writer backed by selected `Bytes` pays for its own
+growth. After a short write, refusal during `finish` leaves the accepted prefix
+in the writer and the undelivered tail in the compressor. Retrying `finish`
+resumes delivery; the caller need not replay input or allocate codec workspace
+through the writer's provider.
+
 ## JSON reader refill
 
 [`read_event`](../../stdlib/json.md) resizes the decoder's ordinary input window
