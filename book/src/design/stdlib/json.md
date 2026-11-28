@@ -203,7 +203,11 @@ inside an escape or a UTF-8 sequence.
 `read_event[R: Reader](source: &mut Decoder, reader: &mut R) -> Result[Event, JsonError]`
 drives a decoder from a stream. It reads up to 4096 bytes whenever `next` is
 `Pending`, retries `Interrupted`, treats a zero-length read as end of input, and
-never returns `Pending`. Do not mix it with `feed` on one decoder.
+never returns `Pending`. If window growth fails, no read occurs for that refill.
+At exactly `max_input`, the decoder still needs EOF to confirm the document is
+complete. A refill may consume one byte beyond the limit: `InputTooLarge`
+reports the limit, not the reader position. The failed decoder cannot resume.
+Do not mix `read_event` with `feed` on one decoder.
 
 A typed codec reads the events it expects and uses `reject` for values it will
 not accept:

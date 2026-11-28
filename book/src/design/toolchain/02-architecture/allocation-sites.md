@@ -30,6 +30,13 @@ to append to the destination. Only a successful append advances the buffered
 cursor. A retry can therefore finish the record without reading the inner stream
 again, even if that stream has already advanced past the delimiter.
 
+## JSON reader refill
+
+[`read_event`](../../stdlib/json.md) resizes the decoder's ordinary input window
+before calling the reader. Refusal does not advance the stream; a successful
+read can advance it one byte past the input limit to distinguish overflow from
+EOF. Neither error rolls back earlier reads.
+
 ## JSON tree output: encoder storage versus writer storage
 
 `std.json.write_value` borrows the tree and builds the complete representation
