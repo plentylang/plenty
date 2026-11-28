@@ -244,6 +244,11 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ),
     ("std.db.kv", include_str!("../../stdlib/std/db/kv.plenty")),
     ("std.test", include_str!("../../stdlib/std/test.plenty")),
+    #[cfg(test)]
+    (
+        "std.test.arithmetic",
+        include_str!("checked/test_arithmetic.plenty"),
+    ),
     (
         "std.tempfile",
         include_str!("../../stdlib/std/tempfile.plenty"),
@@ -398,6 +403,7 @@ pub(super) struct AccessMap {
     types: HashMap<String, Access>,
     enums: HashSet<String>,
     protocols: HashSet<String>,
+    pub(super) arithmetic_methods: HashSet<String>,
 }
 
 pub(super) struct Resolved {
@@ -751,6 +757,7 @@ impl Items<'_, '_> {
         let declaration = self.parser.token(declaration);
         for (at, annotation) in &annotations {
             let applies = declaration.is_some_and(|token| match annotation {
+                annotations::Annotation::Arithmetic => false,
                 annotations::Annotation::ThreadSafe => token.is("extern") || token.is("export"),
                 annotations::Annotation::HostCallback => token.is("extern"),
                 annotations::Annotation::ThreadMovable
@@ -3621,6 +3628,12 @@ fn resolve(
                 }
             }
             for f in &c.methods {
+                if f.output.arithmetic() {
+                    result
+                        .access
+                        .arithmetic_methods
+                        .insert(crate::record::method(&c.name, &f.name));
+                }
                 let exposed = public && c.public_members.contains(&f.name);
                 result.access.members.insert(
                     (c.name.clone(), f.name.clone()),

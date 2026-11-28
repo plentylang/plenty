@@ -180,6 +180,14 @@ pub(crate) extern "C" fn plenty_trap_overflow(site: *const crate::Site) -> ! {
     )
 }
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn plenty_trap_arithmetic_overflow(site: *const crate::Site) -> ! {
+    crate::fail_kind_at(
+        crate::actor_heap::TrapKind::Arithmetic,
+        site,
+        format_args!("arithmetic overflow"),
+    )
+}
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn plenty_trap_div_zero(site: *const crate::Site) -> ! {
     crate::fail_kind_at(
         crate::actor_heap::TrapKind::Arithmetic,

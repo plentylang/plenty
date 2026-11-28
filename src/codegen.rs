@@ -1420,6 +1420,7 @@ struct Runtime {
     /// with the site's position to stderr and `exit(1)`s. The lowerer calls
     /// this from the overflow branch of every checked arithmetic op.
     trap_overflow: FuncId,
+    trap_arithmetic_overflow: FuncId,
     /// `plenty_trap_shift(site) -> !` — prints `error: shift count outside
     /// integer width` with the site's position to stderr and `exit(1)`s.
     trap_shift: FuncId,
@@ -1857,6 +1858,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             Some(types::I64),
         )?,
         trap_overflow: one_arg(module, "plenty_trap_overflow", PTR_TY)?,
+        trap_arithmetic_overflow: one_arg(module, "plenty_trap_arithmetic_overflow", PTR_TY)?,
         trap_shift: one_arg(module, "plenty_trap_shift", PTR_TY)?,
         trap_div_zero: one_arg(module, "plenty_trap_div_zero", PTR_TY)?,
         trap_unwrap: {
@@ -2663,6 +2665,7 @@ enum ArithKind {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TrapKind {
     Overflow,
+    ArithmeticOverflow,
     DivZero,
     Shift,
     CastRange,
@@ -4134,6 +4137,7 @@ impl Lowerer<'_, '_> {
         let site = self.trap_site()?;
         let (helper, arguments) = match kind {
             TrapKind::Overflow => (self.runtime.trap_overflow, vec![site]),
+            TrapKind::ArithmeticOverflow => (self.runtime.trap_arithmetic_overflow, vec![site]),
             TrapKind::DivZero => (self.runtime.trap_div_zero, vec![site]),
             TrapKind::Shift => (self.runtime.trap_shift, vec![site]),
             TrapKind::CastRange => (self.runtime.trap_cast_range, vec![site]),

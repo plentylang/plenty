@@ -277,12 +277,30 @@ impl Lower<'_> {
                 forwarded,
             )
         };
+        let arithmetic = self.arithmetic_method(name);
+        let call = Expr {
+            at: at.clone(),
+            kind: call,
+        };
+        let value = if arithmetic {
+            // Keep the overflow as a Result across the adapter. Its caller
+            // decides whether to trap or exit its own checked block.
+            Expr {
+                at: at.clone(),
+                kind: Expression::Checked(
+                    Suite::Checked,
+                    vec![Stmt {
+                        at: at.clone(),
+                        kind: Statement::Expr(call),
+                    }],
+                ),
+            }
+        } else {
+            call
+        };
         body.push(Stmt {
             at: at.clone(),
-            kind: Statement::Return(Some(Expr {
-                at: at.clone(),
-                kind: call,
-            })),
+            kind: Statement::Return(Some(value)),
         });
         let wrapper = Function {
             once: false,
@@ -307,6 +325,9 @@ impl Lower<'_> {
         };
         if wrapper.type_params.is_empty() {
             let wrapper_symbol = self.sigs.intern(&symbol);
+            if arithmetic {
+                self.sigs.arithmetic_wrappers.insert(wrapper_symbol);
+            }
             register_with_body(
                 wrapper_symbol,
                 &wrapper,

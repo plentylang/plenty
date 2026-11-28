@@ -503,9 +503,10 @@ impl Lower<'_> {
             Expression::Method(base, name, _, _) => {
                 let ty = self.operator_hint(base)?;
                 if let Some(owner) = classes::method_owner(&ty)
-                    && let Some(sig) = self.sigs.get(&crate::record::method(owner, name))
+                    && let Some(output) =
+                        self.direct_output_hint(&crate::record::method(owner, name))
                 {
-                    return sig.outputs.first().cloned();
+                    return Some(output);
                 }
                 self.expression_type_hint(e)
                     .or_else(|| self.numeric_builtin_hint(e))
@@ -513,11 +514,7 @@ impl Lower<'_> {
             Expression::Unary(op, inner) if unary(op).is_some() => {
                 let ty = self.operator_hint(inner)?;
                 if let Some(owner) = classes::method_owner(&ty) {
-                    self.sigs
-                        .get(&crate::record::method(owner, unary(op)?))?
-                        .outputs
-                        .first()
-                        .cloned()
+                    self.direct_output_hint(&crate::record::method(owner, unary(op)?))
                 } else {
                     Some(ty)
                 }
@@ -531,9 +528,10 @@ impl Lower<'_> {
                 if let Some((normal, reflected, _)) = binary(op) {
                     for (ty, hook) in [(&a, normal), (&b, reflected)] {
                         if let Some(owner) = classes::method_owner(ty)
-                            && let Some(sig) = self.sigs.get(&crate::record::method(owner, hook))
+                            && let Some(output) =
+                                self.direct_output_hint(&crate::record::method(owner, hook))
                         {
-                            return sig.outputs.first().cloned();
+                            return Some(output);
                         }
                     }
                 }
@@ -1032,9 +1030,9 @@ impl Lower<'_> {
         }
         self.record_direct_call(&name, at, &loans, ops);
         self.passes(start, &sig.inputs, sig.outputs.first(), ops);
-        self.push_call(Op::Call(name), &sig.inputs, &loans, at, ops)?;
+        self.push_call(Op::Call(name.clone()), &sig.inputs, &loans, at, ops)?;
         Self::end_reads(loans, ops);
-        Ok(sig.outputs.first().cloned())
+        self.arithmetic_call_result(&name, sig.outputs.first().cloned(), at, ops)
     }
 
     fn may_be_operator_data(&self, e: &Expr) -> bool {
@@ -1131,7 +1129,7 @@ impl Lower<'_> {
             }
             return self.rewrap(&class, &declared, result, ops).map(Some);
         };
-        self.call_named(&name, std::slice::from_ref(value), &value.at, ops)
+        self.call_named(&name, std::slice::from_ref(value), at, ops)
             .map(Some)
     }
 

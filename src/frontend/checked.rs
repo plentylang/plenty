@@ -22,7 +22,92 @@ pub(super) struct Scope {
     pub(super) casts: bool,
 }
 
+/// The internal ABI stays Result, including when the success is a tuple.
+pub(super) fn validate_method(
+    function: &Function,
+    owner: &Ty,
+    receiver: &Type,
+    output: &Type,
+    aliases: &TypeAliases,
+) -> Result<()> {
+    let at = &function.at;
+    if !matches!(receiver, Some(Ty::Ref(_, false))) || generators::yields(&function.body) {
+        return Err(at.error("`@arithmetic` requires a shared self receiver and cannot yield"));
+    }
+    let expected = arithmetic_error(aliases, "OverflowError", Some(owner), at)?;
+    if !matches!(output, Some(Ty::Enum(result))
+        if result.is_result()
+            && result.get().variants[0].fields[0] != Ty::Unit
+            && !result.get().variants[0].fields[0].contains_reference()
+            && result.get().variants[1].fields[0] == expected)
+    {
+        return Err(at.error(format!(
+            "`@arithmetic` requires Result with an owned success value and {expected}"
+        )));
+    }
+    Ok(())
+}
+
 impl Lower<'_> {
+    pub(super) fn arithmetic_method(&self, name: &str) -> bool {
+        !self.access.arithmetic_methods.is_empty()
+            && (self.access.arithmetic_methods.contains(name)
+                || self
+                    .sigs
+                    .symbol(name)
+                    .is_some_and(|symbol| self.sigs.arithmetic_wrappers.contains(&symbol)))
+    }
+
+    pub(super) fn direct_output_hint(&self, name: &str) -> Type {
+        let output = self.sigs.get(name)?.outputs.first()?;
+        match output {
+            Ty::Enum(result) if self.arithmetic_method(name) && result.is_result() => {
+                Some(result.get().variants[0].fields[0].clone())
+            }
+            _ => Some(output.clone()),
+        }
+    }
+
+    /// The body runs with its declared Result ABI. The nearest explicit
+    /// arithmetic mode at the call site determines how the returned Err exits.
+    pub(super) fn arithmetic_call_result(
+        &mut self,
+        name: &str,
+        output: Type,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if !self.arithmetic_method(name) {
+            return Ok(output);
+        }
+        let Some(Ty::Enum(result)) = output else {
+            return Err(at.error("internal error: arithmetic method must return Result"));
+        };
+        let definition = result.get();
+        let success = definition.variants[0].fields[0].clone();
+        self.mark(at, ops);
+        if let Some(scope) = self.checked.last_mut()
+            && scope.arithmetic
+            && !scope.function
+        {
+            let start = scope.start;
+            let error = definition.variants[1].fields[0].clone();
+            if !scope.failures.contains(&error) {
+                scope.failures.push(error);
+            }
+            let mut cleanup = Vec::new();
+            self.cleanup(start, &mut cleanup);
+            ops.push(Op::CheckedArith {
+                operation: Checked::CallResult,
+                ty: Ty::Enum(result),
+                cleanup: cleanup.into(),
+            });
+        } else {
+            ops.push(Op::Enum(crate::sum::EnumOp::ArithmeticValue(result)));
+        }
+        Ok(Some(success))
+    }
+
     pub(super) fn checked_value(
         &mut self,
         at: &Token,
@@ -134,13 +219,28 @@ impl Lower<'_> {
     fn failures(&self, operation: Checked, ty: &Ty, at: &Token) -> Result<Vec<Ty>> {
         let mut failures = Vec::new();
         if operation.divides() {
-            failures.push(self.arithmetic_error("ZeroDivisionError", None, at)?);
+            failures.push(arithmetic_error(
+                self.aliases,
+                "ZeroDivisionError",
+                None,
+                at,
+            )?);
         }
         if operation.overflows(ty) {
-            failures.push(self.arithmetic_error("OverflowError", Some(ty), at)?);
+            failures.push(arithmetic_error(
+                self.aliases,
+                "OverflowError",
+                Some(ty),
+                at,
+            )?);
         }
         if operation.shifts() {
-            failures.push(self.arithmetic_error("ShiftCountError", Some(ty), at)?);
+            failures.push(arithmetic_error(
+                self.aliases,
+                "ShiftCountError",
+                Some(ty),
+                at,
+            )?);
         }
         Ok(failures)
     }
@@ -280,30 +380,6 @@ impl Lower<'_> {
         true
     }
 
-    /// `ZeroDivisionError`, or `OverflowError[T]` or `ShiftCountError[T]`
-    /// for `operand` `T`.
-    fn arithmetic_error(&self, name: &str, operand: Option<&Ty>, at: &Token) -> Result<Ty> {
-        let args = operand
-            .map(|ty| TypeRef {
-                concrete: Some(Box::new(ty.clone())),
-                metadata: None,
-                at: at.clone(),
-                name: None,
-                args: Vec::new(),
-            })
-            .into_iter()
-            .collect();
-        TypeRef {
-            concrete: None,
-            metadata: None,
-            at: at.clone(),
-            name: Some(name.into()),
-            args,
-        }
-        .resolve(self.aliases)?
-        .ok_or_else(|| at.error("arithmetic error type is missing"))
-    }
-
     /// `a.div_checked(b)` on floats, with `a` already lowered and `operand`
     /// pushing `b`: a `checked:` block holding the division, so
     /// `Result[F, ZeroDivisionError]` wherever it is written.
@@ -314,7 +390,7 @@ impl Lower<'_> {
         operand: Vec<Op>,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
-        let error = self.arithmetic_error("ZeroDivisionError", None, at)?;
+        let error = arithmetic_error(self.aliases, "ZeroDivisionError", None, at)?;
         let result = crate::sum::result(ty.clone(), error);
         let mut body = operand;
         body.push(Op::CheckedArith {
@@ -327,5 +403,172 @@ impl Lower<'_> {
             result: result.clone(),
         });
         Ok(result)
+    }
+}
+
+/// `ZeroDivisionError`, or `OverflowError[T]` or `ShiftCountError[T]`
+/// for `operand` `T`.
+fn arithmetic_error(
+    aliases: &TypeAliases,
+    name: &str,
+    operand: Option<&Ty>,
+    at: &Token,
+) -> Result<Ty> {
+    let args = operand
+        .map(|ty| TypeRef {
+            concrete: Some(Box::new(ty.clone())),
+            metadata: None,
+            at: at.clone(),
+            name: None,
+            args: Vec::new(),
+        })
+        .into_iter()
+        .collect();
+    TypeRef {
+        concrete: None,
+        metadata: None,
+        at: at.clone(),
+        name: Some(name.into()),
+        args,
+    }
+    .resolve(aliases)?
+    .ok_or_else(|| at.error("arithmetic error type is missing"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Output};
+
+    fn run(source: &str, optimize: bool) -> Output {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.plenty");
+        std::fs::write(&entry, source).unwrap();
+        let program = dir
+            .path()
+            .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+        crate::compile_file_to_executable_with_options(
+            &entry,
+            &program,
+            None,
+            &crate::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        Command::new(program).output().unwrap()
+    }
+
+    #[test]
+    fn methods_and_operators_exit_checked_with_original_error() {
+        let source = r#"from std.test.arithmetic import TestNumber
+
+def main() -> Result[(), IoError]:
+    n = TestNumber(40, 7u64, 2u8)
+    print((n + TestNumber(2, 0u64, 0u8)).word)?
+    high = TestNumber(i64.MAX, 7u64, 2u8)
+    increment = TestNumber(1, 0u64, 0u8)
+    mut reached = False
+    result = checked:
+        total = high + increment
+        reached = True
+        total
+    match result:
+        case Ok(value):
+            print(value.word)?
+        case Err(error):
+            print(error.wrapped.word, error.wrapped.high, error.wrapped.scale, reached)?
+    # Reverse named arguments exercise the adapter without moving the
+    # overflow boundary away from this checked suite.
+    adapted: Result[TestNumber, OverflowError[TestNumber] | ParseError] = checked:
+        high.offset(bias=0, delta=1)
+    match adapted:
+        case Ok(value):
+            print(value.word)?
+        case Err(error):
+            match error:
+                case overflow: OverflowError[TestNumber]:
+                    print(overflow.wrapped.word)?
+                case parse: ParseError:
+                    print("parse error")?
+    first, second = n.pair(2)
+    print(first.word, second)?
+    Ok(())
+"#;
+        for optimize in [false, true] {
+            let output = run(source, optimize);
+            assert!(output.status.success(), "{:?}", output);
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "42\n-9223372036854775808 7 2 False\n-9223372036854775808\n42 40\n"
+            );
+        }
+    }
+
+    #[test]
+    fn overflow_traps_at_the_lexical_call_site() {
+        let source = r#"from std.test.arithmetic import TestNumber, plain_offset
+
+def main() -> ():
+    n = TestNumber(i64.MAX, 0u64, 0u8)
+    result = checked:
+        n.offset(0)
+        plain_offset(n, 1)
+    match result:
+        case Ok(value):
+            pass
+        case Err(error):
+            pass
+"#;
+        let direct = r#"from std.test.arithmetic import TestNumber
+
+def main() -> ():
+    n = TestNumber(i64.MAX, 0u64, 0u8)
+    result = checked:
+        n.offset(0)
+        unchecked:
+            n.offset(1)
+    match result:
+        case Ok(value):
+            pass
+        case Err(error):
+            pass
+"#;
+        for optimize in [false, true] {
+            let output = run(source, optimize);
+            assert!(!output.status.success());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains("arithmetic overflow"), "{error}");
+            assert!(error.contains("std/test/arithmetic.plenty:"), "{error}");
+            assert!(error.contains("main.plenty:7:"), "{error}");
+
+            let output = run(direct, optimize);
+            assert!(!output.status.success());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("main.plenty:8:") && error.contains("arithmetic overflow"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn arithmetic_annotations_are_reserved_for_std_methods() {
+        let error = crate::check_source(
+            r#"class Number:
+    @arithmetic
+    def add(self, other: &Number) -> Result[Number, OverflowError[Number]]:
+        Ok(*other)
+def main() -> ():
+    pass
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("reserved for the standard library"),
+            "{error}"
+        );
     }
 }

@@ -474,6 +474,7 @@ impl Lowerer<'_, '_> {
         let t = match op {
             EnumOp::New(t, _)
             | EnumOp::Unwrap(t)
+            | EnumOp::ArithmeticValue(t)
             | EnumOp::Tag(t)
             | EnumOp::Field(t, _, _)
             | EnumOp::Take(t, _, _) => t,
@@ -485,7 +486,7 @@ impl Lowerer<'_, '_> {
         // construction that puts the payload back; see [`TagFacts`].
         let mut projected = None;
         let result = match op {
-            EnumOp::Unwrap(t) => {
+            EnumOp::Unwrap(t) | EnumOp::ArithmeticValue(t) => {
                 let (value, _) = self.pop_typed(inputs[0].clone())?;
                 let tag = self.sum_tag(value);
                 let failed =
@@ -494,8 +495,12 @@ impl Lowerer<'_, '_> {
                         .icmp_imm_s(IntCC::NotEqual, tag, i64::from(t.is_option()));
                 self.trap_if(
                     failed,
-                    TrapKind::Unwrap {
-                        option: t.is_option(),
+                    if matches!(op, EnumOp::ArithmeticValue(_)) {
+                        TrapKind::ArithmeticOverflow
+                    } else {
+                        TrapKind::Unwrap {
+                            option: t.is_option(),
+                        }
                     },
                 )?;
                 match self.portable_simd.option_payload(value) {

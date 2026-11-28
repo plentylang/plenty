@@ -64,6 +64,16 @@ pub(super) struct TypeMetadata {
     /// Std-only check of a statically known argument; resolved types and
     /// layout are unchanged.
     pub(super) check: Option<StaticCheck>,
+    /// This method returns a Result internally and uses lexical overflow at call sites.
+    pub(super) arithmetic: bool,
+}
+
+impl TypeRef {
+    pub(super) fn arithmetic(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.arithmetic)
+    }
 }
 
 /// A std-only declaration marker, checked where a direct call, default or

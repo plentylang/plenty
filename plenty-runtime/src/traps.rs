@@ -69,6 +69,7 @@ unsafe fn lookup(table: *const Table, address: usize) -> Option<(usize, *const S
         2 => crate::io::plenty_trap_shift as *const () as usize,
         3 => crate::io::plenty_trap_cast_range as *const () as usize,
         4 | 5 => crate::io::plenty_trap_unwrap as *const () as usize,
+        7 => crate::io::plenty_trap_arithmetic_overflow as *const () as usize,
         _ => return None,
     };
     Some((helper, site, u64::from(kind == 5)))

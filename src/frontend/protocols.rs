@@ -626,6 +626,11 @@ pub(super) fn check(
     for requirement in &protocol.methods {
         let name = &requirement.name;
         let key = crate::record::method(owner, name);
+        if access.arithmetic_methods.contains(&key) {
+            return Err(call.error(format!(
+                "`@arithmetic` method `{name}` cannot implement a protocol requirement"
+            )));
+        }
         if requirement.type_params.is_empty() {
             let method = methods.get(&key).ok_or_else(|| {
                 if templates.contains_key(&key) {

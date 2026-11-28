@@ -194,6 +194,8 @@ pub enum Checked {
     ShiftLeft,
     ShiftRight,
     FloatDiv,
+    /// Unwrap a trusted arithmetic method result at a checked boundary.
+    CallResult,
 }
 
 impl Checked {
@@ -219,7 +221,11 @@ impl Checked {
             Self::FloorDiv(proof) => {
                 proof.may_be_minus_one() && matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64)
             }
-            Self::Modulo(_) | Self::ShiftLeft | Self::ShiftRight | Self::FloatDiv => false,
+            Self::Modulo(_)
+            | Self::ShiftLeft
+            | Self::ShiftRight
+            | Self::FloatDiv
+            | Self::CallResult => false,
         }
     }
 
@@ -237,8 +243,18 @@ impl Checked {
         }
     }
 
-    /// Pops `T T` and pushes `T`.
+    /// Pops two operands or one trusted Result, and pushes the success value.
     pub fn check(self, ty: &Ty, stack: &mut Vec<Ty>) -> Result<(), String> {
+        if self == Self::CallResult {
+            let Ty::Enum(result) = ty else {
+                return Err("checked arithmetic method requires Result".into());
+            };
+            if !result.is_result() || stack.pop().as_ref() != Some(ty) {
+                return Err("checked arithmetic method requires Result".into());
+            }
+            stack.push(result.get().variants[0].fields[0].clone());
+            return Ok(());
+        }
         let b = stack.pop().ok_or("checked arithmetic stack underflow")?;
         let a = stack.pop().ok_or("checked arithmetic stack underflow")?;
         let accepted = if self == Self::FloatDiv {

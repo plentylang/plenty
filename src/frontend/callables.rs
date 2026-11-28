@@ -347,9 +347,7 @@ impl Lower<'_> {
                 if let Some(local) = self.names.get(name) {
                     output(&local.ty)
                 } else {
-                    self.sigs
-                        .get(name)
-                        .and_then(|sig| sig.outputs.first().cloned())
+                    self.direct_output_hint(name)
                         .or_else(|| lookup_type(name, self.aliases).flatten())
                 }
             }

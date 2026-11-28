@@ -91,6 +91,9 @@ impl Lowerer<'_, '_> {
         ty: &Ty,
         cleanup: &[Op],
     ) -> Result<()> {
+        if operation == Checked::CallResult {
+            return self.lower_checked_call_result(ty, cleanup);
+        }
         let (b, _) = self.stack.pop().ok_or("AOT: stack underflow")?;
         let (a, _) = self.stack.pop().ok_or("AOT: stack underflow")?;
         let (value, failures) = match operation {
@@ -152,6 +155,7 @@ impl Lowerer<'_, '_> {
                 let a = self.float_left_operand(a, b);
                 (self.bcx.ins().fdiv(a, b), failures)
             }
+            Checked::CallResult => unreachable!("handled above"),
         };
         // A shift error reports its count; the others the wrapped result.
         let reported = if operation.shifts() { b } else { value };
@@ -159,21 +163,41 @@ impl Lowerer<'_, '_> {
             if known::known_int(&self.bcx.func.dfg, flag) == Some(0) {
                 continue;
             }
-            self.exit_checked_if(flag, kind, reported, ty, cleanup)?;
+            self.exit_checked_if(flag, cleanup, |lower, error| {
+                lower.arithmetic_error(kind, reported, ty, error)
+            })?;
         }
         self.stack.push((value, ty.clone()));
         Ok(())
     }
 
+    fn lower_checked_call_result(&mut self, ty: &Ty, cleanup: &[Op]) -> Result<()> {
+        let Ty::Enum(result) = ty else {
+            return Err("AOT: checked arithmetic call must produce Result".into());
+        };
+        let (value, _) = self.pop_typed(ty.clone())?;
+        let tag = self.sum_tag(value);
+        let failed = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, tag, 0);
+        let definition = result.get();
+        let source_error = &definition.variants[1].fields[0];
+        let payload = self.sum_payload(value);
+        self.exit_checked_if(failed, cleanup, |lower, error| {
+            let packed = lower.widen_sum(payload, source_error, error);
+            Ok((lower.unpack(packed, error), error.clone()))
+        })?;
+        let success = &definition.variants[0].fields[0];
+        let payload = self.unpack(payload, success);
+        self.stack.push((payload, success.clone()));
+        Ok(())
+    }
+
     /// Branch on `flag` to a cold block that exits the innermost `checked:`
-    /// block with the error for `kind`.
+    /// block with the supplied error, widened to that boundary's type.
     fn exit_checked_if(
         &mut self,
         flag: NativeValue,
-        kind: TrapKind,
-        wrapped: NativeValue,
-        ty: &Ty,
         cleanup: &[Op],
+        error_value: impl FnOnce(&mut Self, &Ty) -> Result<StackEntry>,
     ) -> Result<()> {
         let target = self
             .checked_targets
@@ -193,7 +217,7 @@ impl Lowerer<'_, '_> {
         self.bcx.seal_block(failure);
         let pending = self.stack.clone();
         let error = sum.get().variants[1].fields[0].clone();
-        let member = self.arithmetic_error(kind, wrapped, ty, &error)?;
+        let member = error_value(self, &error)?;
         self.stack.push(member);
         self.lower_enum(&EnumOp::New(sum.clone(), 1))?;
         let (err, _) = self.stack.pop().ok_or("AOT: missing checked error")?;

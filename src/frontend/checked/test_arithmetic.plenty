@@ -1,0 +1,30 @@
+# The accumulator has the same non-scalar storage shape as a decimal value.
+@copy
+pub class TestNumber:
+    pub word: i64
+    pub high: u64
+    pub scale: u8
+
+    @arithmetic
+    pub def __add__(self, other: &TestNumber) -> Result[TestNumber, OverflowError[TestNumber]]:
+        checked:
+            self.offset(other.word, bias=0)
+
+    @arithmetic
+    pub def offset(self, delta: i64, bias: i64 = 0) -> Result[TestNumber, OverflowError[TestNumber]]:
+        value = checked:
+            self.word + delta
+        match value:
+            case Ok(word):
+                unchecked:
+                    Ok(TestNumber(word + bias, self.high, self.scale))
+            case Err(e):
+                Err(OverflowError(TestNumber(e.wrapped, self.high, self.scale)))
+
+    @arithmetic
+    pub def pair(self, delta: i64) -> Result[(TestNumber, i64), OverflowError[TestNumber]]:
+        checked:
+            (self.offset(delta), self.word)
+
+pub def plain_offset(value: TestNumber, delta: i64) -> TestNumber:
+    value.offset(delta)

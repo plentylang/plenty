@@ -35,9 +35,9 @@ below, since CPython's semantics are the most widely used and tested:
 Do not wrap `rust_decimal`, libmpdec, or decNumber for the default type.
 Leave arbitrary precision to a separate, later design if a workload needs it.
 
-The type still needs `@arithmetic` methods and hooks so that library types
-join the integer trap and `checked:` rules, along with a wider `NonZero`
-bound. Dictionary keys and decimal format specs follow later.
+The core will use [standard-library arithmetic methods](../design/language/03-types/numbers.md#standard-library-arithmetic)
+for overflow. The wider `NonZero` bound is still needed for division.
+Dictionary keys and decimal format specs follow later.
 
 ## What financial code needs
 
@@ -220,37 +220,14 @@ exact result truncated toward zero to 38 fractional digits, with its
 coefficient reduced modulo 10<sup>38</sup>. It is deterministic and, like the
 integer field, mainly diagnostic.
 
-#### Gap: library types in the trap rules
+#### Library types in the trap rules
 
-Today the rules do not reach library code. A `checked:` block checks only
-builtin integer operators, `pow`, and operators that `@newtype` classes
-forward; an operator hook such as `Complex.__add__` is an ordinary call and
-keeps trapping inside a block. Standard-library code also has no way to raise
-the arithmetic trap for a condition that is not an integer overflow, such as a
-39-digit decimal result.
-
-The proposed fix is one general mechanism, not a decimal one. An
-`@arithmetic` decorator on a method or operator hook whose body returns
-`Result[T, OverflowError[T]]` (optionally `| ZeroDivisionError`) changes how
-callers see it:
-
-- Callers see the method as returning `T`. Outside `checked:`, the compiler
-  turns an `Err` into the arithmetic trap at the call site, so the caller note
-  and `TrapKind.Arithmetic` work as for integers.
-- A call or operator written lexically in a `checked:` block adds the declared
-  errors to the block's error type and exits the block on `Err`, as integer
-  operators do.
-- The lexical rule is unchanged: integer arithmetic inside the hook body is
-  ordinary code, and the hook decides what overflow means for its type.
-- Users never call a separate checked form. `checked:` is the only way to
-  receive the error.
-
-Closing the gap needs checker work (validate the decorator's signature, type
-the call as `T`, contribute errors to enclosing blocks, and restrict the
-decorator to `std`) and code generation (the `Err` branch to the existing
-trap and the block's exit edge). Other library types could adopt
-it later; `std.time.Duration`, which has `checked_*` methods returning
-`RangeError`, is one candidate, out of scope here.
+Issue #1021 implements the std-only
+[`@arithmetic` method annotation](../design/language/03-types/numbers.md#standard-library-arithmetic).
+The compiler uses the method's success value as the expression type and
+routes `OverflowError[Decimal]` at the call site. Each method keeps its
+ordinary Result contract in its body. Decimal division will require a
+validated nonzero divisor.
 
 ### Rounding modes
 
@@ -343,10 +320,9 @@ Python rounds to the context precision, Polars to the column scale and
 `rust_decimal` to 28 digits; each is the silent rounding this design excludes,
 and a trap on every inexact quotient would make `/` fail for most inputs.
 
-Integers differ today: `i64 // NonZero[i64]` is a compile error (the operand
-must be `i64`), and integer `//` and `%` still trap on zero. Issue #584 left
-`NonZero` divisors for `//` and `%` as separate work; `std.decimal` starts with
-the rule that work would adopt.
+Integer `//` and `%` already accept a [`NonZero` divisor](../design/language/03-types/numbers.md#nonzero-integers)
+to rule out division by zero. Decimal division requires the same guarantee
+and asks the caller to choose the rounding mode.
 
 ### Parsing and formatting
 
@@ -386,7 +362,7 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 |---|---|---|
 | 128-bit coefficient | [`u64.widening_mul`](../design/language/03-types/numbers.md) already returns the exact product as `(low, high)` | Two `u64` words provide the required width |
 | Arithmetic operators | [Operator hooks](../design/language/04-expressions/operators.md) as in `std.complex` | `+ - *` and unary `-` |
-| `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding; hooks keep trapping; std cannot raise the arithmetic trap | `@arithmetic` methods and hooks, `std` only |
+| `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding and standard-library `@arithmetic` methods and hooks | Decimal methods and operator hooks can return typed overflow at the caller |
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
 | Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
 | Non-zero divisor | `NonZero[T]` for integer `T` only | `ZeroTest` bound, `std` classes only |
@@ -517,10 +493,9 @@ per-target builds and MSVC configuration.
 ## Staged plan
 
 1. **Prerequisites.**
-   - `@arithmetic` methods and operator hooks, `std` only
-     ([gap](#gap-library-types-in-the-trap-rules)), with tests on a small
-     test-only class: trap position and caller note, `TrapKind.Arithmetic`,
-     `checked:` error types, and the lexical rule.
+   - Delivered in issue #1021: [`@arithmetic` methods and operator hooks](#library-types-in-the-trap-rules),
+     including caller-site overflow, typed `checked:` errors and lexical
+     boundary tests.
    - The `ZeroTest` bound for `NonZero`, `std` classes only.
 2. **Core module.** `Decimal` and `Rounding`; parsing and display with the
    stored scale; exact `+ - *`; `quantize`, `div`, `mul_quantize`, `div_rem`,

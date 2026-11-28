@@ -93,13 +93,45 @@ impl Parser {
         let mut public_members = HashSet::default();
         while !matches!(self.peek().kind, Kind::Dedent | Kind::Eof) {
             let wire = self.wire_name()?;
-            self.misplaced_annotations("class members")?;
+            let arithmetic = if self.peek().is("@")
+                && self.token(self.pos + 1).is_some_and(|t| t.is("arithmetic"))
+            {
+                let annotations = self.annotations()?;
+                let (at, _) = &annotations[0];
+                if !self.standard {
+                    return Err(at.error("`@arithmetic` is reserved for the standard library"));
+                }
+                if let Some((at, annotation)) = annotations.get(1) {
+                    return Err(at.error(format!(
+                        "`@{}` does not apply to class methods",
+                        annotation.name()
+                    )));
+                }
+                true
+            } else {
+                self.misplaced_annotations("class members")?;
+                false
+            };
             let public = self.eat("pub");
+            if arithmetic && (wire.is_some() || !self.peek().is("def")) {
+                return Err(at.error("`@arithmetic` applies only to class methods"));
+            }
             if let Some(wire) = wire {
                 wire_names.push((fields.len(), wire));
             }
             let member = if self.peek().is("def") {
                 let mut f = self.function_in(Some(&name))?;
+                if arithmetic {
+                    if !type_params.is_empty() || !f.type_params.is_empty() {
+                        return Err(f.at.error(
+                            "`@arithmetic` requires a non-generic method on a non-generic class",
+                        ));
+                    }
+                    f.output
+                        .metadata
+                        .get_or_insert_with(Default::default)
+                        .arithmetic = true;
+                }
                 if f.type_params
                     .iter()
                     .any(|(n, _)| type_params.iter().any(|(owner, _)| owner == n))
@@ -528,6 +560,9 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
             } else {
                 None
             };
+            if f.output.arithmetic() {
+                checked::validate_method(f, &Ty::Class(ty.clone()), &resolved, &output, aliases)?;
+            }
             let init_error = match &output {
                 Some(Ty::Enum(result))
                     if result.is_result() && result.get().variants[0].fields == [Ty::Unit] =>
@@ -1682,7 +1717,7 @@ impl Lower<'_> {
         }
         self.call_reference_result(&callee, &sig, &loans, &base.at, ops)?;
         Self::end_reads(loans, ops);
-        Ok(sig.outputs.first().cloned())
+        self.arithmetic_call_result(&callee, sig.outputs.first().cloned(), &base.at, ops)
     }
 
     /// The dispatcher for `name` on an anonymous sum that this body received

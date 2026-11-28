@@ -28,6 +28,7 @@ pub(super) struct WireName {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Annotation {
     Serial,
+    Arithmetic,
     Copy,
     Newtype,
     NoEquality,
@@ -42,6 +43,7 @@ impl Annotation {
     fn named(name: &str) -> Option<Self> {
         match name {
             "serial" => Some(Self::Serial),
+            "arithmetic" => Some(Self::Arithmetic),
             "copy" => Some(Self::Copy),
             "newtype" => Some(Self::Newtype),
             "no_equality" => Some(Self::NoEquality),
@@ -56,6 +58,7 @@ impl Annotation {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Serial => "serial",
+            Self::Arithmetic => "arithmetic",
             Self::Copy => "copy",
             Self::Newtype => "newtype",
             Self::NoEquality => "no_equality",
@@ -71,6 +74,7 @@ impl Annotation {
         match self {
             Self::Redacted | Self::Serial | Self::Copy => "class and enum declarations",
             Self::Newtype | Self::NoEquality => "class declarations",
+            Self::Arithmetic => "standard-library class methods",
             Self::ThreadSafe => "`extern def` and `export def` declarations",
             Self::HostCallback => "indirect `extern def` declarations",
             Self::ThreadMovable | Self::ThreadShareable => "`opaque` declarations",

@@ -3323,7 +3323,7 @@ impl Lower<'_> {
         )?;
         self.call_reference_result(name, &sig, &argument_loans, at, ops)?;
         Self::end_reads(argument_loans, ops);
-        Ok(sig.outputs.first().cloned())
+        self.arithmetic_call_result(name, sig.outputs.first().cloned(), at, ops)
     }
     fn call_borrow(
         &mut self,

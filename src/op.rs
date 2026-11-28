@@ -1368,12 +1368,11 @@ pub enum Op {
         body: Arc<[Op]>,
         result: Ty,
     },
-    /// Pop `T T`; push the result of `operation`. On overflow, a zero
-    /// divisor or an invalid shift count, release the operands pending above
-    /// the innermost `CheckedBlock`, run `cleanup` (the block's locals) and
-    /// exit that block with `ZeroDivisionError`, `OverflowError[T]`, whose
-    /// `wrapped` field is the result modulo 2**N, or `ShiftCountError[T]`,
-    /// whose `count` field is the count. Unary minus is `0 - x`.
+    /// Apply a builtin operation to two operands, or extract the success of
+    /// a trusted arithmetic call from its Result. On failure release the
+    /// operands pending above the nearest checked boundary, run `cleanup`
+    /// for its locals, and exit with the typed error. Builtin overflow
+    /// carries the result modulo 2**N; a call supplies its own wrapped value.
     CheckedArith {
         operation: crate::numeric::Checked,
         ty: Ty,

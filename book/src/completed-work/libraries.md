@@ -54,9 +54,21 @@ allocations refused.
 The prototype uses explicit `Result` overflow, a named numeric comparison and
 a validated divisor owner. The compiler rejects structural equality for
 `Decimal` and values containing it, including equality-based searches.
-[B86](../backlog.md) retains compiler integration for arithmetic traps and
-`checked:` and for `NonZero[Decimal]`. Formatter specs, decimal keys and
-data-format integration have separate gates.
+[B86](../backlog.md) retains promotion to `std.decimal`, including
+`NonZero[Decimal]`. Formatter specs, decimal keys and data-format
+integration have separate gates.
+
+### Caller-site library arithmetic (issue #1021)
+
+[`@arithmetic` methods](../design/language/03-types/numbers.md#standard-library-arithmetic)
+return an overflow Result internally. Direct calls and value-producing
+operators yield the success value. Failure returns the original typed error
+from an explicit `checked:` block or reports an arithmetic trap at the call.
+The std-only annotation supports the bounded decimal core's planned
+overflow contract. The test fixture exercises class and tuple results,
+wrapped values, named arguments, local recovery and the caller note in both
+compiler profiles. [B86](../backlog.md) tracks applying the mechanism to
+`std.decimal` and the remaining division prerequisite.
 
 ### Bigint scratch and limb costs (issue #987)
 

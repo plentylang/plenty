@@ -48,6 +48,7 @@ const KIND_MASK: u32 = 15;
 pub(super) fn kind(kind: TrapKind) -> u32 {
     match kind {
         TrapKind::Overflow => 0,
+        TrapKind::ArithmeticOverflow => 7,
         TrapKind::DivZero => 1,
         TrapKind::Shift => 2,
         TrapKind::CastRange => 3,
@@ -86,7 +87,10 @@ impl Checks {
             "plenty_trap_unwrap",
             "plenty_trap_unwrap",
         ];
-        HELPERS.get(self.get(code)?.0 as usize).copied()
+        match self.get(code)?.0 {
+            7 => Some("plenty_trap_arithmetic_overflow"),
+            kind => HELPERS.get(kind as usize).copied(),
+        }
     }
 
     fn get(&self, code: u8) -> Option<(u32, Option<i64>)> {

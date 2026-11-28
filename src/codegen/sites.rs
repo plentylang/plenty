@@ -577,7 +577,9 @@ fn safe_caller_body(
                 }
                 _ if allow_traps => primitive_reads_no_caller(op, providers),
                 Op::Collection(C::Trap)
-                | Op::Enum(crate::sum::EnumOp::Unwrap(_))
+                | Op::Enum(
+                    crate::sum::EnumOp::Unwrap(_) | crate::sum::EnumOp::ArithmeticValue(_),
+                )
                 | Op::Add
                 | Op::Sub
                 | Op::Mul

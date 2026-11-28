@@ -782,6 +782,8 @@ pub enum EnumOp {
     Narrow(Box<Ty>, Box<Ty>),
     New(crate::nominal::Nominal<EnumType>, usize),
     Unwrap(crate::nominal::Nominal<EnumType>),
+    /// Extract a trusted arithmetic method's success, trapping on overflow.
+    ArithmeticValue(crate::nominal::Nominal<EnumType>),
     Tag(crate::nominal::Nominal<EnumType>),
     TagRef(crate::nominal::Nominal<EnumType>, bool),
     FieldRef(crate::nominal::Nominal<EnumType>, usize, usize, bool),
@@ -807,7 +809,11 @@ impl EnumOp {
                 vec![Ty::Enum(t.clone())],
                 t.get().variants[usize::from(t.is_option())].fields[0].clone(),
             ),
-            Self::Unwrap(_) => return None,
+            Self::ArithmeticValue(t) if t.is_result() => (
+                vec![Ty::Enum(t.clone())],
+                t.get().variants[0].fields[0].clone(),
+            ),
+            Self::Unwrap(_) | Self::ArithmeticValue(_) => return None,
             Self::New(t, tag) => (
                 t.get().variants.get(*tag)?.fields.clone(),
                 Ty::Enum(t.clone()),

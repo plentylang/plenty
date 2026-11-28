@@ -254,7 +254,9 @@ operators can produce:
 | `//` and `%` with a plain integer divisor, unless the divisor is a nonzero literal or module constant | `ZeroDivisionError` |
 | `<<` and `>>` on `T`, unless the count is an integer literal or module constant, or `n & L` with such an `L` below the width | `ShiftCountError[T]` |
 
-The table is the whole rule for a block. An operand
+The table gives the builtin rules for a block.
+[Standard-library arithmetic methods](#standard-library-arithmetic) also
+contribute their declared overflow error. An operand
 [interval](intervals.md) that proves an operation infallible removes its check
 from the generated code and its error from a
 [function's contract](#function-arithmetic-contracts), but a block's error
@@ -265,7 +267,8 @@ function.
 `OverflowError[T]` has one field, `wrapped: T`, the exact result modulo
 2<sup>N</sup> for an N-bit `T`. `ShiftCountError[T]` has one field, `count: T`,
 the count that is negative or not less than N. `ZeroDivisionError` has no
-fields. All three are builtin classes; their names cannot be redefined.
+fields. All three are builtin classes with reserved names. For a
+standard-library arithmetic method, the method defines the wrapped value.
 `T.MIN % -1` is `0`, inside or outside a block. A left shift by a valid count
 discards high bits and is not an overflow. A literal or constant count outside
 `0..N` is a compile-time error, so such a count never adds an error.
@@ -392,6 +395,17 @@ Arithmetic uses plain values and a shared cold error exit at its nearest
 recoverable boundary. An `unchecked:` operation uses an inline trap
 guard instead. See the
 [design note](../../../proposals/completed/checked-arithmetic.md).
+
+### Standard-library arithmetic
+
+The std-only `@arithmetic` annotation lets a nongeneric class method with
+shared `self` return `Result[R, OverflowError[T]]` in its body, where `T`
+is the receiver's class. Direct calls and value-producing operators have
+type `R`. An overflow exits the nearest explicit `checked:` suite as
+`Err(OverflowError[T])`. A call outside such a suite, including inside
+`unchecked:`, reports an arithmetic trap at the calling expression.
+The method's body runs under its declared Result contract. Ordinary methods
+retain their declared result type.
 
 ## Nonzero integers
 
