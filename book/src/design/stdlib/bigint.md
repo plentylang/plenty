@@ -138,7 +138,10 @@ equal-width blocks can reuse a reciprocal sized to about half the quotient.
 For divisors near and just above a power-of-two limb width, the correction
 uses a cyclic transform at that width and a short product for the lowest
 limbs. Together those residues determine the full correction. Newton
-iteration also uses the cyclic product for qualifying residuals.
+iteration reuses one product buffer as precision grows. When the packed
+vector kernel accepts the operands, the low limbs of its full product
+determine the residual exactly. Portable division uses the cyclic product
+for qualifying residuals.
 For a large divisor and a short quotient of `k` limbs, division can estimate
 the quotient from the top `2k` dividend limbs and `k` divisor limbs, then
 correct it with one product using the omitted divisor limbs. This path

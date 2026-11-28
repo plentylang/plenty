@@ -417,6 +417,14 @@ The elapsed-time and exact-result comparisons are recorded in
 `experiments/bigint-comparison/vector-division/`. Issue #987 tracks the
 remaining arithmetic and conversion latency gap.
 
+### Bigint Newton division workspace (issue #987)
+
+Reciprocal construction reuses a product buffer across precision levels.
+Eligible AVX2/FMA products recover the bounded Newton residual directly from
+the low limbs. Portable division retains cyclic reconstruction. End-to-end
+division timings and the schoolbook quotient and borrow experiments are in
+`experiments/bigint-comparison/vector-division/README.md`.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary
