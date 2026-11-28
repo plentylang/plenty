@@ -64,7 +64,8 @@ export!(pldf_v1_decimal(name: *const u8, name_len: usize, precision: i64, scale:
     }
     check_view::<u64>(data, len, stride)?;
     check_view::<u8>(tags, tag_len, tag_stride)?;
-    let coefficients = (0..tag_len).map(|index| {
+    let mut coefficients = PrimitiveChunkedBuilder::<Int128Type>::new(text(name, name_len)?.into(), tag_len);
+    for index in 0..tag_len {
         let high = data.add(2 * index * stride).cast::<u64>().read_unaligned();
         let low = data.add((2 * index + 1) * stride).cast::<u64>().read_unaligned();
         let tag = tags.add(index * tag_stride).read();
@@ -72,9 +73,9 @@ export!(pldf_v1_decimal(name: *const u8, name_len: usize, precision: i64, scale:
         if value.is_some_and(|value| !fits_precision(value, precision)) {
             return Err(schema("decimal coefficient exceeds column precision"));
         }
-        Ok(value)
-    }).collect::<Result<Vec<_>>>()?;
-    let series = Int128Chunked::from_iter_options(text(name, name_len)?.into(), coefficients.into_iter())
+        coefficients.append_option(value);
+    }
+    let series = coefficients.finish()
         .into_decimal_unchecked(precision, scale)
         .into_series();
     put(out, series.into())
@@ -122,3 +123,40 @@ export!(pldf_v1_values_decimal(frame: *const DataFrame, name: *const u8, name_le
     *scale = values.scale() as i64;
     Ok(())
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_precision_error_leaves_column_unpublished() {
+        let words = [0u64, 0, 0, 99, 0, 100];
+        let tags = [0u8, 2, 1];
+        let mut out = ptr::null_mut();
+        // SAFETY: both inputs cover the specified views and out is a writable null slot.
+        let error = unsafe {
+            pldf_v1_decimal(
+                b"d".as_ptr(),
+                1,
+                2,
+                1,
+                words.as_ptr().cast(),
+                words.len(),
+                size_of::<u64>(),
+                tags.as_ptr(),
+                tags.len(),
+                1,
+                &mut out,
+            )
+        };
+        assert!(out.is_null());
+        assert!(!error.is_null());
+        // SAFETY: the failing call returned a uniquely owned native error.
+        let error = unsafe { Box::from_raw(error) };
+        assert_eq!(error.kind, 1);
+        assert_eq!(
+            error.message,
+            "decimal coefficient exceeds column precision"
+        );
+    }
+}

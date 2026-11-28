@@ -74,6 +74,14 @@ Parquet scans in both compiler profiles. On x86-64 GNU/Linux the engine
 grew from 151,591,152 to 160,897,704 bytes. The existing nested-column
 fixture executable was 527,192 bytes in both builds.
 
+Issue #1029 reduced the native constructor's peak memory by appending each
+validated coefficient directly to a pre-sized Polars column. The constructor
+publishes the column after every row passes validation. On x86-64 Linux,
+four million rows took peak process memory from 256 to 134 MiB for dense
+input and from 257 to 135 MiB with every seventh row null. Median construction
+time across seven runs fell from 122 to 50 ms and from 130 to 49 ms,
+respectively.
+
 ### Decimal collection keys (issue #1026)
 
 Dictionaries and sets use an allocation-free canonical projection of a
