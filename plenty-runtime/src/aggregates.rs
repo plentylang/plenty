@@ -87,6 +87,8 @@ pub(crate) struct Type {
     /// A wrapper that renders as its field alone: `std.bytes.Bytes` prints
     /// as a byte literal. See book/src/design/stdlib/bytes.md#printing.
     pub(crate) transparent: bool,
+    /// A standard Decimal record, whose key identity ignores trailing zeros.
+    pub(crate) decimal_key: bool,
     /// The adapter calling the type's `debug` method, which `print` and
     /// `str.repr` use for this type inside an aggregate. See
     /// book/src/design/facilities/01-builtins/formatting.md.
@@ -151,6 +153,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, plan) == 72);
     assert!(std::mem::offset_of!(Type, redacted) == 80);
     assert!(std::mem::offset_of!(Type, transparent) == 81);
+    assert!(std::mem::offset_of!(Type, decimal_key) == 82);
     assert!(size_of::<Plan>() == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
     assert!(std::mem::offset_of!(Plan, fixed) == 17);
@@ -2073,6 +2076,7 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
             b'2' | b'6' => a as u16 == b as u16,
             b'3' | b'7' => a as u32 == b as u32,
             b'4' | b'8' => a as u64 == b as u64,
+            b'C' if ty.decimal_key => hashing::decimal_key(a, ty) == hashing::decimal_key(b, ty),
             b'B' | b'C' | b'a' => {
                 if ty.kind == b'B' && ty.tag(a) != ty.tag(b) {
                     return false;

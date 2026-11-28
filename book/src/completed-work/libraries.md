@@ -54,6 +54,15 @@ including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
 scaled zero divisors. [B86](../backlog.md) tracks the remaining decimal integration.
 
+### Decimal collection keys (issue #1026)
+
+Dictionaries and sets use an allocation-free canonical projection of a
+decimal's coefficient, scale and sign. Equivalent numeric keys have the
+same hash and lookup identity, including within tuple, class and enum keys.
+Replacement and deduplication preserve the original stored scale.
+Integration tests cover growth, removal, nested keys and scaled zeroes.
+Explicit comparison continues to use `Decimal.compare()`.
+
 ### Decimal fixed-point formatting (issue #1025)
 
 Decimal f-string fields accept fixed-point precision, sign, padding,
@@ -61,8 +70,7 @@ alignment and grouping. The formatter rounds ties to even with the
 full coefficient, including across the two coefficient words. Precision
 can add trailing zeroes beyond the stored scale. The amount tutorial
 uses the fixed-point spec, and integration tests cover boundary rounding,
-dynamic precision and text conversion. [B86](../backlog.md) retains keys
-and interchange.
+dynamic precision and text conversion.
 
 ### Decimal arithmetic signatures (issue #1024)
 

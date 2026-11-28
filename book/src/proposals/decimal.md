@@ -3,7 +3,7 @@
 > **Status: Bounded core implemented.** See the
 > [module reference](../design/stdlib/decimal.md) and
 > [delivery record](../completed-work/libraries.md#standard-library-decimal-core-issue-1023).
-> [B86](../backlog.md) tracks keys and interchange.
+> [B86](../backlog.md) tracks interchange.
 > Dataframe decimal columns follow under B76.
 
 ## Recommendation
@@ -37,7 +37,7 @@ Leave arbitrary precision to a separate, later design if a workload needs it.
 
 The core will use [standard-library arithmetic methods](../design/language/03-types/numbers.md#standard-library-arithmetic)
 for overflow. The wider `NonZero` bound is still needed for division.
-Dictionary key projection follows separately.
+Dictionary keys and set members use the standard Decimal key projection.
 
 ## What financial code needs
 
@@ -157,16 +157,13 @@ and the two values hash equally. Plenty exposes the numeric comparison through
    makes `==` and `!=` a compile-time error, including for containers of
    decimals. Numeric operators through the [ordering proposal](user-type-ordering.md)
    (B37) can be considered separately.
-2. **Keys: a key projection.** Under the [hashing proposal](completed/user-type-hashing.md)
-   (B74), keys hash structurally. Its [key projection](completed/user-type-hashing.md#possible-later-extension-key-projection)
-   extension is the consistent route: `Decimal.__key__()` returns the
-   normalized parts (coefficient without trailing zeros, scale, sign), a
-   structural key value, so equal decimals hash and look up equally. That
-   proposal's main objection, that projections usually allocate, does not
-   apply: normalizing is integer division by ten on two words. Until it lands,
-   `Decimal` is not a key; code can key on `d.normalize().parts()`.
-3. **Consistency.** If decimal keys are added, their projected equality
-   must agree with `compare()`. Test that agreement against CPython.
+2. **Keys: a key projection.** Issue #1026 delivers dictionary keys and set
+   members. The runtime hashes and compares the coefficient without trailing
+   fractional zeros, the adjusted scale and the sign. The stored value keeps
+   its original scale. Projection applies within composite keys and uses fixed
+   storage. The broader [user-defined projection design](completed/user-type-hashing.md#possible-later-extension-key-projection)
+   remains separate.
+3. **Consistency.** Projected key equality agrees with `compare()`.
 
 ### No context, no special values
 
@@ -507,8 +504,8 @@ configuration.
    giving earlier parts any extra units. The tutorial shows one rounding
    step in invoice arithmetic. The verifier uses CPython and compatible
    upstream test vectors.
-3. **Language integration.** Dictionary keys through `__key__` once B74 covers
-   classes. Issue #1025 delivers fixed-point formatting such as
+3. **Language integration.** Issue #1026 delivers dictionary keys and set
+   members. Issue #1025 delivers fixed-point formatting such as
    `{total:.2f}` with half-even rounding.
 4. **Interchange.** Polars decimal columns (B76), JSON number text, CSV
    helpers.

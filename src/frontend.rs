@@ -2718,7 +2718,11 @@ impl Lower<'_> {
                         "membership is not defined for `{b}`; `in` and `not in` do not call user methods; search explicitly using the container's API"
                     ))
                 })?;
-            Self::membership_equality(&element, &e.at)?;
+            // Hash collections use the key type's identity. Sequence scans
+            // still require ordinary element equality.
+            if !matches!(b, Ty::Dict(..) | Ty::Set(_) | Ty::KeyView(_)) {
+                Self::membership_equality(&element, &e.at)?;
+            }
             // Preserve left-to-right evaluation: the observed collection is
             // already on top, so retag the probe beneath it in place.
             let a = if a != element && matches!(&element, Ty::Enum(sum) if sum.anonymous()) {

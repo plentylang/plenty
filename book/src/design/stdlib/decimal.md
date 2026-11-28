@@ -20,8 +20,13 @@ every scale.
 
 `a.scale()` gives the stored scale. `a.sign()` gives `-1`, `0`, or `1`.
 `a.is_zero()` and `a.is_integer()` test the numeric value. The compiler
-rejects `==` and `!=` on decimals. For dictionary keys, use
-`a.normalize().parts()` to give equal numeric values identical keys.
+rejects `==` and `!=` on decimals. Use `compare` for explicit value comparisons.
+
+Dictionaries and sets use numeric identity for decimal keys and members.
+For example, a lookup for `1.00` finds an entry stored under `1.0`.
+This applies to decimal fields within tuple, class, and enum keys as well.
+The first key's scale is kept on replacement or duplicate insertion.
+Projecting a key for hashing and lookup uses no allocation.
 
 ## Arithmetic and rounding
 

@@ -258,7 +258,7 @@ impl Field {
     fn uses_decimal_spec(&self, ty: &Ty, spec: Option<&Spec>) -> bool {
         self.conversion == Conversion::None
             && spec.is_some_and(|spec| spec.kind != Some('s'))
-            && matches!(ty, Ty::Class(class) if class.name.as_ref() == "std.decimal.Decimal")
+            && matches!(ty, Ty::Class(class) if class.name.as_ref() == crate::record::DECIMAL_CLASS)
     }
 }
 

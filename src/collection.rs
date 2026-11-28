@@ -601,7 +601,6 @@ impl Ty {
             let facts = self.facts();
             return facts.complete
                 && !facts.recursive
-                && !facts.no_equality
                 && t.get()
                     .variants
                     .iter()
@@ -609,10 +608,12 @@ impl Ty {
         }
         if let Self::Class(t) = self {
             let facts = self.facts();
-            return facts.complete
-                && !facts.recursive
-                && !facts.no_equality
-                && t.get().fields.iter().all(|(_, ty)| ty.hashable());
+            if !facts.complete || facts.recursive {
+                return false;
+            }
+            let class = t.get();
+            return t.name.as_ref() == crate::record::DECIMAL_CLASS
+                || (!class.no_equality && class.fields.iter().all(|(_, ty)| ty.hashable()));
         }
         self.is_int()
             || matches!(self, Self::Bool | Self::Str | Self::ByteStr)
