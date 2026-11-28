@@ -188,6 +188,11 @@ flush or close `inner`. Neither can be copied. The module has no global state,
 passes the ordinary worker-effect checks, and may be used from any thread;
 moving a stream to a worker moves its ownership.
 
+A gzip reader overwrites the requested range without growing the caller's
+buffer. Reading one byte at a time can drain pending decoded output without
+calling the inner reader again. Selecting destination storage does not select
+storage for input buffering, pending output, or zlib-rs workspace.
+
 The codec state is held in a `Bytes` whose contents are the pending output.
 The `__compress_*` intrinsics that operate on it are
 [reserved for the standard library](bytes.md#transport). Given a buffer not

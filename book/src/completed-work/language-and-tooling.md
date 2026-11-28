@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Streaming gzip destination storage
+
+A counting-provider and reader regression checks that one-byte gzip reads drain pending output into an existing selected range. The [allocation inventory](../design/toolchain/02-architecture/allocation-sites.md#streaming-gzip-into-an-existing-buffer) traces native storage separately.
+
 ### JSON reader refill at the input limit
 
 A recording reader distinguishes window allocation refusal, an exact-fit EOF probe, and one byte consumed past the limit. No API change.

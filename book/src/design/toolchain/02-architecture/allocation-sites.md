@@ -30,6 +30,16 @@ to append to the destination. Only a successful append advances the buffered
 cursor. A retry can therefore finish the record without reading the inner stream
 again, even if that stream has already advanced past the delimiter.
 
+## Streaming gzip into an existing buffer
+
+[`Decompressor.read`](../../stdlib/compress.md) overwrites the caller's range;
+it does not reserve destination space. It serves pending decoded bytes before
+reading more compressed input. The decoder owns its compressed-input buffer.
+For gzip, `plenty-runtime/src/aggregates/compress.rs` (`create`) reserves a
+separate output vector, allocates the native state and calls zlib-rs
+`inflate::init` for codec workspace. None uses the destination's provider.
+A provider count measures only the destination, not total decoder memory.
+
 ## JSON reader refill
 
 [`read_event`](../../stdlib/json.md) resizes the decoder's ordinary input window

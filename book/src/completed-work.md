@@ -6,6 +6,7 @@ Delivery history and retired backlog entries live here, separate from the
 - [Bounded decimal core prototype](completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020).
 - [Buffered delimiter reads after refused growth](completed-work/language-and-tooling.md#buffered-delimiter-reads-after-refused-growth).
 - [Bounded reads into selected storage](completed-work/language-and-tooling.md#bounded-reads-into-selected-storage).
+- [Streaming gzip destination storage](completed-work/language-and-tooling.md#streaming-gzip-destination-storage).
 - [JSON reader refill at the input limit](completed-work/language-and-tooling.md#json-reader-refill-at-the-input-limit).
 - [Shared JSON decoder byte set](completed-work/language-and-tooling.md#shared-json-decoder-byte-set).
 - [Shared JSON escape set](completed-work/language-and-tooling.md#shared-json-escape-set).
