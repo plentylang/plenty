@@ -368,6 +368,39 @@ def main() -> Result[(), AllocError | BigIntError | IoError]:
 }
 
 #[test]
+fn reciprocal_division_corrects_ambiguous_low_remainders() {
+    let cases: [(u64, u64, u64); 6] = [
+        // Divisor, high dividend word, low dividend word.
+        // The first four cases cover all combinations of the two corrections.
+        (0xedb128be88629d8f, 0xc4c7c37787607893, 0x878d1ad2a0664a5c),
+        (0xd3cdecb067424c61, 0xc93c39d016c28748, 0x3c84d6e0e5c7fdd4),
+        (0x8a4cddcde922a576, 0x6ea6e5d047815faa, 0xfc9869c855f72533),
+        (0x899a574f026b07cc, 0x6f19b9eff828ff33, 0xf265d017e5f8437e),
+        // The provisional remainder equals the fractional word.
+        (0x8000000000000003, 0x7ffffffffffffffe, 0xfffffffffffffffd),
+        // The provisional quotient wraps to zero.
+        (0xffffffffffffffff, 0xfffffffffffffffe, 2),
+    ];
+    let mut body = String::new();
+    for (i, (divisor, high, low)) in cases.into_iter().enumerate() {
+        let top = (u128::from(high) << 64) | u128::from(low);
+        let quotient = top / u128::from(divisor);
+        let remainder = top % u128::from(divisor);
+        // Extend both operands by one word without changing the quotient
+        // or the leading words used by the estimator. The low divisor
+        // word keeps this on the multiword division path.
+        writeln!(
+            body,
+            "    a{i} = parse(\"{high:x}{low:016x}{quotient:016x}\", 16)?\n    b{i} = parse(\"{divisor:x}0000000000000001\", 16)?\n    (q{i}, r{i}) = a{i}.checked_divmod(&b{i})?\n    print(q{i}.to_string(16)? == \"{quotient:x}\", r{i}.to_string(16)? == \"{remainder:x}0000000000000000\")?"
+        )
+        .unwrap();
+    }
+    let expected = "True True\n".repeat(cases.len());
+    assert_eq!(run(&body, false), expected);
+    assert_eq!(run(&body, true), expected);
+}
+
+#[test]
 fn recursive_division_handles_a_saturated_quotient_block() {
     let body = r#"    one = from_i64(1)
     divisor = ((one << 131071)? + one)?
