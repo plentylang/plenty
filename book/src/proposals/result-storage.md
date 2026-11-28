@@ -1,6 +1,6 @@
 # Choosing storage for library results
 
-**Proposal, not implemented.** Choose storage where a value is constructed.
+**Partially implemented:** [SQLite row collection](../design/stdlib/sqlite-rows.md) supports ordinary results and existing destination lists; configured field allocation remains proposed. Choose storage where a value is constructed.
 A reader can be configured to produce fresh values on a particular allocator;
 a caller that already owns a destination can pass it for reuse. Neither choice
 sets an allocator for the whole operation. This is an API design convention,
