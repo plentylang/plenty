@@ -1,7 +1,7 @@
-import decimal
+import std.decimal as decimal
 import std.test as test
 
-type Problem = ParseError | RangeError | test.TestError
+type Problem = ParseError | RangeError | AllocError | test.TestError
 
 def test_parse_range_and_scale() -> Result[(), Problem]:
     max = decimal.parse("99999999999999999999999999999999999999")?
@@ -13,21 +13,88 @@ def test_parse_range_and_scale() -> Result[(), Problem]:
     test.equal(&decimal.parse("  -0.000  ")?.parts(), &(0u64, 0u64, 3, False))?
     test.equal(&decimal.parse("\u{2003}1.50e1\u{202f}")?.parts(), &(0u64, 150u64, 1, False))?
     test.equal(&decimal.parse("1.50")?.compare(&decimal.parse("1.500")?), &decimal.Order.Equal)?
-    test.equal(&decimal.nonzero(decimal.parse("-0.00")?).is_some(), &False)?
+    test.is_err(&NonZero.try_from(decimal.parse("-0.00")?))?
     Ok(())
 
 def test_overflow_and_exact_conversion() -> Result[(), Problem]:
     max = decimal.parse("99999999999999999999999999999999999999")?
-    test.is_err(&(max + decimal.from_int(1)))?
-    test.is_err(&(max * decimal.from_int(2)))?
-    test.is_err(&max.quantize(1, decimal.Rounding.HalfEven))?
-    test.is_err(&(decimal.of(1, 38)? * decimal.of(1, 1)?))?
-    test.is_err(&decimal.of(123, 2)?.to_units(1))?
-    test.equal(&decimal.of(1230, 2)?.to_units(1)?, &(0u64, 123u64, False))?
+    add = checked:
+        max + decimal.from_int(2)
+    test.equal(&wrapped(&add)?.parts(), &(0u64, 1u64, 0, False))?
+    subtract = checked:
+        -max - decimal.from_int(2)
+    test.equal(&wrapped(&subtract)?.parts(), &(0u64, 1u64, 0, True))?
+    multiply = checked:
+        decimal.of(123, 38) * decimal.of(1, 1)
+    test.equal(&wrapped(&multiply)?.parts(), &(0u64, 12u64, 38, False))?
+    quantize = checked:
+        max.quantize(1, decimal.Rounding.HalfEven)
+    test.equal(&wrapped(&quantize)?.parts(), &(9999999999999999999u64, 9999999999999999990u64, 1, False))?
+    divisor = NonZero.try_from(max)?
+    division = checked:
+        decimal.of(1, 38).div_rem(&divisor, decimal.Rounding.Ceiling)
+    match division:
+        case Err(error):
+            test.equal(&error.wrapped.parts(), &(9999999999999999999u64, 9999999999999999999u64, 38, True))?
+        case Ok(_):
+            test.fail("expected remainder overflow")?
+    test.is_err(&decimal.of(123, 2).to_units(1))?
+    test.equal(&decimal.of(1230, 2).to_units(1)?, &(0u64, 123u64, False))?
     test.equal(&decimal.from_int(i64.MIN).to_i64(decimal.Rounding.HalfEven)?, &i64.MIN)?
     test.equal(&decimal.from_int(i64.MAX).to_i64(decimal.Rounding.HalfEven)?, &i64.MAX)?
     test.is_err(&decimal.parse("9223372036854775807.5")?.to_i64(decimal.Rounding.HalfEven))?
-    test.is_err(&decimal.from_parts(0u64, 10000000000000000000u64, 0, False))?
+    test.is_err(&decimal.from_parts(0u64, 10000000000000000000u64, 0))?
+    Ok(())
+
+def wrapped(result: &Result[decimal.Decimal, OverflowError[decimal.Decimal]]) -> Result[decimal.Decimal, test.TestError]:
+    match result:
+        case Err(error):
+            Ok(error.wrapped)
+        case Ok(_):
+            test.fail("expected decimal overflow")?
+            Err(test.TestError.Assertion)
+
+def test_nonzero_operators() -> Result[(), Problem]:
+    left = decimal.nonzero(-25, 1)
+    right = decimal.nonzero_int(3)
+    product = left * right
+    test.equal(&product.get().parts(), &(0u64, 75u64, 1, True))?
+    test.equal(&(-product).get().parts(), &(0u64, 75u64, 1, False))?
+    tiny = decimal.nonzero(1, 38)
+    tenth = decimal.nonzero(1, 1)
+    overflow = checked:
+        tiny * tenth
+    match overflow:
+        case Err(error):
+            test.check(error.wrapped.is_zero(), "underflowed nonzero product wraps to zero")?
+        case Ok(_):
+            test.fail("expected decimal overflow")?
+    Ok(())
+
+def test_allocate() -> Result[(), Problem]:
+    amount = decimal.of(-1000, 2)
+    shares = amount.allocate(3)?
+    test.equal(&len(shares), &3)?
+    test.equal(&shares[0].parts(), &(0u64, 334u64, 2, True))?
+    test.equal(&shares[1].parts(), &(0u64, 333u64, 2, True))?
+    test.equal(&shares[2].parts(), &(0u64, 333u64, 2, True))?
+    tiny = decimal.of(1, 38).allocate(2)?
+    test.equal(&tiny[0].parts(), &(0u64, 1u64, 38, False))?
+    test.equal(&tiny[1].parts(), &(0u64, 0u64, 38, False))?
+    huge = Positive.try_from(i64.MAX)?
+    match amount.allocate(huge):
+        case Err(AllocError.CapacityOverflow):
+            pass
+        case _:
+            test.fail("expected capacity overflow")?
+    test.fail_allocations_after(0u32)?
+    denied = amount.allocate(3)
+    test.restore_allocations()?
+    match denied:
+        case Err(AllocError.OutOfMemory):
+            pass
+        case _:
+            test.fail("expected allocation failure")?
     Ok(())
 
 def test_binary_conversion_failures() -> Result[(), Problem]:
@@ -49,15 +116,15 @@ def test_core_does_not_allocate() -> Result[(), Problem]:
 def exercise() -> Result[(), Problem]:
     left = decimal.parse("1234567890123456789.12345")?
     right = decimal.parse("-2.500")?
-    divisor = decimal.nonzero(right).unwrap()
-    test.check((left + right)?.scale() == 5, "addition scale")?
-    test.check((left - right)?.scale() == 5, "subtraction scale")?
-    test.check((left * right)?.scale() == 8, "multiplication scale")?
-    test.check(left.quantize(2, decimal.Rounding.HalfEven)?.scale() == 2, "quantize scale")?
-    test.check(left.mul_quantize(&right, 3, decimal.Rounding.HalfEven)?.scale() == 3, "mul_quantize scale")?
-    test.check(left.div(&divisor, 4, decimal.Rounding.HalfEven)?.scale() == 4, "division scale")?
-    (quotient, remainder) = left.div_rem(&divisor, decimal.Rounding.Floor)?
-    restored = ((quotient * right)? + remainder)?
+    divisor = NonZero.try_from(right)?
+    test.check((left + right).scale() == 5, "addition scale")?
+    test.check((left - right).scale() == 5, "subtraction scale")?
+    test.check((left * right).scale() == 8, "multiplication scale")?
+    test.check(left.quantize(2, decimal.Rounding.HalfEven).scale() == 2, "quantize scale")?
+    test.check(left.mul_quantize(&right, 3, decimal.Rounding.HalfEven).scale() == 3, "mul_quantize scale")?
+    test.check(left.div(&divisor, 4, decimal.Rounding.HalfEven).scale() == 4, "division scale")?
+    (quotient, remainder) = left.div_rem(&divisor, decimal.Rounding.Floor)
+    restored = (quotient * right) + remainder
     test.check(restored.compare(&left) == decimal.Order.Equal, "division identity")?
     test.check(decimal.from_f64(0.125, 2, decimal.Rounding.HalfEven)?.parts() == (0u64, 12u64, 2, False), "from_f64 tie")?
     test.check(decimal.parse("0.125")?.to_f64() == 0.125, "to_f64")?

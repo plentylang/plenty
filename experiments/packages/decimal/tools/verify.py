@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the bounded decimal prototype against CPython and local decTest files."""
+"""Check std.decimal against CPython and local decTest files."""
 
 import argparse
 from collections import Counter
@@ -50,6 +50,15 @@ def render(value):
     return format(value if value else value.copy_abs(), "f")
 
 
+def render_arithmetic(value):
+    if fits(value):
+        return render(value)
+    truncated = value.quantize(QUANTUM[38], rounding=decimal.ROUND_DOWN) if value.as_tuple().exponent < -38 else value
+    sign, digits, exponent = truncated.as_tuple()
+    wrapped = decimal.Decimal((sign, digits[-38:], exponent))
+    return f"range {render(wrapped)}"
+
+
 def rounded(value, places, mode):
     return value.quantize(QUANTUM[places], rounding=ROUNDING[mode])
 
@@ -57,9 +66,22 @@ def rounded(value, places, mode):
 def divmod_render(left, right, mode):
     quotient = rounded(left / right, 0, mode)
     remainder = left - quotient * right
-    if not fits(quotient) or not fits(remainder):
-        return "range"
+    if not fits(quotient):
+        return render_arithmetic(quotient)
+    if not fits(remainder):
+        return render_arithmetic(remainder)
     return f"{render(quotient)} {render(remainder)}"
+
+
+def allocation_render(value, parts):
+    sign, digits, exponent = value.as_tuple()
+    units = int("".join(map(str, digits)))
+    quotient, extra = divmod(units, parts)
+    shares = [
+        decimal.Decimal((sign, tuple(map(int, str(quotient + (index < extra)))), exponent))
+        for index in range(parts)
+    ]
+    return " ".join(map(render, shares))
 
 
 def generated_cases(seed, samples):
@@ -93,9 +115,12 @@ def generated_cases(seed, samples):
     for index, (a, b) in enumerate(edge_pairs + [(random_operand(), random_operand()) for _ in range(samples)]):
         left, right = map(decimal.Decimal, (a, b))
         for operation, apply in EXACT.items():
-            yield Case(f"generated/{index}/{operation}", (operation, a, b), render(apply(left, right)))
+            yield Case(f"generated/{index}/{operation}", (operation, a, b), render_arithmetic(apply(left, right)))
         yield Case(f"generated/{index}/normalize", ("normalize", a), render(left.normalize()))
         yield Case(f"generated/{index}/to_float", ("to_float", a), float(left))
+        # Use a separate stream so the existing numerical seeds remain reproducible.
+        parts = 1 + (index * 37 % 31)
+        yield Case(f"generated/{index}/allocate", ("allocate", a, str(parts)), allocation_render(left, parts))
 
         if index < len(edge_pairs):
             rounding_cases = [(places, mode) for places in (0, 1, 2, 19, 37, 38) for mode in ROUNDING]
@@ -104,10 +129,10 @@ def generated_cases(seed, samples):
         for places, mode in rounding_cases:
             prefix = f"generated/{index}/{places}/{mode}"
             args = str(places), mode
-            yield Case(f"{prefix}/quantize", ("quantize", a, *args), render(rounded(left, places, mode)))
-            yield Case(f"{prefix}/mul_quantize", ("mul_quantize", a, b, *args), render(rounded(left * right, places, mode)))
+            yield Case(f"{prefix}/quantize", ("quantize", a, *args), render_arithmetic(rounded(left, places, mode)))
+            yield Case(f"{prefix}/mul_quantize", ("mul_quantize", a, b, *args), render_arithmetic(rounded(left * right, places, mode)))
             if right:
-                yield Case(f"{prefix}/divide", ("divide", a, b, *args), render(rounded(left / right, places, mode)))
+                yield Case(f"{prefix}/divide", ("divide", a, b, *args), render_arithmetic(rounded(left / right, places, mode)))
                 if index >= len(edge_pairs) or places == 0:
                     yield Case(f"{prefix}/divmod", ("divmod", a, b, mode), divmod_render(left, right, mode))
 
@@ -150,7 +175,7 @@ def generated_cases(seed, samples):
     floats += [rng.uniform(-2, 2) * 2.0 ** rng.randint(-140, 130) for _ in range(samples)]
     for index, value in enumerate((*float_edges, *floats)):
         if value != value or abs(value) == float("inf"):
-            continue  # Nonfinite inputs are covered in the Plenty package tests.
+            continue  # Nonfinite inputs are covered by the integration suite.
         exact = decimal.Decimal.from_float(value)
         if index < len(float_edges):
             rounding_cases = [(places, mode) for places in (0, 2, 19, 38) for mode in ROUNDING]
@@ -219,33 +244,30 @@ def corpus_cases(root):
 
 
 def build_probe(compiler, directory, fast, cache):
-    path = str(PACKAGE).replace("\\", "\\\\").replace('"', '\\"')
-    (directory / "plenty.toml").write_text(f"""manifest-version = 1
+    (directory / "plenty.toml").write_text("""manifest-version = 1
 
 [package]
 name = "decimal_oracle"
 version = "0.0.1"
 plenty-version = "0.8.32"
 
-[dependencies]
-decimal = {{ path = "{path}" }}
-
 [[bin]]
 name = "decimal_oracle"
 path = "src/main.plenty"
 """)
     (directory / "src").mkdir(exist_ok=True)
-    shutil.copyfile(PACKAGE / "tools" / "oracle.plenty", directory / "src" / "main.plenty")
+    shutil.copyfile(PACKAGE / "src" / "main.plenty", directory / "src" / "main.plenty")
     command = [compiler, "build", "--offline"]
     if fast:
         command.append("--fast-compile")
     subprocess.run(command, cwd=directory, env={**os.environ, "PLENTY_CACHE_DIR": str(cache)}, check=True)
-    return directory / "target" / ("fast-compile" if fast else "optimized") / "decimal_oracle"
+    executable = "decimal_oracle.exe" if os.name == "nt" else "decimal_oracle"
+    return directory / "target" / ("fast-compile" if fast else "optimized") / executable
 
 
 def verify_comparison_diagnostics(compiler, consumer):
     for operator in ("==", "!="):
-        (consumer / "src" / "main.plenty").write_text(f"""import decimal
+        (consumer / "src" / "main.plenty").write_text(f"""import std.decimal as decimal
 
 def main() -> Result[(), ParseError | IoError]:
     a = decimal.parse("1.0")?
@@ -257,7 +279,7 @@ def main() -> Result[(), ParseError | IoError]:
             [compiler, "check", "--locked", "--offline"],
             cwd=consumer,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         if (
             result.returncode == 0
@@ -273,7 +295,7 @@ def verify(program, cases):
         [program],
         input="".join("\t".join(case.fields) + "\n" for case in cases),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     if output.returncode:

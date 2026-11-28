@@ -33,6 +33,7 @@ the [prelude](../language/02-source/names.md) and are specified under
 | [`std.cli.progress`](cli-progress.md) | Terminal-only stderr bars and spinners with counts, rates, ETA and throttled redraws | `ProgressError` |
 | [`std.collections`](collections.md) | Owned binary heaps ordered by `<` or by a stored comparator | `AllocError` |
 | [`std.complex`](complex.md) | `Complex` numbers over `f64` with arithmetic operators, polar form, `exp`, `log`, `sqrt`, `pow`, and `a+bi` display | None |
+| [`std.decimal`](decimal.md) | Exact 38-digit decimal arithmetic, scale-preserving display, explicit rounding, and exact amount splitting | `ParseError`, `RangeError`, `OverflowError[Decimal]`, `AllocError`, `FormatError` |
 | [`std.compress`](compress.md) | Bounded gzip, zlib, DEFLATE and Brotli compression of buffers and `std.io` streams, and CRC-32 | `CompressError` |
 | [`std.concurrent`](concurrent.md) | Executors, futures and parallel operations | Pool/submission/future/parallel errors |
 | [`std.crypto`](crypto.md) | Digests, HMAC, BLAKE3 hashing/key derivation, constant-time comparison, AEAD encryption, Ed25519, X25519, and HKDF over `std.bytes` | `CryptoError`, `AdvancedError` |

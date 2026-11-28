@@ -47,6 +47,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.complex",
         include_str!("../../stdlib/std/complex.plenty"),
     ),
+    (
+        "std.decimal",
+        include_str!("../../stdlib/std/decimal.plenty"),
+    ),
     ("std.units", include_str!("../../stdlib/std/units.plenty")),
     (
         "std.units.catalogue",

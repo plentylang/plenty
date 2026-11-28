@@ -4,10 +4,11 @@ manifest-version = 1
 name = "decimal"
 version = "0.0.1"
 plenty-version = "0.8.32"
-description = "Experimental allocation-free 38-digit decimal arithmetic"
+description = "Verification programs for std.decimal"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 
-[lib]
-path = "src/lib.plenty"
+[[bin]]
+name = "decimal_oracle"
+path = "src/main.plenty"
