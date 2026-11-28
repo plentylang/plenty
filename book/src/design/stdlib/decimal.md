@@ -89,9 +89,19 @@ to the earliest shares. For example, `decimal.of(-1000, 2).allocate(3)` gives
 Construction, comparison, arithmetic and conversions use fixed stack storage
 and borrow text and operands where indicated. Display writes plain decimal
 text at the stored scale through a caller-supplied formatter, whose output
-and allocation rules still apply. Use `quantize` before display to select
-a fixed number of decimal places. String format precision cuts the rendered
-text and can remove significant digits.
+and allocation rules still apply.
+
+Use `f"{total:.2f}"` to render two fractional places. Numeric Decimal fields
+use `f`, `F`, or no format type. A precision rounds with `HalfEven` when
+reducing the scale and appends zeroes when extending it. Without precision the field
+uses the stored scale. Precision ranges from 0 to 4096 and changes only the
+text. Sign, width, alignment, zero padding and `,` or `_` grouping work
+as for other numeric fields. `#` keeps a decimal point with zero fractional
+places. A negative value rounded to zero retains its sign unless the spec
+includes `z`. Use the `s` type or the `!s` conversion to apply a text spec to
+the plain display form.
+
+Use `quantize` when the rounded amount will be stored or used in arithmetic.
 
 See [Calculate exact decimal amounts](../../tutorial/07-modules/decimal-amounts.md)
 for a worked example.

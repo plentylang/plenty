@@ -253,6 +253,15 @@ struct Field {
     nested: Vec<Token>,
 }
 
+impl Field {
+    /// An explicit `s` keeps the display spelling and its text layout.
+    fn uses_decimal_spec(&self, ty: &Ty, spec: Option<&Spec>) -> bool {
+        self.conversion == Conversion::None
+            && spec.is_some_and(|spec| spec.kind != Some('s'))
+            && matches!(ty, Ty::Class(class) if class.name.as_ref() == "std.decimal.Decimal")
+    }
+}
+
 #[derive(Clone)]
 enum Piece {
     Literal(String),
@@ -869,6 +878,7 @@ enum Category {
     Signed,
     Unsigned,
     Float(bool),
+    Decimal,
     /// A user type with the `display` or `debug` method the conversion needs.
     Method,
     /// Anything else: the `str.repr` spelling that `print` uses.
@@ -944,8 +954,10 @@ impl Spec {
             ))
         };
         let kind = self.kind;
-        if self.coerce_zero && !matches!(category, Category::Float(_)) {
-            return Err(invalid("the `z` option applies to floats".into()));
+        if self.coerce_zero && !matches!(category, Category::Float(_) | Category::Decimal) {
+            return Err(invalid(
+                "the `z` option applies to floats and decimals".into(),
+            ));
         }
         if kind == Some('n') && self.grouping.is_some() {
             return Err(invalid(
@@ -1004,6 +1016,14 @@ impl Spec {
                 Some(k) => {
                     return Err(invalid(format!(
                         "type `{k}` formats integers; convert with i64(...)"
+                    )));
+                }
+            },
+            Category::Decimal => match kind {
+                None | Some('f' | 'F') => {}
+                Some(k) => {
+                    return Err(invalid(format!(
+                        "type `{k}` is unsupported for Decimal; use `f` or `F`"
                     )));
                 }
             },
@@ -1265,12 +1285,17 @@ impl Lower<'_> {
             for _ in &field.nested {
                 parameters.next();
             }
-            if !field.nested.is_empty()
-                || matches!(&field.spec, Some(FieldSpec::Static(spec)) if spec.kind == Some('c'))
-            {
+            let spec = match &field.spec {
+                Some(FieldSpec::Static(spec)) => Some(spec),
+                _ => None,
+            };
+            if !field.nested.is_empty() || spec.is_some_and(|spec| spec.kind == Some('c')) {
                 return Ok(true);
             }
             let ty = referent(ty);
+            if field.uses_decimal_spec(ty, spec) {
+                continue;
+            }
             let ty = ty.domain_element().unwrap_or_else(|| ty.clone());
             let top_display = matches!(field.conversion, Conversion::None | Conversion::Str);
             if !self.hooked_types(&ty, top_display, at)?.is_empty() {
@@ -1736,6 +1761,7 @@ impl Lower<'_> {
         if ty.facts().atomic {
             return Err(at.error("atomics cannot be formatted; format a value read with load()"));
         }
+        let decimal_spec = field.uses_decimal_spec(&ty, spec.as_ref());
         // `NonZero[T]` formats as its integer.
         let nonzero = ty.domain_element().is_some();
         let ty = ty.domain_element().unwrap_or(ty);
@@ -1756,6 +1782,7 @@ impl Lower<'_> {
             t if t.is_int() => Category::Unsigned,
             Ty::F32 => Category::Float(true),
             Ty::F64 => Category::Float(false),
+            _ if decimal_spec => Category::Decimal,
             _ if wanted.is_some() => Category::Method,
             _ => Category::Repr,
         };
@@ -1967,6 +1994,7 @@ impl Lower<'_> {
                     if single { "float32_spec" } else { "float_spec" },
                     vec![scalar(), unary(at, "&", call(at, &fmt("spec"), vec![]))],
                 ),
+                Category::Decimal => unreachable!("decimal layout requires a spec"),
                 Category::Method => {
                     let caller = self.method_caller(wanted, HookOutput::Writer, at)?;
                     call(at, &caller, vec![value, out_mut()])
@@ -2017,6 +2045,15 @@ impl Lower<'_> {
                 out,
                 if single { "float32_spec" } else { "float_spec" },
                 vec![scalar(), spec_value(spec)],
+            ),
+            Category::Decimal => call(
+                at,
+                &fmt("_decimal_spec"),
+                vec![
+                    out_mut(),
+                    method(at, value, "parts", vec![]),
+                    spec_value(spec),
+                ],
             ),
             Category::Method => padded(self.hook_spelling(wanted, value, selected, at)?, spec),
             Category::Repr if hooked => padded(temporary("repr_result", vec![spelled()]), spec),
