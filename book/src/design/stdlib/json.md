@@ -335,7 +335,7 @@ display trees through `encode_text`.
 
 | Operation | Allocates | Time |
 |---|---|---|
-| `decoder` | Three empty buffers | Constant |
+| `decoder` | Three empty buffers; plain ASCII lookup uses a read-only literal | Constant |
 | `feed` | Grows the window by the view; storage is reused once the window is drained | Linear in the view |
 | `next` | One `str` per `Number`, `Text`, or `Key` event; one byte of stack per open container; the scratch buffer grows to the longest token | Linear in the bytes examined |
 | `read_event` | A 4096-byte window, once | As `next`, plus the reads |

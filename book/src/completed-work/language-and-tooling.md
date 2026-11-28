@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Shared JSON decoder byte set
+
+The decoder borrows its plain ASCII set instead of constructing it for each input. The window, nesting stack, and token scratch remain per decoder.
+
 ### Shared JSON escape set
 
 The encoder scans a static byte literal rather than constructing an owned escape set for each document. Pending output and nesting state still use ordinary buffers.
