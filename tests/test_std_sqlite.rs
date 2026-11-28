@@ -216,6 +216,42 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 }
 
 #[test]
+fn checked_sqlite_text_accepts_a_system_only_handle() {
+    let source = include_str!("fixtures/serial_sqlite_text.plenty");
+    super::test_std_alloc::assert_stdout(source, "café with milk\n");
+    let custom = source.replace("def main()", r#"pub class Refusing:
+    pub def allocate(self: &mut Refusing, layout: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        print("provider entered").unwrap()
+        Err(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Refusing, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main()"#).replace("mut source = Source(stmt, alloc.system(), False)",
+        "root = alloc.system()\n    pool = alloc.allocator(&root, Refusing()).unwrap()\n    mut source = Source(stmt, pool, False)");
+    // The rejection bridge takes Fault by value. Cleaning up a text-bearing
+    // variant can invoke this provider even when the actual fault is StackLimit.
+    let dir = tempfile::tempdir().unwrap();
+    for optimize in [false, true] {
+        let error = plenty::compile_source_to_executable_with_options(
+            &custom,
+            &dir.path().join("probe"),
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot safely report serialization stack exhaustion"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn ordinary_sqlite_text_does_not_activate_selected_allocator_effects() {
     let source = r#"import std.actor as actors
 import std.db.sqlite as sql

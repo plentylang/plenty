@@ -156,6 +156,8 @@ does not call the adapter on an unknown stack budget. Calling `slice_text` with
 only a system allocator in the emitted program, or registering a provider
 without emitting `slice_text`, does not enable this text restriction.
 
+A checked SQLite field decoder can call [`Statement.text_in`](sqlite.md) when only the system allocator is present in the emitted program. That operation has no Plenty provider callback to budget. With a compiled provider present, both the field read and the text-bearing rejection path still need callback bounds; this is not reader-wide allocator configuration.
+
 The same rule applies independently to [`clist` slices in selected storage](alloc.md#copy-a-columnar-list-slice).
 In a program that emits `Allocator.slice_clist` and registers a compiled
 provider, `reserve` or `append` on a borrowed clist can call that provider.

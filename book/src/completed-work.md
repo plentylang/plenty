@@ -8,6 +8,7 @@ Delivery history and retired backlog entries live here, separate from the
 - [Bounded decimal core prototype](completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020).
 - [Buffered delimiter reads after refused growth](completed-work/language-and-tooling.md#buffered-delimiter-reads-after-refused-growth).
 - [Bounded reads into selected storage](completed-work/language-and-tooling.md#bounded-reads-into-selected-storage).
+- [Checked system-only SQLite TEXT reads](completed-work/language-and-tooling.md#checked-system-only-sqlite-text-reads).
 - [SQLite row publication retry](completed-work/language-and-tooling.md#sqlite-row-publication-retry).
 - [SQLite selected text column reads](completed-work/language-and-tooling.md#sqlite-selected-text-column-reads).
 - [SQLite BLOB destination reuse](completed-work/language-and-tooling.md#sqlite-blob-destination-reuse).
