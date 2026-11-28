@@ -119,26 +119,19 @@ fn declarations(module: &str, symbols: &[Symbol]) -> Vec<String> {
         if !member_public {
             continue;
         }
-        let caller;
-        let shown = if symbol.arithmetic {
-            let (signature, result) = shown
-                .rsplit_once(" -> Result[")
-                .expect("standard arithmetic method must declare Result directly");
-            let (success, _) = result
-                .rsplit_once(", OverflowError[")
-                .expect("standard arithmetic method must declare OverflowError directly");
-            caller = format!("{signature} -> {success}  [checked overflow]");
-            &caller
-        } else {
-            shown
-        };
         let variant = symbol.kind == SymbolKind::Variant;
         match lines.last_mut() {
             Some(line) if variant && variants_of == Some(&owner.name) => {
                 line.push_str(" | ");
                 line.push_str(shown);
             }
-            _ => lines.push(format!("    {shown}")),
+            _ => match &symbol.arithmetic_declaration {
+                Some(signature) => lines.push(format!(
+                    "    {}  [checked overflow]",
+                    signature.trim_start_matches("pub ")
+                )),
+                None => lines.push(format!("    {shown}")),
+            },
         }
         variants_of = variant.then_some(&owner.name);
     }

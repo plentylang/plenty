@@ -1,3 +1,5 @@
+pub type PairOutcome = Result[(TestNumber, i64), OverflowError[TestNumber]]
+
 # The accumulator has the same non-scalar storage shape as a decimal value.
 @copy
 pub class TestNumber:
@@ -10,8 +12,9 @@ pub class TestNumber:
         checked:
             self.offset(other.word, bias=0)
 
+    # Keep compact spacing here to exercise arithmetic signature extraction.
     @arithmetic
-    pub def offset(self, delta: i64, bias: i64 = 0) -> Result[TestNumber, OverflowError[TestNumber]]:
+    pub def offset(self, delta: i64, bias: i64 = 0)->Result[TestNumber,OverflowError[TestNumber]]:
         value = checked:
             self.word + delta
         match value:
@@ -22,7 +25,9 @@ pub class TestNumber:
                 Err(OverflowError(TestNumber(e.wrapped, self.high, self.scale)))
 
     @arithmetic
-    pub def pair(self, delta: i64) -> Result[(TestNumber, i64), OverflowError[TestNumber]]:
+    pub def pair(self, delta: i64) -> (
+        PairOutcome
+    ):
         checked:
             (self.offset(delta), self.word)
 

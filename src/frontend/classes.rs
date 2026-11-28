@@ -568,7 +568,14 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
                 None
             };
             if f.output.arithmetic() {
-                checked::validate_method(f, &Ty::Class(ty.clone()), &resolved, &output, aliases)?;
+                let success = checked::validate_method(
+                    f,
+                    &Ty::Class(ty.clone()),
+                    &resolved,
+                    &output,
+                    aliases,
+                )?;
+                ide::arithmetic_result(&f.at, &class.name, success);
             }
             let init_error = match &output {
                 Some(Ty::Enum(result))

@@ -23,29 +23,33 @@ pub(super) struct Scope {
 }
 
 /// The internal ABI stays Result, including when the success is a tuple.
-pub(super) fn validate_method(
+pub(super) fn validate_method<'a>(
     function: &Function,
     owner: &Ty,
     receiver: &Type,
-    output: &Type,
+    output: &'a Type,
     aliases: &TypeAliases,
-) -> Result<()> {
+) -> Result<&'a Ty> {
     let at = &function.at;
     if !matches!(receiver, Some(Ty::Ref(_, false))) || generators::yields(&function.body) {
         return Err(at.error("`@arithmetic` requires a shared self receiver and cannot yield"));
     }
     let expected = arithmetic_error(aliases, "OverflowError", Some(owner), at)?;
-    if !matches!(output, Some(Ty::Enum(result))
-        if result.is_result()
-            && result.get().variants[0].fields[0] != Ty::Unit
-            && !result.get().variants[0].fields[0].contains_reference()
-            && result.get().variants[1].fields[0] == expected)
+    if let Some(Ty::Enum(result)) = output
+        && result.is_result()
     {
-        return Err(at.error(format!(
-            "`@arithmetic` requires Result with an owned success value and {expected}"
-        )));
+        let variants = &result.local().variants;
+        let success = &variants[0].fields[0];
+        if *success != Ty::Unit
+            && !success.contains_reference()
+            && variants[1].fields[0] == expected
+        {
+            return Ok(success);
+        }
     }
-    Ok(())
+    Err(at.error(format!(
+        "`@arithmetic` requires Result with an owned success value and {expected}"
+    )))
 }
 
 impl Lower<'_> {
