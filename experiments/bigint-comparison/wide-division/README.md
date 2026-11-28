@@ -110,3 +110,76 @@ Compile the extracted kernels with `plenty --no-strip --compile kernel.plenty`
 and `gcc -O3 -march=native kernel.c`. Run both with the same row count and
 trial quotient. The optimized Plenty assembly is available from
 `plenty --dump asm --dump-filter subtract_wide_product kernel.plenty`.
+
+## Fractional reciprocal estimator and carry propagation
+
+This follow-up measures the public BigInt API against `1c8b88a1` and
+Malachite 0.14.0. Malachite uses a two-by-one preinversion step when
+dividing by a one-word radix chunk. Plenty now implements the published
+two-by-one algorithm for both grouped rendering and the quotient digit
+estimate in Algorithm D. The low word of the reciprocal product supplies a
+comparison threshold for the trial remainder. This removes the high-half
+product for remainder reconstruction and the separate low-dividend-word
+reciprocal product. The common correction uses a mask. The later comparison
+covers the cases where the first correction over-adjusts.
+[Möller and Granlund, Algorithm 4](https://gmplib.org/~tege/division-paper.pdf).
+
+The trial row subtracts the low product before subtracting the incoming
+borrow. The first comparison and high-word adjustment can run independently
+of the previous iteration's borrow. Both comparisons feed add-with-carry.
+The combined high word is bounded by the high word of
+`q * divisor_word + ~old_word + incoming_borrow`, at most `B - 1` for
+`B = 2^64`.
+
+The release builds use the default optimized Plenty code generation on
+an AMD Ryzen 7 7840HS, pinned to one logical CPU per sweep. These are
+median milliseconds per operation on CPU 4, from six interleaved batches
+with one warmup batch, including allocation and cleanup. The independently
+pinned CPU 12 sweep used the same inputs and procedure.
+
+| Input bits | Operation | Baseline | Candidate | Malachite |
+| ---: | --- | ---: | ---: | ---: |
+| 65,536 | Balanced division | 1.846 | 1.589 | 0.362 |
+| 65,536 | Decimal render | 1.945 | 1.603 | 0.381 |
+| 262,144 | Decimal render | 13.19 | 11.39 | 2.63 |
+| 1,048,576 | Decimal render | 92.10 | 82.84 | 13.29 |
+| 1,048,576 | Ternary render | 130.64 | 118.85 | 16.09 |
+| 1,048,576 | Base-36 render | 90.27 | 77.32 | 11.98 |
+| 1,048,576 | Balanced division | 43.49 | 43.45 | 6.79 |
+| 1,048,576 | Short-quotient division | 20.39 | 19.54 | 2.50 |
+
+On CPU 12, million-bit rendering improved from 100.09 to 85.32 ms
+for decimal, 140.59 to 127.21 ms for ternary, and 98.57 to 85.74 ms
+for base 36. Balanced 524,288-bit division took about 2% longer in both
+sweeps. The million-bit division with a quotient one limb narrower than the
+divisor was about 4% faster on CPU 4 and 2% slower on CPU 12.
+Rendering at 1,024 and 8,192 bits was within 4% of baseline.
+
+Isolated optimized kernels on CPU 6 explain the change. A normalized
+division chain using `10^19` as the divisor took 33.52 to 20.03 user-mode
+cycles per word. Disassembly shows three `mul` instructions in the old
+chain and one in the new chain, with the latter also using `imul` for low
+halves. The correction mask replaces data-dependent carry branches
+with comparisons and `setb`. The row kernel took 6.33 to 5.41 cycles per
+limb, compared with 4.03 for the C kernel above. C uses `adc` for carry
+propagation. Plenty materializes each carry with `setb` and widens it
+with `movzx`. The C compiler also uses one `mul` for both product halves.
+The isolated kernels returned identical checksums.
+
+Cutoff sweeps and an experiment retaining the top two remainder limbs from
+Algorithm D's existing estimate gave mixed elapsed results. The candidate
+uses the existing recursive and Barrett cutoffs. Malachite's separate
+three-by-two preinversion for schoolbook division remains a reference for
+further work. In candidate profiles of the million-bit workload, normalized
+long division still accounts for 51% of sampled decimal-rendering cycles.
+Balanced division spends at least 53% of samples in the four hottest
+portable transform functions.
+
+To reproduce, compile `../bench.plenty` with release compilers from the
+baseline and candidate. For each size in `[1024, 8192, 65536, 262144, 524288,
+1048576]`, use `random.Random(987)` to draw `bits - 1` bits twice and set
+each top bit to obtain `a` and `b`. Store them as hexadecimal files and
+pass their paths with an `@` prefix. For division, use numerator
+`q*b+b-1`, with `q` equal to `a`, `a >> (bits*3//4)`, or `a >> 64`.
+For rendering use `a` and an explicit radix of 3, 10, or 36. Use
+`[400, 80, 16, 2, 3, 2]` operations per batch at the respective sizes.

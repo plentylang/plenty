@@ -112,9 +112,10 @@ handles other targets, CPUs and operand shapes. Both paths return
 
 The base case for multiword division uses Knuth's Algorithm D on the stored
 64-bit limbs. It shifts the divisor so its top bit is set, then reuses one
-reciprocal of the leading limb to estimate each quotient digit. It subtracts
-the trial quotient product in place, computing the borrow bits with
-word arithmetic. Whole zero limbs at the low end of the divisor can be
+reciprocal of the leading limb to estimate each quotient digit. The
+Möller–Granlund estimator uses the low word of the reciprocal product to
+correct a single-word trial remainder. Division subtracts the trial product
+in place, feeding the low-word borrow comparisons into add-with-carry. Whole zero limbs at the low end of the divisor can be
 skipped, with the corresponding dividend limbs carried into the remainder.
 Division by a single word retains its short-division path.
 Large balanced divisions process quotient blocks recursively. Each block
@@ -162,7 +163,8 @@ in place. Sibling splits reuse slices of one quotient workspace, sized
 from the digit widths. At the leaves, short division by a one-word
 radix power extracts a grouped remainder. The renderer scales that
 remainder to a fixed-point fraction and multiplies by the radix to extract
-the digits. Each render computes its chunk divisor's reciprocal once.
+the digits. Each render computes its chunk divisor's reciprocal once and
+uses the same two-by-one estimator for each step.
 Decimal chunks contain 19 digits. Bases 2, 4, 8, 16, and 32 extract bit groups
 directly. Single-word rendering uses scalar division without a power cache.
 Conversion scratch allocations are fallible. Large radix-power squares reuse
@@ -207,6 +209,9 @@ numeric carry bit, not a mode selection.
   Plenty applies the algorithm over its exact prime fields.
 - Peter L. Montgomery, [Modular multiplication without trial division](https://doi.org/10.1090/S0025-5718-1985-0777282-X):
   exact modular arithmetic for transform residues, roots and products.
+- Niels Möller and Torbjörn Granlund,
+  [Improved Division by Invariant Integers](https://gmplib.org/~tege/division-paper.pdf),
+  Algorithm 4, provides the two-word by one-word reciprocal division method.
 - [Malachite 0.14.0](https://docs.rs/crate/malachite-nz/0.14.0) informed
   bit-length sizing, direct bit packing and extraction, fractional digit
   extraction, recursive rendering scratch reuse, radix-power squaring,

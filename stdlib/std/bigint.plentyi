@@ -9,6 +9,8 @@
 # fractional digit extraction, and Barrett division with reused reciprocals.
 # Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
 # inspired by Malachite's use of FLINT's blocked and truncated transforms.
+# Two-by-one division uses Möller and Granlund, Improved Division by
+# Invariant Integers, Algorithm 4: https://gmplib.org/~tege/division-paper.pdf
 # No third-party code or data is included.
 from std.bytes import to_text, BytesError
 from std.fmt import Formatter, FormatError
@@ -1854,20 +1856,20 @@ def divide_wide(a: &BigInt, b: &WideDivisor, block_limbs: i64 = DIVISION_BLOCK_L
             r[-1] = u[n - 1] >> shift
         Ok((q, r))
 
-# With B = 2^64 and hi < d, floor((hi*B+lo)*(B+inverse)/B^2)
-# is at most one below the exact quotient. The three-term carry from
-# hi*inverse + lo + high(lo*inverse) forms the high half of this product.
-# Use q*d to correct the quotient and obtain the remainder.
+# Möller–Granlund Algorithm 4, with B = 2^64, hi < d and d >= B / 2.
+# Keep the fractional word of the reciprocal product to distinguish a
+# negative trial remainder from a nonnegative one after reduction modulo B.
 def estimate_division_word(hi: u64, lo: u64, d: u64, inverse: u64) -> (u64, u64):
-    (p0, p1) = hi.widening_mul(inverse)
-    (_, p2) = lo.widening_mul(inverse)
-    (sum, carry0) = p0.carrying_add(lo, False)
-    (_, carry1) = sum.carrying_add(p2, False)
-    q = hi.wrapping_add(p1).wrapping_add(1u64 if carry0 else 0u64).wrapping_add(1u64 if carry1 else 0u64)
-    (low, high) = q.widening_mul(d)
-    r = lo.wrapping_sub(low)
-    overflow = hi != high.wrapping_add(1u64 if lo < low else 0u64)
-    if overflow or r >= d:
+    (product, upper) = hi.widening_mul(inverse)
+    (fraction, carry) = product.carrying_add(lo, False)
+    (integer, _) = upper.carrying_add(hi, carry)
+    trial = integer.wrapping_add(1u64)
+    remainder = lo.wrapping_sub(trial.wrapping_mul(d))
+    # A mask of all ones decrements the trial quotient and adds d back.
+    (correction, _) = u64.MAX.carrying_add(0u64, remainder < fraction)
+    q = trial.wrapping_add(correction)
+    r = remainder.wrapping_add(d & correction)
+    if r >= d:
         (q.wrapping_add(1u64), r.wrapping_sub(d))
     else:
         (q, r)
@@ -2274,22 +2276,20 @@ def divide_wide_digits(u: &mut [u64], v: &[u64], q: &mut [u64], inverse: u64) ->
                 guess -= 1u64
             q[j] = guess
 
-# Subtract the low product and the incoming borrow in two steps. Add
-# each step's borrow bit to the high product. Each bit follows from the
-# signs of a, b and a-b: when a and b have different top bits, borrow if
-# b has the top bit set. When they agree, use the top bit of a-b.
-# Computing the bits arithmetically keeps both subtractions branch-free.
+# Subtract the low product first so its borrow can be added to the high
+# product independently of the incoming borrow. Feed both comparisons
+# directly into add-with-carry. The combined high word fits since the
+# product and both low-word terms sum to at most B^2 - 1.
 def subtract_wide_product(row: &mut [u64], v: &[u64], q: u64) -> u64:
     mut borrow = 0u64
     for i in range(len(row)):
         (lo, hi) = q.widening_mul(v[i])
         old = row[i]
         difference = old.wrapping_sub(lo)
-        result = difference.wrapping_sub(borrow)
-        first = borrow_bit(old, lo, difference)
-        second = borrow_bit(difference, borrow, result)
-        row[i] = result
-        borrow = hi.wrapping_add(first).wrapping_add(second)
+        (upper, _) = hi.carrying_add(0u64, old < lo)
+        row[i] = difference.wrapping_sub(borrow)
+        (next_borrow, _) = upper.carrying_add(0u64, difference < borrow)
+        borrow = next_borrow
     borrow
 
 def borrow_bit(a: u64, b: u64, difference: u64) -> u64:

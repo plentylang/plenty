@@ -349,6 +349,23 @@ arithmetic scratch across rendering splits produced mixed latency
 results. Profiling the million-bit decimal conversion attributed about
 54% of user-mode sampled cycles to normalized long division.
 
+### Bigint normalized quotient estimation and carry propagation (issue #987)
+
+The division base case and grouped radix rendering use the Möller–Granlund
+two-by-one estimator. Keeping the fractional word of the reciprocal product
+allows the estimator to correct a single-word trial remainder. The long
+division row feeds both borrow comparisons into add-with-carry, computing
+the first carry independently of the incoming borrow. The implementation
+runs in Plenty across targets and uses the existing reciprocal and scratch
+storage.
+
+Million-bit decimal rendering took 10–15% less time across two pinned
+benchmark sweeps. The regression cases cover both estimator corrections
+and the trial quotient wrapping through zero. The algorithm trace and
+elapsed comparisons with Malachite are recorded in
+`experiments/bigint-comparison/wide-division/`. Issue #987 continues to
+track the remaining rendering and division latency.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary
