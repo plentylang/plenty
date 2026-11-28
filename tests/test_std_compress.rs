@@ -349,6 +349,54 @@ writer.finish()?
 }
 
 #[test]
+fn gzip_pending_output_overwrites_selected_storage_without_another_read() {
+    let probes = r#"import std.alloc as alloc
+
+pub class Counting:
+    root: alloc.Allocator
+    calls: i64
+    pub def allocate(self: &mut Counting, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        self.root.block(request)
+    pub def release(self: &mut Counting, block: alloc.ByteBlock) -> ():
+        drop(block)
+    def __del__(self: &mut Counting) -> ():
+        print("destination requests", self.calls).unwrap()
+
+pub class Input:
+    inner: std.io.Cursor
+    calls: i64
+    pub def read(self: &mut Input, target: &mut Bytes, start: i64, stop: i64) -> Result[i64, StreamError]:
+        unchecked:
+            self.calls += 1
+        self.inner.read(target, start, stop)
+"#;
+    let body = program(&format!(
+        r#"
+root = alloc.system()
+owner = alloc.allocator(&root, Counting(root.share(), 0)).unwrap()
+mut dest = owner.bytes_with_capacity(3)?
+dest.extend(b"[ ]")?
+mut reader = std.compress.decompressor(Format.Gzip, Input(std.io.cursor(unhex("{FOX_GZIP}")?), 0), 100)?
+expected = b"The quick brown fox jumps over the lazy dog\n"
+for i in range(len(expected)):
+    count = reader.read(&mut dest, 1, 2)?
+    if count != 1 or dest.get(1) != expected[i] or reader.inner.calls != 1:
+        print("unexpected byte or reader progress", i)?
+print(dest.len(), dest.capacity(), dest.get(0), dest.get(2), reader.inner.calls)?
+"#
+    ));
+    let source = format!("{HEADER}{probes}{}", body.strip_prefix(HEADER).unwrap());
+    for optimize in [false, true] {
+        assert_eq!(
+            output_in_mode(&source, optimize),
+            "3 3 91 93 1\ndestination requests 2"
+        );
+    }
+}
+
+#[test]
 fn short_and_interrupted_io_preserves_the_stream() {
     native(
         r#"
