@@ -240,12 +240,13 @@ The value holds a borrowed owner handle with a compiler-known key projection;
 the owner retains its row descriptor and each loop keeps its own cursor.
 
 `==` and `!=` compare keys as sets, ignoring insertion order, against
-`KeyView[K]` or `set[K]` with the same key type. Dictionaries may have different
-value types. `issubset`, `issuperset`, and `isdisjoint` take `&set[K]` or
-`&KeyView[K]` and return `bool`. These observations allocate nothing and have
-no `AllocError`; relationships perform O(n) expected hash lookups (equality
-first compares lengths). Empty views are subsets of every set-like operand
-and disjoint from every operand.
+`KeyView[K]` or `set[K]` with the same key type. The key type must support
+automatic equality. Dictionaries may have different value types.
+`issubset`, `issuperset`, and `isdisjoint` take `&set[K]` or `&KeyView[K]`
+and return `bool`. These methods use key identity and also work for Decimal
+keys. These observations allocate nothing and perform O(n) expected hash
+lookups. Equality first compares lengths. Empty views are subsets of every
+set-like operand and disjoint from every operand.
 
 `union`, `intersection`, `difference`, and `symmetric_difference` take those
 same operands and return `Result[set[K], AllocError]`. `to_set()` materialises

@@ -26,7 +26,9 @@ Dictionaries and sets use numeric identity for decimal keys and members.
 For example, a lookup for `1.00` finds an entry stored under `1.0`.
 This applies to decimal fields within tuple, class, and enum keys as well.
 The first key's scale is kept on replacement or duplicate insertion.
-Projecting a key for hashing and lookup uses no allocation.
+Projecting a key for hashing and lookup uses no allocation. The restriction
+on `==` and `!=` also applies to dictionaries, sets, and key views with Decimal
+keys. Named set relations such as `issubset` use numeric key identity.
 
 ## Arithmetic and rounding
 

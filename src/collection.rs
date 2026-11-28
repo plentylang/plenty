@@ -570,7 +570,7 @@ impl Ty {
                 Ty::Class(t) => match t.try_get() {
                     None => format!("{path}: type declaration is not complete"),
                     Some(data) if data.no_equality => {
-                        format!("{path}: `@no_equality` classes cannot be keys")
+                        format!("{path}: this `@no_equality` class has no key projection")
                     }
                     Some(data) => data
                         .fields

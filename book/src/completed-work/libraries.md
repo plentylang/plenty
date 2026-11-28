@@ -60,8 +60,9 @@ Dictionaries and sets use an allocation-free canonical projection of a
 decimal's coefficient, scale and sign. Equivalent numeric keys have the
 same hash and lookup identity, including within tuple, class and enum keys.
 Replacement and deduplication preserve the original stored scale.
-Integration tests cover growth, removal, nested keys and scaled zeroes.
-Explicit comparison continues to use `Decimal.compare()`.
+Integration tests cover growth, removal, nested keys, scaled zeroes, and
+named set relations. Use `Decimal.compare()` for explicit value comparisons.
+Sets, dictionaries and key views with Decimal keys reject `==` and `!=`.
 
 ### Decimal fixed-point formatting (issue #1025)
 

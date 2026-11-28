@@ -275,14 +275,19 @@ impl Lower<'_> {
         if matches!(op.as_str(), "==" | "!=")
             && (matches!(a, Ty::KeyView(_)) || matches!(b, Ty::KeyView(_)))
         {
-            if !matches!(a, Ty::Set(_) | Ty::KeyView(_))
-                || !matches!(b, Ty::Set(_) | Ty::KeyView(_))
-                || a.element() != b.element()
-            {
-                return Err(e
-                    .at
-                    .error("KeyView equality requires a set or KeyView with the same key type"));
-            }
+            let key = match (&a, &b) {
+                (Ty::Set(key) | Ty::KeyView(key), Ty::Set(other) | Ty::KeyView(other))
+                    if key == other =>
+                {
+                    key
+                }
+                _ => {
+                    return Err(e.at.error(
+                        "KeyView equality requires a set or KeyView with the same key type",
+                    ));
+                }
+            };
+            Self::check_equality_opt_out(key, key.facts(), &e.at)?;
             ops.extend(rhs);
             ops.push(Op::Collection(CollectionOp::key_set_relation(
                 a,

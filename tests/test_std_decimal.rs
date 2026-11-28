@@ -175,6 +175,44 @@ def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
 }
 
 #[test]
+fn decimal_key_views_reject_automatic_equality() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.plenty");
+    for (short, long) in [("short", "long"), ("(1, short)", "(1, long)")] {
+        for (left, right) in [
+            ("left.keys()", "right.keys()"),
+            ("left.keys()", "members"),
+            ("members", "left.keys()"),
+        ] {
+            for op in ["==", "!="] {
+                let expression = format!("{left} {op} {right}");
+                std::fs::write(
+                    &path,
+                    format!(
+                        r#"import std.decimal as decimal
+def main() -> Result[(), AllocError]:
+    short = decimal.of(10, 1)
+    long = decimal.of(100, 2)
+    left = {{{short}: 1}}?
+    right = {{{long}: 1}}?
+    members = {{{long}}}?
+    _ = {expression}
+    Ok(())
+"#
+                    ),
+                )
+                .unwrap();
+                let error = plenty::check_file(&path, None).unwrap_err().to_string();
+                assert!(
+                    error.contains("automatic equality is disabled") && error.contains("Decimal"),
+                    "key {short}: {expression}: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn decimal_collection_keys_use_numeric_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keys.plenty");
@@ -204,6 +242,10 @@ def main() -> Result[(), AllocError | IoError | ParseError | TestError]:
     check(len(totals) == 255, "replacement count")?
     check(long in totals, "dictionary membership")?
     check(long in totals.keys(), "key view membership")?
+    equivalent = {long}?
+    check(equivalent.issubset(totals.keys()), "set subset of key view")?
+    check(totals.keys().issuperset(&equivalent), "key view superset of set")?
+    check(not totals.keys().isdisjoint(&equivalent), "key view overlaps set")?
     check(totals[long] == 8, "replacement value")?
     for key in totals.keys():
         check(key.scale() == 1, "original key scale")?

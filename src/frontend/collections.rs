@@ -2247,14 +2247,14 @@ impl Lower<'_> {
             if !k.hashable() {
                 return Err(key
                     .at
-                    .error(k.key_type_error("dictionary keys must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types")));
+                    .error(k.key_type_error("dictionary keys must satisfy KeyType")));
             }
             Ty::Dict(Arc::new(k), Arc::new(v))
         } else if kind == "set" {
             if !k.hashable() {
                 return Err(key
                     .at
-                    .error(k.key_type_error("set elements must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types")));
+                    .error(k.key_type_error("set elements must satisfy KeyType")));
             }
             Ty::Set(Arc::new(k))
         } else {

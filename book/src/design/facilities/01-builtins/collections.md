@@ -42,9 +42,10 @@ independent of buckets. Set iteration order remains unspecified.
 
 Lists preserve order and duplicates. Dictionaries preserve first insertion
 order: replacing a value keeps its key's position. Sets remove duplicates and
-promise no iteration order. Equality is structural: list order matters;
-dictionary insertion order and set order do not. Structural comparisons allocate
-nothing. Collections have no identity test.
+promise no iteration order. When the element, key, and value types support
+automatic equality, collections compare structurally. List order matters,
+while dictionary insertion order and set order are ignored. Structural
+comparisons allocate nothing. Collections have no identity test.
 
 `len(collection) -> i64`, `in`, and `not in` observe collections. Dictionary
 membership tests keys. Indexed reads use `i64` list indices (including negative

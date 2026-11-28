@@ -179,8 +179,8 @@ Pair[i64](left=1, right=2) Pair[i64](left=1, right=2) Pair[list[i64]](left=[1], 
 ```
 
 Equality, printing, field access, and matching are unchanged. Classes are
-[collection keys](../../facilities/01-builtins/collections.md) when they
-every field is a supported key type and automatic equality is enabled.
+[collection keys](../../facilities/01-builtins/collections.md) when every
+field is a supported key type and the class does not opt out of equality.
 A class containing decimals can be a key using their numeric projection even
 though automatic equality is disabled. Custom `__del__` cleanup is allowed, including in
 nested fields; such keys cannot be copied for set algebra or key-view `to_set()`.

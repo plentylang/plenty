@@ -126,9 +126,14 @@ Equality, ordering and hashing never call user code:
 - `<`, `<=`, `>` and `>=` on a class come only from
   [newtype forwarding](#newtype-forwarding).
 - A class annotated with [`@no_equality`](../03-types/classes.md#opting-out-of-equality)
-  opts out of structural comparison, membership searches, and use as a key.
+  opts out of automatic equality and sequence membership searches.
 - Dictionary keys and set elements use built-in structural hashing. Classes
   and named enums qualify when their fields or payloads are supported key types.
+  A class that explicitly opts out of equality needs a compiler-provided key
+  projection. [`Decimal`](../../stdlib/decimal.md#construction-and-comparison)
+  has one, so it supports lookup, membership, and set methods based on key
+  identity. `==` and `!=` remain unavailable for Decimal values and for key
+  views and collections containing them.
 
 A class, enum or protocol that declares `__eq__`, `__ne__`, `__lt__`,
 `__le__`, `__gt__`, `__ge__`, `__cmp__`, `__hash__` or `__key__` is rejected,

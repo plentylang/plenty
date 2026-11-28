@@ -456,7 +456,10 @@ fn unsupported_enum_payloads_remain_rejected_as_keys() {
             "{declaration}\ndef main() -> Result[(), AllocError]:\n    keys: set[Key] = set()?\n    Ok(())\n"
         );
         let error = support::check_source(&source).unwrap_err().to_string();
-        assert!(error.contains("set elements must be"), "{error}");
+        assert!(
+            error.contains("set elements must satisfy KeyType"),
+            "{error}"
+        );
     }
 }
 
@@ -533,7 +536,10 @@ fn structural_class_keys_reject_ineligible_fields() {
             "{declaration}\ndef main() -> Result[(), AllocError]:\n    keys: set[Key] = set()?\n    Ok(())\n"
         );
         let error = support::check_source(&source).unwrap_err().to_string();
-        assert!(error.contains("set elements must be"), "{error}");
+        assert!(
+            error.contains("set elements must satisfy KeyType"),
+            "{error}"
+        );
     }
 }
 

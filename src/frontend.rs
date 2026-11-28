@@ -557,16 +557,16 @@ impl TypeRef {
                 "list" => Ty::List(Arc::new(args[0].clone())),
                 "set" => {
                     if !args[0].hashable() {
-                        return Err(self.at.error(
-                            args[0].key_type_error("set elements must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types"),
-                        ));
+                        return Err(self
+                            .at
+                            .error(args[0].key_type_error("set elements must satisfy KeyType")));
                     }
                     Ty::Set(Arc::new(args[0].clone()))
                 }
                 _ => {
                     if !args[0].hashable() {
                         return Err(self.at.error(
-                            args[0].key_type_error("dictionary keys must be integers, bool, str, bytes, or tuples/classes/enums/anonymous sums containing only these key types"),
+                            args[0].key_type_error("dictionary keys must satisfy KeyType"),
                         ));
                     }
                     Ty::Dict(Arc::new(args[0].clone()), Arc::new(args[1].clone()))
