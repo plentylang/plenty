@@ -128,6 +128,7 @@ Parameters are numbered from 1 and columns from 0.
 | `column_name(column)` | `Result[str, DbError]` | The column's name or `AS` alias |
 | `kind(column)` | `Result[ValueType, DbError]` | The storage class of the value in the current row |
 | `is_null(column)` | `Result[bool, DbError]` | |
+| `blob_append(column, out: &mut Bytes)` | `Result[(), DbError]` | Append the current BLOB directly to an existing buffer without advancing |
 | `integer(column)`, `real(column)`, `text(column)`, `blob(column)` | `Result[i64 / f64 / str / Bytes, DbError]` | The value, which must have that storage class |
 | `optional_integer(column)` and the other `optional_` reads | `Result[Option[...], DbError]` | `Nothing` for NULL, otherwise as the strict read |
 
@@ -263,6 +264,8 @@ module. Given a handle not made by it, they stop the program with
 If `blob(column)` cannot allocate the returned `Bytes`, the statement stays on
 the current row. Retry `blob(column)` without calling `step` or `reset`. On
 success the bytes are an independent copy and remain valid after `step`.
+
+Use `blob_append(column, &mut out)` to keep an existing prefix or reuse buffer capacity. Only the destination grows; an empty BLOB needs no space. Refused growth preserves the prefix and capacity. Retry on the same row. Type mismatch (including NULL) is reported before growth.
 
 SQLite allocates through the C allocator, outside Plenty's allocation
 accounting and failure injection; its own allocation failures are reported

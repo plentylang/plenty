@@ -42,4 +42,4 @@ Use scalar integer, real and text columns; booleans require integer 0 or 1.
 NULL maps to an optional field. This decoder currently uses ordinary column
 copies. Native BLOB fields, selected field backing and nested SQL projections
 are not implemented; the standard serial Bytes codec expects Base64 text.
-Use the statement API for native BLOB reads.
+Use the [statement API](sqlite.md) for native BLOB reads, including direct append into selected storage.

@@ -794,6 +794,33 @@ def main() -> Result[(), AppendError[Reading] | AllocError | IoError]:
 
 For the same rows in ordinary storage, write `readings[::2]?` instead.
 
+## Reuse a buffer across database rows
+
+When processing one photo at a time, choose storage once. Clearing the buffer
+keeps its capacity; [SQLite](../../design/stdlib/sqlite.md) appends the next
+BLOB without first constructing an ordinary byte buffer.
+
+```plenty
+import std.alloc as alloc
+import std.db.sqlite as sql
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    pool = alloc.system()
+    mut photo = pool.bytes_with_capacity(32)?
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT x'0061ff' UNION ALL SELECT x'ff'")?
+    while stmt.step()?:
+        photo.clear()
+        stmt.blob_append(0, &mut photo)?
+        print(photo.len())?
+    Ok(())
+```
+
+```output
+3
+1
+```
+
 ## Box a value and collect a generator
 
 `owner.box(value)` moves a value into an ordinary `Box[T]` allocated through the

@@ -359,6 +359,35 @@ pub class Statement:
             case Err(code):
                 Err(failure(code))
 
+    # Reserve outside the connection lock; SQLite pointers never cross provider callbacks.
+    pub def blob_append(self, column: i64, out: &mut Bytes) -> Result[(), DbError]:
+        found = self.kind(column)?
+        match found:
+            case ValueType.Blob:
+                pass
+            case _:
+                return Err(DbError.TypeMismatch(found))
+        count = __sqlite_blob_length(self._handle, column)
+        if count == 0:
+            return Ok(())
+        start = out.len()
+        available = unchecked:
+            9223372036854775807 - start
+        if count > available:
+            return Err(DbError.Allocation(AllocError.CapacityOverflow))
+        stop = unchecked:
+            start + count
+        match out.resize(stop, 0u8):
+            case Err(cause):
+                return Err(DbError.Allocation(cause))
+            case Ok(_):
+                pass
+        code = __sqlite_blob_copy(self._handle, column, out, start)
+        if code != 0:
+            out.truncate(start)
+            return Err(failure(code))
+        Ok(())
+
     pub def blob(self, column: i64) -> Result[Bytes, DbError]:
         found = self.kind(column)?
         match found:

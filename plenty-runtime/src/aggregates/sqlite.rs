@@ -86,6 +86,7 @@ unsafe extern "C" {
         bytes: u64,
         destructor: isize,
     ) -> c_int;
+    fn sqlite3_errcode(db: *mut Db) -> c_int;
     fn sqlite3_column_count(stmt: *mut Stmt) -> c_int;
     fn sqlite3_column_type(stmt: *mut Stmt, column: c_int) -> c_int;
     fn sqlite3_column_int64(stmt: *mut Stmt, column: c_int) -> i64;
@@ -710,7 +711,7 @@ unsafe fn column(stmt: *mut Stmt, value: u128) -> c_int {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
-    let [a, b, c, _] = operands;
+    let [a, b, c, d] = operands;
     // SAFETY: see above; each handle is validated before use.
     unsafe {
         match op {
@@ -824,6 +825,33 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                 let column = column(stmt, b);
                 let db = sqlite3_db_handle(stmt);
                 result(locked(db, || from_slice(column_bytes(stmt, column))))
+            }
+            683 | 684 => {
+                let stmt = statement(a);
+                let column = column(stmt, b);
+                let db = sqlite3_db_handle(stmt);
+                locked(db, || {
+                    // The caller checked the BLOB storage class. SQLite can
+                    // measure a zeroblob without materializing its contents.
+                    if op == 683 {
+                        return i64::from(sqlite3_column_bytes(stmt, column));
+                    }
+                    let data = sqlite3_column_blob(stmt, column).cast::<u8>();
+                    if data.is_null() && sqlite3_errcode(db) == NOMEM {
+                        return i64::from(NOMEM);
+                    }
+                    let length = sqlite3_column_bytes(stmt, column) as usize;
+                    let target = (*(c as *mut Storage)).as_mut_slice();
+                    let suffix = target
+                        .get_mut(d as usize..)
+                        .expect("invalid SQLite BLOB destination");
+                    assert_eq!(suffix.len(), length);
+                    if length != 0 {
+                        assert!(!data.is_null());
+                        suffix.copy_from_slice(std::slice::from_raw_parts(data, length));
+                    }
+                    0
+                }) as u128
             }
             468 => {
                 let stmt = statement(a);
