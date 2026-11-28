@@ -427,6 +427,7 @@
         - [`std.collections`](design/stdlib/collections.md)
         - [`std.complex`](design/stdlib/complex.md)
         - [`std.decimal`](design/stdlib/decimal.md)
+            - [Quick start with decimals](design/stdlib/decimal-quick-start.md)
         - [`std.compress`](design/stdlib/compress.md)
             - [Brotli streams](design/stdlib/compress-brotli.md)
         - [`std.concurrent`](design/stdlib/concurrent.md)
