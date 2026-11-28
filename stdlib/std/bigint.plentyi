@@ -2121,14 +2121,17 @@ def power_of_two_at_most(n: i64) -> i64:
 def division_reciprocal_newton(v: &[u64], k: i64) -> Result[list[u64], AllocError]:
     unchecked:
         width = k + 1
-        estimate = reciprocal_at_precision(v, width)?
+        # Each lift multiplies a width-limb prefix or a width+1-limb
+        # residual by an old+1-limb estimate. Smaller lifts share this row.
+        mut products = zeros(width + (width + 2) // 2 + 2)?
+        estimate = reciprocal_at_precision(v, width, &mut products)?
         # Omit the low guard limb and the implicit leading one.
         estimate[1:width]
 
 # For the upward-rounded width-limb prefix D, return a lower bound on
 # B^(2*width)/D with error less than two. Round up at each precision so
 # extending the divisor can only increase its fixed-point reciprocal.
-def reciprocal_at_precision(v: &[u64], width: i64) -> Result[list[u64], AllocError]:
+def reciprocal_at_precision(v: &[u64], width: i64, products: &mut [u64]) -> Result[list[u64], AllocError]:
     unchecked:
         mut prefix = v[len(v) - width:]?
         mut result = zeros(width + 1)?
@@ -2147,33 +2150,55 @@ def reciprocal_at_precision(v: &[u64], width: i64) -> Result[list[u64], AllocErr
         # limbs as well as rounding. The residual B^(m+l) - D*estimate
         # is nonnegative and fits in m+1 limbs.
         old = (width + 2) // 2
-        estimate = reciprocal_at_precision(v, old)?
+        estimate = reciprocal_at_precision(v, old, products)?
         mut residual = zeros(width + 1)?
-        cyclic = division_cyclic_width(width) if width >= 2048 else 0
-        if cyclic != 0 and cyclic < width + len(estimate):
-            # Recover the residual from the bounded wraparound product.
-            # B^(m+l) wraps to a single one at exponent (m+l) mod C.
-            mut product = zeros(cyclic)?
-            multiply_wraparound(&prefix, &estimate, &mut product)?
-            mut folded = zeros(cyclic)?
-            folded[(width + old) % cyclic] = 1u64
-            if subtract_division_words(&mut folded, &product) != 0u64:
-                drop(decrement_words(&mut folded))
-            canonical_cyclic_zero(&mut folded)
-            if cyclic <= width:
-                recover_cyclic_tail(&mut residual, &folded, &prefix, &estimate)?
-            else:
-                copy_words(&folded, &mut residual)
-        else:
-            product = multiply(&prefix, &estimate)?
-            drop(subtract_division_words(&mut residual, &product[:width + 1]))
+        newton_residual(&prefix, &estimate, &mut residual, products)?
 
         # Lift the reciprocal and add floor(estimate * residual / B^(2l)).
         # Since m <= 2l-1, the new error including rounding is <1+36/B.
-        correction = multiply(&estimate, &residual)?
+        correction = &mut products[:len(estimate) + len(residual)]
+        clear_words(correction)
+        multiply_into(&estimate, &residual, correction)?
         copy_words(&estimate, &mut result[width - old:])
         add_shifted(&mut result, &correction[2 * old:], 0)
         Ok(result)
+
+# The Newton bound puts B^(width+old) - prefix*estimate in width+1
+# limbs. Negating the low limbs of a full product therefore recovers it
+# exactly. Use the shared output row when the linear vector kernel accepts
+# the shape. Portable transforms can save work with the cyclic identity.
+def newton_residual(prefix: &[u64], estimate: &[u64], residual: &mut [u64], products: &mut [u64]) -> Result[(), AllocError]:
+    unchecked:
+        width = len(prefix)
+        old = len(estimate) - 1
+        cyclic = division_cyclic_width(width) if width >= 2048 else 0
+        product = &mut products[:width + len(estimate)]
+        if cyclic == 0 or cyclic >= len(product):
+            clear_words(product)
+            multiply_into(prefix, estimate, product)?
+            drop(subtract_division_words(residual, &product[:width + 1]))
+            return Ok(())
+        if const target.os == "linux" and target.arch == "x86_64":
+            status = vector_product(prefix, estimate, product)
+            if status == 2u32:
+                return Err(AllocError.OutOfMemory)
+            if status == 1u32:
+                drop(subtract_division_words(residual, &product[:width + 1]))
+                return Ok(())
+        # Recover the residual from the bounded wraparound product.
+        # B^(m+l) wraps to a single one at exponent (m+l) mod C.
+        wrapped = &mut products[:cyclic]
+        multiply_wraparound(prefix, estimate, wrapped)?
+        mut folded = zeros(cyclic)?
+        folded[(width + old) % cyclic] = 1u64
+        if subtract_division_words(&mut folded, wrapped) != 0u64:
+            drop(decrement_words(&mut folded))
+        canonical_cyclic_zero(&mut folded)
+        if cyclic <= width:
+            recover_cyclic_tail(residual, &folded, prefix, estimate)?
+        else:
+            copy_words(&folded, residual)
+        Ok(())
 
 # Divide by the rounded-up k+1 limb prefix and discard one guard limb.
 # This gives a lower bound on B^(n+k)/v with error less than two.

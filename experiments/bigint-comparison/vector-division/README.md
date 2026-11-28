@@ -127,3 +127,73 @@ AddressSanitizer and UndefinedBehaviorSanitizer, through the largest cyclic
 width. It deliberately offsets the buffers and exercises MXCSR restoration
 and a declined call before checking the output. A large division also runs
 under QEMU's Nehalem CPU model to exercise the portable path.
+
+## Newton residuals and schoolbook division
+
+Baseline `0fa208ac2` already reuses prepared vector products for Barrett
+blocks. A Newton precision step has two different products. The first
+multiplies a rounded divisor prefix by the previous reciprocal. Its residual
+fits in `width + 1` limbs, so negating those low product limbs gives the exact
+residual. The second product supplies the correction that lifts the reciprocal
+to the new precision. Both products can use the same row, sized for the
+largest precision step. Each recursive call finishes before its caller uses
+the row. A linear AVX2/FMA product can write there directly. When vector
+dispatch declines, the existing cyclic computation handles suitable shapes.
+
+### Choosing the product and quotient algorithms
+
+Five interleaved pilot batches on CPU 12 measured 20.41 ms per million-bit
+balanced division. Reusing prefix and residual storage alone took 19.89 ms.
+Adding a one-shot cyclic vector product took 15.45 ms. Using the existing
+linear multiplier took 14.86 ms. The shipped version shares the product
+destination across precisions and retains the portable cyclic path.
+Malachite's Newton inversion also shares a scratch row and uses cyclic
+products at suitable sizes. [Malachite 0.14.0 division source](https://docs.rs/crate/malachite-nz/0.14.0/source/src/natural/arithmetic/div_mod.rs)
+
+The schoolbook prototype used a reciprocal of the leading two divisor limbs
+to return one quotient digit and a two-limb partial remainder. Its usual
+multiply-subtract row skipped those two limbs. Million-bit decimal rendering
+went from 63.42 to 61.70 ms, ternary from 96.26 to 94.16 ms and base 36 from
+59.61 to 57.16 ms. At 8,192 bits decimal went from 0.102 to 0.111 ms. A
+repeat on CPU 6 put the decimal improvement at 2.2% for the largest input
+and 2.6% for the smallest. Given the modest gains and mixed small-input
+results, the extra estimator and its correction cases remain experimental.
+
+Moving the incoming borrow into the low product before subtracting it
+made million-bit decimal rendering slower, from 63.42 to 118.17 ms.
+The extracted row's assembly branches on the first carry. Expressing
+both carry adjustments with add-with-carry still took 79.54 ms against
+63.67 ms on CPU 6. Lowering the recursive division cutoffs to 192, 384
+or 512 limbs also increased million-bit decimal rendering time.
+
+### Production measurements
+
+Run the interleaved benchmark above with optimized compilers built from
+the baseline and candidate, on one pinned core at a time. The table shows
+median milliseconds per operation from seven measured batches after warmup
+on CPU 12 of the Ryzen 7 7840HS. Division widths refer to the divisor.
+Other jobs ran on the machine during the sweep.
+
+| Bits | Operation | Baseline | Candidate | Malachite 0.14.0 |
+| ---: | --- | ---: | ---: | ---: |
+| 528,384 | Triple-width division | 20.09 | 15.77 | 6.40 |
+| 786,432 | Balanced division | 19.23 | 14.74 | 4.78 |
+| 1,048,576 | Balanced division | 20.36 | 14.89 | 6.68 |
+| 1,048,576 | Near-balanced division | 20.30 | 14.76 | 6.79 |
+| 1,048,576 | Short-quotient division | 9.54 | 9.55 | 2.47 |
+| 1,048,576 | Decimal rendering | 64.62 | 64.81 | 13.19 |
+
+The CPU 14 repeat measured 20.28 to 14.89 ms for million-bit balanced
+division, with Malachite at 6.55 ms. CPU 12 initially measured 11.5% and
+9.0% slowdowns for triple-width division at 393,216 bits and short division
+at 524,288 bits. Repeating those cases on CPU 12 for 13 batches gave 11.99
+to 11.44 ms and 4.38 to 4.37 ms respectively.
+
+Peak process RSS for a million-bit balanced division had a median of 6,648
+KiB on the baseline and 6,736 KiB on the candidate across five runs each.
+The exact-output corpus matched Malachite on all 16,378 lines in each compile
+mode. Constructed signed divisions matched Python on all 480 exact results.
+Million-bit balanced division and a 524,352-bit boundary case also produced
+the exact quotient and remainder under QEMU's Nehalem and Haswell-without-FMA
+CPU models. Raw timing batches and the prototype sources are retained in
+`target/issue-987-newton-workspace/` in the primary checkout.
