@@ -96,6 +96,26 @@ def main() -> ():
 }
 
 #[test]
+fn decimal_text_specs_reject_numeric_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decimal.plenty");
+    for (spec, expected) in [("+s", "a sign"), ("=s", "alignment"), (",s", "grouping")] {
+        std::fs::write(
+            &path,
+            format!(
+                "import std.decimal as decimal\ndef main() -> ():\n    value = decimal.of(1245, 3)\n    drop(f\"{{value:{spec}}}\")\n"
+            ),
+        )
+        .unwrap();
+        let error = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(
+            error.contains("format spec") && error.contains(expected),
+            "{spec}: {error}"
+        );
+    }
+}
+
+#[test]
 fn decimal_fixed_point_formats_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("decimal.plenty");
@@ -104,6 +124,12 @@ fn decimal_fixed_point_formats_exactly() {
         r#"import std.decimal as decimal
 from std.fmt import FormatError
 
+def fixed(value: &decimal.Decimal) -> Result[str, AllocError]:
+    f"{value:.2f}|{value:.2}|{value:.2F}"
+
+def computed(value: &decimal.Decimal, places: i64) -> Result[str, AllocError | FormatError]:
+    f"{value:.{places}F}"
+
 def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
     tie_even = decimal.of(1245, 3)
     tie_odd = decimal.of(1235, 3)
@@ -111,7 +137,13 @@ def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
     maximum = decimal.parse("99999999999999999999999999999999999999")?
     negative = decimal.of(-1, 3)
     places = 2
-    print(f"{tie_even:.2f}|{tie_odd:.{places}F}|{tie_even:.2}|{tie_even!s:.2}"?)?
+    print(fixed(&tie_even)?, computed(&tie_odd, places)?)?
+    print(f"|{tie_even:>8.2s}|{tie_even:>{8}.{places}s}|{tie_even!s:.2}|"?)?
+    match computed(&tie_even, 4097):
+        case Err(FormatError.InvalidSpec):
+            print("invalid precision")?
+        case _:
+            print("unexpected result")?
     print(f"{decimal.of(12501, 4):.1f}|{large:,.2f}|{maximum:.2f}"?)?
     print(f"{negative:.2f}|{negative:z.2f}|{decimal.of(20, 0):+#08.0f}"?)?
     print(f"{decimal.of(123450, 2):*>13_.2f}|{decimal.of(0, 38):.40f}"?)?
@@ -132,7 +164,9 @@ def main() -> Result[(), AllocError | FormatError | IoError | ParseError]:
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         concat!(
-            "1.24|1.24|1.24|1.\n",
+            "1.24|1.24|1.24 1.24\n",
+            "|      1.|      1.|1.|\n",
+            "invalid precision\n",
             "1.3|10,000,000,000,000,000,000.00|99999999999999999999999999999999999999.00\n",
             "-0.00|0.00|+000020.\n",
             "*****1_234.50|0.0000000000000000000000000000000000000000\n"

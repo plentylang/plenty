@@ -177,7 +177,9 @@ spec on a `bool` formats its text rather than the number 1 or 0.
 [`Decimal` fields](../../stdlib/decimal.md#conversion-and-display) accept
 fixed-point types `f` and `F` and the empty type. Precision sets the number
 of fractional places and rounds ties to even. With no precision the
-field keeps its scale. `!s` selects text formatting.
+field keeps its scale. Use the explicit `s` type or the `!s` conversion for
+text formatting. A static numeric Decimal spec can fail only by allocation
+when the f-string builds a `str`.
 
 An unsupported option for the field's type is a compile error at the spec,
 for example ``format spec `.2f` does not apply to i64: integers take no

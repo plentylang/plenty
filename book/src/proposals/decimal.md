@@ -338,8 +338,8 @@ exponent; Python switches to exponent form for small values (`1E-7`). To show
 a fixed number of places, quantize first: `total.quantize(2, Rounding.HalfEven)`.
 
 A numeric f-string spec such as `{total:.2f}` rounds the output half-even.
-Text precision is available through explicit conversion, for example
-`{total!s:.2}`. See the [implemented options](../design/stdlib/decimal.md#conversion-and-display).
+Use `{total:.2s}` or `{total!s:.2}` to apply text precision.
+See the [implemented options](../design/stdlib/decimal.md#conversion-and-display).
 
 ### Naming against Python
 

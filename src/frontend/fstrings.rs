@@ -253,6 +253,15 @@ struct Field {
     nested: Vec<Token>,
 }
 
+impl Field {
+    /// An explicit `s` keeps the display spelling and its text layout.
+    fn uses_decimal_spec(&self, ty: &Ty, spec: Option<&Spec>) -> bool {
+        self.conversion == Conversion::None
+            && spec.is_some_and(|spec| spec.kind != Some('s'))
+            && matches!(ty, Ty::Class(class) if class.name.as_ref() == "std.decimal.Decimal")
+    }
+}
+
 #[derive(Clone)]
 enum Piece {
     Literal(String),
@@ -1012,11 +1021,6 @@ impl Spec {
             },
             Category::Decimal => match kind {
                 None | Some('f' | 'F') => {}
-                Some('s') => {
-                    return Err(invalid(
-                        "type `s` formats text; use `!s` to format the value's text".into(),
-                    ));
-                }
                 Some(k) => {
                     return Err(invalid(format!(
                         "type `{k}` is unsupported for Decimal; use `f` or `F`"
@@ -1281,12 +1285,17 @@ impl Lower<'_> {
             for _ in &field.nested {
                 parameters.next();
             }
-            if !field.nested.is_empty()
-                || matches!(&field.spec, Some(FieldSpec::Static(spec)) if spec.kind == Some('c'))
-            {
+            let spec = match &field.spec {
+                Some(FieldSpec::Static(spec)) => Some(spec),
+                _ => None,
+            };
+            if !field.nested.is_empty() || spec.is_some_and(|spec| spec.kind == Some('c')) {
                 return Ok(true);
             }
             let ty = referent(ty);
+            if field.uses_decimal_spec(ty, spec) {
+                continue;
+            }
             let ty = ty.domain_element().unwrap_or_else(|| ty.clone());
             let top_display = matches!(field.conversion, Conversion::None | Conversion::Str);
             if !self.hooked_types(&ty, top_display, at)?.is_empty() {
@@ -1752,6 +1761,7 @@ impl Lower<'_> {
         if ty.facts().atomic {
             return Err(at.error("atomics cannot be formatted; format a value read with load()"));
         }
+        let decimal_spec = field.uses_decimal_spec(&ty, spec.as_ref());
         // `NonZero[T]` formats as its integer.
         let nonzero = ty.domain_element().is_some();
         let ty = ty.domain_element().unwrap_or(ty);
@@ -1772,14 +1782,7 @@ impl Lower<'_> {
             t if t.is_int() => Category::Unsigned,
             Ty::F32 => Category::Float(true),
             Ty::F64 => Category::Float(false),
-            Ty::Class(class)
-                if class.name.as_ref() == "std.decimal.Decimal"
-                    && spec.is_some()
-                    && field.conversion == Conversion::None
-                    && !nonzero =>
-            {
-                Category::Decimal
-            }
+            _ if decimal_spec => Category::Decimal,
             _ if wanted.is_some() => Category::Method,
             _ => Category::Repr,
         };
