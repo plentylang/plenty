@@ -2581,11 +2581,19 @@ impl Engine {
                 }
             }
         }
-        let generated = serial::expand(name, actual, template, &mut replacements, aliases, at)
-            .map_err(|error| match aliases.data.serial_field(at) {
-                Some(field) => at.error(format!("field `{field}`: {error}")),
-                None => error,
-            })?;
+        let generated = serial::expand(
+            name,
+            actual,
+            template,
+            &mut replacements,
+            aliases,
+            at,
+            &|method| self.methods.contains_key(method),
+        )
+        .map_err(|error| match aliases.data.serial_field(at) {
+            Some(field) => at.error(format!("field `{field}`: {error}")),
+            None => error,
+        })?;
         let template = generated.as_ref().unwrap_or(template);
         let mut demanded = Vec::new();
         let mut sum_bounds = Vec::new();

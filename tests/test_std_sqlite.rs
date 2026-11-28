@@ -64,6 +64,56 @@ fn native(body: &str, expected: &str) {
     );
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn native_blob_field_refusal_retries_before_accepting_text_fallback() {
+    let source = r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Photo:
+    image: Bytes
+    id: i64
+
+def main() -> Result[(), IoError | AllocError]:
+    mut db = sql.memory(4096).unwrap()
+    stmt = db.prepare("SELECT 1 AS id, x'0061ff' AS image UNION ALL SELECT 2, '/wA=' UNION ALL SELECT 3, x''").unwrap()
+    mut reader = rows.reader[Photo](stmt)
+    print("__test_fail_allocations_after_0__")?
+    failed = reader.next()
+    print("__test_restore_allocations__")?
+    print(failed.is_err())?
+    photos = reader.collect().unwrap()
+    for photo in &photos:
+        print(photo.id, photo.image.to_list()?)?
+    Ok(())
+"#;
+    for optimize in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        let exe = dir.path().join("program");
+        std::fs::write(&path, source).unwrap();
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &exe,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                test_hooks: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = std::process::Command::new(exe).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "__test_fail_allocations_after_0__\n__test_restore_allocations__\nTrue\n1 [0, 97, 255]\n2 [255, 0]\n3 []\n"
+        );
+    }
+}
+
 #[test]
 fn typed_rows_append_whole_rows_and_retry_before_skipping() {
     let source = r#"import std.db.sqlite as sql

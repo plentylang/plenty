@@ -646,15 +646,23 @@ unsafe fn step(stmt: *mut Stmt) -> i64 {
     }
 }
 
-unsafe fn column_bytes(stmt: *mut Stmt, column: c_int) -> &'static [u8] {
+// The caller holds the connection lock. Do not expose SQLite's pointer
+// beyond the copy or mistake failed zeroblob expansion for an empty value.
+unsafe fn with_blob<R>(
+    stmt: *mut Stmt,
+    column: c_int,
+    copy: impl FnOnce(&[u8]) -> Result<R, AllocError>,
+) -> Result<R, AllocError> {
     unsafe {
         let data = sqlite3_column_blob(stmt, column).cast::<u8>();
-        let length = sqlite3_column_bytes(stmt, column).max(0) as usize;
         if data.is_null() {
-            &[]
-        } else {
-            std::slice::from_raw_parts(data, length)
+            if sqlite3_errcode(sqlite3_db_handle(stmt)) == NOMEM {
+                return Err(AllocError::OutOfMemory);
+            }
+            return copy(&[]);
         }
+        let length = sqlite3_column_bytes(stmt, column) as usize;
+        copy(std::slice::from_raw_parts(data, length))
     }
 }
 
@@ -824,7 +832,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                 let stmt = statement(a);
                 let column = column(stmt, b);
                 let db = sqlite3_db_handle(stmt);
-                result(locked(db, || from_slice(column_bytes(stmt, column))))
+                result(locked(db, || with_blob(stmt, column, from_slice)))
             }
             683 | 684 => {
                 let stmt = statement(a);
@@ -836,21 +844,12 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                     if op == 683 {
                         return i64::from(sqlite3_column_bytes(stmt, column));
                     }
-                    let data = sqlite3_column_blob(stmt, column).cast::<u8>();
-                    if data.is_null() && sqlite3_errcode(db) == NOMEM {
-                        return i64::from(NOMEM);
-                    }
-                    let length = sqlite3_column_bytes(stmt, column) as usize;
-                    let target = (*(c as *mut Storage)).as_mut_slice();
-                    let suffix = target
-                        .get_mut(d as usize..)
-                        .expect("invalid SQLite BLOB destination");
-                    assert_eq!(suffix.len(), length);
-                    if length != 0 {
-                        assert!(!data.is_null());
-                        suffix.copy_from_slice(std::slice::from_raw_parts(data, length));
-                    }
-                    0
+                    with_blob(stmt, column, |bytes| {
+                        let target = (*(c as *mut Storage)).as_mut_slice();
+                        target[d as usize..].copy_from_slice(bytes);
+                        Ok(0)
+                    })
+                    .unwrap_or(i64::from(NOMEM))
                 }) as u128
             }
             468 => {

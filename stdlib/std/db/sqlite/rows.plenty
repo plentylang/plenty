@@ -2,6 +2,7 @@
 # statement and publishing the decoded row are separate operations.
 import std.db.sqlite as sql
 import std.serial as serial
+from std.bytes import Bytes
 
 pub enum ReadError:
     Fetch(sql.DbError)
@@ -67,6 +68,15 @@ pub class Projection:
 
     pub def text(self: &mut Projection) -> Result[str, ReadError]:
         column(self.statement.text(self.current))
+
+    pub def decode_owned_bytes(self: &mut Projection) -> Result[Bytes, serial.SerialError[ReadError]]:
+        kind = serial.wrap(column(self.statement.kind(self.current)))?
+        match kind:
+            case sql.ValueType.Blob:
+                serial.wrap(column(self.statement.blob(self.current)))
+            case _:
+                # Preserve the text representation accepted by earlier readers.
+                serial.decode_bytes[ReadError, Projection](self)
 
     pub def variant(self: &mut Projection) -> Result[(str, bool), ReadError]:
         Err(self.reject(serial.Fault.Unrepresentable))

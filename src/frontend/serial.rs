@@ -100,6 +100,7 @@ pub(super) fn expand(
     replacements: &mut generics::Substitution,
     aliases: &TypeAliases,
     at: &Token,
+    has_method: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<Function>>> {
     if !matches!(
         name,
@@ -188,7 +189,16 @@ pub(super) fn expand(
             "    encode_bytes[E, S](value, out)\n".into()
         }
         Ty::Class(class) if class.get().name == "std.bytes.Bytes" => {
-            if decoding {
+            if decoding
+                && actual[2]
+                    .as_type()
+                    .and_then(classes::method_owner)
+                    .is_some_and(|owner| {
+                        has_method(&crate::record::method(owner, "decode_owned_bytes"))
+                    })
+            {
+                "    source.decode_owned_bytes()\n".into()
+            } else if decoding {
                 "    decode_bytes[E, D](source)\n".into()
             } else {
                 "    encode_bytes[E, S](&value[:], out)\n".into()
