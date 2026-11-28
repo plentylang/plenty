@@ -260,10 +260,12 @@ impl Lowerer<'_, '_> {
                     ));
                 }
                 Argument::Errno => errno_output = Some(argument),
-                Argument::Strided if matches!(sig.inputs[index].1, Ty::View(..)) => {
-                    // Byte views already carry their borrowed address and count.
+                Argument::Strided if let Ty::View(element, _) = &sig.inputs[index].1 => {
                     let (data, length) = self.bcx.ins().isplit(argument);
-                    let stride = self.bcx.ins().iconst(types::I64, 1);
+                    let stride = self
+                        .bcx
+                        .ins()
+                        .iconst(types::I64, metadata::list_row_bytes(element) as i64);
                     native_arguments.extend([data, length, stride]);
                 }
                 Argument::Strided => {

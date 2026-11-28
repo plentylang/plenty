@@ -105,10 +105,11 @@ arrays. Evaluation and interpolation scratch remains fallibly allocated.
 The public multiplication operator borrows the stored limbs and uses a
 single-limb loop when one operand is an inline integer. On Linux x86-64
 with AVX2 and FMA, qualifying large products use a cache-blocked small-prime
-transform. It evaluates exact modular arithmetic in vector lanes and
-reconstructs the integer product with CRT. The Plenty implementation
-handles other targets, CPUs and operand shapes. Both paths return
-`AllocError` on allocation failure.
+transform. The kernel evaluates exact modular arithmetic in vector lanes
+and reconstructs the integer product with CRT. Internal products use the
+same kernel on borrowed limb subviews and write into scratch. The Plenty
+implementation handles other targets, CPUs and operand shapes. Both paths
+return `AllocError` on allocation failure.
 
 The base case for multiword division uses Knuth's Algorithm D on the stored
 64-bit limbs. It shifts the divisor so its top bit is set, then reuses one
@@ -126,8 +127,12 @@ Sufficiently large divisions also use a Newton-built Barrett reciprocal
 when the quotient blocks allow a short cyclic correction product.
 The blocks reuse the transformed divisor and the transform roots. Full
 blocks can likewise reuse the transformed reciprocal for their quotient
-estimates. Preparing both operands costs scratch space proportional to the
-divisor width, even when the quotient is several times wider. When the
+estimates. On eligible AVX2/FMA hosts, a three-prime, one-limb-per-coefficient
+cyclic product handles the correction and the existing packed vector
+transform handles full estimates. These plans save the roots and the
+normalized forward transform of each fixed operand. The portable backend
+uses five-prime transforms. Both backends keep scratch space proportional
+to the divisor width, even when the quotient is several times wider. When the
 quotient is narrower than the divisor and the cyclic correction fits, two
 equal-width blocks can reuse a reciprocal sized to about half the quotient.
 For divisors near and just above a power-of-two limb width, the correction

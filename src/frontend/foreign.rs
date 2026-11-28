@@ -162,7 +162,7 @@ pub(super) fn check_signature(f: &Function, inputs: &[(String, Ty)], output: &Ty
             }
             Argument::Strided => {
                 matches!(ty, Ty::Ref(t, _) if matches!(t.as_ref(), Ty::List(element) if element.is_numeric()))
-                    || matches!(ty, Ty::View(element, false) if **element == Ty::U8)
+                    || matches!(ty, Ty::View(element, _) if element.is_numeric())
             }
         };
         if !valid {

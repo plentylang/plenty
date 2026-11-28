@@ -366,6 +366,20 @@ elapsed comparisons with Malachite are recorded in
 `experiments/bigint-comparison/wide-division/`. Issue #987 continues to
 track the remaining rendering and division latency.
 
+### Bigint vector products in division (issue #987)
+
+Recursive division uses the existing AVX2/FMA product on borrowed limb
+subviews at eligible widths. Barrett division can cache vector transforms
+of the fixed divisor and reciprocal, reusing the work rows across quotient
+blocks. Its cyclic correction uses one limb per coefficient and three primes.
+The portable product paths remain available for other hosts and shapes.
+Trusted C calls now accept shared and exclusive numeric subviews through
+the [strided adapter](../design/facilities/04-interop/borrowing-text.md#strided-numeric-lists-and-views).
+
+The elapsed-time and exact-result comparisons are recorded in
+`experiments/bigint-comparison/vector-division/`. Issue #987 tracks the
+remaining arithmetic and conversion latency gap.
+
 ### Release note: ordinary-path directory creation
 
 `std.fs.create_dirs(&path, unix_mode=0o700u32)` is a new operation for ordinary
@@ -643,7 +657,7 @@ pass their packed `Bytes` through that adapter too, removing the additional
 `list[u8]` payload copy. Polars still owns a native copy; extraction still
 builds independent owned buffers. Mutable byte views remain unsupported by
 this adapter. See [binary payloads](../design/stdlib/dataframe-types.md#binary-payloads)
-and [C borrowing](../design/facilities/04-interop/borrowing-text.md#strided-numeric-lists-and-byte-views).
+and [C borrowing](../design/facilities/04-interop/borrowing-text.md#strided-numeric-lists-and-views).
 
 ## Windows x86-64 dataframe packaging
 

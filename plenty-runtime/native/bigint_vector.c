@@ -129,10 +129,9 @@ static void fill_roots(double *table, size_t count, uint64_t root, const Field *
 #include VECTOR_ROOTS_HEADER
 #endif
 
-static Plan initialize_plan(Profile profile, Mode mode, bool use_tables,
-                            double *residues, double *right, double *roots) {
-    Plan plan = {.profile = profile, .residues = residues, .right = right,
-                 .root_storage = roots};
+static Plan plan_with_roots(Profile profile, Mode mode, bool use_tables,
+                           double *residues, double *right, const double *roots) {
+    Plan plan = {.profile = profile, .residues = residues, .right = right};
     size_t n = profile.n;
     for (unsigned i = 0; i < plan.profile.count; i++) {
         uint64_t p = primes[i].modulus;
@@ -158,19 +157,32 @@ static Plan initialize_plan(Profile profile, Mode mode, bool use_tables,
         (void)use_tables;
 #endif
         {
-            double *forward = plan.root_storage + 2 * i * (n - 1);
+            f->forward = roots + 2 * i * (n - 1);
+            f->inverse = f->forward + n - 1;
+        }
+        for (unsigned j = 0; j < i; j++)
+            plan.inverse[i][j] = power(primes[j].modulus % p, p - 2, p);
+    }
+    return plan;
+}
+
+static Plan initialize_plan(Profile profile, Mode mode, bool use_tables,
+                            double *residues, double *right, double *roots) {
+    Plan plan = plan_with_roots(profile, mode, use_tables, residues, right, roots);
+    plan.root_storage = roots;
+    if (!use_tables) {
+        size_t n = profile.n;
+        for (unsigned i = 0; i < profile.count; i++) {
+            const Field *f = &plan.fields[i];
+            double *forward = roots + 2 * i * (n - 1);
             double *inverse = forward + n - 1;
-            f->forward = forward;
-            f->inverse = inverse;
             for (size_t h = 1; h < n; h *= 2) {
-                uint64_t w = power(g, (p - 1) / (2 * h), p);
-                uint64_t winv = power(w, p - 2, p);
+                uint64_t w = power(primes[i].witness, (f->p - 1) / (2 * h), f->p);
+                uint64_t winv = power(w, f->p - 2, f->p);
                 fill_roots(forward + h - 1, h, w, f);
                 fill_roots(inverse + h - 1, h, winv, f);
             }
         }
-        for (unsigned j = 0; j < i; j++)
-            plan.inverse[i][j] = power(primes[j].modulus % p, p - 2, p);
     }
     return plan;
 }
@@ -524,25 +536,29 @@ static void pack_rows(const uint64_t *words, size_t len, double *rows, size_t co
         memset(rows + j * profile->n + padded, 0, (profile->n - padded) * sizeof(double));
 }
 
+static inline void recover_digits(const Plan *plan, size_t row, double unpacked[][4]) {
+    Vec digits[MAX_PRIMES];
+    for (unsigned i = 0; i < plan->profile.count; i++) {
+        const Field *f = &plan->fields[i];
+        Vec p = _mm256_set1_pd(f->p), r = _mm256_set1_pd(f->reciprocal);
+        Vec digit = _mm256_loadu_pd(plan->residues + i * plan->profile.n + row);
+        for (unsigned j = 0; j < i; j++)
+            digit = mul(sub(digit, wrap_upper(digits[j], p), p),
+                        _mm256_set1_pd(plan->inverse[i][j]), p, r);
+        digits[i] = digit;
+        _mm256_storeu_pd(unpacked[i], digit);
+    }
+}
+
 static void recover(Plan *plan, uint64_t *out, size_t words) {
     const Profile *profile = &plan->profile;
-    size_t coefficients = profile->na + profile->nb - 1, n = profile->n;
+    size_t coefficients = profile->na + profile->nb - 1;
     size_t output_bit = 0;
     uint64_t coefficient[MAX_WORDS + 1] = {0};
     memset(out, 0, words * sizeof(*out));
     for (size_t row = 0; row < coefficients; row += 4) {
-        Vec digits[MAX_PRIMES];
         double unpacked[MAX_PRIMES][4];
-        for (unsigned i = 0; i < profile->count; i++) {
-            const Field *f = &plan->fields[i];
-            Vec p = _mm256_set1_pd(f->p), r = _mm256_set1_pd(f->reciprocal);
-            Vec digit = _mm256_loadu_pd(plan->residues + i * n + row);
-            for (unsigned j = 0; j < i; j++)
-                digit = mul(sub(digit, wrap_upper(digits[j], p), p),
-                            _mm256_set1_pd(plan->inverse[i][j]), p, r);
-            digits[i] = digit;
-            _mm256_storeu_pd(unpacked[i], digit);
-        }
+        recover_digits(plan, row, unpacked);
         for (size_t j = 0; j < 4 && row + j < coefficients; j++) {
             uint64_t value[MAX_WORDS] = {0};
             size_t used = 1;
@@ -680,5 +696,102 @@ bool vector_operator_product(const uint64_t *a, size_t na, const uint64_t *b, si
                                 scratch + 2 * row_words);
     product(&plan, a, na, b, nb, out, TRUNCATED);
     return true;
+}
+
+// For the cyclic product, one coefficient is one limb. The sum of at
+// most 2^18 products of two 64-bit words is below 2^146, which fits in
+// the product of the first three primes (greater than 2^149).
+enum { CYCLIC_PRIMES = 3, CYCLIC_MIN_LIMBS = 4096, CYCLIC_MAX_LIMBS = 262144 };
+
+static Profile prepared_profile(size_t width, bool cyclic) {
+    if (!cyclic)
+        return operator_profile(width, width);
+    if (width < CYCLIC_MIN_LIMBS || width > CYCLIC_MAX_LIMBS || (width & (width - 1)))
+        return (Profile){0};
+    return (Profile){width, width, width, 64, CYCLIC_PRIMES};
+}
+
+size_t vector_prepared_rows(size_t width, bool cyclic) {
+    Profile profile = prepared_profile(width, cyclic);
+    return profile.count * profile.n;
+}
+
+static void recover_cyclic(const Plan *plan, uint64_t *out) {
+    size_t n = plan->profile.n;
+    u128 carry = 0;
+    for (size_t row = 0; row < n; row += 4) {
+        double digits[CYCLIC_PRIMES][4];
+        recover_digits(plan, row, digits);
+        for (size_t j = 0; j < 4; j++) {
+            // Evaluate (digit2 * p1 + digit1) * p0 + digit0 in Horner
+            // form. The reconstructed coefficient can exceed 128 bits.
+            u128 upper = (u128)(uint64_t)digits[2][j] * primes[1].modulus
+                         + (uint64_t)digits[1][j];
+            u128 lo = (u128)(uint64_t)upper * primes[0].modulus + (uint64_t)digits[0][j];
+            u128 hi = (upper >> 64) * primes[0].modulus + (lo >> 64);
+            u128 sum = (uint64_t)lo + carry;
+            out[row + j] = (uint64_t)sum;
+            carry = hi + (sum >> 64);
+        }
+    }
+    // B^n is one modulo B^n-1. Fold the final carry into the low limbs.
+    // Either zero representation is valid for the caller's subtraction.
+    while (carry) {
+        for (size_t j = 0; carry && j < n; j++) {
+            u128 sum = (uint64_t)carry + (u128)out[j];
+            out[j] = (uint64_t)sum;
+            carry = (carry >> 64) + (sum >> 64);
+        }
+    }
+}
+
+void vector_prepare(const uint64_t *words, size_t len, size_t width, bool cyclic, double *data) {
+    Profile profile = prepared_profile(width, cyclic);
+    size_t n = profile.n;
+    size_t points = cyclic ? n : transform_points(profile, TRUNCATED);
+    size_t coefficients = cyclic ? len : profile.nb;
+    Plan plan = initialize_plan(profile, TRUNCATED, operator_tables(profile), data, NULL,
+                                data + profile.count * n);
+    pack_rows(words, len, data, coefficients, &plan);
+    for (unsigned i = 0; i < profile.count; i++) {
+        const Field *f = &plan.fields[i];
+        double *row = data + i * n;
+        forward_prefix(row, n, round_up(coefficients, 4), points, f);
+        Vec scale = _mm256_set1_pd(f->inv_length);
+        Vec p = _mm256_set1_pd(f->p), r = _mm256_set1_pd(f->reciprocal);
+        for (size_t j = 0; j < points; j += 4)
+            _mm256_storeu_pd(row + j, mul(_mm256_loadu_pd(row + j), scale, p, r));
+    }
+}
+
+void vector_prepared_product(const uint64_t *words, size_t len, size_t width, bool cyclic,
+                             const double *data, double *rows, uint64_t *out) {
+    Profile profile = prepared_profile(width, cyclic);
+    size_t n = profile.n;
+    size_t points = cyclic ? n : transform_points(profile, TRUNCATED);
+    size_t coefficients = cyclic ? len : profile.na;
+    Plan plan = plan_with_roots(profile, TRUNCATED, operator_tables(profile), rows, NULL,
+                                data + profile.count * n);
+    pack_rows(words, len, rows, coefficients, &plan);
+    for (unsigned i = 0; i < profile.count; i++) {
+        const Field *f = &plan.fields[i];
+        double *row = rows + i * n;
+        forward_prefix(row, n, round_up(coefficients, 4), points, f);
+        Vec p = _mm256_set1_pd(f->p), r = _mm256_set1_pd(f->reciprocal);
+        for (size_t j = 0; j < points; j += 4) {
+            Vec fixed = _mm256_loadu_pd(data + i * n + j);
+            _mm256_storeu_pd(row + j, mul(_mm256_loadu_pd(row + j), fixed, p, r));
+        }
+        if (points < n) {
+            memset(row + points, 0, (n - points) * sizeof(double));
+            inverse_prefix(row, n, points, f);
+        } else {
+            blocked_transform(row, n, f, true);
+        }
+    }
+    if (cyclic)
+        recover_cyclic(&plan, out);
+    else
+        recover(&plan, out, 2 * width);
 }
 #endif

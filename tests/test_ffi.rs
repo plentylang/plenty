@@ -127,6 +127,44 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn strided_numeric_subviews_lend_only_the_selected_rows() {
+    for shared in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let library = fixture(temp.path(), shared);
+        std::fs::write(
+            temp.path().join("native.plentyi"),
+            r#"pub extern def scale(input: &[f64] as strided, output: &mut [f64] as strided) -> f64 = "fixture_strided"
+pub extern def narrow(input: &mut [i8] as strided) -> i64 = "fixture_strided_i8"
+"#,
+        )
+        .unwrap();
+        let output = run(
+            temp.path(),
+            r#"
+import native
+
+def scale(input: &[f64], output: &mut [f64]) -> f64:
+    native.scale(input, output)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut values = [9.0, -2.0, 3.5, 0.0, 0.0, 8.0]?
+    split = 3
+    print(scale(&values[1:split], &mut values[split:5]), values)?
+    print(scale(&values[6:], &mut values[:0]))?
+    mut small = [127i8, -128i8, 1i8, 64i8]?
+    print(native.narrow(&mut small[1:3]), small)?
+    Ok(())
+"#,
+            library,
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "1.5 [9.0, -2.0, 3.5, -4.0, 7.0, 8.0]\n0.0\n-127 [127, -7, -7, 64]\n"
+        );
+    }
+}
+
+#[test]
 fn strided_byte_views_accept_literal_buffer_list_and_subviews() {
     for shared in [false, true] {
         let temp = tempfile::tempdir().unwrap();
@@ -134,6 +172,7 @@ fn strided_byte_views_accept_literal_buffer_list_and_subviews() {
         std::fs::write(
             temp.path().join("native.plentyi"),
             r#"pub extern def sum(value: &[u8] as strided) -> u64 = "fixture_strided_bytes"
+pub extern def fill(value: &mut [u8] as strided) -> i64 = "fixture_strided_i8"
 "#,
         )
         .unwrap();
@@ -147,29 +186,20 @@ def forwarded(value: &[u8]) -> u64:
     native.sum(value)
 
 def main() -> Result[(), AllocError | IoError]:
-    buffer = std.bytes.from_bytes(b"a\0b")?
+    mut buffer = std.bytes.from_bytes(b"a\0b")?
     values = [97u8, 0u8, 98u8]?
     print(native.sum(b"a\0b"), native.sum(&buffer), native.sum(&values))?
     print(native.sum(&buffer[1:]), native.sum(&values[1:]), forwarded(&values[:2]))?
     print(native.sum(b""), native.sum(&buffer[99:]), native.sum(&values[2:1]))?
     print(native.sum(&std.bytes.from_bytes(b"hi")?))?
+    print(native.fill(&mut buffer[1:2]), native.sum(&buffer))?
     Ok(())
 "#,
             library,
         );
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "195 195 195\n98 98 97\n0 0 0\n209\n"
-        );
-    }
-    for ty in ["&mut [u8]", "&[i64]", "&[bool]"] {
-        rejected(
-            &format!(
-                r#"pub extern def call(values: {ty} as strided) -> () = "call"
-"#
-            ),
-            "import native\ndef main() -> ():\n    pass\n",
-            "no supported C ABI",
+            "195 195 195\n98 98 97\n0 0 0\n209\n0 444\n"
         );
     }
 }
@@ -177,12 +207,23 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn strided_adapters_reject_non_numeric_elements_and_overlapping_loans() {
     for ty in ["str", "bool", "list[i64]", "Option[i64]"] {
-        rejected(
-            &format!("pub extern def call(values: &list[{ty}] as strided) -> () = \"call\"\n"),
-            "import native\ndef main() -> ():\n    pass\n",
-            "no supported C ABI",
-        );
+        for view in [
+            format!("&list[{ty}]"),
+            format!("&[{ty}]"),
+            format!("&mut [{ty}]"),
+        ] {
+            rejected(
+                &format!("pub extern def call(values: {view} as strided) -> () = \"call\"\n"),
+                "import native\ndef main() -> ():\n    pass\n",
+                "no supported C ABI",
+            );
+        }
     }
+    rejected(
+        "pub extern def call(a: &[f64] as strided, b: &mut [f64] as strided) -> () = \"call\"\n",
+        "import native\ndef main() -> Result[(), AllocError]:\n    mut xs = [1.0, 2.0, 3.0]?\n    native.call(&xs[:2], &mut xs[1:])\n    Ok(())\n",
+        "borrow",
+    );
     rejected(
         "pub extern def call(a: &list[f64] as strided, b: &mut list[f64] as strided) -> () = \"call\"\n",
         "import native\ndef main() -> Result[(), AllocError]:\n    mut xs = [1.0]?\n    native.call(&xs, &mut xs)\n    Ok(())\n",

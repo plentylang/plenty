@@ -12,12 +12,19 @@
 # Two-by-one division uses Möller and Granlund, Improved Division by
 # Invariant Integers, Algorithm 4: https://gmplib.org/~tege/division-paper.pdf
 # No third-party code or data is included.
-from std.bytes import to_text, BytesError
+from std.bytes import Bytes, to_text, BytesError, with_capacity as bytes_with_capacity
 from std.fmt import Formatter, FormatError
 
 if const target.os == "linux" and target.arch == "x86_64":
     @thread_safe
-    extern def vector_product(a: &list[u64] as strided, b: &list[u64] as strided, out: &mut list[u64] as strided) -> u32 = "plbi_vector_product"
+    extern def vector_product(a: &[u64] as strided, b: &[u64] as strided, out: &mut [u64] as strided) -> u32 = "plbi_vector_product"
+
+    @thread_safe
+    extern def vector_prepared_rows(width: i64, cyclic: bool) -> i64 = "plbi_vector_prepared_rows"
+    @thread_safe
+    extern def vector_prepare(words: &[u64] as strided, width: i64, cyclic: bool, data: &mut [u8] as strided) -> bool = "plbi_vector_prepare"
+    @thread_safe
+    extern def vector_prepared_product(words: &[u64] as strided, data: &[u8] as strided, rows: &mut [u8] as strided, out: &mut [u64] as strided, cyclic: bool) -> bool = "plbi_vector_prepared_product"
 
 @copy
 pub enum BigIntError:
@@ -210,7 +217,7 @@ pub class BigInt:
                             return Ok(from_i64(0))
                         return Ok(canonical(*negative != (*b < 0), multiply_word(limbs, small_magnitude(*b))?))
                     case Value.Large(other_negative, other_limbs):
-                        return Ok(canonical(*negative != *other_negative, multiply_large(limbs, other_limbs)?))
+                        return Ok(canonical(*negative != *other_negative, multiply(limbs, other_limbs)?))
 
     pub def add_assign(self: &mut BigInt, other: &BigInt) -> Result[(), AllocError]:
         result = (self + other)?
@@ -962,21 +969,6 @@ def add_shifted(out: &mut [u64], value: &[u64], offset: i64) -> ():
             carry = overflow
             position += 1
 
-def multiply_large(a: &list[u64], b: &list[u64]) -> Result[list[u64], AllocError]:
-    if const target.os == "linux" and target.arch == "x86_64":
-        unchecked:
-            if len(a) >= TRANSFORM_MIN_LIMBS and len(b) >= TRANSFORM_MIN_LIMBS:
-                mut out = zeros(len(a) + len(b))?
-                status = vector_product(a, b, &mut out)
-                if status == 2u32:
-                    return Err(AllocError.OutOfMemory)
-                if status == 0u32:
-                    # Both operands meet the recursive multiplication cutoff.
-                    # A declined native call leaves the zeroed output untouched.
-                    multiply_into(a, b, &mut out)?
-                return Ok(out)
-    multiply(a, b)
-
 def multiply_word(limbs: &[u64], factor: u64) -> Result[list[u64], AllocError]:
     unchecked:
         mut out = zeros(len(limbs) + 1)?
@@ -1004,6 +996,13 @@ def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
 # adding the middle coefficients, eliminating two owning arrays per node.
 def multiply_into(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
     unchecked:
+        if const target.os == "linux" and target.arch == "x86_64":
+            if len(a) >= TRANSFORM_MIN_LIMBS and len(b) >= TRANSFORM_MIN_LIMBS:
+                status = vector_product(a, b, out)
+                if status == 2u32:
+                    return Err(AllocError.OutOfMemory)
+                if status == 1u32:
+                    return Ok(())
         if use_transform(len(a), len(b)):
             return multiply_transform_wide_into(a, b, out)
         n = len(a) if len(a) > len(b) else len(b)
@@ -1715,30 +1714,72 @@ def inverse_division_word(divisor: u64) -> u64:
         inverse = (inverse << 1u64) | (1u64 if subtract else 0u64)
     inverse
 
+enum DivisionProduct:
+    Portable(PreparedProduct)
+    Vector(Bytes, i64)
+
+    def scratch_sizes(self) -> (i64, i64):
+        match self:
+            case DivisionProduct.Portable(prepared):
+                (prepared.size, 0)
+            case DivisionProduct.Vector(_, rows):
+                (0, *rows)
+
+    def multiply(self, words: &[u64], out: &mut [u64], scratch: &mut [u64], rows: &mut [u8], cyclic: bool) -> bool:
+        match self:
+            case DivisionProduct.Portable(prepared):
+                prepared.multiply(words, out, scratch, cyclic)
+                True
+            case DivisionProduct.Vector(data, _):
+                if const target.os == "linux" and target.arch == "x86_64":
+                    return vector_prepared_product(words, data, rows, out, cyclic)
+                else:
+                    return False
+
+# The native adapter aligns double rows inside this bulk-initialized allocation.
+def vector_buffer(words: i64) -> Result[Bytes, AllocError]:
+    unchecked:
+        size = 8 * words + 7 if words > 0 else 0
+        mut buffer = bytes_with_capacity(size)?
+        buffer.resize(size, 0u8)?
+        Ok(buffer)
+
+def prepare_division_product(words: &[u64], width: i64, cyclic: bool) -> Result[DivisionProduct, AllocError]:
+    if const target.os == "linux" and target.arch == "x86_64":
+        unchecked:
+            rows = vector_prepared_rows(width, cyclic)
+            if rows != 0:
+                mut data = vector_buffer(3 * rows)?
+                if vector_prepare(words, width, cyclic, &mut data):
+                    return Ok(DivisionProduct.Vector(data, rows))
+    count = width // 2 if cyclic else width
+    Ok(DivisionProduct.Portable(prepare_product(words, count)?))
+
 # The leading one of the fixed-point reciprocal is implicit. The
 # correction uses B^cyclic_words-1 and, when needed, a short low product.
 class DivisionReciprocal:
     digits: list[u64]
     cyclic_words: i64
-    correction: PreparedProduct
-    estimate: Option[PreparedProduct]
+    correction: DivisionProduct
+    estimate: Option[DivisionProduct]
 
-    def transform_scratch_size(self) -> i64:
+    def transform_scratch_sizes(self) -> (i64, i64):
+        (scalar, vector) = self.correction.scratch_sizes()
         match &self.estimate:
             case Some(prepared):
-                if prepared.size > self.correction.size:
-                    return prepared.size
+                (estimate_scalar, estimate_vector) = prepared.scratch_sizes()
+                (estimate_scalar if estimate_scalar > scalar else scalar,
+                 estimate_vector if estimate_vector > vector else vector)
             case Nothing:
-                pass
-        self.correction.size
+                (scalar, vector)
 
-    def estimate_product(self, top: &[u64], product: &mut [u64], scratch: &mut [u64]) -> Result[(), AllocError]:
+    def estimate_product(self, top: &[u64], product: &mut [u64], scratch: &mut [u64], rows: &mut [u8]) -> Result[(), AllocError]:
         unchecked:
             if len(top) == len(self.digits):
                 match &self.estimate:
                     case Some(prepared):
-                        prepared.multiply(top, product, scratch, False)
-                        return Ok(())
+                        if prepared.multiply(top, product, scratch, rows, False):
+                            return Ok(())
                     case Nothing:
                         pass
             clear_words(product)
@@ -1749,15 +1790,15 @@ class DivisionReciprocal:
 def prepare_reciprocal_products(v: &[u64], digits: list[u64], cyclic: i64, repeat_estimate: bool) -> Result[DivisionReciprocal, AllocError]:
     width = len(digits)
     estimate = if repeat_estimate and use_transform(width, width):
-        Some(prepare_product(&digits, width)?)
+        Some(prepare_division_product(&digits, width, False)?)
     else:
         Nothing
     correction = if len(v) <= cyclic:
-        prepare_product(v, cyclic // 2)?
+        prepare_division_product(v, cyclic, True)?
     else:
         mut folded = zeros(cyclic)?
         fold_cyclic(v, &mut folded)
-        prepare_product(&folded, cyclic // 2)?
+        prepare_division_product(&folded, cyclic, True)?
     Ok(DivisionReciprocal(digits, cyclic, correction, estimate))
 
 # The omitted low limbs are zero in the divisor, so the corresponding
@@ -2209,7 +2250,9 @@ def divide_reciprocal_digits(u: &mut [u64], v: &[u64], q: &mut [u64], inverse: u
         product_size = 2 * width if 2 * width > cyclic else cyclic
         mut scratch = zeros(product_size)?
         mut folded = zeros(cyclic)?
-        mut transform_scratch = zeros(5 * reciprocal.transform_scratch_size())?
+        (scalar_size, vector_size) = reciprocal.transform_scratch_sizes()
+        mut transform_scratch = zeros(5 * scalar_size)?
+        mut vector_scratch = vector_buffer(vector_size)?
         while high > 0:
             k = width if width < high else high
             if k < RECIPROCAL_TAIL_LIMBS or n + k <= cyclic:
@@ -2218,16 +2261,19 @@ def divide_reciprocal_digits(u: &mut [u64], v: &[u64], q: &mut [u64], inverse: u
             offset = high - k
             top = &u[high + n - k:high + n]
             product = &mut scratch[:2 * k]
-            reciprocal.estimate_product(top, product, &mut transform_scratch)?
+            reciprocal.estimate_product(top, product, &mut transform_scratch, &mut vector_scratch)?
             quotient = &mut q[offset:high]
             copy_words(top, quotient)
             drop(add_division_words(quotient, &product[k:]))
             correction = &mut scratch[:cyclic]
-            if k <= cyclic:
-                reciprocal.correction.multiply(quotient, correction, &mut transform_scratch, True)
+            factor = if k <= cyclic:
+                &quotient[:]
             else:
                 fold_cyclic(quotient, &mut folded)
-                reciprocal.correction.multiply(&folded, correction, &mut transform_scratch, True)
+                &folded[:]
+            if not reciprocal.correction.multiply(factor, correction, &mut transform_scratch, &mut vector_scratch, True):
+                # A native plan can decline if the caller changed rounding mode.
+                multiply_wraparound(v, factor, correction)?
             mut upper = subtract_cyclic_product(&mut u[offset:high + n], v, quotient, correction, &mut folded)?
             row = &mut u[offset:offset + n]
             while upper != 0u64 or compare_division_words(row, v) >= 0:
