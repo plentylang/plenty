@@ -73,6 +73,49 @@ fn database(name: &str) -> (tempfile::TempDir, String) {
     (dir, literal)
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn blob_copy_refusal_preserves_the_row_and_retry_returns_independent_bytes() {
+    let source = program(
+        r#"
+mut db = std.db.sqlite.memory(4096)?
+mut query = db.prepare("SELECT x FROM (SELECT 1 AS n, x'0061ff' AS x UNION ALL SELECT 2, x'ff6200') ORDER BY n")?
+print(query.step()?)?
+print("__test_fail_allocations_after_0__")?
+failed = query.blob(0)
+print("__test_restore_allocations__")?
+report(failed)?
+first = query.blob(0)?
+print(query.step()?)?
+second = query.blob(0)?
+print(query.step()?, first == std.bytes.from_bytes(b"\x00a\xff")?, second == std.bytes.from_bytes(b"\xffb\x00")?)?
+"#,
+    );
+    for optimize in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        let executable = dir.path().join("program");
+        std::fs::write(&path, &source).unwrap();
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &executable,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                test_hooks: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = std::process::Command::new(executable).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "True\n__test_fail_allocations_after_0__\n__test_restore_allocations__\nstd.db.sqlite.DbError.Allocation(AllocError.OutOfMemory)\nTrue\nFalse True True\n"
+        );
+    }
+}
+
 #[test]
 fn values_round_trip_with_their_storage_class() {
     native(

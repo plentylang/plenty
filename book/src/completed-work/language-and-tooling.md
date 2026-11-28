@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### SQLite BLOB retry on the current row
+
+A forced Plenty allocation refusal leaves the current BLOB available for retry. The regression verifies the returned bytes after stepping through a distinct second row to completion.
+
 ### Gzip finish after refused writer growth
 
 A one-byte writer and a provider that refuses growth once exercise partial delivery during gzip finalization. Retrying on the same compressor produces the uninterrupted stream byte for byte.
