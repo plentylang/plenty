@@ -115,11 +115,11 @@ def main() -> Result[(), IoError]:
     mut buf = pool.bytes_with_capacity(2).unwrap()
     buf.extend(b"H:").unwrap()
     mut db = sql.memory(4096).unwrap()
-    mut stmt = db.prepare("SELECT x'0061ff', '', x''").unwrap()
+    mut stmt = db.prepare("SELECT x'0061ff', '', x'', zeroblob(3)").unwrap()
     print(stmt.blob_append(0, &mut buf).is_err(), stmt.step().unwrap())?
     print(stmt.blob_append(1, &mut buf).is_err(), stmt.blob_append(2, &mut buf).is_ok())?
-    print(stmt.blob_append(0, &mut buf).is_err(), buf.len(), buf.capacity())?
-    stmt.blob_append(0, &mut buf).unwrap()
+    print(stmt.blob_append(3, &mut buf).is_err(), buf.len(), buf.capacity())?
+    stmt.blob_append(3, &mut buf).unwrap()
     print(buf.to_list().unwrap())?
     buf.clear()
     stmt.blob_append(0, &mut buf).unwrap()
@@ -146,7 +146,7 @@ def main() -> Result[(), IoError]:
         );
         assert_eq!(
             String::from_utf8_lossy(&run.stdout).trim_end(),
-            "request 1\nrequest 2\nTrue True\nTrue True\nrequest 3\nTrue 2 2\nrequest 4\n[72, 58, 0, 97, 255]\n[0, 97, 255]"
+            "request 1\nrequest 2\nTrue True\nTrue True\nrequest 3\nTrue 2 2\nrequest 4\n[72, 58, 0, 0, 0]\n[0, 97, 255]"
         );
     }
 }
@@ -168,10 +168,14 @@ fn blob_copy_refusal_preserves_the_row_and_retry_returns_independent_bytes() {
 mut db = std.db.sqlite.memory(4096)?
 mut query = db.prepare("SELECT x FROM (SELECT 1 AS n, x'0061ff' AS x UNION ALL SELECT 2, x'ff6200') ORDER BY n")?
 print(query.step()?)?
+mut out = std.bytes.with_capacity(4)?
+out.push(72u8)?
 print("__test_fail_allocations_after_0__")?
+appended = query.blob_append(0, &mut out)
 failed = query.blob(0)
 print("__test_restore_allocations__")?
 report(failed)?
+print(appended.is_ok(), out.to_list()?)?
 first = query.blob(0)?
 print(query.step()?)?
 second = query.blob(0)?
@@ -198,7 +202,7 @@ print(query.step()?, first == std.bytes.from_bytes(b"\x00a\xff")?, second == std
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "True\n__test_fail_allocations_after_0__\n__test_restore_allocations__\nstd.db.sqlite.DbError.Allocation(AllocError.OutOfMemory)\nTrue\nFalse True True\n"
+            "True\n__test_fail_allocations_after_0__\n__test_restore_allocations__\nstd.db.sqlite.DbError.Allocation(AllocError.OutOfMemory)\nTrue [72, 0, 97, 255]\nTrue\nFalse True True\n"
         );
     }
 }

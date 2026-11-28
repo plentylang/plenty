@@ -368,8 +368,6 @@ pub class Statement:
             case _:
                 return Err(DbError.TypeMismatch(found))
         count = __sqlite_blob_length(self._handle, column)
-        if count < 0:
-            return Err(DbError.Allocation(AllocError.OutOfMemory))
         if count == 0:
             return Ok(())
         start = out.len()

@@ -831,20 +831,16 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                 let column = column(stmt, b);
                 let db = sqlite3_db_handle(stmt);
                 locked(db, || {
-                    // Materialize a zeroblob before measuring it. SQLite can
-                    // return NULL for either an empty blob or an allocation failure.
+                    // The caller checked the BLOB storage class. SQLite can
+                    // measure a zeroblob without materializing its contents.
+                    if op == 683 {
+                        return i64::from(sqlite3_column_bytes(stmt, column));
+                    }
                     let data = sqlite3_column_blob(stmt, column).cast::<u8>();
                     if data.is_null() && sqlite3_errcode(db) == NOMEM {
-                        return if op == 683 {
-                            -(NOMEM as i64)
-                        } else {
-                            NOMEM as i64
-                        };
+                        return i64::from(NOMEM);
                     }
                     let length = sqlite3_column_bytes(stmt, column) as usize;
-                    if op == 683 {
-                        return length as i64;
-                    }
                     let target = (*(c as *mut Storage)).as_mut_slice();
                     let suffix = target
                         .get_mut(d as usize..)
