@@ -35,6 +35,29 @@ scope decision, not a second task list.
 
 Remaining breadth is **B38** in the [backlog](../backlog.md).
 
+### Bounded decimal core prototype (issue #1020)
+
+The [decimal proposal](../proposals/decimal.md) now has a runnable Plenty-only
+prototype in `experiments/packages/decimal/`. It stores up to 38 digits and
+0–38 fractional places in a copyable value. Parsing, exact arithmetic,
+comparison, explicit rounding, division and integer and binary64 conversions
+use fixed stack storage. The consumer can print the preserved scale through
+the standard formatter.
+
+The verifier runs generated CPython decimal comparisons and reads compatible
+General Decimal Arithmetic and libmpdec cases from local source trees. It
+checked **22,350 cases in each profile**, including 7,651 vectors from CPython
+and 184 supplied with libmpdec 4.0.1. A second seed checked 14,519 more generated
+cases per profile. The package tests also run the numerical core with further
+allocations refused.
+
+The prototype uses explicit `Result` overflow, a named numeric comparison and
+a validated divisor owner. The compiler rejects structural equality for
+`Decimal` and values containing it, including equality-based searches.
+[B86](../backlog.md) retains compiler integration for arithmetic traps and
+`checked:` and for `NonZero[Decimal]`. Formatter specs, decimal keys and
+data-format integration have separate gates.
+
 ### Bigint scratch and limb costs (issue #987)
 
 Karatsuba now borrows operand limbs and combines its three products directly

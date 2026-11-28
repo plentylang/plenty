@@ -848,6 +848,7 @@ impl Lower<'_> {
             return Err(at.error(format!("cannot compare {a} with {b}")));
         }
         let facts = element.facts();
+        Self::check_equality_opt_out(element, facts, at)?;
         if facts.closure
             || facts.concurrent_handle
             || facts.shared

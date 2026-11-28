@@ -2596,6 +2596,15 @@ impl Lower<'_> {
             Some(ty.clone())
         })
     }
+    fn check_equality_opt_out(ty: &Ty, facts: crate::type_facts::Facts, at: &Token) -> Result<()> {
+        if facts.no_equality {
+            return Err(at.error(format!(
+                "automatic equality is disabled for {ty}; compare values explicitly, for example with `compare()`"
+            )));
+        }
+        Ok(())
+    }
+
     /// Rejects element types whose values have no automatic equality, for
     /// membership and the search methods of lists and slice views.
     pub(super) fn membership_equality(element: &Ty, at: &Token) -> Result<()> {
@@ -2603,6 +2612,7 @@ impl Lower<'_> {
             return Err(at.error("automatic equality is not supported for recursive data; search using selected fields"));
         }
         let facts = element.facts();
+        Self::check_equality_opt_out(element, facts, at)?;
         if facts.closure {
             return Err(at.error("values containing closures do not support membership equality"));
         }

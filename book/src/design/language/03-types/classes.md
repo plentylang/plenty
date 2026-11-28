@@ -69,7 +69,8 @@ such as `__add__` and `__neg__`, compiled as direct method calls. Any other
 special methods such as `__str__` and `__len__` cannot be silently ignored.
 
 Class identity is nominal. Structural equality compares fields without calling
-user methods. Printing uses `Point(x=3, y=4)` unless the class defines
+user methods. Classes can [opt out of equality](#opting-out-of-equality).
+Printing uses `Point(x=3, y=4)` unless the class defines
 [`display` or `debug`](../../facilities/01-builtins/formatting.md#user-formatting-methods). Comparison and hashing
 hooks such as `__eq__`, `__lt__` and `__hash__` are rejected; see
 [equality, ordering and hashing](../04-expressions/operators.md#equality-ordering-and-hashing).
@@ -100,6 +101,19 @@ owner, at a fixed position. Reading `path.start.x` costs the same as reading a
 field of `path` itself, and moving or returning `path` copies its bytes once,
 with no per-field address work. This is not visible in source: nested fields
 still move, borrow, and run `__del__` as other fields do.
+
+## Opting out of equality
+
+Use `@no_equality` when fieldwise equality would give a misleading answer.
+For example, a decimal can preserve trailing zeroes for display while using
+a method to compare its numeric value. Use that method for comparisons.
+
+A class with this annotation cannot be compared with `==` or `!=`, including
+through structural equality of a containing value. Searches that use automatic
+equality, such as list membership, are rejected for the same reason. The class
+and any containing class, enum, or tuple are ineligible as dictionary keys or
+set elements. The annotation composes with `@copy` and leaves storage and
+formatting alone.
 
 ## Copy classes
 
@@ -164,8 +178,8 @@ Pair[i64](left=1, right=2) Pair[i64](left=1, right=2) Pair[list[i64]](left=[1], 
 ```
 
 Equality, printing, field access, and matching are unchanged. Classes are
-[collection keys](../../facilities/01-builtins/collections.md) when every field
-is a supported key type. Custom `__del__` cleanup is allowed, including in
+[collection keys](../../facilities/01-builtins/collections.md) when they
+support equality and every field is a supported key type. Custom `__del__` cleanup is allowed, including in
 nested fields; such keys cannot be copied for set algebra or key-view `to_set()`.
 Hashing reads their
 fields structurally, just as equality does. Ordinary instances move into the
@@ -175,10 +189,10 @@ collection; `@copy` instances copy. `__hash__` and `__eq__` hooks are unsupporte
 
 An annotation is `@name` alone on a line directly before a declaration. The
 set is closed and compiler-known; there are no user decorators. The
-annotations are `@copy`, `@newtype`, `@redacted`, `@serial`, `@thread_safe`,
-`@host_callback`, `@thread_movable`, and `@thread_shareable`. `@copy` applies
-to class and enum declarations, including public declarations; `@newtype`
-applies only to classes. `@redacted` also applies to classes and enums. [`@serial`](../../stdlib/serial-derive.md)
+annotations are `@copy`, `@newtype`, `@no_equality`, `@redacted`, `@serial`,
+`@thread_safe`, `@host_callback`, `@thread_movable`, and `@thread_shareable`.
+`@copy` and `@redacted` apply to classes and enums. `@newtype` and
+`@no_equality` apply to classes. These annotations also apply to public declarations. [`@serial`](../../stdlib/serial-derive.md)
 applies to classes and enums and generates missing format-neutral codec hooks.
 Inside such a type, `@serial.name("wire")` above a field or variant is the one
 member annotation; it sets the member's

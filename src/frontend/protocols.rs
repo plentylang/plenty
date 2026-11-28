@@ -438,6 +438,7 @@ fn placeholder(name: &str) -> Ty {
         copy: false,
         forwards_operators: false,
         redacted: false,
+        no_equality: false,
         quantity: None,
         bounds: None,
         bytes: std::sync::OnceLock::new(),
