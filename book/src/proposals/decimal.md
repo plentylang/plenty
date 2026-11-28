@@ -126,10 +126,10 @@ word below 10<sup>19</sup>"; aligning scales, rounding at a digit, and parsing
 and printing split at word boundaries with powers of ten that fit one word.
 libmpdec multiplies words with a double-word product (`_mpd_mul_words` in
 `typearith.h`: `__uint128_t` or x86-64 `mulq`); `u64.widening_mul` is the
-Plenty equivalent. Reducing a product by the constant 10<sup>19</sup> is a
-multiply by a precomputed reciprocal, so the same primitive serves; the
-prototype should confirm that before choosing between base 10<sup>19</sup> and
-binary words. This is an implementation choice, not part of the API.
+Plenty equivalent. A double-word implementation can also use it to reduce a
+product modulo 10<sup>19</sup> by multiplying by a precomputed reciprocal.
+The prototype stores base-10<sup>19</sup> words and uses base-10<sup>9</sup>
+scratch limbs so that individual products and carries fit in `u64`.
 
 ### Scale, equality and hashing
 
@@ -384,7 +384,7 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 
 | Need | Today | Consequence |
 |---|---|---|
-| 128-bit coefficient | No `u128`/`i128`; `u64` has wrapping and checked operations but no high product | Two `u64` words; add `u64.widening_mul` (Cranelift `umulhi`, available on x86-64 and AArch64 in the pinned 0.137) |
+| 128-bit coefficient | [`u64.widening_mul`](../design/language/03-types/numbers.md) already returns the exact product as `(low, high)` | Two `u64` words provide the required width |
 | Arithmetic operators | [Operator hooks](../design/language/04-expressions/operators.md) as in `std.complex` | `+ - *` and unary `-` |
 | `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding; hooks keep trapping; std cannot raise the arithmetic trap | `@arithmetic` methods and hooks, `std` only |
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
@@ -392,10 +392,6 @@ library types (stage 3), the reference must warn against specs on `Decimal`.
 | Non-zero divisor | `NonZero[T]` for integer `T` only | `ZeroTest` bound, `std` classes only |
 | Literals and constants | `const` accepts only scalars, `str`, `bytes` | `Decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
 | Format specs | Applied to display text | `quantize` then display; later a spec hook |
-
-Decimal needs `widening_mul` on its own account: every product of two
-coefficients, and the 256-by-128-bit division behind `div` and `quantize`, is
-built from 64×64→128-bit products.
 
 ## API sketch
 
@@ -521,8 +517,6 @@ per-target builds and MSVC configuration.
 ## Staged plan
 
 1. **Prerequisites.**
-   - `u64.widening_mul(other) -> (u64, u64)` (high, low), lowered to
-     `umulhi` and `imul`. Check the generated code before timing.
    - `@arithmetic` methods and operator hooks, `std` only
      ([gap](#gap-library-types-in-the-trap-rules)), with tests on a small
      test-only class: trap position and caller note, `TrapKind.Arithmetic`,
