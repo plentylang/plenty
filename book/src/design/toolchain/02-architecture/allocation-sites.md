@@ -30,6 +30,14 @@ to append to the destination. Only a successful append advances the buffered
 cursor. A retry can therefore finish the record without reading the inner stream
 again, even if that stream has already advanced past the delimiter.
 
+## SQLite BLOB result copies
+
+[`Statement.blob`](../../stdlib/sqlite.md) reads the current SQLite column and
+copies its bytes into a new ordinary Plenty owner. In
+`plenty-runtime/src/aggregates/sqlite.rs` the column read and `from_slice` copy
+run under the connection lock; neither advances the statement. Refusing this
+result allocation tests Plenty storage, not SQLite's C-allocated workspace.
+
 ## Streaming gzip into an existing buffer
 
 [`Decompressor.read`](../../stdlib/compress.md) overwrites the caller's range;

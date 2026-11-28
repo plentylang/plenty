@@ -258,6 +258,10 @@ module. Given a handle not made by it, they stop the program with
 | `bind_*`, `step`, `reset`, `kind`, `integer`, `real` | Nothing in the runtime; SQLite copies bound text and blobs |
 | `text`, `blob`, `column_name` | The returned value |
 
+If `blob(column)` cannot allocate the returned `Bytes`, the statement stays on
+the current row. Retry `blob(column)` without calling `step` or `reset`. On
+success the bytes are an independent copy and remain valid after `step`.
+
 SQLite allocates through the C allocator, outside Plenty's allocation
 accounting and failure injection; its own allocation failures are reported
 as `Allocation`.

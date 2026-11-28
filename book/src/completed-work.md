@@ -7,6 +7,7 @@ Delivery history and retired backlog entries live here, separate from the
 - [Bounded decimal core prototype](completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020).
 - [Buffered delimiter reads after refused growth](completed-work/language-and-tooling.md#buffered-delimiter-reads-after-refused-growth).
 - [Bounded reads into selected storage](completed-work/language-and-tooling.md#bounded-reads-into-selected-storage).
+- [SQLite BLOB retry on the current row](completed-work/language-and-tooling.md#sqlite-blob-retry-on-the-current-row).
 - [Gzip finish after refused writer growth](completed-work/language-and-tooling.md#gzip-finish-after-refused-writer-growth).
 - [Streaming gzip destination storage](completed-work/language-and-tooling.md#streaming-gzip-destination-storage).
 - [JSON reader refill at the input limit](completed-work/language-and-tooling.md#json-reader-refill-at-the-input-limit).
