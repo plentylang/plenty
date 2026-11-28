@@ -54,6 +54,15 @@ including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
 scaled zero divisors. [B86](../backlog.md) tracks the remaining decimal integration.
 
+### Decimal JSON and CSV interchange (issue #1028)
+
+JSON's typed decimal APIs read the original number token and write an unquoted
+number at the stored scale. The CSV reader and writer expose typed decimal
+fields, use the configured dialect and limits, and report a positioned parse
+cause for malformed fields. Tests exercise both compiler profiles, maximum
+precision and scale, exponents, short reads, quoting, limits, and invalid
+input. The ordinary JSON tree and float codecs keep their existing types.
+
 ### Decimal dataframe columns (issue #1027)
 
 The optional Polars engine exposes [Decimal128 columns](../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)

@@ -36,87 +36,87 @@ Each section's lines in this file, so one module can be read alone.
 - [`std.cli.progress`](#stdcliprogress): 707-731
 - [`std.collections`](#stdcollections): 733-760
 - [`std.complex`](#stdcomplex): 762-788
-- [`std.decimal`](#stddecimal): 790-828
-- [`std.compress`](#stdcompress): 830-860
-- [`std.concurrent`](#stdconcurrent): 862-866
-- [`std.crypto`](#stdcrypto): 868-949
-- [`std.csv`](#stdcsv): 951-1014
-- [`std.dataframe`](#stddataframe): 1016-1220
-- [`std.db.kv`](#stddbkv): 1222-1254
-- [`std.db.sqlite.rows`](#stddbsqliterows): 1256-1285
-- [`std.db.sqlite`](#stddbsqlite): 1287-1353
-- [`std.deque`](#stddeque): 1355-1369
-- [`std.experimental.alloc`](#stdexperimentalalloc): 1371-1417
-- [`std.diff`](#stddiff): 1419-1448
-- [`std.encoding`](#stdencoding): 1450-1519
-- [`std.env`](#stdenv): 1521-1535
-- [`std.error`](#stderror): 1537-1558
-- [`std.fmt`](#stdfmt): 1560-1631
-- [`std.fs`](#stdfs): 1633-1734
-- [`std.fs.dirs`](#stdfsdirs): 1736-1746
-- [`std.fs.lock`](#stdfslock): 1748-1763
-- [`std.fs.watch`](#stdfswatch): 1765-1800
-- [`std.graph`](#stdgraph): 1802-1890
-- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1892-1918
-- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1920-1926
-- [`std.gui.retained.iced`](#stdguiretainediced): 1928-1978
-- [`std.http`](#stdhttp): 1980-2051
-- [`std.http.decoder`](#stdhttpdecoder): 2053-2070
-- [`std.http.body`](#stdhttpbody): 2072-2107
-- [`std.http.client`](#stdhttpclient): 2109-2219
-- [`std.http.cookie`](#stdhttpcookie): 2221-2253
-- [`std.http.files`](#stdhttpfiles): 2255-2268
-- [`std.http.https`](#stdhttphttps): 2270-2284
-- [`std.http.proxy`](#stdhttpproxy): 2286-2307
-- [`std.http.server`](#stdhttpserver): 2309-2410
-- [`std.http.sse`](#stdhttpsse): 2412-2431
-- [`std.http.tls`](#stdhttptls): 2433-2450
-- [`std.http.typed`](#stdhttptyped): 2452-2485
-- [`std.http.websocket`](#stdhttpwebsocket): 2487-2522
-- [`std.http.wss`](#stdhttpwss): 2524-2530
-- [`std.image`](#stdimage): 2532-2578
-- [`std.io`](#stdio): 2580-2686
-- [`std.io.typed`](#stdiotyped): 2688-2726
-- [`std.serial`](#stdserial): 2728-2794
-- [`std.json`](#stdjson): 2796-2948
-- [`std.jwt`](#stdjwt): 2950-2997
-- [`std.log`](#stdlog): 2999-3066
-- [`std.markdown`](#stdmarkdown): 3068-3102
-- [`std.template`](#stdtemplate): 3104-3141
-- [`std.math`](#stdmath): 3143-3214
-- [`std.mime`](#stdmime): 3216-3242
-- [`std.net`](#stdnet): 3244-3326
-- [`std.path`](#stdpath): 3328-3345
-- [`std.process`](#stdprocess): 3347-3406
-- [`std.random`](#stdrandom): 3408-3429
-- [`std.ready`](#stdready): 3431-3462
-- [`std.regex`](#stdregex): 3464-3517
-- [`std.report`](#stdreport): 3519-3530
-- [`std.secrets`](#stdsecrets): 3532-3558
-- [`std.shlex`](#stdshlex): 3560-3569
-- [`std.sketch`](#stdsketch): 3571-3609
-- [`std.sketch.xor`](#stdsketchxor): 3611-3622
-- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3624-3639
-- [`std.signal`](#stdsignal): 3641-3658
-- [`std.simd`](#stdsimd): 3660-3819
-- [`std.stat`](#stdstat): 3821-3854
-- [`std.plot`](#stdplot): 3856-3945
-- [`std.linalg`](#stdlinalg): 3947-3988
-- [`std.sync`](#stdsync): 3990-4022
-- [`std.system`](#stdsystem): 4024-4083
-- [`std.tempfile`](#stdtempfile): 4085-4117
-- [`std.test`](#stdtest): 4119-4161
-- [`std.text`](#stdtext): 4163-4206
-- [`std.thread`](#stdthread): 4208-4212
-- [`std.time`](#stdtime): 4214-4258
-- [`std.tls`](#stdtls): 4260-4342
-- [`std.toml`](#stdtoml): 4344-4443
-- [`std.unicode`](#stdunicode): 4445-4457
-- [`std.units`](#stdunits): 4459-4696
-- [`std.units.catalogue`](#stdunitscatalogue): 4698-5476
-- [`std.url`](#stdurl): 5478-5506
-- [`std.uuid`](#stduuid): 5508-5531
-- [`std.xml`](#stdxml): 5533-5566
+- [`std.decimal`](#stddecimal): 790-829
+- [`std.compress`](#stdcompress): 831-861
+- [`std.concurrent`](#stdconcurrent): 863-867
+- [`std.crypto`](#stdcrypto): 869-950
+- [`std.csv`](#stdcsv): 952-1017
+- [`std.dataframe`](#stddataframe): 1019-1223
+- [`std.db.kv`](#stddbkv): 1225-1257
+- [`std.db.sqlite.rows`](#stddbsqliterows): 1259-1288
+- [`std.db.sqlite`](#stddbsqlite): 1290-1356
+- [`std.deque`](#stddeque): 1358-1372
+- [`std.experimental.alloc`](#stdexperimentalalloc): 1374-1420
+- [`std.diff`](#stddiff): 1422-1451
+- [`std.encoding`](#stdencoding): 1453-1522
+- [`std.env`](#stdenv): 1524-1538
+- [`std.error`](#stderror): 1540-1561
+- [`std.fmt`](#stdfmt): 1563-1634
+- [`std.fs`](#stdfs): 1636-1737
+- [`std.fs.dirs`](#stdfsdirs): 1739-1749
+- [`std.fs.lock`](#stdfslock): 1751-1766
+- [`std.fs.watch`](#stdfswatch): 1768-1803
+- [`std.graph`](#stdgraph): 1805-1893
+- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1895-1921
+- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1923-1929
+- [`std.gui.retained.iced`](#stdguiretainediced): 1931-1981
+- [`std.http`](#stdhttp): 1983-2054
+- [`std.http.decoder`](#stdhttpdecoder): 2056-2073
+- [`std.http.body`](#stdhttpbody): 2075-2110
+- [`std.http.client`](#stdhttpclient): 2112-2222
+- [`std.http.cookie`](#stdhttpcookie): 2224-2256
+- [`std.http.files`](#stdhttpfiles): 2258-2271
+- [`std.http.https`](#stdhttphttps): 2273-2287
+- [`std.http.proxy`](#stdhttpproxy): 2289-2310
+- [`std.http.server`](#stdhttpserver): 2312-2413
+- [`std.http.sse`](#stdhttpsse): 2415-2434
+- [`std.http.tls`](#stdhttptls): 2436-2453
+- [`std.http.typed`](#stdhttptyped): 2455-2488
+- [`std.http.websocket`](#stdhttpwebsocket): 2490-2525
+- [`std.http.wss`](#stdhttpwss): 2527-2533
+- [`std.image`](#stdimage): 2535-2581
+- [`std.io`](#stdio): 2583-2689
+- [`std.io.typed`](#stdiotyped): 2691-2729
+- [`std.serial`](#stdserial): 2731-2797
+- [`std.json`](#stdjson): 2799-2955
+- [`std.jwt`](#stdjwt): 2957-3004
+- [`std.log`](#stdlog): 3006-3073
+- [`std.markdown`](#stdmarkdown): 3075-3109
+- [`std.template`](#stdtemplate): 3111-3148
+- [`std.math`](#stdmath): 3150-3221
+- [`std.mime`](#stdmime): 3223-3249
+- [`std.net`](#stdnet): 3251-3333
+- [`std.path`](#stdpath): 3335-3352
+- [`std.process`](#stdprocess): 3354-3413
+- [`std.random`](#stdrandom): 3415-3436
+- [`std.ready`](#stdready): 3438-3469
+- [`std.regex`](#stdregex): 3471-3524
+- [`std.report`](#stdreport): 3526-3537
+- [`std.secrets`](#stdsecrets): 3539-3565
+- [`std.shlex`](#stdshlex): 3567-3576
+- [`std.sketch`](#stdsketch): 3578-3616
+- [`std.sketch.xor`](#stdsketchxor): 3618-3629
+- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3631-3646
+- [`std.signal`](#stdsignal): 3648-3665
+- [`std.simd`](#stdsimd): 3667-3826
+- [`std.stat`](#stdstat): 3828-3861
+- [`std.plot`](#stdplot): 3863-3952
+- [`std.linalg`](#stdlinalg): 3954-3995
+- [`std.sync`](#stdsync): 3997-4029
+- [`std.system`](#stdsystem): 4031-4090
+- [`std.tempfile`](#stdtempfile): 4092-4124
+- [`std.test`](#stdtest): 4126-4168
+- [`std.text`](#stdtext): 4170-4213
+- [`std.thread`](#stdthread): 4215-4219
+- [`std.time`](#stdtime): 4221-4265
+- [`std.tls`](#stdtls): 4267-4349
+- [`std.toml`](#stdtoml): 4351-4450
+- [`std.unicode`](#stdunicode): 4452-4464
+- [`std.units`](#stdunits): 4466-4703
+- [`std.units.catalogue`](#stdunitscatalogue): 4705-5483
+- [`std.url`](#stdurl): 5485-5513
+- [`std.uuid`](#stduuid): 5515-5538
+- [`std.xml`](#stdxml): 5540-5573
 
 ## `std.actor`
 
@@ -824,6 +824,7 @@ class Decimal
     def to_units(self, scale: i64) -> Result[(u64, u64, bool), RangeError]
     def to_i64(self, mode: Rounding) -> Result[i64, RangeError]
     def to_f64(self) -> f64
+    def to_string(self) -> Result[str, AllocError]
     def display[W](self, out: &mut Formatter[W]) -> Result[(), FormatError]
 ```
 
@@ -961,7 +962,7 @@ class Position
     line: i64
     offset: i64
 enum CsvError
-    Invalid(Fault, Position) | Rejected(Fault, i64, i64) | Width(i64, i64, i64) | EmptyRecord(i64) | InvalidUtf8(i64, i64) | InvalidDialect | Stopped | Stream(StreamError) | Allocation(AllocError)
+    Invalid(Fault, Position) | Rejected(Fault, i64, i64) | Width(i64, i64, i64) | EmptyRecord(i64) | InvalidUtf8(i64, i64) | InvalidDecimal(i64, i64, ParseError) | InvalidDialect | Stopped | Stream(StreamError) | Allocation(AllocError)
 enum Width
     Any | First | Exactly(i64)
 enum Newline
@@ -989,6 +990,7 @@ class Record
     def bytes(self, index: i64) -> Result[Bytes, CsvError]
     def append_to(self, index: i64, out: &mut Bytes) -> Result[(), CsvError]
     def text(self, index: i64) -> Result[str, CsvError]
+    def decimal(self, index: i64) -> Result[Decimal, CsvError]
     def texts(self) -> Result[list[str], CsvError]
     def clear(self: &mut Record) -> ()
 def record() -> Result[Record, CsvError]
@@ -1005,6 +1007,7 @@ class Writer[W]
     def pending(self) -> i64
     def field(self: &mut Writer[W], source: &[u8]) -> Result[(), CsvError]
     def text(self: &mut Writer[W], value: &strview) -> Result[(), CsvError]
+    def decimal(self: &mut Writer[W], value: Decimal) -> Result[(), CsvError]
     def discard(self: &mut Writer[W]) -> ()
     def end_record(self: &mut Writer[W]) -> Result[(), CsvError]
     def record(self: &mut Writer[W], record: &Record) -> Result[(), CsvError]
@@ -2846,6 +2849,7 @@ class Encoder
     def integer(self: &mut Encoder, value: i64) -> Result[(), JsonError]
     def unsigned(self: &mut Encoder, value: u64) -> Result[(), JsonError]
     def decimal(self: &mut Encoder, value: f64) -> Result[(), JsonError]
+    def exact_decimal(self: &mut Encoder, value: Decimal) -> Result[(), JsonError]
     def number(self: &mut Encoder, text: &strview) -> Result[(), JsonError]
     def text(self: &mut Encoder, value: &str) -> Result[(), JsonError]
     def field(self: &mut Encoder, name: &str) -> Result[(), JsonError]
@@ -2866,6 +2870,8 @@ class CodecOptions
     limits: Limits
     unknown_fields: std.serial.UnknownFields
 def codec_options() -> CodecOptions
+def parse_decimal(source: &[u8], bounds: &Limits) -> Result[Decimal, JsonError]
+def read_decimal[R: Reader](reader: &mut R, bounds: &Limits) -> Result[Decimal, JsonError]
 class CodecDecoder
     def reject(self, fault: std.serial.Fault) -> JsonError
     def allocation(self, cause: AllocError) -> JsonError
@@ -2874,6 +2880,7 @@ class CodecDecoder
     def integer(self: &mut CodecDecoder) -> Result[i64, JsonError]
     def unsigned(self: &mut CodecDecoder) -> Result[u64, JsonError]
     def decimal(self: &mut CodecDecoder) -> Result[f64, JsonError]
+    def exact_decimal(self: &mut CodecDecoder) -> Result[Decimal, JsonError]
     def variant(self: &mut CodecDecoder) -> Result[(str, bool), JsonError]
     def text(self: &mut CodecDecoder) -> Result[str, JsonError]
     def start_array(self: &mut CodecDecoder) -> Result[(), JsonError]

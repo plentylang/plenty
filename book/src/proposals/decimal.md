@@ -468,11 +468,11 @@ def grand_total(lines: &list[Decimal]) -> Result[Decimal, OverflowError[Decimal]
   Decimal128. [Decimal columns](../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)
   preserve precision and scale in Parquet. Input conversion uses `to_units(s)`
   and rejects values that require rounding. Query arithmetic follows Polars.
-- **JSON**: `Event.Number` already exposes number text
-  ([std.json](../design/stdlib/json.md)); add a decimal reader and writer
-  without going through `f64`.
-- **CSV, SQLite**: parse fields and bind as text. SQLite has no exact decimal
-  storage class; binding through `REAL` would lose digits.
+- **JSON** (issue #1028): [exact number interchange](../design/stdlib/json.md#exact-decimal-numbers)
+  uses the lexer's number text and the decimal's plain display spelling.
+- **CSV** (issue #1028): [typed record fields](../design/stdlib/csv.md#records)
+  parse decimal text, and writers preserve the stored scale.
+- **SQLite**: bind as text. SQLite has no exact decimal storage class.
 
 ## Licences, size and platforms
 
@@ -505,7 +505,7 @@ configuration.
    members. Issue #1025 delivers fixed-point formatting such as
    `{total:.2f}` with half-even rounding.
 4. **Interchange.** Issue #1027 delivers Polars and Parquet decimal columns.
-   JSON number text and CSV helpers are tracked in issue #1028.
+   Issue #1028 delivers JSON number text and CSV field helpers.
 5. **Only on evidence.** A standalone arbitrary-precision decimal design, or a
    fallible libmpdec wrapper for the full GDA operation set; a decimal literal
    suffix (`19.99d`) if `parse` and `of` prove too noisy; `@arithmetic` and
@@ -517,8 +517,7 @@ Decided in review (2026-10-31):
 
 1. **Scale.** Kept, as in Python. The 2026-11-28 follow-up chose
    `compare()` for numeric equality and ordering across scales, with compiler
-   rejection of `==` and `!=`. A future key projection would hash the
-   normalized value.
+   rejection of `==` and `!=`. Dictionary and set keys hash the normalized value.
 2. **Digit limit.** 38 digits.
 3. **Rounding mode.** Always explicit, including `from_f64` and `div_rem`.
 4. **Multiply primitive.** The core uses base-10<sup>9</sup> scratch limbs

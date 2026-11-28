@@ -3,6 +3,7 @@
 # finite subset of Mike Cowlishaw's General Decimal Arithmetic specification.
 # libmpdec's coefficient/scale representation and its exact-remainder rounding
 # are references. This implementation uses independent fixed-size arithmetic.
+import std.fmt as fmt
 from std.fmt import Formatter, FormatError
 
 const RADIX: u64 = 1000000000u64
@@ -584,6 +585,10 @@ pub class Decimal:
                 for _ in range(52 - exponent):
                     value *= 0.5
             -value if self._negative else value
+
+    pub def to_string(self) -> Result[str, AllocError]:
+        # At most 38 fractional digits, a leading zero, a decimal point and a sign.
+        fmt.allocation_only(fmt.to_string(&self, 41, 1))
 
     pub def display[W](self, out: &mut Formatter[W]) -> Result[(), FormatError]:
         if self._negative:

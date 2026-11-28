@@ -96,7 +96,8 @@ program.
 | `Rejected(Fault, record, field)` | A writer refused a field that exceeds a limit |
 | `Width(record, expected, found)` | A record's field count breaks the width policy |
 | `EmptyRecord(record)` | A writer was asked to end a record with no fields |
-| `InvalidUtf8(record, field)` | `Record.text` found bytes that are not UTF-8 |
+| `InvalidUtf8(record, field)` | A text or decimal field contains invalid UTF-8 |
+| `InvalidDecimal(record, field, cause)` | `Record.decimal` found invalid syntax or an out-of-range decimal. `cause` is the `ParseError`. |
 | `InvalidDialect` | The dialect breaks the rules above |
 | `Stopped` | The reader already failed |
 | `Stream(StreamError)` | The inner stream failed |
@@ -176,6 +177,7 @@ of field ends. A reader overwrites it, keeping its capacity.
 | `number()` | `i64` | The record's number from one; zero before the first read |
 | `line()` | `i64` | The line on which the record started |
 | `text(index)` | `Result[str, CsvError]` | An owned copy of one field, validated as UTF-8 |
+| `decimal(index)` | `Result[Decimal, CsvError]` | Read one UTF-8 field as an exact decimal |
 | `texts()` | `Result[list[str], CsvError]` | An owned list of every field as text |
 | `bytes(index)` | `Result[Bytes, CsvError]` | An owned copy of one field |
 | `append_to(index, out: &mut Bytes)` | `Result[(), CsvError]` | Append one field to the caller's buffer |
@@ -185,7 +187,10 @@ of field ends. A reader overwrites it, keeping its capacity.
 
 An index outside `0 <= index < len()` traps before reading or appending.
 The message names `Record.start` or `Record.stop` and `index outside record`;
-`bytes`, `text`, and `append_to` validate through those position methods.
+`bytes`, `text`, `decimal`, and `append_to` validate through those position methods.
+`decimal` uses [`std.decimal.parse`](decimal.md) on the owned field text,
+including its whitespace, optional exponent, and range rules. Its parse
+error gives the one-based record number and zero-based field index.
 
 `data()` is the borrowed view. It and the offsets describe the current
 contents only. `Reader.read` needs `&mut Record`, so the compiler rejects a
@@ -206,6 +211,7 @@ survives any number of reads.
 |---|---|---|
 | `field(source: &[u8])` | `Result[(), CsvError]` | Add `source` as the next field |
 | `text(value: &strview)` | `Result[(), CsvError]` | Add the UTF-8 bytes of `value` as the next field |
+| `decimal(value: Decimal)` | `Result[(), CsvError]` | Add the exact decimal spelling at its stored scale |
 | `end_record()` | `Result[(), CsvError]` | Finish the record in progress and deliver it |
 | `record(record: &Record)` | `Result[(), CsvError]` | Add every field of `record`, then end the record |
 | `texts(fields: &list[str])` | `Result[(), CsvError]` | Add every text, then end the record |
@@ -218,10 +224,13 @@ A record in progress lives in the writer's buffer and reaches the stream only
 at `end_record`, as one run of writes that retries `Interrupted` and short
 counts. A record with one empty field is written as two quote bytes, so that
 it is not an empty line. `end_record` with no fields is `EmptyRecord`.
+`Writer.decimal` renders a copy of the value to plain text, then applies the
+same quoting and field limits as `text`. Decimal output uses an ASCII decimal
+point and preserves trailing zeroes.
 
 Failures leave a defined state:
 
-- `Rejected` and `Allocation` from `field` or `text` add
+- `Rejected` and `Allocation` from `field`, `text`, or `decimal` add
   nothing; the record in progress keeps its earlier fields.
 - `Width` from `end_record` discards the record in progress. Nothing of it
   was written. With `Width.First`, the first finished record sets the count.
@@ -232,7 +241,7 @@ Failures leave a defined state:
   `Stream` error still leaves the finished record held.
 
 Position exhaustion is distinct from that ordinary transport retry: after
-record `i64.MAX` is finished, `field`, `text` and `end_record` reject an
+record `i64.MAX` is finished, `field`, `text`, `decimal`, and `end_record` reject an
 unrepresentable next record as `Stream(StreamError.OutOfRange)` **before**
 encoding or implicitly draining any pending output. Already-finished pending
 bytes and their count remain intact; explicit `flush` still delivers them.
