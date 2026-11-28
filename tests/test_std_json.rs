@@ -873,6 +873,59 @@ true True
     );
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn read_event_checks_window_growth_before_reading_and_probes_past_the_limit() {
+    let source = format!(
+        r#"{HEADER}
+pub class Probe:
+    inner: Trickle
+    calls: i64
+    room: i64
+
+    pub def read(self: &mut Probe, buffer: &mut Bytes, start: i64, stop: i64) -> Result[i64, StreamError]:
+        unchecked:
+            self.calls += 1
+            self.room = stop - start
+        self.inner.read(buffer, start, stop)
+
+def report(result: Result[Event, JsonError], reader: &Probe) -> Result[(), AllocError | IoError]:
+    match result:
+        case Err(error):
+            print(placed(&error)?, reader.calls, reader.inner.at, reader.room)?
+        case Ok(event):
+            print(str.repr(&event)?, reader.calls, reader.inner.at, reader.room)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError | std.bytes.BytesError | JsonError]:
+    mut bounds = std.json.limits()
+    bounds.max_input = 2
+    mut reader = Probe(Trickle(std.bytes.from_text("[]")?, 0, 2), 0, 0)
+    mut dec = std.json.decoder(&bounds)?
+    print("__test_fail_allocations_after_0__")?
+    failed = std.json.read_event(&mut dec, &mut reader)
+    print("__test_restore_allocations__")?
+    report(failed, &reader)?
+    for input in ["[]", "[]xy"]?:
+        mut stream = Probe(Trickle(std.bytes.from_text(input)?, 0, 2), 0, 0)
+        mut decoder = std.json.decoder(&bounds)?
+        for _ in range(3):
+            event = std.json.read_event(&mut decoder, &mut stream)
+            report(event, &stream)?
+        if stream.inner.at > 2:
+            again = std.json.read_event(&mut decoder, &mut stream)
+            report(again, &stream)?
+    Ok(())
+"#
+    );
+    for optimize in [false, true] {
+        assert_eq!(
+            output_with_optimization(&source, optimize),
+            "Allocation(AllocError.OutOfMemory) 0 1 1 0 0 0\nStartArray 1 2 3\nEndArray 1 2 3\nEnd 2 2 1\nStartArray 1 2 3\nEndArray 1 2 3\nInputTooLarge 2 0 0 2 3 1\nInvalidState 2 1 3 2 3 1"
+        );
+    }
+}
+
 #[test]
 fn decoder_plain_runs_stop_at_controls_escapes_and_utf8() {
     let mut body = String::from("bounds = std.json.limits()\n");
