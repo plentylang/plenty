@@ -688,6 +688,43 @@ mod tests {
     }
 
     #[test]
+    fn selected_sqlite_text_and_handle_release_require_system_only_for_a_known_budget() {
+        use crate::collection_opcodes::{ALLOCATOR_RELEASE, ALLOCATOR_SQLITE_TEXT};
+        use crate::foreign::{Declaration, Intrinsic, Target};
+
+        let functions = HashMap::default();
+        let targets = HashMap::default();
+        for opcode in [ALLOCATOR_SQLITE_TEXT, ALLOCATOR_RELEASE] {
+            // Exercise the intrinsic alone, without a rejection bridge that
+            // could independently make the checked segment unbudgetable.
+            let op = Op::ForeignCall {
+                declaration: Declaration {
+                    target: Target::Intrinsic(Arc::new(Intrinsic::Allocator {
+                        opcode,
+                        descriptor: None,
+                    })),
+                    arguments: vec![],
+                    thread_safe: true,
+                    host_callback: false,
+                },
+                sig: Arc::new(FnSig {
+                    inputs: vec![],
+                    outputs: vec![],
+                }),
+            };
+            for system_only in [false, true] {
+                let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+                graph.system_provider_only = system_only;
+                graph.body(std::slice::from_ref(&op));
+                assert_eq!(
+                    graph.unknown, !system_only,
+                    "opcode {opcode}, system_only={system_only}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn runtime_callback_operations_fail_closed() {
         let functions = HashMap::default();
         let targets = HashMap::default();
