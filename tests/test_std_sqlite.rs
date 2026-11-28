@@ -177,6 +177,44 @@ def main() -> Result[(), IoError | AllocError]:
     }
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_text_reads_without_an_ordinary_result_copy() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+
+pub class Preallocated:
+    blocks: list[alloc.ByteBlock]
+
+    pub def allocate(self: &mut Preallocated, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+
+    pub def release(self: &mut Preallocated, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    blocks = [root.block(&layout)?]?
+    pool = alloc.allocator(&root, Preallocated(blocks)).unwrap()
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'café with milk'")?
+    stmt.step()?
+    print("__test_fail_allocations_after_0__")?
+    selected = stmt.text_in(0, &pool)
+    ordinary = stmt.text(0)
+    print("__test_restore_allocations__")?
+    print(selected?, str.repr(ordinary)?)?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_restore_allocations__\n",
+            "café with milk Result[str, std.db.sqlite.DbError].Err(std.db.sqlite.DbError.Allocation(AllocError.OutOfMemory))\n"
+        ),
+    );
+}
+
 #[test]
 fn ordinary_sqlite_text_does_not_activate_selected_allocator_effects() {
     let source = r#"import std.actor as actors
@@ -191,14 +229,17 @@ def main() -> Result[(), sql.DbError]:
     Ok(())
 "#;
     drop(build(source));
-    let selected = format!(
-        "import std.alloc as alloc\n{}",
-        source.replace(
-            "drop(stmt.text(0)?)",
-            "pool = alloc.system()\n    drop(stmt.text_in(0, &pool)?)"
-        )
-    );
-    assert!(support::check_error(&selected).contains("retained allocator use cannot be combined"));
+    let selected = r#"import std.actor as actors
+import std.alloc as alloc
+import std.db.sqlite as sql
+
+def read(stmt: &sql.Statement, pool: &alloc.Allocator) -> ():
+    drop(stmt.text_in(0, pool))
+
+def main() -> ():
+    drop(actors.heaps_live())
+"#;
+    assert!(support::check_error(selected).contains("retained allocator use cannot be combined"));
 }
 
 #[test]
