@@ -60,7 +60,7 @@ def main() -> Result[(), IoError | ParseError | OverflowError[i64]]:
 
 - Bindings are immutable; `mut` declares a mutable one, once.
 - There is no `int`: unsuffixed integers are `i64`, floats `f64`. Suffixes:
-  `7u8`, `1.5f32`. Integers may be hexadecimal, octal, or binary (`0xFFu8`,
+  `7u8`, `1.5f32`, `19.99d` (exact [decimal](../stdlib/decimal.md)). Integers may be hexadecimal, octal, or binary (`0xFFu8`,
   `0o755`, `0b1010`) and use `_` separators (`1_000_000`).
 - Types never widen implicitly; cast with `f64(n)`, `u8(n)` (traps if out of
   range), `T.try_from(n)` (also for floats), or `T.wrapping_from(n)`. `T.parse(text)` returns

@@ -1115,6 +1115,7 @@ fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String
         }
         Expression::ClassNew(_)
         | Expression::Type(_)
+        | Expression::Decimal(_)
         | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)

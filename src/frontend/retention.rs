@@ -353,6 +353,7 @@ fn names_in_expr(e: &Expr, each: &mut impl FnMut(&str)) {
             }
         }
         Expression::Type(_)
+        | Expression::Decimal(_)
         | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)

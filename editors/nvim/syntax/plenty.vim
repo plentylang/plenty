@@ -22,9 +22,9 @@ syntax match plentyAnnotation /^\s*\zs@[A-Za-z_][A-Za-z_0-9]*/
 
 " A leading sign is an operator; suffixes belong to the literal.
 syntax match plentyNumber /\<\d[0-9_]*\%([iu]\%(8\|16\|32\|64\)\)\?\>/
-syntax match plentyFloat /\<\d[0-9_]*\%([eE][+-]\?[0-9_]\+\)\%(f32\|f64\)\?\>/
-syntax match plentyFloat /\<\d[0-9_]*\%(f32\|f64\)\>/
-syntax match plentyFloat /\%([A-Za-z_0-9]\)\@<!\%(\d[0-9_]*\.[0-9_]*\|\.\d[0-9_]*\)\%([eE][+-]\?[0-9_]\+\)\?\%(f32\|f64\)\?/
+syntax match plentyFloat /\<\d[0-9_]*\%([eE][+-]\?[0-9_]\+\)\%(f32\|f64\|d\)\?\>/
+syntax match plentyFloat /\<\d[0-9_]*\%(f32\|f64\|d\)\>/
+syntax match plentyFloat /\%([A-Za-z_0-9]\)\@<!\%(\d[0-9_]*\.[0-9_]*\|\.\d[0-9_]*\)\%([eE][+-]\?[0-9_]\+\)\?\%(f32\|f64\|d\)\?/
 " Hexadecimal, octal, and binary forms are always integers.
 syntax match plentyNumber /\<0[xX][0-9A-Fa-f_]\+\%([iu]\%(8\|16\|32\|64\)\)\?\>/
 syntax match plentyNumber /\<0[oO][0-7_]\+\%([iu]\%(8\|16\|32\|64\)\)\?\>/

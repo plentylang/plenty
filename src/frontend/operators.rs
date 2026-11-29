@@ -488,6 +488,7 @@ impl Lower<'_> {
             Expression::Text(_) => Some(Ty::Str),
             Expression::Bytes(_) => Some(Ty::ByteStr),
             Expression::Bool(_) => Some(Ty::Bool),
+            Expression::Decimal(_) => self.aliases.data.lookup(crate::record::DECIMAL_CLASS),
             Expression::Number(n) => self.number(n, false, &e.at, &mut Vec::new()).ok(),
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => self.operator_hint(inner),
             Expression::Unary(op, inner)

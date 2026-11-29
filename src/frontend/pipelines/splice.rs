@@ -145,6 +145,7 @@ fn plain(e: &Expr, bound: &HashSet<String>, enclosing: &HashMap<String, Local>) 
             })
         }
         Expression::Type(_)
+        | Expression::Decimal(_)
         | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)

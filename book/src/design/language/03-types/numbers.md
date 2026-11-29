@@ -6,6 +6,12 @@ Unsuffixed integers default to `i64`; decimal or exponent literals default to
 `f64`. Width suffixes include `7u8`, `1f32`, `1.5f32`, and `1e-3f64`. Decimal forms
 such as `.5` and `1.` are accepted. Literals must fit their selected width.
 
+A lowercase `d` suffix constructs an exact [`std.decimal.Decimal`](../../stdlib/decimal.md).
+For example, `19.990d` keeps all three fractional places, `.5d` is one half,
+and `1.20e1d` is `12.0`. The compiler checks the coefficient (up to 38
+digits) and the scale (0 through 38) at the literal. A literal needs no import.
+Import `Decimal` to use its name in a type annotation.
+
 Integer literals may also be hexadecimal (`0x1F1E6`), octal (`0o755`), or
 binary (`0b1010`). The prefix letter and hexadecimal digits may be either case.
 These forms are always integers: they take the integer suffixes and range

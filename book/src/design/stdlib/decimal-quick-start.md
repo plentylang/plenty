@@ -37,7 +37,8 @@ you choose. Parsing the original text keeps the digits the customer supplied.
 
 ## Decide when to round a charge
 
-For a price supplied in integer cents, `decimal.of(215, 2)` gives 2.15.
+Write a price known in source as `2.15d`. For a price supplied in integer
+cents, `decimal.of(cents, 2)` uses the same scale.
 At that price per kilogram, a 1.50 kg parcel costs exactly 3.2250. Suppose
 the billing policy rounds ties to the nearest even cent. Use `quantize` to
 produce the amount you will charge.
@@ -49,7 +50,7 @@ from std.fmt import FormatError
 
 def main() -> Result[(), ParseError | IoError | AllocError | FormatError]:
     weight = decimal.parse("1.50")?
-    price_per_kg = decimal.of(215, 2)
+    price_per_kg = 2.15d
     charge = weight * price_per_kg
     bill = charge.quantize(2, Rounding.HalfEven)
     print(f"Calculated {charge}, billed {bill:.2f}"?)?
@@ -79,7 +80,7 @@ from std.decimal import Rounding
 from std.fmt import FormatError
 
 def main() -> Result[(), AllocError | FormatError | IoError]:
-    bill = decimal.of(322, 2)
+    bill = 3.22d
     customers = decimal.nonzero_int(3)
     print(bill.div(&customers, 2, Rounding.HalfEven))?
     for payment in &bill.allocate(3)?:

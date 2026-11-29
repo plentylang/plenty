@@ -36,7 +36,7 @@
     ];
 
     const IDENT = "[A-Za-z_][A-Za-z0-9_]*";
-    const SUFFIX = "(?:[iu](?:8|16|32|64)|f32|f64)";
+    const SUFFIX = "(?:[iu](?:8|16|32|64)|f32|f64|d)";
 
     function plenty(hljs) {
         const keywords = {

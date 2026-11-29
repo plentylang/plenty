@@ -3001,6 +3001,7 @@ fn positional_protocol_methods(body: &[Stmt]) -> Result<()> {
             Expression::GenericValue(..)
             | Expression::ClassNew(..)
             | Expression::Type(..)
+            | Expression::Decimal(_)
             | Expression::Number(..)
             | Expression::Text(..)
             | Expression::Bytes(..)
@@ -3245,7 +3246,8 @@ pub(super) fn substitute_expr(e: &mut Expr, substitutions: &Substitution) -> Res
                 };
             }
         }
-        Expression::Number(_)
+        Expression::Decimal(_)
+        | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)
         | Expression::Bool(_)

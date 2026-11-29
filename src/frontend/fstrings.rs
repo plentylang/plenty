@@ -725,7 +725,7 @@ fn parse_spec(text: &str, at: &Token, kinds: &[Nested]) -> Result<Spec> {
 
 impl Parser {
     /// Parses a field's expression from its lexed tokens.
-    fn field_expression(&self, field: &LexedField) -> Result<Expr> {
+    fn field_expression(&mut self, field: &LexedField) -> Result<Expr> {
         let mut parser = Parser::new(self.end.file);
         parser.tokens = field.tokens.iter().map(|t| self.located(t)).collect();
         parser.end = self.located(&field.end);
@@ -748,6 +748,7 @@ impl Parser {
         if parser.peek().kind != Kind::Eof {
             return Err(parser.peek().error("unexpected token in an f-string field"));
         }
+        self.decimal_literals |= parser.decimal_literals;
         Ok(value)
     }
 
