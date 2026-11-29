@@ -130,7 +130,12 @@ thread bounds, or a call segment whose stack use cannot be bounded. It can
 occur before the format's configured depth limit. Opaque callbacks and
 unguarded recursive call segments are conservatively rejected; rejection
 helpers must themselves have a bounded reporting path. A rejection path that
-cannot be budgeted is a compile error. Hosts embedding compiled Plenty code
+cannot be budgeted is a compile error: `cannot safely report serialization
+stack exhaustion`. The diagnostic names the function where the proof stopped
+and gives the reason. For example, an unknown callback means the compiler
+cannot bound what the operation calls; an unavailable frame budget means it
+lacks a native stack measurement for the named function. Neither is a report
+of how much stack remained at run time. Hosts embedding compiled Plenty code
 must keep the executing thread's stack mapping and stack resource limit
 unchanged; Unix stack bounds are cached per thread.
 

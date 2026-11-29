@@ -21,7 +21,7 @@ A [checked SQLite field decoder](../design/stdlib/serial.md) can now use a count
 
 ### Compiled provider entry frames
 
-The [checked serialization](../design/stdlib/serial.md) budget graph now records each native allocation and release entry, the call to its Plenty wrapper, and argument space. Missing frames and unguarded cycles are not finite bounds. A SQLite TEXT test demonstrates nested release through a second instance of the same preallocated provider. No new custom-provider codec path is admitted by frame accounting alone.
+The [checked serialization](../design/stdlib/serial.md) budget graph now records each native allocation and release entry, the call to its Plenty wrapper, and argument space. Missing frames and unguarded cycles are not finite bounds. A SQLite TEXT test demonstrates nested release through a second instance of the same preallocated provider. No new custom-provider codec path is admitted by frame accounting alone. When a reject path cannot be bounded, the diagnostic names the function and reports the specific cause, such as an unknown callback or an unavailable native frame.
 
 ### Checked system-only SQLite TEXT reads
 
