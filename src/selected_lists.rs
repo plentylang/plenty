@@ -1,6 +1,6 @@
 //! Possible selected list backing, shared by ownership, worker and codegen checks.
 use crate::collection_opcodes::*;
-use crate::foreign::{Intrinsic, Target};
+use crate::foreign::{Intrinsic, SelectedTextResult, Target, selected_text_result};
 use crate::hash::HashSet;
 use crate::op::{Op, Ty};
 
@@ -46,14 +46,13 @@ impl SelectedLists {
     }
 
     fn factory(&mut self, opcode: i64, op: &Op) {
-        if self.any || !crate::foreign::may_produce_selected_list(opcode) {
+        if self.any {
             return;
         }
-        if matches!(
-            opcode,
-            ALLOCATOR_TEXT_SPLIT | ALLOCATOR_TEXT_SPLITLINES | ALLOCATOR_TEXT_SPLIT_WHITESPACE
-        ) {
-            self.types.insert(Ty::List(Ty::Str.into()));
+        if let Some(result) = selected_text_result(opcode) {
+            if result == SelectedTextResult::ListOfText {
+                self.types.insert(Ty::List(Ty::Str.into()));
+            }
             return;
         }
         let descriptor = match op {
@@ -80,6 +79,15 @@ impl SelectedLists {
             ) => self.copied(ty),
             // Column slices contain primitive fields, not lists.
             (ALLOCATOR_CLIST_SLICE, Some(Ty::Clist(_))) => {}
+            (
+                ALLOCATOR_SYSTEM
+                | ALLOCATOR_SHARE
+                | ALLOCATOR_RELEASE
+                | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET
+                | ALLOCATOR_BYTES_SLICE,
+                _,
+            ) => {}
+            // Unknown factories or missing expected descriptors cannot rule out any list.
             _ => self.any = true,
         }
     }
