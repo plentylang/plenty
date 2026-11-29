@@ -1,15 +1,15 @@
 # Exact decimal arithmetic (`std.decimal`)
 
-> **Status: Bounded core implemented.** See the
-> [module reference](../design/stdlib/decimal.md) and
-> [delivery record](../completed-work/libraries.md#standard-library-decimal-core-issue-1023).
+> **Status: Complete (B86).** See the
+> [module reference](../../design/stdlib/decimal.md) and
+> [delivery record](../../completed-work/libraries.md#b86-exact-decimals).
 > See the [General Decimal Arithmetic operation map](decimal-operations.md) for related operations and shared implementation components.
 
 ## Recommendation
 
 Add `std.decimal` with one type, `Decimal`: a fixed-size, exact decimal of up
 to 38 significant digits and 0–38 fractional digits, written in Plenty as an
-allocation-free [copy class](../design/language/03-types/classes.md#copy-classes).
+allocation-free [copy class](../../design/language/03-types/classes.md#copy-classes).
 It follows CPython's `decimal` wherever that does not conflict with the rules
 below, since CPython's semantics are the most widely used and tested:
 
@@ -18,10 +18,10 @@ below, since CPython's semantics are the most widely used and tested:
   numeric values across scales. The compiler rejects `==` and `!=` on
   `Decimal`.
 - `+`, `-` and `*` are exact. A result that does not fit traps as integer
-  overflow does, and inside a [`checked:` block](../design/language/03-types/numbers.md#checked-blocks)
+  overflow does, and inside a [`checked:` block](../../design/language/03-types/numbers.md#checked-blocks)
   it becomes `Err(OverflowError[Decimal])`, as for `i64`. There are no
   decimal-specific checked methods, contexts or signals.
-- Division takes a [`NonZero[Decimal]`](../design/language/03-types/numbers.md#nonzero-integers)
+- Division takes a [`NonZero[Decimal]`](../../design/language/03-types/numbers.md#nonzero-integers)
   divisor, so division by zero cannot be written.
 - Nothing rounds unless the call names places and a rounding mode, including
   conversion from `f64`. Division therefore has no `/` operator; it is
@@ -34,7 +34,7 @@ below, since CPython's semantics are the most widely used and tested:
 Do not wrap `rust_decimal`, libmpdec, or decNumber for the default type.
 Leave arbitrary precision to a separate, later design if a workload needs it.
 
-The core will use [standard-library arithmetic methods](../design/language/03-types/numbers.md#standard-library-arithmetic)
+The core will use [standard-library arithmetic methods](../../design/language/03-types/numbers.md#standard-library-arithmetic)
 for overflow. The wider `NonZero` bound is still needed for division.
 Dictionary keys and set members use the standard Decimal key projection.
 
@@ -76,7 +76,7 @@ decNumber `decimal128` (last release 2.1.0, 2021). Both are covered.
 
 ### Why not wrap
 
-Project policy (`AGENTS.md`, [engine criteria](../design/toolchain/01-building/engines.md))
+Project policy (`AGENTS.md`, [engine criteria](../../design/toolchain/01-building/engines.md))
 requires a concrete reason to wrap, such as substantial complexity or
 specialist security work. A fixed 128-bit decimal has neither:
 
@@ -152,15 +152,15 @@ and the two values hash equally. Plenty exposes the numeric comparison through
 
 1. **Equality and ordering.** `compare()` aligns scales and compares
    coefficients without allocating. `1.0` and `1.00` give `Order.Equal`.
-   [`@no_equality`](../design/language/03-types/classes.md#opting-out-of-equality)
+   [`@no_equality`](../../design/language/03-types/classes.md#opting-out-of-equality)
    makes `==` and `!=` a compile-time error, including for containers of
-   decimals. Numeric operators through the [ordering proposal](user-type-ordering.md)
+   decimals. Numeric operators through the [ordering proposal](../user-type-ordering.md)
    (B37) can be considered separately.
 2. **Keys: a key projection.** Issue #1026 delivers dictionary keys and set
    members. The runtime hashes and compares the coefficient without trailing
    fractional zeros, the adjusted scale and the sign. The stored value keeps
    its original scale. Projection applies within composite keys and uses fixed
-   storage. The broader [user-defined projection design](completed/user-type-hashing.md#possible-later-extension-key-projection)
+   storage. The broader [user-defined projection design](user-type-hashing.md#possible-later-extension-key-projection)
    remains separate.
 3. **Consistency.** Projected key equality agrees with `compare()`.
 
@@ -195,10 +195,10 @@ to avoid, and at 55 digits it does not fit anyway.
 ### Overflow: the integer trap and `checked:`
 
 `+`, `-`, `*` and unary `-` on `Decimal` follow the
-[integer rules](../design/language/03-types/numbers.md#checked-blocks):
+[integer rules](../../design/language/03-types/numbers.md#checked-blocks):
 
 - Outside a `checked:` block, an unrepresentable result is an
-  [arithmetic trap](../design/language/08-errors/02-allocation-and-traps.md#trap-reports)
+  [arithmetic trap](../../design/language/08-errors/02-allocation-and-traps.md#trap-reports)
   at the caller's position. Actors and test harnesses see
   `TrapKind.Arithmetic`, as with integer overflow.
 - Written inside a `checked:` block, the same expression makes the block
@@ -218,7 +218,7 @@ integer field, mainly diagnostic.
 #### Library types in the trap rules
 
 Issue #1021 implements the std-only
-[`@arithmetic` method annotation](../design/language/03-types/numbers.md#standard-library-arithmetic).
+[`@arithmetic` method annotation](../../design/language/03-types/numbers.md#standard-library-arithmetic).
 The compiler uses the method's success value as the expression type and
 routes `OverflowError[Decimal]` at the call site. Each method keeps its
 ordinary Result contract in its body. Decimal division will require a
@@ -252,12 +252,12 @@ define non-zero forms of their own numeric types.
 
 #### Widening the `NonZero` bound
 
-`NonZero[T: ZeroTest]` uses a [built-in constraint](../design/language/07-generics/index.md#zerotest)
+`NonZero[T: ZeroTest]` uses a [built-in constraint](../../design/language/07-generics/index.md#zerotest)
 that admits integers and standard-library classes:
 
 - every integer type, unchanged: literals convert at compile time, `0` is a
   compile error, and operators forward to the builtin integer operators;
-- a nongeneric `@copy` class with [`@zero_test`](../design/language/03-types/numbers.md#nonzero-standard-library-values),
+- a nongeneric `@copy` class with [`@zero_test`](../../design/language/03-types/numbers.md#nonzero-standard-library-values),
   a public, computation-only `is_zero(self) -> bool`, and public
   multiplication and negation hooks. Fallible hooks use `@arithmetic`.
 
@@ -314,13 +314,13 @@ Python rounds to the context precision, Polars to the column scale and
 `rust_decimal` to 28 digits; each is the silent rounding this design excludes,
 and a trap on every inexact quotient would make `/` fail for most inputs.
 
-Integer `//` and `%` already accept a [`NonZero` divisor](../design/language/03-types/numbers.md#nonzero-integers)
+Integer `//` and `%` already accept a [`NonZero` divisor](../../design/language/03-types/numbers.md#nonzero-integers)
 to rule out division by zero. Decimal division requires the same guarantee
 and asks the caller to choose the rounding mode.
 
 ### Parsing and formatting
 
-`decimal.parse(text)` follows the [numeric parsing contract](../design/facilities/01-builtins/numbers.md#parsing):
+`decimal.parse(text)` follows the [numeric parsing contract](../../design/facilities/01-builtins/numbers.md#parsing):
 it allocates nothing, trims white space, and accepts an optional sign, digits,
 an optional fraction, and an optional exponent (`1.5e3`). The scale is the
 written one, adjusted by the exponent and never below 0: `"1.50"` has scale 2,
@@ -335,7 +335,7 @@ a fixed number of places, quantize first: `total.quantize(2, Rounding.HalfEven)`
 
 A numeric f-string spec such as `{total:.2f}` rounds the output half-even.
 Use `{total:.2s}` or `{total!s:.2}` to apply text precision.
-See the [implemented options](../design/stdlib/decimal.md#conversion-and-display).
+See the [implemented options](../../design/stdlib/decimal.md#conversion-and-display).
 
 ### Naming against Python
 
@@ -353,11 +353,11 @@ See the [implemented options](../design/stdlib/decimal.md#conversion-and-display
 
 | Need | Today | Consequence |
 |---|---|---|
-| 128-bit coefficient | [`u64.widening_mul`](../design/language/03-types/numbers.md) already returns the exact product as `(low, high)` | Two `u64` words provide the required width |
-| Arithmetic operators | [Operator hooks](../design/language/04-expressions/operators.md) as in `std.complex` | `+ - *` and unary `-` |
+| 128-bit coefficient | [`u64.widening_mul`](../../design/language/03-types/numbers.md) already returns the exact product as `(low, high)` | Two `u64` words provide the required width |
+| Arithmetic operators | [Operator hooks](../../design/language/04-expressions/operators.md) as in `std.complex` | `+ - *` and unary `-` |
 | `checked:` and traps | Integer operators, `pow`, `@newtype` forwarding and standard-library `@arithmetic` methods and hooks | Decimal methods and operator hooks can return typed overflow at the caller |
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
-| Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
+| Dictionary keys | Not available for classes ([B74](../../backlog.md)) | `__key__` projection after B74 |
 | Non-zero divisor | `NonZero[T: ZeroTest]` for integers and opted-in standard-library classes | Decimal implements the zero test and nonzero-preserving hooks |
 | Literals and constants | `19.99d` is checked during compilation | Exact decimals can initialize module constants; use `parse` for text |
 | Format specs | Applied to display text | `quantize` then display; later a spec hook |
@@ -464,12 +464,12 @@ def grand_total(lines: &list[Decimal]) -> Result[Decimal, OverflowError[Decimal]
 ### Interchange
 
 - **Polars/Parquet** (issue #1027): the optional dataframe engine uses Polars
-  Decimal128. [Decimal columns](../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)
+  Decimal128. [Decimal columns](../../design/stdlib/dataframe-types.md#fixed-point-decimal-columns)
   preserve precision and scale in Parquet. Input conversion uses `to_units(s)`
   and rejects values that require rounding. Query arithmetic follows Polars.
-- **JSON** (issue #1028): [exact number interchange](../design/stdlib/json.md#exact-decimal-numbers)
+- **JSON** (issue #1028): [exact number interchange](../../design/stdlib/json.md#exact-decimal-numbers)
   uses the lexer's number text and the decimal's plain display spelling.
-- **CSV** (issue #1028): [typed record fields](../design/stdlib/csv.md#records)
+- **CSV** (issue #1028): [typed record fields](../../design/stdlib/csv.md#records)
   parse decimal text, and writers preserve the stored scale.
 - **SQLite**: bind as text. SQLite has no exact decimal storage class.
 

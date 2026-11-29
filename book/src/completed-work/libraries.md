@@ -53,7 +53,7 @@ uses a parcel bill to teach scale, rounding and exact splitting.
 Both native compiler profiles passed **38,899 differential cases each**,
 including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
-scaled zero divisors. The [General Decimal Arithmetic operation map](../proposals/decimal-operations.md)
+scaled zero divisors. The [General Decimal Arithmetic operation map](../proposals/completed/decimal-operations.md)
 relates the specification to the bounded API and identifies common components.
 Fused multiply-add uses the exact intermediate product and shared signed
 addition before rounding once to an explicit scale. Its verifier compares
@@ -67,7 +67,7 @@ collection keys and dataframe, Parquet, JSON and CSV interchange. The four
 [rounding methods with status](../design/stdlib/decimal.md#detecting-inexact-arithmetic)
 report whether the returned value differs from the exact result. The verifier
 checks this per-operation flag against CPython and upstream decimal test vectors.
-The [operation map](../proposals/decimal-operations.md) documents the boundary
+The [operation map](../proposals/completed/decimal-operations.md) documents the boundary
 with general decimal floating-point arithmetic.
 
 ### Decimal JSON and CSV interchange (issue #1028)
@@ -127,7 +127,7 @@ The generator's tests cover scalar and tuple results.
 
 ### Bounded decimal core prototype (issue #1020)
 
-The [decimal proposal](../proposals/decimal.md) first had a runnable
+The [decimal proposal](../proposals/completed/decimal.md) first had a runnable
 Plenty-only prototype in `experiments/packages/decimal/`. It stores up to 38 digits and
 0–38 fractional places in a copyable value. Parsing, exact arithmetic,
 comparison, explicit rounding, division and integer and binary64 conversions

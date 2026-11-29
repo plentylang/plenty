@@ -1,7 +1,7 @@
 # General Decimal Arithmetic operation map
 
 This map compares version 1.70 of General Decimal Arithmetic (GDA) with
-[Plenty’s Decimal](../design/stdlib/decimal.md). A Plenty value has a
+[Plenty’s Decimal](../../design/stdlib/decimal.md). A Plenty value has a
 38-digit coefficient, a stored scale of 0–38, and one sign for zero.
 Exact arithmetic can overflow. Rounded arithmetic takes fractional places
 and a rounding mode explicitly. GDA generally rounds to a context’s number
