@@ -344,8 +344,7 @@ def main() -> Result[(), IoError]:
 
 #[test]
 fn typed_rows_retry_destination_growth_but_never_restart_after_fetch_error() {
-    super::test_std_alloc::assert_stdout(
-        r#"import std.db.sqlite as sql
+    let source = r#"import std.db.sqlite as sql
 import std.db.sqlite.rows as rows
 import std.alloc as alloc
 
@@ -401,8 +400,30 @@ def main() -> Result[(), AllocError | IoError | sql.DbError]:
         print(row.id)?
     print(reader.next().unwrap().is_none())?
     Ok(())
-"#,
+"#;
+    super::test_std_alloc::assert_stdout(
+        source,
         "AllocError.CapacityOverflow 8\nfetch 10\n-2\n-1\n0\n1\n2\n3\n4\n5\n6\n7\nTrue\n",
+    );
+    // Row six has both a full destination and the wrong SQL type. The
+    // destination refusal must win; retry then exposes the column error.
+    let malformed = source
+        .replace("ELSE x END", "WHEN x=6 THEN 'bad' ELSE x END")
+        .replace(
+            "case rows.ReadError.Fetch(_):",
+            "case rows.ReadError.Column(_):",
+        )
+        .replace(
+            "print(\"fetch\", len(out))?",
+            "print(\"column\", len(out))?\n                    reader.skip_pending()",
+        )
+        .replace(
+            "print(reader.next().unwrap().is_none())?",
+            "print(reader.next().unwrap().unwrap().id)?",
+        );
+    super::test_std_alloc::assert_stdout(
+        &malformed,
+        "AllocError.CapacityOverflow 8\ncolumn 8\n-2\n-1\n0\n1\n2\n3\n4\n5\n7\n",
     );
 }
 

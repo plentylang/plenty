@@ -27,6 +27,10 @@ The [checked serialization](../design/stdlib/serial.md) budget graph now records
 
 A [checked decoder](../design/stdlib/serial.md) can now construct a non-inline SQLite TEXT field with a retained system handle when the emitted program has no compiled provider adapters. The compiler skips a code-free allocator use marker and recognizes the native-only TEXT read and handle release. It still rejects unbounded compiled provider cleanup on the fault-reporting path.
 
+### SQLite row reservation before decoding
+
+A [typed SQLite reader](../design/stdlib/sqlite-rows.md) reserves room in the destination before decoding. Growth refusal leaves the fetched row pending without running field decoders. Fields still decode into temporary owners; reserving capacity alone does not select their backing.
+
 ### SQLite row publication retry
 
 A [typed reader](../design/stdlib/sqlite-rows.md) collecting into a prepopulated selected list preserves five completed appends when its destination refuses growth on the sixth row. A same-reader retry publishes that row exactly once. A later SQLite step error terminates the reader without losing completed rows. This tests the destination's allocator, not a configured field allocator.

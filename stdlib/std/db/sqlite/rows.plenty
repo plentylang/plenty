@@ -121,6 +121,11 @@ pub class Reader[T]:
 
     pub def collect_into(self: &mut Reader[T], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
         while self.ready()?:
+            match out.reserve(1):
+                case Err(cause):
+                    return Err(serial.error(ReadError.Allocation(cause)))
+                case Ok(_):
+                    pass
             value = self.decode()?
             match out.append(value):
                 case Err(cause):

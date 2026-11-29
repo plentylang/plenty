@@ -51,8 +51,7 @@ release; it can outlive the reader. Selection does not imply that every
 field allocates, or that copying an existing handle relocates its payload.
 
 With an existing list, use `rows.collect_into(&mut people)?`. The list keeps
-its own allocator for growth, even if the reader uses a different allocator
-for field backing. This operation **appends**; it neither clears the list nor
+its own storage policy for both growth and newly decoded field backing. No field-specific builder is needed. Reserve an unpublished slot before decoding; initialize fields there, tracking which ones need cleanup. Commit the length only after all fields succeed. This is a target design, not a claim that reservation alone initializes the row in place. This operation **appends**; it neither clears the list nor
 rebuilds existing rows. Reading one row at a time should use the same decoder
 without constructing a list. For a caller processing one photo at a time, a
 shipped `query.blob_append(column, &mut photo)` appends directly into a
@@ -75,8 +74,7 @@ are not automatically interchangeable.
 
 Suppose the destination started with two rows. After five successful appends,
 decoding the sixth photo fails. The list has seven complete rows, not eight
-and not two. The same rule applies if decoding succeeds but list growth
-fails: release the unpublished row and its fields. No partially initialized
+and not two. If list growth fails, decoding has not started. If a later field fails, release only fields already initialized in the unpublished slot. No partially initialized
 row is visible. There is no `keep_partial` flag. Save the entry length before
 the call; after inspecting the error, keep the additions or remove them with
 existing [list operations](../design/facilities/01-builtins/lists.md):
@@ -148,12 +146,11 @@ with examples where alternatives improve both allocator control and clarity.
 ## Evidence needed before adopting a shared API
 
 Exercise ordinary and selected readers through the same consumer. Use
-different counting providers for a pre-populated list and decoded fields;
-refuse each independently on row six. Check list contents, cleanup, cursor
+one counting destination provider. With room reserved, let the sixth row's TEXT succeed and then refuse its BLOB allocation; verify the TEXT is released. Separately refuse destination growth before field decoding starts. Check list contents, cleanup, cursor
 position, retry without duplicates and deliberate discard. Retain a result
 past statement destruction. Test a fetch failure separately. Check that the
 ordinary path introduces no retained-provider effect and that selected paths
-preserve the existing actor/arena exclusions. In a prototype, calling selected allocation directly from a checked serial field decoder returned `Fault.StackLimit` before provider entry: the callback segment had no certified stack bound. A [system-only TEXT field read](../design/stdlib/serial.md) now has a budget. For a compiled provider, the rejection bridge itself can release text in a `Fault` variant, so certifying allocation alone is insufficient. A configured reader must resolve both boundaries, not disable the guard. The compiler records each emitted provider entry frame and its call to the Plenty wrapper. That is not a bound on a whole release: a preallocated block can come from another instance of the same provider type, and dropping it invokes the inner release before the outer release returns. The [checked decoder](../design/stdlib/serial.md) now admits a narrow concrete case: all spare blocks and bootstrap storage come directly from the system allocator and the provider callbacks and state cleanup have finite bounds. Nested or unknown block origins remain unproven. Configured list and field storage must still be demonstrated together.
+preserve the existing actor/arena exclusions. In a prototype, calling selected allocation directly from a checked serial field decoder returned `Fault.StackLimit` before provider entry: the callback segment had no certified stack bound. A [system-only TEXT field read](../design/stdlib/serial.md) now has a budget. For a compiled provider, the rejection bridge itself can release text in a `Fault` variant, so certifying allocation alone is insufficient. A configured reader must resolve both boundaries, not disable the guard. The compiler records each emitted provider entry frame and its call to the Plenty wrapper. That is not a bound on a whole release: a preallocated block can come from another instance of the same provider type, and dropping it invokes the inner release before the outer release returns. The [checked decoder](../design/stdlib/serial.md) now admits a narrow concrete case: all spare blocks and bootstrap storage come directly from the system allocator and the provider callbacks and state cleanup have finite bounds. Nested or unknown block origins remain unproven. Using the destination list's policy for both TEXT and byte fields still requires a checked bound covering allocation and partial-row cleanup.
 
 Before standardizing
 a driver interface, show that a second producer can implement the same

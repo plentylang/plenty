@@ -36,7 +36,7 @@ retained allocator for growth. `next()` reads one independently owned row.
 After a column, schema or append failure, retry on the same reader to decode
 the unpublished row again, or call `skip_pending()` to discard it. Skipping
 does nothing if no row is pending. A fetch failure terminates the reader.
-Errors retain the serial field path when available.
+After fetching a row, `collect_into` reserves space for one element before decoding any columns. A growth refusal therefore takes precedence over a column error on the same row. A later decode error can leave spare capacity, but never increases the list length. Errors retain the serial field path when available.
 
 Use scalar integer, real and text columns; booleans require integer 0 or 1.
 NULL maps to an optional field. This decoder currently uses ordinary column
