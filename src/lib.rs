@@ -61,6 +61,7 @@ mod hash;
 mod hash_hex;
 mod list_destination;
 mod selected_lists;
+mod worker_check;
 // Public for the integration test that runs compiled operators against
 // `interval::exact`, the reference the interval rules are tested against.
 #[doc(hidden)]

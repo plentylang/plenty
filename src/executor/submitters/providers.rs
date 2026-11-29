@@ -12,22 +12,18 @@ pub(super) struct Callbacks {
     producers: HashSet<i64>,
     row_text: bool,
     row_bytes: bool,
-    lists: crate::selected_lists::SelectedLists,
+    lists: Arc<crate::selected_lists::SelectedLists>,
     targets: threading::CallableTargets,
 }
 
 impl Callbacks {
-    pub fn new(ops: &[Op], closed_world: bool) -> Self {
+    pub fn new(input: &crate::worker_check::WorkerCheckInput<'_>) -> Self {
         let mut addresses = Vec::new();
-        let dead = crate::op::reachability::dead_definitions(ops, &[], false);
-        let roots = ops
-            .iter()
-            .filter(|op| !matches!(op, Op::DefineFn(name, _) if dead.contains(name)));
         let mut result = Self {
-            lists: crate::selected_lists::SelectedLists::analyze(roots.clone(), closed_world),
+            lists: input.selected_lists(),
             ..Default::default()
         };
-        for op in roots {
+        for op in input.live_roots() {
             threading::walk(std::slice::from_ref(op), &mut |op| {
                 if let Op::Thread(ThreadOp::AllocatorProvider(p)) = op {
                     result.providers.push(p.clone());

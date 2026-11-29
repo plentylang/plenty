@@ -4,16 +4,17 @@
 use super::*;
 use crate::interval::{Interval, Operator};
 use crate::numeric::{Checked, Divisor};
+use crate::worker_check::{CheckBoundary, WorkerCheckInput};
 
 /// Independently check a complete module's operations and function signatures.
 /// Abstract operand stacks track concrete types without executing the program.
 #[cfg_attr(feature = "profile", hotpath::measure)]
 pub fn check(ops: &[Op]) -> Result<()> {
-    check_module(ops, false)
+    check_module(ops, CheckBoundary::OpenModule)
 }
 
-pub(crate) fn check_module(ops: &[Op], closed_world: bool) -> Result<()> {
-    check_with(ops, crate::parallel::workers(), closed_world)
+pub(crate) fn check_module(ops: &[Op], boundary: CheckBoundary) -> Result<()> {
+    check_with(ops, crate::parallel::workers(), boundary)
 }
 
 /// Functions below which another checking thread costs more to start than it
@@ -22,7 +23,7 @@ const FUNCTIONS_PER_WORKER: usize = 16;
 
 /// Function bodies are checked on `workers` threads: a body reads only the
 /// signature table. The error reported is the first in program order.
-fn check_with(ops: &[Op], workers: usize, closed_world: bool) -> Result<()> {
+fn check_with(ops: &[Op], workers: usize, boundary: CheckBoundary) -> Result<()> {
     // Nearly every top-level operation defines a function.
     let mut sigs = HashMap::with_capacity_and_hasher(ops.len(), Default::default());
     collect_sigs(ops, &mut sigs);
@@ -34,7 +35,7 @@ fn check_with(ops: &[Op], workers: usize, closed_world: bool) -> Result<()> {
         })
         .collect();
     let workers = workers.min(functions.len() / FUNCTIONS_PER_WORKER + 1);
-    let program = crate::ownership::Program::with_world(ops, closed_world);
+    let program = crate::ownership::Program::with_input(WorkerCheckInput::new(ops, boundary));
     let mut checked = crate::parallel::map(functions.len(), workers, |i| {
         let (name, f) = functions[i];
         check_function(name, f, &sigs, &program).map_err(crate::diagnostic::Diagnostic::from_boxed)
@@ -60,7 +61,7 @@ fn check_with(ops: &[Op], workers: usize, closed_world: bool) -> Result<()> {
             _ => step(op, &mut stack, &[], &sigs, None, None, None)?,
         };
     }
-    crate::threading::check_module(ops, closed_world)?;
+    crate::threading::check_module(&program.input)?;
     Ok(())
 }
 
@@ -1936,12 +1937,16 @@ mod tests {
             }
         }
         corrupt(&mut program.ops, "unit40", Vec::new());
-        let later = check_with(&program.ops, 1, false).unwrap_err().to_string();
+        let later = check_with(&program.ops, 1, CheckBoundary::OpenModule)
+            .unwrap_err()
+            .to_string();
         corrupt(&mut program.ops, "unit9", vec![Op::PushBool(true)]);
-        let first = check_with(&program.ops, 1, false).unwrap_err().to_string();
+        let first = check_with(&program.ops, 1, CheckBoundary::OpenModule)
+            .unwrap_err()
+            .to_string();
         assert_ne!(first, later);
         for workers in [1, 2, 8] {
-            let error = check_with(&program.ops, workers, false).unwrap_err();
+            let error = check_with(&program.ops, workers, CheckBoundary::OpenModule).unwrap_err();
             // The worker boundary keeps the diagnostic value.
             assert!(error.is::<crate::diagnostic::Diagnostic>(), "{error}");
             assert_eq!(error.to_string(), first);

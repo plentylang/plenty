@@ -122,7 +122,13 @@ impl Program {
     /// Library modules and executable exports can receive owners not built
     /// by any emitted factory. Never infer their absence from this IR alone.
     pub(crate) fn check(&self) -> Result<()> {
-        crate::op::check_module(&self.ops, self.require_main && self.exports.is_empty())
+        use crate::worker_check::CheckBoundary;
+        let boundary = if self.require_main && self.exports.is_empty() {
+            CheckBoundary::ClosedExecutable
+        } else {
+            CheckBoundary::OpenModule
+        };
+        crate::op::check_module(&self.ops, boundary)
     }
 }
 

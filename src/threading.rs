@@ -2,6 +2,7 @@
 use crate::foreign::Threads;
 use crate::hash::{HashMap, HashSet};
 use crate::op::{CompiledFn, Op, Ty};
+use crate::worker_check::{CheckBoundary, WorkerCheckInput};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -93,14 +94,11 @@ impl Task {
 /// Thin callable targets are bounded by the addresses in this closed program.
 #[cfg(test)]
 pub fn check(ops: &[Op]) -> Result<(), Box<dyn std::error::Error>> {
-    check_module(ops, false)
+    check_module(&WorkerCheckInput::new(ops, CheckBoundary::OpenModule))
 }
 
-pub(crate) fn check_module(
-    ops: &[Op],
-    closed_world: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    check_with_exports(ops, &[], false, closed_world)
+pub(crate) fn check_module(input: &WorkerCheckInput<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    check_with_exports(input, &[], false)
 }
 
 /// Foreign hosts supply the storage and synchronize each instance themselves.
@@ -111,7 +109,8 @@ pub(crate) fn check_exports(
     exports: &mut [crate::exports::Export],
 ) -> Result<(), Box<dyn std::error::Error>> {
     if exports.iter().any(|export| export.thread_safe) {
-        check_with_exports(ops, exports, true, false)?;
+        let input = WorkerCheckInput::new(ops, CheckBoundary::OpenModule);
+        check_with_exports(&input, exports, true)?;
         let mut has_host_callbacks = false;
         walk(ops, &mut |op| {
             if matches!(op, Op::ForeignCall { declaration, .. } if declaration.host_callback) {
@@ -127,18 +126,18 @@ pub(crate) fn check_exports(
             // callback into a general any-thread contract. The host check above
             // already ruled out every failure except this stricter permission.
             export.host_context =
-                check_with_exports(ops, std::slice::from_ref(export), false, false).is_err();
+                check_with_exports(&input, std::slice::from_ref(export), false).is_err();
         }
     }
     Ok(())
 }
 
 fn check_with_exports(
-    ops: &[Op],
+    input: &WorkerCheckInput<'_>,
     exports: &[crate::exports::Export],
     allow_host_callbacks: bool,
-    closed_world: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let ops = input.ops;
     let mut roots = Vec::new();
     for export in exports.iter().filter(|export| export.thread_safe) {
         let types: Vec<_> = export
@@ -343,7 +342,7 @@ fn check_with_exports(
             current = Some(name);
         }
     }
-    crate::executor::submitters::check(ops, &jobs, &functions, closed_world, |name| {
+    crate::executor::submitters::check(input, &jobs, &functions, |name| {
         describe(name, &functions)
     })?;
     Ok(())

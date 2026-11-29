@@ -1787,6 +1787,11 @@ nonblocking [`Submitter`](../design/facilities/03-concurrency/executors.md#submi
 with a check that a submitting job does not wait without a time limit on a
 queue, token, mutex, or joined thread its submitted jobs can reach (issue #789).
 
+Worker joins and nested submissions now share [reachable list factory facts](../design/facilities/03-concurrency/executors.md#submit-from-workers).
+An unused factory in a closed executable no longer adds a spurious provider-lock
+hazard. Paired SQLite row-worker checks cover unused and called factories and
+modules with no list factory. Selection is still matched by type, not by value.
+
 Shutdown summaries distinguish unknown future waits from unknown shutdowns
 (issue #893, bounded precision): unrelated capture-free callbacks with data-only
 signatures no longer reject borrowed-pool or `Submitter` submission helpers.
