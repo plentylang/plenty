@@ -61,10 +61,17 @@ pub(super) fn forwards(op: &str) -> bool {
 }
 
 pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
-    let hint = if matches!(op, "//" | "%" | "//=" | "%=")
-        && (ty.nonzero_element().is_some_and(|element| element.is_int())
-            || ty.positive_element().is_some())
-    {
+    let (domain, element) = ty.value_domain().expect("domain operator diagnostic");
+    if !element.is_int() {
+        return format!(
+            "operator `{op}` does not accept `{ty}`; read the wrapped value with `.get()`"
+        );
+    }
+    unsupported_integer(op, ty, domain)
+}
+
+pub(super) fn unsupported_integer(op: &str, ty: &Ty, domain: IntegerDomain) -> String {
+    let hint = if matches!(op, "//" | "%" | "//=" | "%=") && domain != IntegerDomain::NonNegative {
         format!(
             "; a plain integer dividend accepts this divisor as `T {} {ty}`",
             op.trim_end_matches('=')
@@ -72,15 +79,7 @@ pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
     } else {
         String::new()
     };
-    if ty
-        .nonzero_element()
-        .is_some_and(|element| !element.is_int())
-    {
-        return format!(
-            "operator `{op}` does not accept `{ty}`; read the wrapped value with `.get()`"
-        );
-    }
-    if ty.nonzero_element().is_some() {
+    if domain == IntegerDomain::NonZero {
         format!(
             "operator `{op}` does not accept `{ty}`, since its result could be zero; read the integer with `.get()`{hint}"
         )

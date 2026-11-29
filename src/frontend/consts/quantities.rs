@@ -50,7 +50,7 @@ impl Folder<'_> {
     }
 
     fn storage_value(&mut self, e: &Expr, storage: &Ty) -> Result<Value> {
-        if let Some((domain, inner)) = storage.integer_domain() {
+        if let Some((domain, inner)) = self.aliases.integer_domain(storage) {
             if super::super::nonzero::literal(e) {
                 let value = self.typed(e, &inner)?;
                 let Value::Int(n, _) = value else {
@@ -96,12 +96,16 @@ impl Folder<'_> {
                 if method == "get"
                     && args.is_empty()
                     && self.natural(base).is_some_and(|ty| {
-                        self.aliases.quantity(&ty).is_some() || ty.integer_domain().is_some()
+                        self.aliases.quantity(&ty).is_some()
+                            || self.aliases.integer_domain(&ty).is_some()
                     }) =>
             {
                 Some(self.eval(base, None).and_then(|value| match value {
                     Value::Quantity(value, _) => Ok(*value),
-                    Value::Int(n, ty) => Ok(Value::Int(n, ty.domain_element().unwrap_or(ty))),
+                    Value::Int(n, ty) => Ok(Value::Int(
+                        n,
+                        self.aliases.domain_element(&ty).unwrap_or(ty),
+                    )),
                     _ => Err(not_constant(e)),
                 }))
             }
@@ -139,7 +143,7 @@ impl Folder<'_> {
                     }
                     let value = match *value {
                         Value::Int(n, storage) => {
-                            let storage = storage.domain_element().unwrap_or(storage);
+                            let storage = self.aliases.domain_element(&storage).unwrap_or(storage);
                             if !storage.int_range().is_some_and(|(min, _)| min < 0) {
                                 return Err(e
                                     .at
@@ -192,9 +196,12 @@ impl Folder<'_> {
     pub(super) fn numeric_result(&self, op: &str, left: &Ty, right: &Ty, at: &Token) -> Result<Ty> {
         if matches!(op, "//" | "%")
             && left.is_int()
-            && right.integer_domain().is_some_and(|(domain, inner)| {
-                inner == *left && domain != IntegerDomain::NonNegative
-            })
+            && self
+                .aliases
+                .integer_domain(right)
+                .is_some_and(|(domain, inner)| {
+                    inner == *left && domain != IntegerDomain::NonNegative
+                })
         {
             return Ok(left.clone());
         }
@@ -204,9 +211,9 @@ impl Folder<'_> {
         if is_comparison(op) {
             return Ok(Ty::Bool);
         }
-        if let Some((domain, inner)) = left.integer_domain() {
+        if let Some((domain, inner)) = self.aliases.integer_domain(left) {
             if !super::super::nonzero::forwards(op) {
-                return Err(at.error(super::super::nonzero::unsupported(op, left)));
+                return Err(at.error(nonzero::unsupported_integer(op, left, domain)));
             }
             return Ok(
                 if op == "*" || (op == "+" && domain != IntegerDomain::NonZero) {
@@ -229,7 +236,7 @@ impl Folder<'_> {
             .or_else(|| {
                 left.into_iter()
                     .chain(right)
-                    .find(|ty| ty.integer_domain().is_some())
+                    .find(|ty| self.aliases.integer_domain(ty).is_some())
                     .cloned()
             })
     }
@@ -237,7 +244,7 @@ impl Folder<'_> {
     /// Literal-domain inference matches ordinary operator lowering, including
     /// suffixed literals; an explicit incompatible width still fails typed().
     pub(super) fn operand_type(&self, e: &Expr, natural: Option<Ty>, storage: &Ty) -> Ty {
-        if storage.integer_domain().is_some() && nonzero::literal(e) {
+        if self.aliases.integer_domain(storage).is_some() && nonzero::literal(e) {
             storage.clone()
         } else {
             natural.unwrap_or_else(|| storage.clone())
@@ -296,7 +303,9 @@ impl Folder<'_> {
         right: &Value,
         at: &Token,
     ) -> Option<Result<Value>> {
-        if left.ty().integer_domain().is_none() && right.ty().integer_domain().is_none() {
+        if self.aliases.integer_domain(&left.ty()).is_none()
+            && self.aliases.integer_domain(&right.ty()).is_none()
+        {
             return None;
         }
         Some((|| {
@@ -304,7 +313,10 @@ impl Folder<'_> {
             let (Value::Int(a, left), Value::Int(b, _)) = (left, right) else {
                 return Err(at.error("integer domains require integer values"));
             };
-            let base = left.domain_element().unwrap_or_else(|| left.clone());
+            let base = self
+                .aliases
+                .domain_element(left)
+                .unwrap_or_else(|| left.clone());
             let Value::Int(n, _) = integer_op(op, *a, *b, &base, at, self.spare())? else {
                 unreachable!()
             };

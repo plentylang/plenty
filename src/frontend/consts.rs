@@ -169,10 +169,10 @@ pub(super) fn fold(functions: &mut Vec<Function>, aliases: &TypeAliases) -> Resu
             continue;
         }
         let (ty, domain) = declared(f, aliases)?;
-        let value = value.unwrap_or_else(|| default(&ty, domain));
+        let value = value.unwrap_or_else(|| default(&ty, domain, aliases));
         f.body = vec![Stmt {
             at: f.at.clone(),
-            kind: Statement::Expr(literal(&value, domain.is_some(), &f.at)),
+            kind: Statement::Expr(literal(&value, domain.is_some(), &f.at, aliases)),
         }];
     }
     let mut index = 0;
@@ -269,22 +269,44 @@ fn declared(f: &Function, aliases: &TypeAliases) -> Result<(Ty, Option<IntegerDo
         Some(ty) => ty,
         None => aliases.constant_types.resolve(f, aliases)?,
     };
-    if !(ty.is_numeric()
-        || ty.quantity_storage().is_some()
-        || matches!(ty, Ty::Bool | Ty::Str | Ty::ByteStr)
-        || matches!(&ty, Ty::Class(c) if c.name.as_ref() == crate::record::DECIMAL_CLASS))
-    {
+    let supported = match &ty {
+        // Value arguments can read a Quantity before its class layout exists.
+        Ty::Class(c) => {
+            c.name.as_ref() == crate::record::DECIMAL_CLASS || aliases.quantity(&ty).is_some()
+        }
+        Ty::Bool | Ty::Str | Ty::ByteStr => true,
+        _ => ty.is_numeric(),
+    };
+    if !supported {
         return Err(output.at.error(CONSTANT_TYPES));
     }
     Ok((ty, domain))
 }
 
-fn default(ty: &Ty, domain: Option<IntegerDomain>) -> Value {
-    if let Ty::Class(class) = ty
-        && class.get().quantity.is_some()
-    {
-        let storage = &class.get().fields[0].1;
-        let value = default(storage, storage.integer_domain().map(|(domain, _)| domain));
+impl TypeAliases {
+    // Generic arguments are available even when value bounds are being resolved
+    // and the instantiated domain class has no field layout yet.
+    fn integer_domain(&self, ty: &Ty) -> Option<(IntegerDomain, Ty)> {
+        let (declaration, args) = self.data.origin_class(ty)?;
+        let domain = IntegerDomain::named(&declaration.name)?;
+        let [Argument::Type(element)] = args.as_slice() else {
+            return None;
+        };
+        element.is_int().then(|| (domain, element.clone()))
+    }
+
+    fn domain_element(&self, ty: &Ty) -> Option<Ty> {
+        self.integer_domain(ty).map(|(_, element)| element)
+    }
+}
+
+fn default(ty: &Ty, domain: Option<IntegerDomain>, aliases: &TypeAliases) -> Value {
+    if let Some((storage, _, _)) = aliases.quantity(ty) {
+        let value = default(
+            &storage,
+            aliases.integer_domain(&storage).map(|(domain, _)| domain),
+            aliases,
+        );
         return Value::Quantity(Box::new(value), ty.clone());
     }
     match ty {
@@ -314,7 +336,7 @@ pub(super) fn admits(domain: IntegerDomain, n: i128) -> bool {
 /// A literal expression denoting `value`, in the form the checker types
 /// exactly as the constant's declared type. An integer domain's literal is
 /// unsuffixed, so the checker converts it as it converts a literal argument.
-fn literal(value: &Value, domain: bool, at: &Token) -> Expr {
+fn literal(value: &Value, domain: bool, at: &Token, aliases: &TypeAliases) -> Expr {
     let expr = |kind| Expr {
         at: at.clone(),
         kind,
@@ -324,7 +346,12 @@ fn literal(value: &Value, domain: bool, at: &Token) -> Expr {
         Value::Decimal(value, _) => expr(Expression::Decimal(*value)),
         Value::Quantity(value, ty) => expr(Expression::Constructor(
             Box::new(generics::type_ref(ty, at)),
-            vec![literal(value, value.ty().integer_domain().is_some(), at)],
+            vec![literal(
+                value,
+                aliases.integer_domain(&value.ty()).is_some(),
+                at,
+                aliases,
+            )],
         )),
         Value::Int(n, ty) => {
             let suffix = if domain {
@@ -396,7 +423,7 @@ impl<'a> Folder<'a> {
         ] = f.body.as_slice()
         else {
             // An editor check clears a body that does not resolve.
-            return Ok(default(&ty, domain));
+            return Ok(default(&ty, domain, self.aliases));
         };
         self.active.push(f.name.clone());
         let value = match (domain, self.domain_read(initializer)) {
@@ -510,7 +537,7 @@ impl<'a> Folder<'a> {
                     self.aliases
                         .quantity(&ty)
                         .map(|(storage, _, _)| storage)
-                        .or_else(|| ty.domain_element())
+                        .or_else(|| self.aliases.domain_element(&ty))
                 } else {
                     self.domain_read(base)
                         .and_then(|f| declared(f, self.aliases).ok())
@@ -530,14 +557,14 @@ impl<'a> Folder<'a> {
                 let ty = self.natural(inner)?;
                 if let Some((storage, dimension, _)) = self.aliases.quantity(&ty) {
                     let storage = if op == "-" {
-                        storage.domain_element().unwrap_or(storage)
+                        self.aliases.domain_element(&storage).unwrap_or(storage)
                     } else {
                         storage
                     };
                     self.quantity_type(&storage, (*dimension).clone(), &e.at)
                         .ok()
                 } else if op == "-" {
-                    Some(ty.domain_element().unwrap_or(ty))
+                    Some(self.aliases.domain_element(&ty).unwrap_or(ty))
                 } else {
                     Some(ty)
                 }
@@ -683,7 +710,7 @@ impl<'a> Folder<'a> {
         let source = self.natural(operand);
         let value = self.eval(operand, source.as_ref())?;
         let at = &operand.at;
-        if value.ty().integer_domain().is_some() {
+        if self.aliases.integer_domain(&value.ty()).is_some() {
             return Err(at.error("numeric casts require a number; read the domain with `.get()`"));
         }
         match value {
@@ -726,7 +753,7 @@ impl<'a> Folder<'a> {
         let value = self.eval(inner, expected)?;
         match (op, value) {
             ("-", Value::Int(n, ty)) => {
-                let ty = ty.domain_element().unwrap_or(ty);
+                let ty = self.aliases.domain_element(&ty).unwrap_or(ty);
                 if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
                     return Err(e.at.error(format!("cannot negate unsigned {ty}")));
                 }
@@ -740,13 +767,16 @@ impl<'a> Folder<'a> {
             }
             ("-", Value::Decimal(value, ty)) => Ok(Value::Decimal(value.negated(), ty)),
             ("-", Value::Float(x, ty)) => Ok(Value::Float(-x, ty)),
-            ("~", Value::Int(_, ty)) if ty.integer_domain().is_some() => {
-                Err(e.at.error(nonzero::unsupported(op, &ty)))
-            }
-            ("+", value) if value.ty().is_numeric() || value.ty().integer_domain().is_some() => {
+            ("+", value)
+                if value.ty().is_numeric()
+                    || self.aliases.integer_domain(&value.ty()).is_some() =>
+            {
                 Ok(value)
             }
             ("~", Value::Int(n, ty)) => {
+                if let Some((domain, _)) = self.aliases.integer_domain(&ty) {
+                    return Err(e.at.error(nonzero::unsupported_integer(op, &ty, domain)));
+                }
                 let (min, end) = ty.int_range().unwrap();
                 Ok(Value::Int(if min < 0 { !n } else { end - 1 - n }, ty))
             }
