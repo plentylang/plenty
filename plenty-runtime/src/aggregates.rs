@@ -388,7 +388,7 @@ impl Record<'_> {
     }
     /// Visit fields in declaration order with one width lookup per field.
     /// Raw pointers avoid borrowing payloads that callers may move or release.
-    pub(crate) fn slots(&self) -> impl Iterator<Item = (Field, &'static Type)> + '_ {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (Field, &'static Type)> + Clone + '_ {
         (0..self.len()).scan(usize::from(self.state), move |offset, index| {
             let ty = self.ty(index);
             // SAFETY: the owner reserved `words()` words at `base`.
@@ -411,6 +411,37 @@ impl Record<'_> {
             Some((Field { at, flat, scalar }, ty))
         })
     }
+    /// Initialize fields in source order. Roll back completed writes in
+    /// reverse order if a later field fails, without running the record's
+    /// destructor. No allocation is needed on either path.
+    ///
+    /// # Safety
+    /// Each place is a distinct field of this live record. Reiterating the
+    /// placement iterator must yield the same places, with no side effects.
+    /// On success `init` transfers ownership to the field; on error it
+    /// leaves no new owner there.
+    unsafe fn try_initialize<E>(
+        self,
+        places: impl Iterator<Item = (Field, &'static Type)> + Clone,
+        mut init: impl FnMut(Field, &'static Type) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (ordinal, (field, ty)) in places.clone().enumerate() {
+            if let Err(error) = init(field, ty) {
+                for index in (0..ordinal).rev() {
+                    let (field, ty) = places.clone().nth(index).expect("initialized field");
+                    unsafe { release(field.read(), ty) };
+                }
+                // A shallow-copy initializer can leave borrowed source bytes
+                // in untouched fields. Clear them without running cleanup.
+                for (field, ty) in self.slots() {
+                    unsafe { field.clear(ty) };
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// The record's storage, as its slot would address it: a flat record has
     /// no slot, so this is the virtual slot just before its bytes, which is
     /// what a reference to the instance addresses.
@@ -2678,16 +2709,16 @@ unsafe fn try_copy_into(
             if record.state().is_some() {
                 crate::fail("cannot copy a class with custom cleanup");
             }
-            for (i, (slot, ty)) in record.slots().enumerate() {
+            let copied = record.try_initialize(record.slots(), |slot, ty| {
                 let mut field = slot.read();
-                if let Err(error) = try_copy_into(&mut field, ty, destination) {
-                    abandon_copy(record, i);
-                    *value = 0;
-                    return Err(error);
-                }
+                try_copy_into(&mut field, ty, destination)?;
                 slot.write(field, ty);
+                Ok(())
+            });
+            if copied.is_err() {
+                *value = 0;
             }
-            return Ok(());
+            return copied;
         }
         let copied = match ty.kind {
             b'B' => match ty.payload(*value) {
@@ -2716,22 +2747,6 @@ unsafe fn try_copy_into(
     }
 }
 
-/// Release the copies made of the first `copied` fields of `record`, then
-/// clear every field: the rest still names the source.
-unsafe fn abandon_copy(record: Record<'_>, copied: usize) {
-    unsafe {
-        // Walk the prefix backwards without allocating: this path handles
-        // allocation failure, and records have few fields.
-        for j in (0..copied).rev() {
-            let (field, ty) = record.slots().nth(j).expect("copied field");
-            release(field.read(), ty);
-        }
-        for (field, ty) in record.slots() {
-            field.clear(ty);
-        }
-    }
-}
-
 /// Copy a value whose storage may be shared, such as text. Sharing is
 /// replaced by duplication when the storage belongs to another std.actor heap
 /// than the current one, so a message copied into an actor never points into
@@ -2741,16 +2756,16 @@ unsafe fn try_copy_shared(value: &mut u128, ty: &Type) -> Result<(), AllocError>
         if let Some(record) = ty.record(*value)
             && record.state().is_none()
         {
-            for (i, (slot, ty)) in record.slots().enumerate() {
+            let copied = record.try_initialize(record.slots(), |slot, ty| {
                 let mut field = slot.read();
-                if let Err(error) = try_copy_shared(&mut field, ty) {
-                    abandon_copy(record, i);
-                    *value = 0;
-                    return Err(error);
-                }
+                try_copy_shared(&mut field, ty)?;
                 slot.write(field, ty);
+                Ok(())
+            });
+            if copied.is_err() {
+                *value = 0;
             }
-            return Ok(());
+            return copied;
         }
         if ty.kind == b'B' {
             if let Some(t) = ty.payload(*value) {

@@ -773,7 +773,7 @@ impl Entries {
     /// representation, using only this row's bytes. On error or unwind it
     /// must have released any owners it initialized. It must not retain the
     /// pointer or mutate the list by another path.
-    unsafe fn init_reserved_row<E>(
+    pub(crate) unsafe fn init_reserved_row<E>(
         &mut self,
         init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
     ) -> Result<(), E> {
