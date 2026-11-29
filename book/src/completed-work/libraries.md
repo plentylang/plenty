@@ -58,7 +58,17 @@ relates the specification to the bounded API and identifies common components.
 Fused multiply-add uses the exact intermediate product and shared signed
 addition before rounding once to an explicit scale. Its verifier compares
 against CPython’s `Decimal.fma` and applicable external `.decTest` vectors.
-[B86](../backlog.md) tracks the remaining scope.
+
+### B86 exact decimals
+
+The bounded decimal milestone is complete. The module covers exact literals,
+38-digit arithmetic, explicit rounding, amount splitting, formatting, numeric
+collection keys and dataframe, Parquet, JSON and CSV interchange. The four
+[rounding methods with status](../design/stdlib/decimal.md#detecting-inexact-arithmetic)
+report whether the returned value differs from the exact result. The verifier
+checks this per-operation flag against CPython and upstream decimal test vectors.
+The [operation map](../proposals/decimal-operations.md) documents the boundary
+with general decimal floating-point arithmetic.
 
 ### Decimal JSON and CSV interchange (issue #1028)
 

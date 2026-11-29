@@ -84,6 +84,12 @@ def allocation_render(value, parts):
     return " ".join(map(render, shares))
 
 
+def render_status(rounded_value, inexact):
+    value = render_arithmetic(rounded_value)
+    status = f"{value} {inexact}" if fits(rounded_value) else value
+    return f"{value} | {status}"
+
+
 def generated_cases(seed, samples):
     rng = random.Random(seed)
     # Exercise extreme scales, exact ties, ties with discarded trailing digits,
@@ -129,10 +135,16 @@ def generated_cases(seed, samples):
         for places, mode in rounding_cases:
             prefix = f"generated/{index}/{places}/{mode}"
             args = str(places), mode
-            yield Case(f"{prefix}/quantize", ("quantize", a, *args), render_arithmetic(rounded(left, places, mode)))
-            yield Case(f"{prefix}/mul_quantize", ("mul_quantize", a, b, *args), render_arithmetic(rounded(left * right, places, mode)))
+            decimal.getcontext().clear_flags()
+            value = rounded(left, places, mode)
+            yield Case(f"{prefix}/quantize", ("quantize", a, *args), render_status(value, decimal.getcontext().flags[decimal.Inexact]))
+            decimal.getcontext().clear_flags()
+            value = rounded(left * right, places, mode)
+            yield Case(f"{prefix}/mul_quantize", ("mul_quantize", a, b, *args), render_status(value, decimal.getcontext().flags[decimal.Inexact]))
             if right:
-                yield Case(f"{prefix}/divide", ("divide", a, b, *args), render_arithmetic(rounded(left / right, places, mode)))
+                decimal.getcontext().clear_flags()
+                value = rounded(left / right, places, mode)
+                yield Case(f"{prefix}/divide", ("divide", a, b, *args), render_status(value, decimal.getcontext().flags[decimal.Inexact]))
                 if index >= len(edge_pairs) or places == 0:
                     yield Case(f"{prefix}/divmod", ("divmod", a, b, mode), divmod_render(left, right, mode))
 
@@ -201,8 +213,10 @@ def generated_cases(seed, samples):
         scales = (0, 2, 38) if index < len(triples) else (rng.randrange(39),)
         for places in scales:
             for mode in ROUNDING:
+                decimal.getcontext().clear_flags()
+                value = rounded(exact, places, mode)
                 yield Case(f"fma/{index}/{places}/{mode}", ("fma", a, b, c, str(places), mode),
-                           render_arithmetic(rounded(exact, places, mode)))
+                           render_status(value, decimal.getcontext().flags[decimal.Inexact]))
 
 
 def corpus_cases(root):
@@ -259,7 +273,10 @@ def corpus_cases(root):
                 args.append("down")
             elif operation == "reduce":
                 operation = "normalize"
-            yield Case(f"{path.name}/{tokens[0]}", (operation, *args), " ".join(map(render, expected)))
+            result = (render_status(expected[0], "inexact" in flags)
+                      if operation in {"divide", "quantize", "fma"}
+                      else " ".join(map(render, expected)))
+            yield Case(f"{path.name}/{tokens[0]}", (operation, *args), result)
 
 
 def build_probe(compiler, directory, fast, cache):

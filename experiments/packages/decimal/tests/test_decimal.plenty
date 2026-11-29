@@ -121,6 +121,13 @@ def exercise() -> Result[(), Problem]:
     left = decimal.parse("1234567890123456789.12345")?
     right = decimal.parse("-2.500")?
     divisor = NonZero.try_from(right)?
+    test.check(not 3.210d.quantize_with_status(2, decimal.Rounding.HalfEven).inexact, "discarding only zeros is exact")?
+    test.check(3.214d.quantize_with_status(2, decimal.Rounding.HalfEven).inexact, "rounding down can be inexact")?
+    test.check(0.01d.mul_quantize_with_status(&0.01d, 2, decimal.Rounding.HalfEven).inexact, "rounded to zero")?
+    third = decimal.nonzero_int(3)
+    test.check(1d.div_with_status(&third, 2, decimal.Rounding.HalfEven).inexact, "nonterminating quotient")?
+    final_sum = 1.25d.fma_with_status(&1.02d, &(-0.005d), 2, decimal.Rounding.HalfEven)
+    test.check(not final_sum.inexact and final_sum.value.parts() == 1.27d.parts(), "exact final sum")?
     test.check((left + right).scale() == 5, "addition scale")?
     test.check((left - right).scale() == 5, "subtraction scale")?
     test.check((left * right).scale() == 8, "multiplication scale")?

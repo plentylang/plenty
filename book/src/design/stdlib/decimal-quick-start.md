@@ -40,8 +40,8 @@ you choose. Parsing the original text keeps the digits the customer supplied.
 Write a price known in source as `2.15d`. For a price supplied in integer
 cents, `decimal.of(cents, 2)` uses the same scale.
 At that price per kilogram, a 1.50 kg parcel costs exactly 3.2250. Suppose
-the billing policy rounds ties to the nearest even cent. Use `quantize` to
-produce the amount you will charge.
+the billing policy rounds ties to the nearest even cent. Use `quantize_with_status` to
+compute the bill and record whether rounding changed the charge.
 
 ```plenty
 import std.decimal as decimal
@@ -52,13 +52,16 @@ def main() -> Result[(), ParseError | IoError | AllocError | FormatError]:
     weight = decimal.parse("1.50")?
     price_per_kg = 2.15d
     charge = weight * price_per_kg
-    bill = charge.quantize(2, Rounding.HalfEven)
-    print(f"Calculated {charge}, billed {bill:.2f}"?)?
+    bill = charge.quantize_with_status(2, Rounding.HalfEven)
+    print(f"Calculated {charge}, billed {bill.value:.2f}"?)?
+    if bill.inexact:
+        print("Charge rounded to cents")?
     Ok(())
 ```
 
 ```output
 Calculated 3.2250, billed 3.22
+Charge rounded to cents
 ```
 
 Here 3.22 and 3.23 are equally close, and 3.22 has an even last digit.

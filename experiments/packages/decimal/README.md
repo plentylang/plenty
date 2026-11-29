@@ -17,6 +17,9 @@ python3 -B tools/verify.py --compiler plenty \
 The Python driver builds a temporary consumer in both native compiler
 profiles. Generated cases compare arithmetic, rounding, wrapping, conversions
 and amount splitting against CPython's `decimal` and exact integer splitting.
+For the four rounding methods, each case checks the ordinary return value and
+the status variant, including its wrapped value on overflow. Generated cases
+use CPython’s Inexact flag; compatible corpus cases use the upstream flags.
 The seed is configurable via `--seed`. The driver also checks that decimal
 equality operators are rejected with a hint to use `compare()`.
 

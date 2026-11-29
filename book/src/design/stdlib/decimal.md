@@ -83,6 +83,20 @@ components of `div_rem` overflow, the payload is for the quotient.
 | `Floor` | Toward negative infinity | 2 | −3 |
 | `Ceiling` | Toward positive infinity | 3 | −2 |
 
+### Detecting inexact arithmetic
+
+Use `quantize_with_status`, `mul_quantize_with_status`, `fma_with_status`, or
+`div_with_status` with the same arguments as the corresponding rounding method.
+Each returns a `RoundedDecimal` with two public fields. Its `value` is the
+usual result at the requested scale. Its `inexact` field is true exactly when
+that value differs numerically from the exact mathematical result of this call.
+
+At two places with half-even rounding, both `3.210d` and `3.214d` give
+`3.21d`. Only the second reports `inexact`. FMA tests the final sum, so
+cancellation can make it exact even when rounding the product alone would lose
+digits. Each call computes its own flag using fixed storage. Overflow follows
+the same caller-site trap or `checked:` error contract as the value-only call.
+
 ## Amount splitting
 
 `a.allocate(parts: Positive[i64]) -> Result[list[Decimal], AllocError]` allocates
