@@ -1,0 +1,113 @@
+//! List types whose backing can enter a compiled provider during a nested submission.
+use crate::collection_opcodes::*;
+use crate::foreign::{Intrinsic, Target};
+use crate::hash::HashSet;
+use crate::op::{Op, Ty};
+
+#[derive(Default)]
+pub(super) struct SelectedLists {
+    any: bool,
+    types: HashSet<Ty>,
+}
+
+impl SelectedLists {
+    pub fn new(closed_world: bool) -> Self {
+        // A module caller may pass in a selected list even if there is no
+        // list factory (or row reader) in this compilation.
+        Self {
+            any: !closed_world,
+            ..Self::default()
+        }
+    }
+
+    pub fn contains(&self, list: &Ty) -> bool {
+        debug_assert!(matches!(list, Ty::List(_)));
+        self.any || self.types.contains(list)
+    }
+
+    pub fn factory(&mut self, opcode: i64, op: &Op) {
+        if self.any || !crate::foreign::may_produce_selected_list(opcode) {
+            return;
+        }
+        if matches!(
+            opcode,
+            ALLOCATOR_TEXT_SPLIT | ALLOCATOR_TEXT_SPLITLINES | ALLOCATOR_TEXT_SPLIT_WHITESPACE
+        ) {
+            self.types.insert(Ty::List(Ty::Str.into()));
+            return;
+        }
+        let descriptor = match op {
+            Op::ForeignCall { declaration, .. } => match &declaration.target {
+                Target::Intrinsic(i) => match &**i {
+                    Intrinsic::Allocator { descriptor, .. } => descriptor.as_ref(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        match (opcode, descriptor) {
+            // Construction and dictionary value transfer allocate only the outer list.
+            (ALLOCATOR_LIST | ALLOCATOR_INTO_VALUES, Some(list @ Ty::List(_))) => {
+                self.types.insert(list.clone());
+            }
+            (
+                ALLOCATOR_COPY
+                | ALLOCATOR_SET_UNION..=ALLOCATOR_SET_SYMMETRIC_DIFFERENCE
+                | ALLOCATOR_KEY_VIEW_TO_SET
+                | ALLOCATOR_LIST_SLICE,
+                Some(ty),
+            ) => self.copied(ty),
+            // Column slices contain primitive fields, not lists.
+            (ALLOCATOR_CLIST_SLICE, Some(Ty::Clist(_))) => {}
+            _ => self.any = true,
+        }
+    }
+
+    /// Recursive selected copies can allocate lists inside records, sums,
+    /// boxes and other collections. A shared owner is retained, not copied.
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "nominal type identity excludes definition cells"
+    )]
+    fn copied(&mut self, root: &Ty) {
+        let mut pending = vec![root.clone()];
+        let mut seen = HashSet::default();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            match &ty {
+                Ty::List(_) => {
+                    self.types.insert(ty.clone());
+                }
+                Ty::Shared(_) => continue,
+                Ty::BoxedCallable(..) | Ty::BoxedProtocol(_) => {
+                    self.any = true;
+                    return;
+                }
+                _ => {}
+            }
+            crate::threading::contained(&ty, &mut pending);
+        }
+    }
+
+    /// A quantity retag transfers the same list; propagate actual emitted
+    /// conversions regardless of the order of the functions containing them.
+    pub fn retags(&mut self, conversions: &[&(Ty, Ty)]) {
+        if self.any {
+            return;
+        }
+        loop {
+            let before = self.types.len();
+            for (from, to) in conversions.iter().copied() {
+                if self.types.contains(from) {
+                    self.types.insert(to.clone());
+                }
+            }
+            if self.types.len() == before {
+                break;
+            }
+        }
+    }
+}

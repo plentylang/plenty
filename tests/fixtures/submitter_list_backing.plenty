@@ -1,0 +1,34 @@
+import std.alloc as alloc
+from std.sync import Mutex
+
+def child(nums: list[i64]) -> ():
+    pass
+
+def parent(handle: Submitter, guard: Shared[Mutex[i64]], nums: list[i64]) -> ():
+    with guard.lock():
+        pass
+    _ = handle.submit_nowait(child, nums).drop_job()
+
+pub class Other:
+    root: alloc.Allocator
+    guard: Shared[Mutex[i64]]
+    pub def allocate(self: &mut Other, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.root.block(request)
+    pub def release(self: &mut Other, block: alloc.ByteBlock) -> ():
+        with self.guard.lock():
+            drop(block)
+
+pub def register(guard: Shared[Mutex[i64]]) -> alloc.Allocator:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Other(root.share(), guard.share())).unwrap()
+    pool
+
+pub def submit(guard: Shared[Mutex[i64]], numbers: list[i64]) -> ():
+    with ThreadPoolExecutor(1, 4).unwrap() as jobs:
+        jobs.submit_nowait(parent, jobs.submitter(), guard.share(), numbers).drop_job().unwrap()
+
+def main() -> ():
+    guard = Shared(Mutex(0)).unwrap()
+    pool = register(guard.share())
+    drop(pool.splitlines_text("line").unwrap())
+    submit(guard, [1, 2].unwrap())

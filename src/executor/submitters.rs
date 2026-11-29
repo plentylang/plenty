@@ -3,6 +3,7 @@
 //! book/src/design/facilities/03-concurrency/executors.md, "Submit from
 //! workers").
 mod providers;
+mod selected_lists;
 use super::{ExecutorOp, Job};
 use crate::channel::{ChannelOp, SelectMode};
 use crate::control::ControlOp;

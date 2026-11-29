@@ -10,13 +10,18 @@ use std::sync::Arc;
 pub(super) struct Callbacks {
     providers: Vec<Arc<AllocatorProvider>>,
     producers: HashSet<i64>,
-    row_destination: bool,
+    lists: super::selected_lists::SelectedLists,
     targets: threading::CallableTargets,
 }
 
 impl Callbacks {
     pub fn new(ops: &[Op], closed_world: bool) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            lists: super::selected_lists::SelectedLists::new(closed_world),
+            ..Default::default()
+        };
+        let mut retags = Vec::new();
+        let mut row_reads = Vec::new();
         let mut addresses = Vec::new();
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
         for op in ops {
@@ -30,20 +35,23 @@ impl Callbacks {
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
                 }
-                if let Op::Collection(c @ C::ReservedRow(..)) = op {
-                    result.producers.insert(c.opcode());
+                if let Op::Collection(C::ListRetag(types)) = op {
+                    retags.push(&**types);
+                }
+                if let Op::Collection(c @ C::ReservedRow(list, _)) = op {
+                    row_reads.push((list, c.opcode()));
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
-                    result.row_destination |= crate::foreign::may_produce_selected_list(code);
+                    result.lists.factory(code, op);
                     result.producers.insert(code);
                 }
             });
         }
-        // Reserve is present even for a decoder with no text or byte fields.
-        result.row_destination |= !closed_world && result.producers.contains(&RESERVED_ROW);
-        if !result.row_destination {
-            result.producers.remove(&SQLITE_ROW_TEXT);
-            result.producers.remove(&SQLITE_ROW_BYTES);
+        result.lists.retags(&retags);
+        for (list, opcode) in row_reads {
+            if result.lists.contains(list) {
+                result.producers.insert(opcode);
+            }
         }
         result.targets = threading::CallableTargets::new(addresses);
         result
@@ -99,7 +107,7 @@ impl Callbacks {
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || has(SQLITE_ROW_BYTES),
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
-            Ty::List(_) => self.row_destination,
+            Ty::List(_) => self.lists.contains(ty),
             Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
                 matches!(
                     c,
