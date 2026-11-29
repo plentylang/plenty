@@ -99,3 +99,57 @@ round downward on native x86-64. The latter process retained its rounding
 mode on exit. Allocation budgets 0 through 10 each returned
 `AllocError.OutOfMemory` for a product with a partial tail while preserving
 both inputs. Budget 11 produced the complete expected value.
+
+## Skewed products below the one-shot transform cutoff
+
+Malachite dispatches on both operand lengths. Its unequal-length Toom
+paths tile some long operands and share scratch across blocks. Plenty
+uses square blocks the width of the shorter operand. The portable path
+borrows one recursive Karatsuba/Toom workspace across full blocks and
+the tail. Eligible Linux x86-64 machines reuse the packed linear AVX2/FMA
+transform across full blocks. Its CRT bound and root selection already
+cover these widths. [Malachite multiplication dispatcher](https://docs.rs/crate/malachite-nz/0.14.0/source/src/natural/arithmetic/mul/mod.rs)
+
+The pilot sweep covered shorter operands from 16 to 1,024 limbs at ratios
+just above 2, 4, 8 and 16. At 32 limbs, recursive tiling consistently cost
+more than schoolbook. At 128 limbs a two-block product also took longer.
+The selected range is 256–1,023 limbs with a ratio above 2. The lower
+bound applies to both portable and vector tiles.
+
+Median milliseconds per public multiplication on a Ryzen 7 7840HS,
+relative to `a4828a38f`, in seven interleaved batches after one warmup.
+Each longer operand here is eight full blocks plus one limb.
+
+| Longer × shorter limbs | CPU | Prior Plenty | Tiled product | Malachite 0.14.0 |
+| --- | ---: | ---: | ---: | ---: |
+| 2,041 × 255 | 12 | 0.665 | 0.667 | 0.066 |
+| 2,049 × 256 | 12 | 0.676 | 0.330 | 0.065 |
+| 4,097 × 512 | 12 | 2.557 | 0.559 | 0.148 |
+| 8,185 × 1,023 | 12 | 9.949 | 1.093 | 0.326 |
+| 8,193 × 1,024 | 12 | 1.050 | 1.064 | 0.444 |
+| 2,041 × 255 | 14 | 0.673 | 0.671 | 0.065 |
+| 2,049 × 256 | 14 | 0.680 | 0.328 | 0.065 |
+| 4,097 × 512 | 14 | 2.573 | 0.561 | 0.147 |
+| 8,185 × 1,023 | 14 | 10.003 | 1.104 | 0.321 |
+| 8,193 × 1,024 | 14 | 1.052 | 1.050 | 0.417 |
+
+A separate CPU 12 comparison with round-down mode forcing the portable
+path took 2.562 ms for the prior 4,097 × 512-limb product,
+1.282 ms with shared recursive scratch and 0.561 ms
+with the prepared vector transform. Native timings are for this host.
+To repeat the 8:1 sweep, compile the public benchmark with each compiler
+and use the pinned Rust comparator. The short operand has exactly the
+requested limb count when the longer bit width is `64 * 8 * width + 1`.
+
+```sh
+python3 experiments/bigint-comparison/block-division/measure.py medium.csv \
+  prior="$PRIOR" new="$CANDIDATE" malachite="$MALACHITE" --cpu 12 --batches 7 \
+  --bits 65537 130561 131073 262145 523777 524289 --shape-sweep --cases mul/ratio-8
+```
+
+Both compiler modes matched 624 complete Python products with boundary
+widths, dense words, zero blocks, both operand orders, opposite signs and
+partial tails. The optimized executable also matched all cases with vector
+preparation disabled by round-down mode. The allocation-failure and carry
+regressions passed with both dispatch modes. Raw timings are in the primary
+checkout under `target/issue-987-medium-assessment/medium-skew/`.

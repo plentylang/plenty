@@ -584,6 +584,26 @@ fn skewed_products_accumulate_repeated_blocks_and_partial_tails() {
 }
 
 #[test]
+fn medium_skewed_products_handle_overlap_empty_blocks_and_tails() {
+    let body = r#"    one = from_i64(1)
+    for w in [255, 256, 257, 512, 1023]?:
+        unchecked:
+            bits = 64 * w
+            short = ((one << bits)? - one)?
+            for tail in [0, 1, w // 2, w - 1]?:
+                length = 4 * bits + 64 * tail
+                dense = ((one << length)? - one)?
+                sparse = ((one << (length - 1))? + short)?
+                for long in [dense, sparse]?:
+                    expected = ((long << bits)? - long)?
+                    print((short * long)? == expected, ((-long)? * short)? == (-expected)?)?
+"#;
+    let expected = "True True\n".repeat(40);
+    assert_eq!(run(body, false), expected);
+    assert_eq!(run(body, true), expected);
+}
+
+#[test]
 fn barrett_division_handles_rounded_prefixes_and_signed_remainders() {
     let body = r#"    one = from_i64(1)
     base = (one << 393216)?
@@ -963,6 +983,41 @@ fn toom3_allocation_failures_preserve_operands() {
         if a != original:
             return Err(BigIntError.OutOfRange)
     print(failures > 0, a == original)?
+"#,
+        true,
+    );
+    assert!(output.ends_with("True True\n"), "{output}");
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn medium_skewed_multiply_propagates_scratch_allocation_failures() {
+    let output = run(
+        r#"    one = from_i64(1)
+    short = ((one << 16384)? - one)?
+    long = ((one << 65600)? - one)?
+    original_short = copy(short)?
+    original_long = copy(long)?
+    expected = ((short << 65600)? - short)?
+    mut failed = False
+    mut succeeded = False
+    for budget in range(64):
+        marker = f"__test_fail_allocations_after_{budget}__"?
+        print(marker)?
+        result = long * short
+        print("__test_restore_allocations__")?
+        match result:
+            case Err(AllocError.OutOfMemory):
+                failed = True
+            case Err(error):
+                return Err(error)
+            case Ok(product):
+                if product != expected:
+                    return Err(BigIntError.OutOfRange)
+                succeeded = True
+        if short != original_short or long != original_long:
+            return Err(BigIntError.OutOfRange)
+    print(failed, succeeded)?
 "#,
         true,
     );

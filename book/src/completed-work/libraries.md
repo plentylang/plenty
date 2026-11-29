@@ -341,6 +341,14 @@ width ratio. The portable prepared product handles machines outside the
 vector kernel’s requirements. The elapsed-time comparisons and exact-result
 checks are in `experiments/bigint-comparison/skewed-vector/README.md`.
 
+### Bigint medium skewed products (issue #987)
+
+Products with a 256–1,023-limb shorter operand and a longer operand over
+twice that width use balanced tiles. Full tiles reuse a prepared AVX2/FMA
+transform where available. The portable fallback shares Karatsuba and
+Toom-3 scratch across tiles. Timing comparisons and carry, tail and
+fallback checks are in `experiments/bigint-comparison/skewed-vector/README.md`.
+
 ### Bigint cyclic correction across limb boundaries (issue #987)
 
 A divisor at or just above a power-of-two limb width can use Barrett
