@@ -349,8 +349,14 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
     Ok(())
 "#;
     super::test_std_alloc::assert_stdout(source, "ordinary text [255]\n");
+    // A factory for another list element type cannot select Picture rows.
+    let unrelated = source.replace(
+        "pool.block(&alloc.layout(64, 16).unwrap())",
+        "pool.list_with_capacity[i64](2)",
+    );
+    super::test_std_alloc::assert_stdout(&unrelated, "ordinary text [255]\n");
     // The same unproven provider must not be admitted for a selected list.
-    assert_unknown_rejection(&source.replace(
+    assert_unknown_rejection(&unrelated.replace(
         "list[Picture].with_capacity",
         "pool.list_with_capacity[Picture]",
     ));

@@ -192,8 +192,6 @@ impl StorageBarrier {
 /// Provenance is erased in each public owner type.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ProviderEffects {
-    /// A list may carry a compiled provider into a destination-owned row read.
-    pub row_destination: bool,
     pub bytes: bool,
     pub text: bool,
     pub clists: bool,

@@ -1,17 +1,37 @@
-//! List types whose backing can enter a compiled provider during a nested submission.
+//! Possible selected list backing, shared by ownership, worker and codegen checks.
 use crate::collection_opcodes::*;
 use crate::foreign::{Intrinsic, Target};
 use crate::hash::HashSet;
 use crate::op::{Op, Ty};
 
 #[derive(Default)]
-pub(super) struct SelectedLists {
+pub(crate) struct SelectedLists {
     any: bool,
     types: HashSet<Ty>,
 }
 
 impl SelectedLists {
-    pub fn new(closed_world: bool) -> Self {
+    /// Checking supplies live roots; emission has already pruned its input.
+    pub fn analyze<'a>(roots: impl IntoIterator<Item = &'a Op>, closed_world: bool) -> Self {
+        let mut lists = Self::new(closed_world);
+        if closed_world {
+            let mut retags = Vec::new();
+            for root in roots {
+                crate::threading::walk(std::slice::from_ref(root), &mut |op| {
+                    if let Op::Collection(crate::collection::CollectionOp::ListRetag(types)) = op {
+                        retags.push(&**types);
+                    }
+                    if let Some(code) = crate::foreign::allocator_opcode(op) {
+                        lists.factory(code, op);
+                    }
+                });
+            }
+            lists.retags(&retags);
+        }
+        lists
+    }
+
+    fn new(closed_world: bool) -> Self {
         // A module caller may pass in a selected list even if there is no
         // list factory (or row reader) in this compilation.
         Self {
@@ -25,7 +45,7 @@ impl SelectedLists {
         self.any || self.types.contains(list)
     }
 
-    pub fn factory(&mut self, opcode: i64, op: &Op) {
+    fn factory(&mut self, opcode: i64, op: &Op) {
         if self.any || !crate::foreign::may_produce_selected_list(opcode) {
             return;
         }
@@ -94,7 +114,7 @@ impl SelectedLists {
 
     /// A quantity retag transfers the same list; propagate actual emitted
     /// conversions regardless of the order of the functions containing them.
-    pub fn retags(&mut self, conversions: &[&(Ty, Ty)]) {
+    fn retags(&mut self, conversions: &[&(Ty, Ty)]) {
         if self.any {
             return;
         }

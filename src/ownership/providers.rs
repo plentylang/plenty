@@ -10,6 +10,7 @@ use crate::collection_opcodes::{
 };
 use crate::hash::HashSet;
 use crate::op::{CallableSig, Op, Ty};
+use crate::selected_lists::SelectedLists;
 use crate::threading::{self, CallableTargets, ThreadOp};
 
 /// Per-kind worker contract: a producer, the public owner it returns, and the
@@ -23,9 +24,9 @@ enum Owner {
 }
 
 impl Owner {
-    fn producer(op: &Op, row_destination: bool) -> Option<Self> {
-        if let Op::Collection(CollectionOp::ReservedRow(_, r)) = op {
-            if !row_destination {
+    fn producer(op: &Op, lists: &SelectedLists) -> Option<Self> {
+        if let Op::Collection(CollectionOp::ReservedRow(list, r)) = op {
+            if !lists.contains(list) {
                 return None;
             }
             return match r {
@@ -55,9 +56,9 @@ impl Owner {
         }
     }
 
-    fn of(ty: &Ty) -> Option<Self> {
+    fn of(ty: &Ty, lists: &SelectedLists) -> Option<Self> {
         match ty {
-            Ty::List(_) => Some(Self::Destination),
+            Ty::List(_) if lists.contains(ty) => Some(Self::Destination),
             Ty::ByteStorage => Some(Self::Bytes),
             Ty::Str => Some(Self::Text),
             Ty::Clist(_) => Some(Self::Clist),
@@ -65,9 +66,11 @@ impl Owner {
         }
     }
 
-    fn growth(op: &Op) -> Option<Self> {
+    fn growth(op: &Op, lists: &SelectedLists) -> Option<Self> {
         match op {
-            Op::Collection(CollectionOp::ReservedRow(..)) => Some(Self::Destination),
+            Op::Collection(CollectionOp::ReservedRow(list, _)) if lists.contains(list) => {
+                Some(Self::Destination)
+            }
             Op::Collection(CollectionOp::Net(crate::net::NetOp::ReceiveFrom)) => Some(Self::Bytes),
             Op::Collection(CollectionOp::Bytes(op)) if op.may_grow() => Some(Self::Bytes),
             Op::Collection(CollectionOp::Clist(ClistOp::Reserve(_) | ClistOp::Append(_))) => {
@@ -82,7 +85,7 @@ impl Owner {
 pub(super) struct Providers {
     owners: Vec<Owner>,
     sort_workspace: bool,
-    row_destination: bool,
+    lists: SelectedLists,
     state_owns_selected: bool,
     mutexes: Vec<Ty>,
     targets: CallableTargets,
@@ -122,44 +125,29 @@ impl Providers {
             return Self::default();
         }
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
-        let mut row_destination = !closed_world;
-        let mut row_owners = Vec::new();
+        let roots = ops
+            .iter()
+            .filter(|op| !matches!(op, Op::DefineFn(name, _) if dead.contains(name)));
+        let lists = SelectedLists::analyze(roots.clone(), closed_world);
         let mut owners = Vec::new();
         let mut sort_workspace = false;
         let mut states = Vec::new();
         let mut addresses = Vec::new();
-        for op in ops {
-            if matches!(op, Op::DefineFn(name, _) if dead.contains(name)) {
-                continue;
-            }
+        for op in roots {
             threading::walk(std::slice::from_ref(op), &mut |op| {
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
                 }
                 sort_workspace |= matches!(op, Op::Collection(CollectionOp::ListSortBy(sort)) if sort.selected_workspace);
-                row_destination |= crate::foreign::allocator_opcode(op)
-                    .is_some_and(crate::foreign::may_produce_selected_list);
-                if let Some(kind) = Owner::producer(op, true) {
-                    let into = if matches!(op, Op::Collection(CollectionOp::ReservedRow(..))) {
-                        &mut row_owners
-                    } else {
-                        &mut owners
-                    };
-                    if !into.contains(&kind) {
-                        into.push(kind);
-                    }
+                if let Some(kind) = Owner::producer(op, &lists)
+                    && !owners.contains(&kind)
+                {
+                    owners.push(kind);
                 }
                 if let Op::Thread(ThreadOp::AllocatorProvider(provider)) = op {
                     states.push(provider.state.clone());
                 }
             });
-        }
-        if row_destination {
-            for kind in row_owners {
-                if !owners.contains(&kind) {
-                    owners.push(kind);
-                }
-            }
         }
         if states.is_empty() || (owners.is_empty() && !sort_workspace) {
             return Self::default();
@@ -169,12 +157,12 @@ impl Providers {
         // or clist retains its inner allocator. Bound both by emitted types.
         let mut state_owns_selected = false;
         visit_types(&states, Ty::managed, |ty| {
-            state_owns_selected |= Owner::of(ty).is_some_and(|kind| owners.contains(&kind));
+            state_owns_selected |= Owner::of(ty, &lists).is_some_and(|kind| owners.contains(&kind));
         });
         let mutexes = threading::mutexes(states);
         Self {
             owners,
-            row_destination,
+            lists,
             sort_workspace,
             state_owns_selected,
             targets: if mutexes.is_empty() {
@@ -196,7 +184,7 @@ impl Providers {
             |_| true,
             |ty| {
                 sources.allocator |= is_allocator(ty);
-                if let Some(kind) = Owner::of(ty)
+                if let Some(kind) = Owner::of(ty, &self.lists)
                     && self.owners.contains(&kind)
                     && !sources.owners.contains(&kind)
                 {
@@ -254,7 +242,8 @@ impl Providers {
             &roots,
             |ty| !matches!(ty, Ty::Ref(_, false) | Ty::View(_, false)),
             |ty| {
-                carries |= Owner::of(ty).is_some_and(|owner| self.owners.contains(&owner));
+                carries |=
+                    Owner::of(ty, &self.lists).is_some_and(|owner| self.owners.contains(&owner));
             },
         );
         carries
@@ -292,13 +281,13 @@ impl Providers {
         {
             functions.extend(names.iter().cloned());
         }
-        if let Some(kind) = Owner::producer(op, self.row_destination)
+        if let Some(kind) = Owner::producer(op, &self.lists)
             && self.owners.contains(&kind)
         {
             effects.waits = true;
             effects.provider_lock |= sources.allocator;
         }
-        if let Some(kind) = Owner::growth(op)
+        if let Some(kind) = Owner::growth(op, &self.lists)
             && self.owners.contains(&kind)
         {
             effects.waits = true;
@@ -317,7 +306,7 @@ impl Providers {
                     // A share made from &Allocator cannot be the last owner.
                     effects.provider_lock |= sources.releasable_allocator;
                 }
-                if let Some(kind) = Owner::of(ty)
+                if let Some(kind) = Owner::of(ty, &self.lists)
                     && self.owners.contains(&kind)
                 {
                     effects.waits = true;

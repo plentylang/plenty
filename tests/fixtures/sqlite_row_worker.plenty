@@ -35,6 +35,7 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
     drop(pool.block(&alloc.layout(64, 16).unwrap())?)
     drop(pool.dict_with_capacity[i64, i64](2)?)
     drop(pool.set_with_capacity[i64](2)?)
+    drop(pool.list_with_capacity[i64](2)?)
     mut db = sql.memory(4096)?
     stmt = db.prepare("SELECT 'ordinary text' AS name, x'ff' AS photo")?
     mut reader = rows.reader[Picture](stmt)

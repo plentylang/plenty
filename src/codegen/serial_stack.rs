@@ -26,7 +26,10 @@ pub(super) struct Budgets {
 
 type Adapters<'a> = &'a [(Arc<crate::threading::AllocatorProvider>, bool, FuncId)];
 
+use crate::selected_lists::SelectedLists;
+
 pub(super) struct Providers<'a> {
+    pub lists: &'a SelectedLists,
     pub effects: ProviderEffects,
     pub adapters: Adapters<'a>,
     pub system_blocks: bool,
@@ -74,7 +77,13 @@ impl Budgets {
         }
         for (name, body) in bodies {
             let function = &functions[name];
-            let mut graph = Graph::new(functions, box_releasers, &targets, providers.effects);
+            let mut graph = Graph::new(
+                functions,
+                box_releasers,
+                &targets,
+                providers.effects,
+                providers.lists,
+            );
             graph.system_provider_only = providers.adapters.is_empty();
             if providers.system_blocks {
                 graph.bounded_blocks = Some(providers.adapters);
@@ -264,6 +273,7 @@ struct Graph<'a> {
     targets: &'a HashMap<String, Vec<String>>,
     edges: Vec<Edge>,
     providers: ProviderEffects,
+    lists: &'a SelectedLists,
     system_provider_only: bool,
     bounded_blocks: Option<Adapters<'a>>,
     arguments: u64,
@@ -277,12 +287,14 @@ impl<'a> Graph<'a> {
         box_releasers: &'a [(Ty, FuncId)],
         targets: &'a HashMap<String, Vec<String>>,
         providers: ProviderEffects,
+        lists: &'a SelectedLists,
     ) -> Self {
         Self {
             functions,
             box_releasers,
             targets,
             providers,
+            lists,
             system_provider_only: false,
             bounded_blocks: None,
             edges: Vec::new(),
@@ -455,12 +467,12 @@ impl<'a> Graph<'a> {
                     }
                 }
                 Op::Collection(CollectionOp::ReservedRow(
-                    _,
+                    list,
                     crate::collection::ReservedRow::Text
                     | crate::collection::ReservedRow::Bytes
                     | crate::collection::ReservedRow::Reserve,
                 )) => {
-                    if self.providers.row_destination && !self.system_provider_only {
+                    if self.lists.contains(list) && !self.system_provider_only {
                         if self.bounded_blocks.is_some() {
                             self.provider_cleanup(true, true);
                         } else {
@@ -481,10 +493,9 @@ impl<'a> Graph<'a> {
                     }
                     // A loan keeps the owner alive, but doesn't bound calls made
                     // by its allocator. recvfrom reserves its sender-address buffer.
-                    if self.providers.row_destination
-                        && self.bounded_blocks.is_some()
+                    if self.bounded_blocks.is_some()
                         && collection.mutates_receiver_in_place()
-                        && matches!(collection.signature().0.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
+                        && matches!(collection.signature().0.first(), Some(list @ Ty::List(t)) if self.lists.contains(list) && super::serial_origins::row_element(t))
                     {
                         self.provider_cleanup(true, true);
                     }
@@ -566,7 +577,7 @@ impl<'a> Graph<'a> {
                 self.provider_cleanup(false, true)
             }
             Ty::List(t)
-                if self.providers.row_destination
+                if self.lists.contains(ty)
                     && super::serial_origins::row_element(t)
                     && self.bounded_blocks.is_some() =>
             {
@@ -826,6 +837,7 @@ mod tests {
 
     #[test]
     fn byte_view_fallback_requires_its_out_of_line_frame() {
+        let lists = SelectedLists::default();
         let bytes = Ty::Class(
             Arc::new(crate::nominal::Types::default()).class(crate::frontend::BYTES_CLASS),
         );
@@ -850,7 +862,13 @@ mod tests {
                 test_function(callee, signature),
             )]);
             let targets = HashMap::default();
-            let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+            let mut graph = Graph::new(
+                &functions,
+                &[],
+                &targets,
+                ProviderEffects::default(),
+                &lists,
+            );
             graph.body(&[Op::Collection(op)]);
             assert!(!graph.unknown);
             let mut budgets = Budgets::default();
@@ -878,6 +896,7 @@ mod tests {
 
     #[test]
     fn widened_call_budget_includes_the_hidden_inline_result_argument() {
+        let lists = SelectedLists::default();
         let signature = Arc::new(FnSig {
             inputs: (0..7).map(|i| (format!("arg{i}"), Ty::I64)).collect(),
             outputs: vec![crate::sum::tuple(vec![Ty::I64, Ty::I64, Ty::I64])],
@@ -890,12 +909,24 @@ mod tests {
             test_function(FuncId::from_u32(0), signature),
         )]);
         let targets = HashMap::default();
-        let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+        let mut graph = Graph::new(
+            &functions,
+            &[],
+            &targets,
+            ProviderEffects::default(),
+            &lists,
+        );
         graph.call("callee", false);
         assert_eq!(graph.arguments, native_arguments);
         let identity = Ty::Callable(callable.clone()).identity_name();
         let targets = HashMap::from_iter([(identity.clone(), vec!["callee".into()])]);
-        let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+        let mut graph = Graph::new(
+            &functions,
+            &[],
+            &targets,
+            ProviderEffects::default(),
+            &lists,
+        );
         graph.body(&[Op::CallIndirect(callable.clone())]);
         assert!(!graph.unknown);
         assert_eq!(graph.arguments, native_arguments);
@@ -904,13 +935,20 @@ mod tests {
         // All matching targets must be inspected; a safe first target cannot
         // hide an unavailable or recursive target with the same signature.
         let targets = HashMap::from_iter([(identity, vec!["callee".into(), "missing".into()])]);
-        let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+        let mut graph = Graph::new(
+            &functions,
+            &[],
+            &targets,
+            ProviderEffects::default(),
+            &lists,
+        );
         graph.body(&[Op::CallIndirect(callable)]);
         assert!(graph.unknown);
     }
 
     #[test]
     fn selected_sqlite_text_and_handle_release_require_system_only_for_a_known_budget() {
+        let lists = SelectedLists::default();
         use crate::collection_opcodes::{ALLOCATOR_RELEASE, ALLOCATOR_SQLITE_TEXT};
         use crate::foreign::{Declaration, Intrinsic, Target};
 
@@ -935,7 +973,13 @@ mod tests {
                 }),
             };
             for system_only in [false, true] {
-                let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+                let mut graph = Graph::new(
+                    &functions,
+                    &[],
+                    &targets,
+                    ProviderEffects::default(),
+                    &lists,
+                );
                 graph.system_provider_only = system_only;
                 graph.body(std::slice::from_ref(&op));
                 assert_eq!(
@@ -948,12 +992,25 @@ mod tests {
 
     #[test]
     fn runtime_callback_operations_fail_closed() {
+        let lists = SelectedLists::default();
         let functions = HashMap::default();
         let targets = HashMap::default();
-        let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+        let mut graph = Graph::new(
+            &functions,
+            &[],
+            &targets,
+            ProviderEffects::default(),
+            &lists,
+        );
         graph.body(&[Op::Next(0)]);
         assert!(graph.unknown);
-        let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+        let mut graph = Graph::new(
+            &functions,
+            &[],
+            &targets,
+            ProviderEffects::default(),
+            &lists,
+        );
         graph.body(&[Op::CallIndirect(Arc::new(crate::op::CallableSig {
             inputs: vec![],
             output: None,

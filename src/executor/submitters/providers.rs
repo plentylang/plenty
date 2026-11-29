@@ -10,24 +10,22 @@ use std::sync::Arc;
 pub(super) struct Callbacks {
     providers: Vec<Arc<AllocatorProvider>>,
     producers: HashSet<i64>,
-    lists: super::selected_lists::SelectedLists,
+    lists: crate::selected_lists::SelectedLists,
     targets: threading::CallableTargets,
 }
 
 impl Callbacks {
     pub fn new(ops: &[Op], closed_world: bool) -> Self {
-        let mut result = Self {
-            lists: super::selected_lists::SelectedLists::new(closed_world),
-            ..Default::default()
-        };
-        let mut retags = Vec::new();
-        let mut row_reads = Vec::new();
         let mut addresses = Vec::new();
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
-        for op in ops {
-            if matches!(op, Op::DefineFn(name, _) if dead.contains(name)) {
-                continue;
-            }
+        let roots = ops
+            .iter()
+            .filter(|op| !matches!(op, Op::DefineFn(name, _) if dead.contains(name)));
+        let mut result = Self {
+            lists: crate::selected_lists::SelectedLists::analyze(roots.clone(), closed_world),
+            ..Default::default()
+        };
+        for op in roots {
             threading::walk(std::slice::from_ref(op), &mut |op| {
                 if let Op::Thread(ThreadOp::AllocatorProvider(p)) = op {
                     result.providers.push(p.clone());
@@ -35,23 +33,15 @@ impl Callbacks {
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
                 }
-                if let Op::Collection(C::ListRetag(types)) = op {
-                    retags.push(&**types);
-                }
-                if let Op::Collection(c @ C::ReservedRow(list, _)) = op {
-                    row_reads.push((list, c.opcode()));
+                if let Op::Collection(c @ C::ReservedRow(list, _)) = op
+                    && result.lists.contains(list)
+                {
+                    result.producers.insert(c.opcode());
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
-                    result.lists.factory(code, op);
                     result.producers.insert(code);
                 }
             });
-        }
-        result.lists.retags(&retags);
-        for (list, opcode) in row_reads {
-            if result.lists.contains(list) {
-                result.producers.insert(opcode);
-            }
         }
         result.targets = threading::CallableTargets::new(addresses);
         result

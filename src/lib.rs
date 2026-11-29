@@ -59,6 +59,7 @@ mod frontend;
 mod generator;
 mod hash;
 mod hash_hex;
+mod selected_lists;
 // Public for the integration test that runs compiled operators against
 // `interval::exact`, the reference the interval rules are tested against.
 #[doc(hidden)]

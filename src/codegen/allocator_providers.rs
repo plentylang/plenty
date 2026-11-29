@@ -26,11 +26,11 @@ fn signature(mut sig: Signature, allocate: bool) -> Signature {
     }
     sig
 }
-use crate::foreign::may_produce_selected_list;
+use crate::selected_lists::SelectedLists;
 
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
-pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects {
+pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffects {
     use crate::collection_opcodes::{
         ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE, ALLOCATOR_FIELD_REPR, ALLOCATOR_SQLITE_TEXT,
         ALLOCATOR_TEXT_CASE, ALLOCATOR_TEXT_CONCAT, ALLOCATOR_TEXT_FINISH, ALLOCATOR_TEXT_JOIN,
@@ -38,19 +38,15 @@ pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects
         ALLOCATOR_TEXT_SPLIT, ALLOCATOR_TEXT_SPLIT_WHITESPACE, ALLOCATOR_TEXT_SPLITLINES,
         ALLOCATOR_TEXT_STRIP,
     };
-    let mut effects = ProviderEffects {
-        row_destination: !closed_world,
-        ..Default::default()
-    };
-    let mut row_text = false;
-    let mut row_bytes = false;
+    let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
-        if let Op::Collection(crate::collection::CollectionOp::ReservedRow(_, field)) = op {
-            row_text |= matches!(field, crate::collection::ReservedRow::Text);
-            row_bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
+        if let Op::Collection(crate::collection::CollectionOp::ReservedRow(list, field)) = op
+            && lists.contains(list)
+        {
+            effects.text |= matches!(field, crate::collection::ReservedRow::Text);
+            effects.bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
-            effects.row_destination |= may_produce_selected_list(opcode);
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
             effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
             effects.text |= matches!(
@@ -72,8 +68,6 @@ pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects
             );
         }
     });
-    effects.text |= row_text && effects.row_destination;
-    effects.bytes |= row_bytes && effects.row_destination;
     effects
 }
 
@@ -206,9 +200,10 @@ mod row_destination_tests {
         let reads = [ReservedRow::Text, ReservedRow::Bytes]
             .map(|r| Op::Collection(CollectionOp::ReservedRow(list.clone(), r)));
         for closed in [false, true] {
-            let effects = selected_owners(&reads, closed);
+            let lists = SelectedLists::analyze(&reads, closed);
+            let effects = selected_owners(&reads, &lists);
             assert_eq!(
-                (effects.row_destination, effects.text, effects.bytes),
+                (lists.contains(&list), effects.text, effects.bytes),
                 (!closed, !closed, !closed)
             );
         }
@@ -220,7 +215,7 @@ mod row_destination_tests {
             ALLOCATOR_INTO_VALUES,
             i64::MAX,
         ] {
-            assert!(may_produce_selected_list(op), "opcode {op}");
+            assert!(crate::foreign::may_produce_selected_list(op), "opcode {op}");
         }
     }
 }
