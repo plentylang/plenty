@@ -128,6 +128,106 @@ fn scalar_rows_use_native_width_and_preserve_neighbors() {
 }
 
 #[test]
+fn reserved_row_is_published_only_after_success_at_its_final_address() {
+    let mut entries = filled(&INTEGER, 3);
+    entries.try_reserve(1).unwrap();
+    let before: Vec<_> = (0..3).map(|i| entries.get(i).key).collect();
+    let mut failed_address = std::ptr::null_mut();
+    // SAFETY: writing a scalar cannot leave a live owner on failure.
+    unsafe {
+        assert_eq!(
+            entries.init_reserved_row(|row, pool| {
+                assert!(pool.is_none());
+                failed_address = row;
+                write_scalar(row, 9, &INTEGER);
+                Err("refused")
+            }),
+            Err("refused")
+        );
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            (0..3).map(|i| entries.get(i).key).collect::<Vec<_>>(),
+            before
+        );
+        entries
+            .init_reserved_row(|row, _| {
+                assert_eq!(row, failed_address);
+                write_scalar(row, 17, &INTEGER);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+    }
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries.slot(3, false).cast::<u8>(), failed_address);
+    assert_eq!(entries.get(3).key, 17);
+}
+
+#[test]
+fn reserved_row_uses_destination_provider_for_non_inline_text() {
+    use crate::allocator::{Allocator, Block, Provider};
+    use crate::strings;
+    use std::alloc::Layout;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    };
+    struct Policy {
+        refuse: Arc<AtomicBool>,
+        releases: Arc<AtomicUsize>,
+    }
+    impl Provider for Policy {
+        fn allocate(&mut self, layout: Layout) -> Result<Block, memory::AllocError> {
+            if self.refuse.swap(false, SeqCst) {
+                return Err(memory::AllocError::OutOfMemory);
+            }
+            Allocator::system().allocate(layout)
+        }
+        fn release(&mut self, block: Block) {
+            self.releases.fetch_add(1, SeqCst);
+            drop(block);
+        }
+    }
+    static TEXT: Type = Type {
+        kind: b's',
+        ..INTEGER
+    };
+    let refuse = Arc::new(AtomicBool::new(false));
+    let releases = Arc::new(AtomicUsize::new(0));
+    let pool = Allocator::new(
+        &Allocator::system(),
+        Policy {
+            refuse: refuse.clone(),
+            releases: releases.clone(),
+        },
+    )
+    .unwrap_or_else(|_| panic!("bootstrap failed"));
+    let mut entries = Entries::new_in(&TEXT, pool).unwrap();
+    entries.try_reserve(1).unwrap();
+    let init = |row: *mut u8, pool: Option<&Allocator>| {
+        let text = strings::try_new_in("long selected text", pool.unwrap())?;
+        // SAFETY: the caller supplies a reserved full-width text slot.
+        unsafe { row.cast::<u128>().write(text as u128) };
+        Ok(())
+    };
+    // SAFETY: successful initialization transfers one text owner; on refusal
+    // no field has been initialized. Explicitly release the transferred owner.
+    unsafe {
+        refuse.store(true, SeqCst);
+        assert_eq!(
+            entries.init_reserved_row(init),
+            Err(memory::AllocError::OutOfMemory)
+        );
+        assert!(entries.is_empty());
+        entries.init_reserved_row(init).unwrap();
+        let text = entries.remove(0).key as *mut strings::Text;
+        let before = releases.load(SeqCst);
+        assert_eq!(strings::utf8(&text.cast_const()), "long selected text");
+        strings::release_text(text);
+        assert_eq!(releases.load(SeqCst), before + 1);
+    }
+}
+
+#[test]
 fn list_rows_omit_dictionary_value_storage() {
     for ty in [&RANGE, &NESTED] {
         let list = filled(ty, 4);

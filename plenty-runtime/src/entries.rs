@@ -764,6 +764,36 @@ impl Entries {
         drop(old);
         Ok(())
     }
+    /// Initialize the final address of one reserved dense list row without
+    /// publishing its length. Reservation is separate so refusal can precede
+    /// decoding. A failed initializer leaves the same space available to retry.
+    ///
+    /// # Safety
+    /// On success, `init` must have written a complete element in the list's
+    /// representation, using only this row's bytes. On error or unwind it
+    /// must have released any owners it initialized. It must not retain the
+    /// pointer or mutate the list by another path.
+    unsafe fn init_reserved_row<E>(
+        &mut self,
+        init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        assert!(self.order.is_none() && self.value.is_none());
+        let index = self.len();
+        assert!(index < self.capacity());
+        let start = index * self.stride;
+        self.data.truncate(start);
+        self.removed = false;
+        // SAFETY: reservation covers the entire row. Initialize padding too:
+        // once published the buffer can expose its whole byte prefix.
+        unsafe {
+            let row = self.data.base().add(start);
+            row.write_bytes(0, self.stride);
+            init(row, self.allocator())?;
+        }
+        self.data.len = start + self.stride;
+        Ok(())
+    }
+
     /// Reservation belongs to the surrounding transactional operation.
     pub unsafe fn push(&mut self, entry: Entry) {
         match &mut self.order {
@@ -782,6 +812,22 @@ impl Entries {
                 return;
             }
             _ => {}
+        }
+        if self.order.is_none() && self.value.is_none() {
+            let key = self.key;
+            let packed = self.packed();
+            // SAFETY: push receives a complete owned element after reservation.
+            let Ok(()) = unsafe {
+                self.init_reserved_row(|row, _| {
+                    if packed {
+                        write_scalar(row, entry.key, key);
+                    } else {
+                        ranges::store(row.cast(), entry.key, key);
+                    }
+                    Ok::<(), std::convert::Infallible>(())
+                })
+            };
+            return;
         }
         assert!(self.len() < self.capacity());
         let index = self.vacant();
