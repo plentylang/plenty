@@ -15,6 +15,7 @@ mod io {
     }
     helpers!(
         plenty_trap_overflow,
+        plenty_trap_arithmetic_overflow,
         plenty_trap_div_zero,
         plenty_trap_shift,
         plenty_trap_cast_range,
