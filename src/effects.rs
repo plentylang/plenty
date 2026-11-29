@@ -151,6 +151,10 @@ impl CollectionOp {
             Formatted(formatted) => formatted.operation.effect(),
             Process(op) => op.effect(),
             Sqlite(op) => op.effect(),
+            ReservedRow(
+                _,
+                crate::collection::ReservedRow::Text | crate::collection::ReservedRow::Bytes,
+            ) => Effect::Handle,
             Tls(op) => op.effect(),
             Net(op) => op.effect(),
             Time(_) => Effect::Clock,
@@ -200,7 +204,14 @@ impl CollectionOp {
             | SetIsSubset(_)
             | KeyView(_)
             | DictView(..)
-            | ReservedRow(..)
+            | ReservedRow(
+                _,
+                crate::collection::ReservedRow::Begin
+                | crate::collection::ReservedRow::Put(_)
+                | crate::collection::ReservedRow::Publish
+                | crate::collection::ReservedRow::Abort
+                | crate::collection::ReservedRow::Reserve,
+            )
             | ListRetag(..)
             | KeyViewToSet(_)
             | KeySetRelation(..)
@@ -311,6 +322,22 @@ impl CollectionOp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_row_payload_reads_have_handle_effects() {
+        use crate::collection::ReservedRow as Row;
+        let list = crate::op::Ty::List(std::sync::Arc::new(crate::op::Ty::I64));
+        for action in [Row::Text, Row::Bytes] {
+            assert_eq!(
+                CollectionOp::ReservedRow(list.clone(), action).effect(),
+                Effect::Handle
+            );
+        }
+        assert_eq!(
+            CollectionOp::ReservedRow(list, Row::Publish).effect(),
+            Effect::Compute
+        );
+    }
 
     #[test]
     fn only_process_global_effects_are_denied_to_workers() {

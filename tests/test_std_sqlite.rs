@@ -318,6 +318,45 @@ def main() -> ():
 }
 
 #[test]
+fn ordinary_row_destination_with_an_unrelated_block_provider() {
+    let source = r#"import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+pub class Other:
+    root: alloc.Allocator
+    pub def allocate(self: &mut Other, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.root.block(request)
+    pub def release(self: &mut Other, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+@serial
+class Picture:
+    name: str
+    photo: Bytes
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Other(root.share())).unwrap()
+    drop(pool.block(&alloc.layout(64, 16).unwrap())?)
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("SELECT 'ordinary text' AS name, x'ff' AS photo")?
+    mut reader = rows.reader[Picture](stmt)
+    mut out = list[Picture].with_capacity(0)?
+    reader.collect_into(&mut out).unwrap()
+    print(out[0].name, out[0].photo.to_list()?)?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(source, "ordinary text [255]\n");
+    // The same unproven provider must not be admitted for a selected list.
+    assert_unknown_rejection(&source.replace(
+        "list[Picture].with_capacity",
+        "pool.list_with_capacity[Picture]",
+    ));
+}
+
+#[test]
 fn collect_into_places_derived_fields_in_the_reserved_row() {
     let source = include_str!("fixtures/sqlite_direct_rows.plenty");
     super::test_std_alloc::assert_stdout(

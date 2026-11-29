@@ -885,7 +885,10 @@ fn object_module(
     // threads building bodies only read the declarations.
     let providers = allocator_providers::declare_adapters(&ops, workers, &mut out.module)?;
     if !providers.is_empty() {
-        runtime.provider_effects = allocator_providers::selected_owners(&ops);
+        runtime.provider_effects = allocator_providers::selected_owners(
+            &ops,
+            entry.is_some() && interface.is_none() && exports.is_empty(),
+        );
     }
     last_use::prepare(&mut ops, workers, runtime.provider_effects);
     let mut user_fns: HashMap<String, UserFn> = HashMap::default();

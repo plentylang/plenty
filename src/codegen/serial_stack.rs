@@ -460,10 +460,12 @@ impl<'a> Graph<'a> {
                     | crate::collection::ReservedRow::Bytes
                     | crate::collection::ReservedRow::Reserve,
                 )) => {
-                    if self.bounded_blocks.is_some() {
-                        self.provider_cleanup(true, true);
-                    } else if !self.system_provider_only {
-                        self.unknown = true;
+                    if self.providers.row_destination && !self.system_provider_only {
+                        if self.bounded_blocks.is_some() {
+                            self.provider_cleanup(true, true);
+                        } else {
+                            self.unknown = true;
+                        }
                     }
                 }
                 Op::Collection(CollectionOp::ReservedRow(
@@ -479,7 +481,8 @@ impl<'a> Graph<'a> {
                     }
                     // A loan keeps the owner alive, but doesn't bound calls made
                     // by its allocator. recvfrom reserves its sender-address buffer.
-                    if self.bounded_blocks.is_some()
+                    if self.providers.row_destination
+                        && self.bounded_blocks.is_some()
                         && collection.mutates_receiver_in_place()
                         && matches!(collection.signature().0.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
                     {
@@ -563,7 +566,9 @@ impl<'a> Graph<'a> {
                 self.provider_cleanup(false, true)
             }
             Ty::List(t)
-                if super::serial_origins::row_element(t) && self.bounded_blocks.is_some() =>
+                if self.providers.row_destination
+                    && super::serial_origins::row_element(t)
+                    && self.bounded_blocks.is_some() =>
             {
                 self.provider_cleanup(false, true);
                 self.release(t);

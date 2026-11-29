@@ -28,7 +28,7 @@ fn signature(mut sig: Signature, allocate: bool) -> Signature {
 }
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
-pub(super) fn selected_owners(ops: &[Op]) -> ProviderEffects {
+pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects {
     use crate::collection_opcodes::{
         ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE, ALLOCATOR_FIELD_REPR, ALLOCATOR_SQLITE_TEXT,
         ALLOCATOR_TEXT_CASE, ALLOCATOR_TEXT_CONCAT, ALLOCATOR_TEXT_FINISH, ALLOCATOR_TEXT_JOIN,
@@ -36,13 +36,19 @@ pub(super) fn selected_owners(ops: &[Op]) -> ProviderEffects {
         ALLOCATOR_TEXT_SPLIT, ALLOCATOR_TEXT_SPLIT_WHITESPACE, ALLOCATOR_TEXT_SPLITLINES,
         ALLOCATOR_TEXT_STRIP,
     };
-    let mut effects = ProviderEffects::default();
+    let mut effects = ProviderEffects {
+        row_destination: !closed_world,
+        ..Default::default()
+    };
+    let mut row_text = false;
+    let mut row_bytes = false;
     crate::threading::walk(ops, &mut |op| {
         if let Op::Collection(crate::collection::CollectionOp::ReservedRow(_, field)) = op {
-            effects.text |= matches!(field, crate::collection::ReservedRow::Text);
-            effects.bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
+            row_text |= matches!(field, crate::collection::ReservedRow::Text);
+            row_bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
+            effects.row_destination |= may_produce_selected_list(opcode);
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
             effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
             effects.text |= matches!(
@@ -64,7 +70,21 @@ pub(super) fn selected_owners(ops: &[Op]) -> ProviderEffects {
             );
         }
     });
+    effects.text |= row_text && effects.row_destination;
+    effects.bytes |= row_bytes && effects.row_destination;
     effects
+}
+
+/// Exclude only operations known not to create list backing. Deep copies,
+/// collection transfers, split results and unknown future factories must
+/// keep the selected-destination path, even without an explicit list factory.
+fn may_produce_selected_list(opcode: i64) -> bool {
+    use crate::collection_opcodes::*;
+    !matches!(opcode, ALLOCATOR_SYSTEM | ALLOCATOR_SHARE | ALLOCATOR_RELEASE
+        | ALLOCATOR_BLOCK..=ALLOCATOR_BOX
+        | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE
+        | ALLOCATOR_TEXT_CONCAT..=ALLOCATOR_TEXT_CASE | ALLOCATOR_TEXT_QUOTE
+        | ALLOCATOR_FIELD_REPR | ALLOCATOR_SQLITE_TEXT)
 }
 
 pub(super) fn declare_adapters(
@@ -182,4 +202,35 @@ pub(super) fn build_adapter(
     bcx.finalize(crate::codegen::FRONTEND);
     out.define(id, func, module);
     Ok(())
+}
+
+#[cfg(test)]
+mod row_destination_tests {
+    use super::*;
+    use crate::collection_opcodes::*;
+
+    #[test]
+    fn absence_of_list_backing_requires_a_closed_program() {
+        use crate::collection::{CollectionOp, ReservedRow};
+        let list = Ty::List(Arc::new(Ty::I64));
+        let reads = [ReservedRow::Text, ReservedRow::Bytes]
+            .map(|r| Op::Collection(CollectionOp::ReservedRow(list.clone(), r)));
+        for closed in [false, true] {
+            let effects = selected_owners(&reads, closed);
+            assert_eq!(
+                (effects.row_destination, effects.text, effects.bytes),
+                (!closed, !closed, !closed)
+            );
+        }
+        for op in [
+            ALLOCATOR_LIST,
+            ALLOCATOR_COPY,
+            ALLOCATOR_LIST_SLICE,
+            ALLOCATOR_TEXT_SPLIT,
+            ALLOCATOR_INTO_VALUES,
+            i64::MAX,
+        ] {
+            assert!(may_produce_selected_list(op), "opcode {op}");
+        }
+    }
 }
