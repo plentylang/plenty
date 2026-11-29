@@ -459,6 +459,49 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 }
 
 #[test]
+fn collect_into_places_64_optional_payload_fields() {
+    for (ty, literal, output, expected) in [
+        (
+            "str",
+            "'wide text payload'",
+            "row.f63.unwrap()",
+            "wide text payload",
+        ),
+        (
+            "Bytes",
+            "x'00ff'",
+            "row.f63.unwrap().to_list()?",
+            "[0, 255]",
+        ),
+    ] {
+        let fields = (0..64)
+            .map(|i| format!("    f{i}: Option[{ty}]\n"))
+            .collect::<String>();
+        let source = format!(
+            r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Wide:
+{fields}
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("SELECT {literal} AS f63, NULL AS f0")?
+    mut reader = rows.reader[Wide](stmt)
+    mut out = list[Wide].with_capacity(1)?
+    reader.collect_into(&mut out).unwrap()
+    drop(reader)
+    row = out.pop().unwrap()
+    print(row.f0.is_none(), row.f62.is_none(), {output})?
+    Ok(())
+"#
+        );
+        super::test_std_alloc::assert_stdout(&source, &format!("True True {expected}\n"));
+    }
+}
+
+#[test]
 fn collect_into_rejects_unproven_spare_list_backing() {
     let source = include_str!("fixtures/sqlite_selected_rows.plenty").replace(
         "mut blocks = list[alloc.ByteBlock].with_capacity(32)?",
@@ -470,10 +513,29 @@ fn collect_into_rejects_unproven_spare_list_backing() {
 #[test]
 fn collect_into_rolls_back_selected_text_and_retries_blob() {
     let expected = "-2\n-1\n5 std.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.Allocation(AllocError.CapacityOverflow))\nlong text 1 [49]\nlong text 2 [50]\nlong text 3 [51]\nlong text 4 [52]\nlong text 5 [53]\nlong text 6 [54]\nlong text 7 [255, 0]\n".to_owned() + &"-1\n".repeat(24);
-    super::test_std_alloc::assert_stdout(
-        include_str!("fixtures/sqlite_selected_rows.plenty"),
-        &expected,
-    );
+    let source = include_str!("fixtures/sqlite_selected_rows.plenty");
+    super::test_std_alloc::assert_stdout(source, &expected);
+    // Optional payloads use the same selected allocations and rollback path.
+    let optional = source
+        .replace("photo: Bytes", "photo: Option[Bytes]")
+        .replace("name: str", "name: Option[str]")
+        .replace("for item in &out:", "for item in out:")
+        .replace(
+            "item.name, item.photo.to_list()",
+            "item.name.unwrap(), item.photo.unwrap().to_list()",
+        );
+    // Consuming the list releases each row's text and two Bytes allocations
+    // immediately after printing it; the three list allocations drop last.
+    let mut consumed = String::new();
+    for line in expected.lines().take(10) {
+        consumed.push_str(line);
+        consumed.push('\n');
+        if line.starts_with("long text") {
+            consumed.push_str("-1\n-1\n-1\n");
+        }
+    }
+    consumed.push_str("-1\n-1\n-1\n");
+    super::test_std_alloc::assert_stdout(&optional, &consumed);
 }
 
 #[test]

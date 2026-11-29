@@ -114,6 +114,11 @@ pub(super) fn expand(
         ("rawbytes", "std.db.sqlite.row_bytes".into()),
         ("rowtext", "std.db.sqlite.rows.payload_text".into()),
         ("rowbytes", "std.db.sqlite.rows.payload_bytes".into()),
+        ("optrowtext", "std.db.sqlite.rows.optional_row_text".into()),
+        (
+            "optrowbytes",
+            "std.db.sqlite.rows.optional_row_bytes".into(),
+        ),
     ]);
     let mut generated = template.clone();
     if name.ends_with("append_or_move") {
@@ -151,22 +156,17 @@ pub(super) fn expand(
                 t
             };
             let reader = if *inner == Ty::Str {
-                Some("rowtext")
+                Some((if optional { "optrowtext" } else { "rowtext" }, "rawtext"))
             } else if matches!(inner, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes") {
-                Some("rowbytes")
+                Some((
+                    if optional { "optrowbytes" } else { "rowbytes" },
+                    "rawbytes",
+                ))
             } else {
                 None
             };
-            let raw = if *inner == Ty::Str {
-                "rawtext"
-            } else {
-                "rawbytes"
-            };
             let read = match reader {
-                Some(f) if optional => format!(
-                    "match at(wrap(source.null()), Step.Field({wire:?}))?:\n                            case True:\n                                Nothing\n                            case False:\n                                Some(at({f}({raw}[T,E](out, stmtref(source), colindex(source))), Step.Field({wire:?}))?)"
-                ),
-                Some(f) => format!(
+                Some((f, raw)) => format!(
                     "at({f}({raw}[T,E](out, stmtref(source), colindex(source))), Step.Field({wire:?}))?"
                 ),
                 None => format!("at(decode[{label}, E, D](source), Step.Field({wire:?}))?"),
