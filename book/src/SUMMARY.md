@@ -687,6 +687,7 @@
 # Backlog
 
 - [Backlog](backlog.md)
+    - [B100 — Bigint performance](backlog/bigint-performance.md)
 - [Completed work](completed-work.md)
     - [Language and tooling](completed-work/language-and-tooling.md)
     - [Checked-default validation](completed-work/checked-default-validation.md)

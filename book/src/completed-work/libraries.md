@@ -172,6 +172,11 @@ opts in for validated divisors.
 
 ### Bigint scratch and limb costs (issue #987)
 
+Issue #987 closed after the [division workspace change](#bigint-division-workspace-issue-987).
+[B100](../backlog/bigint-performance.md) collects the remaining performance
+questions and compares the delivered operations with Malachite. The measurements
+in the individual delivery records describe each change at the time it shipped.
+
 Karatsuba now borrows operand limbs and combines its three products directly
 into the result instead of constructing shifted intermediate bigints. Fixed
 multiplication and division scratch loops borrow views, and each text conversion
@@ -216,8 +221,7 @@ Final measurements reduce multiplication from about 40.84 million to
 33.92 million at 131,072 bits (2.49×). The remaining Malachite gaps are about
 18.4× and 19.0× respectively. The experiment report in
 `experiments/bigint-comparison/algorithms-next/` records the exact final counts
-and timings. Truncated vector transforms and specialized squaring remain
-absent; issue #987 remains open.
+and timings. This version preceded truncated transforms and radix-power squaring.
 
 Issue #705 corrects the [archive PAX decimal parser](../design/stdlib/archive.md#limits)
 to accept every nonnegative `i64`, including its final eight values. Boundary
@@ -235,8 +239,7 @@ when Knuth’s quotient estimate requires adding back the divisor.
 At 65,536 bits, division used 61.5% fewer instructions and decimal rendering
 used 18.2% fewer on the Linux x86-64 reference host. The workloads and
 extracted row kernel are in `experiments/bigint-comparison/division/`.
-Large division remains quadratic when the quotient and divisor have
-similar digit counts. Issue #987 tracks the remaining performance gap.
+At this stage large division was quadratic for similar quotient and divisor widths.
 
 ### Bigint radix rendering (issue #987)
 
@@ -250,9 +253,7 @@ At 65,536 bits, decimal rendering used 74.7% fewer instructions on the
 Linux x86-64 reference host. The Malachite differential corpus matched all
 16,378 outputs, and regression tests cover exact caps for every radix in
 both compiler modes. The algorithm trace and measurements are in
-`experiments/bigint-comparison/radix-render/`. Large decimal rendering still
-uses quadratic division at recursive splits. Issue #987 also tracks parsing
-and multiplication performance.
+`experiments/bigint-comparison/radix-render/`. This version used quadratic division at recursive splits.
 
 ### Bigint 64-bit division (issue #987)
 
@@ -266,9 +267,7 @@ rendering used 42% fewer on the Linux x86-64 reference host. All 16,378
 outputs in the Malachite corpus matched. Regression tests cover quotient
 correction, low remainder limbs, signs and recursive radix caps in both
 compiler modes. The algorithm and measurements are in
-`experiments/bigint-comparison/wide-division/`. Long division remains
-quadratic, and issue #987 tracks multi-limb reciprocal reuse and other
-performance gaps.
+`experiments/bigint-comparison/wide-division/`. This version still used quadratic division.
 
 ### Bigint division and rendering latency (issue #987)
 
@@ -319,8 +318,7 @@ the correction product. Both algorithms use the existing fallible limb
 storage and retain the floor-division and exact digit-cap behavior.
 
 The algorithm trace and timings in `experiments/bigint-comparison/block-division/`
-record the crossover against optimized Algorithm D and Malachite. Issue #987
-tracks the remaining elapsed-time gap and broader crossover work.
+record the crossover against optimized Algorithm D and Malachite.
 
 ### Bigint grouped radix parsing (issue #987)
 
@@ -333,8 +331,7 @@ fallible allocation are preserved.
 Both compiler modes check mixed-case inputs around limb boundaries and
 large grouped parsing against a separate power expansion. The algorithm
 trace, elapsed times, and differential checks are in
-`experiments/bigint-comparison/radix-parse/`. Issue #987 tracks the
-remaining conversion and arithmetic latency gap.
+`experiments/bigint-comparison/radix-parse/`.
 
 ### Bigint short-quotient division and skewed products (issue #987)
 
@@ -348,8 +345,7 @@ Regressions in both compiler modes cover saturated and two-step
 quotient correction, signed floor division with skipped low limbs,
 and multiplication carries across block boundaries. The elapsed-time
 sweep and independent checks are in
-`experiments/bigint-comparison/short-division/`. Issue #987 tracks
-the remaining gap and scratch reuse inside recursive multiplication.
+`experiments/bigint-comparison/short-division/`.
 
 ### Bigint truncated transforms and Newton reciprocals (issue #987)
 
@@ -363,8 +359,7 @@ also uses them for large operands when each quotient block can use a short
 cyclic correction. Exact product and quotient fixtures cover odd packed
 lengths, carry boundaries, and rounded reciprocal prefixes. Benchmark data
 and the reciprocal error bound are described in
-`experiments/bigint-comparison/truncated-transform/`. Issue #987 tracks the
-remaining arithmetic and conversion latency.
+`experiments/bigint-comparison/truncated-transform/`.
 
 ### Bigint vector multiplication for skewed operands (issue #987)
 
@@ -391,7 +386,7 @@ steps use the same technique to recover their residuals.
 
 The report in `experiments/bigint-comparison/cyclic-products/` records the
 crossover, exact validation, and the scalar radix-4 and guarded high-product
-trials. Issue #987 tracks the remaining gap to Malachite.
+trials.
 
 ### Bigint reusable Barrett transforms (issue #987)
 
@@ -404,8 +399,7 @@ signed quotients, full and short final blocks, and quotient blocks wider
 than the cyclic modulus.
 
 The measurements and packing and vector transform experiments are in
-`experiments/bigint-comparison/barrett-plans/`. Issue #987 tracks the
-remaining latency gap, including conversion and multiplication.
+`experiments/bigint-comparison/barrett-plans/`.
 
 ### Bigint near-balanced division and fractional digit extraction (issue #987)
 
@@ -418,8 +412,7 @@ group of digits from a fixed-point fraction using multiplication by the radix.
 Regressions cover signed quotient and remainder, odd and even quotient widths,
 low zero limbs in the divisor, grouped decimal digit boundaries and exact
 digit caps. `experiments/bigint-comparison/radix-vector/` records elapsed times
-and a standalone cache-blocked AVX2/FMA multiplication experiment. Issue #987
-tracks the remaining latency gap and production transform improvements.
+and a standalone cache-blocked AVX2/FMA multiplication experiment.
 
 ### Bigint rendering workspace and vector packing (issue #987)
 
@@ -432,8 +425,6 @@ prime rows and truncates the forward and inverse transforms in blocks of
 256 points. It matched 416 exact Python products under address and
 undefined-behavior sanitizers. Timings and the portable cofactor CRT
 comparison are recorded in `experiments/bigint-comparison/radix-vector/`.
-Issue #987 remains open for production multiplication and the remaining
-rendering and division latency gap.
 
 ### Bigint single-call vector multiplication experiment (issue #987)
 
@@ -443,8 +434,7 @@ The single-call benchmark includes allocations, setup, exact multiplication
 and cleanup. It compares padded-length and truncation-aware profile scoring
 and sweeps the valid profiles, including wider coefficients enabled by a
 tighter CRT bound. The reproduction commands and results are in
-`experiments/bigint-comparison/radix-vector/`. Production dispatch and the
-remaining arithmetic and radix conversion gap stay open in issue #987.
+`experiments/bigint-comparison/radix-vector/`.
 
 ### Bigint borrowed inputs and AVX2 multiplication (issue #987)
 
@@ -475,8 +465,7 @@ Million-bit decimal rendering took 10–15% less time across two pinned
 benchmark sweeps. The regression cases cover both estimator corrections
 and the trial quotient wrapping through zero. The algorithm trace and
 elapsed comparisons with Malachite are recorded in
-`experiments/bigint-comparison/wide-division/`. Issue #987 continues to
-track the remaining rendering and division latency.
+`experiments/bigint-comparison/wide-division/`.
 
 ### Bigint vector products in division (issue #987)
 
@@ -489,8 +478,7 @@ Trusted C calls now accept shared and exclusive numeric subviews through
 the [strided adapter](../design/facilities/04-interop/borrowing-text.md#strided-numeric-lists-and-views).
 
 The elapsed-time and exact-result comparisons are recorded in
-`experiments/bigint-comparison/vector-division/`. Issue #987 tracks the
-remaining arithmetic and conversion latency gap.
+`experiments/bigint-comparison/vector-division/`.
 
 ### Bigint Newton division workspace (issue #987)
 

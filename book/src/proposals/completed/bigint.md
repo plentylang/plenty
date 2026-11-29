@@ -1,22 +1,18 @@
 # Arbitrary-precision integers (`std.bigint`)
 
-**Status: Implemented.** [`std.bigint`](../../design/stdlib/bigint.md) supplies
-inline small values, fallible Plenty limb arithmetic, Karatsuba, Toom-3 and
-packed five-prime NTT/CRT multiplication, Knuth division, bounded
-divide-and-conquer radix conversion, and `u64` limb builtins. The implementation
-uses direct published algorithms rather than a crate port; no native kernel or third-party code is included. The reference
-settles public signatures, errors and limits. This page preserves the design
-comparison for issue #481; the [delivery record](../../completed-work/libraries.md#b38-library-breadth)
-records the implemented scope. Issue #987 remains open for the measured
-performance gap with Malachite. The optional native kernel was conditional on
-evidence and is not required to complete this proposal; that candidate remains
-in [B38](../../backlog.md).
+**Implemented.** `std.bigint` stores small integers inline and implements
+fallible arbitrary-precision arithmetic and bounded radix conversion in
+Plenty. It uses independently implemented algorithms and limb builtins.
+Qualifying products on Linux x86-64 also use a native AVX2/FMA kernel
+with a portable fallback. The proposal preserves the original design
+comparison for issue #481. Deferred performance work from issue #987 is
+collected in [B100](../../backlog/bigint-performance.md).
+[Module reference](../../design/stdlib/bigint.md) ·
+[Native multiplication delivery](../../completed-work/libraries.md#bigint-borrowed-inputs-and-avx2-multiplication-issue-987)
 
 ## Original recommendation
 
-The design comparison recommended these three steps; the implementation
-delivers the first two using direct published algorithms rather than ported
-crate code:
+The original design comparison evaluated these three steps.
 
 1. **Plenty module.** A `BigInt` with an inline `i64` for small values and
    `u64` limbs for large ones. Schoolbook and Karatsuba multiplication, Knuth
