@@ -12,6 +12,7 @@ designs and the policy for moving completed proposals.
 
 | Proposal | Reference | Further work |
 | --- | --- | --- |
+| [Exact decimal arithmetic](decimal.md) | [`std.decimal`](../../design/stdlib/decimal.md), [B86 delivery](../../completed-work/libraries.md#b86-exact-decimals) | B86 complete. The [operation map](decimal-operations.md) documents the scope of the 38-digit type. |
 | [Arbitrary-precision integers (`std.bigint`)](bigint.md) | [`std.bigint`](../../design/stdlib/bigint.md), [B38 delivery](../../completed-work/libraries.md#b38-library-breadth) | Plenty module and limb builtins delivered; issue #987 tracks remaining performance gaps, and an optional native kernel remains conditional in B38 |
 | [Six rules for a consistent core](consistency-rules.md) | [Copy enums](../../design/language/03-types/enums.md#copy-enums), [entry reports](../../design/toolchain/01-building/entry-report.md), [pipelines](../../design/language/09-iteration/06-pipelines.md) | B88–B93 core scope delivered; named-function reductions and existing pool-entry contracts retained; container membership B49 and std deviations B87 remain |
 | [View classes with one borrowed origin](view-classes.md), with [ownership](view-classes/contract.md) and [qualification](view-classes/implementation.md) | [View classes](../../design/language/05-ownership/view-classes.md) and [streaming user iterators](../../design/language/09-iteration/08-user-iterators.md) | Issue #945 three-step delivery; broader stored references remain B11 and borrowed-item chain is issue #981 |
