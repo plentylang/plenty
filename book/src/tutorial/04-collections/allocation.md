@@ -824,7 +824,7 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 For an independent SQLite TEXT result, call `stmt.text_in(column, &pool)?`
 while positioned on the row. Unlike reading ordinary text and then copying it
 into the pool, this constructs the final string directly. Storage selection
-does not affect SQLite's own memory use. For a typed query, configure the field allocator once with [`rows.reader[T](statement).with_text_in(pool)`](../../design/stdlib/sqlite-rows.md). Use `collect_into(&mut out)` to keep the list's storage separate from the text it holds.
+does not affect SQLite's own memory use.
 
 ## Box a value and collect a generator
 

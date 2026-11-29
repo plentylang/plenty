@@ -28,8 +28,6 @@ def main() -> Result[(), IoError]:
 1 2
 ```
 
-Use `rows.reader[T](statement).with_text_in(pool)` to move an allocator handle into a reader once. Its `next()` and `collect_into(&mut out)` construct non-inline `str` fields directly with that allocator. Refusal is a column error; the row stays pending for retry or `skip_pending()`. The returned text can outlive the reader. The destination list keeps its own allocator. Column names, BLOB and Base64 byte fields, and SQLite workspace are not selected. This reader has no fresh `collect()`; the [checked decoder's provider limits](serial.md) still apply.
-
 `reader[T](statement)` takes ownership of the prepared statement. Supply an
 unstepped statement to start at the first row. `collect()` consumes the
 reader and produces an ordinary list; on failure it discards partial results.
@@ -41,8 +39,9 @@ does nothing if no row is pending. A fetch failure terminates the reader.
 Errors retain the serial field path when available.
 
 Use scalar integer, real and text columns; booleans require integer 0 or 1.
-NULL maps to an optional field. The default reader uses ordinary column copies. A `Bytes` field accepts a native BLOB directly, including empty BLOBs;
+NULL maps to an optional field. This decoder currently uses ordinary column
+copies. A `Bytes` field accepts a native BLOB directly, including empty BLOBs;
 TEXT still accepts canonical padded Base64. Neither storage class requires a
-change to the row declaration. Selected byte-field backing and nested SQL projections
+change to the row declaration. Selected field backing and nested SQL projections
 are not implemented.
 Use the [statement API](sqlite.md) for native BLOB reads, including direct append into selected storage.

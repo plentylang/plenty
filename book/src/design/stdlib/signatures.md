@@ -43,80 +43,80 @@ Each section's lines in this file, so one module can be read alone.
 - [`std.csv`](#stdcsv): 953-1018
 - [`std.dataframe`](#stddataframe): 1020-1224
 - [`std.db.kv`](#stddbkv): 1226-1258
-- [`std.db.sqlite.rows`](#stddbsqliterows): 1260-1310
-- [`std.db.sqlite`](#stddbsqlite): 1312-1378
-- [`std.deque`](#stddeque): 1380-1394
-- [`std.experimental.alloc`](#stdexperimentalalloc): 1396-1442
-- [`std.diff`](#stddiff): 1444-1473
-- [`std.encoding`](#stdencoding): 1475-1544
-- [`std.env`](#stdenv): 1546-1560
-- [`std.error`](#stderror): 1562-1583
-- [`std.fmt`](#stdfmt): 1585-1656
-- [`std.fs`](#stdfs): 1658-1759
-- [`std.fs.dirs`](#stdfsdirs): 1761-1771
-- [`std.fs.lock`](#stdfslock): 1773-1788
-- [`std.fs.watch`](#stdfswatch): 1790-1825
-- [`std.graph`](#stdgraph): 1827-1915
-- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1917-1943
-- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1945-1951
-- [`std.gui.retained.iced`](#stdguiretainediced): 1953-2003
-- [`std.http`](#stdhttp): 2005-2076
-- [`std.http.decoder`](#stdhttpdecoder): 2078-2095
-- [`std.http.body`](#stdhttpbody): 2097-2132
-- [`std.http.client`](#stdhttpclient): 2134-2244
-- [`std.http.cookie`](#stdhttpcookie): 2246-2278
-- [`std.http.files`](#stdhttpfiles): 2280-2293
-- [`std.http.https`](#stdhttphttps): 2295-2309
-- [`std.http.proxy`](#stdhttpproxy): 2311-2332
-- [`std.http.server`](#stdhttpserver): 2334-2435
-- [`std.http.sse`](#stdhttpsse): 2437-2456
-- [`std.http.tls`](#stdhttptls): 2458-2475
-- [`std.http.typed`](#stdhttptyped): 2477-2510
-- [`std.http.websocket`](#stdhttpwebsocket): 2512-2547
-- [`std.http.wss`](#stdhttpwss): 2549-2555
-- [`std.image`](#stdimage): 2557-2603
-- [`std.io`](#stdio): 2605-2711
-- [`std.io.typed`](#stdiotyped): 2713-2751
-- [`std.serial`](#stdserial): 2753-2819
-- [`std.json`](#stdjson): 2821-2977
-- [`std.jwt`](#stdjwt): 2979-3026
-- [`std.log`](#stdlog): 3028-3095
-- [`std.markdown`](#stdmarkdown): 3097-3131
-- [`std.template`](#stdtemplate): 3133-3170
-- [`std.math`](#stdmath): 3172-3243
-- [`std.mime`](#stdmime): 3245-3271
-- [`std.net`](#stdnet): 3273-3355
-- [`std.path`](#stdpath): 3357-3374
-- [`std.process`](#stdprocess): 3376-3435
-- [`std.random`](#stdrandom): 3437-3458
-- [`std.ready`](#stdready): 3460-3491
-- [`std.regex`](#stdregex): 3493-3546
-- [`std.report`](#stdreport): 3548-3559
-- [`std.secrets`](#stdsecrets): 3561-3587
-- [`std.shlex`](#stdshlex): 3589-3598
-- [`std.sketch`](#stdsketch): 3600-3638
-- [`std.sketch.xor`](#stdsketchxor): 3640-3651
-- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3653-3668
-- [`std.signal`](#stdsignal): 3670-3687
-- [`std.simd`](#stdsimd): 3689-3848
-- [`std.stat`](#stdstat): 3850-3883
-- [`std.plot`](#stdplot): 3885-3974
-- [`std.linalg`](#stdlinalg): 3976-4017
-- [`std.sync`](#stdsync): 4019-4051
-- [`std.system`](#stdsystem): 4053-4112
-- [`std.tempfile`](#stdtempfile): 4114-4146
-- [`std.test`](#stdtest): 4148-4190
-- [`std.text`](#stdtext): 4192-4235
-- [`std.thread`](#stdthread): 4237-4241
-- [`std.time`](#stdtime): 4243-4287
-- [`std.tls`](#stdtls): 4289-4371
-- [`std.toml`](#stdtoml): 4373-4472
-- [`std.unicode`](#stdunicode): 4474-4486
-- [`std.units`](#stdunits): 4488-4725
-- [`std.units.catalogue`](#stdunitscatalogue): 4727-5505
-- [`std.url`](#stdurl): 5507-5535
-- [`std.uuid`](#stduuid): 5537-5560
-- [`std.xml`](#stdxml): 5562-5595
+- [`std.db.sqlite.rows`](#stddbsqliterows): 1260-1289
+- [`std.db.sqlite`](#stddbsqlite): 1291-1357
+- [`std.deque`](#stddeque): 1359-1373
+- [`std.experimental.alloc`](#stdexperimentalalloc): 1375-1421
+- [`std.diff`](#stddiff): 1423-1452
+- [`std.encoding`](#stdencoding): 1454-1523
+- [`std.env`](#stdenv): 1525-1539
+- [`std.error`](#stderror): 1541-1562
+- [`std.fmt`](#stdfmt): 1564-1635
+- [`std.fs`](#stdfs): 1637-1738
+- [`std.fs.dirs`](#stdfsdirs): 1740-1750
+- [`std.fs.lock`](#stdfslock): 1752-1767
+- [`std.fs.watch`](#stdfswatch): 1769-1804
+- [`std.graph`](#stdgraph): 1806-1894
+- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1896-1922
+- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1924-1930
+- [`std.gui.retained.iced`](#stdguiretainediced): 1932-1982
+- [`std.http`](#stdhttp): 1984-2055
+- [`std.http.decoder`](#stdhttpdecoder): 2057-2074
+- [`std.http.body`](#stdhttpbody): 2076-2111
+- [`std.http.client`](#stdhttpclient): 2113-2223
+- [`std.http.cookie`](#stdhttpcookie): 2225-2257
+- [`std.http.files`](#stdhttpfiles): 2259-2272
+- [`std.http.https`](#stdhttphttps): 2274-2288
+- [`std.http.proxy`](#stdhttpproxy): 2290-2311
+- [`std.http.server`](#stdhttpserver): 2313-2414
+- [`std.http.sse`](#stdhttpsse): 2416-2435
+- [`std.http.tls`](#stdhttptls): 2437-2454
+- [`std.http.typed`](#stdhttptyped): 2456-2489
+- [`std.http.websocket`](#stdhttpwebsocket): 2491-2526
+- [`std.http.wss`](#stdhttpwss): 2528-2534
+- [`std.image`](#stdimage): 2536-2582
+- [`std.io`](#stdio): 2584-2690
+- [`std.io.typed`](#stdiotyped): 2692-2730
+- [`std.serial`](#stdserial): 2732-2798
+- [`std.json`](#stdjson): 2800-2956
+- [`std.jwt`](#stdjwt): 2958-3005
+- [`std.log`](#stdlog): 3007-3074
+- [`std.markdown`](#stdmarkdown): 3076-3110
+- [`std.template`](#stdtemplate): 3112-3149
+- [`std.math`](#stdmath): 3151-3222
+- [`std.mime`](#stdmime): 3224-3250
+- [`std.net`](#stdnet): 3252-3334
+- [`std.path`](#stdpath): 3336-3353
+- [`std.process`](#stdprocess): 3355-3414
+- [`std.random`](#stdrandom): 3416-3437
+- [`std.ready`](#stdready): 3439-3470
+- [`std.regex`](#stdregex): 3472-3525
+- [`std.report`](#stdreport): 3527-3538
+- [`std.secrets`](#stdsecrets): 3540-3566
+- [`std.shlex`](#stdshlex): 3568-3577
+- [`std.sketch`](#stdsketch): 3579-3617
+- [`std.sketch.xor`](#stdsketchxor): 3619-3630
+- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3632-3647
+- [`std.signal`](#stdsignal): 3649-3666
+- [`std.simd`](#stdsimd): 3668-3827
+- [`std.stat`](#stdstat): 3829-3862
+- [`std.plot`](#stdplot): 3864-3953
+- [`std.linalg`](#stdlinalg): 3955-3996
+- [`std.sync`](#stdsync): 3998-4030
+- [`std.system`](#stdsystem): 4032-4091
+- [`std.tempfile`](#stdtempfile): 4093-4125
+- [`std.test`](#stdtest): 4127-4169
+- [`std.text`](#stdtext): 4171-4214
+- [`std.thread`](#stdthread): 4216-4220
+- [`std.time`](#stdtime): 4222-4266
+- [`std.tls`](#stdtls): 4268-4350
+- [`std.toml`](#stdtoml): 4352-4451
+- [`std.unicode`](#stdunicode): 4453-4465
+- [`std.units`](#stdunits): 4467-4704
+- [`std.units.catalogue`](#stdunitscatalogue): 4706-5484
+- [`std.url`](#stdurl): 5486-5514
+- [`std.uuid`](#stduuid): 5516-5539
+- [`std.xml`](#stdxml): 5541-5574
 
 ## `std.actor`
 
@@ -1284,29 +1284,8 @@ class Reader[T]
     def next(self: &mut Reader[T]) -> Result[Option[T], serial.SerialError[ReadError]]
     def skip_pending(self: &mut Reader[T]) -> ()
     def collect_into(self: &mut Reader[T], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]
-    def with_text_in[A](self: Reader[T], pool: A) -> TextReader[T, A]
     def collect(self: Reader[T]) -> Result[list[T], serial.SerialError[ReadError]]
 def reader[T](statement: sql.Statement) -> Reader[T]
-class TextProjection[A]
-    def reject(self, fault: serial.Fault) -> ReadError
-    def allocation(self, cause: AllocError) -> ReadError
-    def start_object(self: &mut TextProjection[A]) -> Result[(), ReadError]
-    def next_key(self: &mut TextProjection[A]) -> Result[Option[str], ReadError]
-    def unknown_key(self: &mut TextProjection[A], name: &str) -> Result[(), ReadError]
-    def null(self: &mut TextProjection[A]) -> Result[bool, ReadError]
-    def integer(self: &mut TextProjection[A]) -> Result[i64, ReadError]
-    def unsigned(self: &mut TextProjection[A]) -> Result[u64, ReadError]
-    def decimal(self: &mut TextProjection[A]) -> Result[f64, ReadError]
-    def boolean(self: &mut TextProjection[A]) -> Result[bool, ReadError]
-    def text(self: &mut TextProjection[A]) -> Result[str, ReadError]
-    def decode_owned_bytes(self: &mut TextProjection[A]) -> Result[Bytes, serial.SerialError[ReadError]]
-    def variant(self: &mut TextProjection[A]) -> Result[(str, bool), ReadError]
-    def start_array(self: &mut TextProjection[A]) -> Result[(), ReadError]
-    def next_element(self: &mut TextProjection[A]) -> Result[bool, ReadError]
-class TextReader[T, A]
-    def next(self: &mut TextReader[T, A]) -> Result[Option[T], serial.SerialError[ReadError]]
-    def skip_pending(self: &mut TextReader[T, A]) -> ()
-    def collect_into(self: &mut TextReader[T, A], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]
 ```
 
 ## `std.db.sqlite`
