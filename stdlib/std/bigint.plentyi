@@ -7,11 +7,11 @@
 # https://flintlib.org/doc/algorithms/fft/multimodular.html
 # Malachite 0.14 informed grouped conversion, bit packing, radix-power squaring,
 # fractional digit extraction, shared recursive parsing and multiplication scratch,
-# paired schoolbook rows, single-limb division, and Barrett division with reused reciprocals.
+# paired schoolbook rows, one- and two-limb division, and Barrett division with reused reciprocals.
 # Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
 # inspired by Malachite's use of FLINT's blocked and truncated transforms.
-# Two-by-one division uses Möller and Granlund, Improved Division by
-# Invariant Integers, Algorithm 4: https://gmplib.org/~tege/division-paper.pdf
+# Reciprocal quotient digits use Möller and Granlund, Improved Division by
+# Invariant Integers, Algorithms 4 and 5: https://gmplib.org/~tege/division-paper.pdf
 # No third-party code or data is included.
 from std.bytes import Bytes, to_text, BytesError, with_capacity as bytes_with_capacity
 from std.fmt import Formatter, FormatError
@@ -1770,6 +1770,13 @@ def quotient_remainder(a: &BigInt, b: &BigInt) -> Result[(BigInt, BigInt), Alloc
             pass
     if b.word_len() == 1:
         return quotient_remainder_word(a, b)
+    if b.word_len() == 2:
+        match &a._value:
+            case Value.Large(_, limbs):
+                if len(limbs) >= 2:
+                    return quotient_remainder_pair(limbs, a.is_negative(), b)
+            case _:
+                pass
     (quotient, rest) = divide_magnitude(a, b)?
     mut q = canonical(a.is_negative() != b.is_negative(), quotient)
     mut remainder = canonical(False, rest)
@@ -1839,6 +1846,85 @@ def divide_magnitude(a: &BigInt, b: &BigInt) -> Result[(list[u64], list[u64]), A
     mut divisor = prepare_wide_divisor(b)?
     divisor.prepare_division_reciprocal(a.word_len())?
     divide_wide(a, &divisor)
+
+# For normalized D = hi*B + lo, find floor((B^3-1)/D) - B.
+# The one-word inverse is an upper bound. Reduce it until (B+v)*D
+# fits in three words; only carries out of the top word matter.
+def inverse_division_pair(hi: u64, lo: u64) -> u64:
+    mut v = inverse_division_word(hi)
+    while True:
+        (_, cross) = lo.widening_mul(v)
+        (middle, upper) = hi.widening_mul(v)
+        (sum, c0) = middle.carrying_add(cross, False)
+        (_, c1) = sum.carrying_add(lo, False)
+        (top, c2) = upper.carrying_add(hi, c0)
+        (_, c3) = top.carrying_add(0u64, c1)
+        if not (c2 or c3):
+            break
+        v = v.wrapping_sub(1u64)
+    v
+
+# Möller–Granlund Algorithm 5. Divide (hi, mid, low) by (d1, d0),
+# with (hi, mid) strictly below the normalized divisor.
+def divide_three_by_two(hi: u64, mid: u64, low: u64, d1: u64, d0: u64, inverse: u64) -> (u64, u64, u64):
+    (product_lo, product_hi) = hi.widening_mul(inverse)
+    (fraction, fraction_carry) = product_lo.carrying_add(mid, False)
+    (trial, _) = product_hi.carrying_add(hi, fraction_carry)
+    digit = trial.wrapping_add(1u64)
+    (prod, upper) = trial.widening_mul(d0)
+    # Low two limbs of the dividend minus (trial+1)*D, modulo B^2.
+    partial_lo = low.wrapping_sub(prod)
+    partial_hi = mid.wrapping_sub(trial.wrapping_mul(d1)).wrapping_sub(upper)
+    high_word = partial_hi.wrapping_sub(1u64 if low < prod else 0u64)
+    rl = partial_lo.wrapping_sub(d0)
+    rh = high_word.wrapping_sub(d1).wrapping_sub(1u64 if partial_lo < d0 else 0u64)
+    # The fractional product disambiguates a wrapped negative remainder.
+    if rh >= fraction:
+        (rest_lo, carry) = rl.carrying_add(d0, False)
+        (rest_hi, overflow) = rh.carrying_add(d1, carry)
+        if overflow:
+            return (digit.wrapping_sub(1u64), rest_hi, rest_lo)
+    elif rh > d1 or (rh == d1 and rl >= d0):
+        rest_hi = rh.wrapping_sub(d1).wrapping_sub(1u64 if rl < d0 else 0u64)
+        return (digit.wrapping_add(1u64), rest_hi, rl.wrapping_sub(d0))
+    (digit, rh, rl)
+
+def quotient_remainder_pair(limbs: &list[u64], dividend_negative: bool, b: &BigInt) -> Result[(BigInt, BigInt), AllocError]:
+    unchecked:
+        high = b.word(1)
+        low = b.word(0)
+        shift = u64(128 - b.bit_length())
+        back = (64u64 - shift) & 63u64
+        d1 = (high << shift) | (0u64 if shift == 0u64 else low >> back)
+        d0 = low << shift
+        inverse = inverse_division_pair(d1, d0)
+        mut q = limbs[:-1]?
+        mut hi = 0u64 if shift == 0u64 else limbs[-1] >> back
+        mut lo = limbs[-1] << shift
+        mut i = len(q)
+        while i > 0:
+            i -= 1
+            word = q[i]
+            # The carried remainder is a multiple of 2^shift. The high
+            # bits of the input fill those zeros without reaching D.
+            mid = lo | (0u64 if shift == 0u64 else word >> back)
+            (digit, next_hi, next_lo) = divide_three_by_two(hi, mid, word << shift, d1, d0, inverse)
+            q[i] = digit
+            hi = next_hi
+            lo = next_lo
+        mut rest_lo = (lo >> shift) | (0u64 if shift == 0u64 else hi << back)
+        mut rest_hi = hi >> shift
+        negative = dividend_negative != b.is_negative()
+        if negative and (rest_lo != 0u64 or rest_hi != 0u64):
+            if increment_words(&mut q):
+                q.append(1u64)?
+            rest_hi = high.wrapping_sub(rest_hi).wrapping_sub(1u64 if low < rest_lo else 0u64)
+            rest_lo = low.wrapping_sub(rest_lo)
+        remainder = if rest_hi == 0u64:
+            signed_word(b.is_negative(), rest_lo)?
+        else:
+            canonical(b.is_negative(), [rest_lo, rest_hi]?)
+        Ok((canonical(negative, q), remainder))
 
 # Normalize to a top limb of at least 2^63, omitting exactly zero low
 # divisor limbs. Store the extra numerator limb even when there is no carry.

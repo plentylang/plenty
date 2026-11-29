@@ -133,6 +133,11 @@ and divided in place from high to low. One precomputed reciprocal supplies
 every quotient word. The carried remainder stays normalized until the last
 word. An inexact quotient with opposite-sign operands is rounded down before
 the quotient and remainder are canonicalized.
+With a two-limb divisor and a dividend of at least two limbs, division
+uses one reciprocal of the normalized divisor. Each step divides three
+words by two and keeps the two-word remainder in local variables. Only
+the quotient needs storage proportional to the dividend. Its last carry
+can extend the quotient by one limb when rounding a negative result down.
 Large balanced divisions process quotient blocks recursively. Each block
 divides by the high half of the divisor and uses a multiplication by the
 omitted low half to correct its estimate. This gives subquadratic division
@@ -236,11 +241,11 @@ numeric carry bit, not a mode selection.
   exact modular arithmetic for transform residues, roots and products.
 - Niels Möller and Torbjörn Granlund,
   [Improved Division by Invariant Integers](https://gmplib.org/~tege/division-paper.pdf),
-  Algorithm 4, provides the two-word by one-word reciprocal division method.
+  Algorithms 4 and 5 supply the two-by-one and three-by-two reciprocal division steps.
 - [Malachite 0.14.0](https://docs.rs/crate/malachite-nz/0.14.0) informed
   bit-length sizing, direct bit packing and extraction, fractional digit
   extraction, scratch reuse in recursive parsing, rendering and multiplication,
   paired schoolbook product rows, radix-power squaring,
-  cache-blocked vector multiplication, single-word and short-quotient division, and Barrett
+  cache-blocked vector multiplication, one- and two-limb division, short-quotient division, and Barrett
   division with Newton reciprocals, cyclic corrections and equal-width blocks.
   This is an independent Plenty implementation.

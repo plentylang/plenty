@@ -76,3 +76,50 @@ signed input pairs against Python's full quotient and remainder through
 `checked_divmod`, `//`, and `%`. It covered every possible leading-zero
 count for a word divisor, exact multiples, remainders one below the divisor,
 long quotient carry chains and million-bit dividends.
+
+## Two-limb floor division
+
+Malachite’s two-limb loop precomputes an inverse of the whole normalized
+divisor and produces one quotient digit per three-by-two step. Plenty uses
+the same algorithm with the existing word inverse as the starting upper
+bound. The signed wrapper writes quotient digits over one copy of the
+lower dividend limbs, normalizes each input word as it is consumed, and
+unshifts the two-word remainder once. [Malachite division source](https://docs.rs/crate/malachite-nz/0.14.0/source/src/natural/arithmetic/div_mod.rs)
+
+The table gives median milliseconds per public `checked_divmod` against
+`a4828a38f` with dense 1,048,576-bit dividends on a Ryzen 7 7840HS. The
+driver shuffles the engines in seven batches after one warmup. The
+one- and three-word divisors bracket the specialized path.
+
+| Divisor | CPU | Prior Plenty | Two-limb path | Malachite 0.14.0 |
+| --- | ---: | ---: | ---: | ---: |
+| word-control | 12 | 0.081 | 0.081 | 0.049 |
+| 65-bit | 12 | 1.040 | 0.223 | 0.076 |
+| 96-bit | 12 | 1.038 | 0.239 | 0.069 |
+| 128-bit | 12 | 1.440 | 0.273 | 0.079 |
+| zero-low | 12 | 0.953 | 0.208 | 0.067 |
+| negative-divisor | 12 | 1.511 | 0.261 | 0.068 |
+| three-word-control | 12 | 0.989 | 0.994 | 0.097 |
+| word-control | 14 | 0.081 | 0.080 | 0.048 |
+| 65-bit | 14 | 1.030 | 0.222 | 0.074 |
+| 96-bit | 14 | 1.036 | 0.237 | 0.068 |
+| 128-bit | 14 | 1.032 | 0.270 | 0.068 |
+| zero-low | 14 | 0.944 | 0.207 | 0.066 |
+| negative-divisor | 14 | 1.552 | 0.274 | 0.068 |
+| three-word-control | 14 | 1.014 | 1.015 | 0.099 |
+
+The same driver measures 256- and 65,536-bit dividends. File reading,
+parsing and printing are outside the timed loop.
+
+```sh
+python3 experiments/bigint-comparison/word-division/measure.py two-limb.csv \
+  prior="$PRIOR" new="$CANDIDATE" malachite="$MALACHITE" --cpu 12 --batches 7 --two-words
+```
+
+Optimized and fast builds each agreed with Python integers on 3,856 signed
+cases through `checked_divmod`, `//` and `%`. The sweep covers all 64
+normalization shifts, exact and inexact division, maximum quotient words
+and million-bit dividends. The integration regressions pin both directions
+of estimate correction and the signed carry that extends a quotient.
+Raw per-batch timings are in the primary checkout under
+`target/issue-987-medium-assessment/div2/`.

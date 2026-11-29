@@ -3,6 +3,7 @@
 Delivery history and retired backlog entries live here, separate from the
 [backlog](backlog.md), which is the single maintained list of future work.
 
+- [Bigint two-limb division](completed-work/libraries.md#bigint-two-limb-division-issue-987).
 - [Bigint single-word division](completed-work/libraries.md#bigint-single-word-division-issue-987).
 - [Bigint parser workspace and paired product rows](completed-work/libraries.md#bigint-parser-workspace-and-paired-product-rows-issue-987).
 - [Bigint vector multiplication for skewed operands](completed-work/libraries.md#bigint-vector-multiplication-for-skewed-operands-issue-987).

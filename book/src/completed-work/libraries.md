@@ -276,6 +276,14 @@ and also supplies the space for signed floor correction. The radix renderer
 shares the normalized word loop. The public timings and validation are in
 `experiments/bigint-comparison/word-division/README.md`.
 
+### Bigint two-limb division (issue #987)
+
+A two-limb divisor uses one precomputed reciprocal throughout the dividend.
+The three-by-two loop carries the exact remainder in two words, and the
+quotient buffer also serves signed floor correction. Timings, neighboring
+divisor sizes and exact-result checks are recorded in
+`experiments/bigint-comparison/word-division/README.md`.
+
 ### Bigint recursive division and radix reciprocals (issue #987)
 
 Large balanced division processes quotient blocks recursively using
