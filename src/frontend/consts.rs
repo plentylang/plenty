@@ -169,7 +169,7 @@ pub(super) fn fold(functions: &mut Vec<Function>, aliases: &TypeAliases) -> Resu
             continue;
         }
         let (ty, domain) = declared(f, aliases)?;
-        let value = value.unwrap_or_else(|| default(&ty, domain));
+        let value = value.unwrap_or_else(|| default(&ty, domain, aliases));
         f.body = vec![Stmt {
             at: f.at.clone(),
             kind: Statement::Expr(literal(&value, domain.is_some(), &f.at)),
@@ -269,22 +269,27 @@ fn declared(f: &Function, aliases: &TypeAliases) -> Result<(Ty, Option<IntegerDo
         Some(ty) => ty,
         None => aliases.constant_types.resolve(f, aliases)?,
     };
-    if !(ty.is_numeric()
-        || ty.quantity_storage().is_some()
-        || matches!(ty, Ty::Bool | Ty::Str | Ty::ByteStr)
-        || matches!(&ty, Ty::Class(c) if c.name.as_ref() == crate::record::DECIMAL_CLASS))
-    {
+    let supported = match &ty {
+        // Value arguments can read a Quantity before its class layout exists.
+        Ty::Class(c) => {
+            c.name.as_ref() == crate::record::DECIMAL_CLASS || aliases.quantity(&ty).is_some()
+        }
+        Ty::Bool | Ty::Str | Ty::ByteStr => true,
+        _ => ty.is_numeric(),
+    };
+    if !supported {
         return Err(output.at.error(CONSTANT_TYPES));
     }
     Ok((ty, domain))
 }
 
-fn default(ty: &Ty, domain: Option<IntegerDomain>) -> Value {
-    if let Ty::Class(class) = ty
-        && class.get().quantity.is_some()
-    {
-        let storage = &class.get().fields[0].1;
-        let value = default(storage, storage.integer_domain().map(|(domain, _)| domain));
+fn default(ty: &Ty, domain: Option<IntegerDomain>, aliases: &TypeAliases) -> Value {
+    if let Some((storage, _, _)) = aliases.quantity(ty) {
+        let value = default(
+            &storage,
+            storage.integer_domain().map(|(domain, _)| domain),
+            aliases,
+        );
         return Value::Quantity(Box::new(value), ty.clone());
     }
     match ty {
@@ -396,7 +401,7 @@ impl<'a> Folder<'a> {
         ] = f.body.as_slice()
         else {
             // An editor check clears a body that does not resolve.
-            return Ok(default(&ty, domain));
+            return Ok(default(&ty, domain, self.aliases));
         };
         self.active.push(f.name.clone());
         let value = match (domain, self.domain_read(initializer)) {
