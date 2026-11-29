@@ -310,6 +310,35 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn constant_bounds_read_integer_domain_quantity_storage() {
+    for (domain, valid, invalid) in [
+        ("Positive", 10, 0),
+        ("NonNegative", 0, -1),
+        ("NonZero", -3, 0),
+    ] {
+        let program = |value| {
+            format!(
+                r#"
+dimension Length("m")
+const q: Quantity[{domain}[i8], Length] = Quantity[{domain}[i8], Length]({value})
+const bound: i8 = q.get().get()
+type Exact = Bounded[i8, bound, bound]
+def main() -> Result[(), IoError]:
+    item: Exact = {valid}
+    print(item.get())?
+    Ok(())
+"#
+            )
+        };
+        runs(&program(valid), &format!("{valid}\n"));
+        check_error(
+            &program(invalid),
+            &format!("literal {invalid} is not a `{domain}[i8]`"),
+        );
+    }
+}
+
+#[test]
 fn every_integer_width_has_inclusive_runtime_bounds() {
     for (ty, low, high) in [
         ("i8", "-128", "127"),
