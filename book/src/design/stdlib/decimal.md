@@ -42,8 +42,13 @@ keys. Named set relations such as `issubset` use numeric key identity.
 | `-a`, `a.abs()` | Exact result at the original scale. |
 | `a.quantize(places, mode)` | Round to the requested number of fractional places. |
 | `a.mul_quantize(&b, places, mode)` | Round the full exact product once. The intermediate product may exceed 38 digits. |
+| `a.fma(&multiplier, &addend, places, mode)` | Compute the exact product plus the addend, then round once. Only the rounded sum must fit. |
 | `a.div(&divisor, places, mode)` | Round the quotient to the requested number of fractional places. |
 | `a.div_rem(&divisor, mode)` | Return the rounded integer quotient and the exact remainder `a - quotient * divisor`, at the larger input scale. |
+
+For example, multiplying 1.25 by 1.02 gives 1.275. Adding 0.006 gives
+1.281, so `fma` returns 1.28 at scale two with half-even rounding. Rounding
+the product to 1.28 first would give 1.286 after addition, or 1.29 at scale two.
 
 Both division methods borrow a `NonZero[Decimal]`. Construct one with
 `decimal.nonzero(units: NonZero[i64], scale)` or

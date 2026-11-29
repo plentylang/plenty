@@ -30,6 +30,10 @@ def test_overflow_and_exact_conversion() -> Result[(), Problem]:
     quantize = checked:
         max.quantize(1, decimal.Rounding.HalfEven)
     test.equal(&wrapped(&quantize)?.parts(), &(9999999999999999999u64, 9999999999999999990u64, 1, False))?
+    # Rounding the exact sum carries past the largest coefficient.
+    fused = checked:
+        max.fma(&decimal.from_int(1), &decimal.of(6, 1), 0, decimal.Rounding.HalfEven)
+    test.equal(&wrapped(&fused)?.parts(), &(0u64, 0u64, 0, False))?
     divisor = NonZero.try_from(max)?
     division = checked:
         decimal.of(1, 38).div_rem(&divisor, decimal.Rounding.Ceiling)
@@ -122,6 +126,11 @@ def exercise() -> Result[(), Problem]:
     test.check((left * right).scale() == 8, "multiplication scale")?
     test.check(left.quantize(2, decimal.Rounding.HalfEven).scale() == 2, "quantize scale")?
     test.check(left.mul_quantize(&right, 3, decimal.Rounding.HalfEven).scale() == 3, "mul_quantize scale")?
+    result = decimal.of(125, 2).fma(&decimal.of(102, 2), &decimal.of(6, 3), 2, decimal.Rounding.HalfEven)
+    test.equal(&result.parts(), &(0u64, 128u64, 2, False))?
+    maximum = decimal.parse("99999999999999999999999999999999999999")?
+    cancelled = maximum.fma(&decimal.from_int(2), &(-maximum), 0, decimal.Rounding.HalfEven)
+    test.equal(&cancelled.parts(), &maximum.parts())?
     test.check(left.div(&divisor, 4, decimal.Rounding.HalfEven).scale() == 4, "division scale")?
     (quotient, remainder) = left.div_rem(&divisor, decimal.Rounding.Floor)
     restored = (quotient * right) + remainder

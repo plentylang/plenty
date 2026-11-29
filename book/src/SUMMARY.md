@@ -788,6 +788,7 @@
     - [std.plot: a ggplot2-style plotting module](proposals/std-plot.md)
         - [Examples beside ggplot2 and plotnine](proposals/std-plot/examples.md)
     - [Exact decimal arithmetic (std.decimal)](proposals/decimal.md)
+        - [General Decimal Arithmetic operation map](proposals/decimal-operations.md)
     - [A numerics core for scientific work](proposals/numerics.md)
         - [Numerics API sketch](proposals/numerics/api.md)
         - [Numerics crate evaluation](proposals/numerics/crates.md)

@@ -185,9 +185,28 @@ def generated_cases(seed, samples):
             expected = "range" if exact.adjusted() >= 38 else render(rounded(exact, places, mode))
             yield Case(f"from_float/{index}/{places}/{mode}", ("from_float", repr(value), str(places), mode), expected)
 
+    # Independent operands reach 114 aligned digits; the context below keeps
+    # the fused sum exact before the single, explicit scale rounding.
+    triples = [
+        ("1.25", "1.02", "0.006"),
+        ("9" * 38, "2", "-" + "9" * 38),
+        ("1e-38", "-1e-38", "9" * 38),
+        ("-1.5", "1", "0.00000000000000000000000000000000000001"),
+    ]
+    for index, (a, b, c) in enumerate(triples + [
+        (random_operand(), random_operand(), random_operand()) for _ in range(samples)
+    ]):
+        left, right, addend = map(decimal.Decimal, (a, b, c))
+        exact = left.fma(right, addend)
+        scales = (0, 2, 38) if index < len(triples) else (rng.randrange(39),)
+        for places in scales:
+            for mode in ROUNDING:
+                yield Case(f"fma/{index}/{places}/{mode}", ("fma", a, b, c, str(places), mode),
+                           render_arithmetic(rounded(exact, places, mode)))
+
 
 def corpus_cases(root):
-    operations = set(EXACT) | {"quantize", "divide", "divmod", "reduce"}
+    operations = set(EXACT) | {"quantize", "divide", "divmod", "reduce", "fma"}
     for path in sorted(root.glob("*.decTest")):
         if path.name == "testruntest.decTest":
             continue  # Deliberately wrong expected values test the upstream runner.
@@ -209,7 +228,7 @@ def corpus_cases(root):
             flags = {flag.lower() for flag in tokens[arrow + 1 + result_count:]}
             if flags - {"rounded", "inexact"}:
                 continue
-            if flags and operation not in {"quantize", "divide"}:
+            if flags and operation not in {"quantize", "divide", "fma"}:
                 continue
             try:
                 operands = list(map(decimal.Decimal, tokens[2:arrow]))
@@ -225,7 +244,7 @@ def corpus_cases(root):
             ):
                 continue
             args = [render(operand) for operand in operands]
-            if operation in {"divide", "quantize"}:
+            if operation in {"divide", "quantize", "fma"}:
                 places = -expected[0].as_tuple().exponent
                 # Python precision can round to a positive exponent. The fixed
                 # scale contract excludes that and does not implement 05UP.

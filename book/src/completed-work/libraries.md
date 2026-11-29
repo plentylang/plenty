@@ -53,7 +53,12 @@ uses a parcel bill to teach scale, rounding and exact splitting.
 Both native compiler profiles passed **38,899 differential cases each**,
 including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
-scaled zero divisors. [B86](../backlog.md) records the workload evidence needed to pursue arbitrary precision or the full General Decimal Arithmetic operation set.
+scaled zero divisors. The [General Decimal Arithmetic operation map](../proposals/decimal-operations.md)
+relates the specification to the bounded API and identifies common components.
+Fused multiply-add uses the exact intermediate product and shared signed
+addition before rounding once to an explicit scale. Its verifier compares
+against CPython’s `Decimal.fma` and applicable external `.decTest` vectors.
+[B86](../backlog.md) tracks the remaining scope.
 
 ### Decimal JSON and CSV interchange (issue #1028)
 
