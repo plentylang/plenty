@@ -19,8 +19,17 @@ pub(super) struct Budgets {
     calls: HashMap<FuncId, Vec<Edge>>,
     unknown: HashSet<FuncId>,
     inlined: HashSet<FuncId>,
+    provider_entries: HashSet<FuncId>,
     frames: HashMap<FuncId, Option<u64>>,
     tail_arguments: HashMap<FuncId, u64>,
+}
+
+type Adapters<'a> = &'a [(Arc<crate::threading::AllocatorProvider>, bool, FuncId)];
+
+pub(super) struct Providers<'a> {
+    pub effects: ProviderEffects,
+    pub adapters: Adapters<'a>,
+    pub system_blocks: bool,
 }
 
 impl Budgets {
@@ -40,8 +49,7 @@ impl Budgets {
         functions: &HashMap<String, UserFn>,
         protected: &HashSet<String>,
         box_releasers: &[(Ty, FuncId)],
-        providers: ProviderEffects,
-        adapters: &[(Arc<crate::threading::AllocatorProvider>, bool, FuncId)],
+        providers: Providers<'_>,
     ) {
         if protected.is_empty() {
             return;
@@ -66,8 +74,11 @@ impl Budgets {
         }
         for (name, body) in bodies {
             let function = &functions[name];
-            let mut graph = Graph::new(functions, box_releasers, &targets, providers);
-            graph.system_provider_only = adapters.is_empty();
+            let mut graph = Graph::new(functions, box_releasers, &targets, providers.effects);
+            graph.system_provider_only = providers.adapters.is_empty();
+            if providers.system_blocks {
+                graph.bounded_blocks = Some(providers.adapters);
+            }
             graph.body(body);
             // Ownership cleanup can call native destructor adapters without an
             // explicit Call op. Include even conservative possible releases.
@@ -96,7 +107,10 @@ impl Budgets {
         // Register the emitted C entry frames separately from their Plenty
         // wrappers. Knowing a frame does not prove the origin of a provider's
         // bootstrap storage or the blocks its release method drops.
-        for (provider, allocate, id) in adapters {
+        for (provider, allocate, id) in providers.adapters {
+            if providers.system_blocks {
+                self.provider_entries.insert(*id);
+            }
             let wrapper = &functions[if *allocate {
                 &provider.allocate
             } else {
@@ -181,7 +195,20 @@ impl Budgets {
         result
     }
 
-    pub(super) fn define(&self, module: &mut ObjectModule) -> Result<()> {
+    pub(super) fn define(&mut self, module: &mut ObjectModule) -> Result<()> {
+        // A guard inside a provider is not a finite callback bound. Certify
+        // each entire entry segment before allowing a codec to depend on it.
+        let mut strict = HashMap::default();
+        let opaque: Vec<_> = self
+            .provider_entries
+            .iter()
+            .copied()
+            .filter(|entry| {
+                self.segment(*entry, &mut HashSet::default(), &mut strict, true)
+                    .is_none()
+            })
+            .collect();
+        self.unknown.extend(opaque);
         let mut requests: Vec<_> = self
             .requests
             .lock()
@@ -231,6 +258,7 @@ struct Graph<'a> {
     edges: Vec<Edge>,
     providers: ProviderEffects,
     system_provider_only: bool,
+    bounded_blocks: Option<Adapters<'a>>,
     arguments: u64,
     unknown: bool,
     released: HashSet<(u8, Arc<str>)>,
@@ -249,6 +277,7 @@ impl<'a> Graph<'a> {
             targets,
             providers,
             system_provider_only: false,
+            bounded_blocks: None,
             edges: Vec::new(),
             arguments: 0,
             unknown: false,
@@ -350,6 +379,17 @@ impl<'a> Graph<'a> {
                                     | crate::collection_opcodes::ALLOCATOR_RELEASE
                             )
                         ) => {}
+                Op::ForeignCall { declaration, .. } if self.bounded_blocks.is_some() => {
+                    use crate::collection_opcodes::*;
+                    match crate::foreign::allocator_opcode(op) {
+                        Some(ALLOCATOR_BLOCK_RELEASE) => {}
+                        Some(ALLOCATOR_RELEASE) => self.provider_cleanup(false, false),
+                        Some(ALLOCATOR_SQLITE_TEXT) => self.provider_cleanup(true, true),
+                        _ if matches!(&declaration.target, crate::foreign::Target::Intrinsic(i) if matches!(&**i, crate::foreign::Intrinsic::AllocatorBlockTake)) =>
+                            {}
+                        _ => self.unknown = true,
+                    }
+                }
                 Op::BoxedCallableCall(..)
                 | Op::ProtocolBoxCall(..)
                 | Op::Next(_)
@@ -396,7 +436,11 @@ impl<'a> Graph<'a> {
                 Op::ReadRef(ty) | Op::WriteRef(ty) | Op::ReplaceRef(ty)
                     if may_own_selected_storage(ty, self.providers) =>
                 {
-                    self.unknown = true;
+                    if self.bounded_blocks.is_some() && super::serial_origins::text_tree(ty) {
+                        self.release(ty);
+                    } else {
+                        self.unknown = true;
+                    }
                 }
                 Op::Collection(collection) => {
                     // A loan keeps the owner alive, but doesn't bound calls made
@@ -457,12 +501,27 @@ impl<'a> Graph<'a> {
         }
     }
 
+    fn provider_cleanup(&mut self, allocate: bool, release: bool) {
+        for (provider, alloc, id) in self.bounded_blocks.unwrap() {
+            if (*alloc && allocate) || (!*alloc && release) {
+                self.edges.push(Edge::direct(*id));
+            }
+            // Both a final handle and a last text owner may destroy boxed state.
+            if !*alloc {
+                self.release(&Ty::Box(Arc::new(provider.state.clone())));
+            }
+        }
+    }
+
     /// Include possible user-code releases and their compiler-generated entry
     /// frames. The runtime drains heap children iteratively, so distinct
     /// children share the maximum callback budget rather than nesting it.
     fn release(&mut self, ty: &Ty) {
         match ty {
             Ty::Ref(..) | Ty::View(..) => {}
+            Ty::Str if self.providers.text && self.bounded_blocks.is_some() => {
+                self.provider_cleanup(false, true)
+            }
             Ty::Class(class) => {
                 if !self.released.insert((0, class.name.clone())) {
                     return;

@@ -1,0 +1,137 @@
+//! Narrow closed-world proof for the backing of affine provider blocks.
+//! Only recognize direct calls with a freshly constructed system temporary;
+//! do not infer provenance from a handle type, loan annotations, or capacity.
+use super::*;
+use crate::foreign::{Intrinsic, Target};
+use crate::hash::HashSet;
+
+pub(super) fn system_blocks(ops: &[Op]) -> bool {
+    let mut factories = HashSet::default();
+    let mut seen_system = false;
+    for op in ops {
+        let (name, body, trusted, register_wrapper) = match op {
+            Op::DefineFn(name, f) => (
+                name.as_str(),
+                f.body.as_ref(),
+                f.origins.standard_library,
+                f.origins
+                    .display
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("std.alloc.allocator[")),
+            ),
+            _ => ("", std::slice::from_ref(op), false, false),
+        };
+        seen_system |= trusted && name == "std.alloc.system";
+        let mut valid = true;
+        crate::threading::walk(body, &mut |op| {
+            use crate::collection_opcodes::*;
+            let factory = match crate::foreign::allocator_opcode(op) {
+                Some(ALLOCATOR_BLOCK) => name == "__plenty_class_std.alloc.Allocator.block",
+                Some(
+                    ALLOCATOR_SYSTEM
+                    | ALLOCATOR_RELEASE
+                    | ALLOCATOR_BLOCK_RELEASE
+                    | ALLOCATOR_SQLITE_TEXT,
+                ) => return,
+                // Even a list of system blocks can itself have selected backing.
+                Some(_) => {
+                    valid = false;
+                    return;
+                }
+                None => {
+                    let Op::ForeignCall { declaration, .. } = op else {
+                        return;
+                    };
+                    let Target::Intrinsic(i) = &declaration.target else {
+                        return;
+                    };
+                    let Intrinsic::AllocatorRegister(p) = &**i else {
+                        return;
+                    };
+                    register_wrapper
+                        && matches!(&p.state, Ty::Class(c) if c.try_get().is_some_and(|def|
+                        def.destructor.is_none() && def.fields.iter().all(|(_, t)| spare_field(t))))
+                }
+            };
+            // The two trusted std factories pass their first allocator's handle
+            // to the intrinsic. Never extend that contract to a substituted body.
+            valid &= factory && trusted;
+            factories.insert(name);
+        });
+        if !valid {
+            return false;
+        }
+    }
+    if !seen_system || factories.is_empty() {
+        return false;
+    }
+
+    // Account for every reference, including erased function addresses, worker
+    // entries and nested calls. Only proven direct calls discharge references.
+    let mut required = 0usize;
+    crate::threading::walk(ops, &mut |op| {
+        crate::threading::function_references(op, &mut |name| {
+            required += usize::from(factories.contains(name));
+        })
+    });
+    let mut proven = 0;
+    for op in ops {
+        let Op::DefineFn(_, f) = op else { continue };
+        for (idx, op) in f.body.iter().enumerate() {
+            if matches!(op, Op::Call(n) | Op::TailCall(n) if factories.contains(n.as_str()))
+                && fresh_system_receiver(&f.body[..idx])
+            {
+                proven += 1;
+            }
+        }
+    }
+    required != 0 && required == proven
+}
+
+/// For reads/replacements through a reference, handle only text nested in
+/// ordinary lists and sums of simple values. Erased payloads remain unknown.
+pub(super) fn text_tree(ty: &Ty) -> bool {
+    let mut todo = vec![ty.clone()];
+    let mut sums = HashSet::default();
+    while let Some(t) = todo.pop() {
+        match t {
+            Ty::Str | Ty::I64 | Ty::Bool => {}
+            Ty::List(child) => todo.push((*child).clone()),
+            Ty::Enum(e) if sums.insert(e.name.clone()) => {
+                let Some(def) = e.try_get() else { return false };
+                todo.extend(def.variants.iter().flat_map(|v| v.fields.iter().cloned()));
+            }
+            Ty::Enum(_) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn spare_field(ty: &Ty) -> bool {
+    match ty {
+        Ty::Class(c) => c.name.as_ref() == "std.alloc.ByteBlock",
+        Ty::List(t) => matches!(&**t, Ty::Class(c) if c.name.as_ref() == "std.alloc.ByteBlock"),
+        Ty::I64 | Ty::Bool => true,
+        _ => false,
+    }
+}
+
+fn fresh_system_receiver(ops: &[Op]) -> bool {
+    // Neither loading the layout parameter nor moving the provider state can
+    // mutate the freshly stored allocator. Any intervening work fails closed.
+    let mut prev = ops.iter().rev().filter(|op| {
+        !matches!(
+            op,
+            Op::Site(_) | Op::CallerSite(_) | Op::Loan(_) | Op::UseLoan(_) | Op::ForwardsReferences
+        )
+    });
+    match prev.next() {
+        Some(Op::MoveLocal(_)) => {}
+        Some(Op::Reborrow(_)) if matches!(prev.next(), Some(Op::LoadLocal(_))) => {}
+        _ => return false,
+    }
+    matches!((prev.next(), prev.next(), prev.next()),
+        (Some(Op::BorrowLocal(a, false)), Some(Op::StoreLocal(b)), Some(Op::Call(n)))
+            if a == b && n == "std.alloc.system")
+}

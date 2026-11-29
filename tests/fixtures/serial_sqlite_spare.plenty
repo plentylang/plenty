@@ -1,0 +1,115 @@
+import std.alloc as alloc
+import std.serial as serial
+import std.db.sqlite as sql
+
+@serial
+class Row:
+    name: str
+
+@serial
+enum Tag:
+    Known
+
+pub class Source:
+    stmt: sql.Statement
+    pool: alloc.Allocator
+    visited: bool
+
+    pub def text(self: &mut Source) -> Result[str, serial.Fault]:
+        match self.stmt.text_in(0, &self.pool):
+            case Ok(s):
+                Ok(s)
+            case Err(sql.DbError.Allocation(AllocError.OutOfMemory)):
+                Err(serial.Fault.Unrepresentable)
+            case Err(_):
+                Err(serial.Fault.UnexpectedKind)
+
+    pub def start_object(self: &mut Source) -> Result[(), serial.Fault]:
+        Ok(())
+
+    pub def next_key(self: &mut Source) -> Result[Option[str], serial.Fault]:
+        if self.visited:
+            return Ok(Nothing)
+        self.visited = True
+        Ok(Some("name"))
+
+    pub def reject(self, fault: serial.Fault) -> serial.Fault:
+        match fault:
+            case serial.Fault.UnknownVariant(_):
+                serial.Fault.UnexpectedKind
+            case _:
+                fault
+
+    pub def allocation(self, cause: AllocError) -> serial.Fault:
+        serial.Fault.Unrepresentable
+
+    pub def variant(self: &mut Source) -> Result[(str, bool), serial.Fault]:
+        Ok((self.text()?, False))
+
+    pub def null(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def boolean(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def integer(self: &mut Source) -> Result[i64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def unsigned(self: &mut Source) -> Result[u64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def decimal(self: &mut Source) -> Result[f64, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def start_array(self: &mut Source) -> Result[(), serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def next_element(self: &mut Source) -> Result[bool, serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+    pub def unknown_key(self: &mut Source, name: &str) -> Result[(), serial.Fault]:
+        Err(serial.Fault.UnexpectedKind)
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    calls: i64
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        print(self.calls).unwrap()
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, storage: alloc.ByteBlock) -> ():
+        print(-1).unwrap()
+        drop(storage)
+
+def spare(request: &alloc.Layout) -> alloc.ByteBlock:
+    alloc.system().block(request).unwrap()
+
+def register(state: Spare) -> alloc.Allocator:
+    alloc.allocator(&alloc.system(), state).unwrap()
+
+def main() -> Result[(), IoError | sql.DbError]:
+    mut db = sql.memory(4096)?
+    mut stmt = db.prepare("SELECT 'café with milk' AS name")?
+    stmt.step()?
+    block = spare(&alloc.layout(4096, 64).unwrap())
+    second = spare(&alloc.layout(4096, 64).unwrap())
+    pool = register(Spare([block, second].unwrap(), 0))
+    mut source = Source(stmt, pool, False)
+    read(&mut source)?
+    # The derived enum decoder constructs UnknownVariant with selected text.
+    match serial.decode[Tag, serial.Fault, Source](&mut source):
+        case Ok(_):
+            print("unexpected tag")?
+        case Err(e):
+            print(str.repr(e.cause).unwrap())?
+    source.visited = False
+    read(&mut source)
+
+def read(source: &mut Source) -> Result[(), IoError | sql.DbError]:
+    match serial.decode[Row, serial.Fault, Source](source):
+        case Ok(row):
+            print(row.name)?
+        case Err(e):
+            print(str.repr(e.cause).unwrap())?
+    Ok(())
