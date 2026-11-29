@@ -64,6 +64,66 @@ fn decimal_comparison_and_divisor_diagnostics() {
 }
 
 #[test]
+fn invalid_places_traps_name_the_public_decimal_method() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    let program = dir.path().join("program");
+    let mut source = String::from(
+        r#"import std.decimal as decimal
+def main() -> ():
+    arguments = args().unwrap()
+    places = i64.parse(&arguments[2]).unwrap()
+    divisor = decimal.nonzero_int(2)
+    match arguments[1]:
+"#,
+    );
+    let mut cases = Vec::new();
+    for (operation, operands) in [
+        ("quantize", ""),
+        ("mul_quantize", "&2d, "),
+        ("fma", "&2d, &1d, "),
+        ("div", "&divisor, "),
+    ] {
+        for suffix in ["", "_with_status"] {
+            let method = format!("{operation}{suffix}");
+            source.push_str(&format!(
+                "        case \"{method}\":\n            _ = 3d.{method}({operands}places, decimal.Rounding.HalfEven)\n"
+            ));
+            cases.push((method, source.lines().count()));
+        }
+    }
+    source.push_str("        case _:\n            pass\n");
+    std::fs::write(&path, source).unwrap();
+    for optimize in [false, true] {
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &program,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (method, line) in &cases {
+            for places in ["-1", "39"] {
+                let result = Command::new(&program)
+                    .args([method.as_str(), places])
+                    .output()
+                    .unwrap();
+                assert!(!result.status.success());
+                let error = String::from_utf8_lossy(&result.stderr);
+                assert!(error.contains(&format!("main.plenty:{line}:")), "{error}");
+                assert!(
+                    error.contains(&format!("Decimal.{method}: places is outside 0..38")),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn overflow_traps_with_the_decimal_call_site() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("main.plenty");

@@ -456,26 +456,36 @@ pub class Decimal:
 
     @arithmetic
     pub def quantize(self, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
-        checked:
-            self.quantize_with_status(places, mode).value
+        if places < 0 or places > 38:
+            __trap("Decimal.quantize: places is outside 0..38")
+        rounded = self.quantize_result(places, mode)?
+        Ok(rounded.value)
 
     @arithmetic
     pub def quantize_with_status(self, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            __trap("Decimal.quantize: places is outside 0..38")
+            __trap("Decimal.quantize_with_status: places is outside 0..38")
+        self.quantize_result(places, mode)
+
+    def quantize_result(self, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         mut value = self.coefficient()
         inexact = round_to_places(&mut value, self.scale(), places, self._negative, mode)
         Ok(RoundedDecimal(pack_arithmetic(&value, places, self._negative)?, inexact))
 
     @arithmetic
     pub def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
-        checked:
-            self.mul_quantize_with_status(other, places, mode).value
+        if places < 0 or places > 38:
+            __trap("Decimal.mul_quantize: places is outside 0..38")
+        rounded = self.mul_quantize_result(other, places, mode)?
+        Ok(rounded.value)
 
     @arithmetic
     pub def mul_quantize_with_status(self, other: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            __trap("Decimal.mul_quantize: places is outside 0..38")
+            __trap("Decimal.mul_quantize_with_status: places is outside 0..38")
+        self.mul_quantize_result(other, places, mode)
+
+    def mul_quantize_result(self, other: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         unchecked:
             mut value = multiply_magnitude(&self.coefficient(), &other.coefficient())
             negative = self._negative != other._negative
@@ -484,13 +494,18 @@ pub class Decimal:
 
     @arithmetic
     pub def fma(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
-        checked:
-            self.fma_with_status(multiplier, addend, places, mode).value
+        if places < 0 or places > 38:
+            __trap("Decimal.fma: places is outside 0..38")
+        rounded = self.fma_result(multiplier, addend, places, mode)?
+        Ok(rounded.value)
 
     @arithmetic
     pub def fma_with_status(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            __trap("Decimal.fma: places is outside 0..38")
+            __trap("Decimal.fma_with_status: places is outside 0..38")
+        self.fma_result(multiplier, addend, places, mode)
+
+    def fma_result(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         unchecked:
             mut product = multiply_magnitude(&self.coefficient(), &multiplier.coefficient())
             mut term = addend.coefficient()
@@ -504,13 +519,18 @@ pub class Decimal:
 
     @arithmetic
     pub def div(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
-        checked:
-            self.div_with_status(divisor, places, mode).value
+        if places < 0 or places > 38:
+            __trap("Decimal.div: places is outside 0..38")
+        rounded = self.div_result(divisor, places, mode)?
+        Ok(rounded.value)
 
     @arithmetic
     pub def div_with_status(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
-            __trap("Decimal.div: places is outside 0..38")
+            __trap("Decimal.div_with_status: places is outside 0..38")
+        self.div_result(divisor, places, mode)
+
+    def div_result(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         other = divisor.get()
         unchecked:
             mut left = self.coefficient()
