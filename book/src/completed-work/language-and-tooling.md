@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Checked SQLite TEXT with spare blocks
+
+A [checked SQLite field decoder](../design/stdlib/serial.md) can now use a counting provider with spare blocks and registration storage obtained directly from the system allocator. The test reads non-inline text, releases a selected tag rejected by a derived enum decoder, and observes allocation refusal without fallback. Nested block backing, custom bootstrap storage and recursive release still prevent safe rejection; a recursive allocation helper is not entered. No reader-wide allocation policy or runtime representation changed.
+
 ### Compiled provider entry frames
 
 The [checked serialization](../design/stdlib/serial.md) budget graph now records each native allocation and release entry, the call to its Plenty wrapper, and argument space. Missing frames and unguarded cycles are not finite bounds. A SQLite TEXT test demonstrates nested release through a second instance of the same preallocated provider. No new custom-provider codec path is admitted by frame accounting alone.

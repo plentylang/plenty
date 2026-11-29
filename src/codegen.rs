@@ -117,6 +117,7 @@ mod leaf_calls;
 mod packed;
 mod reachability;
 mod scalar_captures;
+mod serial_origins;
 mod serial_stack;
 mod sites;
 mod small_calls;
@@ -942,8 +943,16 @@ fn object_module(
         &user_fns,
         &protected,
         &box_releasers,
-        runtime.provider_effects,
-        &providers,
+        serial_stack::Providers {
+            effects: runtime.provider_effects,
+            adapters: &providers,
+            system_blocks: !protected.is_empty()
+                && !providers.is_empty()
+                && entry.is_some()
+                && interface.is_none()
+                && exports.is_empty()
+                && serial_origins::system_blocks(&ops),
+        },
     );
     let runtime = runtime;
     // `bodies` is in declaration order, as `FuncId`s are. The map's own order

@@ -224,6 +224,33 @@ fn nested_text_backing_can_reenter_the_same_release_method_on_another_instance()
 }
 
 #[test]
+fn checked_sqlite_spare_blocks_require_system_backing_and_bounded_callbacks() {
+    let source = include_str!("fixtures/serial_sqlite_spare.plenty");
+    super::test_std_alloc::assert_stdout(
+        source,
+        "1\ncafé with milk\n-1\n2\n-1\nstd.serial.Fault.UnexpectedKind\n3\nstd.serial.Fault.Unrepresentable\n",
+    );
+    // An unbounded allocate path rejects before provider entry. A recursive
+    // release also invalidates the text-bearing rejection path at compile time.
+    let recursion = "def depth(n: i64) -> i64:\n    if n == 0:\n        return 0\n    unchecked:\n        return 1 + depth(n - 1)\n\n";
+    let recursive = format!("{recursion}{source}");
+    super::test_std_alloc::assert_stdout(
+        &recursive.replace("print(self.calls)", "print(depth(self.calls))"),
+        "std.serial.Fault.StackLimit\nstd.serial.Fault.StackLimit\nstd.serial.Fault.StackLimit\n",
+    );
+    let nested = source.replace("[block, second]", "[block, nested]").replace("    pool = register", "    inner = register(Spare([second].unwrap(), 0))\n    nested = inner.block(&alloc.layout(1024, 64).unwrap()).unwrap()\n    pool = register");
+    let bootstrap = source.replace("    pool = register(Spare([block, second].unwrap(), 0))",
+        "    inner = register(Spare([second].unwrap(), 0))\n    pool = alloc.allocator(&inner, Spare([block].unwrap(), 0)).unwrap()");
+    for unsafe_path in [
+        nested,
+        bootstrap,
+        recursive.replace("print(-1)", "print(depth(1))"),
+    ] {
+        assert_unknown_rejection(&unsafe_path);
+    }
+}
+
+#[test]
 fn checked_sqlite_text_accepts_a_system_only_handle() {
     let source = include_str!("fixtures/serial_sqlite_text.plenty");
     super::test_std_alloc::assert_stdout(source, "café with milk\n");
@@ -239,10 +266,14 @@ def main()"#).replace("mut source = Source(stmt, alloc.system(), False)",
         "root = alloc.system()\n    pool = alloc.allocator(&root, Refusing()).unwrap()\n    mut source = Source(stmt, pool, False)");
     // The rejection bridge takes Fault by value. Cleaning up a text-bearing
     // variant can invoke this provider even when the actual fault is StackLimit.
+    assert_unknown_rejection(&custom);
+}
+
+fn assert_unknown_rejection(source: &str) {
     let dir = tempfile::tempdir().unwrap();
     for optimize in [false, true] {
         let error = plenty::compile_source_to_executable_with_options(
-            &custom,
+            source,
             &dir.path().join("probe"),
             &plenty::CompileOptions {
                 optimize,

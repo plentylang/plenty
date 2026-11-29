@@ -19,8 +19,17 @@ pub(super) struct Budgets {
     calls: HashMap<FuncId, Vec<Edge>>,
     unknown: HashSet<FuncId>,
     inlined: HashSet<FuncId>,
+    provider_entries: HashSet<FuncId>,
     frames: HashMap<FuncId, Option<u64>>,
     tail_arguments: HashMap<FuncId, u64>,
+}
+
+type Adapters<'a> = &'a [(Arc<crate::threading::AllocatorProvider>, bool, FuncId)];
+
+pub(super) struct Providers<'a> {
+    pub effects: ProviderEffects,
+    pub adapters: Adapters<'a>,
+    pub system_blocks: bool,
 }
 
 impl Budgets {
@@ -40,8 +49,7 @@ impl Budgets {
         functions: &HashMap<String, UserFn>,
         protected: &HashSet<String>,
         box_releasers: &[(Ty, FuncId)],
-        providers: ProviderEffects,
-        adapters: &[(Arc<crate::threading::AllocatorProvider>, bool, FuncId)],
+        providers: Providers<'_>,
     ) {
         if protected.is_empty() {
             return;
@@ -66,8 +74,11 @@ impl Budgets {
         }
         for (name, body) in bodies {
             let function = &functions[name];
-            let mut graph = Graph::new(functions, box_releasers, &targets, providers);
-            graph.system_provider_only = adapters.is_empty();
+            let mut graph = Graph::new(functions, box_releasers, &targets, providers.effects);
+            graph.system_provider_only = providers.adapters.is_empty();
+            if providers.system_blocks {
+                graph.bounded_blocks = Some(providers.adapters);
+            }
             graph.body(body);
             // Ownership cleanup can call native destructor adapters without an
             // explicit Call op. Include even conservative possible releases.
@@ -96,7 +107,10 @@ impl Budgets {
         // Register the emitted C entry frames separately from their Plenty
         // wrappers. Knowing a frame does not prove the origin of a provider's
         // bootstrap storage or the blocks its release method drops.
-        for (provider, allocate, id) in adapters {
+        for (provider, allocate, id) in providers.adapters {
+            if providers.system_blocks {
+                self.provider_entries.insert(*id);
+            }
             let wrapper = &functions[if *allocate {
                 &provider.allocate
             } else {
@@ -168,6 +182,11 @@ impl Budgets {
                 if failure && (edge.guarded || self.protected.contains(&edge.callee)) {
                     return None;
                 }
+                // An explicit out-of-line call needs the callee's native frame
+                // even when other sites inline it.
+                if edge.out_of_line && !matches!(self.frames.get(&edge.callee), Some(Some(_))) {
+                    return None;
+                }
                 if !edge.guarded {
                     children = children.max(self.segment(edge.callee, active, memo, failure)?);
                 }
@@ -181,7 +200,20 @@ impl Budgets {
         result
     }
 
-    pub(super) fn define(&self, module: &mut ObjectModule) -> Result<()> {
+    pub(super) fn define(&mut self, module: &mut ObjectModule) -> Result<()> {
+        // A guard inside a provider is not a finite callback bound. Certify
+        // each entire entry segment before allowing a codec to depend on it.
+        let mut strict = HashMap::default();
+        let opaque: Vec<_> = self
+            .provider_entries
+            .iter()
+            .copied()
+            .filter(|entry| {
+                self.segment(*entry, &mut HashSet::default(), &mut strict, true)
+                    .is_none()
+            })
+            .collect();
+        self.unknown.extend(opaque);
         let mut requests: Vec<_> = self
             .requests
             .lock()
@@ -213,6 +245,7 @@ impl Budgets {
 struct Edge {
     callee: FuncId,
     guarded: bool,
+    out_of_line: bool,
 }
 
 impl Edge {
@@ -220,6 +253,7 @@ impl Edge {
         Self {
             callee,
             guarded: false,
+            out_of_line: false,
         }
     }
 }
@@ -231,6 +265,7 @@ struct Graph<'a> {
     edges: Vec<Edge>,
     providers: ProviderEffects,
     system_provider_only: bool,
+    bounded_blocks: Option<Adapters<'a>>,
     arguments: u64,
     unknown: bool,
     released: HashSet<(u8, Arc<str>)>,
@@ -249,6 +284,7 @@ impl<'a> Graph<'a> {
             targets,
             providers,
             system_provider_only: false,
+            bounded_blocks: None,
             edges: Vec::new(),
             arguments: 0,
             unknown: false,
@@ -257,6 +293,10 @@ impl<'a> Graph<'a> {
     }
 
     fn call(&mut self, name: &str, guarded: bool) {
+        self.call_with_frame(name, guarded, false);
+    }
+
+    fn call_with_frame(&mut self, name: &str, guarded: bool, out_of_line: bool) {
         let Some(target) = self.functions.get(name) else {
             self.unknown = true;
             return;
@@ -264,6 +304,7 @@ impl<'a> Graph<'a> {
         self.edges.push(Edge {
             callee: target.id,
             guarded,
+            out_of_line,
         });
         self.arguments = self
             .arguments
@@ -350,6 +391,17 @@ impl<'a> Graph<'a> {
                                     | crate::collection_opcodes::ALLOCATOR_RELEASE
                             )
                         ) => {}
+                Op::ForeignCall { declaration, .. } if self.bounded_blocks.is_some() => {
+                    use crate::collection_opcodes::*;
+                    match crate::foreign::allocator_opcode(op) {
+                        Some(ALLOCATOR_BLOCK_RELEASE) => {}
+                        Some(ALLOCATOR_RELEASE) => self.provider_cleanup(false, false),
+                        Some(ALLOCATOR_SQLITE_TEXT) => self.provider_cleanup(true, true),
+                        _ if matches!(&declaration.target, crate::foreign::Target::Intrinsic(i) if matches!(&**i, crate::foreign::Intrinsic::AllocatorBlockTake)) =>
+                            {}
+                        _ => self.unknown = true,
+                    }
+                }
                 Op::BoxedCallableCall(..)
                 | Op::ProtocolBoxCall(..)
                 | Op::Next(_)
@@ -396,9 +448,17 @@ impl<'a> Graph<'a> {
                 Op::ReadRef(ty) | Op::WriteRef(ty) | Op::ReplaceRef(ty)
                     if may_own_selected_storage(ty, self.providers) =>
                 {
-                    self.unknown = true;
+                    if self.bounded_blocks.is_some() && super::serial_origins::text_tree(ty) {
+                        self.release(ty);
+                    } else {
+                        self.unknown = true;
+                    }
                 }
                 Op::Collection(collection) => {
+                    if let Some(method) = collection.bytes_view_method() {
+                        // byte_views::lower_bytes_view may emit a cold get/set call.
+                        self.call_with_frame(&method, false, true);
+                    }
                     // A loan keeps the owner alive, but doesn't bound calls made
                     // by its allocator. recvfrom reserves its sender-address buffer.
                     let grows_bytes = matches!(collection, CollectionOp::Bytes(op) if op.may_grow())
@@ -457,12 +517,27 @@ impl<'a> Graph<'a> {
         }
     }
 
+    fn provider_cleanup(&mut self, allocate: bool, release: bool) {
+        for (provider, alloc, id) in self.bounded_blocks.unwrap() {
+            if (*alloc && allocate) || (!*alloc && release) {
+                self.edges.push(Edge::direct(*id));
+            }
+            // Both a final handle and a last text owner may destroy boxed state.
+            if !*alloc {
+                self.release(&Ty::Box(Arc::new(provider.state.clone())));
+            }
+        }
+    }
+
     /// Include possible user-code releases and their compiler-generated entry
     /// frames. The runtime drains heap children iteratively, so distinct
     /// children share the maximum callback budget rather than nesting it.
     fn release(&mut self, ty: &Ty) {
         match ty {
             Ty::Ref(..) | Ty::View(..) => {}
+            Ty::Str if self.providers.text && self.bounded_blocks.is_some() => {
+                self.provider_cleanup(false, true)
+            }
             Ty::Class(class) => {
                 if !self.released.insert((0, class.name.clone())) {
                     return;
@@ -574,6 +649,7 @@ mod tests {
                 vec![Edge {
                     callee: a,
                     guarded: true,
+                    out_of_line: false,
                 }],
             ),
         ]);
@@ -689,6 +765,79 @@ mod tests {
         assert!(Graph::checked_call(&check, &wrong_rejection).is_none());
     }
 
+    fn test_function(id: FuncId, signature: Arc<FnSig>) -> UserFn {
+        UserFn {
+            inline: None,
+            inline_body: None,
+            inline_native_calls: false,
+            column_predicate: None,
+            standard_library: false,
+            drop_callback: None,
+            generator: None,
+            resume: None,
+            frame_mask: None,
+            id,
+            sig: signature,
+            locals: Arc::from([]),
+            source: None,
+            preserves_caller: false,
+            reads_no_caller: false,
+            names_caller_in_sites: false,
+        }
+    }
+
+    #[test]
+    fn byte_view_fallback_requires_its_out_of_line_frame() {
+        let bytes = Ty::Class(
+            Arc::new(crate::nominal::Types::default()).class(crate::frontend::BYTES_CLASS),
+        );
+        for (op, method) in [
+            (CollectionOp::BytesGetView(bytes.clone()), "get"),
+            (CollectionOp::BytesSetView(bytes.clone()), "set"),
+        ] {
+            let caller = FuncId::from_u32(0);
+            let callee = FuncId::from_u32(1);
+            let (mut inputs, output) = op.signature();
+            inputs.truncate(inputs.len() - 2); // cached length and rows aren't method arguments
+            let signature = Arc::new(FnSig {
+                inputs: inputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| (i.to_string(), t))
+                    .collect(),
+                outputs: vec![output],
+            });
+            let functions = HashMap::from_iter([(
+                crate::record::method(crate::frontend::BYTES_CLASS, method),
+                test_function(callee, signature),
+            )]);
+            let targets = HashMap::default();
+            let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+            graph.body(&[Op::Collection(op)]);
+            assert!(!graph.unknown);
+            let mut budgets = Budgets::default();
+            budgets
+                .calls
+                .extend([(caller, graph.edges), (callee, vec![])]);
+            budgets
+                .tail_arguments
+                .extend([(caller, 16 * graph.arguments), (callee, 0)]);
+            budgets.frames.insert(caller, Some(64));
+            budgets.inlined.insert(callee);
+            let budget = |b: &Budgets| {
+                b.segment(
+                    caller,
+                    &mut HashSet::default(),
+                    &mut HashMap::default(),
+                    true,
+                )
+            };
+            assert_eq!(budget(&budgets), None);
+            budgets.frames.insert(callee, Some(96));
+            assert_eq!(budget(&budgets), Some(64 + 16 * graph.arguments + 96));
+        }
+    }
+
     #[test]
     fn widened_call_budget_includes_the_hidden_inline_result_argument() {
         let signature = Arc::new(FnSig {
@@ -700,24 +849,7 @@ mod tests {
         assert_eq!(native_arguments, 8);
         let functions = HashMap::from_iter([(
             "callee".into(),
-            UserFn {
-                inline: None,
-                inline_body: None,
-                inline_native_calls: false,
-                column_predicate: None,
-                standard_library: false,
-                drop_callback: None,
-                generator: None,
-                resume: None,
-                frame_mask: None,
-                id: FuncId::from_u32(0),
-                sig: signature,
-                locals: Arc::from([]),
-                source: None,
-                preserves_caller: false,
-                reads_no_caller: false,
-                names_caller_in_sites: false,
-            },
+            test_function(FuncId::from_u32(0), signature),
         )]);
         let targets = HashMap::default();
         let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
