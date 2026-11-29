@@ -133,8 +133,10 @@ and divided in place from high to low. One precomputed reciprocal supplies
 every quotient word. The carried remainder stays normalized until the last
 word. An inexact quotient with opposite-sign operands is rounded down before
 the quotient and remainder are canonicalized.
-With a two-limb divisor and a dividend of at least two limbs, division
-uses one reciprocal of the normalized divisor. Each step divides three
+When two-limb operands have the same sign and the dividend has smaller
+magnitude, division returns zero and a copy of the dividend as the remainder.
+Other divisions by a two-limb divisor with a dividend of at least two limbs
+use one reciprocal of the normalized divisor. Each step divides three
 words by two and keeps the two-word remainder in local variables. Only
 the quotient needs storage proportional to the dividend. Its last carry
 can extend the quotient by one limb when rounding a negative result down.

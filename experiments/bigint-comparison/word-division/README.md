@@ -108,8 +108,19 @@ one- and three-word divisors bracket the specialized path.
 | negative-divisor | 14 | 1.552 | 0.274 | 0.068 |
 | three-word-control | 14 | 1.014 | 1.015 | 0.099 |
 
-The same driver measures 256- and 65,536-bit dividends. File reading,
-parsing and printing are outside the timed loop.
+The driver also measures 256- and 65,536-bit dividends. Its 96-bit
+`smaller-dividend` control divides 2⁹⁵ + 9 by 2¹²⁷ + 27. Both operands
+occupy two limbs, but the quotient is zero. The same-sign case now copies
+the dividend directly into the signed remainder and skips the reciprocal.
+File reading, parsing and printing are outside the timed loop.
+
+On CPUs 12 and 14, respectively, this control took 1.048 and 1.060 µs
+on `a4828a38f`, 1.176 and 1.185 µs on the initial two-limb implementation
+(`4696c3117`), and 0.892 and 0.889 µs with the early return. These are
+medians of nine interleaved batches of 16,384 public calls after one
+warmup. With a 1,048,576-bit dividend and a dense 96-bit divisor, the
+file-backed driver measured 0.228 and 0.234 ms with the early return,
+compared with 0.989 and 1.006 ms on the base.
 
 ```sh
 python3 experiments/bigint-comparison/word-division/measure.py two-limb.csv \

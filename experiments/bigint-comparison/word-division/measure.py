@@ -15,6 +15,8 @@ def cases(bits, rng, two_words):
     if two_words:
         dense96 = rng.getrandbits(95) | (1 << 95)
         dense128 = rng.getrandbits(127) | (1 << 127)
+        if bits == 96:
+            yield "smaller-dividend", (1 << 95) + 9, (1 << 127) + 27
         yield "word-control", dividend, wide_word
         yield "65-bit", dividend, (1 << 64) + 1
         yield "96-bit", dividend, dense96
@@ -36,17 +38,20 @@ def main():
     parser.add_argument("engines", nargs="+", metavar="LABEL=EXECUTABLE")
     parser.add_argument("--cpu", type=int, required=True)
     parser.add_argument("--batches", type=int, default=11)
-    parser.add_argument("--bits", type=int, nargs="+", default=[256, 65536, 1048576])
+    parser.add_argument("--bits", type=int, nargs="+")
     parser.add_argument("--two-words", action="store_true", help="measure two-limb divisors and neighboring controls")
     args = parser.parse_args()
     engines = {name: Path(exe).resolve() for name, exe in (s.split("=", 1) for s in args.engines)}
+    widths = args.bits or [256, 65536, 1048576]
+    if args.two_words and args.bits is None:
+        widths.append(96)
     rng = random.Random(987)
     order = random.Random(1459)
     with tempfile.TemporaryDirectory() as directory, args.output.open("w", newline="") as out:
         left, right = (Path(directory) / name for name in ("a.hex", "b.hex"))
         writer = csv.writer(out)
         writer.writerow(["bits", "case", "engine", "batch", "count", "nanoseconds", "checksum"])
-        for bits in args.bits:
+        for bits in widths:
             count = max(8, min(8192, 2**23 // bits))
             for case, a, b in cases(bits, rng, args.two_words):
                 left.write_text(f"{a:x}")

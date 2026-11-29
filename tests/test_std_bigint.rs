@@ -384,6 +384,7 @@ fn short_divmod_preserves_borrowed_operands_on_allocation_failure() {
     let output = run(
         r#"    for (n, d, q_hex, r_hex) in [
         ("fffffffffffffffffffffffffffffffe", "ffffffffffffffff", "10000000000000000", "fffffffffffffffe"),
+        ("-10000000000000001", "-10000000000000002", "0", "-10000000000000001"),
         ("-ffffffffffffffffffffffffffffffffffffffffffffffff", "10000000000000000", "-100000000000000000000000000000000", "1"),
         ("12e57ab99e451b08e3b38c90a8fdfd13a", "a532c826fffe674b257017b1f184e7fa", "1", "8924e372e453494315c8b1589e5ae940"),
     ]?:
@@ -415,7 +416,7 @@ fn short_divmod_preserves_borrowed_operands_on_allocation_failure() {
 "#,
         true,
     );
-    assert_eq!(output.matches("True True\n").count(), 3, "{output}");
+    assert_eq!(output.matches("True True\n").count(), 4, "{output}");
 }
 
 #[test]
@@ -488,6 +489,9 @@ fn two_word_divmod_corrects_both_trial_directions_and_floor_carry() {
         ("9b6e3fe99887bc01cfb0d5d95de38fba94e0ea3d0994b444", "9b6e3fe99887bc026b1f15c2f66b4bbd", "ffffffffffffffff", "1"),
         ("-ffffffffffffffffffffffffffffffffffffffffffffffff", "10000000000000000", "-100000000000000000000000000000000", "1"),
         ("10000000000000000", "-10000000000000001", "-1", "-1"),
+        ("1ffffffffffffffff", "20000000000000000", "0", "1ffffffffffffffff"),
+        ("-10000000000000000", "-10000000000000001", "0", "-10000000000000000"),
+        ("10000000000000001", "10000000000000001", "1", "0"),
         ("100000000000000010000000000000000", "10000000000000001", "10000000000000000", "0"),
     ]?:
         a = parse(n, 16)?
@@ -496,7 +500,7 @@ fn two_word_divmod_corrects_both_trial_directions_and_floor_carry() {
         print(quotient == parse(q, 16)?, rest == parse(r, 16)?,
               quotient == (a // b)?, rest == (a % b)?)?
 "#;
-    let expected = "True True True True\n".repeat(5);
+    let expected = "True True True True\n".repeat(8);
     assert_eq!(run(body, false), expected);
     assert_eq!(run(body, true), expected);
 }

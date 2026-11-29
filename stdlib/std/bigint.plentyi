@@ -1893,6 +1893,11 @@ def quotient_remainder_pair(limbs: &list[u64], dividend_negative: bool, b: &BigI
     unchecked:
         high = b.word(1)
         low = b.word(0)
+        negative = dividend_negative != b.is_negative()
+        # With matching signs and |a| < |b|, the signed dividend is the remainder.
+        if len(limbs) == 2 and not negative:
+            if limbs[1] < high or (limbs[1] == high and limbs[0] < low):
+                return Ok((from_i64(0), canonical(dividend_negative, limbs[:]?)))
         shift = u64(128 - b.bit_length())
         back = (64u64 - shift) & 63u64
         d1 = (high << shift) | (0u64 if shift == 0u64 else low >> back)
@@ -1914,7 +1919,6 @@ def quotient_remainder_pair(limbs: &list[u64], dividend_negative: bool, b: &BigI
             lo = next_lo
         mut rest_lo = (lo >> shift) | (0u64 if shift == 0u64 else hi << back)
         mut rest_hi = hi >> shift
-        negative = dividend_negative != b.is_negative()
         if negative and (rest_lo != 0u64 or rest_hi != 0u64):
             if increment_words(&mut q):
                 q.append(1u64)?
