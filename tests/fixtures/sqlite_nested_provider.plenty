@@ -8,8 +8,9 @@ pub class Counted:
         print("allocate", self.label).unwrap()
         self.spare.pop().ok_or(AllocError.OutOfMemory)
     pub def release(self: &mut Counted, storage: alloc.ByteBlock) -> ():
-        print("release", self.label).unwrap()
+        print("enter", self.label).unwrap()
         drop(storage)
+        print("exit", self.label).unwrap()
 
 def main() -> Result[(), IoError | sql.DbError]:
     mut db = sql.memory(4096)?

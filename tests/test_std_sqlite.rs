@@ -219,7 +219,7 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 fn nested_text_backing_can_reenter_the_same_release_method_on_another_instance() {
     super::test_std_alloc::assert_stdout(
         include_str!("fixtures/sqlite_nested_provider.plenty"),
-        "allocate inner\nallocate outer\ncafé with milk\nrelease outer\nrelease inner\nallocate outer\nTrue\n",
+        "allocate inner\nallocate outer\ncafé with milk\nenter outer\nenter inner\nexit inner\nexit outer\nallocate outer\nTrue\n",
     );
 }
 
