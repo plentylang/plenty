@@ -95,5 +95,5 @@ generator frames. Yielded view classes and pipeline adapter results are also
 unsupported. View classes can supply the ordinary exclusive
 [`next` iterator protocol](../09-iteration/08-user-iterators.md), whose borrowed
 items keep the strict receiver lifetime. See the
-[approved design](../../../proposals/completed/view-classes.md) for rationale and
+[approved design](https://github.com/plentylang/completed-proposals/blob/main/view-classes.md) for rationale and
 alternatives.

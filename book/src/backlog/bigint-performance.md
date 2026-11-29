@@ -6,7 +6,7 @@ rendering still has the largest absolute gap in the measurements below.
 Multiplication just below the cutoff for splitting unequal operands has
 the largest relative gap. Either gives a future investigation a specific
 workload to reproduce. [Module reference](../design/stdlib/bigint.md) ·
-[Completed proposal](../proposals/completed/bigint.md)
+[Completed proposal](https://github.com/plentylang/completed-proposals/blob/main/bigint.md)
 
 ## Where the time goes
 

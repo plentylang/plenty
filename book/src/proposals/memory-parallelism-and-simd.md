@@ -24,9 +24,9 @@
 > not migrate builtin allocation. This page retains the original B13 rationale.
 > The newer [portable `std.simd` proposal](std-simd.md) refines B23 with an API contract,
 > automatic pipeline SIMD and measured backend evidence.
-> The completed [allocation audit](completed/allocation-audit.md) and
-> [native concurrency contract](completed/native-concurrency.md) record the
-> delivered subsets. [Checked-index arenas](completed/arenas.md) solve node identity;
+> The completed [allocation audit](https://github.com/plentylang/completed-proposals/blob/main/allocation-audit.md) and
+> [native concurrency contract](https://github.com/plentylang/completed-proposals/blob/main/native-concurrency.md) record the
+> delivered subsets. [Checked-index arenas](https://github.com/plentylang/completed-proposals/blob/main/arenas.md) solve node identity;
 > they are distinct from the allocator-lifetime proposal here.
 >
 > **Shipped differently:** `AllocError` has two variants, `OutOfMemory` and
@@ -78,7 +78,7 @@ nor a general auto-vectorizer should be necessary for the basic language.
 This snapshot predates fallible allocation, inline sums/ranges/generators, static
 type metadata, and atomic ownership counts. It explains the original proposal's
 motivation, not current behavior. See the [implementation status](../design/toolchain/02-architecture/support.md)
-and [native concurrency audit](completed/native-concurrency.md) for the current contracts.
+and [native concurrency audit](https://github.com/plentylang/completed-proposals/blob/main/native-concurrency.md) for the current contracts.
 
 | Area | Original behavior and implication |
 | --- | --- |
@@ -103,7 +103,7 @@ fallible operations consistently. [Rust `Vec`](https://doc.rust-lang.org/std/vec
 ## Recoverable allocation contract
 
 This is the original design rationale. The
-[completed allocation audit](completed/allocation-audit.md) records the delivered
+[completed allocation audit](https://github.com/plentylang/completed-proposals/blob/main/allocation-audit.md) records the delivered
 per-path behavior, including inline classes, sums, ranges and generator frames.
 The third error category, fallible generator-frame construction and heap-backed
 class construction discussed here were not adopted; `.expect(...)` remains
@@ -200,7 +200,7 @@ drop. OOM-safe cleanup must handle any fallible work locally and continue releas
 owned resources. A later compiler-checked `noalloc` effect could verify critical
 cleanup and request-rejection paths; initially keep this a documented runtime
 contract with tests, not an unimplemented guarantee. See the companion
-[context-manager proposal](completed/protocols-generics-and-context-managers.md).
+[context-manager proposal](https://github.com/plentylang/completed-proposals/blob/main/protocols-generics-and-context-managers.md).
 
 The runtime needs a failure-injection allocator: fail allocation number N for
 every N in a test, then verify unchanged source values, balanced resources,
@@ -315,7 +315,7 @@ below are not additional pending concurrency work.
 
 ### Runtime prerequisites
 
-The [native concurrency audit](completed/native-concurrency.md) records the current runtime
+The [native concurrency audit](https://github.com/plentylang/completed-proposals/blob/main/native-concurrency.md) records the current runtime
 and boundary contract. Type metadata is static and immutable, and object counts
 now use atomic ownership handoff, including immutable strings: a list move
 may leave a string alias in the originating thread. Atomic ownership alone

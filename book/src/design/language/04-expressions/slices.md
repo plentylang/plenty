@@ -626,5 +626,5 @@ def main() -> ():
 view classes cannot be stored in class fields
 ```
 
-First-class `slice(...)` values are not implemented. The [slice syntax proposal](../../../proposals/completed/slice-syntax.md)
+First-class `slice(...)` values are not implemented. The [slice syntax proposal](https://github.com/plentylang/completed-proposals/blob/main/slice-syntax.md)
 records the design and alternatives.

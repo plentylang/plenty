@@ -73,7 +73,7 @@ of an assumption.
 | `for i in range(len(src)): dst[i] = src[i]` | One test before the loop plus a second loop copy | A relation `len(dst) >= len(src)` in the signature would drop the duplicate copy (code size, compile time), not per-pass work. |
 | A helper `at(v, i)` that is not inlined, called with a proven `i` | The helper rechecks | Yes. The fact crosses the call only if it is in the signature. |
 | k-nucleotide `to_text_range(i, i + length)` | Clamps already skipped for key construction (`experiments/key-construction/`) | Little; hashing dominates. Not measured. |
-| `std.graph` node and edge identifiers into internal lists | Checks at each lookup | No. The lists grow and shrink; their identifiers need a container invariant, the subject of [checked node identities](completed/arenas.md). |
+| `std.graph` node and edge identifiers into internal lists | Checks at each lookup | No. The lists grow and shrink; their identifiers need a container invariant, the subject of [checked node identities](https://github.com/plentylang/completed-proposals/blob/main/arenas.md). |
 
 The pattern: per-iteration checks inside loops are mostly gone. What remains
 splits into (a) magnitude facts about stored or loop-carried values, which
@@ -398,7 +398,7 @@ Measurement follows the [emitted-code procedure](../development/emitted-code.md)
 - No proofs of data invariants: search termination, sortedness, permutation
   contents, triangular counters.
 - No dependency on owned or resizable containers; `std.graph` identifiers
-  stay with [checked node identities](completed/arenas.md).
+  stay with [checked node identities](https://github.com/plentylang/completed-proposals/blob/main/arenas.md).
 - No change to the type of existing loops or `std` returns without a separate
   decision.
 

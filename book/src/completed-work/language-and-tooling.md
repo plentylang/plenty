@@ -611,15 +611,17 @@ documentation tests. See [runnable documentation](../development/workflow.md#run
 
 ## Completed proposal classification
 
-The [completed proposal index](../proposals/completed/index.md) and book
-navigation now group delivered derived serialization (B77), structural keys
+The [completed proposal index](https://github.com/plentylang/completed-proposals/blob/main/index.md)
+groups delivered derived serialization (B77), structural keys
 (B74), checked-default arithmetic (B14), the Polars foundation (B76), and the
 already completed boxed-protocol design. Concluded arena, typestate and
 thread-local reference-count investigations live there with explicit outcomes;
 none implies a new arena API, linear obligations or a non-atomic count mode.
 Current reference/delivery records and local merge metadata establish this
 classification. Feature suites were not rerun for this documentation move.
-Partly delivered and unimplemented designs retain their active entries.
+The index and its companion pages moved to the separate archive in November 2026.
+Partly delivered and unimplemented designs retain their entries in the
+[book’s proposal index](../proposals/index.md).
 
 ## Joins with nonblocking workers (issue #793)
 
@@ -1328,7 +1330,7 @@ return typed integer overflow/zero-division errors for arithmetic written in the
 block; float `div_checked` and nontrapping `MIN % -1` accompanied them
 (issue #557). The lexical private callback channel from issue #614 (B93)
 is superseded by independent declared function/closure error contracts in the
-[checked-default compiler core](../proposals/completed/checked-by-default/implementation.md#current-implementation).
+[checked-default compiler core](https://github.com/plentylang/completed-proposals/blob/main/checked-by-default/implementation.md#current-implementation).
 The [reference rationale](../design/language/03-types/numbers.md#function-arithmetic-contracts)
 and [numeric tutorial](../tutorial/02-values/numeric-operations.md#recover-from-overflow)
 explain why native arithmetic uses the function's declared error boundary:
@@ -1640,7 +1642,7 @@ Remaining inference/value candidates stay **B16** in the [backlog](../backlog.md
 
 ## B17: Tooling and packaging
 
-[Multiple transitive dependency versions](../proposals/completed/multiversion-dependencies.md)
+[Multiple transitive dependency versions](https://github.com/plentylang/completed-proposals/blob/main/multiversion-dependencies.md)
 are implemented with exact source identities, one outgoing mapping per source,
 per-owner direct-name uniqueness and distinct compiler nominal/generic/boxed
 identities. Version-2 locks preserve edge-specific pins and migrate old locks
@@ -1658,7 +1660,7 @@ diagnostics. Per-script private cache state and resolution locks keep generated 
 out of source directories; warm runs reuse objects and eligible Linux executables.
 Check/compile modes, editor header handling and cache inspection/cleanup accompany
 the runner. A script test command and broader executable-cache platforms remain
-outside this delivery. The [completed proposal](../proposals/completed/single-file-scripts.md)
+outside this delivery. The [completed proposal](https://github.com/plentylang/completed-proposals/blob/main/single-file-scripts.md)
 records the rationale (local PR #851).
 
 File imports/visibility, reserved embedded `std`, the `plentyc`/`plenty` split,
@@ -1748,7 +1750,7 @@ relocation. Native Windows execution remains a CI qualification requirement.
 
 Executable Markdown checked by `tests/test_tutorial.rs` remains the lesson
 source; generated literate lessons were evaluated and not adopted
-(local PR #537). See the [documentation design](../proposals/completed/entrypoints-modules-and-tutorials.md).
+(local PR #537). See the [documentation design](https://github.com/plentylang/completed-proposals/blob/main/entrypoints-modules-and-tutorials.md).
 This is a concluded decision, not an implementation waiting in the backlog.
 
 ## B22: Native concurrency
@@ -1812,14 +1814,14 @@ checked/emitted when used or required by a protocol/destructor
 (issue #515, local PR #616); `--check-all-methods` checks the program's own
 instances, not dependency/std types (issue #517, local PR #621).
 See [generic data](../design/language/07-generics/data.md).
-The [library-owned operations investigation](../proposals/completed/library-owned-operations.md)
+The [library-owned operations investigation](https://github.com/plentylang/completed-proposals/blob/main/library-owned-operations.md)
 completed in issue #145 (local PR #177): existing owning wrappers and optional
 capabilities meet the assessed use cases; no language or stdlib change was approved.
 Future default/final methods and private-hook grants belong to the separate
 [protocol-body proposal](../proposals/protocol-method-bodies.md).
 Additional bounds/default-body contracts remain **B29** in the [backlog](../backlog.md).
 
-The [boxed protocol investigation](../proposals/completed/boxed-protocols.md) records a
+The [boxed protocol investigation](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols.md) records a
 proposed `Box[P]` contract, compiler/runtime integration map and qualification
 criteria. Four original probes established the then-current rejection of protocol-valued
 boxes, concrete boxed method calls, and single-method erasure of class/enum
@@ -1858,7 +1860,7 @@ closures behind a mutable-borrow call, and `BoxedOnceCallable` stores one-shot
 jobs whose call consumes and frees the box (issue #871). The reference
 compares every callback kind by position and cost, and a mismatch between two
 closure producers suggests the matching erased owner. See the
-[storage decision](../proposals/completed/stored-closures.md) and
+[storage decision](https://github.com/plentylang/completed-proposals/blob/main/stored-closures.md) and
 [boxed callable reference](../design/language/06-functions/05-boxed-callables.md).
 Borrowed and worker-bound erased modes stay **B32** in the [backlog](../backlog.md).
 
@@ -1867,7 +1869,7 @@ Borrowed and worker-bound erased modes stay **B32** in the [backlog](../backlog.
 Named functions/methods/constructors have static name binding, source-order
 argument evaluation, fresh per-call defaults, callee-local propagation and
 nonescaping default loans. See [call rules](../design/language/06-functions/01-signatures-and-calls.md)
-and the [completed design](../proposals/completed/named-arguments-and-fresh-defaults.md).
+and the [completed design](https://github.com/plentylang/completed-proposals/blob/main/named-arguments-and-fresh-defaults.md).
 Additional call forms stay **B36** in the [backlog](../backlog.md).
 
 ## B37: Ordering
@@ -1894,14 +1896,14 @@ HTTP assembly no longer needs placeholder heads, empty-string copies or dummy
 Results (issues #134–#136). Owned method receivers reuse by-value call rules;
 `std.text.Builder.finish()` adopts them. Field moves from owned locals/`self`
 are path-tracked with reassignment and cleanup rules (issue #534).
-The [owned-response experiment](../proposals/completed/typestate-response-experiment.md)
+The [owned-response experiment](https://github.com/plentylang/completed-proposals/blob/main/typestate-response-experiment.md)
 validated retry ownership, partial-write reporting and exactly-once cleanup,
 without implementing real HTTP integration. See [field moves](../design/language/05-ownership/01-bindings-moves-and-copies.md#moving-fields).
 Remaining experiments/ownership extensions stay **B72** in the [backlog](../backlog.md).
 
 ## B75: Fluent pipelines
 
-All four [proposal stages](../proposals/completed/fluent-iterators.md) shipped: local
+All four [proposal stages](https://github.com/plentylang/completed-proposals/blob/main/fluent-iterators.md) shipped: local
 borrowed/owned fused plans, adapters/pair callbacks and fallible terminals;
 explicit owned `.generator()` conversion; chain/flat_map and callback-free
 filtering/reductions; resumable/lendable plans; and explicit chunked parallel
@@ -1942,7 +1944,7 @@ to whole views at view types, and `&Shared[T]` converts to `&T` like `Box`
 every public read-only `&Bytes` input, take `&[u8]`, and `ByteSource` is
 removed; `&b"..."[a:b]` views literal data and a shared view argument can view
 a call result (local PR #800). See [slice views](../design/language/04-expressions/slices.md#slice-views)
-and the [proposal](../proposals/completed/consistency-rules.md#rule-3-an-owner-converts-to-its-view).
+and the [proposal](https://github.com/plentylang/completed-proposals/blob/main/consistency-rules.md#rule-3-an-owner-converts-to-its-view).
 
 ## Retired foundations
 
@@ -2027,7 +2029,7 @@ The remaining std APIs are [B95: Std limit domains](#b95-std-limit-domains).
 
 Std parameters and `Limits` fields with a fixed lower bound of 0 or 1 take
 `NonNegative[i64]` or `Positive[i64]`, completing migration groups A–C of the
-[domain types proposal](../proposals/completed/domain-types.md). This covers
+[domain types proposal](https://github.com/plentylang/completed-proposals/blob/main/domain-types.md). This covers
 url, kv, markdown, json, toml, xml, regex, template, text, fmt, report, log,
 csv, io, process, fs, tempfile, system, archive, compress, image, stat, math,
 sketch, http (client, body, form, multipart, typed, websocket), jwt, crypto
@@ -2273,7 +2275,7 @@ loaders remain outside this increment. See the [contract](../design/facilities/0
 
 ## Rust-source backend proposal rejected
 
-The [Rust-source backend proposal](../proposals/completed/rust-source-backend.md)
+The [Rust-source backend proposal](https://github.com/plentylang/completed-proposals/blob/main/rust-source-backend.md)
 was closed at the user's direction on 2026-11-14, with no further
 implementation planned. Its checked scalar emitter, hand-lowered probes and
 measurements remain a historical experiment; no production backend was
@@ -2352,7 +2354,7 @@ No relaxed shared-item lifetime or runtime descriptor is introduced.
 ## Six rules for a consistent core
 
 The accepted consistency scope is delivered across B88–B93. The
-[completed proposal](../proposals/completed/consistency-rules.md) retains the
+[completed proposal](https://github.com/plentylang/completed-proposals/blob/main/consistency-rules.md) retains the
 survey evidence and alternatives. Its historical arithmetic examples predate
 [checked defaults](../design/language/03-types/numbers.md#function-arithmetic-contracts).
 B90's [owner-to-view conversion](#b90-owner-to-view-conversion) and B92's

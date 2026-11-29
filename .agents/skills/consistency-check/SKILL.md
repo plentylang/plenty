@@ -17,7 +17,7 @@ Before launching anything, write a rubric with these parts:
 - **Old forms**: every superseded spelling, with examples.
 - **Violation**: what a finding is, in one or two sentences.
 - **Exempt**: what may legitimately contain an old form. Always consider:
-  - `book/src/proposals/` (including `completed/`) and `experiments/`: history.
+  - `book/src/proposals/` and `experiments/`: history.
     The area script leaves them out unless `--include-history` is given.
   - text that explains, contrasts or rejects the old form, such as a "Python
     habits" table or a reference page saying the old form is a compile error;

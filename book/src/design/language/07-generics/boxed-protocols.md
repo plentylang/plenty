@@ -77,4 +77,4 @@ holder before waiting.
 
 See the [tutorial](../../../tutorial/09-generics/boxed-protocols.md),
 [concrete boxes](../../facilities/01-builtins/boxes.md), and
-[design and research](../../../proposals/completed/boxed-protocols.md).
+[design and research](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols.md).
