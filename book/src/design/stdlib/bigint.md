@@ -148,6 +148,9 @@ use one reciprocal of the normalized divisor. Each step divides three
 words by two and keeps the two-word remainder in local variables. Only
 the quotient needs storage proportional to the dividend. Its last carry
 can extend the quotient by one limb when rounding a negative result down.
+General division copies the significant dividend and divisor limbs into owned
+lists and normalizes those copies in place. It initializes quotient storage
+with one slice copy and overwrites every digit during division.
 Large balanced divisions process quotient blocks recursively. Each block
 divides by the high half of the divisor and uses a multiplication by the
 omitted low half to correct its estimate. This gives subquadratic division
