@@ -18,7 +18,7 @@ of **significant digits** and can report signals such as Inexact and Rounded.
 | fused-multiply-add | `fma` computes the exact product and sum, then rounds to the requested scale. |
 | divide-integer, remainder, remainder-near | `div_rem` with `TowardZero` yields the truncated quotient and remainder. With `HalfEven` it yields the nearest-even quotient and remainder. Both outputs must fit. |
 | reduce | `normalize()` strips fractional trailing zeros. A positive exponent such as the reduced exponent of 100 is outside Plenty’s representation. |
-| round-to-integral-value, round-to-integral-exact | `quantize(0, mode)` returns the rounded decimal. The GDA distinction depends on reporting Inexact and Rounded. |
+| round-to-integral-value, round-to-integral-exact | `quantize(0, mode)` returns the rounded decimal. `quantize_with_status` also reports Inexact. GDA additionally distinguishes Rounded when only zero digits were discarded. |
 | min, max, min-magnitude, max-magnitude | Numeric comparison and `abs()` supply the primary ordering. A dedicated operation would also need GDA’s tie rules for numerically equal representations. |
 | next-minus, next-plus, next-toward | No API. A neighbor depends on the precision and exponent limits of the result format. |
 | square-root, power, exp, ln, log10 | No API. Correct rounding requires a bound on the error of the approximation or an exact decision at a rounding boundary. |
@@ -66,5 +66,5 @@ of **significant digits** and can report signals such as Inexact and Rounded.
 - **Test boundaries.** The differential verifier runs finite, representable
   cases from external `.decTest` files. For FMA it takes the expected result’s
   exponent as the requested scale and checks the returned digits and scale.
-  This verifies single rounding at a known scale. Precision selection, flags,
+  This verifies single rounding and Inexact at a known scale. Precision selection, other flags,
   signed zero and special values require separate conformance tests if adopted.

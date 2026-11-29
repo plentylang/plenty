@@ -167,17 +167,19 @@ def increment(value: &mut Magnitude) -> ():
                 return
             value[index] = 0u64
 
-def round_quotient(quotient: &Magnitude, remainder: &Magnitude, divisor: &Magnitude, negative: bool, mode: Rounding) -> bool:
+# Return whether to increment the quotient and whether any remainder was discarded.
+def quotient_rounding(quotient: &Magnitude, remainder: &Magnitude, divisor: &Magnitude, negative: bool, mode: Rounding) -> (bool, bool):
     if used(remainder) == 0:
-        return False
+        return (False, False)
     mut twice = *remainder
     add_magnitude(&mut twice, remainder)
-    should_increment(mode, negative, True, compare_magnitude(&twice, divisor), quotient[0] % 2u64 == 1u64)
+    (should_increment(mode, negative, True, compare_magnitude(&twice, divisor), quotient[0] % 2u64 == 1u64), True)
 
-def round_to_places(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode: Rounding) -> ():
+def round_to_places(value: &mut Magnitude, scale: i64, places: i64, negative: bool, mode: Rounding) -> bool:
     unchecked:
         if places >= scale:
             shift(value, places - scale)
+            return False
         else:
             mut sticky = False
             for _ in range(scale - places - 1):
@@ -188,8 +190,10 @@ def round_to_places(value: &mut Magnitude, scale: i64, places: i64, negative: bo
                 half = Order.Equal
             elif digit >= 5u64:
                 half = Order.Greater
-            if should_increment(mode, negative, digit != 0u64 or sticky, half, value[0] % 2u64 == 1u64):
+            inexact = digit != 0u64 or sticky
+            if should_increment(mode, negative, inexact, half, value[0] % 2u64 == 1u64):
                 increment(value)
+            inexact
 
 def pack(value: &Magnitude, scale: i64, negative: bool) -> Result[Decimal, RangeError]:
     if scale < 0 or scale > 38 or used(value) > 5 or value[4] >= 100u64:
@@ -373,6 +377,11 @@ pub def from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, Ran
         pack(&coefficient, places, negative)
 
 @copy
+pub class RoundedDecimal:
+    pub value: Decimal
+    pub inexact: bool
+
+@copy
 @no_equality
 @zero_test
 pub class Decimal:
@@ -447,24 +456,39 @@ pub class Decimal:
 
     @arithmetic
     pub def quantize(self, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
+        checked:
+            self.quantize_with_status(places, mode).value
+
+    @arithmetic
+    pub def quantize_with_status(self, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
             __trap("Decimal.quantize: places is outside 0..38")
         mut value = self.coefficient()
-        round_to_places(&mut value, self.scale(), places, self._negative, mode)
-        pack_arithmetic(&value, places, self._negative)
+        inexact = round_to_places(&mut value, self.scale(), places, self._negative, mode)
+        Ok(RoundedDecimal(pack_arithmetic(&value, places, self._negative)?, inexact))
 
     @arithmetic
     pub def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
+        checked:
+            self.mul_quantize_with_status(other, places, mode).value
+
+    @arithmetic
+    pub def mul_quantize_with_status(self, other: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
             __trap("Decimal.mul_quantize: places is outside 0..38")
         unchecked:
             mut value = multiply_magnitude(&self.coefficient(), &other.coefficient())
             negative = self._negative != other._negative
-            round_to_places(&mut value, self.scale() + other.scale(), places, negative, mode)
-            pack_arithmetic(&value, places, negative)
+            inexact = round_to_places(&mut value, self.scale() + other.scale(), places, negative, mode)
+            Ok(RoundedDecimal(pack_arithmetic(&value, places, negative)?, inexact))
 
     @arithmetic
     pub def fma(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
+        checked:
+            self.fma_with_status(multiplier, addend, places, mode).value
+
+    @arithmetic
+    pub def fma_with_status(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
             __trap("Decimal.fma: places is outside 0..38")
         unchecked:
@@ -475,11 +499,16 @@ pub class Decimal:
             scale = align_scales(&mut product, self.scale() + multiplier.scale(), &mut term, addend.scale())
             (sum, negative) = signed_sum(product, self._negative != multiplier._negative, term, addend._negative)
             mut value = sum
-            round_to_places(&mut value, scale, places, negative, mode)
-            pack_arithmetic(&value, places, negative)
+            inexact = round_to_places(&mut value, scale, places, negative, mode)
+            Ok(RoundedDecimal(pack_arithmetic(&value, places, negative)?, inexact))
 
     @arithmetic
     pub def div(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
+        checked:
+            self.div_with_status(divisor, places, mode).value
+
+    @arithmetic
+    pub def div_with_status(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Result[RoundedDecimal, OverflowError[Decimal]]:
         if places < 0 or places > 38:
             __trap("Decimal.div: places is outside 0..38")
         other = divisor.get()
@@ -494,9 +523,10 @@ pub class Decimal:
             (truncated, remainder) = divide_magnitude(&left, &right)
             mut quotient = truncated
             negative = self._negative != other._negative
-            if round_quotient(&quotient, &remainder, &right, negative, mode):
+            (up, inexact) = quotient_rounding(&quotient, &remainder, &right, negative, mode)
+            if up:
                 increment(&mut quotient)
-            pack_arithmetic(&quotient, places, negative)
+            Ok(RoundedDecimal(pack_arithmetic(&quotient, places, negative)?, inexact))
 
     @arithmetic
     pub def div_rem(self, divisor: &NonZero[Decimal], mode: Rounding) -> Result[(Decimal, Decimal), OverflowError[Decimal]]:
@@ -506,7 +536,8 @@ pub class Decimal:
         (truncated, remainder) = divide_magnitude(&left, &right)
         mut quotient = truncated
         negative = self._negative != other._negative
-        if round_quotient(&quotient, &remainder, &right, negative, mode):
+        (up, _) = quotient_rounding(&quotient, &remainder, &right, negative, mode)
+        if up:
             increment(&mut quotient)
             subtract_magnitude(&mut right, &remainder)
             return Ok((pack_arithmetic(&quotient, 0, negative)?, pack_arithmetic(&right, scale, not self._negative)?))
@@ -546,7 +577,7 @@ pub class Decimal:
 
     pub def to_i64(self, mode: Rounding) -> Result[i64, RangeError]:
         mut value = self.coefficient()
-        round_to_places(&mut value, self.scale(), 0, self._negative, mode)
+        _ = round_to_places(&mut value, self.scale(), 0, self._negative, mode)
         integral = pack(&value, 0, self._negative)?
         if integral._high != 0u64:
             return Err(RangeError.OutOfRange)
@@ -581,7 +612,8 @@ pub class Decimal:
                 push_digit(&mut numerator, 0u64, 2u64)
             (truncated, remainder) = divide_magnitude(&numerator, &denominator)
             mut rounded = truncated
-            if round_quotient(&rounded, &remainder, &denominator, False, Rounding.HalfEven):
+            (up, _) = quotient_rounding(&rounded, &remainder, &denominator, False, Rounding.HalfEven)
+            if up:
                 increment(&mut rounded)
             # The quotient is at most 2**53 and converts exactly.
             mut value = f64(rounded[0] + RADIX * rounded[1])

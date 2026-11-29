@@ -36,87 +36,87 @@ Each section's lines in this file, so one module can be read alone.
 - [`std.cli.progress`](#stdcliprogress): 707-731
 - [`std.collections`](#stdcollections): 733-760
 - [`std.complex`](#stdcomplex): 762-788
-- [`std.decimal`](#stddecimal): 790-830
-- [`std.compress`](#stdcompress): 832-862
-- [`std.concurrent`](#stdconcurrent): 864-868
-- [`std.crypto`](#stdcrypto): 870-951
-- [`std.csv`](#stdcsv): 953-1018
-- [`std.dataframe`](#stddataframe): 1020-1224
-- [`std.db.kv`](#stddbkv): 1226-1258
-- [`std.db.sqlite.rows`](#stddbsqliterows): 1260-1289
-- [`std.db.sqlite`](#stddbsqlite): 1291-1357
-- [`std.deque`](#stddeque): 1359-1373
-- [`std.experimental.alloc`](#stdexperimentalalloc): 1375-1421
-- [`std.diff`](#stddiff): 1423-1452
-- [`std.encoding`](#stdencoding): 1454-1523
-- [`std.env`](#stdenv): 1525-1539
-- [`std.error`](#stderror): 1541-1562
-- [`std.fmt`](#stdfmt): 1564-1635
-- [`std.fs`](#stdfs): 1637-1738
-- [`std.fs.dirs`](#stdfsdirs): 1740-1750
-- [`std.fs.lock`](#stdfslock): 1752-1767
-- [`std.fs.watch`](#stdfswatch): 1769-1804
-- [`std.graph`](#stdgraph): 1806-1894
-- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1896-1922
-- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1924-1930
-- [`std.gui.retained.iced`](#stdguiretainediced): 1932-1982
-- [`std.http`](#stdhttp): 1984-2055
-- [`std.http.decoder`](#stdhttpdecoder): 2057-2074
-- [`std.http.body`](#stdhttpbody): 2076-2111
-- [`std.http.client`](#stdhttpclient): 2113-2223
-- [`std.http.cookie`](#stdhttpcookie): 2225-2257
-- [`std.http.files`](#stdhttpfiles): 2259-2272
-- [`std.http.https`](#stdhttphttps): 2274-2288
-- [`std.http.proxy`](#stdhttpproxy): 2290-2311
-- [`std.http.server`](#stdhttpserver): 2313-2414
-- [`std.http.sse`](#stdhttpsse): 2416-2435
-- [`std.http.tls`](#stdhttptls): 2437-2454
-- [`std.http.typed`](#stdhttptyped): 2456-2489
-- [`std.http.websocket`](#stdhttpwebsocket): 2491-2526
-- [`std.http.wss`](#stdhttpwss): 2528-2534
-- [`std.image`](#stdimage): 2536-2582
-- [`std.io`](#stdio): 2584-2690
-- [`std.io.typed`](#stdiotyped): 2692-2730
-- [`std.serial`](#stdserial): 2732-2798
-- [`std.json`](#stdjson): 2800-2956
-- [`std.jwt`](#stdjwt): 2958-3005
-- [`std.log`](#stdlog): 3007-3074
-- [`std.markdown`](#stdmarkdown): 3076-3110
-- [`std.template`](#stdtemplate): 3112-3149
-- [`std.math`](#stdmath): 3151-3222
-- [`std.mime`](#stdmime): 3224-3250
-- [`std.net`](#stdnet): 3252-3334
-- [`std.path`](#stdpath): 3336-3353
-- [`std.process`](#stdprocess): 3355-3414
-- [`std.random`](#stdrandom): 3416-3437
-- [`std.ready`](#stdready): 3439-3470
-- [`std.regex`](#stdregex): 3472-3525
-- [`std.report`](#stdreport): 3527-3538
-- [`std.secrets`](#stdsecrets): 3540-3566
-- [`std.shlex`](#stdshlex): 3568-3577
-- [`std.sketch`](#stdsketch): 3579-3617
-- [`std.sketch.xor`](#stdsketchxor): 3619-3630
-- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3632-3647
-- [`std.signal`](#stdsignal): 3649-3666
-- [`std.simd`](#stdsimd): 3668-3827
-- [`std.stat`](#stdstat): 3829-3862
-- [`std.plot`](#stdplot): 3864-3953
-- [`std.linalg`](#stdlinalg): 3955-3996
-- [`std.sync`](#stdsync): 3998-4030
-- [`std.system`](#stdsystem): 4032-4091
-- [`std.tempfile`](#stdtempfile): 4093-4125
-- [`std.test`](#stdtest): 4127-4169
-- [`std.text`](#stdtext): 4171-4214
-- [`std.thread`](#stdthread): 4216-4220
-- [`std.time`](#stdtime): 4222-4266
-- [`std.tls`](#stdtls): 4268-4350
-- [`std.toml`](#stdtoml): 4352-4451
-- [`std.unicode`](#stdunicode): 4453-4465
-- [`std.units`](#stdunits): 4467-4704
-- [`std.units.catalogue`](#stdunitscatalogue): 4706-5484
-- [`std.url`](#stdurl): 5486-5514
-- [`std.uuid`](#stduuid): 5516-5539
-- [`std.xml`](#stdxml): 5541-5574
+- [`std.decimal`](#stddecimal): 790-837
+- [`std.compress`](#stdcompress): 839-869
+- [`std.concurrent`](#stdconcurrent): 871-875
+- [`std.crypto`](#stdcrypto): 877-958
+- [`std.csv`](#stdcsv): 960-1025
+- [`std.dataframe`](#stddataframe): 1027-1231
+- [`std.db.kv`](#stddbkv): 1233-1265
+- [`std.db.sqlite.rows`](#stddbsqliterows): 1267-1296
+- [`std.db.sqlite`](#stddbsqlite): 1298-1364
+- [`std.deque`](#stddeque): 1366-1380
+- [`std.experimental.alloc`](#stdexperimentalalloc): 1382-1428
+- [`std.diff`](#stddiff): 1430-1459
+- [`std.encoding`](#stdencoding): 1461-1530
+- [`std.env`](#stdenv): 1532-1546
+- [`std.error`](#stderror): 1548-1569
+- [`std.fmt`](#stdfmt): 1571-1642
+- [`std.fs`](#stdfs): 1644-1745
+- [`std.fs.dirs`](#stdfsdirs): 1747-1757
+- [`std.fs.lock`](#stdfslock): 1759-1774
+- [`std.fs.watch`](#stdfswatch): 1776-1811
+- [`std.graph`](#stdgraph): 1813-1901
+- [`std.gui.immediate.egui`](#stdguiimmediateegui): 1903-1929
+- [`std.gui.retained.iced.shader`](#stdguiretainedicedshader): 1931-1937
+- [`std.gui.retained.iced`](#stdguiretainediced): 1939-1989
+- [`std.http`](#stdhttp): 1991-2062
+- [`std.http.decoder`](#stdhttpdecoder): 2064-2081
+- [`std.http.body`](#stdhttpbody): 2083-2118
+- [`std.http.client`](#stdhttpclient): 2120-2230
+- [`std.http.cookie`](#stdhttpcookie): 2232-2264
+- [`std.http.files`](#stdhttpfiles): 2266-2279
+- [`std.http.https`](#stdhttphttps): 2281-2295
+- [`std.http.proxy`](#stdhttpproxy): 2297-2318
+- [`std.http.server`](#stdhttpserver): 2320-2421
+- [`std.http.sse`](#stdhttpsse): 2423-2442
+- [`std.http.tls`](#stdhttptls): 2444-2461
+- [`std.http.typed`](#stdhttptyped): 2463-2496
+- [`std.http.websocket`](#stdhttpwebsocket): 2498-2533
+- [`std.http.wss`](#stdhttpwss): 2535-2541
+- [`std.image`](#stdimage): 2543-2589
+- [`std.io`](#stdio): 2591-2697
+- [`std.io.typed`](#stdiotyped): 2699-2737
+- [`std.serial`](#stdserial): 2739-2805
+- [`std.json`](#stdjson): 2807-2963
+- [`std.jwt`](#stdjwt): 2965-3012
+- [`std.log`](#stdlog): 3014-3081
+- [`std.markdown`](#stdmarkdown): 3083-3117
+- [`std.template`](#stdtemplate): 3119-3156
+- [`std.math`](#stdmath): 3158-3229
+- [`std.mime`](#stdmime): 3231-3257
+- [`std.net`](#stdnet): 3259-3341
+- [`std.path`](#stdpath): 3343-3360
+- [`std.process`](#stdprocess): 3362-3421
+- [`std.random`](#stdrandom): 3423-3444
+- [`std.ready`](#stdready): 3446-3477
+- [`std.regex`](#stdregex): 3479-3532
+- [`std.report`](#stdreport): 3534-3545
+- [`std.secrets`](#stdsecrets): 3547-3573
+- [`std.shlex`](#stdshlex): 3575-3584
+- [`std.sketch`](#stdsketch): 3586-3624
+- [`std.sketch.xor`](#stdsketchxor): 3626-3637
+- [`std.sketch.cuckoo`](#stdsketchcuckoo): 3639-3654
+- [`std.signal`](#stdsignal): 3656-3673
+- [`std.simd`](#stdsimd): 3675-3834
+- [`std.stat`](#stdstat): 3836-3869
+- [`std.plot`](#stdplot): 3871-3960
+- [`std.linalg`](#stdlinalg): 3962-4003
+- [`std.sync`](#stdsync): 4005-4037
+- [`std.system`](#stdsystem): 4039-4098
+- [`std.tempfile`](#stdtempfile): 4100-4132
+- [`std.test`](#stdtest): 4134-4176
+- [`std.text`](#stdtext): 4178-4221
+- [`std.thread`](#stdthread): 4223-4227
+- [`std.time`](#stdtime): 4229-4273
+- [`std.tls`](#stdtls): 4275-4357
+- [`std.toml`](#stdtoml): 4359-4458
+- [`std.unicode`](#stdunicode): 4460-4472
+- [`std.units`](#stdunits): 4474-4711
+- [`std.units.catalogue`](#stdunitscatalogue): 4713-5491
+- [`std.url`](#stdurl): 5493-5521
+- [`std.uuid`](#stduuid): 5523-5546
+- [`std.xml`](#stdxml): 5548-5581
 
 ## `std.actor`
 
@@ -803,6 +803,9 @@ def nonzero(units: NonZero[i64], scale: i64) -> NonZero[Decimal]
 def nonzero_int(value: NonZero[i64]) -> NonZero[Decimal]
 def parse(text: &strview) -> Result[Decimal, ParseError]
 def from_f64(value: f64, places: i64, mode: Rounding) -> Result[Decimal, RangeError]
+class RoundedDecimal
+    value: Decimal
+    inexact: bool
 class Decimal
     def parts(self) -> (u64, u64, i64, bool)
     def scale(self) -> i64
@@ -817,9 +820,13 @@ class Decimal
     def __sub__(self, other: &Decimal) -> Decimal  [checked overflow]
     def __mul__(self, other: &Decimal) -> Decimal  [checked overflow]
     def quantize(self, places: i64, mode: Rounding) -> Decimal  [checked overflow]
+    def quantize_with_status(self, places: i64, mode: Rounding) -> RoundedDecimal  [checked overflow]
     def mul_quantize(self, other: &Decimal, places: i64, mode: Rounding) -> Decimal  [checked overflow]
+    def mul_quantize_with_status(self, other: &Decimal, places: i64, mode: Rounding) -> RoundedDecimal  [checked overflow]
     def fma(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Decimal  [checked overflow]
+    def fma_with_status(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> RoundedDecimal  [checked overflow]
     def div(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> Decimal  [checked overflow]
+    def div_with_status(self, divisor: &NonZero[Decimal], places: i64, mode: Rounding) -> RoundedDecimal  [checked overflow]
     def div_rem(self, divisor: &NonZero[Decimal], mode: Rounding) -> (Decimal, Decimal)  [checked overflow]
     def allocate(self, parts: Positive[i64]) -> Result[list[Decimal], AllocError]
     def to_units(self, scale: i64) -> Result[(u64, u64, bool), RangeError]

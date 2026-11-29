@@ -37,6 +37,14 @@ def render_arithmetic(value: Result[decimal.Decimal, OverflowError[decimal.Decim
         case Err(error):
             f"range {error.wrapped}"
 
+def render_status(plain: Result[decimal.Decimal, OverflowError[decimal.Decimal]], reported: Result[decimal.RoundedDecimal, OverflowError[decimal.Decimal]]) -> Result[str, Problem]:
+    original = render_arithmetic(plain)?
+    match reported:
+        case Ok(outcome):
+            f"{original} | {outcome.value} {outcome.inexact}"
+        case Err(error):
+            f"{original} | range {error.wrapped}"
+
 def evaluate(line: &strview) -> Result[str, Problem]:
     fields = line.split("\t")?
     operation = &fields[0]
@@ -63,9 +71,12 @@ def evaluate(line: &strview) -> Result[str, Problem]:
         case "quantize":
             places = i64.parse(&fields[2])?
             mode = rounding(&fields[3])?
+            report_mode = rounding(&fields[3])?
             result = checked:
                 left.quantize(places, mode)
-            render_arithmetic(result)
+            reported = checked:
+                left.quantize_with_status(places, report_mode)
+            render_status(result, reported)
         case "allocate":
             parts = Positive.try_from(i64.parse(&fields[2])?)?
             values = left.allocate(parts)?
@@ -101,23 +112,32 @@ def evaluate(line: &strview) -> Result[str, Problem]:
                 case "mul_quantize":
                     places = i64.parse(&fields[3])?
                     mode = rounding(&fields[4])?
+                    report_mode = rounding(&fields[4])?
                     result = checked:
                         left.mul_quantize(&right, places, mode)
-                    render_arithmetic(result)
+                    reported = checked:
+                        left.mul_quantize_with_status(&right, places, report_mode)
+                    render_status(result, reported)
                 case "fma":
                     addend = decimal.parse(&fields[3])?
                     places = i64.parse(&fields[4])?
                     mode = rounding(&fields[5])?
+                    report_mode = rounding(&fields[5])?
                     result = checked:
                         left.fma(&right, &addend, places, mode)
-                    render_arithmetic(result)
+                    reported = checked:
+                        left.fma_with_status(&right, &addend, places, report_mode)
+                    render_status(result, reported)
                 case "divide":
                     divisor = NonZero.try_from(right)?
                     places = i64.parse(&fields[3])?
                     mode = rounding(&fields[4])?
+                    report_mode = rounding(&fields[4])?
                     result = checked:
                         left.div(&divisor, places, mode)
-                    render_arithmetic(result)
+                    reported = checked:
+                        left.div_with_status(&divisor, places, report_mode)
+                    render_status(result, reported)
                 case "divmod":
                     divisor = NonZero.try_from(right)?
                     mode = rounding(&fields[3])?

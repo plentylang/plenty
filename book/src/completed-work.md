@@ -9,6 +9,7 @@ Delivery history and retired backlog entries live here, separate from the
 - [Bigint vector multiplication for skewed operands](completed-work/libraries.md#bigint-vector-multiplication-for-skewed-operands-issue-987).
 - [Bigint medium skewed products](completed-work/libraries.md#bigint-medium-skewed-products-issue-987).
 - [Bigint recursive multiplication workspace](completed-work/libraries.md#bigint-recursive-multiplication-workspace-issue-987).
+- [B86 exact decimals](completed-work/libraries.md#b86-exact-decimals).
 - [Standard-library decimal core](completed-work/libraries.md#standard-library-decimal-core-issue-1023).
 - [Bounded decimal core prototype](completed-work/libraries.md#bounded-decimal-core-prototype-issue-1020).
 - [Buffered delimiter reads after refused growth](completed-work/language-and-tooling.md#buffered-delimiter-reads-after-refused-growth).
