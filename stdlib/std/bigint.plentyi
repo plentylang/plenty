@@ -7,7 +7,7 @@
 # https://flintlib.org/doc/algorithms/fft/multimodular.html
 # Malachite 0.14 informed grouped conversion, bit packing, radix-power squaring,
 # fractional digit extraction, shared recursive parsing and multiplication scratch,
-# paired schoolbook rows, and Barrett division with reused reciprocals.
+# paired schoolbook rows, single-limb division, and Barrett division with reused reciprocals.
 # Linux x86-64 can use an independent AVX2/FMA small-prime multiplier
 # inspired by Malachite's use of FLINT's blocked and truncated transforms.
 # Two-by-one division uses Möller and Granlund, Improved Division by
@@ -783,18 +783,7 @@ def render_chunks(scratch: &mut [u64], radix: u64, chunk: RadixChunk, output: &m
 
 def divide_render_chunk(words: &mut [u64], chunk: RadixChunk) -> u64:
     unchecked:
-        shift = chunk.shift
-        # Keep the carried remainder normalized. Its low shift bits are
-        # zero because the normalized dividend and divisor share that factor.
-        mut remainder = 0u64
-        mut i = len(words)
-        while i > 0:
-            i -= 1
-            word = words[i]
-            hi = remainder | (0u64 if shift == 0u64 else word >> (64u64 - shift))
-            (quotient, rest) = estimate_division_word(hi, word << shift, chunk.divisor, chunk.inverse)
-            words[i] = quotient
-            remainder = rest
+        remainder = divide_word_in_place(words, chunk.divisor, chunk.shift, chunk.inverse)
         # Round upward in units of B^-1, with B = 2^64. One unit
         # is smaller than 1/radix^width, so the fraction stays in
         # the interval for the exact grouped remainder.
@@ -1774,6 +1763,8 @@ def quotient_remainder(a: &BigInt, b: &BigInt) -> Result[(BigInt, BigInt), Alloc
                     pass
         case _:
             pass
+    if b.word_len() == 1:
+        return quotient_remainder_word(a, b)
     (quotient, rest) = divide_magnitude(a, b)?
     mut q = canonical(a.is_negative() != b.is_negative(), quotient)
     mut remainder = canonical(False, rest)
@@ -1784,39 +1775,50 @@ def quotient_remainder(a: &BigInt, b: &BigInt) -> Result[(BigInt, BigInt), Alloc
         remainder = (-remainder)?
     Ok((q, remainder))
 
-# The short-division fallback uses radix 2^32 scratch for magnitudes
-# stored in radix 2^64.
-def digits32(value: &BigInt) -> Result[list[u64], AllocError]:
+# The divisor magnitude fits a word. Keep an owned quotient so floor
+# correction can increment its magnitude before canonicalization.
+def quotient_remainder_word(a: &BigInt, b: &BigInt) -> Result[(BigInt, BigInt), AllocError]:
     unchecked:
-        mut out = list[u64].with_capacity(value.word_len() * 2)?
-        for i in range(value.word_len()):
-            out.append(value.word(i) & 4294967295u64)?
-            out.append(value.word(i) >> 32u64)?
-        trim(&mut out)
-        Ok(out)
+        divisor = b.word(0)
+        mut q = match &a._value:
+            case Value.Small(n):
+                [small_magnitude(*n)]?
+            case Value.Large(_, limbs):
+                limbs[:]?
+        mut rest = 0u64
+        if divisor != 1u64:
+            if len(q) == 1:
+                word = q[0]
+                q[0] = word // divisor
+                rest = word % divisor
+            else:
+                shift = u64(64 - b.bit_length())
+                normalized = divisor << shift
+                rest = divide_word_in_place(&mut q, normalized, shift, inverse_division_word(normalized)) >> shift
+        negative = a.is_negative() != b.is_negative()
+        if negative and rest != 0u64:
+            # A nonzero remainder implies divisor >= 2, so ceil(|a|/divisor)
+            # fits in the original dividend width.
+            drop(increment_words(&mut q))
+            rest = divisor - rest
+        Ok((canonical(negative, q), signed_word(b.is_negative(), rest)?))
 
-def pack32(digits: &[u64]) -> Result[list[u64], AllocError]:
+# Divide by the normalized divisor and return the still-normalized remainder.
+def divide_word_in_place(words: &mut [u64], divisor: u64, shift: u64, inverse: u64) -> u64:
     unchecked:
-        mut out = list[u64].with_capacity((len(digits) + 1) // 2)?
-        mut i = 0
-        while i < len(digits):
-            high = digits[i + 1] if i + 1 < len(digits) else 0u64
-            out.append(digits[i] | (high << 32u64))?
-            i += 2
-        Ok(out)
+        # Keep the carried remainder normalized. Its low shift bits are
+        # zero because the normalized dividend and divisor share that factor.
+        mut remainder = 0u64
+        mut i = len(words)
+        while i > 0:
+            i -= 1
+            word = words[i]
+            hi = remainder | (0u64 if shift == 0u64 else word >> (64u64 - shift))
+            (quotient, rest) = estimate_division_word(hi, word << shift, divisor, inverse)
+            words[i] = quotient
+            remainder = rest
+        remainder
 
-def scale32(digits: &mut list[u64], factor: u64) -> Result[(), AllocError]:
-    unchecked:
-        mut carry = 0u64
-        for i in range(len(digits)):
-            value = digits[i] * factor + carry
-            digits[i] = value & 4294967295u64
-            carry = value >> 32u64
-        if carry != 0u64:
-            digits.append(carry)?
-        Ok(())
-
-const WIDE_DIVISION_LIMBS: i64 = 2
 # Quotient-block sizes are measured in significant normalized limbs.
 const DIVISION_BLOCK_LIMBS: i64 = 768
 const RADIX_DIVISION_BLOCK_LIMBS: i64 = 1200
@@ -1826,11 +1828,12 @@ const DIVISION_RECIPROCAL_LIMBS: i64 = 6144
 const RECIPROCAL_TAIL_LIMBS: i64 = 768
 
 def divide_magnitude(a: &BigInt, b: &BigInt) -> Result[(list[u64], list[u64]), AllocError]:
-    if b.word_len() >= WIDE_DIVISION_LIMBS and magnitude_cmp(a, b) >= 0:
-        mut divisor = prepare_wide_divisor(b)?
-        divisor.prepare_division_reciprocal(a.word_len())?
-        return divide_wide(a, &divisor)
-    divide_narrow(a, b)
+    if magnitude_cmp(a, b) < 0:
+        empty: list[u64] = []?
+        return Ok((empty, words(a)?))
+    mut divisor = prepare_wide_divisor(b)?
+    divisor.prepare_division_reciprocal(a.word_len())?
+    divide_wide(a, &divisor)
 
 # Normalize to a top limb of at least 2^63, omitting exactly zero low
 # divisor limbs. Store the extra numerator limb even when there is no carry.
@@ -2515,82 +2518,6 @@ def subtract_wide_product(row: &mut [u64], v: &[u64], q: u64) -> u64:
 def borrow_bit(a: u64, b: u64, difference: u64) -> u64:
     complement = a ^ u64.MAX
     ((b & complement) | ((b | complement) & difference)) >> 63u64
-
-# Single stored limbs keep the base-2^32 Algorithm D path.
-def divide_narrow(a: &BigInt, b: &BigInt) -> Result[(list[u64], list[u64]), AllocError]:
-    unchecked:
-        if magnitude_cmp(a, b) < 0:
-            empty: list[u64] = []?
-            return Ok((empty, words(a)?))
-        mut u = digits32(a)?
-        mut v = digits32(b)?
-        n = len(v)
-        m = len(u) - n
-        factor = 4294967296u64 // (v[-1] + 1u64)
-        if factor != 1u64:
-            scale32(&mut u, factor)?
-            scale32(&mut v, factor)?
-        if len(u) == m + n:
-            u.append(0u64)?
-        mut q = zeros(m + 1)?
-        divide_digits(&mut u, &v, &mut q)
-        r = &mut u[:n]
-        if factor != 1u64:
-            mut carry = 0u64
-            mut i = n
-            while i > 0:
-                i -= 1
-                value = (carry << 32u64) | r[i]
-                r[i] = value // factor
-                carry = value % factor
-        Ok((pack32(&q)?, pack32(&r)?))
-
-# Hold scratch row addresses for the complete quotient loop. No list can grow
-# while these views exist; normalization and allocation happen in the caller.
-def divide_digits(u: &mut [u64], v: &[u64], q: &mut [u64]) -> ():
-    unchecked:
-        n = len(v)
-        m = len(q) - 1
-        mut j = m + 1
-        while j > 0:
-            j -= 1
-            numerator = (u[j + n] << 32u64) | u[j + n - 1]
-            mut guess = numerator // v[n - 1]
-            mut residual = numerator % v[n - 1]
-            if guess >= 4294967296u64:
-                guess = 4294967295u64
-                residual = u[j + n - 1] + v[n - 1]
-            if n > 1:
-                while residual < 4294967296u64 and guess * v[n - 2] > (residual << 32u64) + u[j + n - 2]:
-                    guess -= 1u64
-                    residual += v[n - 1]
-                    if residual >= 4294967296u64:
-                        break
-            borrow = subtract_digit_product(&mut u[j:j + n], v, guess)
-            negative = u[j + n] < borrow
-            u[j + n] = u[j + n].wrapping_sub(borrow) & 4294967295u64
-            if negative:
-                guess -= 1u64
-                mut carry = 0u64
-                for i in range(n):
-                    total = u[j + i] + v[i] + carry
-                    u[j + i] = total & 4294967295u64
-                    carry = total >> 32u64
-                u[j + n] = (u[j + n] + carry) & 4294967295u64
-            q[j] = guess
-
-# In base B = 2^32, complementing the current digit turns subtraction
-# into addition: guess*v[i] + borrow + (B-1-row[i]). Its low digit is
-# the complement of the result digit, and its high digit is the new borrow.
-# The sum is at most (B-1)^2 + 2*(B-1) = B^2-1, so these operations fit u64.
-def subtract_digit_product(row: &mut [u64], v: &[u64], guess: u64) -> u64:
-    mut borrow = 0u64
-    for i in range(len(row)):
-        digit = row[i] ^ 4294967295u64
-        total = guess.wrapping_mul(v[i]).wrapping_add(borrow).wrapping_add(digit)
-        row[i] = (total ^ 4294967295u64) & 4294967295u64
-        borrow = total >> 32u64
-    borrow
 
 def bitwise(a: &BigInt, b: &BigInt, operation: i64) -> Result[BigInt, AllocError]:
     match &a._value:

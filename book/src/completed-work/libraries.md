@@ -268,6 +268,14 @@ The latency measurements and Malachite algorithm trace are in
 regression from the first 64-bit implementation is addressed. A
 recursive quotient-block prototype remains slower through 131,072 bits.
 
+### Bigint single-word division (issue #987)
+
+Floor division, remainder and checked divmod by any one-limb magnitude use
+direct 64-bit short division. The quotient owns the copied dividend limbs
+and also supplies the space for signed floor correction. The radix renderer
+shares the normalized word loop. The public timings and validation are in
+`experiments/bigint-comparison/word-division/README.md`.
+
 ### Bigint recursive division and radix reciprocals (issue #987)
 
 Large balanced division processes quotient blocks recursively using

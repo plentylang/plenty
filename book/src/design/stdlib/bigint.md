@@ -125,7 +125,11 @@ Möller–Granlund estimator uses the low word of the reciprocal product to
 correct a single-word trial remainder. Division subtracts the trial product
 in place, feeding the low-word borrow comparisons into add-with-carry. Whole zero limbs at the low end of the divisor can be
 skipped, with the corresponding dividend limbs carried into the remainder.
-Division by a single word retains its short-division path.
+For a single-word divisor, a multiword dividend is copied into the quotient
+and divided in place from high to low. One precomputed reciprocal supplies
+every quotient word. The carried remainder stays normalized until the last
+word. An inexact quotient with opposite-sign operands is rounded down before
+the quotient and remainder are canonicalized.
 Large balanced divisions process quotient blocks recursively. Each block
 divides by the high half of the divisor and uses a multiplication by the
 omitted low half to correct its estimate. This gives subquadratic division
@@ -234,6 +238,6 @@ numeric carry bit, not a mode selection.
   bit-length sizing, direct bit packing and extraction, fractional digit
   extraction, scratch reuse in recursive parsing, rendering and multiplication,
   paired schoolbook product rows, radix-power squaring,
-  cache-blocked vector multiplication, short-quotient division, and Barrett
+  cache-blocked vector multiplication, single-word and short-quotient division, and Barrett
   division with Newton reciprocals, cyclic corrections and equal-width blocks.
   This is an independent Plenty implementation.
