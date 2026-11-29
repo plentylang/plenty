@@ -218,10 +218,10 @@ exception is `sum.format(output)`, which dispatches through
 
 ## Design history
 
-The [original protocol design](../../../proposals/completed/protocols-generics-and-context-managers.md)
+The [original protocol design](https://github.com/plentylang/completed-proposals/blob/main/protocols-generics-and-context-managers.md)
 records the shipped foundation. [Protocol method bodies](../../../proposals/protocol-method-bodies.md)
 propose defaults, final methods, and explicit private-hook grants; those
 extensions are not implemented. For an existing-language solution, see
-[library-owned operations](../../../proposals/completed/library-owned-operations.md).
-The [boxed protocol design](../../../proposals/completed/boxed-protocols.md) records the
+[library-owned operations](https://github.com/plentylang/completed-proposals/blob/main/library-owned-operations.md).
+The [boxed protocol design](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols.md) records the
 research and rationale for implemented [explicit erased owners](boxed-protocols.md).

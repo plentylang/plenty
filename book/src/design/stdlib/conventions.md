@@ -199,7 +199,7 @@ operation cannot accept is an `Err` with a named variant: `OutOfRange`,
 ranges, encoding and UUID offsets, crypto output offsets, and CSV field
 indices trap. Builtins follow several policies
 today (issue #629); see the
-[consistency proposal](../../proposals/completed/consistency-rules.md#rule-5-an-error-type-names-only-what-can-fail).
+[consistency proposal](https://github.com/plentylang/completed-proposals/blob/main/consistency-rules.md#rule-5-an-error-type-names-only-what-can-fail).
 
 ### Returning moved inputs
 

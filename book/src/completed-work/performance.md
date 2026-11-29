@@ -171,7 +171,7 @@ run are unchanged at 256M.
   string-offset cleanup plans shipped (issue #550, local PR #669).
   Class components of tuples/multifield variants are flat; single-field
   Option/Result payloads keep the address layout (issue #551, local PR #670).
-  See [flat-layout evidence](../proposals/completed/flat-class-layout.md).
+  See [flat-layout evidence](https://github.com/plentylang/completed-proposals/blob/main/flat-class-layout.md).
 - Release builds inline small constructors/`__init__`/`new`, avoid release of
   fields initialized first and omit provably zero releases
   (issues #548/#549, local PRs #665/#667).
@@ -295,7 +295,7 @@ optimization: required UTF-8 validation, eager default construction and
 bookkeeping for helpers that can trap retain their contracts. See
 [dictionary operations](../design/facilities/01-builtins/collections.md),
 [sole-owner release](../design/toolchain/02-architecture/memory.md#sole-owner-release)
-and the [rejected counting experiment](../proposals/completed/thread-local-reference-counts.md#measured-result).
+and the [rejected counting experiment](https://github.com/plentylang/completed-proposals/blob/main/thread-local-reference-counts.md#measured-result).
 The child issue/PR records retain their measurements against different intermediate
 revisions; their percentages must not be added or treated as a fresh combined
 speedup. The original serial-versus-seven-thread wall-time ratio is likewise
@@ -1100,7 +1100,7 @@ function; split placement is issue #939.
 
 ## Compiler architecture assessment
 
-A source-based [refactoring proposal](../proposals/completed/compiler-refactoring.md)
+A source-based [refactoring proposal](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring.md)
 records the compiler boundary assessment, file/symbol maps, alternatives and
 validation gates. Its six steps are delivered: structured diagnostics (issue
 #691), scoped recorder and teardown state (#692), the `op` and syntax-layer

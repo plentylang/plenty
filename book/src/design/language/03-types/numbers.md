@@ -400,7 +400,7 @@ its operands are constants, so `checked:` around `i8.MAX + 1i8` produces
 Arithmetic uses plain values and a shared cold error exit at its nearest
 recoverable boundary. An `unchecked:` operation uses an inline trap
 guard instead. See the
-[design note](../../../proposals/completed/checked-arithmetic.md).
+[design note](https://github.com/plentylang/completed-proposals/blob/main/checked-arithmetic.md).
 
 ### Standard-library arithmetic
 

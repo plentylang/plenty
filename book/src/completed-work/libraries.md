@@ -17,7 +17,7 @@ scope decision, not a second task list.
 
 | Delivery | Contract / evidence |
 | --- | --- |
-| [Arbitrary-precision integers](../design/stdlib/bigint.md) ([completed proposal](../proposals/completed/bigint.md)) | Inline `i64` values and canonical `u64` limbs, fallible arithmetic, Karatsuba, Toom-3 and packed five-prime NTT/CRT multiplication, Knuth division, bounded divide-and-conquer radix conversion, and compiler widening-multiply/add-with-carry methods (issue #481 design; B38 implementation). |
+| [Arbitrary-precision integers](../design/stdlib/bigint.md) ([completed proposal](https://github.com/plentylang/completed-proposals/blob/main/bigint.md)) | Inline `i64` values and canonical `u64` limbs, fallible arithmetic, Karatsuba, Toom-3 and packed five-prime NTT/CRT multiplication, Knuth division, bounded divide-and-conquer radix conversion, and compiler widening-multiply/add-with-carry methods (issue #481 design; B38 implementation). |
 | [XML](../design/stdlib/xml.md) | Bounded UTF-8 events and validating writes without DTDs/external entities (issue #462). |
 | [Advisory file locks](../design/stdlib/fs/lock.md) | Owned shared/exclusive Linux locks, nonblocking acquisition and cancellable deadline waits; close-only lifetime preserves inherited descriptions (issue #774), with [explicit child inheritance](#explicit-child-file-inheritance) (issue #777). |
 | [Ordinary-path directory creation](../design/stdlib/fs/creation.md) | New `fs.create_dirs` follows OS symlink and dot-segment resolution, applies the requested mode to each missing level and returns unit without opening readable handles. The rooted API remains strict. |
@@ -53,7 +53,7 @@ uses a parcel bill to teach scale, rounding and exact splitting.
 Both native compiler profiles passed **38,899 differential cases each**,
 including 7,651 compatible vectors from CPython and 184 from libmpdec 4.0.1.
 The verification package also tests allocation denial, typed overflow and
-scaled zero divisors. The [General Decimal Arithmetic operation map](../proposals/completed/decimal-operations.md)
+scaled zero divisors. The [General Decimal Arithmetic operation map](https://github.com/plentylang/completed-proposals/blob/main/decimal-operations.md)
 relates the specification to the bounded API and identifies common components.
 Fused multiply-add uses the exact intermediate product and shared signed
 addition before rounding once to an explicit scale. Its verifier compares
@@ -67,7 +67,7 @@ collection keys and dataframe, Parquet, JSON and CSV interchange. The four
 [rounding methods with status](../design/stdlib/decimal.md#detecting-inexact-arithmetic)
 report whether the returned value differs from the exact result. The verifier
 checks this per-operation flag against CPython and upstream decimal test vectors.
-The [operation map](../proposals/completed/decimal-operations.md) documents the boundary
+The [operation map](https://github.com/plentylang/completed-proposals/blob/main/decimal-operations.md) documents the boundary
 with general decimal floating-point arithmetic.
 
 ### Decimal JSON and CSV interchange (issue #1028)
@@ -126,7 +126,7 @@ and the allocation error from `allocate`.
 
 ### Bounded decimal core prototype (issue #1020)
 
-The [decimal proposal](../proposals/completed/decimal.md) first had a runnable
+The [decimal proposal](https://github.com/plentylang/completed-proposals/blob/main/decimal.md) first had a runnable
 Plenty-only prototype in `experiments/packages/decimal/`. It stores up to 38 digits and
 0–38 fractional places in a copyable value. Parsing, exact arithmetic,
 comparison, explicit rounding, division and integer and binary64 conversions
@@ -598,7 +598,7 @@ Reader bridge and typed response composition remain.
 
 Installed CLI/data and JSON-service workflows validate causes, reports, exit
 status, recovery and cleanup (local PR #472). See the
-[composition evidence](../proposals/completed/error-composition/streams-and-evidence.md).
+[composition evidence](https://github.com/plentylang/completed-proposals/blob/main/error-composition/streams-and-evidence.md).
 
 Issue #634 unifies report and display formatting on
 `std.fmt.Formatter[W]` and `FormatError`. Report methods use a method-local
@@ -627,7 +627,7 @@ Integer-key checked as-of joins shipped (issue #453); Date/Datetime units,
 naive/UTC metadata, nullable epochs and calendar formatting followed (issue #457).
 Numeric widths, owned binary columns and nested list/struct schema/access/
 Parquet interchange shipped with issues #458–#460, preserving parent/child nulls.
-The [original spike](../proposals/completed/polars-dataframes/evidence.md) records its evidence.
+The [original spike](https://github.com/plentylang/completed-proposals/blob/main/polars-dataframes/evidence.md) records its evidence.
 
 The [sales report application](../tutorial/special-purpose/dataframe-application.md)
 and `examples/sales_report/` exercise catalogue validation, CSV/partitioned

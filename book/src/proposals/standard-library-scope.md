@@ -14,7 +14,7 @@ The goal is useful CLI/data tools and network services without third-party
 application packages. Python's library breadth and Go's combined HTTP
 client/server scope motivated issue #49; compatibility with their APIs is not
 a requirement. A production HTTP server remains an explicit bundled-library
-goal, with [separate acceptance criteria](completed/standard-http.md).
+goal, with [separate acceptance criteria](https://github.com/plentylang/completed-proposals/blob/main/standard-http.md).
 
 ## Boundaries
 
@@ -99,7 +99,7 @@ choice with a measurement or allocation check before implementation.
 | #477 | Progress bar | Plenty | Terminal drawing over `std.io` |
 | #478 | `std.shlex` | Plenty | Small tokenizer |
 | #480 | `std.memmap` | Plenty | A few system calls behind small runtime entries |
-| #481 | [`std.bigint`](../design/stdlib/bigint.md) | Plenty | Implemented canonical limbs and fallible algorithms; the [proposal](completed/bigint.md) records the native-library assessment |
+| #481 | [`std.bigint`](../design/stdlib/bigint.md) | Plenty | Implemented canonical limbs and fallible algorithms; the [proposal](https://github.com/plentylang/completed-proposals/blob/main/bigint.md) records the native-library assessment |
 | #482 | LRU cache | Plenty | `dict` and `std.deque` |
 | #483 | BLAKE3 | Native | Cryptography with SIMD; confirm hashing allocates nothing |
 | #484 | inotify | Plenty | A few system calls behind small runtime entries |

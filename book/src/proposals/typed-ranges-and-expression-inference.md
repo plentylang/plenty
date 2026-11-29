@@ -19,9 +19,9 @@
 > already supports heterogeneous shared-call storage. Inclusive ranges and indented anonymous bodies
 > inside delimiters are unscheduled.
 
-The completed [callable surface review](completed/callable-simplicity.md) and
-[stored-environment decision](completed/stored-closures.md) own the callback
-design history. [Allocation-free ranges](completed/allocation-free-generators.md)
+The completed [callable surface review](https://github.com/plentylang/completed-proposals/blob/main/callable-simplicity.md) and
+[stored-environment decision](https://github.com/plentylang/completed-proposals/blob/main/stored-closures.md) own the callback
+design history. [Allocation-free ranges](https://github.com/plentylang/completed-proposals/blob/main/allocation-free-generators.md)
 record representation, separate from the inference choices discussed here.
 
 ## Recommendation

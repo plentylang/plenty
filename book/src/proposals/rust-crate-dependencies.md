@@ -24,7 +24,7 @@ The recommendation concerns implementation cost and maintenance, not a claimed
 universal performance winner.
 
 Keep native Rust ABI as an opt-in research route. The separate
-[Rust-source backend proposal](completed/rust-source-backend.md) explored
+[Rust-source backend proposal](https://github.com/plentylang/completed-proposals/blob/main/rust-source-backend.md) explored
 Rust-consumable libraries and native interoperability; it was rejected at the
 user's direction on 2026-11-14, with no further implementation planned. That
 decision does not reject this Rust dependency integration proposal or its

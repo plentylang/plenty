@@ -134,5 +134,5 @@ its cause does. Explicit `std.report` helpers continue to call `format`. The
 [tutorial](../../tutorial/08-resources/report-formatting.md) shows enum and sum
 reporting.
 
-The [completed reporting proposal](../../proposals/completed/error-formatting.md)
+The [completed reporting proposal](https://github.com/plentylang/completed-proposals/blob/main/error-formatting.md)
 records the original reporting design and its later unification.

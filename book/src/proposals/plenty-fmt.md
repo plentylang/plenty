@@ -111,7 +111,7 @@ and retain comment-only groups with their associated code. Never reflow comment
 text or insert blank lines between decorators and their declaration.
 
 Preserve a script's shebang and embedded manifest byte-for-byte, using the
-existing [script header contract](completed/single-file-scripts.md).
+existing [script header contract](https://github.com/plentylang/completed-proposals/blob/main/single-file-scripts.md).
 Do not interpret header text as ordinary Plenty syntax. Preserve its boundary
 newlines as well as its contents.
 

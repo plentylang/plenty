@@ -5,7 +5,7 @@ Proposals record design rationale and rejected alternatives. The
 [backlog](../backlog.md) tracks future work. If a proposal disagrees with the
 reference, follow the reference.
 
-The implemented [multiple-version dependency design](completed/multiversion-dependencies.md)
+The implemented [multiple-version dependency design](https://github.com/plentylang/completed-proposals/blob/main/multiversion-dependencies.md)
 covers independent transitive upgrades and explicit shared-resource restrictions;
 the [package reference](../design/toolchain/01-building/packages.md#dependencies)
 defines its current contract.
@@ -28,13 +28,13 @@ Proposal text retains its original wording: it may describe shipped features as
 future work or show syntax that never shipped. Proposal code is not compiled by
 the test suite.
 
-When a change implements or alters a design, update its status note. Move a
-proposal to [completed/](completed/index.md) when its agreed scope ships or its
-investigation concludes without an implementation commitment, including an
-explicit rejection; retain its rationale and update links and book navigation. Alternatives and
-future extensions need not ship for the agreed scope to be complete. Keep
-partly implemented and unimplemented proposals here; retain superseded or
-abandoned designs separately in `archived/` when needed.
+When a change implements or alters a design, update its status note. When the
+agreed scope ships or an investigation concludes, including an explicit rejection,
+publish the proposal and its companion pages in the
+[completed proposals archive](https://github.com/plentylang/completed-proposals).
+Add them to the archive index and verify the published files before removing
+them from the book. Update incoming links and redirect the old book URLs.
+Partly implemented and unimplemented proposals stay here while work continues.
 
 The status scan used reference, implementation, and regression coverage at
 local `main` commit `74fa81d8` on 2026-10-20; it did not rerun every feature
@@ -46,42 +46,42 @@ lessons, and the next language phase at `161e1c63` on 2026-10-24.
 
 | Topic | Start here | Related decisions |
 | --- | --- | --- |
-| Rust compiler architecture and performance | [Compiler boundaries](completed/compiler-refactoring.md) | [Diagnostics](completed/compiler-refactoring/diagnostics.md), [frontend/session state](completed/compiler-refactoring/frontend-and-sessions.md), [identity and facts](completed/compiler-refactoring/performance.md), [module replay](completed/compiler-refactoring/module-results.md) |
+| Rust compiler architecture and performance | [Compiler boundaries](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring.md) | [Diagnostics](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/diagnostics.md), [frontend/session state](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/frontend-and-sessions.md), [identity and facts](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/performance.md), [module replay](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring/module-results.md) |
 | Runtime-independent networking protocols | [Codec, session and driver architecture](sans-io-protocols.md) | [Session contract](sans-io-protocols/contract.md), [runtime integration](sans-io-protocols/drivers.md), [WebSocket acceptance](sans-io-protocols/websocket.md) |
-| Executable scripts and embedded metadata | [Single-file scripts](completed/single-file-scripts.md) | [Modules and entry points](completed/entrypoints-modules-and-tutorials.md), [current packages](../design/toolchain/01-building/packages.md) |
+| Executable scripts and embedded metadata | [Single-file scripts](https://github.com/plentylang/completed-proposals/blob/main/single-file-scripts.md) | [Modules and entry points](https://github.com/plentylang/completed-proposals/blob/main/entrypoints-modules-and-tutorials.md), [current packages](../design/toolchain/01-building/packages.md) |
 | Source formatting and editor integration | [`plenty fmt`](plenty-fmt.md) | [Implementation and validation](plenty-fmt/implementation.md), [current language server](../design/toolchain/01-building/language-server.md) |
-| Mixed-edition packages and language evolution | [Package language editions](language-editions.md) | [Current packages](../design/toolchain/01-building/packages.md), [script metadata](completed/single-file-scripts.md) |
-| Protocol bodies, defaults, `final`, and private hooks | [Protocol method bodies](protocol-method-bodies.md) | [Agreed rules](protocol-method-bodies/final-and-visibility.md), [short programs](protocol-method-bodies/examples.md), [existing wrappers and capabilities](completed/library-owned-operations.md) |
-| Heterogeneous protocol objects | [Boxed protocols](completed/boxed-protocols.md) | [Explicit ownership and method contract](completed/boxed-protocols/contract.md), [implementation design](completed/boxed-protocols/implementation.md), [research evidence](completed/boxed-protocols/evidence.md) |
-| Error composition | [Composition overview](completed/error-composition.md) | [Anonymous sums and the `Failure` policy](completed/error-sets.md), [completed reporting](completed/error-formatting.md), [typed-stream evidence](completed/error-composition/streams-and-evidence.md) |
-| Classes carrying borrowed data | [View classes with one borrowed origin](completed/view-classes.md) | [Ownership contract](completed/view-classes/contract.md), [qualification gates](completed/view-classes/implementation.md), [returned builtin views](../design/language/05-ownership/04-returned-references.md#returning-views) |
+| Mixed-edition packages and language evolution | [Package language editions](language-editions.md) | [Current packages](../design/toolchain/01-building/packages.md), [script metadata](https://github.com/plentylang/completed-proposals/blob/main/single-file-scripts.md) |
+| Protocol bodies, defaults, `final`, and private hooks | [Protocol method bodies](protocol-method-bodies.md) | [Agreed rules](protocol-method-bodies/final-and-visibility.md), [short programs](protocol-method-bodies/examples.md), [existing wrappers and capabilities](https://github.com/plentylang/completed-proposals/blob/main/library-owned-operations.md) |
+| Heterogeneous protocol objects | [Boxed protocols](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols.md) | [Explicit ownership and method contract](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols/contract.md), [implementation design](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols/implementation.md), [research evidence](https://github.com/plentylang/completed-proposals/blob/main/boxed-protocols/evidence.md) |
+| Error composition | [Composition overview](https://github.com/plentylang/completed-proposals/blob/main/error-composition.md) | [Anonymous sums and the `Failure` policy](https://github.com/plentylang/completed-proposals/blob/main/error-sets.md), [completed reporting](https://github.com/plentylang/completed-proposals/blob/main/error-formatting.md), [typed-stream evidence](https://github.com/plentylang/completed-proposals/blob/main/error-composition/streams-and-evidence.md) |
+| Classes carrying borrowed data | [View classes with one borrowed origin](https://github.com/plentylang/completed-proposals/blob/main/view-classes.md) | [Ownership contract](https://github.com/plentylang/completed-proposals/blob/main/view-classes/contract.md), [qualification gates](https://github.com/plentylang/completed-proposals/blob/main/view-classes/implementation.md), [returned builtin views](../design/language/05-ownership/04-returned-references.md#returning-views) |
 | Borrowed text and substrings | [One borrowed text type](unified-borrowed-text.md) | [Representation and migration](unified-borrowed-text/representation.md), [evidence and naming](unified-borrowed-text/evidence.md), [current text contract](../design/facilities/01-builtins/text.md) |
 | Bounds checks removed by types | [Value-dependent types for check elimination](value-dependent-types.md) | [`Bounded`](../design/language/03-types/bounded.md), [value generics](value-generics.md), [unchecked blocks](../design/language/03-types/numbers.md#unchecked-blocks) |
 | Compile-time sizes and fixed inline arrays | [Value generic parameters](value-generics.md) | [Fixed capacity and inline storage](memory-parallelism-and-simd.md#fixed-capacity-and-inline-storage), [portable `std.simd` API](std-simd/api.md) |
 | Native trust and memory safety | [Stronger safety boundaries](trusted-safety-boundaries.md) | [Foreign ownership and trust](trusted-safety-boundaries/native.md), [actor recovery](trusted-safety-boundaries/recovery.md), [current unsafe boundary](../design/comparisons/rust.md#unsafe-code) |
 | CPU instructions in compiled functions | [Trusted inline assembly](inline-assembly.md) | [Trusted declarations](../design/facilities/04-interop/trusted-declarations.md), [native emission](../design/toolchain/02-architecture/emission.md) |
 | Native platforms and libraries | [Cross-platform assessment](cross-platform.md) | [FFI](ffi-and-dynamic-libraries.md), [export contracts](ffi-export-contracts.md), [GCC backend](codegen-gcc.md) |
-| Allocation and parallel execution | [Explicit allocator experiments](allocator-experiments.md), [result storage across libraries](result-storage.md), [package-declared allocators](package-allocators.md), [memory, parallelism, and SIMD](memory-parallelism-and-simd.md) | [Allocation audit](completed/allocation-audit.md), [shipped concurrency](completed/native-concurrency.md) |
+| Allocation and parallel execution | [Explicit allocator experiments](allocator-experiments.md), [result storage across libraries](result-storage.md), [package-declared allocators](package-allocators.md), [memory, parallelism, and SIMD](memory-parallelism-and-simd.md) | [Allocation audit](https://github.com/plentylang/completed-proposals/blob/main/allocation-audit.md), [shipped concurrency](https://github.com/plentylang/completed-proposals/blob/main/native-concurrency.md) |
 | Cooperative suspension and owned tasks | [Async/await exploration](async-await.md), [Go-style scoped tasks](stackful-tasks.md) | [Async ownership and cleanup](async-await/ownership.md), [async spike evidence](async-await/evidence.md), [stackful runtime choices](stackful-tasks/runtime.md), [stackful spike evidence](stackful-tasks/evidence.md), [linear execution responsibility](linear-integration.md) |
-| Iteration and adapter chains | [Fluent iterator pipelines](completed/fluent-iterators.md) | [Shipped generators](completed/generators.md), [parallel execution](memory-parallelism-and-simd.md) |
+| Iteration and adapter chains | [Fluent iterator pipelines](https://github.com/plentylang/completed-proposals/blob/main/fluent-iterators.md) | [Shipped generators](https://github.com/plentylang/completed-proposals/blob/main/generators.md), [parallel execution](memory-parallelism-and-simd.md) |
 | Declared geometric vectors | [Declared vectors for related floating components](declared-vectors.md) | [Numeric/layout contract](declared-vectors/contract.md), [evidence gates](declared-vectors/evidence.md), [inline arrays](value-generics.md) |
 | Portable vector operations and automatic SIMD | [Portable `std.simd`](std-simd.md) | [API contract](std-simd/api.md), [pipeline recognition](std-simd/automatic.md), [backend evidence](std-simd/evidence.md) |
 | Columnar record storage | [Columnar lists](columnar-list.md) | [Ownership and API](columnar-list/contract.md), [chunks and deletion](columnar-list/chunks.md), [layout evidence](columnar-list/evidence.md), [Plenty implementation spike](columnar-list/implementation-spike.md) |
-| Analytical dataframes | [Polars embedding](completed/polars-dataframes.md) | [Native interface and measured costs](completed/polars-dataframes/evidence.md) |
+| Analytical dataframes | [Polars embedding](https://github.com/plentylang/completed-proposals/blob/main/polars-dataframes.md) | [Native interface and measured costs](https://github.com/plentylang/completed-proposals/blob/main/polars-dataframes/evidence.md) |
 | Plotting and data visualisation | [std.plot](std-plot.md) | [Examples beside ggplot2 and plotnine](std-plot/examples.md) |
 | Scientific numerics: optimization, integration, ODEs, special functions | [Numerics core](numerics.md) | [API sketch](numerics/api.md), [crate evaluation](numerics/crates.md), [`std.linalg`](../design/stdlib/linalg.md), [`std.stat`](../design/stdlib/stat.md) |
-| Physical units and dimensional analysis | [Units of measure](units-of-measure.md) | [precedents](units-of-measure/precedents.md), [spike evidence](units-of-measure/evidence.md), [domain types](completed/domain-types.md), [value generics](value-generics.md) |
+| Physical units and dimensional analysis | [Units of measure](units-of-measure.md) | [precedents](units-of-measure/precedents.md), [spike evidence](units-of-measure/evidence.md), [domain types](https://github.com/plentylang/completed-proposals/blob/main/domain-types.md), [value generics](value-generics.md) |
 
 Companion examples and evidence do not imply additional implementation commitments.
 
 ## Completed
 
-See [Completed proposals](completed/index.md) for shipped designs and their
+See [Completed proposals](https://github.com/plentylang/completed-proposals/blob/main/index.md) for shipped designs and their
 reference pages, concluded investigations, and rejected designs. Further
 extensions remain tracked in the backlog; a rejected proposal does not imply
 an implementation commitment.
 
-Issue #945 step 2 delivers [single-origin view classes](../design/language/05-ownership/view-classes.md) under the [approved contract](completed/view-classes.md), including explicit one-parent initializers for multiple shared fields. Step 3 adds [streaming user iterators](../design/language/09-iteration/08-user-iterators.md) under the same strict receiver lifetime. Broader borrowing remains B11/B12/B49 work.
+Issue #945 step 2 delivers [single-origin view classes](../design/language/05-ownership/view-classes.md) under the [approved contract](https://github.com/plentylang/completed-proposals/blob/main/view-classes.md), including explicit one-parent initializers for multiple shared fields. Step 3 adds [streaming user iterators](../design/language/09-iteration/08-user-iterators.md) under the same strict receiver lifetime. Broader borrowing remains B11/B12/B49 work.
 
 The 2026-11-08 classification review moved derived serialization (B77),
 structural keys (B74), checked-default arithmetic (B14), and the Polars
@@ -100,7 +100,7 @@ records and local merge metadata; it did not rerun their feature suites.
 | [Generated library contracts and C headers](ffi-export-contracts.md) | [Exports](../design/facilities/04-interop/exports.md), [contracts](../design/facilities/04-interop/contracts.md) | B27, B28 |
 | [Fallible memory, parallel execution, and SIMD](memory-parallelism-and-simd.md) | [Fallible allocation](../design/language/08-errors/02-allocation-and-traps.md), [concurrency](../design/facilities/03-concurrency/index.md), [initial SIMD](../completed-work/performance.md#b23-simd), [inline arrays](../design/language/03-types/arrays.md) | B13 allocator control; B23 SIMD extensions; B24 automatic parallelization |
 | [Standard library scope](standard-library-scope.md) | [Embedded library](../design/stdlib/index.md), including data formats, TLS, HTTP, SQLite, signals and testing | Remaining B38–B70 scope |
-| [Keyword arguments, defaults, and static unpacking](keyword-arguments-and-unpacking.md) | [Named calls and fresh defaults](completed/named-arguments-and-fresh-defaults.md) under the narrower design | B36: splats and signature markers remain separate candidates |
+| [Keyword arguments, defaults, and static unpacking](keyword-arguments-and-unpacking.md) | [Named calls and fresh defaults](https://github.com/plentylang/completed-proposals/blob/main/named-arguments-and-fresh-defaults.md) under the narrower design | B36: splats and signature markers remain separate candidates |
 | [Units of measure](units-of-measure.md) | [Dimensions](../design/language/03-types/dimensions.md) and [`Quantity[T, D]`](../design/language/03-types/quantities.md), erased to their storage type (issue #701) | B97: plot axis labels; `std.units` and shared instance bodies shipped |
 | [Returned enums that carry references](returned-reference-enums.md) | [Optional and fallible references](../design/language/05-ownership/05-optional-references.md), phase 1 (issue #520) | B11: mutable holders, parameters, borrowed pipelines and getters |
 | [Portable `std.simd` and automatic pipeline SIMD](std-simd.md) | [Explicit SIMD](../design/stdlib/simd.md) with portable lanes and bounded native lowering | B23: broader API and automatic pipeline transformations |
