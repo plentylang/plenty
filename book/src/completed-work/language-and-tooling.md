@@ -15,6 +15,10 @@ A counting-provider test verifies that retrying `read_until` on the same reader 
 
 Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
 
+### Configured SQLite TEXT fields
+
+The [typed SQLite reader](../design/stdlib/sqlite-rows.md) can retain a field allocator without changing the destination list. A seven-row test refuses TEXT on the sixth row, retries without duplicate appends, and reads all seven values after dropping the reader. Fresh selected list collection and selected byte fields remain outside this API.
+
 ### Checked SQLite TEXT with spare blocks
 
 A [checked SQLite field decoder](../design/stdlib/serial.md) can now use a counting provider with spare blocks and registration storage obtained directly from the system allocator. The test reads non-inline text, releases a selected tag rejected by a derived enum decoder, and observes allocation refusal without fallback. Nested block backing, custom bootstrap storage and recursive release still prevent safe rejection; a recursive allocation helper is not entered. No reader-wide allocation policy or runtime representation changed.

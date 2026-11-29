@@ -1,0 +1,50 @@
+import std.db.sqlite.rows as rows
+import std.db.sqlite as sql
+import std.alloc as alloc
+
+@serial
+class Row:
+    name: str
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    reserve: list[alloc.ByteBlock]
+    refused: bool
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if len(self.blocks) != 0:
+            return self.blocks.pop().ok_or(AllocError.OutOfMemory)
+        if not self.refused:
+            self.refused = True
+            print(0).unwrap()
+            return Err(AllocError.OutOfMemory)
+        self.reserve.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, storage: alloc.ByteBlock) -> ():
+        print(-1).unwrap()
+        drop(storage)
+
+def spare(request: &alloc.Layout) -> alloc.ByteBlock:
+    alloc.system().block(request).unwrap()
+
+def register(state: Spare) -> alloc.Allocator:
+    alloc.allocator(&alloc.system(), state).unwrap()
+
+def main() -> Result[(), IoError | sql.DbError | AllocError]:
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<7) SELECT 'long text ' || i AS name FROM n")?
+    mut blocks = list[alloc.ByteBlock].with_capacity(5)?
+    for _i in range(5):
+        blocks.append(spare(&alloc.layout(4096, 64).unwrap()))?
+    layout = alloc.layout(4096, 64).unwrap()
+    pool = register(Spare(blocks, [spare(&layout), spare(&layout)].unwrap(), False))
+    mut reader = rows.reader[Row](stmt).with_text_in(pool)
+    mut out = list[Row].with_capacity(8)?
+    match reader.collect_into(&mut out):
+        case Err(e):
+            print(str.repr(e.cause)?, len(out))?
+        case Ok(_):
+            print("unexpected")?
+    reader.collect_into(&mut out).unwrap()
+    drop(reader)
+    for row in &out:
+        print(row.name)?
+    Ok(())

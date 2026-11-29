@@ -87,23 +87,36 @@ pub class Projection:
     pub def next_element(self: &mut Projection) -> Result[bool, ReadError]:
         Err(self.reject(serial.Fault.Unrepresentable))
 
+def row_ready(statement: &mut sql.Statement, pending: &mut bool, finished: &mut bool) -> Result[bool, serial.SerialError[ReadError]]:
+    if *finished:
+        return Ok(False)
+    if not *pending:
+        match statement.step():
+            case Ok(advanced):
+                *pending = advanced
+                *finished = not advanced
+            case Err(error):
+                *finished = True
+                return Err(serial.error(ReadError.Fetch(error)))
+    Ok(*pending)
+
+def append_rows[T, R](reader: &mut R, out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
+    while reader.ready()?:
+        value = reader.decode()?
+        match out.append(value):
+            case Err(cause):
+                return Err(serial.error(ReadError.Allocation(cause)))
+            case Ok(_):
+                reader.skip_pending()
+    Ok(())
+
 pub class Reader[T]:
     _source: Projection
     _pending: bool
     _finished: bool
 
     def ready(self: &mut Reader[T]) -> Result[bool, serial.SerialError[ReadError]]:
-        if self._finished:
-            return Ok(False)
-        if not self._pending:
-            match self._source.statement.step():
-                case Ok(advanced):
-                    self._pending = advanced
-                    self._finished = not advanced
-                case Err(error):
-                    self._finished = True
-                    return Err(serial.error(ReadError.Fetch(error)))
-        Ok(self._pending)
+        row_ready(&mut self._source.statement, &mut self._pending, &mut self._finished)
 
     def decode(self: &mut Reader[T]) -> Result[T, serial.SerialError[ReadError]]:
         self._source.current = -2
@@ -120,14 +133,10 @@ pub class Reader[T]:
         self._pending = False
 
     pub def collect_into(self: &mut Reader[T], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
-        while self.ready()?:
-            value = self.decode()?
-            match out.append(value):
-                case Err(cause):
-                    return Err(serial.error(ReadError.Allocation(cause)))
-                case Ok(_):
-                    self._pending = False
-        Ok(())
+        append_rows[T, Reader[T]](self, out)
+
+    pub def with_text_in[A](self: Reader[T], pool: A) -> TextReader[T, A]:
+        TextReader[T, A](TextProjection[A](self._source, pool), self._pending, self._finished)
 
     pub def collect(self: Reader[T]) -> Result[list[T], serial.SerialError[ReadError]]:
         mut reader = self
@@ -141,3 +150,78 @@ pub class Reader[T]:
 
 pub def reader[T](statement: sql.Statement) -> Reader[T]:
     Reader[T](Projection(statement, -2), False, False)
+
+# std.serial specializes its generic decoder outside this module.
+pub class TextProjection[A]:
+    base: Projection
+    pool: A
+
+    pub def reject(self, fault: serial.Fault) -> ReadError:
+        self.base.reject(fault)
+
+    pub def allocation(self, cause: AllocError) -> ReadError:
+        self.base.allocation(cause)
+
+    pub def start_object(self: &mut TextProjection[A]) -> Result[(), ReadError]:
+        self.base.start_object()
+
+    pub def next_key(self: &mut TextProjection[A]) -> Result[Option[str], ReadError]:
+        self.base.next_key()
+
+    pub def unknown_key(self: &mut TextProjection[A], name: &str) -> Result[(), ReadError]:
+        self.base.unknown_key(name)
+
+    pub def null(self: &mut TextProjection[A]) -> Result[bool, ReadError]:
+        self.base.null()
+
+    pub def integer(self: &mut TextProjection[A]) -> Result[i64, ReadError]:
+        self.base.integer()
+
+    pub def unsigned(self: &mut TextProjection[A]) -> Result[u64, ReadError]:
+        self.base.unsigned()
+
+    pub def decimal(self: &mut TextProjection[A]) -> Result[f64, ReadError]:
+        self.base.decimal()
+
+    pub def boolean(self: &mut TextProjection[A]) -> Result[bool, ReadError]:
+        self.base.boolean()
+
+    pub def text(self: &mut TextProjection[A]) -> Result[str, ReadError]:
+        column(self.base.statement.text_in(self.base.current, &self.pool))
+
+    pub def decode_owned_bytes(self: &mut TextProjection[A]) -> Result[Bytes, serial.SerialError[ReadError]]:
+        self.base.decode_owned_bytes()
+
+    pub def variant(self: &mut TextProjection[A]) -> Result[(str, bool), ReadError]:
+        self.base.variant()
+
+    pub def start_array(self: &mut TextProjection[A]) -> Result[(), ReadError]:
+        self.base.start_array()
+
+    pub def next_element(self: &mut TextProjection[A]) -> Result[bool, ReadError]:
+        self.base.next_element()
+
+pub class TextReader[T, A]:
+    _source: TextProjection[A]
+    _pending: bool
+    _finished: bool
+
+    def ready(self: &mut TextReader[T, A]) -> Result[bool, serial.SerialError[ReadError]]:
+        row_ready(&mut self._source.base.statement, &mut self._pending, &mut self._finished)
+
+    def decode(self: &mut TextReader[T, A]) -> Result[T, serial.SerialError[ReadError]]:
+        self._source.base.current = -2
+        serial.decode[T, ReadError, TextProjection[A]](&mut self._source)
+
+    pub def next(self: &mut TextReader[T, A]) -> Result[Option[T], serial.SerialError[ReadError]]:
+        if not self.ready()?:
+            return Ok(Nothing)
+        value = self.decode()?
+        self._pending = False
+        Ok(Some(value))
+
+    pub def skip_pending(self: &mut TextReader[T, A]) -> ():
+        self._pending = False
+
+    pub def collect_into(self: &mut TextReader[T, A], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
+        append_rows[T, TextReader[T, A]](self, out)

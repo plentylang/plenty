@@ -251,6 +251,14 @@ fn checked_sqlite_spare_blocks_require_system_backing_and_bounded_callbacks() {
 }
 
 #[test]
+fn configured_text_reader_retries_field_refusal_without_republishing_rows() {
+    super::test_std_alloc::assert_stdout(
+        include_str!("fixtures/sqlite_reader_text.plenty"),
+        "0\nstd.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.Allocation(AllocError.OutOfMemory)) 5\nlong text 1\nlong text 2\nlong text 3\nlong text 4\nlong text 5\nlong text 6\nlong text 7\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n",
+    );
+}
+
+#[test]
 fn checked_sqlite_text_accepts_a_system_only_handle() {
     let source = include_str!("fixtures/serial_sqlite_text.plenty");
     super::test_std_alloc::assert_stdout(source, "café with milk\n");
