@@ -363,3 +363,27 @@ fn decimal_suffix_reports_invalid_literals_at_the_token() {
         );
     }
 }
+
+#[test]
+fn decimal_pattern_diagnostics_distinguish_valid_and_invalid_literals() {
+    let decimal_pattern =
+        "decimal literal patterns are unsupported; use `value.compare(&amount) == Order.Equal`";
+    for (subject, pattern, expected) in [
+        ("19.99d", "19.99d", decimal_pattern),
+        ("1", "1d", decimal_pattern),
+        ("0d", "-.5e1d", decimal_pattern),
+        ("0d", "1e+d", "invalid decimal literal"),
+        ("0d", "1e38d", "decimal literal out of range"),
+        ("1", "1.0", "a pattern cannot be a float"),
+    ] {
+        let source = format!(
+            "def main() -> ():\n    match {subject}:\n        case {pattern}:\n            pass\n        case _:\n            pass\n"
+        );
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("3:14:") && error.contains(expected),
+            "{pattern}: {error}"
+        );
+    }
+    plenty::check_source("def main() -> ():\n    match 13:\n        case 0xd:\n            pass\n        case _:\n            pass\n").unwrap();
+}

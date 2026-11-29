@@ -455,6 +455,12 @@ impl Parser {
         }
         let literal = match &self.peek().kind {
             Kind::Number(text) => {
+                if let Some(digits) = text.strip_suffix('d') {
+                    decimal_literals::DecimalLiteral::parse(digits, self.peek())?;
+                    return Err(at.error(
+                        "decimal literal patterns are unsupported; use `value.compare(&amount) == Order.Equal` in an `if`",
+                    ));
+                }
                 if text.contains(['.', 'e', 'E']) || text.ends_with("f32") || text.ends_with("f64")
                 {
                     return Err(at.error(
