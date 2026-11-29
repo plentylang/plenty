@@ -100,6 +100,14 @@ AVX2/FMA linear transform with the shorter operand prepared once. The final
 partial block uses ordinary multiplication. Other shapes use Toom-3, Karatsuba,
 or schoolbook multiplication as applicable, including values above the
 transform's limb limit.
+
+When the shorter operand has 256 through 1,023 limbs and the longer operand
+is more than twice its width, multiplication also splits the longer operand
+into blocks. Eligible AVX2/FMA machines reuse a prepared linear transform.
+The portable path uses Karatsuba or Toom-3 on balanced blocks with one
+shared workspace. The last partial product has exactly the remaining width
+plus the short operand’s width.
+
 Schoolbook multiplication writes the first product row directly, then accumulates
 two multiplier limbs per pass over the longer operand. An even multiplier
 width leaves one final row.

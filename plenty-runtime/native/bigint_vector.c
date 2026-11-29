@@ -704,8 +704,13 @@ bool vector_operator_product(const uint64_t *a, size_t na, const uint64_t *b, si
 enum { CYCLIC_PRIMES = 3, CYCLIC_MIN_LIMBS = 4096, CYCLIC_MAX_LIMBS = 262144 };
 
 static Profile prepared_profile(size_t width, bool cyclic) {
-    if (!cyclic)
-        return operator_profile(width, width);
+    if (!cyclic) {
+        // Reusing the short operand across blocks pays off at narrower
+        // widths than a single product. Keep the same CRT capacity check.
+        if (width < 256 || width > 262144)
+            return (Profile){0};
+        return select_profile(width, width, TRUNCATED, 0, true);
+    }
     if (width < CYCLIC_MIN_LIMBS || width > CYCLIC_MAX_LIMBS || (width & (width - 1)))
         return (Profile){0};
     return (Profile){width, width, width, 64, CYCLIC_PRIMES};

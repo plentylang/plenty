@@ -1009,7 +1009,7 @@ def multiply(a: &[u64], b: &[u64]) -> Result[list[u64], AllocError]:
     unchecked:
         mut out = zeros(len(a) + len(b))?
         shorter = len(a) if len(a) < len(b) else len(b)
-        if shorter < KARATSUBA_MIN_LIMBS or (shorter < TRANSFORM_MIN_LIMBS and len(out) > 3 * shorter):
+        if shorter < KARATSUBA_MIN_LIMBS or (shorter < SKEW_SPLIT_MIN_LIMBS and len(out) > 3 * shorter):
             multiply_schoolbook(a, b, &mut out)
         else:
             multiply_into(a, b, &mut out)?
@@ -1030,6 +1030,12 @@ def multiply_without_split(a: &[u64], b: &[u64], out: &mut [u64]) -> Result[bool
         n = len(a) if len(a) > len(b) else len(b)
         shorter = len(a) if len(a) < len(b) else len(b)
         if shorter >= TRANSFORM_MIN_LIMBS and try_large_product(a, b, out)?:
+            return Ok(True)
+        if shorter >= SKEW_SPLIT_MIN_LIMBS and shorter < TRANSFORM_MIN_LIMBS and n > 2 * shorter:
+            if len(a) > len(b):
+                multiply_skewed_into(a, b, out)?
+            else:
+                multiply_skewed_into(b, a, out)?
             return Ok(True)
         if shorter < KARATSUBA_MIN_LIMBS or n > 2 * shorter:
             multiply_schoolbook(a, b, out)
@@ -1127,13 +1133,42 @@ def evaluated_product(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]
         clear_words(out)
         multiply_child(&a[:an], &b[:bn], &mut out[:an + bn], scratch)
 
+const SKEW_SPLIT_MIN_LIMBS: i64 = 256
+
+# Below transform size, split the longer operand into balanced products.
+# The first block lands directly in out. Later blocks overlap prior
+# digits by one block width; add their product at its final weight.
+def multiply_skewed_split(longer: &[u64], shorter: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
+    unchecked:
+        w = len(shorter)
+        # Both full blocks and the unequal final pair fit the 5*w bound.
+        mut scratch = zeros(5 * w)?
+        multiply_split_into(&longer[:w], shorter, &mut out[:2 * w], &mut scratch)?
+        mut row = zeros(2 * w)?
+        mut start = w
+        while start < len(longer):
+            n = w if len(longer) - start >= w else len(longer) - start
+            product = &mut row[:w + n]
+            clear_words(product)
+            multiply_split_into(&longer[start:start + n], shorter, product, &mut scratch)?
+            add_shifted(out, product, start)
+            start += n
+        Ok(())
+
 # Full blocks share the short operand's transform and the roots for each
 # prime. One set of inverse rows serves every block, independent of the
 # longer operand's length. Only the final short tail uses normal dispatch.
 def multiply_skewed_into(longer: &[u64], shorter: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
     unchecked:
         width = len(shorter)
-        prepared = prepare_fixed_product(shorter, width, False)?
+        prepared = if width < TRANSFORM_MIN_LIMBS:
+            match prepare_vector_product(shorter, width, False)?:
+                case Some(plan):
+                    plan
+                case Nothing:
+                    return multiply_skewed_split(longer, shorter, out)
+        else:
+            prepare_fixed_product(shorter, width, False)?
         (scalar_size, vector_size) = prepared.scratch_sizes()
         mut transform_scratch = zeros(5 * scalar_size)?
         mut vector_scratch = vector_buffer(vector_size)?
@@ -1991,14 +2026,22 @@ def vector_buffer(words: i64) -> Result[Bytes, AllocError]:
         buffer.resize(size, 0u8)?
         Ok(buffer)
 
-def prepare_fixed_product(words: &[u64], width: i64, cyclic: bool) -> Result[FixedProduct, AllocError]:
+def prepare_vector_product(words: &[u64], width: i64, cyclic: bool) -> Result[Option[FixedProduct], AllocError]:
     if const target.os == "linux" and target.arch == "x86_64":
         unchecked:
             rows = vector_prepared_rows(width, cyclic)
             if rows != 0:
                 mut data = vector_buffer(3 * rows)?
                 if vector_prepare(words, width, cyclic, &mut data):
-                    return Ok(FixedProduct.Vector(data, rows))
+                    return Ok(Some(FixedProduct.Vector(data, rows)))
+    Ok(Nothing)
+
+def prepare_fixed_product(words: &[u64], width: i64, cyclic: bool) -> Result[FixedProduct, AllocError]:
+    match prepare_vector_product(words, width, cyclic)?:
+        case Some(plan):
+            return Ok(plan)
+        case Nothing:
+            pass
     count = width // 2 if cyclic else width
     Ok(FixedProduct.Portable(prepare_product(words, count)?))
 
