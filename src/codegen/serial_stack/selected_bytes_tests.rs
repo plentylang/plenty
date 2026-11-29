@@ -126,6 +126,7 @@ fn push_through_borrowed_adapter_requires_both_emitted_facts() {
 
 #[test]
 fn reference_operations_distinguish_owned_temporaries_from_loans() {
+    let lists = SelectedLists::default();
     let functions = HashMap::default();
     let targets = HashMap::default();
     let owned = crate::sum::option(Ty::Box(Arc::new(Ty::ByteStorage)));
@@ -144,6 +145,7 @@ fn reference_operations_distinguish_owned_temporaries_from_loans() {
                     bytes: mixed,
                     ..Default::default()
                 },
+                &lists,
             );
             graph.body(&[operation(ty.clone())]);
             assert_eq!(graph.unknown, unknown, "mixed={mixed}, ty={ty}");
@@ -194,13 +196,14 @@ fn mixed_program_keeps_borrowed_indexing_and_requires_a_bounded_reject_bridge() 
 
 #[test]
 fn selected_text_reads_lend_but_replacement_can_release() {
+    let lists = SelectedLists::default();
     let functions = HashMap::default();
     let targets = HashMap::default();
     let effects = ProviderEffects {
         text: true,
         ..Default::default()
     };
-    let mut graph = Graph::new(&functions, &[], &targets, effects);
+    let mut graph = Graph::new(&functions, &[], &targets, effects, &lists);
     graph.body(&[
         Op::Collection(CollectionOp::QueryRef(crate::collection::Query::TextLen)),
         Op::Collection(CollectionOp::TextView(crate::text::TextViewOp::Len)),
@@ -210,7 +213,7 @@ fn selected_text_reads_lend_but_replacement_can_release() {
     let nested = crate::sum::option(Ty::Box(Arc::new(Ty::Str)));
     graph.body(&[Op::WriteRef(nested.clone())]);
     assert!(graph.unknown);
-    let mut graph = Graph::new(&functions, &[], &targets, effects);
+    let mut graph = Graph::new(&functions, &[], &targets, effects, &lists);
     graph.release(&nested);
     assert!(graph.unknown);
 }

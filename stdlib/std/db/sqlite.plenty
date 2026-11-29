@@ -130,6 +130,17 @@ def blob(result: Result[ByteStorage, AllocError]) -> Result[Bytes, DbError]:
         case Err(cause):
             Err(DbError.Allocation(cause))
 
+# Private bridge for generated row reads; the runtime checks the storage class.
+def row_text[T, E](out: &mut list[T], stmt: &Statement, col: i64) -> Result[str, i64]:
+    __sqlite_row_text[T](out, &stmt._handle, col)
+
+def row_bytes[T, E](out: &mut list[T], stmt: &Statement, col: i64) -> Result[Bytes, i64]:
+    match __sqlite_row_bytes[T](out, &stmt._handle, col):
+        case Ok(storage):
+            Ok(__bytes_adopt(storage))
+        case Err(code):
+            Err(code)
+
 def value_type(code: i64) -> ValueType:
     match code:
         case 1:

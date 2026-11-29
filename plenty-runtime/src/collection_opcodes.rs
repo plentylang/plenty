@@ -62,6 +62,14 @@ pub const ALLOCATOR_INTO_VALUES: i64 = 681;
 /// Both the render buffer and any non-inline temporary text use this handle.
 pub const ALLOCATOR_FIELD_REPR: i64 = 682;
 pub const ALLOCATOR_SQLITE_TEXT: i64 = 685;
+pub const RESERVED_ROW: i64 = 686;
+// Nonnegative modes transfer a field at that declaration index.
+pub const SQLITE_ROW_TEXT: i64 = 687;
+pub const SQLITE_ROW_BYTES: i64 = 688;
+pub const ROW_RESERVE: i64 = -4;
+pub const ROW_BEGIN: i64 = -1;
+pub const ROW_PUBLISH: i64 = -2;
+pub const ROW_ABORT: i64 = -3;
 
 pub const SET_IS_SUBSET: i64 = 62;
 pub const SET_IS_SUPERSET: i64 = 63;

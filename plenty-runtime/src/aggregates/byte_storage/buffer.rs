@@ -207,7 +207,7 @@ impl Storage {
             }
         }
     }
-    pub(super) fn extend_reserved(&mut self, source: &[u8]) {
+    pub(in crate::aggregates) fn extend_reserved(&mut self, source: &[u8]) {
         match &mut self.bytes {
             Buffer::Ordinary(bytes) => {
                 debug_assert!(source.len() <= bytes.capacity() - bytes.len());

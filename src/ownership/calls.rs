@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// future, needs it.
 pub struct Program<'p> {
     ops: &'p [Op],
+    closed_world: bool,
     table: OnceLock<HashMap<&'p str, Body<'p>>>,
     /// The jobs each callee reaches, so every function is searched once.
     jobs: Mutex<HashMap<&'p str, Arc<[Job<'p>]>>>,
@@ -204,8 +205,12 @@ impl Effects {
 
 impl<'p> Program<'p> {
     pub fn new(ops: &'p [Op]) -> Self {
+        Self::with_world(ops, false)
+    }
+    pub(crate) fn with_world(ops: &'p [Op], closed_world: bool) -> Self {
         Self {
             ops,
+            closed_world,
             table: OnceLock::new(),
             jobs: Mutex::default(),
             effects: Mutex::default(),
@@ -297,7 +302,8 @@ impl<'p> Program<'p> {
     }
 
     fn providers(&self) -> &Providers {
-        self.providers.get_or_init(|| Providers::new(self.ops))
+        self.providers
+            .get_or_init(|| Providers::new(self.ops, self.closed_world))
     }
 
     pub(super) fn worker_mutexes(&self, inputs: &[Ty], effects: WorkerEffects) -> Vec<Ty> {

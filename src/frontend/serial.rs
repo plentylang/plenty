@@ -74,7 +74,7 @@ pub(super) fn validate_hook(f: &Function, owner: &str, aliases: &TypeAliases) ->
 
 /// Parse generated operations using the normal parser, binding only compiler
 /// chosen identifiers. User source and format algorithms never enter this path.
-fn body(source: &str, at: &Token, names: &[(&str, String)]) -> Result<Vec<Stmt>> {
+pub(super) fn body(source: &str, at: &Token, names: &[(&str, String)]) -> Result<Vec<Stmt>> {
     let text = format!("def generated() -> ():\n{source}");
     let mut lexer = Lexer::new(&text);
     let mut parser = Parser::new(at.file);
@@ -102,6 +102,12 @@ pub(super) fn expand(
     at: &Token,
     has_method: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<Function>>> {
+    if matches!(
+        name,
+        "std.db.sqlite.rows.append_or_move" | "std.db.sqlite.rows.fill_reserved"
+    ) {
+        return sqlite_rows::expand(name, actual, template, replacements, aliases, at);
+    }
     if !matches!(
         name,
         "std.serial.encode"

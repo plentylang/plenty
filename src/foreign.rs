@@ -119,6 +119,18 @@ pub enum Intrinsic {
     },
 }
 
+/// Exclude only operations known not to create list backing. Deep copies,
+/// collection transfers, split results and unknown future factories must
+/// keep the selected-destination path, even without an explicit list factory.
+pub(crate) fn may_produce_selected_list(opcode: i64) -> bool {
+    use crate::collection_opcodes::*;
+    !matches!(opcode, ALLOCATOR_SYSTEM | ALLOCATOR_SHARE | ALLOCATOR_RELEASE
+        | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET
+        | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE
+        | ALLOCATOR_TEXT_CONCAT..=ALLOCATOR_TEXT_CASE | ALLOCATOR_TEXT_QUOTE
+        | ALLOCATOR_FIELD_REPR | ALLOCATOR_SQLITE_TEXT)
+}
+
 /// The emitted std allocator primitive (not a function name or a source import).
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;

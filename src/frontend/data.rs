@@ -159,6 +159,13 @@ impl DataTypes {
             })
     }
 
+    pub(super) fn serial_row_declaration(&self, ty: &Ty) -> Option<&classes::ClassDecl> {
+        let Ty::Class(c) = ty else { return None };
+        self.classes
+            .get(&*c.name)
+            .or_else(|| self.origin_class(ty).map(|x| x.0))
+    }
+
     pub(super) fn origin_class(&self, ty: &Ty) -> Option<(&classes::ClassDecl, Vec<Argument>)> {
         let (name, arguments) = self.arguments(ty)?;
         Some((self.classes.get(&name)?, arguments))

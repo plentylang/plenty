@@ -281,6 +281,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | SetIsSubset(_)
         | KeyView(_)
         | DictView(..)
+        | ReservedRow(..)
         | ListRetag(..)
         | KeyViewToSet(_)
         | KeySetRelation(..)

@@ -15,14 +15,19 @@
 //!
 //! Values are copied out; no pointer into SQLite's row buffers crosses the
 //! ABI, so a later step or reset cannot invalidate anything Plenty holds.
-use super::byte_storage::{Storage, from_slice, result};
+use super::byte_storage::{self, Storage, result};
 use super::wrap;
+mod row_payload;
+use crate::allocator::Allocator;
 use crate::memory::{self, AllocError, Header, plenty_release, plenty_retain};
 use crate::strings;
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+#[cfg(test)]
+mod row_tests;
 
 type Db = c_void;
 type Stmt = c_void;
@@ -711,14 +716,15 @@ unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
 
 // Measure while locked, allocate outside the lock, then borrow SQLite's
 // column again to fill the final owner. The reader holds the same row.
-unsafe fn selected_column_text(a: u128, b: u128, c: u128) -> u128 {
+unsafe fn column_text_in(
+    stmt: *mut Stmt,
+    col: c_int,
+    pool: Option<&Allocator>,
+) -> Result<*mut strings::Text, i64> {
     unsafe {
-        let pool = crate::allocator::bindings::borrow_handle(a);
-        let stmt = statement(b);
-        let col = column(stmt, c);
         let shape = with_column_text(stmt, col, |s| (s.len(), s.chars().count()));
-        let value = shape.and_then(|(bytes, scalars)| {
-            strings::try_fill_utf8(Some(&pool), bytes as u64, scalars as u64, |out| {
+        shape.and_then(|(bytes, scalars)| {
+            strings::try_fill_utf8(pool, bytes as u64, scalars as u64, |out| {
                 with_column_text(stmt, col, |s| {
                     out.write_copy_of_slice(s.as_bytes());
                 })
@@ -727,11 +733,49 @@ unsafe fn selected_column_text(a: u128, b: u128, c: u128) -> u128 {
                 AllocError::OutOfMemory => i64::from(NOMEM),
                 AllocError::CapacityOverflow => -10,
             })?
-        });
-        match value {
+        })
+    }
+}
+
+unsafe fn selected_column_text(a: u128, b: u128, c: u128) -> u128 {
+    unsafe {
+        let stmt = statement(b);
+        let pool = crate::allocator::bindings::borrow_handle(a);
+        match column_text_in(stmt, column(stmt, c), Some(&pool)) {
             Ok(text) => wrap(text as u128, 0),
             Err(code) => wrap(code as u64 as u128, 1),
         }
+    }
+}
+
+/// The caller has validated the BLOB storage class and holds the current row.
+unsafe fn column_blob_in(
+    stmt: *mut Stmt,
+    col: c_int,
+    pool: Option<&Allocator>,
+) -> Result<u128, AllocError> {
+    unsafe {
+        let db = sqlite3_db_handle(stmt);
+        // Preserve the ordinary one-pass copy. It cannot call a Plenty provider.
+        let Some(pool) = pool else {
+            return locked(db, || with_blob(stmt, col, byte_storage::from_slice));
+        };
+        let size = locked(db, || with_blob(stmt, col, |bytes| Ok(bytes.len())))?;
+        let owner = byte_storage::create_in(pool, size)?;
+        // Provider callbacks run outside the connection mutex; acquire the
+        // SQLite pointer again only after allocating the final Bytes owner.
+        let copied = locked(db, || {
+            with_blob(stmt, col, |bytes| {
+                assert_eq!(size, bytes.len(), "SQLite row changed during BLOB read");
+                (*owner).extend_reserved(bytes);
+                Ok(())
+            })
+        });
+        if let Err(error) = copied {
+            plenty_release(owner.cast());
+            return Err(error);
+        }
+        Ok(owner as u128)
     }
 }
 
@@ -762,6 +806,8 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
     // SAFETY: see above; each handle is validated before use.
     unsafe {
         match op {
+            crate::collection_opcodes::SQLITE_ROW_TEXT => row_payload::field(a, b, c, false),
+            crate::collection_opcodes::SQLITE_ROW_BYTES => row_payload::field(a, b, c, true),
             440 => opened(open(a, b as i64, c as i64)),
             441 => MESSAGE.with(|message| {
                 let message = message.borrow();
@@ -869,9 +915,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
             }
             467 => {
                 let stmt = statement(a);
-                let column = column(stmt, b);
-                let db = sqlite3_db_handle(stmt);
-                result(locked(db, || with_blob(stmt, column, from_slice)))
+                result(column_blob_in(stmt, column(stmt, b), None))
             }
             crate::collection_opcodes::ALLOCATOR_SQLITE_TEXT => selected_column_text(a, b, c),
             683 | 684 => {

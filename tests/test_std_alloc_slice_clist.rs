@@ -291,6 +291,63 @@ pub(super) fn check_provider_join(
 }
 
 #[test]
+fn submitter_list_backing_depends_on_the_check_boundary_and_element_type() {
+    let source = include_str!("fixtures/submitter_list_backing.plenty");
+    let split = r#"drop(pool.splitlines_text("line").unwrap())"#;
+    let conflict = "locks a `Mutex[i64]`";
+
+    // Splitting text can select list[str], never the child's list[i64].
+    super::test_std_alloc::assert_stdout(source, "");
+    // Check the same API without main or any factory that produces a list.
+    let module = source.split_once("def main()").unwrap().0;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("api.plenty");
+    std::fs::write(&path, module).unwrap();
+    let error = plenty::check_module_file(&path, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(conflict), "{error}");
+
+    // Explicit construction also carries an element descriptor. Deep copies
+    // can select the backing of a nested list, not just the outer record.
+    let direct = source.replace(split, "drop(pool.list_with_capacity[u8](2).unwrap())");
+    plenty::check_source(&direct).unwrap();
+    for positive in [
+        source
+            .replace(
+                "import std.alloc",
+                "import std.units as u\nfrom std.units import Length\nimport std.alloc",
+            )
+            .replace("list[i64]", "list[Quantity[f64, Length]]")
+            .replace(split, "raw = pool.list_with_capacity[f64](2).unwrap()")
+            .replace(
+                "submit(guard, [1, 2].unwrap())",
+                "submit(guard, u.wrap_list[Length](raw))",
+            ),
+        direct.replace(
+            "pool.list_with_capacity[u8]",
+            "pool.list_with_capacity[i64]",
+        ),
+        source
+            .replace(
+                "pub class Other:",
+                "class Record:\n    numbers: list[i64]\n\npub class Other:",
+            )
+            .replace(
+                split,
+                "original = Record([1, 2].unwrap())\n    copy = pool.copy(&original).unwrap()",
+            )
+            .replace(
+                "submit(guard, [1, 2].unwrap())",
+                "submit(guard, copy.numbers)",
+            ),
+    ] {
+        let error = plenty::check_source(&positive).unwrap_err().to_string();
+        assert!(error.contains(conflict), "{error}");
+    }
+}
+
+#[test]
 fn submitter_checks_waits_inside_provider_callbacks() {
     let worker = "def child(m: Shared[Mutex[i64]]) -> ():\n    pass\ndef parent(handle: Submitter, m: Shared[Mutex[i64]], rows: clist[Row]) -> ():\n    drop(rows)\n    _ = handle.submit_nowait(child, m).drop_job()";
     let caller = "with ThreadPoolExecutor(1, 4).unwrap() as pool:\n        pool.submit_nowait(parent, pool.submitter(), guard.share(), picked).drop_job().unwrap()";

@@ -10,24 +10,33 @@ use std::sync::Arc;
 pub(super) struct Callbacks {
     providers: Vec<Arc<AllocatorProvider>>,
     producers: HashSet<i64>,
+    lists: crate::selected_lists::SelectedLists,
     targets: threading::CallableTargets,
 }
 
 impl Callbacks {
-    pub fn new(ops: &[Op]) -> Self {
-        let mut result = Self::default();
+    pub fn new(ops: &[Op], closed_world: bool) -> Self {
         let mut addresses = Vec::new();
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
-        for op in ops {
-            if matches!(op, Op::DefineFn(name, _) if dead.contains(name)) {
-                continue;
-            }
+        let roots = ops
+            .iter()
+            .filter(|op| !matches!(op, Op::DefineFn(name, _) if dead.contains(name)));
+        let mut result = Self {
+            lists: crate::selected_lists::SelectedLists::analyze(roots.clone(), closed_world),
+            ..Default::default()
+        };
+        for op in roots {
             threading::walk(std::slice::from_ref(op), &mut |op| {
                 if let Op::Thread(ThreadOp::AllocatorProvider(p)) = op {
                     result.providers.push(p.clone());
                 }
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
+                }
+                if let Op::Collection(c @ C::ReservedRow(list, _)) = op
+                    && result.lists.contains(list)
+                {
+                    result.producers.insert(c.opcode());
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
                     result.producers.insert(code);
@@ -81,15 +90,15 @@ impl Callbacks {
                     || has(ALLOCATOR_TEXT_STRIP)
                     || has(ALLOCATOR_TEXT_CASE)
                     || has(ALLOCATOR_TEXT_QUOTE)
+                    || has(SQLITE_ROW_TEXT)
                     || has(ALLOCATOR_SQLITE_TEXT)
                     || has(ALLOCATOR_FIELD_REPR)
                     || split
             }
-            Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE),
+            Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || has(SQLITE_ROW_BYTES),
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
-            Ty::List(_) if has(ALLOCATOR_INTO_VALUES) => true,
-            Ty::List(t) if **t == Ty::Str && split => true,
-            Ty::List(_) | Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
+            Ty::List(_) => self.lists.contains(ty),
+            Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
                 matches!(
                     c,
                     ALLOCATOR_LIST | ALLOCATOR_DICT_SET..=ALLOCATOR_LIST_SLICE
@@ -141,6 +150,7 @@ impl Callbacks {
             if let Op::Collection(op) = op {
                 let growth = match op {
                     C::ListSortBy(sort) => sort.selected_workspace,
+                    C::ReservedRow(t, _) => self.selected(t),
                     C::TryReserve(t)
                     | C::TryInsert(t)
                     | C::TryExtend(t)
@@ -152,10 +162,8 @@ impl Callbacks {
                     C::Clist(
                         crate::clist::ClistOp::Reserve(_) | crate::clist::ClistOp::Append(_),
                     ) => self.producers.contains(&ALLOCATOR_CLIST_SLICE),
-                    C::Bytes(b) => b.may_grow() && self.producers.contains(&ALLOCATOR_BYTES_SLICE),
-                    C::Net(crate::net::NetOp::ReceiveFrom) => {
-                        self.producers.contains(&ALLOCATOR_BYTES_SLICE)
-                    }
+                    C::Bytes(b) => b.may_grow() && self.selected(&Ty::ByteStorage),
+                    C::Net(crate::net::NetOp::ReceiveFrom) => self.selected(&Ty::ByteStorage),
                     _ => false,
                 };
                 alloc |= growth;

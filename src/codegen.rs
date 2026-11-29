@@ -450,7 +450,7 @@ fn application_object(
             build,
         )?;
     } else {
-        op::check(&program.ops)?;
+        program.check()?;
         compile_to_object(program.ops, &heap, object, program.returns_status, build)?;
     }
     if let Some((cache, key)) = &cached {
@@ -728,7 +728,7 @@ pub fn dump_file(
     let sources = Sources::file(path, root)?;
     let mut heap = Heap::default();
     let program = sources.compile(&mut heap)?;
-    op::check(&program.ops)?;
+    program.check()?;
     dump_program(
         program.ops,
         &heap,
@@ -884,8 +884,16 @@ fn object_module(
     // built, so forward references and mutual recursion resolve, and the
     // threads building bodies only read the declarations.
     let providers = allocator_providers::declare_adapters(&ops, workers, &mut out.module)?;
+    let lists = if providers.is_empty() {
+        Default::default()
+    } else {
+        crate::selected_lists::SelectedLists::analyze(
+            &ops,
+            entry.is_some() && interface.is_none() && exports.is_empty(),
+        )
+    };
     if !providers.is_empty() {
-        runtime.provider_effects = allocator_providers::selected_owners(&ops);
+        runtime.provider_effects = allocator_providers::selected_owners(&ops, &lists);
     }
     last_use::prepare(&mut ops, workers, runtime.provider_effects);
     let mut user_fns: HashMap<String, UserFn> = HashMap::default();
@@ -945,6 +953,7 @@ fn object_module(
         &box_releasers,
         serial_stack::Providers {
             effects: runtime.provider_effects,
+            lists: &lists,
             adapters: &providers,
             system_blocks: !protected.is_empty()
                 && !providers.is_empty()

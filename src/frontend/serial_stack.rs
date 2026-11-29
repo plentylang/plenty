@@ -26,6 +26,18 @@ pub(super) fn identify(
     {
         return Ok(None);
     }
+    // For the unsupported row shapes this wrapper just calls the already
+    // guarded value decoder and appends outside its budget, as collect_into
+    // did before placement. A placement wrapper must budget rollback too.
+    if template.name == "std.db.sqlite.rows.append_or_move"
+        && actual
+            .first()
+            .and_then(Argument::as_type)
+            .and_then(|ty| sqlite_rows::direct_shape(ty, aliases))
+            .is_none()
+    {
+        return Ok(None);
+    }
     let candidates: Vec<_> = template
         .type_params
         .iter()

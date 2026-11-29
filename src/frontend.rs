@@ -79,6 +79,7 @@ mod serial_stack;
 mod shared;
 mod slices;
 mod sorting;
+mod sqlite_rows;
 mod sum_methods;
 mod tail_calls;
 mod target;
@@ -106,6 +107,7 @@ pub(crate) use data::TypeAliases;
 /// A checked binary's source entrypoint determines the native process result.
 pub(crate) struct Program {
     pub(crate) ops: Vec<Op>,
+    require_main: bool,
     pub(crate) returns_status: bool,
     pub(crate) exports: Vec<crate::exports::Export>,
     pub(crate) imported_symbols: HashSet<String>,
@@ -114,6 +116,14 @@ pub(crate) struct Program {
     /// Lint reports in output order. Only checking reports them: a program
     /// cache hit skips the frontend.
     pub(crate) warnings: Vec<crate::diagnostic::Warning>,
+}
+
+impl Program {
+    /// Library modules and executable exports can receive owners not built
+    /// by any emitted factory. Never infer their absence from this IR alone.
+    pub(crate) fn check(&self) -> Result<()> {
+        crate::op::check_module(&self.ops, self.require_main && self.exports.is_empty())
+    }
 }
 
 pub(crate) use modules::identity as graph_identity;
@@ -743,6 +753,9 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_run"
                 | "__actor_forget"
                 | "__report_write"
+                | "__sqlite_row_text"
+                | "__sqlite_row_bytes"
+                | "__sqlite_reserve_append"
                 | list_retag::LIST_RETAG
                 | "__io_is_terminal"
                 | "flush_stdout"
@@ -2001,6 +2014,33 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
+                if matches!(
+                    name.as_str(),
+                    "__sqlite_reserve_append" | "__sqlite_row_text" | "__sqlite_row_bytes"
+                ) {
+                    if !e
+                        .at
+                        .source()
+                        .as_ref()
+                        .is_some_and(|s| self.generics.source_facts(s).1)
+                    {
+                        return Err(e.at.error("reserved for the standard library"));
+                    }
+                    return self.sqlite_reserved(
+                        match name.as_str() {
+                            "__sqlite_row_text" => "text",
+                            "__sqlite_row_bytes" => "bytes",
+                            _ => "reserve",
+                        },
+                        types,
+                        args,
+                        &e.at,
+                        ops,
+                    );
+                }
+                if let Some(action) = name.strip_prefix("$sqlite_reserved_") {
+                    return self.sqlite_reserved(action, types, args, &e.at, ops);
+                }
                 if allocator_storage::named(name) && !self.names.contains_key(name) {
                     return self.allocator_storage(name, types, args, &e.at, ops);
                 }
@@ -5114,7 +5154,7 @@ pub(crate) fn check_generated_interface(source: &str) -> Result<()> {
         &mut heap,
         crate::CheckOptions::default(),
     )?;
-    crate::op::check(&program.ops)
+    program.check()
 }
 
 /// Explains why a second job closure cannot share an inferred error member,
@@ -6200,6 +6240,7 @@ fn lower(
     warnings.extend(import_warnings);
     crate::diagnostic::settle(&mut warnings);
     Ok(Program {
+        require_main,
         inputs,
         source_paths,
         imported_symbols,

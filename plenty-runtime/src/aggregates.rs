@@ -42,6 +42,7 @@ pub(crate) mod allocator_owners;
 mod record_tests;
 #[cfg(test)]
 mod removal_tests;
+mod reserved_row;
 #[cfg(test)]
 mod set_hash_tests;
 #[cfg(plenty_runtime_sqlite)]
@@ -388,7 +389,7 @@ impl Record<'_> {
     }
     /// Visit fields in declaration order with one width lookup per field.
     /// Raw pointers avoid borrowing payloads that callers may move or release.
-    pub(crate) fn slots(&self) -> impl Iterator<Item = (Field, &'static Type)> + '_ {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (Field, &'static Type)> + Clone + '_ {
         (0..self.len()).scan(usize::from(self.state), move |offset, index| {
             let ty = self.ty(index);
             // SAFETY: the owner reserved `words()` words at `base`.
@@ -411,6 +412,37 @@ impl Record<'_> {
             Some((Field { at, flat, scalar }, ty))
         })
     }
+    /// Initialize fields in source order. Roll back completed writes in
+    /// reverse order if a later field fails, without running the record's
+    /// destructor. No allocation is needed on either path.
+    ///
+    /// # Safety
+    /// Each place is a distinct field of this live record. Reiterating the
+    /// placement iterator must yield the same places, with no side effects.
+    /// On success `init` transfers ownership to the field; on error it
+    /// leaves no new owner there.
+    unsafe fn try_initialize<E>(
+        self,
+        places: impl Iterator<Item = (Field, &'static Type)> + Clone,
+        mut init: impl FnMut(Field, &'static Type) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (ordinal, (field, ty)) in places.clone().enumerate() {
+            if let Err(error) = init(field, ty) {
+                for index in (0..ordinal).rev() {
+                    let (field, ty) = places.clone().nth(index).expect("initialized field");
+                    unsafe { release(field.read(), ty) };
+                }
+                // A shallow-copy initializer can leave borrowed source bytes
+                // in untouched fields. Clear them without running cleanup.
+                for (field, ty) in self.slots() {
+                    unsafe { field.clear(ty) };
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// The record's storage, as its slot would address it: a flat record has
     /// no slot, so this is the virtual slot just before its bytes, which is
     /// what a reference to the instance addresses.
@@ -2678,16 +2710,16 @@ unsafe fn try_copy_into(
             if record.state().is_some() {
                 crate::fail("cannot copy a class with custom cleanup");
             }
-            for (i, (slot, ty)) in record.slots().enumerate() {
+            let copied = record.try_initialize(record.slots(), |slot, ty| {
                 let mut field = slot.read();
-                if let Err(error) = try_copy_into(&mut field, ty, destination) {
-                    abandon_copy(record, i);
-                    *value = 0;
-                    return Err(error);
-                }
+                try_copy_into(&mut field, ty, destination)?;
                 slot.write(field, ty);
+                Ok(())
+            });
+            if copied.is_err() {
+                *value = 0;
             }
-            return Ok(());
+            return copied;
         }
         let copied = match ty.kind {
             b'B' => match ty.payload(*value) {
@@ -2716,22 +2748,6 @@ unsafe fn try_copy_into(
     }
 }
 
-/// Release the copies made of the first `copied` fields of `record`, then
-/// clear every field: the rest still names the source.
-unsafe fn abandon_copy(record: Record<'_>, copied: usize) {
-    unsafe {
-        // Walk the prefix backwards without allocating: this path handles
-        // allocation failure, and records have few fields.
-        for j in (0..copied).rev() {
-            let (field, ty) = record.slots().nth(j).expect("copied field");
-            release(field.read(), ty);
-        }
-        for (field, ty) in record.slots() {
-            field.clear(ty);
-        }
-    }
-}
-
 /// Copy a value whose storage may be shared, such as text. Sharing is
 /// replaced by duplication when the storage belongs to another std.actor heap
 /// than the current one, so a message copied into an actor never points into
@@ -2741,16 +2757,16 @@ unsafe fn try_copy_shared(value: &mut u128, ty: &Type) -> Result<(), AllocError>
         if let Some(record) = ty.record(*value)
             && record.state().is_none()
         {
-            for (i, (slot, ty)) in record.slots().enumerate() {
+            let copied = record.try_initialize(record.slots(), |slot, ty| {
                 let mut field = slot.read();
-                if let Err(error) = try_copy_shared(&mut field, ty) {
-                    abandon_copy(record, i);
-                    *value = 0;
-                    return Err(error);
-                }
+                try_copy_shared(&mut field, ty)?;
                 slot.write(field, ty);
+                Ok(())
+            });
+            if copied.is_err() {
+                *value = 0;
             }
-            return Ok(());
+            return copied;
         }
         if ty.kind == b'B' {
             if let Some(t) = ty.payload(*value) {
@@ -3591,7 +3607,7 @@ operation_entries! {
 #[cfg(plenty_runtime_sqlite)]
 operation_entries! {
     440 441 442 443 444 445 446 447 448 449 450 451 452 453 454 455 456 457 458 459
-    460 461 462 463 464 465 466 467 468 469 683 684 685
+    460 461 462 463 464 465 466 467 468 469 683 684 685 686 687 688
 }
 
 /// Read only the words the compiler initializes for this opcode. The fixed
@@ -3658,7 +3674,21 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
-        if matches!(op, 300..350 | 440..500 | 683..=685) {
+        if op == RESERVED_ROW {
+            let [list, mode, value] = read_operands::<3>(op, args);
+            let list = &mut *(list as *mut Collection);
+            if mode as i64 == ROW_RESERVE {
+                out.write(match list.try_reserve(list.growth()) {
+                    Ok(()) => wrap(0, 0),
+                    Err(error) => wrap(wrap(0, error as u64), 1),
+                });
+            } else {
+                reserved_row::stage(list, mode as i64, value);
+                out.write(0);
+            }
+            return;
+        }
+        if matches!(op, 300..350 | 440..500 | 683..=685 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES) {
             let operands = read_operands::<4>(op, args);
             out.write(match op {
                 300..308 => crypto::call(op, operands),
@@ -3666,7 +3696,9 @@ pub(crate) unsafe fn operation(
                 320..340 => compress::call(op, operands),
                 340..350 => crypto_keys::call(op, operands),
                 #[cfg(plenty_runtime_sqlite)]
-                440..470 | 683..=685 => sqlite::call(op, operands),
+                440..470 | 683..=685 | SQLITE_ROW_TEXT | SQLITE_ROW_BYTES => {
+                    sqlite::call(op, operands)
+                }
                 470..500 => tls::call(op, operands),
                 _ => crate::fail("invalid runtime operation"),
             });

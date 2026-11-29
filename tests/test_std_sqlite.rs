@@ -318,6 +318,287 @@ def main() -> ():
 }
 
 #[test]
+fn ordinary_row_destination_with_an_unrelated_block_provider() {
+    let source = r#"import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+pub class Other:
+    root: alloc.Allocator
+    pub def allocate(self: &mut Other, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.root.block(request)
+    pub def release(self: &mut Other, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+@serial
+class Picture:
+    name: str
+    photo: Bytes
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Other(root.share())).unwrap()
+    drop(pool.block(&alloc.layout(64, 16).unwrap())?)
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("SELECT 'ordinary text' AS name, x'ff' AS photo")?
+    mut reader = rows.reader[Picture](stmt)
+    mut out = list[Picture].with_capacity(0)?
+    reader.collect_into(&mut out).unwrap()
+    print(out[0].name, out[0].photo.to_list()?)?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(source, "ordinary text [255]\n");
+    // A factory for another list element type cannot select Picture rows.
+    let unrelated = source.replace(
+        "pool.block(&alloc.layout(64, 16).unwrap())",
+        "pool.list_with_capacity[i64](2)",
+    );
+    super::test_std_alloc::assert_stdout(&unrelated, "ordinary text [255]\n");
+    // The same unproven provider must not be admitted for a selected list.
+    assert_unknown_rejection(&unrelated.replace(
+        "list[Picture].with_capacity",
+        "pool.list_with_capacity[Picture]",
+    ));
+}
+
+#[test]
+fn row_field_workers_only_inherit_provider_locks_from_possible_selected_lists() {
+    let base = include_str!("fixtures/sqlite_row_worker.plenty");
+    let join = base.replace(
+        "# WORKER_CHECK",
+        "with spawn(work, out[0].name).drop_job().unwrap() as task:
+        with guard.lock():
+            task.join()",
+    );
+    super::test_std_alloc::assert_stdout(&join, "ordinary text [255]\n");
+    let nested = base.replace("# WORKER_CHECK", "with ThreadPoolExecutor(1, 4).unwrap() as jobs:
+        jobs.submit_nowait(parent, jobs.submitter(), guard.share(), out[0].name).drop_job().unwrap()");
+    plenty::check_source(&nested).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("module.plenty");
+    for (program, diagnostic) in [
+        (&join, "worker can lock a `Mutex[i64]`"),
+        (&nested, "locks a `Mutex[i64]`"),
+    ] {
+        let selected = program.replace(
+            "list[Picture].with_capacity",
+            "pool.list_with_capacity[Picture]",
+        );
+        assert!(support::check_error(&selected).contains(diagnostic));
+        // Module checks cannot rule out externally supplied selected owners.
+        std::fs::write(&module, program).unwrap();
+        let error = plenty::check_module_file(&module, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn collect_into_places_derived_fields_in_the_reserved_row() {
+    let source = include_str!("fixtures/sqlite_direct_rows.plenty");
+    super::test_std_alloc::assert_stdout(
+        source,
+        "refused 5 std.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.TypeMismatch(std.db.sqlite.ValueType.Integer))\nTrue 5\nlong text 1 [49] True\nlong text 2 [50] True\nlong text 3 [51] True\nlong text 4 [52] True\nlong text 5 [53] True\nlong text 7 [255, 0] True\n",
+    );
+    // Output alone also passes when building an entire temporary Picture.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sqlite_direct_rows.plenty");
+    let dump = plenty::dump_file(
+        &path,
+        None,
+        &Default::default(),
+        &plenty::DumpOptions {
+            standard_library: true,
+            stages: vec![plenty::DumpStage::Ops],
+            filter: None,
+        },
+    )
+    .unwrap();
+    let ops = &dump
+        .files
+        .iter()
+        .find(|(file, _)| file == "ops.txt")
+        .unwrap()
+        .1;
+    for operation in ["Put(0)", "Put(1)", "Put(2)", "Abort", "Publish"] {
+        assert!(
+            ops.contains(&format!("ReservedRow(List(Class(Picture)), {operation})")),
+            "{operation}"
+        );
+    }
+    assert!(!ops.contains("==== std.serial.decode[Picture,"));
+}
+
+#[test]
+fn collect_into_reads_optional_payloads_and_preserves_base64_faults() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+@serial
+class R:
+    x: Option[str]
+    y: Option[Bytes]
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("SELECT 'hello world' AS x, 'aGVsbG8=' AS y UNION ALL SELECT NULL,NULL UNION ALL SELECT NULL,'TE=='")?
+    mut reader = rows.reader[R](stmt)
+    mut out = list[R].with_capacity(2)?
+    match reader.collect_into(&mut out):
+        case Err(e):
+            print(len(out), str.repr(e.cause)?)?
+        case Ok(_):
+            print("unexpected")?
+    print(out[0].x.unwrap(), out[0].y.is_some(), out[1].x.is_none(), out[1].y.is_none())?
+    Ok(())
+"#,
+        "2 std.db.sqlite.rows.ReadError.Schema(std.serial.Fault.InvalidBase64(std.encoding.EncodingError.NonCanonical(1)))\nhello world True True True\n",
+    );
+}
+
+#[test]
+fn collect_into_places_64_optional_payload_fields() {
+    for (ty, literal, output, expected) in [
+        (
+            "str",
+            "'wide text payload'",
+            "row.f63.unwrap()",
+            "wide text payload",
+        ),
+        (
+            "Bytes",
+            "x'00ff'",
+            "row.f63.unwrap().to_list()?",
+            "[0, 255]",
+        ),
+    ] {
+        let fields = (0..64)
+            .map(|i| format!("    f{i}: Option[{ty}]\n"))
+            .collect::<String>();
+        let source = format!(
+            r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Wide:
+{fields}
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("SELECT {literal} AS f63, NULL AS f0")?
+    mut reader = rows.reader[Wide](stmt)
+    mut out = list[Wide].with_capacity(1)?
+    reader.collect_into(&mut out).unwrap()
+    drop(reader)
+    row = out.pop().unwrap()
+    print(row.f0.is_none(), row.f62.is_none(), {output})?
+    Ok(())
+"#
+        );
+        super::test_std_alloc::assert_stdout(&source, &format!("True True {expected}\n"));
+    }
+}
+
+#[test]
+fn collect_into_rejects_unproven_spare_list_backing() {
+    let source = include_str!("fixtures/sqlite_selected_rows.plenty").replace(
+        "mut blocks = list[alloc.ByteBlock].with_capacity(32)?",
+        "mut blocks = alloc.system().list_with_capacity[alloc.ByteBlock](32)?",
+    );
+    assert_unknown_rejection(&source);
+}
+
+#[test]
+fn collect_into_rolls_back_selected_text_and_retries_blob() {
+    let expected = "-2\n-1\n5 std.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.Allocation(AllocError.CapacityOverflow))\nlong text 1 [49]\nlong text 2 [50]\nlong text 3 [51]\nlong text 4 [52]\nlong text 5 [53]\nlong text 6 [54]\nlong text 7 [255, 0]\n".to_owned() + &"-1\n".repeat(24);
+    let source = include_str!("fixtures/sqlite_selected_rows.plenty");
+    super::test_std_alloc::assert_stdout(source, &expected);
+    // Optional payloads use the same selected allocations and rollback path.
+    let optional = source
+        .replace("photo: Bytes", "photo: Option[Bytes]")
+        .replace("name: str", "name: Option[str]")
+        .replace("for item in &out:", "for item in out:")
+        .replace(
+            "item.name, item.photo.to_list()",
+            "item.name.unwrap(), item.photo.unwrap().to_list()",
+        );
+    // Consuming the list releases each row's text and two Bytes allocations
+    // immediately after printing it; the three list allocations drop last.
+    let mut consumed = String::new();
+    for line in expected.lines().take(10) {
+        consumed.push_str(line);
+        consumed.push('\n');
+        if line.starts_with("long text") {
+            consumed.push_str("-1\n-1\n-1\n");
+        }
+    }
+    consumed.push_str("-1\n-1\n-1\n");
+    super::test_std_alloc::assert_stdout(&optional, &consumed);
+}
+
+#[test]
+fn collect_into_grows_a_selected_destination_geometrically() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+pub class Count:
+    root: alloc.Allocator
+    pub def allocate(self: &mut Count, req: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        print("allocate").unwrap()
+        self.root.block(req)
+    pub def release(self: &mut Count, block: alloc.ByteBlock) -> ():
+        drop(block)
+@serial
+class Pair:
+    x: i64
+    y: i64
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Count(root.share())).unwrap()
+    mut out = pool.list_with_capacity[Pair](0)?
+    mut db = sql.memory(65536)?
+    print("rows")?
+    stmt = db.prepare("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10) SELECT i AS x, i AS y FROM n")?
+    mut reader = rows.reader[Pair](stmt)
+    reader.collect_into(&mut out).unwrap()
+    print(len(out))?
+    Ok(())
+"#,
+        "allocate\nallocate\nrows\nallocate\nallocate\nallocate\n10\n",
+    );
+}
+
+#[test]
+fn collect_into_calls_explicit_initializer_and_applies_defaults() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+@serial
+class Row:
+    name: str
+    id: i64
+    def __init__(self: &mut Row, name: str, id: i64 = 41) -> ():
+        self.name = name
+        self.id = unchecked:
+            id + 1
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("SELECT 'long text value' AS name")?
+    mut reader = rows.reader[Row](stmt)
+    mut out = list[Row].with_capacity(1)?
+    reader.collect_into(&mut out).unwrap()
+    print(out[0].name, out[0].id)?
+    Ok(())
+"#,
+        "long text value 42\n",
+    );
+}
+
+#[test]
 fn typed_rows_append_whole_rows_and_retry_before_skipping() {
     let source = r#"import std.db.sqlite as sql
 import std.db.sqlite.rows as rows
@@ -344,8 +625,7 @@ def main() -> Result[(), IoError]:
 
 #[test]
 fn typed_rows_retry_destination_growth_but_never_restart_after_fetch_error() {
-    super::test_std_alloc::assert_stdout(
-        r#"import std.db.sqlite as sql
+    let source = r#"import std.db.sqlite as sql
 import std.db.sqlite.rows as rows
 import std.alloc as alloc
 
@@ -401,8 +681,30 @@ def main() -> Result[(), AllocError | IoError | sql.DbError]:
         print(row.id)?
     print(reader.next().unwrap().is_none())?
     Ok(())
-"#,
+"#;
+    super::test_std_alloc::assert_stdout(
+        source,
         "AllocError.CapacityOverflow 8\nfetch 10\n-2\n-1\n0\n1\n2\n3\n4\n5\n6\n7\nTrue\n",
+    );
+    // Row six has both a full destination and the wrong SQL type. The
+    // destination refusal must win; retry then exposes the column error.
+    let malformed = source
+        .replace("ELSE x END", "WHEN x=6 THEN 'bad' ELSE x END")
+        .replace(
+            "case rows.ReadError.Fetch(_):",
+            "case rows.ReadError.Column(_):",
+        )
+        .replace(
+            "print(\"fetch\", len(out))?",
+            "print(\"column\", len(out))?\n                    reader.skip_pending()",
+        )
+        .replace(
+            "print(reader.next().unwrap().is_none())?",
+            "print(reader.next().unwrap().unwrap().id)?",
+        );
+    super::test_std_alloc::assert_stdout(
+        &malformed,
+        "AllocError.CapacityOverflow 8\ncolumn 8\n-2\n-1\n0\n1\n2\n3\n4\n5\n7\n",
     );
 }
 

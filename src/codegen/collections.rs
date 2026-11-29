@@ -892,6 +892,44 @@ impl Lowerer<'_, '_> {
         if self.lower_view(operation)? {
             return Ok(());
         }
+        if let CollectionOp::ReservedRow(list, action) = operation {
+            use crate::collection::ReservedRow as R;
+            let (inputs, output) = operation.signature();
+            if matches!(action, R::Text | R::Bytes) {
+                let col = self.pop_typed(Ty::I64)?.0;
+                let stmt = self.pop_typed(inputs[1].clone())?.0;
+                let stmt = self.read_typed_reference(stmt, &Ty::ByteStorage);
+                let reference = self.pop_typed(inputs[0].clone())?.0;
+                let collection = self.read_typed_reference(reference, list);
+                let result =
+                    self.collection_call(operation.opcode(), &[collection, stmt, col], None)?;
+                let result = self.unpack(result, &output);
+                self.stack.push((result, output));
+                return Ok(());
+            }
+            let operand = if let Some(ty) = inputs.get(1) {
+                let value = self.pop_typed(ty.clone())?.0;
+                Some(self.pack(value, ty))
+            } else {
+                None
+            };
+            let reference = self.pop_typed(inputs[0].clone())?.0;
+            let collection = self.read_typed_reference(reference, list);
+            let mode = match action {
+                R::Text | R::Bytes => unreachable!(),
+                R::Reserve => crate::collection_opcodes::ROW_RESERVE,
+                R::Begin => crate::collection_opcodes::ROW_BEGIN,
+                R::Publish => crate::collection_opcodes::ROW_PUBLISH,
+                R::Abort => crate::collection_opcodes::ROW_ABORT,
+                R::Put(i) => *i as i64,
+            };
+            let mode = self.bcx.ins().iconst(types::I64, mode);
+            let args: Vec<_> = [collection, mode].into_iter().chain(operand).collect();
+            let result = self.collection_call(operation.opcode(), &args, None)?;
+            let result = self.unpack(result, &output);
+            self.stack.push((result, output));
+            return Ok(());
+        }
         if let CollectionOp::ListRetag(types) = operation {
             let (from, to) = &**types;
             // The rows already have the target layout; only the header's

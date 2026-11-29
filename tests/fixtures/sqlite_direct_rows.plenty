@@ -1,0 +1,28 @@
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Picture:
+    photo: Bytes
+    @serial.name("caption")
+    name: str
+    rank: Option[i64]
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<7) SELECT 'long text ' || i AS caption, CASE WHEN i=6 THEN 17 WHEN i=7 THEN '/wA=' ELSE CAST(i AS BLOB) END AS photo FROM n")?
+    mut reader = rows.reader[Picture](stmt)
+    mut out = list[Picture].with_capacity(8)?
+    match reader.collect_into(&mut out):
+        case Err(e):
+            print("refused", len(out), str.repr(e.cause)?)?
+        case Ok(_):
+            print("unexpected")?
+    print(reader.collect_into(&mut out).is_err(), len(out))?
+    reader.skip_pending()
+    reader.collect_into(&mut out).unwrap()
+    drop(reader)
+    for item in &out:
+        print(item.name, item.photo.to_list()?, item.rank.is_none())?
+    Ok(())

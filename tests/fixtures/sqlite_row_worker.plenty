@@ -1,0 +1,46 @@
+import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+from std.sync import Mutex
+
+def work(value: str) -> ():
+    drop(value)
+
+def child(guard: Shared[Mutex[i64]]) -> ():
+    pass
+
+def parent(handle: Submitter, guard: Shared[Mutex[i64]], value: str) -> ():
+    drop(value)
+    _ = handle.submit_nowait(child, guard).drop_job()
+
+pub class Other:
+    root: alloc.Allocator
+    guard: Shared[Mutex[i64]]
+    pub def allocate(self: &mut Other, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.root.block(request)
+    pub def release(self: &mut Other, block: alloc.ByteBlock) -> ():
+        with self.guard.lock():
+            drop(block)
+
+@serial
+class Picture:
+    name: str
+    photo: Bytes
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    guard = Shared(Mutex(0)).unwrap()
+    pool = alloc.allocator(&root, Other(root.share(), guard.share())).unwrap()
+    drop(pool.block(&alloc.layout(64, 16).unwrap())?)
+    drop(pool.dict_with_capacity[i64, i64](2)?)
+    drop(pool.set_with_capacity[i64](2)?)
+    drop(pool.list_with_capacity[i64](2)?)
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("SELECT 'ordinary text' AS name, x'ff' AS photo")?
+    mut reader = rows.reader[Picture](stmt)
+    mut out = list[Picture].with_capacity(0)?
+    reader.collect_into(&mut out).unwrap()
+    print(out[0].name, out[0].photo.to_list()?)?
+    # WORKER_CHECK
+    Ok(())

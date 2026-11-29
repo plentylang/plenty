@@ -764,6 +764,51 @@ impl Entries {
         drop(old);
         Ok(())
     }
+    /// Initialize the final address of one reserved dense list row without
+    /// publishing its length. Reservation is separate so refusal can precede
+    /// decoding. A failed initializer leaves the same space available to retry.
+    ///
+    /// # Safety
+    /// On success, `init` must have written a complete element in the list's
+    /// representation, using only this row's bytes. On error or unwind it
+    /// must have released any owners it initialized. It must not retain the
+    /// pointer or mutate the list by another path.
+    pub(crate) unsafe fn init_reserved_row<E>(
+        &mut self,
+        init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let row = self.begin_reserved();
+        init(row.cast(), self.allocator())?;
+        // SAFETY: the initializer transferred one complete value.
+        unsafe { self.publish_reserved() };
+        Ok(())
+    }
+
+    /// Discard extracted scratch, then initialize the unpublished row,
+    /// including padding: the published byte prefix must be initialized.
+    pub(super) fn begin_reserved(&mut self) -> *mut u128 {
+        assert!(self.order.is_none() && self.value.is_none());
+        self.data.truncate(self.len() * self.stride);
+        self.removed = false;
+        let row = self.reserved_address();
+        unsafe { row.cast::<u8>().write_bytes(0, self.stride) };
+        row
+    }
+
+    /// Address only while the compiler holds the exclusive list loan and
+    /// performs no operation on it other than staged writes and publication.
+    pub(super) fn reserved_address(&self) -> *mut u128 {
+        assert!(self.order.is_none() && self.value.is_none() && !self.removed);
+        assert!(self.len() < self.capacity());
+        unsafe { self.data.base().add(self.data.len).cast() }
+    }
+    /// # Safety
+    /// The reserved bytes must contain a complete owned element.
+    pub(super) unsafe fn publish_reserved(&mut self) {
+        self.reserved_address();
+        self.data.len += self.stride;
+    }
+
     /// Reservation belongs to the surrounding transactional operation.
     pub unsafe fn push(&mut self, entry: Entry) {
         match &mut self.order {
@@ -782,6 +827,22 @@ impl Entries {
                 return;
             }
             _ => {}
+        }
+        if self.order.is_none() && self.value.is_none() {
+            let key = self.key;
+            let packed = self.packed();
+            // SAFETY: push receives a complete owned element after reservation.
+            let Ok(()) = unsafe {
+                self.init_reserved_row(|row, _| {
+                    if packed {
+                        write_scalar(row, entry.key, key);
+                    } else {
+                        ranges::store(row.cast(), entry.key, key);
+                    }
+                    Ok::<(), std::convert::Infallible>(())
+                })
+            };
+            return;
         }
         assert!(self.len() < self.capacity());
         let index = self.vacant();

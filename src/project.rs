@@ -1304,7 +1304,7 @@ fn check_program(
 ) -> Result<(Vec<crate::Warning>, crate::frontend::Inputs)> {
     let mut heap = crate::value::Heap::default();
     let mut program = compile(&mut heap)?;
-    let checked = crate::op::check(&program.ops);
+    let checked = program.check();
     let warnings = std::mem::take(&mut program.warnings);
     let inputs = std::mem::take(&mut program.inputs);
     crate::teardown((program, heap), options);
