@@ -26,6 +26,15 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
         crate::threading::walk(body, &mut |op| {
             use crate::collection_opcodes::*;
             let factory = match crate::foreign::allocator_opcode(op) {
+                // These lists cannot back a provider's list[ByteBlock] spare
+                // stack, even via a quantity retag (a scalar-only conversion).
+                Some(ALLOCATOR_LIST)
+                    if matches!(op, Op::ForeignCall { declaration, .. }
+                    if matches!(&declaration.target, Target::Intrinsic(i) if matches!(&**i,
+                        Intrinsic::Allocator { descriptor: Some(Ty::List(t)), .. } if row_element(t)))) =>
+                {
+                    return;
+                }
                 Some(ALLOCATOR_BLOCK) => name == "__plenty_class_std.alloc.Allocator.block",
                 Some(
                     ALLOCATOR_SYSTEM
@@ -88,14 +97,14 @@ pub(super) fn system_blocks(ops: &[Op]) -> bool {
     required != 0 && required == proven
 }
 
-/// For reads/replacements through a reference, handle only text nested in
-/// ordinary lists and sums of simple values. Erased payloads remain unknown.
+/// Bounded owners in simple reads/replacements. The factory check excludes
+/// selected backing for lists of these primitive elements.
 pub(super) fn text_tree(ty: &Ty) -> bool {
     let mut todo = vec![ty.clone()];
     let mut sums = HashSet::default();
     while let Some(t) = todo.pop() {
         match t {
-            Ty::Str | Ty::I64 | Ty::Bool => {}
+            Ty::Str | Ty::ByteStorage | Ty::I64 | Ty::Bool => {}
             Ty::List(child) => todo.push((*child).clone()),
             Ty::Enum(e) if sums.insert(e.name.clone()) => {
                 let Some(def) = e.try_get() else { return false };
@@ -106,6 +115,19 @@ pub(super) fn text_tree(ty: &Ty) -> bool {
         }
     }
     true
+}
+
+pub(super) fn row_element(ty: &Ty) -> bool {
+    let Ty::Class(c) = ty else { return false };
+    let Some(d) = c.try_get() else { return false };
+    let simple = |t: &Ty| {
+        t.is_numeric()
+            || matches!(t, Ty::Bool | Ty::Str)
+            || matches!(t, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes")
+    };
+    d.quantity.is_none() && d.destructor.is_none() && !d.fields.is_empty() && d.fields.iter().all(|(_,t)| {
+        simple(t) || matches!(t, Ty::Enum(e) if e.is_option() && e.try_get().is_some_and(|def| def.variants.iter().flat_map(|v| &v.fields).all(simple)))
+    })
 }
 
 fn spare_field(ty: &Ty) -> bool {

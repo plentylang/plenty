@@ -744,6 +744,9 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_run"
                 | "__actor_forget"
                 | "__report_write"
+                | "__sqlite_row_text"
+                | "__sqlite_row_bytes"
+                | "__sqlite_reserve_append"
                 | list_retag::LIST_RETAG
                 | "__io_is_terminal"
                 | "flush_stdout"
@@ -2002,6 +2005,30 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
+                if matches!(
+                    name.as_str(),
+                    "__sqlite_reserve_append" | "__sqlite_row_text" | "__sqlite_row_bytes"
+                ) {
+                    if !e
+                        .at
+                        .source()
+                        .as_ref()
+                        .is_some_and(|s| self.generics.source_facts(s).1)
+                    {
+                        return Err(e.at.error("reserved for the standard library"));
+                    }
+                    return self.sqlite_reserved(
+                        match name.as_str() {
+                            "__sqlite_row_text" => "text",
+                            "__sqlite_row_bytes" => "bytes",
+                            _ => "reserve",
+                        },
+                        types,
+                        args,
+                        &e.at,
+                        ops,
+                    );
+                }
                 if let Some(action) = name.strip_prefix("$sqlite_reserved_") {
                     return self.sqlite_reserved(action, types, args, &e.at, ops);
                 }

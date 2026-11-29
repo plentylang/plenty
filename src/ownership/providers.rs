@@ -17,11 +17,21 @@ use crate::threading::{self, CallableTargets, ThreadOp};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Clist,
+    Destination,
+    Bytes,
     Text,
 }
 
 impl Owner {
     fn producer(op: &Op) -> Option<Self> {
+        if let Op::Collection(CollectionOp::ReservedRow(_, r)) = op {
+            return match r {
+                crate::collection::ReservedRow::Text => Some(Self::Text),
+                crate::collection::ReservedRow::Bytes => Some(Self::Bytes),
+                crate::collection::ReservedRow::Reserve => Some(Self::Destination),
+                _ => None,
+            };
+        }
         match crate::foreign::allocator_opcode(op)? {
             ALLOCATOR_TEXT_FINISH
             | ALLOCATOR_TEXT_JOIN
@@ -44,6 +54,8 @@ impl Owner {
 
     fn of(ty: &Ty) -> Option<Self> {
         match ty {
+            Ty::List(_) => Some(Self::Destination),
+            Ty::ByteStorage => Some(Self::Bytes),
             Ty::Str => Some(Self::Text),
             Ty::Clist(_) => Some(Self::Clist),
             _ => None,
@@ -52,6 +64,9 @@ impl Owner {
 
     fn growth(op: &Op) -> Option<Self> {
         match op {
+            Op::Collection(CollectionOp::ReservedRow(..)) => Some(Self::Destination),
+            Op::Collection(CollectionOp::Net(crate::net::NetOp::ReceiveFrom)) => Some(Self::Bytes),
+            Op::Collection(CollectionOp::Bytes(op)) if op.may_grow() => Some(Self::Bytes),
             Op::Collection(CollectionOp::Clist(ClistOp::Reserve(_) | ClistOp::Append(_))) => {
                 Some(Self::Clist)
             }

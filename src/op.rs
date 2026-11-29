@@ -711,7 +711,7 @@ impl Ty {
     /// undefined forward reference counts as code.
     pub(crate) fn release_runs_code(&self, providers: ProviderEffects) -> bool {
         let facts = self.facts();
-        if !providers.text && facts.complete && !facts.destructor {
+        if !providers.bytes && !providers.text && facts.complete && !facts.destructor {
             return false;
         }
         let mut work = vec![self.clone()];

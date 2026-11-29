@@ -36,14 +36,12 @@ retained allocator for growth. `next()` reads one independently owned row.
 After a column, schema or append failure, retry on the same reader to decode
 the unpublished row again, or call `skip_pending()` to discard it. Skipping
 does nothing if no row is pending. A fetch failure terminates the reader.
-After fetching a row, `collect_into` reserves space for one element before decoding any columns. A growth refusal therefore takes precedence over a column error on the same row. A later decode error can leave spare capacity, but never increases the list length.
+After fetching a row, `collect_into` reserves the next slot before decoding any columns, growing geometrically as for `append`. A growth refusal therefore takes precedence over a column error on the same row. A later decode error can leave spare capacity, but never increases the list length.
 
-For an `@serial` class with an implicit constructor and 1–64 numeric, boolean, text, byte-buffer or optional fields of those types, the decoder writes each field into the reserved list slot. It tracks initialized fields even when the SQL columns arrive out of declaration order. It releases those fields on error or publishes the complete row on success. Explicit constructors, custom decoders and other row shapes still return a value for append. `next()` also returns an independent value. This placement changes where the row is built, not where a string or byte buffer allocates its payload. Errors retain the serial field path when available.
+For an `@serial` class with an implicit constructor and 1–64 numeric, boolean, text, byte-buffer or optional fields of those types, the decoder writes each field into the reserved list slot. It tracks initialized fields even when the SQL columns arrive out of declaration order. It releases those fields on error or publishes the complete row on success. Explicit constructors, custom decoders and other row shapes still return a value for append. `next()` also returns an independent value. New non-inline text and owned byte fields on the direct path use the destination list’s storage policy. Native BLOBs copy directly; Base64 TEXT is validated before allocating and decoded into the final byte buffer. SQLite workspace and column-name scratch are not selected. Checked reads require bounded provider callbacks and cleanup; unknown or nested provider backing is not supported. Errors retain the serial field path when available.
 
 Use scalar integer, real and text columns; booleans require integer 0 or 1.
-NULL maps to an optional field. This decoder currently uses ordinary column
-copies. A `Bytes` field accepts a native BLOB directly, including empty BLOBs;
+NULL maps to an optional field. A `Bytes` field accepts a native BLOB directly, including empty BLOBs;
 TEXT still accepts canonical padded Base64. Neither storage class requires a
-change to the row declaration. Selected field backing and nested SQL projections
-are not implemented.
+change to the row declaration. Nested SQL projections are not implemented.
 Use the [statement API](sqlite.md) for native BLOB reads, including direct append into selected storage.

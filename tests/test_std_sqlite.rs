@@ -354,6 +354,84 @@ fn collect_into_places_derived_fields_in_the_reserved_row() {
 }
 
 #[test]
+fn collect_into_reads_optional_payloads_and_preserves_base64_faults() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+@serial
+class R:
+    x: Option[str]
+    y: Option[Bytes]
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    stmt = db.prepare("SELECT 'hello world' AS x, 'aGVsbG8=' AS y UNION ALL SELECT NULL,NULL UNION ALL SELECT NULL,'TE=='")?
+    mut reader = rows.reader[R](stmt)
+    mut out = list[R].with_capacity(2)?
+    match reader.collect_into(&mut out):
+        case Err(e):
+            print(len(out), str.repr(e.cause)?)?
+        case Ok(_):
+            print("unexpected")?
+    print(out[0].x.unwrap(), out[0].y.is_some(), out[1].x.is_none(), out[1].y.is_none())?
+    Ok(())
+"#,
+        "2 std.db.sqlite.rows.ReadError.Schema(std.serial.Fault.InvalidBase64(std.encoding.EncodingError.NonCanonical(1)))\nhello world True True True\n",
+    );
+}
+
+#[test]
+fn collect_into_rejects_unproven_spare_list_backing() {
+    let source = include_str!("fixtures/sqlite_selected_rows.plenty").replace(
+        "mut blocks = list[alloc.ByteBlock].with_capacity(32)?",
+        "mut blocks = alloc.system().list_with_capacity[alloc.ByteBlock](32)?",
+    );
+    assert_unknown_rejection(&source);
+}
+
+#[test]
+fn collect_into_rolls_back_selected_text_and_retries_blob() {
+    let expected = "-2\n-1\n5 std.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.Allocation(AllocError.CapacityOverflow))\nlong text 1 [49]\nlong text 2 [50]\nlong text 3 [51]\nlong text 4 [52]\nlong text 5 [53]\nlong text 6 [54]\nlong text 7 [255, 0]\n".to_owned() + &"-1\n".repeat(24);
+    super::test_std_alloc::assert_stdout(
+        include_str!("fixtures/sqlite_selected_rows.plenty"),
+        &expected,
+    );
+}
+
+#[test]
+fn collect_into_grows_a_selected_destination_geometrically() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+pub class Count:
+    root: alloc.Allocator
+    pub def allocate(self: &mut Count, req: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        print("allocate").unwrap()
+        self.root.block(req)
+    pub def release(self: &mut Count, block: alloc.ByteBlock) -> ():
+        drop(block)
+@serial
+class Pair:
+    x: i64
+    y: i64
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    pool = alloc.allocator(&root, Count(root.share())).unwrap()
+    mut out = pool.list_with_capacity[Pair](0)?
+    mut db = sql.memory(65536)?
+    print("rows")?
+    stmt = db.prepare("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10) SELECT i AS x, i AS y FROM n")?
+    mut reader = rows.reader[Pair](stmt)
+    reader.collect_into(&mut out).unwrap()
+    print(len(out))?
+    Ok(())
+"#,
+        "allocate\nallocate\nrows\nallocate\nallocate\nallocate\n10\n",
+    );
+}
+
+#[test]
 fn collect_into_calls_explicit_initializer_and_applies_defaults() {
     super::test_std_alloc::assert_stdout(
         r#"import std.db.sqlite as sql

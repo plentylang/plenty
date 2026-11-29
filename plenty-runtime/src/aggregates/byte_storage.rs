@@ -21,7 +21,7 @@ unsafe extern "C" fn destroy(pointer: *mut Header) {
 }
 
 /// The buffer is reserved before the owner, so failure leaves nothing live.
-fn create(capacity: usize) -> Result<*mut Storage, AllocError> {
+pub(super) fn create(capacity: usize) -> Result<*mut Storage, AllocError> {
     let mut bytes = Vec::new();
     memory::try_reserve(&mut bytes, capacity)?;
     let owner = memory::try_allocate::<Storage, u8>(0)?;

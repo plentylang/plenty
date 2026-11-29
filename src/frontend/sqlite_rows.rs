@@ -13,20 +13,28 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         use crate::collection::ReservedRow as R;
-        let [row, _error] = types else {
-            return Err(at.error("expected reserved row type"));
+        let expected = if matches!(action, "text" | "bytes" | "reserve") {
+            1
+        } else {
+            2
         };
-        let Some(row @ Ty::Class(_)) = row.resolve(self.aliases)? else {
+        if types.len() != expected {
+            return Err(at.error("unexpected SQLite type argument count"));
+        }
+        let Some(row) = types[0].resolve(self.aliases)? else {
             return Err(at.error("expected reserved class row"));
         };
         let action = match action {
+            "text" => R::Text,
+            "bytes" => R::Bytes,
+            "reserve" => R::Reserve,
             "begin" => R::Begin,
             "publish" => R::Publish,
             "abort" => R::Abort,
             index => R::Put(index.parse()?),
         };
         let op = CollectionOp::ReservedRow(Ty::List(Arc::new(row)), action);
-        let (inputs, _) = op.signature();
+        let (inputs, output) = op.signature();
         if args.len() != inputs.len() {
             return Err(at.error("unexpected reserved row operands"));
         }
@@ -35,7 +43,7 @@ impl Lower<'_> {
             self.same(Some(actual), Some(ty), at)?;
         }
         ops.push(Op::Collection(op));
-        Ok(Some(Ty::Unit))
+        Ok(Some(output))
     }
 }
 
@@ -100,6 +108,12 @@ pub(super) fn expand(
         ("publish", "$sqlite_reserved_publish".into()),
         ("abortrow", "$sqlite_reserved_abort".into()),
         ("fill", "std.db.sqlite.rows.fill_reserved".into()),
+        ("stmtref", "std.db.sqlite.rows.stmtref".into()),
+        ("colindex", "std.db.sqlite.rows.colindex".into()),
+        ("rawtext", "std.db.sqlite.row_text".into()),
+        ("rawbytes", "std.db.sqlite.row_bytes".into()),
+        ("rowtext", "std.db.sqlite.rows.payload_text".into()),
+        ("rowbytes", "std.db.sqlite.rows.payload_bytes".into()),
     ]);
     let mut generated = template.clone();
     if name.ends_with("append_or_move") {
@@ -124,7 +138,40 @@ pub(super) fn expand(
             let label = format!("Field{i}");
             replacements.insert(label.clone(), generics::type_ref(t, at));
             names.push((&puts[i], format!("$sqlite_reserved_{i}")));
-            writeln!(code,"                    case {wire:?}:\n                        if (*seen & {bit}u64) != 0u64:\n                            return at[(),E](Err(error(source.reject(Fault.DuplicateField(key)))), Step.Field(key))\n                        item{i} = at(decode[{label}, E, D](source), Step.Field({wire:?}))?\n                        put{i}[T,E](out, item{i})\n                        *seen = *seen | {bit}u64").unwrap();
+            let optional = matches!(t, Ty::Enum(e) if e.is_option());
+            let def;
+            let inner = if let Ty::Enum(e) = t {
+                def = e.get();
+                def.variants
+                    .iter()
+                    .flat_map(|v| &v.fields)
+                    .next()
+                    .unwrap_or(t)
+            } else {
+                t
+            };
+            let reader = if *inner == Ty::Str {
+                Some("rowtext")
+            } else if matches!(inner, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes") {
+                Some("rowbytes")
+            } else {
+                None
+            };
+            let raw = if *inner == Ty::Str {
+                "rawtext"
+            } else {
+                "rawbytes"
+            };
+            let read = match reader {
+                Some(f) if optional => format!(
+                    "match at(wrap(source.null()), Step.Field({wire:?}))?:\n                            case True:\n                                Nothing\n                            case False:\n                                Some(at({f}({raw}[T,E](out, stmtref(source), colindex(source))), Step.Field({wire:?}))?)"
+                ),
+                Some(f) => format!(
+                    "at({f}({raw}[T,E](out, stmtref(source), colindex(source))), Step.Field({wire:?}))?"
+                ),
+                None => format!("at(decode[{label}, E, D](source), Step.Field({wire:?}))?"),
+            };
+            writeln!(code,"                    case {wire:?}:\n                        if (*seen & {bit}u64) != 0u64:\n                            return at[(),E](Err(error(source.reject(Fault.DuplicateField(key)))), Step.Field(key))\n                        item{i}: {label} = {read}\n                        put{i}[T,E](out, item{i})\n                        *seen = *seen | {bit}u64").unwrap();
             if matches!(t, Ty::Enum(e) if e.is_option()) {
                 writeln!(missing, "    if (*seen & {bit}u64) == 0u64:\n        value{i} = absent[{label},E,D](source, &{wire:?})?\n        put{i}[T,E](out, value{i})\n        *seen = *seen | {bit}u64").unwrap();
                 continue;

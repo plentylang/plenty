@@ -38,6 +38,10 @@ pub(super) fn selected_owners(ops: &[Op]) -> ProviderEffects {
     };
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
+        if let Op::Collection(crate::collection::CollectionOp::ReservedRow(_, field)) = op {
+            effects.text |= matches!(field, crate::collection::ReservedRow::Text);
+            effects.bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
+        }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
             effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;

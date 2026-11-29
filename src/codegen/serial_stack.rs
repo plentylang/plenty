@@ -455,6 +455,18 @@ impl<'a> Graph<'a> {
                     }
                 }
                 Op::Collection(CollectionOp::ReservedRow(
+                    _,
+                    crate::collection::ReservedRow::Text
+                    | crate::collection::ReservedRow::Bytes
+                    | crate::collection::ReservedRow::Reserve,
+                )) => {
+                    if self.bounded_blocks.is_some() {
+                        self.provider_cleanup(true, true);
+                    } else if !self.system_provider_only {
+                        self.unknown = true;
+                    }
+                }
+                Op::Collection(CollectionOp::ReservedRow(
                     list,
                     crate::collection::ReservedRow::Abort,
                 )) => {
@@ -467,6 +479,12 @@ impl<'a> Graph<'a> {
                     }
                     // A loan keeps the owner alive, but doesn't bound calls made
                     // by its allocator. recvfrom reserves its sender-address buffer.
+                    if self.bounded_blocks.is_some()
+                        && collection.mutates_receiver_in_place()
+                        && matches!(collection.signature().0.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
+                    {
+                        self.provider_cleanup(true, true);
+                    }
                     let grows_bytes = matches!(collection, CollectionOp::Bytes(op) if op.may_grow())
                         || matches!(
                             collection,
@@ -541,6 +559,15 @@ impl<'a> Graph<'a> {
     fn release(&mut self, ty: &Ty) {
         match ty {
             Ty::Ref(..) | Ty::View(..) => {}
+            Ty::ByteStorage if self.providers.bytes && self.bounded_blocks.is_some() => {
+                self.provider_cleanup(false, true)
+            }
+            Ty::List(t)
+                if super::serial_origins::row_element(t) && self.bounded_blocks.is_some() =>
+            {
+                self.provider_cleanup(false, true);
+                self.release(t);
+            }
             Ty::Str if self.providers.text && self.bounded_blocks.is_some() => {
                 self.provider_cleanup(false, true)
             }

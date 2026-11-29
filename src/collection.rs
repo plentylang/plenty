@@ -625,6 +625,9 @@ impl Ty {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReservedRow {
+    Text,
+    Bytes,
+    Reserve,
     Begin,
     Put(usize),
     Abort,
@@ -691,6 +694,16 @@ impl CollectionOp {
                 use crate::collection::ReservedRow as R;
                 let mut inputs = vec![Ty::Ref(Arc::new(list.clone()), true)];
                 match action {
+                    R::Text | R::Bytes => {
+                        inputs.extend([Ty::Ref(Arc::new(Ty::ByteStorage), false), Ty::I64]);
+                        let ty = if matches!(action, R::Text) {
+                            Ty::Str
+                        } else {
+                            Ty::ByteStorage
+                        };
+                        return (inputs, crate::sum::result(ty, Ty::I64));
+                    }
+                    R::Reserve => return (inputs, crate::sum::allocation_result()),
                     R::Put(i) => {
                         let Ty::Class(c) = list.element().unwrap() else {
                             unreachable!()
@@ -1461,6 +1474,8 @@ impl CollectionOp {
             Self::SetIsSubset(_) => opcode::SET_IS_SUBSET,
             Self::KeySetRelation(op) | Self::KeySetAlgebra(op) => op.opcode,
             Self::KeyView(_) | Self::DictView(..) => unreachable!("dictionary views lower inline"),
+            Self::ReservedRow(_, ReservedRow::Text) => crate::collection_opcodes::SQLITE_ROW_TEXT,
+            Self::ReservedRow(_, ReservedRow::Bytes) => crate::collection_opcodes::SQLITE_ROW_BYTES,
             Self::ReservedRow(..) => crate::collection_opcodes::RESERVED_ROW,
             Self::ListRetag(..) => unreachable!("list retags lower inline"),
             Self::KeyViewToSet(_) => opcode::KEY_VIEW_TO_SET,

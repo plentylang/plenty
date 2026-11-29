@@ -17,6 +17,7 @@
 //! ABI, so a later step or reset cannot invalidate anything Plenty holds.
 use super::byte_storage::{self, Storage, result};
 use super::wrap;
+mod row_payload;
 use crate::allocator::Allocator;
 use crate::memory::{self, AllocError, Header, plenty_release, plenty_retain};
 use crate::strings;
@@ -805,6 +806,8 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
     // SAFETY: see above; each handle is validated before use.
     unsafe {
         match op {
+            crate::collection_opcodes::SQLITE_ROW_TEXT => row_payload::field(a, b, c, false),
+            crate::collection_opcodes::SQLITE_ROW_BYTES => row_payload::field(a, b, c, true),
             440 => opened(open(a, b as i64, c as i64)),
             441 => MESSAGE.with(|message| {
                 let message = message.borrow();

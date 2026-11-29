@@ -2,6 +2,7 @@
 # statement and publishing the decoded row are separate operations.
 import std.db.sqlite as sql
 import std.serial as serial
+import std.encoding as encoding
 from std.bytes import Bytes
 
 pub enum ReadError:
@@ -87,6 +88,60 @@ pub class Projection:
     pub def next_element(self: &mut Projection) -> Result[bool, ReadError]:
         Err(self.reject(serial.Fault.Unrepresentable))
 
+def stmtref(source: &Projection) -> &sql.Statement:
+    &source.statement
+
+def colindex(source: &Projection) -> i64:
+    source.current
+
+# Private native status codes preserve the column and codec error domains.
+def payload_error(code: i64) -> ReadError:
+    match code:
+        case -10:
+            ReadError.Column(sql.DbError.Allocation(AllocError.CapacityOverflow))
+        case -4:
+            ReadError.Column(sql.DbError.InvalidUtf8)
+        case -21:
+            ReadError.Column(sql.DbError.TypeMismatch(sql.ValueType.Integer))
+        case -22:
+            ReadError.Column(sql.DbError.TypeMismatch(sql.ValueType.Real))
+        case -24:
+            ReadError.Column(sql.DbError.TypeMismatch(sql.ValueType.Blob))
+        case -25:
+            ReadError.Column(sql.DbError.TypeMismatch(sql.ValueType.Null))
+        case _:
+            ReadError.Column(sql.DbError.Allocation(AllocError.OutOfMemory))
+
+def payload_text(value: Result[str, i64]) -> Result[str, serial.SerialError[ReadError]]:
+    match value:
+        case Ok(text):
+            Ok(text)
+        case Err(code):
+            Err(serial.error(payload_error(code)))
+
+def payload_bytes(value: Result[Bytes, i64]) -> Result[Bytes, serial.SerialError[ReadError]]:
+    match value:
+        case Ok(data):
+            Ok(data)
+        case Err(code):
+            if code == -11:
+                return Err(serial.error(ReadError.Allocation(AllocError.OutOfMemory)))
+            if code == -12:
+                return Err(serial.error(ReadError.Allocation(AllocError.CapacityOverflow)))
+            if code == -13:
+                return Err(serial.error(ReadError.Schema(serial.Fault.InvalidBase64(encoding.EncodingError.InvalidLength))))
+            if code >= 0:
+                index = code // 4
+                fault = match code % 4:
+                    case 0:
+                        encoding.EncodingError.InvalidByte(index)
+                    case 1:
+                        encoding.EncodingError.InvalidPadding(index)
+                    case _:
+                        encoding.EncodingError.NonCanonical(index)
+                return Err(serial.error(ReadError.Schema(serial.Fault.InvalidBase64(fault))))
+            Err(serial.error(payload_error(code)))
+
 # The compiler specializes these private helpers for implicit derived records.
 # Custom hooks and constructors keep their value-returning contract.
 def fill_reserved[T, E, D: serial.Decoder[E]](out: &mut list[T], source: &mut D, seen: &mut u64) -> Result[(), serial.SerialError[E]]:
@@ -135,7 +190,7 @@ pub class Reader[T]:
 
     pub def collect_into(self: &mut Reader[T], out: &mut list[T]) -> Result[(), serial.SerialError[ReadError]]:
         while self.ready()?:
-            match out.reserve(1):
+            match __sqlite_reserve_append[T](out):
                 case Err(cause):
                     return Err(serial.error(ReadError.Allocation(cause)))
                 case Ok(_):
