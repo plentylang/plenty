@@ -382,7 +382,8 @@ B IDs keep their original scope; a closed initial issue does not approve a
 follow-up. All candidates still require scope and acceptance checks.
 
 B38 issue #987 now covers the remaining arithmetic and radix conversion
-latency gaps after [direct single-word division](completed-work/libraries.md#bigint-single-word-division-issue-987).
+latency gaps after [single-word division](completed-work/libraries.md#bigint-single-word-division-issue-987)
+and [two-limb division](completed-work/libraries.md#bigint-two-limb-division-issue-987).
 
 | ID | Area | Remaining candidates |
 | --- | --- | --- |

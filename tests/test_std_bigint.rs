@@ -380,37 +380,43 @@ def main() -> Result[(), BigIntError | AllocError | IoError]:
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn single_word_divmod_preserves_borrowed_operands_on_allocation_failure() {
+fn short_divmod_preserves_borrowed_operands_on_allocation_failure() {
     let output = run(
-        r#"    a = parse("fffffffffffffffffffffffffffffffe", 16)?
-    b = parse("ffffffffffffffff", 16)?
-    original_a = copy(a)?
-    original_b = copy(b)?
-    expected_q = parse("10000000000000000", 16)?
-    expected_r = parse("fffffffffffffffe", 16)?
-    mut failed = False
-    mut succeeded = False
-    for budget in range(12):
-        marker = f"__test_fail_allocations_after_{budget}__"?
-        print(marker)?
-        result = a.checked_divmod(&b)
-        print("__test_restore_allocations__")?
-        match result:
-            case Err(BigIntError.Allocation(AllocError.OutOfMemory)):
-                failed = True
-            case Err(error):
-                return Err(error)
-            case Ok((q, r)):
-                if q != expected_q or r != expected_r:
-                    return Err(BigIntError.OutOfRange)
-                succeeded = True
-        if a != original_a or b != original_b:
-            return Err(BigIntError.OutOfRange)
-    print(failed, succeeded)?
+        r#"    for (n, d, q_hex, r_hex) in [
+        ("fffffffffffffffffffffffffffffffe", "ffffffffffffffff", "10000000000000000", "fffffffffffffffe"),
+        ("-10000000000000001", "-10000000000000002", "0", "-10000000000000001"),
+        ("-ffffffffffffffffffffffffffffffffffffffffffffffff", "10000000000000000", "-100000000000000000000000000000000", "1"),
+        ("12e57ab99e451b08e3b38c90a8fdfd13a", "a532c826fffe674b257017b1f184e7fa", "1", "8924e372e453494315c8b1589e5ae940"),
+    ]?:
+        a = parse(n, 16)?
+        b = parse(d, 16)?
+        original_a = copy(a)?
+        original_b = copy(b)?
+        expected_q = parse(q_hex, 16)?
+        expected_r = parse(r_hex, 16)?
+        mut failed = False
+        mut succeeded = False
+        for budget in range(12):
+            marker = f"__test_fail_allocations_after_{budget}__"?
+            print(marker)?
+            result = a.checked_divmod(&b)
+            print("__test_restore_allocations__")?
+            match result:
+                case Err(BigIntError.Allocation(AllocError.OutOfMemory)):
+                    failed = True
+                case Err(error):
+                    return Err(error)
+                case Ok((q, r)):
+                    if q != expected_q or r != expected_r:
+                        return Err(BigIntError.OutOfRange)
+                    succeeded = True
+            if a != original_a or b != original_b:
+                return Err(BigIntError.OutOfRange)
+        print(failed, succeeded)?
 "#,
         true,
     );
-    assert!(output.ends_with("True True\n"), "{output}");
+    assert_eq!(output.matches("True True\n").count(), 4, "{output}");
 }
 
 #[test]
@@ -472,6 +478,31 @@ def main() -> Result[(), AllocError | BigIntError | IoError]:
     let expected = "True True True True\n".repeat(5);
     assert_eq!(run_program(source, false), expected);
     assert_eq!(run_program(source, true), expected);
+}
+
+#[test]
+fn two_word_divmod_corrects_both_trial_directions_and_floor_carry() {
+    // These normalized three-by-two steps respectively decrease and increase
+    // the trial digit. The latter has the maximum possible quotient word.
+    let body = r#"    for (n, d, q, r) in [
+        ("12e57ab99e451b08e3b38c90a8fdfd13a", "a532c826fffe674b257017b1f184e7fa", "1", "8924e372e453494315c8b1589e5ae940"),
+        ("9b6e3fe99887bc01cfb0d5d95de38fba94e0ea3d0994b444", "9b6e3fe99887bc026b1f15c2f66b4bbd", "ffffffffffffffff", "1"),
+        ("-ffffffffffffffffffffffffffffffffffffffffffffffff", "10000000000000000", "-100000000000000000000000000000000", "1"),
+        ("10000000000000000", "-10000000000000001", "-1", "-1"),
+        ("1ffffffffffffffff", "20000000000000000", "0", "1ffffffffffffffff"),
+        ("-10000000000000000", "-10000000000000001", "0", "-10000000000000000"),
+        ("10000000000000001", "10000000000000001", "1", "0"),
+        ("100000000000000010000000000000000", "10000000000000001", "10000000000000000", "0"),
+    ]?:
+        a = parse(n, 16)?
+        b = parse(d, 16)?
+        (quotient, rest) = a.checked_divmod(&b)?
+        print(quotient == parse(q, 16)?, rest == parse(r, 16)?,
+              quotient == (a // b)?, rest == (a % b)?)?
+"#;
+    let expected = "True True True True\n".repeat(8);
+    assert_eq!(run(body, false), expected);
+    assert_eq!(run(body, true), expected);
 }
 
 #[test]
