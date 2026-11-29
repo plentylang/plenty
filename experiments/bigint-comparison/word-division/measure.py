@@ -1,0 +1,61 @@
+"""Compare the public file-backed divmod benchmarks against a Python checksum."""
+
+import argparse
+import csv
+from pathlib import Path
+import random
+import statistics
+import subprocess
+import tempfile
+
+
+def cases(bits, rng):
+    dividend = (1 << (bits - 1)) | rng.getrandbits(bits - 1)
+    wide_word = (1 << 64) - 59
+    yield "ten", dividend, 10
+    yield "wide-word", dividend, wide_word
+    yield "negative-inexact", -(dividend - dividend % 10 + 1), 10
+    yield "negative-divisor-exact", dividend - dividend % wide_word, -wide_word
+    yield "two-word-control", dividend, (1 << 64) + 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("engines", nargs="+", metavar="LABEL=EXECUTABLE")
+    parser.add_argument("--cpu", type=int, required=True)
+    parser.add_argument("--batches", type=int, default=11)
+    parser.add_argument("--bits", type=int, nargs="+", default=[256, 65536, 1048576])
+    args = parser.parse_args()
+    engines = {name: Path(exe).resolve() for name, exe in (s.split("=", 1) for s in args.engines)}
+    rng = random.Random(987)
+    order = random.Random(1459)
+    with tempfile.TemporaryDirectory() as directory, args.output.open("w", newline="") as out:
+        left, right = (Path(directory) / name for name in ("a.hex", "b.hex"))
+        writer = csv.writer(out)
+        writer.writerow(["bits", "case", "engine", "batch", "count", "nanoseconds", "checksum"])
+        for bits in args.bits:
+            count = max(8, min(8192, 2**23 // bits))
+            for case, a, b in cases(bits, rng):
+                left.write_text(f"{a:x}")
+                right.write_text(f"{b:x}")
+                expected = (a // b).bit_length() * count
+                samples = {name: [] for name in engines}
+                for batch in range(-1, args.batches):
+                    names = list(engines)
+                    order.shuffle(names)
+                    for name in names:
+                        command = ["taskset", "-c", str(args.cpu), engines[name], "div",
+                                   f"@{left}", f"@{right}", str(count)]
+                        elapsed, checksum = map(int, subprocess.check_output(command, text=True).split())
+                        if checksum != expected:
+                            raise ValueError((bits, case, name, checksum, expected))
+                        if batch >= 0:
+                            writer.writerow([bits, case, name, batch, count, elapsed, checksum])
+                            samples[name].append(elapsed / count / 1e6)
+                print(bits, case, {k: round(statistics.median(v), 6) for k, v in samples.items()},
+                      flush=True)
+
+
+if __name__ == "__main__":
+    main()

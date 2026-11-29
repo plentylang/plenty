@@ -332,6 +332,88 @@ def main() -> Result[(), BigIntError | IoError]:
 }
 
 #[test]
+fn single_word_division_returns_full_floor_quotients_and_remainders() {
+    let mut source = String::from(
+        r#"from std.bigint import BigInt, BigIntError, parse
+def check(a: BigInt, b: BigInt) -> Result[(), BigIntError | AllocError | IoError]:
+    (q, r) = a.checked_divmod(&b)?
+    print(q.to_string(16)?, r.to_string(16)?, q == (a // b)?, r == (a % b)?)?
+    Ok(())
+def main() -> Result[(), BigIntError | AllocError | IoError]:
+"#,
+    );
+    let mut expected = String::new();
+    // Exercise high quotient digits 0 and 1, an unnormalized divisor,
+    // a normalized divisor, and a remainder above i64::MAX.
+    for (n, d) in [
+        (0, u64::MAX),
+        (u128::from(u64::MAX - 1), u64::MAX),
+        (u128::from(u64::MAX), 10),
+        (1_u128 << 127, 1),
+        (1_u128 << 127, 1_u64 << 63),
+        (u128::MAX, u64::MAX),
+        (u128::MAX - 1, u64::MAX),
+        ((1_u128 << 120) + (1 << 65) + 9, (1_u64 << 32) + 1),
+        (3 * (1_u128 << 64) - 2, 3),
+    ] {
+        let d = u128::from(d);
+        let quotient = n / d;
+        let remainder = n % d;
+        for (sign_n, sign_d) in [("", ""), ("-", ""), ("", "-"), ("-", "-")] {
+            let adjust = sign_n != sign_d && remainder != 0;
+            let q = quotient + u128::from(adjust);
+            let r = if adjust { d - remainder } else { remainder };
+            let sign_q = if sign_n != sign_d && q != 0 { "-" } else { "" };
+            let sign_r = if r != 0 { sign_d } else { "" };
+            writeln!(
+                source,
+                "    check(parse(\"{sign_n}{n:x}\", 16)?, parse(\"{sign_d}{d:x}\", 16)?)?"
+            )
+            .unwrap();
+            writeln!(expected, "{sign_q}{q:x} {sign_r}{r:x} True True").unwrap();
+        }
+    }
+    source.push_str("    Ok(())\n");
+    assert_eq!(run_program(&source, false), expected);
+    assert_eq!(run_program(&source, true), expected);
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn single_word_divmod_preserves_borrowed_operands_on_allocation_failure() {
+    let output = run(
+        r#"    a = parse("fffffffffffffffffffffffffffffffe", 16)?
+    b = parse("ffffffffffffffff", 16)?
+    original_a = copy(a)?
+    original_b = copy(b)?
+    expected_q = parse("10000000000000000", 16)?
+    expected_r = parse("fffffffffffffffe", 16)?
+    mut failed = False
+    mut succeeded = False
+    for budget in range(12):
+        marker = f"__test_fail_allocations_after_{budget}__"?
+        print(marker)?
+        result = a.checked_divmod(&b)
+        print("__test_restore_allocations__")?
+        match result:
+            case Err(BigIntError.Allocation(AllocError.OutOfMemory)):
+                failed = True
+            case Err(error):
+                return Err(error)
+            case Ok((q, r)):
+                if q != expected_q or r != expected_r:
+                    return Err(BigIntError.OutOfRange)
+                succeeded = True
+        if a != original_a or b != original_b:
+            return Err(BigIntError.OutOfRange)
+    print(failed, succeeded)?
+"#,
+        true,
+    );
+    assert!(output.ends_with("True True\n"), "{output}");
+}
+
+#[test]
 fn wide_division_corrects_estimates_and_preserves_low_remainder() {
     let source = r#"from std.bigint import BigInt, BigIntError, from_i64
 

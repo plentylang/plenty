@@ -3,6 +3,7 @@
 Delivery history and retired backlog entries live here, separate from the
 [backlog](backlog.md), which is the single maintained list of future work.
 
+- [Bigint single-word division](completed-work/libraries.md#bigint-single-word-division-issue-987).
 - [Bigint parser workspace and paired product rows](completed-work/libraries.md#bigint-parser-workspace-and-paired-product-rows-issue-987).
 - [Bigint recursive multiplication workspace](completed-work/libraries.md#bigint-recursive-multiplication-workspace-issue-987).
 - [Standard-library decimal core](completed-work/libraries.md#standard-library-decimal-core-issue-1023).
