@@ -1659,6 +1659,7 @@ mod check;
 pub(crate) mod reachability;
 
 pub use check::check;
+pub(crate) use check::check_module;
 
 // --- tail-call detection (§11.8) -------------------------------------------
 

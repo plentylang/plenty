@@ -731,7 +731,7 @@ fn check(path: &Path, graph: Option<&crate::project::SourceGraph>) -> Result<()>
     // A function that failed was left out, so later passes would report
     // what is missing rather than what is wrong.
     if with(|r| r.diagnostics.is_empty()) {
-        crate::op::check(&program.ops)?;
+        program.check()?;
     }
     Ok(())
 }

@@ -107,6 +107,7 @@ pub(crate) use data::TypeAliases;
 /// A checked binary's source entrypoint determines the native process result.
 pub(crate) struct Program {
     pub(crate) ops: Vec<Op>,
+    require_main: bool,
     pub(crate) returns_status: bool,
     pub(crate) exports: Vec<crate::exports::Export>,
     pub(crate) imported_symbols: HashSet<String>,
@@ -115,6 +116,14 @@ pub(crate) struct Program {
     /// Lint reports in output order. Only checking reports them: a program
     /// cache hit skips the frontend.
     pub(crate) warnings: Vec<crate::diagnostic::Warning>,
+}
+
+impl Program {
+    /// Library modules and executable exports can receive owners not built
+    /// by any emitted factory. Never infer their absence from this IR alone.
+    pub(crate) fn check(&self) -> Result<()> {
+        crate::op::check_module(&self.ops, self.require_main && self.exports.is_empty())
+    }
 }
 
 pub(crate) use modules::identity as graph_identity;
@@ -5145,7 +5154,7 @@ pub(crate) fn check_generated_interface(source: &str) -> Result<()> {
         &mut heap,
         crate::CheckOptions::default(),
     )?;
-    crate::op::check(&program.ops)
+    program.check()
 }
 
 /// Explains why a second job closure cannot share an inferred error member,
@@ -6231,6 +6240,7 @@ fn lower(
     warnings.extend(import_warnings);
     crate::diagnostic::settle(&mut warnings);
     Ok(Program {
+        require_main,
         inputs,
         source_paths,
         imported_symbols,

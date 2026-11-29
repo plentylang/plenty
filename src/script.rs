@@ -287,7 +287,7 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
         eprintln!("  Checking {}", path.display());
         let mut heap = crate::value::Heap::default();
         let program = crate::frontend::compile_script(&path, &graph, &mut heap)?;
-        crate::op::check(&program.ops)?;
+        program.check()?;
         return Ok(ExitCode::SUCCESS);
     }
     let workspace = tempfile::tempdir()?;

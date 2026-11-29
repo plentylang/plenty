@@ -165,7 +165,7 @@ pub fn check_source_with_options(
 ) -> Result<Vec<Warning>, Box<dyn std::error::Error>> {
     let mut heap = value::Heap::default();
     let mut program = frontend::check(source, &mut heap, *options)?;
-    op::check(&program.ops)?;
+    program.check()?;
     Ok(std::mem::take(&mut program.warnings))
 }
 
@@ -197,7 +197,7 @@ pub fn check_file_with_options(
 ) -> Result<Vec<Warning>, Box<dyn std::error::Error>> {
     let mut heap = value::Heap::default();
     let mut program = frontend::compile_file(path, root, require_main, &mut heap, *options)?;
-    let checked = op::check(&program.ops);
+    let checked = program.check();
     let warnings = std::mem::take(&mut program.warnings);
     teardown((program, heap), options);
     checked.map(|()| warnings)

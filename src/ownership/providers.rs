@@ -23,8 +23,11 @@ enum Owner {
 }
 
 impl Owner {
-    fn producer(op: &Op) -> Option<Self> {
+    fn producer(op: &Op, row_destination: bool) -> Option<Self> {
         if let Op::Collection(CollectionOp::ReservedRow(_, r)) = op {
+            if !row_destination {
+                return None;
+            }
             return match r {
                 crate::collection::ReservedRow::Text => Some(Self::Text),
                 crate::collection::ReservedRow::Bytes => Some(Self::Bytes),
@@ -79,6 +82,7 @@ impl Owner {
 pub(super) struct Providers {
     owners: Vec<Owner>,
     sort_workspace: bool,
+    row_destination: bool,
     state_owns_selected: bool,
     mutexes: Vec<Ty>,
     targets: CallableTargets,
@@ -107,7 +111,7 @@ pub(super) struct WorkerEffects {
 }
 
 impl Providers {
-    pub fn new(ops: &[Op]) -> Self {
+    pub fn new(ops: &[Op], closed_world: bool) -> Self {
         // Checking sees even unused monomorphic std method bodies. Importing
         // std.alloc alone must not count as constructing a selected owner.
         let mut registered = false;
@@ -118,6 +122,8 @@ impl Providers {
             return Self::default();
         }
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
+        let mut row_destination = !closed_world;
+        let mut row_owners = Vec::new();
         let mut owners = Vec::new();
         let mut sort_workspace = false;
         let mut states = Vec::new();
@@ -131,15 +137,29 @@ impl Providers {
                     addresses.push((name.as_str(), sig));
                 }
                 sort_workspace |= matches!(op, Op::Collection(CollectionOp::ListSortBy(sort)) if sort.selected_workspace);
-                if let Some(kind) = Owner::producer(op)
-                    && !owners.contains(&kind)
-                {
-                    owners.push(kind);
+                row_destination |= crate::foreign::allocator_opcode(op)
+                    .is_some_and(crate::foreign::may_produce_selected_list);
+                if let Some(kind) = Owner::producer(op, true) {
+                    let into = if matches!(op, Op::Collection(CollectionOp::ReservedRow(..))) {
+                        &mut row_owners
+                    } else {
+                        &mut owners
+                    };
+                    if !into.contains(&kind) {
+                        into.push(kind);
+                    }
                 }
                 if let Op::Thread(ThreadOp::AllocatorProvider(provider)) = op {
                     states.push(provider.state.clone());
                 }
             });
+        }
+        if row_destination {
+            for kind in row_owners {
+                if !owners.contains(&kind) {
+                    owners.push(kind);
+                }
+            }
         }
         if states.is_empty() || (owners.is_empty() && !sort_workspace) {
             return Self::default();
@@ -154,6 +174,7 @@ impl Providers {
         let mutexes = threading::mutexes(states);
         Self {
             owners,
+            row_destination,
             sort_workspace,
             state_owns_selected,
             targets: if mutexes.is_empty() {
@@ -271,7 +292,7 @@ impl Providers {
         {
             functions.extend(names.iter().cloned());
         }
-        if let Some(kind) = Owner::producer(op)
+        if let Some(kind) = Owner::producer(op, self.row_destination)
             && self.owners.contains(&kind)
         {
             effects.waits = true;
@@ -369,7 +390,7 @@ def main() -> ():
                     ops.push(Op::Call("register_owner".into()));
                 }
                 assert_eq!(
-                    Providers::new(&ops).state_owns_selected,
+                    Providers::new(&ops, true).state_owns_selected,
                     produce && register,
                     "produce={produce}, register={register}"
                 );

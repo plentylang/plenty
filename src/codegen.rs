@@ -450,7 +450,7 @@ fn application_object(
             build,
         )?;
     } else {
-        op::check(&program.ops)?;
+        program.check()?;
         compile_to_object(program.ops, &heap, object, program.returns_status, build)?;
     }
     if let Some((cache, key)) = &cached {
@@ -728,7 +728,7 @@ pub fn dump_file(
     let sources = Sources::file(path, root)?;
     let mut heap = Heap::default();
     let program = sources.compile(&mut heap)?;
-    op::check(&program.ops)?;
+    program.check()?;
     dump_program(
         program.ops,
         &heap,

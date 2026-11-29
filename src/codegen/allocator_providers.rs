@@ -26,6 +26,8 @@ fn signature(mut sig: Signature, allocate: bool) -> Signature {
     }
     sig
 }
+use crate::foreign::may_produce_selected_list;
+
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
 pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects {
@@ -73,18 +75,6 @@ pub(super) fn selected_owners(ops: &[Op], closed_world: bool) -> ProviderEffects
     effects.text |= row_text && effects.row_destination;
     effects.bytes |= row_bytes && effects.row_destination;
     effects
-}
-
-/// Exclude only operations known not to create list backing. Deep copies,
-/// collection transfers, split results and unknown future factories must
-/// keep the selected-destination path, even without an explicit list factory.
-fn may_produce_selected_list(opcode: i64) -> bool {
-    use crate::collection_opcodes::*;
-    !matches!(opcode, ALLOCATOR_SYSTEM | ALLOCATOR_SHARE | ALLOCATOR_RELEASE
-        | ALLOCATOR_BLOCK..=ALLOCATOR_BOX
-        | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE
-        | ALLOCATOR_TEXT_CONCAT..=ALLOCATOR_TEXT_CASE | ALLOCATOR_TEXT_QUOTE
-        | ALLOCATOR_FIELD_REPR | ALLOCATOR_SQLITE_TEXT)
 }
 
 pub(super) fn declare_adapters(

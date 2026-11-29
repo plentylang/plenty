@@ -10,11 +10,12 @@ use std::sync::Arc;
 pub(super) struct Callbacks {
     providers: Vec<Arc<AllocatorProvider>>,
     producers: HashSet<i64>,
+    row_destination: bool,
     targets: threading::CallableTargets,
 }
 
 impl Callbacks {
-    pub fn new(ops: &[Op]) -> Self {
+    pub fn new(ops: &[Op], closed_world: bool) -> Self {
         let mut result = Self::default();
         let mut addresses = Vec::new();
         let dead = crate::op::reachability::dead_definitions(ops, &[], false);
@@ -33,9 +34,16 @@ impl Callbacks {
                     result.producers.insert(c.opcode());
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
+                    result.row_destination |= crate::foreign::may_produce_selected_list(code);
                     result.producers.insert(code);
                 }
             });
+        }
+        // Reserve is present even for a decoder with no text or byte fields.
+        result.row_destination |= !closed_world && result.producers.contains(&RESERVED_ROW);
+        if !result.row_destination {
+            result.producers.remove(&SQLITE_ROW_TEXT);
+            result.producers.remove(&SQLITE_ROW_BYTES);
         }
         result.targets = threading::CallableTargets::new(addresses);
         result
@@ -91,9 +99,8 @@ impl Callbacks {
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || has(SQLITE_ROW_BYTES),
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
-            Ty::List(_) if has(ALLOCATOR_INTO_VALUES) => true,
-            Ty::List(t) if **t == Ty::Str && split => true,
-            Ty::List(_) | Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
+            Ty::List(_) => self.row_destination,
+            Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
                 matches!(
                     c,
                     ALLOCATOR_LIST | ALLOCATOR_DICT_SET..=ALLOCATOR_LIST_SLICE

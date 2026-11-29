@@ -91,8 +91,16 @@ impl Task {
 /// Inspect each reachable body and stored type once. Cycles through recursive
 /// source data and recursive functions terminate through their nominal identity.
 /// Thin callable targets are bounded by the addresses in this closed program.
+#[cfg(test)]
 pub fn check(ops: &[Op]) -> Result<(), Box<dyn std::error::Error>> {
-    check_with_exports(ops, &[], false)
+    check_module(ops, false)
+}
+
+pub(crate) fn check_module(
+    ops: &[Op],
+    closed_world: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_with_exports(ops, &[], false, closed_world)
 }
 
 /// Foreign hosts supply the storage and synchronize each instance themselves.
@@ -103,7 +111,7 @@ pub(crate) fn check_exports(
     exports: &mut [crate::exports::Export],
 ) -> Result<(), Box<dyn std::error::Error>> {
     if exports.iter().any(|export| export.thread_safe) {
-        check_with_exports(ops, exports, true)?;
+        check_with_exports(ops, exports, true, false)?;
         let mut has_host_callbacks = false;
         walk(ops, &mut |op| {
             if matches!(op, Op::ForeignCall { declaration, .. } if declaration.host_callback) {
@@ -119,7 +127,7 @@ pub(crate) fn check_exports(
             // callback into a general any-thread contract. The host check above
             // already ruled out every failure except this stricter permission.
             export.host_context =
-                check_with_exports(ops, std::slice::from_ref(export), false).is_err();
+                check_with_exports(ops, std::slice::from_ref(export), false, false).is_err();
         }
     }
     Ok(())
@@ -129,6 +137,7 @@ fn check_with_exports(
     ops: &[Op],
     exports: &[crate::exports::Export],
     allow_host_callbacks: bool,
+    closed_world: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut roots = Vec::new();
     for export in exports.iter().filter(|export| export.thread_safe) {
@@ -334,7 +343,9 @@ fn check_with_exports(
             current = Some(name);
         }
     }
-    crate::executor::submitters::check(ops, &jobs, &functions, |name| describe(name, &functions))?;
+    crate::executor::submitters::check(ops, &jobs, &functions, closed_world, |name| {
+        describe(name, &functions)
+    })?;
     Ok(())
 }
 

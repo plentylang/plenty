@@ -357,6 +357,39 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
 }
 
 #[test]
+fn row_field_workers_only_inherit_provider_locks_from_possible_selected_lists() {
+    let base = include_str!("fixtures/sqlite_row_worker.plenty");
+    let join = base.replace(
+        "# WORKER_CHECK",
+        "with spawn(work, out[0].name).drop_job().unwrap() as task:
+        with guard.lock():
+            task.join()",
+    );
+    super::test_std_alloc::assert_stdout(&join, "ordinary text [255]\n");
+    let nested = base.replace("# WORKER_CHECK", "with ThreadPoolExecutor(1, 4).unwrap() as jobs:
+        jobs.submit_nowait(parent, jobs.submitter(), guard.share(), out[0].name).drop_job().unwrap()");
+    plenty::check_source(&nested).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("module.plenty");
+    for (program, diagnostic) in [
+        (&join, "worker can lock a `Mutex[i64]`"),
+        (&nested, "locks a `Mutex[i64]`"),
+    ] {
+        let selected = program.replace(
+            "list[Picture].with_capacity",
+            "pool.list_with_capacity[Picture]",
+        );
+        assert!(support::check_error(&selected).contains(diagnostic));
+        // Module checks cannot rule out externally supplied selected owners.
+        std::fs::write(&module, program).unwrap();
+        let error = plenty::check_module_file(&module, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
 fn collect_into_places_derived_fields_in_the_reserved_row() {
     let source = include_str!("fixtures/sqlite_direct_rows.plenty");
     super::test_std_alloc::assert_stdout(
