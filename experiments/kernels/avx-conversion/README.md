@@ -5,8 +5,8 @@ than the matched GCC 16.2.1 kernels at `x86-64-v3`. Cranelift cleared an XMM
 register immediately before each `vcvtsi2sd` to provide its upper lane
 without introducing a dependency on an earlier conversion.
 
-The [local backend patch](backend.patch) applies to fork revision
-`2986d9c5835ba6d03878312f8ef49703130bc65f`. The local fork commits are
+The [backend patch](backend.patch) applies to fork revision
+`2986d9c5835ba6d03878312f8ef49703130bc65f`. The published fork commits are
 `8471e3a4e88ab037173384b35c013b4bf2a8a627` for the lowering and
 `8a6a6cbbf383ee1999202e16264ddf8b4568d903` for the regression update.
 The lowering covers optimized AVX signed `i32` or `i64` to `f64` conversion
@@ -108,8 +108,8 @@ script cache and local socket access for tests blocked by the sandbox,
 including tutorial examples. Docs CI passed the source-link check,
 Python script tests, and complete mdBook 0.5.4 site check across 3,560 pages.
 
-Runtime measurements cover one AVX host. Adopting the candidate in Plenty
-requires publishing the Cranelift change and updating the compiler pin.
+Runtime measurements cover one AVX host. The Plenty compiler and the CLIF
+kernel harness both pin the published fork revision `8a6a6cbbf3`.
 
 ## Reproduction
 
