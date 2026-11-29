@@ -371,6 +371,7 @@ impl<'a> Graph<'a> {
                 index += 2;
                 continue;
             }
+            index += 1;
             match op {
                 Op::Call(name) | Op::TailCall(name) => self.call(name, false),
                 Op::ClosureCall(closure) => self.call(&closure.name, false),
@@ -466,27 +467,29 @@ impl<'a> Graph<'a> {
                         self.unknown = true;
                     }
                 }
-                Op::Collection(CollectionOp::ReservedRow(
-                    list,
-                    crate::collection::ReservedRow::Text
-                    | crate::collection::ReservedRow::Bytes
-                    | crate::collection::ReservedRow::Reserve,
-                )) => {
-                    if self.lists.contains(list) && !self.system_provider_only {
-                        if self.bounded_blocks.is_some() {
-                            self.provider_cleanup(true, true);
-                        } else {
-                            self.unknown = true;
+                Op::Collection(collection) => {
+                    if let Some(dest) = self.lists.destination(collection)
+                        && dest.reserved_row
+                    {
+                        use crate::list_destination::Action;
+                        match dest.action {
+                            Action::Grow | Action::Read(_) => {
+                                if dest.may_be_selected && !self.system_provider_only {
+                                    if self.bounded_blocks.is_some() {
+                                        self.provider_cleanup(true, true);
+                                    } else {
+                                        self.unknown = true;
+                                    }
+                                }
+                                continue;
+                            }
+                            Action::Abort(element) => {
+                                self.release(element);
+                                continue;
+                            }
+                            Action::Slot => {} // normal operand/result cleanup below
                         }
                     }
-                }
-                Op::Collection(CollectionOp::ReservedRow(
-                    list,
-                    crate::collection::ReservedRow::Abort,
-                )) => {
-                    self.release(&list.element().expect("reserved list row"));
-                }
-                Op::Collection(collection) => {
                     if let Some(method) = collection.bytes_view_method() {
                         // byte_views::lower_bytes_view may emit a cold get/set call.
                         self.call_with_frame(&method, false, true);
@@ -551,7 +554,6 @@ impl<'a> Graph<'a> {
                 Op::ClosureNew(closure) => self.release(&Ty::Closure(closure.clone())),
                 _ => {}
             }
-            index += 1;
         }
     }
 

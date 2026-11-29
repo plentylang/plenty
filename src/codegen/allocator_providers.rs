@@ -40,11 +40,13 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
     };
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
-        if let Op::Collection(crate::collection::CollectionOp::ReservedRow(list, field)) = op
-            && lists.contains(list)
+        if let Op::Collection(c) = op
+            && let Some(payload) = lists.destination(c).and_then(|d| d.selected_payload())
         {
-            effects.text |= matches!(field, crate::collection::ReservedRow::Text);
-            effects.bytes |= matches!(field, crate::collection::ReservedRow::Bytes);
+            match payload {
+                crate::list_destination::Payload::Text => effects.text = true,
+                crate::list_destination::Payload::Bytes => effects.bytes = true,
+            }
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;

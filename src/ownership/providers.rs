@@ -9,6 +9,7 @@ use crate::collection_opcodes::{
     ALLOCATOR_TEXT_SPLIT_WHITESPACE, ALLOCATOR_TEXT_SPLITLINES, ALLOCATOR_TEXT_STRIP,
 };
 use crate::hash::HashSet;
+use crate::list_destination::{Action, Payload};
 use crate::op::{CallableSig, Op, Ty};
 use crate::selected_lists::SelectedLists;
 use crate::threading::{self, CallableTargets, ThreadOp};
@@ -25,15 +26,19 @@ enum Owner {
 
 impl Owner {
     fn producer(op: &Op, lists: &SelectedLists) -> Option<Self> {
-        if let Op::Collection(CollectionOp::ReservedRow(list, r)) = op {
-            if !lists.contains(list) {
-                return None;
-            }
-            return match r {
-                crate::collection::ReservedRow::Text => Some(Self::Text),
-                crate::collection::ReservedRow::Bytes => Some(Self::Bytes),
-                crate::collection::ReservedRow::Reserve => Some(Self::Destination),
-                _ => None,
+        if let Op::Collection(c) = op
+            && let Some(dest) = lists.destination(c)
+        {
+            return match dest.selected_payload() {
+                Some(Payload::Text) => Some(Self::Text),
+                Some(Payload::Bytes) => Some(Self::Bytes),
+                None if dest.reserved_row
+                    && dest.may_be_selected
+                    && dest.action == Action::Grow =>
+                {
+                    Some(Self::Destination)
+                }
+                None => None,
             };
         }
         match crate::foreign::allocator_opcode(op)? {
@@ -68,7 +73,12 @@ impl Owner {
 
     fn growth(op: &Op, lists: &SelectedLists) -> Option<Self> {
         match op {
-            Op::Collection(CollectionOp::ReservedRow(list, _)) if lists.contains(list) => {
+            // Keep the worker check conservative across the whole placement sequence.
+            Op::Collection(c)
+                if lists
+                    .destination(c)
+                    .is_some_and(|d| d.reserved_row && d.may_be_selected) =>
+            {
                 Some(Self::Destination)
             }
             Op::Collection(CollectionOp::Net(crate::net::NetOp::ReceiveFrom)) => Some(Self::Bytes),
