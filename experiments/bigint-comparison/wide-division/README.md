@@ -183,3 +183,59 @@ pass their paths with an `@` prefix. For division, use numerator
 `q*b+b-1`, with `q` equal to `a`, `a >> (bits*3//4)`, or `a >> 64`.
 For rendering use `a` and an explicit radix of 3, 10, or 36. Use
 `[400, 80, 16, 2, 3, 2]` operations per batch at the respective sizes.
+
+## Bulk workspace copies and the three-by-two trial
+
+The general division base case estimates each digit using the leading divisor
+word. We also tested Malachite’s approach of using a reciprocal of the leading
+two words, then subtracting the trial product across the remaining low words.
+With identical bulk workspace allocation, a million-bit dividend over a dense
+three-limb divisor took 0.174–0.177 ms with the existing estimate and
+0.287–0.295 ms with the two-word estimate on two pinned cores. Inlining the
+low-word row and carrying two remainder words in locals gave 0.285–0.287 ms.
+The estimates produced identical full results in the 7,888-case signed sweep.
+The public implementation retains the existing estimate.
+[Malachite 0.14.0 schoolbook division](https://docs.rs/crate/malachite-nz/0.14.0/source/src/natural/arithmetic/div_mod.rs)
+
+A Callgrind profile of the three-limb trial showed that the runtime was
+spending much of its work growing and filling the normalized dividend and
+quotient lists. General division now copies the significant limbs, normalizes
+the private copy in place, and appends the dividend’s guard word. A bulk
+slice copy supplies the quotient row. Schoolbook division writes each digit,
+recursive division writes each block, and Barrett division copies its
+estimate into a block before correcting it. None requires an initially
+zero quotient. All copies and growth remain fallible.
+
+Median milliseconds per public call on a Ryzen 7 7840HS, CPU 14, relative
+to `f1b7a32c4`. The dividend is 1,048,576 bits in the fixed-divisor rows.
+Balanced and short divisions use a 1,048,576-bit divisor. Parsing happens
+outside the timed loop. Engines ran in shuffled order after one warmup;
+fixed-divisor rows use nine measured batches and the controls use seven.
+
+| Workload | Base | Bulk workspace | Malachite 0.14.0 |
+| --- | ---: | ---: | ---: |
+| Two-limb divisor | 0.239 | 0.239 | 0.062 |
+| Three-limb divisor | 1.037 | 0.161 | 0.105 |
+| Three-limb divisor requiring a 17-bit normalization shift | 1.008 | 0.171 | 0.106 |
+| Four-limb divisor | 1.048 | 0.200 | 0.114 |
+| Eight-limb divisor | 1.114 | 0.265 | 0.185 |
+| Sixteen-limb divisor | 1.274 | 0.427 | 0.292 |
+| Balanced division | 13.99 | 12.19 | 6.90 |
+| Short quotient | 10.65 | 8.73 | 2.53 |
+| Million-bit decimal rendering | 64.55 | 63.28 | 13.21 |
+
+CPU 12 had more variable absolute times. The same three-, eight- and
+sixteen-limb comparisons were 1.895 to 0.275, 1.758 to 0.365, and 1.957
+to 0.545 ms. Million-bit decimal rendering differed by less than 2% on
+both cores. The 8,192-bit rendering control was 6% slower on CPU 12 and
+1% faster on CPU 14.
+
+```sh
+python3 experiments/bigint-comparison/block-division/measure.py narrow.csv \
+  base="$BASE" new="$NEW" malachite="$MALACHITE" --cpu 14 --batches 9 \
+  --bits 256 8192 1048576 --shape-sweep --cases div/divisor-3-limbs \
+  div/divisor-3-limbs-shifted div/divisor-4-limbs div/divisor-8-limbs div/divisor-16-limbs
+```
+
+The primary checkout retains the raw timings, estimator trial patches and
+profile under `target/issue-987-final-division/`.

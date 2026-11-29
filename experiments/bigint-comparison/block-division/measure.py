@@ -22,6 +22,11 @@ def workloads(bits, rng, shape_sweep):
     ]:
         yield case, "parse", a, b, radix
     if shape_sweep:
+        for limbs in (2, 3, 4, 8, 16, 64):
+            if bits >= 64 * limbs:
+                divisor = b >> (bits - 64 * limbs)
+                yield f"divisor-{limbs}-limbs", "div", a, divisor, 10
+                yield f"divisor-{limbs}-limbs-shifted", "div", a, divisor >> 17, 10
         # Keep the shorter operand inline and nonzero at every width.
         yield "word", "mul", a, (b & ((1 << 62) - 1)) | (1 << 62), 10
         if bits > 64:
@@ -49,10 +54,12 @@ def measure(args, engines, path, writer):
     numerator = path / "a.hex"
     divisor = path / "b.hex"
     for bits in args.bits:
-        count = max(2, min(16384, 2**21 // bits))
         for case, operation, a, b, radix in workloads(bits, operands, args.shape_sweep):
             if args.cases and f"{operation}/{case}" not in args.cases:
                 continue
+            # Narrow-divisor calls remain short even for million-bit dividends.
+            minimum = 12 if case.startswith("divisor-") else 2
+            count = max(minimum, min(16384, 2**21 // bits))
             numerator.write_text(f"{a:x}")
             divisor.write_text(f"{b:x}")
             checksum = None

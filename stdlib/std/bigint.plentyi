@@ -1965,23 +1965,23 @@ def quotient_remainder_pair(limbs: &list[u64], dividend_negative: bool, b: &BigI
             canonical(b.is_negative(), [rest_lo, rest_hi]?)
         Ok((canonical(negative, q), remainder))
 
-# Normalize to a top limb of at least 2^63, omitting exactly zero low
-# divisor limbs. Store the extra numerator limb even when there is no carry.
-def normalize_division(value: &BigInt, first: i64, shift: u64, extra: i64) -> Result[list[u64], AllocError]:
+# Copy the nonzero magnitude above the omitted low limbs and normalize it.
+# The dividend needs a high guard word even when the shift produces no carry.
+def normalize_division(value: &BigInt, first: i64, shift: u64, guard: bool) -> Result[list[u64], AllocError]:
     unchecked:
-        count = value.word_len() - first
-        mut out = zeros(count + extra)?
-        if shift == 0u64:
-            for i in range(count):
-                out[i] = value.word(first + i)
-        else:
-            mut carry = 0u64
-            for i in range(count):
-                word = value.word(first + i)
-                out[i] = (word << shift) | carry
-                carry = word >> (64u64 - shift)
-            if extra != 0:
-                out[count] = carry
+        mut out = match &value._value:
+            case Value.Large(_, limbs):
+                limbs[first:]?
+            case Value.Small(n):
+                [small_magnitude(*n)]?
+        mut carry = 0u64
+        if shift != 0u64:
+            for word in &mut out:
+                current = *word
+                *word = (current << shift) | carry
+                carry = current >> (64u64 - shift)
+        if guard:
+            out.append(carry)?
         Ok(out)
 
 def inverse_division_word(divisor: u64) -> u64:
@@ -2163,7 +2163,7 @@ def prepare_wide_divisor(value: &BigInt) -> Result[WideDivisor, AllocError]:
         while value.word(first) == 0u64:
             first += 1
         shift = u64((64 - value.bit_length() % 64) % 64)
-        digits = normalize_division(value, first, shift, 0)?
+        digits = normalize_division(value, first, shift, False)?
         inverse = inverse_division_word(digits[-1])
         Ok(WideDivisor(first, shift, digits, inverse, Nothing))
 
@@ -2172,8 +2172,10 @@ def divide_wide(a: &BigInt, b: &WideDivisor, block_limbs: i64 = DIVISION_BLOCK_L
         first = b.first
         shift = b.shift
         n = len(b.digits)
-        mut u = normalize_division(a, first, shift, 1)?
-        mut q = zeros(len(u) - n)?
+        mut u = normalize_division(a, first, shift, True)?
+        # Each division path writes every quotient digit before reading it.
+        # A bulk slice copy supplies an owned output row of exactly that length.
+        mut q = u[n:]?
         b.divide_digits(&mut u, &mut q, block_limbs)?
         mut r = zeros(first + n)?
         for i in range(first):
