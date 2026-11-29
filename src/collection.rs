@@ -322,6 +322,8 @@ pub enum CollectionOp {
     /// share its row layout (a std.units quantity and its storage). Lowers to
     /// one store of the new type descriptor in the list header.
     ListRetag(Box<(Ty, Ty)>),
+    /// Compiler-private writes to a reserved, unpublished derived class row.
+    ReservedRow(Ty, ReservedRow),
     KeyViewToSet(Ty),
     SetIsSuperset(Ty),
     SetIsDisjoint(Ty),
@@ -621,6 +623,14 @@ impl Ty {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReservedRow {
+    Begin,
+    Put(usize),
+    Abort,
+    Publish,
+}
+
 impl CollectionOp {
     /// The `Bytes` method a cached byte access stands for: what it calls for
     /// an index outside the cached length, and what it becomes again when
@@ -677,6 +687,21 @@ impl CollectionOp {
                 vec![Ty::Ref(Arc::new(t.clone()), false)],
                 Ty::DictView(Arc::new(t.clone()), *values),
             ),
+            ReservedRow(list, action) => {
+                use crate::collection::ReservedRow as R;
+                let mut inputs = vec![Ty::Ref(Arc::new(list.clone()), true)];
+                match action {
+                    R::Put(i) => {
+                        let Ty::Class(c) = list.element().unwrap() else {
+                            unreachable!()
+                        };
+                        inputs.push(c.get().fields[*i].1.clone());
+                    }
+                    R::Abort | R::Publish => inputs.push(Ty::U64),
+                    _ => {}
+                }
+                (inputs, Ty::Unit)
+            }
             ListRetag(types) => (vec![types.0.clone()], types.1.clone()),
             KeyView(t) => {
                 let Ty::Dict(key, _) = t else { unreachable!() };
@@ -1436,6 +1461,7 @@ impl CollectionOp {
             Self::SetIsSubset(_) => opcode::SET_IS_SUBSET,
             Self::KeySetRelation(op) | Self::KeySetAlgebra(op) => op.opcode,
             Self::KeyView(_) | Self::DictView(..) => unreachable!("dictionary views lower inline"),
+            Self::ReservedRow(..) => crate::collection_opcodes::RESERVED_ROW,
             Self::ListRetag(..) => unreachable!("list retags lower inline"),
             Self::KeyViewToSet(_) => opcode::KEY_VIEW_TO_SET,
             Self::SetIsSuperset(_) => opcode::SET_IS_SUPERSET,

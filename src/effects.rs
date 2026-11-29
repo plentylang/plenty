@@ -200,6 +200,7 @@ impl CollectionOp {
             | SetIsSubset(_)
             | KeyView(_)
             | DictView(..)
+            | ReservedRow(..)
             | ListRetag(..)
             | KeyViewToSet(_)
             | KeySetRelation(..)

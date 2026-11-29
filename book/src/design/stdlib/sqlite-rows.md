@@ -36,7 +36,9 @@ retained allocator for growth. `next()` reads one independently owned row.
 After a column, schema or append failure, retry on the same reader to decode
 the unpublished row again, or call `skip_pending()` to discard it. Skipping
 does nothing if no row is pending. A fetch failure terminates the reader.
-After fetching a row, `collect_into` reserves space for one element before decoding any columns. A growth refusal therefore takes precedence over a column error on the same row. A later decode error can leave spare capacity, but never increases the list length. Errors retain the serial field path when available.
+After fetching a row, `collect_into` reserves space for one element before decoding any columns. A growth refusal therefore takes precedence over a column error on the same row. A later decode error can leave spare capacity, but never increases the list length.
+
+For an `@serial` class with an implicit constructor and 1–64 numeric, boolean, text, byte-buffer or optional fields of those types, the decoder writes each field into the reserved list slot. It tracks initialized fields even when the SQL columns arrive out of declaration order. It releases those fields on error or publishes the complete row on success. Explicit constructors, custom decoders and other row shapes still return a value for append. `next()` also returns an independent value. This placement changes where the row is built, not where a string or byte buffer allocates its payload. Errors retain the serial field path when available.
 
 Use scalar integer, real and text columns; booleans require integer 0 or 1.
 NULL maps to an optional field. This decoder currently uses ordinary column

@@ -454,6 +454,12 @@ impl<'a> Graph<'a> {
                         self.unknown = true;
                     }
                 }
+                Op::Collection(CollectionOp::ReservedRow(
+                    list,
+                    crate::collection::ReservedRow::Abort,
+                )) => {
+                    self.release(&list.element().expect("reserved list row"));
+                }
                 Op::Collection(collection) => {
                     if let Some(method) = collection.bytes_view_method() {
                         // byte_views::lower_bytes_view may emit a cold get/set call.

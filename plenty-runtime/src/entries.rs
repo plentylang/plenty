@@ -777,21 +777,36 @@ impl Entries {
         &mut self,
         init: impl FnOnce(*mut u8, Option<&allocator::Allocator>) -> Result<(), E>,
     ) -> Result<(), E> {
-        assert!(self.order.is_none() && self.value.is_none());
-        let index = self.len();
-        assert!(index < self.capacity());
-        let start = index * self.stride;
-        self.data.truncate(start);
-        self.removed = false;
-        // SAFETY: reservation covers the entire row. Initialize padding too:
-        // once published the buffer can expose its whole byte prefix.
-        unsafe {
-            let row = self.data.base().add(start);
-            row.write_bytes(0, self.stride);
-            init(row, self.allocator())?;
-        }
-        self.data.len = start + self.stride;
+        let row = self.begin_reserved();
+        init(row.cast(), self.allocator())?;
+        // SAFETY: the initializer transferred one complete value.
+        unsafe { self.publish_reserved() };
         Ok(())
+    }
+
+    /// Discard extracted scratch, then initialize the unpublished row,
+    /// including padding: the published byte prefix must be initialized.
+    pub(super) fn begin_reserved(&mut self) -> *mut u128 {
+        assert!(self.order.is_none() && self.value.is_none());
+        self.data.truncate(self.len() * self.stride);
+        self.removed = false;
+        let row = self.reserved_address();
+        unsafe { row.cast::<u8>().write_bytes(0, self.stride) };
+        row
+    }
+
+    /// Address only while the compiler holds the exclusive list loan and
+    /// performs no operation on it other than staged writes and publication.
+    pub(super) fn reserved_address(&self) -> *mut u128 {
+        assert!(self.order.is_none() && self.value.is_none() && !self.removed);
+        assert!(self.len() < self.capacity());
+        unsafe { self.data.base().add(self.data.len).cast() }
+    }
+    /// # Safety
+    /// The reserved bytes must contain a complete owned element.
+    pub(super) unsafe fn publish_reserved(&mut self) {
+        self.reserved_address();
+        self.data.len += self.stride;
     }
 
     /// Reservation belongs to the surrounding transactional operation.

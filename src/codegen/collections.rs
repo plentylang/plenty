@@ -892,6 +892,30 @@ impl Lowerer<'_, '_> {
         if self.lower_view(operation)? {
             return Ok(());
         }
+        if let CollectionOp::ReservedRow(list, action) = operation {
+            use crate::collection::ReservedRow as R;
+            let (inputs, _) = operation.signature();
+            let operand = if let Some(ty) = inputs.get(1) {
+                let value = self.pop_typed(ty.clone())?.0;
+                Some(self.pack(value, ty))
+            } else {
+                None
+            };
+            let reference = self.pop_typed(inputs[0].clone())?.0;
+            let collection = self.read_typed_reference(reference, list);
+            let mode = match action {
+                R::Begin => crate::collection_opcodes::ROW_BEGIN,
+                R::Publish => crate::collection_opcodes::ROW_PUBLISH,
+                R::Abort => crate::collection_opcodes::ROW_ABORT,
+                R::Put(i) => *i as i64,
+            };
+            let mode = self.bcx.ins().iconst(types::I64, mode);
+            let args: Vec<_> = [collection, mode].into_iter().chain(operand).collect();
+            self.collection_call(operation.opcode(), &args, None)?;
+            let unit = self.bcx.ins().iconst(types::I64, 0);
+            self.stack.push((unit, Ty::Unit));
+            return Ok(());
+        }
         if let CollectionOp::ListRetag(types) = operation {
             let (from, to) = &**types;
             // The rows already have the target layout; only the header's

@@ -42,6 +42,7 @@ pub(crate) mod allocator_owners;
 mod record_tests;
 #[cfg(test)]
 mod removal_tests;
+mod reserved_row;
 #[cfg(test)]
 mod set_hash_tests;
 #[cfg(plenty_runtime_sqlite)]
@@ -3606,7 +3607,7 @@ operation_entries! {
 #[cfg(plenty_runtime_sqlite)]
 operation_entries! {
     440 441 442 443 444 445 446 447 448 449 450 451 452 453 454 455 456 457 458 459
-    460 461 462 463 464 465 466 467 468 469 683 684 685
+    460 461 462 463 464 465 466 467 468 469 683 684 685 686
 }
 
 /// Read only the words the compiler initializes for this opcode. The fixed
@@ -3673,6 +3674,12 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
+        if op == RESERVED_ROW {
+            let [list, mode, value] = read_operands::<3>(op, args);
+            reserved_row::stage(&mut *(list as *mut Collection), mode as i64, value);
+            out.write(0);
+            return;
+        }
         if matches!(op, 300..350 | 440..500 | 683..=685) {
             let operands = read_operands::<4>(op, args);
             out.write(match op {

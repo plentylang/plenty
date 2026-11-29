@@ -87,6 +87,20 @@ pub class Projection:
     pub def next_element(self: &mut Projection) -> Result[bool, ReadError]:
         Err(self.reject(serial.Fault.Unrepresentable))
 
+# The compiler specializes these private helpers for implicit derived records.
+# Custom hooks and constructors keep their value-returning contract.
+def fill_reserved[T, E, D: serial.Decoder[E]](out: &mut list[T], source: &mut D, seen: &mut u64) -> Result[(), serial.SerialError[E]]:
+    Ok(())
+
+# No codec guard around the fallback append: only decode is a checked call.
+def append_or_move[T, E, D: serial.Decoder[E]](out: &mut list[T], source: &mut D) -> Result[(), serial.SerialError[E]]:
+    value = serial.decode[T, E, D](source)?
+    match out.append(value):
+        case Ok(_):
+            Ok(())
+        case Err(cause):
+            Err(serial.error(source.allocation(cause)))
+
 pub class Reader[T]:
     _source: Projection
     _pending: bool
@@ -126,12 +140,9 @@ pub class Reader[T]:
                     return Err(serial.error(ReadError.Allocation(cause)))
                 case Ok(_):
                     pass
-            value = self.decode()?
-            match out.append(value):
-                case Err(cause):
-                    return Err(serial.error(ReadError.Allocation(cause)))
-                case Ok(_):
-                    self._pending = False
+            self._source.current = -2
+            append_or_move[T, ReadError, Projection](out, &mut self._source)?
+            self._pending = False
         Ok(())
 
     pub def collect(self: Reader[T]) -> Result[list[T], serial.SerialError[ReadError]]:

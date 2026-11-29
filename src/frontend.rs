@@ -79,6 +79,7 @@ mod serial_stack;
 mod shared;
 mod slices;
 mod sorting;
+mod sqlite_rows;
 mod sum_methods;
 mod tail_calls;
 mod target;
@@ -2001,6 +2002,9 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
+                if let Some(action) = name.strip_prefix("$sqlite_reserved_") {
+                    return self.sqlite_reserved(action, types, args, &e.at, ops);
+                }
                 if allocator_storage::named(name) && !self.names.contains_key(name) {
                     return self.allocator_storage(name, types, args, &e.at, ops);
                 }

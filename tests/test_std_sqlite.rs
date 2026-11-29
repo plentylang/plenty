@@ -318,6 +318,69 @@ def main() -> ():
 }
 
 #[test]
+fn collect_into_places_derived_fields_in_the_reserved_row() {
+    let source = include_str!("fixtures/sqlite_direct_rows.plenty");
+    super::test_std_alloc::assert_stdout(
+        source,
+        "refused 5 std.db.sqlite.rows.ReadError.Column(std.db.sqlite.DbError.TypeMismatch(std.db.sqlite.ValueType.Integer))\nTrue 5\nlong text 1 [49] True\nlong text 2 [50] True\nlong text 3 [51] True\nlong text 4 [52] True\nlong text 5 [53] True\nlong text 7 [255, 0] True\n",
+    );
+    // Output alone also passes when building an entire temporary Picture.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sqlite_direct_rows.plenty");
+    let dump = plenty::dump_file(
+        &path,
+        None,
+        &Default::default(),
+        &plenty::DumpOptions {
+            standard_library: true,
+            stages: vec![plenty::DumpStage::Ops],
+            filter: None,
+        },
+    )
+    .unwrap();
+    let ops = &dump
+        .files
+        .iter()
+        .find(|(file, _)| file == "ops.txt")
+        .unwrap()
+        .1;
+    for operation in ["Put(0)", "Put(1)", "Put(2)", "Abort", "Publish"] {
+        assert!(
+            ops.contains(&format!("ReservedRow(List(Class(Picture)), {operation})")),
+            "{operation}"
+        );
+    }
+    assert!(!ops.contains("==== std.serial.decode[Picture,"));
+}
+
+#[test]
+fn collect_into_calls_explicit_initializer_and_applies_defaults() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+@serial
+class Row:
+    name: str
+    id: i64
+    def __init__(self: &mut Row, name: str, id: i64 = 41) -> ():
+        self.name = name
+        self.id = unchecked:
+            id + 1
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(4096)?
+    stmt = db.prepare("SELECT 'long text value' AS name")?
+    mut reader = rows.reader[Row](stmt)
+    mut out = list[Row].with_capacity(1)?
+    reader.collect_into(&mut out).unwrap()
+    print(out[0].name, out[0].id)?
+    Ok(())
+"#,
+        "long text value 42\n",
+    );
+}
+
+#[test]
 fn typed_rows_append_whole_rows_and_retry_before_skipping() {
     let source = r#"import std.db.sqlite as sql
 import std.db.sqlite.rows as rows

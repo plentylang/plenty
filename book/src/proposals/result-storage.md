@@ -51,7 +51,7 @@ release; it can outlive the reader. Selection does not imply that every
 field allocates, or that copying an existing handle relocates its payload.
 
 With an existing list, use `rows.collect_into(&mut people)?`. The list keeps
-its own storage policy for both growth and newly decoded field backing. No field-specific builder is needed. Reserve an unpublished slot before decoding; initialize fields there, tracking which ones need cleanup. Commit the length only after all fields succeed. This is a target design, not a claim that reservation alone initializes the row in place. This operation **appends**; it neither clears the list nor
+its own storage policy for both growth and newly decoded field backing. No field-specific builder is needed. Reserve an unpublished slot before decoding; initialize fields there, tracking which ones need cleanup. Commit the length only after all fields succeed. The [typed SQLite reader](../design/stdlib/sqlite-rows.md) implements this placement for supported implicit derived classes. Routing decoded field payloads through the destination allocator remains separate. This operation **appends**; it neither clears the list nor
 rebuilds existing rows. Reading one row at a time should use the same decoder
 without constructing a list. For a caller processing one photo at a time, a
 shipped `query.blob_append(column, &mut photo)` appends directly into a

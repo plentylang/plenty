@@ -29,7 +29,7 @@ A [checked decoder](../design/stdlib/serial.md) can now construct a non-inline S
 
 ### SQLite row reservation before decoding
 
-A [typed SQLite reader](../design/stdlib/sqlite-rows.md) reserves room in the destination before decoding. Growth refusal leaves the fetched row pending without running field decoders. The native runtime can write SQLite TEXT and BLOB into an unpublished row using the destination allocator. A runtime test reads columns in reverse declaration order: BLOB refusal on row six releases its TEXT, preserves five rows, and permits retry on the same statement row. The generated Plenty decoder still returns a temporary row; reserving capacity alone does not select its field backing.
+A [typed SQLite reader](../design/stdlib/sqlite-rows.md) reserves room in the destination before decoding. Growth refusal leaves the fetched row pending without running field decoders. The native runtime can write SQLite TEXT and BLOB into an unpublished row using the destination allocator. A runtime test reads columns in reverse declaration order: BLOB refusal on row six releases its TEXT, preserves five rows, and permits retry on the same statement row. The generated decoder now writes supported implicitly constructed classes directly into the list slot and rolls back just the initialized fields. Compiled tests cover reordered columns, an alias, an absent optional field, BLOB and Base64, retry and skip. The compiler dump verifies field placement instead of a whole-row decode. Field reads in the generated path still use ordinary backing.
 
 ### SQLite row publication retry
 
