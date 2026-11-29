@@ -76,6 +76,22 @@ foreign hosts must keep retained owners out of actor/arena invocations; the
 program-wide check does not certify separately compiled foreign code. Unused
 imports participate, including programs that use only `Layout`.
 
+### List destination facts
+
+`src/selected_lists.rs` answers whether a list type can have selected backing
+in the current compilation. `src/list_destination.rs` combines that answer
+with what an operation does: growing a list can reallocate its outer storage
+without relocating existing elements; a SQLite payload read can create a
+selected text or byte owner; aborting a partial row can release initialized
+fields regardless of the list's backing. Slot bookkeeping produces no payload.
+
+The worker checks use these facts to find possible provider calls and locks.
+They conservatively allow for callbacks throughout a selected row's placement
+sequence. The checked serializer instead budgets individual calls and bounds
+rollback by the row's field types. Neither analysis determines the other's
+verdict. Other collections, explicit allocator factories, and SQLite connection
+effects are outside this classification.
+
 ## Explicit selection and bootstrap
 
 An `Allocator` handle contains either a retained provider-state pointer or the

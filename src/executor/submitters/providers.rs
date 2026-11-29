@@ -10,6 +10,8 @@ use std::sync::Arc;
 pub(super) struct Callbacks {
     providers: Vec<Arc<AllocatorProvider>>,
     producers: HashSet<i64>,
+    row_text: bool,
+    row_bytes: bool,
     lists: crate::selected_lists::SelectedLists,
     targets: threading::CallableTargets,
 }
@@ -33,10 +35,16 @@ impl Callbacks {
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
                 }
-                if let Op::Collection(c @ C::ReservedRow(list, _)) = op
-                    && result.lists.contains(list)
+                if let Op::Collection(c) = op
+                    && let Some(payload) = result
+                        .lists
+                        .destination(c)
+                        .and_then(|d| d.selected_payload())
                 {
-                    result.producers.insert(c.opcode());
+                    match payload {
+                        crate::list_destination::Payload::Text => result.row_text = true,
+                        crate::list_destination::Payload::Bytes => result.row_bytes = true,
+                    }
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
                     result.producers.insert(code);
@@ -90,12 +98,12 @@ impl Callbacks {
                     || has(ALLOCATOR_TEXT_STRIP)
                     || has(ALLOCATOR_TEXT_CASE)
                     || has(ALLOCATOR_TEXT_QUOTE)
-                    || has(SQLITE_ROW_TEXT)
+                    || self.row_text
                     || has(ALLOCATOR_SQLITE_TEXT)
                     || has(ALLOCATOR_FIELD_REPR)
                     || split
             }
-            Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || has(SQLITE_ROW_BYTES),
+            Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
             Ty::List(_) => self.lists.contains(ty),
             Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
@@ -148,23 +156,25 @@ impl Callbacks {
                 types.push(t.clone());
             }
             if let Op::Collection(op) = op {
-                let growth = match op {
-                    C::ListSortBy(sort) => sort.selected_workspace,
-                    C::ReservedRow(t, _) => self.selected(t),
-                    C::TryReserve(t)
-                    | C::TryInsert(t)
-                    | C::TryExtend(t)
-                    | C::ListTryInsert(t)
-                    | C::SetTryUpdate(t)
-                    | C::DictTryUpdate(t)
-                    | C::DictGetOrInsert(t)
-                    | C::DictLazyFinish(t) => self.selected(t),
-                    C::Clist(
-                        crate::clist::ClistOp::Reserve(_) | crate::clist::ClistOp::Append(_),
-                    ) => self.producers.contains(&ALLOCATOR_CLIST_SLICE),
-                    C::Bytes(b) => b.may_grow() && self.selected(&Ty::ByteStorage),
-                    C::Net(crate::net::NetOp::ReceiveFrom) => self.selected(&Ty::ByteStorage),
-                    _ => false,
+                let growth = if let Some(dest) = self.lists.destination(op) {
+                    // Keep the conservative worker edge for every selected slot operation.
+                    dest.may_be_selected
+                } else {
+                    match op {
+                        C::ListSortBy(sort) => sort.selected_workspace,
+                        C::TryReserve(t)
+                        | C::TryInsert(t)
+                        | C::SetTryUpdate(t)
+                        | C::DictTryUpdate(t)
+                        | C::DictGetOrInsert(t)
+                        | C::DictLazyFinish(t) => self.selected(t),
+                        C::Clist(
+                            crate::clist::ClistOp::Reserve(_) | crate::clist::ClistOp::Append(_),
+                        ) => self.producers.contains(&ALLOCATOR_CLIST_SLICE),
+                        C::Bytes(b) => b.may_grow() && self.selected(&Ty::ByteStorage),
+                        C::Net(crate::net::NetOp::ReceiveFrom) => self.selected(&Ty::ByteStorage),
+                        _ => false,
+                    }
                 };
                 alloc |= growth;
                 release |= growth;
