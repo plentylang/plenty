@@ -943,7 +943,7 @@ fn object_module(
         &protected,
         &box_releasers,
         runtime.provider_effects,
-        providers.is_empty(),
+        &providers,
     );
     let runtime = runtime;
     // `bodies` is in declaration order, as `FuncId`s are. The map's own order

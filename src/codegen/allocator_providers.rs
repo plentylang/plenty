@@ -12,10 +12,14 @@ pub(super) fn name(provider: &AllocatorProvider, allocate: bool) -> String {
         }
     )
 }
+pub(super) fn native_arguments(allocate: bool) -> usize {
+    if allocate { 4 } else { 2 }
+}
+
 fn signature(mut sig: Signature, allocate: bool) -> Signature {
     sig.params.extend(std::iter::repeat_n(
         AbiParam::new(PTR_TY),
-        if allocate { 4 } else { 2 },
+        native_arguments(allocate),
     ));
     if allocate {
         sig.returns.push(AbiParam::new(types::I64));
