@@ -114,8 +114,7 @@ are not one atomic snapshot. Limits are named optional arguments.
 | `process_ids()` | sorted `list[u32]` | numeric directory entries | `max_entries=65536` |
 | `process(pid: u32)` | `Process` | `PID/status` | `max_bytes=65536` |
 
-The generated [signature index](signatures.md#stdsystem) lists every public
-record field. For example:
+Read the total and available memory from the returned `Memory` record.
 
 ```text
 source = std.system.local()?

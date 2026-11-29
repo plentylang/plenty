@@ -143,8 +143,8 @@ when it intentionally copies a substring, retain visible fallibility. Read-only
 uses should use the view directly.
 
 Update the Text and slice references, ownership/returned-reference rules,
-architecture, FFI and formatting guidance, cheat sheet, Plenty skill, generated
-stdlib signature index, and affected tutorial/application examples in the
+architecture, FFI and formatting guidance, cheat sheet, Plenty skill, standard
+library module pages, and affected tutorial/application examples in the
 implementation PRs. Revisit examples that currently allocate a slice just to
 pass it to a reader. Keep simplified teaching examples deliberate. Record only
 actually shipped scope in completed-work records and narrow B12/B11 accordingly.

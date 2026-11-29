@@ -232,9 +232,9 @@ before targeted updates.
   `args`, `input`, `read_text`, `write_text`, `open`, `write_stderr`, and the
   types `list`, `dict`, `set`, `str`, `Option`, `Result`, `Box`. Their
   contracts are in [builtins](../../../../book/src/design/facilities/01-builtins/index.md) and [I/O](../../../../book/src/design/facilities/02-io/index.md).
-- Standard modules (`import std.json`, `from std.math import max`): search
-  [the signature index](../../../../book/src/design/stdlib/signatures.md) for a name or return type, then read
-  that module's page under `std/` for errors, ownership, and limits.
+- For standard modules such as `std.json` or `std.math`, use the
+  [module catalogue](../../../../book/src/design/stdlib/index.md) to find the API reference.
+  Read the module’s contracts for errors, ownership, and limits.
 - Signatures show ownership: `&T` borrows, `&mut T` borrows exclusively, a
   bare `T` takes ownership. A `Result[..., E]` names exactly the errors a
   caller must handle or propagate.

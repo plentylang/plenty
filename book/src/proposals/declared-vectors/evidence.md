@@ -60,7 +60,7 @@ source audit at `caf7c247` identifies:
 | `src/codegen/fixed_state.rs` | Existing automatic scalar-pair representation, to retain for plain code. |
 | `src/record.rs`, `src/op.rs` | Slot/record width, field offsets, ownership and type facts; candidate compact payload cannot be assumed from register shape. |
 | `src/frontend/clists.rs`, `plenty-runtime/src/aggregates.rs` | Primitive-column admission and storage/row operations; a vector field is an explicit new layout case. |
-| `stdlib/std/simd.plenty`, `book/src/design/stdlib/signatures.md` | Existing public lane naming, borrowed inputs, ordered reduction and scalar behavior. |
+| `stdlib/std/simd.plenty`, [SIMD reference](../../design/stdlib/simd.md) | Existing public lane naming, borrowed inputs, ordered reduction and scalar behavior. |
 
 Recheck this historical source audit against the prototype's pinned revision;
 B83 has since shipped. Do not copy unmerged experiments into a feature or modify backend forks
@@ -131,7 +131,7 @@ does not improve a meaningful source case.
 Before handoff, perform self-review/fix cycles with focused tests until there
 are no blockers; only then run the final full `just test` suite. The feature PR
 also needs Clippy, formatting and complete docs CI. Update the std reference,
-signature index, layout/collection references and a runnable tutorial lesson
+layout/collection references and a runnable tutorial lesson
 alongside implementation, with a before/after n-body example grounded in the
 new measurements. Teach when to use vectors, their alignment/padding and
 component-access costs, and when ordinary fields are preferable. No tutorial

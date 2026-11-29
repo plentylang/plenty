@@ -170,7 +170,7 @@ generics or another integer type. Embedded std source can append
 `NonNegative[i64]`. The decimal non-negative bound is metadata on its
 `TypeRef`; resolved types, layout, equality and callable signatures are
 unchanged. The marker is rejected in user declarations and is hidden in public
-editor signatures and the generated std signature index.
+editor signatures.
 
 Direct function, method and generated class-constructor calls check their
 supplied arguments before named/default wrappers replace expressions with local

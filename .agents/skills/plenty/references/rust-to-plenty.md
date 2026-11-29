@@ -1,6 +1,8 @@
 # Rust to Plenty
 
-Read the skill's cheat sheet and signature index before writing the port.
+Check Plenty syntax in the
+[cheat sheet](../../../../book/src/design/examples/cheatsheet.md) and look up library calls
+in the [standard library reference](../../../../book/src/design/stdlib/index.md).
 Both languages track moves and borrows, but Rust syntax, traits, lifetimes and
 library methods do not transfer mechanically.
 

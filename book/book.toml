@@ -17,6 +17,7 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"design/stdlib/signatures.html" = "index.html#modules"
 "proposals/fluent-iterators.html" = "completed/fluent-iterators.html"
 "proposals/typestate-response-experiment.html" = "completed/typestate-response-experiment.html"
 "proposals/flat-class-layout.html" = "completed/flat-class-layout.html"

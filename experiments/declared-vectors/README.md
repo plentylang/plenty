@@ -48,8 +48,7 @@ credited to SIMD.
 
 Vec4, general dynamic collection transfer, nested `clist` layout, domain-specific
 checked APIs, backend integration and runtime ISA selection are outside this
-bounded stage. No public signatures are proposed here, so a `std` signature
-conformance report or generated signature-index change is not applicable.
+bounded stage. This experiment proposes no public signatures.
 
 ## Reproduce
 

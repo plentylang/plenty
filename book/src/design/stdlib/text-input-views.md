@@ -24,8 +24,7 @@ def main() -> Result[(), IoError | AllocError | std.net.NetError]:
 ## Runtime-backed readers
 
 These inputs accept `&strview`; other parameter types and result types retain
-their existing contracts. The [signature index](signatures.md) lists the full
-declarations.
+their existing contracts.
 
 | Module | Text inputs |
 | --- | --- |
@@ -65,8 +64,7 @@ The inventory covers 196 public declarations: 120 Plenty-level declarations,
 (`from_text` and `matches_text`) accept text views. The other 25 declarations
 preserve ordinary string references: two MIME getters, three serial protocol
 helpers, nine JSON protocol callbacks, four TOML protocol callbacks, and seven
-whole-handle retention APIs. The generated [signature index](signatures.md) is
-authoritative.
+whole-handle retention APIs.
 
 The seven retention declarations are `std.http.client.request`, `Client.get`,
 `std.http.cookie.set_cookie`, `removal`, `std.regex.compile`,

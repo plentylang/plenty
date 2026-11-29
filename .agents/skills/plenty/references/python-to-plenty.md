@@ -1,6 +1,8 @@
 # Python to Plenty
 
-Read the skill's cheat sheet and signature index before writing the port.
+Check Plenty syntax in the
+[cheat sheet](../../../../book/src/design/examples/cheatsheet.md) and look up library calls
+in the [standard library reference](../../../../book/src/design/stdlib/index.md).
 Similar indentation does not imply the same types, ownership or failure model.
 
 ## A practical sequence

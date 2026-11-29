@@ -121,8 +121,7 @@ The session API should be useful to custom event loops and tests, not a public
 hook exposed solely so another std module can compile. Its module reference
 must document progress, ownership, allocation, errors and limits. Check exact
 signatures against [stdlib conventions](../design/stdlib/conventions.md) before
-implementation; regenerate the signature index only when public declarations
-actually change.
+implementation.
 
 An initial API can favor owned events and copying into caller-owned output
 buffers. This is easier to specify under current borrowing and actor rules than

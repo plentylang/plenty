@@ -1,8 +1,9 @@
 # C to Plenty
 
 Start with the algorithm's defined input domain and observable behavior.
-Translate the data model before translating statements. Use the skill's cheat
-sheet and signature index to verify Plenty APIs.
+Translate the data model before translating statements. Check Plenty syntax in the
+[cheat sheet](../../../../book/src/design/examples/cheatsheet.md) and look up library calls
+in the [standard library reference](../../../../book/src/design/stdlib/index.md).
 
 ## A practical sequence
 

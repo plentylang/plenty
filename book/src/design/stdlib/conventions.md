@@ -1,9 +1,9 @@
 # Standard library conventions
 
 These are the rules public `std` APIs follow. A new module, function, or method
-follows them; a change that breaks one explains why on its module page. Each
-rule records the majority or most recent practice in the
-[signature index](signatures.md). Where existing modules differ, the rule says
+follows them; a change that breaks one explains why on its module page. These
+rules reflect the prevailing or most recent practice across the
+[standard library](index.md#modules). Where existing modules differ, the rule says
 so and names the issue or [backlog](../../backlog.md) item that tracks the
 difference; those modules are not examples to copy.
 
@@ -17,8 +17,7 @@ standard library.
   reason, such as substantial complexity (SQLite, Polars) or specialist
   security requirements (cryptography). The wrapper keeps the same
   allocation-failure and error contracts as Plenty code.
-- Everything declared `pub` is public API: it appears in the signature index
-  and is documented on the module page. Helpers stay private.
+- Document every `pub` declaration on its module page. Helpers stay private.
 - Native hooks are std-only compiler intrinsics, not methods or functions
   of a std module. A std module calls the intrinsic (`__crypto_update`,
   `__compress_new`) with `&[u8]` views for inputs and `&mut Bytes` output

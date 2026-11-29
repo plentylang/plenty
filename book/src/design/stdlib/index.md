@@ -115,8 +115,6 @@ the [prelude](../language/02-source/names.md) and are specified under
 | [`std.uuid`](uuid.md) | UUID values, canonical text and network bytes, random v4 and timestamp-prefixed v7 generation | `ParseError`, `BytesError`, `SecretsError`, `RangeError` |
 | [`std.xml`](xml.md) | Bounded UTF-8 XML event readers and validating stream writers, without DTDs or external entities | `XmlError` |
 
-The generated [signature index](signatures.md) lists every public declaration
-of every module on one page.
 [Standard library conventions](conventions.md) states the naming, error,
 parameter and type rules public modules follow, and where modules still differ.
 
@@ -177,12 +175,12 @@ how the sources ship with the compiler.
 
 ## Reading a module page
 
-Each module page gives every public function's signature and states:
+Each module page gives the signatures of its public functions and explains
 
 - whether it returns a plain value or a `Result`, and which error variants it
-  reports;
-- whether it borrows or consumes its arguments;
-- whether it allocates;
+  reports,
+- whether it borrows or consumes its arguments,
+- whether it allocates, and
 - the limits that differ from the Python module of the same name.
 
 Recoverable failures use typed errors: `std.math` defines `MathError`, while
@@ -192,8 +190,9 @@ The filesystem walker adds `WalkError` to retain attempted paths and operations.
 [`Failure`](../language/08-errors/01-sums-and-propagation.md).
 [`std.error`](error.md) states the conventions modules follow for typed causes,
 native codes, and allocation failure. Module functions accept
-[named arguments and defaults](../language/06-functions/01-signatures-and-calls.md);
-the [signature index](signatures.md) shows each default.
+[named arguments and defaults](../language/06-functions/01-signatures-and-calls.md).
+For the exact declaration, including defaults, hover over a function in an
+editor using the [Plenty language server](../toolchain/01-building/language-server.md).
 
 ## Acknowledgements
 

@@ -4,7 +4,7 @@ A compact summary of everyday Plenty, for readers who already know Python. Every
 program on this page runs as a test, so the forms shown are current. Each
 section links to the reference, which remains authoritative. The
 [tutorial](../../tutorial/index.md) teaches the same material in order, and the
-[signature index](../stdlib/signatures.md) lists the standard library.
+[standard library catalogue](../stdlib/index.md#modules) links to each module’s reference.
 
 Builds optimize by default. Use `plenty --fast-compile FILE`,
 `plenty script --fast-compile FILE`, or `plenty run --fast-compile` for shorter

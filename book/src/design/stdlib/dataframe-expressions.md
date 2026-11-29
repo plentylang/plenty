@@ -128,5 +128,4 @@ cumulative sums or ranking methods. Sorting a query does not turn `sum().over`
 into a running sum: it still sees the entire partition. Floating reductions
 retain the existing native rounding/order caveats.
 
-See [the runnable lesson](../../tutorial/special-purpose/dataframe-expressions.md)
-and [exact signatures](signatures.md#stddataframe).
+See [the runnable lesson](../../tutorial/special-purpose/dataframe-expressions.md).

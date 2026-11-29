@@ -88,7 +88,7 @@ Top-level names were rejected:
   `std.signal` is Unix signal handling, and `std.special` says nothing about
   numerics.
 - One prefix makes the family easy to find in the
-  [signature index](../design/stdlib/signatures.md) and keeps shared types
+  [module catalogue](../design/stdlib/index.md#modules) and keeps shared types
   (tolerances, result records) in one parent module.
 - `std` already has this shape: `std.cache.lru` and `std.sketch.xor` sit
   under parent modules.

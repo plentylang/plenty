@@ -12,12 +12,10 @@ this skill only says how to apply it. Do not restate rules from memory.
 
 - New or changed code: `git diff main -- stdlib/std` in the task worktree,
   keeping only `pub` declarations.
-- Existing module: its section of `book/src/design/stdlib/signatures.md`; the
-  `## Modules` list gives each section's line range.
-
-The index is generated. After changing `pub` declarations, regenerate it with
-`UPDATE_STDLIB_INDEX=1 cargo test --locked --test integration test_stdlib_index::`
-and review its diff too.
+- For an existing module, find its reference in the
+  [module catalogue](../../../book/src/design/stdlib/index.md). Check the public
+  declarations in its `.plenty` or `.plentyi` source under `stdlib/std/`.
+  The reference also documents compiler-provided operations.
 
 ## 2. Check each section of the page
 
@@ -26,10 +24,11 @@ rule it meets or breaks. Compare with siblings before deciding a name is
 new: an operation that already exists elsewhere in `std` uses the same name,
 parameter order and error shape.
 
-Mechanical checks (run from the worktree root; `S=book/src/design/stdlib/signatures.md`,
-or point them at the changed `.plenty` files):
+Run these searches from the worktree root. Set `S` to the module source under review,
+or use the directory to compare related declarations across the standard library.
 
 ```sh
+S=stdlib/std
 rg -n 'timeout_ms|_ms:|milliseconds: i64|seconds: i64|leeway' $S        # raw time units
 rg -n 'deadline: &Deadline' $S | rg -v 'CancellationToken'               # deadline without a token
 rg -n 'bounds: &' $S                                                     # limits parameter spelling
@@ -47,7 +46,7 @@ rg -n 'def (watch|register)\(' $S                                        # readi
 A hit is a candidate, not a finding: check it against the page, including
 its listed exceptions.
 
-## 3. Check what the index cannot show
+## 3. Verify implementation and documentation contracts
 
 - Ownership on failure: an operation that consumes a value and can fail
   before using it returns the value in its error.

@@ -91,5 +91,4 @@ resolves schemas and does not eagerly collect the datasets.
 Rebuild the [optional engine](dataframe-engine.md) to obtain its
 `asof_join` feature. Ordinary programs still do not link Polars.
 
-See the [sensor lookup example](../../tutorial/special-purpose/dataframe-asof.md)
-and [signature index](signatures.md#stddataframe).
+See the [sensor lookup example](../../tutorial/special-purpose/dataframe-asof.md).

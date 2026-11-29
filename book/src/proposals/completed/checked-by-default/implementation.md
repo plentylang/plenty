@@ -77,7 +77,7 @@ record MAX valid and explicit flushing of already-finished bytes available.
 The reviewed numerical checkpoint preserves complex powers at `i64.MIN`, matrix
 shape/index invariants and statistical capacity causes. Ordinary integer SIMD
 arithmetic returns lane-typed overflow results; explicit wrapping and IEEE float
-APIs remain unchanged. The SIMD tutorial and generated declarations match.
+APIs remain unchanged. The SIMD tutorial documents those results.
 Observation-only logger, server-report and actor statistics saturate at their
 existing maximum, following the user's explicit policy; semantic progress stays
 exact and fallible. Server output and unread extents preflight before delivery
@@ -423,8 +423,8 @@ checked-block lifetime or private callback effect crosses those boundaries.
 
 These are implementation and execution-contract questions. Changing
 user-function lowering alone does not make all library arithmetic recoverable.
-Any public std signature changes need a std-conventions review and regenerated
-signature index as part of implementation.
+Changes to public std signatures need a std-conventions review and updates to
+the affected module pages.
 
 ## Coordinated repository changes and teaching
 
@@ -483,6 +483,6 @@ abandoned. Preserve its lesson: use plain values between operators and a shared
 failure exit, rather than reviving per-operator wrapping and unwrapping.
 
 Adoption also requires updated executable tutorial/reference examples, updated
-arithmetic and trap documentation, the std signature index, the full relevant
+arithmetic and trap documentation, the full relevant
 compiler/runtime tests and the complete docs CI checks. The proposal itself
 changes none of those implemented contracts.
