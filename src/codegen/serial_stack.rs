@@ -182,6 +182,11 @@ impl Budgets {
                 if failure && (edge.guarded || self.protected.contains(&edge.callee)) {
                     return None;
                 }
+                // An explicit out-of-line call needs the callee's native frame
+                // even when other sites inline it.
+                if edge.out_of_line && !matches!(self.frames.get(&edge.callee), Some(Some(_))) {
+                    return None;
+                }
                 if !edge.guarded {
                     children = children.max(self.segment(edge.callee, active, memo, failure)?);
                 }
@@ -240,6 +245,7 @@ impl Budgets {
 struct Edge {
     callee: FuncId,
     guarded: bool,
+    out_of_line: bool,
 }
 
 impl Edge {
@@ -247,6 +253,7 @@ impl Edge {
         Self {
             callee,
             guarded: false,
+            out_of_line: false,
         }
     }
 }
@@ -286,6 +293,10 @@ impl<'a> Graph<'a> {
     }
 
     fn call(&mut self, name: &str, guarded: bool) {
+        self.call_with_frame(name, guarded, false);
+    }
+
+    fn call_with_frame(&mut self, name: &str, guarded: bool, out_of_line: bool) {
         let Some(target) = self.functions.get(name) else {
             self.unknown = true;
             return;
@@ -293,6 +304,7 @@ impl<'a> Graph<'a> {
         self.edges.push(Edge {
             callee: target.id,
             guarded,
+            out_of_line,
         });
         self.arguments = self
             .arguments
@@ -443,6 +455,10 @@ impl<'a> Graph<'a> {
                     }
                 }
                 Op::Collection(collection) => {
+                    if let Some(method) = collection.bytes_view_method() {
+                        // byte_views::lower_bytes_view may emit a cold get/set call.
+                        self.call_with_frame(&method, false, true);
+                    }
                     // A loan keeps the owner alive, but doesn't bound calls made
                     // by its allocator. recvfrom reserves its sender-address buffer.
                     let grows_bytes = matches!(collection, CollectionOp::Bytes(op) if op.may_grow())
@@ -633,6 +649,7 @@ mod tests {
                 vec![Edge {
                     callee: a,
                     guarded: true,
+                    out_of_line: false,
                 }],
             ),
         ]);
@@ -748,6 +765,79 @@ mod tests {
         assert!(Graph::checked_call(&check, &wrong_rejection).is_none());
     }
 
+    fn test_function(id: FuncId, signature: Arc<FnSig>) -> UserFn {
+        UserFn {
+            inline: None,
+            inline_body: None,
+            inline_native_calls: false,
+            column_predicate: None,
+            standard_library: false,
+            drop_callback: None,
+            generator: None,
+            resume: None,
+            frame_mask: None,
+            id,
+            sig: signature,
+            locals: Arc::from([]),
+            source: None,
+            preserves_caller: false,
+            reads_no_caller: false,
+            names_caller_in_sites: false,
+        }
+    }
+
+    #[test]
+    fn byte_view_fallback_requires_its_out_of_line_frame() {
+        let bytes = Ty::Class(
+            Arc::new(crate::nominal::Types::default()).class(crate::frontend::BYTES_CLASS),
+        );
+        for (op, method) in [
+            (CollectionOp::BytesGetView(bytes.clone()), "get"),
+            (CollectionOp::BytesSetView(bytes.clone()), "set"),
+        ] {
+            let caller = FuncId::from_u32(0);
+            let callee = FuncId::from_u32(1);
+            let (mut inputs, output) = op.signature();
+            inputs.truncate(inputs.len() - 2); // cached length and rows aren't method arguments
+            let signature = Arc::new(FnSig {
+                inputs: inputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| (i.to_string(), t))
+                    .collect(),
+                outputs: vec![output],
+            });
+            let functions = HashMap::from_iter([(
+                crate::record::method(crate::frontend::BYTES_CLASS, method),
+                test_function(callee, signature),
+            )]);
+            let targets = HashMap::default();
+            let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
+            graph.body(&[Op::Collection(op)]);
+            assert!(!graph.unknown);
+            let mut budgets = Budgets::default();
+            budgets
+                .calls
+                .extend([(caller, graph.edges), (callee, vec![])]);
+            budgets
+                .tail_arguments
+                .extend([(caller, 16 * graph.arguments), (callee, 0)]);
+            budgets.frames.insert(caller, Some(64));
+            budgets.inlined.insert(callee);
+            let budget = |b: &Budgets| {
+                b.segment(
+                    caller,
+                    &mut HashSet::default(),
+                    &mut HashMap::default(),
+                    true,
+                )
+            };
+            assert_eq!(budget(&budgets), None);
+            budgets.frames.insert(callee, Some(96));
+            assert_eq!(budget(&budgets), Some(64 + 16 * graph.arguments + 96));
+        }
+    }
+
     #[test]
     fn widened_call_budget_includes_the_hidden_inline_result_argument() {
         let signature = Arc::new(FnSig {
@@ -759,24 +849,7 @@ mod tests {
         assert_eq!(native_arguments, 8);
         let functions = HashMap::from_iter([(
             "callee".into(),
-            UserFn {
-                inline: None,
-                inline_body: None,
-                inline_native_calls: false,
-                column_predicate: None,
-                standard_library: false,
-                drop_callback: None,
-                generator: None,
-                resume: None,
-                frame_mask: None,
-                id: FuncId::from_u32(0),
-                sig: signature,
-                locals: Arc::from([]),
-                source: None,
-                preserves_caller: false,
-                reads_no_caller: false,
-                names_caller_in_sites: false,
-            },
+            test_function(FuncId::from_u32(0), signature),
         )]);
         let targets = HashMap::default();
         let mut graph = Graph::new(&functions, &[], &targets, ProviderEffects::default());
