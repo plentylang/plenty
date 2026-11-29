@@ -2,8 +2,7 @@
 
 Use this guide when porting an application, designing a package, or evaluating
 feedback that a capability is missing. The [module catalogue](../../../../book/src/design/stdlib/index.md)
-is the starting point; the [signature index](../../../../book/src/design/stdlib/signatures.md)
-and linked module references own the current API contracts.
+summarizes each module’s purpose and links to its API reference.
 
 ## Start from the task
 
@@ -26,8 +25,8 @@ those with the feature's reference: installed release behavior and checkout
 behavior can differ. A proposal describes a design, not a shipped capability.
 Do not diagnose a historical agent's mistake from today's skill alone.
 
-Search the catalogue by task, then the signature index by related terms, error
-or return types. Check submodules and aliases: finding no `std.toml.dumps`
+Search the catalogue by task, then search the module references for related names,
+error types, or return types. Check submodules and aliases: finding no `std.toml.dumps`
 does not rule out `encode_text`; `std.fs.dirs` and `std.http.body` are separate
 modules. Read the linked ownership, allocation, limits and worker contracts.
 

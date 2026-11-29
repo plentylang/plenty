@@ -29,9 +29,8 @@ class AreaOfTests(unittest.TestCase):
         for path, expected in cases.items():
             self.assertEqual(areas.area_of(path), expected, path)
 
-    def test_generated_vendored_history_and_data_are_skipped(self):
+    def test_vendored_history_and_data_are_skipped(self):
         for path in (
-            "book/src/design/stdlib/signatures.md",
             "plenty-runtime/vendor/ring-0.17.14/src/lib.rs",
             "book/src/proposals/completed/dicts.md",
             "examples/sales_report/data/sales.csv",

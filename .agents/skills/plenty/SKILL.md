@@ -26,12 +26,11 @@ is in `target/optimized/` by default or `target/fast-compile/` with that flag.
 
 ## Workflow
 
-1. Before writing code, read [the cheat sheet](../../../book/src/design/examples/cheatsheet.md) and, for
-   any `std` call, find its signature in
-   [the signature index](../../../book/src/design/stdlib/signatures.md). Never guess an API: search
-   the index for the name, then read the module page it links for ownership,
-   allocation, and error contracts. Its Modules list gives links and line ranges
-   for reading one module at a time.
+1. Before writing code, read [the cheat sheet](../../../book/src/design/examples/cheatsheet.md).
+   For a `std` call, find the module in the [standard library catalogue](../../../book/src/design/stdlib/index.md)
+   and check its reference for arguments, ownership, allocation, and errors.
+   Use [editor hover](../../../book/src/design/toolchain/01-building/language-server.md#features)
+   on a function name to see its full declaration.
 2. Write the program. Executable statements belong in a function; a bare
    top-level statement is an error.
 3. Type-check: `plenty --check FILE` for one file, or `plenty check` inside a
@@ -350,7 +349,6 @@ See [errors](references/errors.md), [ownership](references/ownership.md), and
 | Page | Use |
 |---|---|
 | [Cheat sheet](../../../book/src/design/examples/cheatsheet.md) | Every everyday form, with the Python habits Plenty rejects |
-| [Signature index](../../../book/src/design/stdlib/signatures.md) | Every public `std` declaration, one line each |
 | [Standard library](../../../book/src/design/stdlib/index.md) | Module table; one page per module |
 | [Language reference](../../../book/src/design/language/index.md) | Types, control flow, generics, ownership and arithmetic contracts |
 | [Builtins](../../../book/src/design/facilities/01-builtins/index.md) | Prelude text, numbers, and collections |

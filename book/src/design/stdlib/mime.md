@@ -3,8 +3,7 @@
 `import std.mime` parses, builds, formats and compares media types such as
 `text/html; charset=utf-8`, and maps file extensions to a `Content-Type`.
 The module is checked Plenty in `stdlib/std/mime.plenty` and links no native
-code. [`std.http.files`](http-files.md) uses its extension table. The
-[signature index](signatures.md#stdmime) lists the complete API.
+code. [`std.http.files`](http-files.md) uses its extension table.
 
 ```plenty
 import std.mime

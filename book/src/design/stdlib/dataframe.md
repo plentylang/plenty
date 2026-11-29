@@ -69,7 +69,6 @@ interchange, parsing, formatting and calendar expressions.
 ## Expression plans
 
 Every operation below returns a `Result[..., DataFrameError]`.
-The [signature index](signatures.md#stddataframe) gives exact declarations.
 
 | Operation | Result value |
 |---|---|

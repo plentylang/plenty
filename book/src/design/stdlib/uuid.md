@@ -4,8 +4,7 @@ UUID values for records, requests and files, with random v4 and timestamp-prefix
 v7 generation. The implementation is checked Plenty using
 [`std.bytes`](bytes.md), [`std.secrets`](secrets.md) and [`std.time`](time.md).
 No extra native library is linked. Start with the
-[tutorial](../../tutorial/07-modules/20-standard-uuid.md); the
-[signature index](signatures.md#stduuid) lists the complete API.
+[tutorial](../../tutorial/07-modules/20-standard-uuid.md).
 
 ```plenty
 import std.bytes

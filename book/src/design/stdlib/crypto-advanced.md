@@ -9,7 +9,6 @@ Ed25519, ephemeral X25519, and HKDF-SHA256 over [`Bytes`](bytes.md).
 
 All functions return `Result[_, AdvancedError]`. This error is separate from
 `CryptoError`, which describes the digest/HMAC API. See the
-[signature index](signatures.md#stdcrypto) for complete declarations and the
 [encryption tutorial](../../tutorial/07-modules/11a-standard-encryption.md)
 for runnable examples.
 

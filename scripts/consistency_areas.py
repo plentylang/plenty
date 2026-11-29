@@ -40,8 +40,6 @@ EXCLUDED = (
     "plenty-runtime/native/",
     "fuzz/",
     ".github/",
-    # Generated from the std sources by tests/test_stdlib_index.rs; fix the source.
-    "book/src/design/stdlib/signatures.md",
 )
 DEFAULT_BUDGET = 400_000
 DEFAULT_MAX_HITS = 80

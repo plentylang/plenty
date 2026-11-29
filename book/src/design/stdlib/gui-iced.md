@@ -3,7 +3,7 @@
 Import `std.gui.retained.iced as iced` for a bounded retained-mode tree. See
 [GUI source builds](gui-build.md) for setup and the counter package. Plenty
 owns the model and event policy; iced supplies the window, layout, font
-handling, event loop and software renderer. See the [signatures](signatures.md#stdguiretainediced).
+handling, event loop and software renderer.
 
 ## Widgets and layout
 

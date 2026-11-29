@@ -80,8 +80,7 @@ the docs CI commands after documentation edits.
 |---|---|
 | `book/src/design/` | Language reference: current behavior, limits, architecture |
 | `book/src/design/toolchain/02-architecture/support.md` | What works today |
-| `book/src/design/stdlib/` | Standard library reference: one page per `std` module |
-| `book/src/design/stdlib/signatures.md` | Generated index of every public `std` signature; search it before guessing an API |
+| [Standard library](book/src/design/stdlib/index.md) | Module catalogue linking to the API reference for each module |
 | `book/src/design/stdlib/conventions.md` | Rules for public `std` APIs and known deviations; check new APIs with the [std-conventions skill](.agents/skills/std-conventions/SKILL.md) |
 | `book/src/tutorial/` | Learn Plenty: runnable lessons, checked by tests |
 | `book/src/design/examples/cheatsheet.md` | Syntax cheat sheet: read before writing Plenty |
@@ -179,8 +178,10 @@ until test -n "$(git -C "$PLENTY_MAIN_WORKTREE" log -1 --fixed-strings \
 
 Before writing Plenty, read the executable
 [syntax cheat sheet](book/src/design/examples/cheatsheet.md); it lists the
-Python habits the compiler rejects. Check standard library APIs in the generated
-[signature index](book/src/design/stdlib/signatures.md). Executable statements belong in `main`; a bare top-level snippet is not a program.
+Python habits the compiler rejects. Find the module in the
+[standard library catalogue](book/src/design/stdlib/index.md) and read its API
+reference. Search `stdlib/std/` for the exact source declaration when needed.
+Place executable statements in `main`.
 For probes involving printing or allocation, use a fallible entry point:
 
 ```text

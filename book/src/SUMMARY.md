@@ -403,7 +403,6 @@
             - [Unloadable shared libraries](design/facilities/04-interop/unloading.md)
             - [Trusted loading primitives](design/facilities/04-interop/loading-primitives.md)
     - [Standard library](design/stdlib/index.md)
-        - [Signature index](design/stdlib/signatures.md)
         - [Conventions](design/stdlib/conventions.md)
         - [`std.actor`](design/stdlib/actor.md)
         - [`std.actor.net`](design/stdlib/actor-net.md)

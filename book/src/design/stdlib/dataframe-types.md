@@ -166,8 +166,7 @@ promise that later collection will succeed: data and I/O failures can
 still occur. Inspection returns independent metadata and does not mutate
 or consume the query.
 
-See the [runnable lesson](../../tutorial/special-purpose/dataframe-types.md)
-and the [signature index](signatures.md#stddataframe).
+See the [runnable lesson](../../tutorial/special-purpose/dataframe-types.md).
 
 [Nested columns](dataframe-nested.md) add `List` and `Struct` dtype variants,
 column-oriented construction/extraction and structured `schema_tree()` inspection.

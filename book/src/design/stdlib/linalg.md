@@ -184,5 +184,4 @@ is available. Dependency updates must recheck allocation denial, numerical
 residuals, concurrent calls and the non-AVX fallback before changing the pin.
 
 See [the linear algebra lesson](../../tutorial/07-modules/27-linear-algebra.md)
-for runnable solve and factorization examples, and the
-[generated signatures](signatures.md) for every declaration.
+for runnable solve and factorization examples.

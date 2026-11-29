@@ -20,7 +20,7 @@ how to trial it.
 Agents working in this checkout use the skill directly. In the checkout, its
 links point at book pages such as the
 [syntax cheat sheet](../design/examples/cheatsheet.md) and the
-[signature index](../design/stdlib/signatures.md), so it never holds a copy
+[standard library catalogue](../design/stdlib/index.md#modules), so it never holds a copy
 that could fall behind the book. Copies are made only when publishing.
 
 `tests/test_tutorial.rs` runs every executable fence in the skill with the
@@ -70,8 +70,7 @@ The script refuses to replace a directory that is not a skills tree, keeps
   the builtins, I/O, concurrency and editor-setup pages into `skills/plenty/references/`;
 - rewrites links between copied pages, and reduces links to other pages to
   their text, until the book has a published URL;
-- drops issue notes and contributor-only passages, then recalculates signature-index
-  module line ranges against the published text;
+- drops issue notes and contributor-only passages;
 - adds the README and the `.claude-plugin/` marketplace and plugin manifests,
   with the version filled in.
 
@@ -80,7 +79,7 @@ Commit the result in the published repository and tag it `vX.Y.Z`.
 ### Contributor-only passages
 
 Some book passages address compiler maintainers, such as how to update a
-vendored crate or regenerate the signature index. Enclose them in markers so
+vendored crate. Enclose them in markers so
 the published skill omits them:
 
 ```text

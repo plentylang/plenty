@@ -567,6 +567,8 @@ mod test_slice_views;
 mod test_small_conveniences;
 #[path = "test_stack_overflow.rs"]
 mod test_stack_overflow;
+#[path = "test_standard_modules.rs"]
+mod test_standard_modules;
 #[path = "test_std_actor.rs"]
 mod test_std_actor;
 #[path = "test_std_actor_http_corpus.rs"]
@@ -730,8 +732,6 @@ mod test_std_units_catalogue;
 mod test_std_url;
 #[path = "test_std_uuid.rs"]
 mod test_std_uuid;
-#[path = "test_stdlib_index.rs"]
-mod test_stdlib_index;
 #[path = "test_storage_diagnostics.rs"]
 mod test_storage_diagnostics;
 #[path = "test_stored_closures.rs"]

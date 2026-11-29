@@ -413,8 +413,8 @@ Measurement follows the [emitted-code procedure](../development/emitted-code.md)
    requiring a named constant?
 4. Should `array[T, N]` get a built-in index type when it ships, which would
    need either derived sizes or a special case?
-5. Is the name `Index` right? It is not taken in `std` (searched the
-   signature index), but it is a common user class name.
+5. Is the name `Index` right? The standard library has no public type named
+   `Index`, but it is a common user class name.
 6. After issue #945 step 2, should view classes allow field-path brands such
    as `Index[self.data]`?
 

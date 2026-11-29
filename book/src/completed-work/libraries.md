@@ -119,11 +119,10 @@ dynamic precision and text conversion.
 
 ### Decimal arithmetic signatures (issue #1024)
 
-The [signature index](../design/stdlib/signatures.md#stddecimal) shows
-the result type of ordinary calls to arithmetic methods. It marks the
-operations whose typed overflow can be captured in `checked:` and
-keeps ordinary fallible signatures visible, including `allocate`.
-The generator's tests cover scalar and tuple results.
+Issue #1024 corrected how the former generated listing presented scalar and
+tuple results for decimal arithmetic. The [decimal arithmetic reference](../design/stdlib/decimal.md#arithmetic-and-rounding)
+describes ordinary return values, which calls can overflow in `checked:`,
+and the allocation error from `allocate`.
 
 ### Bounded decimal core prototype (issue #1020)
 

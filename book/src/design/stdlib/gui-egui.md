@@ -2,7 +2,7 @@
 
 Import `std.gui.immediate.egui as egui` to evaluate widgets in the current
 UI pass. See [GUI source builds](gui-build.md) for the host requirements and
-example packages and the [signatures](signatures.md#stdguiimmediateegui).
+example packages.
 The external toolkit supplies layout, input, text and graphics integration;
 there is no retained Plenty widget tree or event dispatcher.
 

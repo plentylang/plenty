@@ -114,4 +114,4 @@ tests, tail and alignment checks, preserved diagnostics, and code-generation
 evidence. Run the AArch64 cases on hardware before claiming execution support.
 Teach ordinary pipelines first when the transformation ships, then show explicit
 vectors only where they clarify a real algorithm. Until then, keep these sketches
-out of the reference, signature index and executable tutorial.
+out of the reference and executable tutorial.

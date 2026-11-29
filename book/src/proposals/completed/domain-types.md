@@ -436,7 +436,7 @@ def configured(settings: &Settings) -> Result[Positive[i64], AppError]:
   module page in the tables updates its signature, error and limit rows;
   `conventions.md` "Invalid arguments" and "Limits" state that a fixed lower
   bound is a type; the cheat sheet, tutorial lessons that pass computed
-  limits, the `plenty` skill and `signatures.md` follow.
+  limits and the `plenty` skill follow.
 - **Performance.** No change to representation or allocation; each migrated
   call drops one comparison and branch.
 

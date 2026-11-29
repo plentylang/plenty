@@ -92,6 +92,5 @@ streaming is not a promise of bounded join memory. For nearby-key matching,
 use [integer as-of joins](dataframe-asof.md). Temporal/grouped as-of joins and
 uniqueness-validation options are not exposed.
 
-See [membership and full-join examples](../../tutorial/special-purpose/dataframe-membership.md),
-[joining and ranking](../../tutorial/special-purpose/dataframe-joins.md),
-and the [signature index](signatures.md#stddataframe).
+See [membership and full-join examples](../../tutorial/special-purpose/dataframe-membership.md)
+and [joining and ranking](../../tutorial/special-purpose/dataframe-joins.md).

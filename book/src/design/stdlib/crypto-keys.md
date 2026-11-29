@@ -12,8 +12,7 @@ sign with the [Ed25519 functions](crypto-advanced.md#ed25519).
 > arithmetic. Plenty parses public-key encodings and checks RSA key sizes
 > itself, in checked code, so a public key reaches `ring` only after its
 > structure is validated. See [`std.crypto`](crypto.md) for this policy.
-Every function returns `Result[_, AdvancedError]`. See the
-[signature index](signatures.md#stdcrypto) for complete declarations.
+Every function returns `Result[_, AdvancedError]`.
 
 ```plenty
 import std.bytes
