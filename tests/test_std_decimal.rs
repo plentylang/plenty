@@ -289,3 +289,77 @@ def main() -> Result[(), AllocError | IoError | ParseError | TestError]:
         assert_eq!(output.stdout, b"numeric keys ok\n");
     }
 }
+
+#[test]
+fn decimal_suffix_preserves_exact_values_and_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    // The only decimal mention in this source is inside an f-string.
+    std::fs::write(
+        &path,
+        "def main() -> ():\n    print(f\"{19.990d}\".unwrap()).unwrap()\n",
+    )
+    .unwrap();
+    let exe = dir.path().join("program");
+    plenty::compile_file_to_executable(&path, &exe, None).unwrap();
+    assert_eq!(Command::new(&exe).output().unwrap().stdout, b"19.990\n");
+
+    std::fs::write(
+        &path,
+        r#"from std.decimal import Decimal as Price
+const PRICE: Price = 19.990d
+const REFUND: Price = -PRICE
+def total(value: Price = 1.50d) -> Price:
+    value + PRICE
+def main() -> ():
+    print(PRICE).unwrap()
+    print(REFUND).unwrap()
+    print(total()).unwrap()
+    print(.2500e+1d + 1d).unwrap()
+    print(9999999999999999999_9999999999999999999d).unwrap()
+    print(-0.00d).unwrap()
+    print(0e999999999999999999999d).unwrap()
+    print(1e-38d).unwrap()
+"#,
+    )
+    .unwrap();
+    for optimize in [false, true] {
+        plenty::compile_file_to_executable_with_options(
+            &path,
+            &exe,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = Command::new(&exe).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"19.990\n-19.990\n21.490\n3.500\n99999999999999999999999999999999999999\n0.00\n0\n0.00000000000000000000000000000000000001\n");
+    }
+}
+
+#[test]
+fn decimal_suffix_reports_invalid_literals_at_the_token() {
+    for (literal, message) in [
+        ("100000000000000000000000000000000000000d", "out of range"),
+        ("1e38d", "out of range"),
+        ("0e-39d", "out of range"),
+        ("1.0e-38d", "out of range"),
+        ("1e+d", "invalid decimal literal"),
+        ("1._2d", "invalid decimal separator"),
+        ("1e_1d", "invalid decimal separator"),
+    ] {
+        let source = format!("def main() -> ():\n    _ = {literal}\n");
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("2:9:") && error.contains(message),
+            "{literal}: {error}"
+        );
+    }
+}

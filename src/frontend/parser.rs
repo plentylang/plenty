@@ -42,6 +42,7 @@ pub(super) struct Parser {
     pub(super) deepest: usize,
     /// Whether the module has an f-string, which needs `std.fmt`.
     pub(super) formats: bool,
+    pub(super) decimal_literals: bool,
     /// Whether the module has a slice, which can produce `std.bytes.Bytes`.
     pub(super) slices: bool,
     /// Method syntax that may require the view-based std.bytes implementation.
@@ -84,6 +85,7 @@ impl Parser {
             depth: 0,
             deepest: 0,
             formats: false,
+            decimal_literals: false,
             slices: false,
             byte_methods: false,
             mentions_bytes: false,
@@ -1686,6 +1688,13 @@ impl Parser {
         }
         let at = self.take();
         let kind = match &at.kind {
+            Kind::Number(n) if n.ends_with('d') => {
+                self.decimal_literals = true;
+                Expression::Decimal(decimal_literals::DecimalLiteral::parse(
+                    &n[..n.len() - 1],
+                    &at,
+                )?)
+            }
             Kind::Number(n) => Expression::Number(String::from(&**n)),
             Kind::Text(s) => Expression::Text(String::from(&**s)),
             Kind::Format(parts) => self.format_literal(parts)?,

@@ -78,6 +78,7 @@ impl Lower<'_> {
             }
             // A borrowed literal is left alone: `&b"..."` is a view, not bytes.
             Expression::Text(_)
+            | Expression::Decimal(_)
             | Expression::Number(_)
             | Expression::Bool(_)
             | Expression::Bytes(_)
@@ -139,6 +140,7 @@ impl Lower<'_> {
     fn copied_place(&self, e: &Expr) -> Option<Option<String>> {
         match &e.kind {
             Expression::Text(_)
+            | Expression::Decimal(_)
             | Expression::Number(_)
             | Expression::Bool(_)
             | Expression::Bytes(_) => Some(None),

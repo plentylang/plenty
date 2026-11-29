@@ -587,6 +587,7 @@ impl Walk<'_> {
             Expression::GenericValue(..)
             | Expression::ClassNew(_)
             | Expression::Type(_)
+            | Expression::Decimal(_)
             | Expression::Number(_)
             | Expression::Text(_)
             | Expression::Bytes(_)

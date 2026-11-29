@@ -418,6 +418,7 @@ fn expression(e: &Expr, visit: &mut impl FnMut(Node<'_>)) {
         Expression::Name(_)
         | Expression::GenericValue(..)
         | Expression::Type(_)
+        | Expression::Decimal(_)
         | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)

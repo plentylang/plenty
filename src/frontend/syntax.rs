@@ -208,6 +208,7 @@ pub(super) enum Expression {
     /// The position is the member name's, for editor queries; see [`Pos`].
     Member(Box<Expr>, String, Pos),
     Number(String),
+    Decimal(decimal_literals::DecimalLiteral),
     Text(String),
     /// An f-string, or one of its fields inside a generated function.
     Format(Box<fstrings::Format>),

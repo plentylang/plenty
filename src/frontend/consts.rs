@@ -17,6 +17,8 @@ mod quantities;
 /// The parse-time name prefix of a static assertion's getter.
 pub(super) const ASSERT: &str = "$assert";
 
+pub(super) const CONSTANT_TYPES: &str = "module constants require a concrete numeric type, an integer domain such as `Positive[i64]`, `Quantity[T, D]`, `std.decimal.Decimal`, `bool`, `str`, or `bytes`";
+
 const GETTER: &str = "$const.";
 
 /// The longest chain of constants that depend on one another.
@@ -27,6 +29,7 @@ const MAX_TEXT: usize = 1 << 24;
 
 #[derive(Clone)]
 enum Value {
+    Decimal(decimal_literals::DecimalLiteral, Ty),
     Quantity(Box<Value>, Ty),
     Int(i128, Ty),
     Float(f64, Ty),
@@ -38,7 +41,10 @@ enum Value {
 impl Value {
     fn ty(&self) -> Ty {
         match self {
-            Value::Int(_, t) | Value::Float(_, t) | Value::Quantity(_, t) => t.clone(),
+            Value::Decimal(_, t)
+            | Value::Int(_, t)
+            | Value::Float(_, t)
+            | Value::Quantity(_, t) => t.clone(),
             Value::Bool(_) => Ty::Bool,
             Value::Str(_) => Ty::Str,
             Value::Bytes(_) => Ty::ByteStr,
@@ -263,6 +269,13 @@ fn declared(f: &Function, aliases: &TypeAliases) -> Result<(Ty, Option<IntegerDo
         Some(ty) => ty,
         None => aliases.constant_types.resolve(f, aliases)?,
     };
+    if !(ty.is_numeric()
+        || ty.quantity_storage().is_some()
+        || matches!(ty, Ty::Bool | Ty::Str | Ty::ByteStr)
+        || matches!(&ty, Ty::Class(c) if c.name.as_ref() == crate::record::DECIMAL_CLASS))
+    {
+        return Err(output.at.error(CONSTANT_TYPES));
+    }
     Ok((ty, domain))
 }
 
@@ -275,6 +288,9 @@ fn default(ty: &Ty, domain: Option<IntegerDomain>) -> Value {
         return Value::Quantity(Box::new(value), ty.clone());
     }
     match ty {
+        Ty::Class(t) if t.name.as_ref() == crate::record::DECIMAL_CLASS => {
+            Value::Decimal(Default::default(), ty.clone())
+        }
         Ty::Bool => Value::Bool(false),
         Ty::Str => Value::Str("".into()),
         Ty::ByteStr => Value::Bytes(Rc::from(&[][..])),
@@ -305,6 +321,7 @@ fn literal(value: &Value, domain: bool, at: &Token) -> Expr {
     };
     let negate = |inner: Expr| expr(Expression::Unary("-".into(), Box::new(inner)));
     match value {
+        Value::Decimal(value, _) => expr(Expression::Decimal(*value)),
         Value::Quantity(value, ty) => expr(Expression::Constructor(
             Box::new(generics::type_ref(ty, at)),
             vec![literal(value, value.ty().integer_domain().is_some(), at)],
@@ -474,6 +491,7 @@ impl<'a> Folder<'a> {
         }
         match &e.kind {
             Expression::Group(inner) => self.natural(inner),
+            Expression::Decimal(_) => self.aliases.data.lookup(crate::record::DECIMAL_CLASS),
             Expression::Number(text) => {
                 let split = text.find(|c: char| c.is_ascii_alphabetic() && c != 'e' && c != 'E');
                 split.and_then(|i| named_type(&text[i..]))
@@ -558,6 +576,14 @@ impl<'a> Folder<'a> {
         }
         match &e.kind {
             Expression::Group(inner) => self.eval(inner, expected),
+            Expression::Decimal(value) => {
+                let ty = self
+                    .aliases
+                    .data
+                    .lookup(crate::record::DECIMAL_CLASS)
+                    .ok_or_else(|| e.at.error("decimal literal requires std.decimal.Decimal"))?;
+                Ok(Value::Decimal(*value, ty))
+            }
             Expression::Number(text) => number(text, false, expected, &e.at),
             Expression::Text(t) => Ok(Value::Str(t.as_str().into())),
             Expression::Bytes(b) => Ok(Value::Bytes(b.as_slice().into())),
@@ -712,6 +738,7 @@ impl<'a> Folder<'a> {
                     self.spare(),
                 )
             }
+            ("-", Value::Decimal(value, ty)) => Ok(Value::Decimal(value.negated(), ty)),
             ("-", Value::Float(x, ty)) => Ok(Value::Float(-x, ty)),
             ("~", Value::Int(_, ty)) if ty.integer_domain().is_some() => {
                 Err(e.at.error(nonzero::unsupported(op, &ty)))

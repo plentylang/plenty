@@ -11,6 +11,10 @@ measurement, rounding a charge and dividing a bill.
 
 ## Construction and comparison
 
+Write a known value as a [decimal literal](../language/03-types/numbers.md),
+such as `19.990d`. Its stored scale is three. Use `parse` for text received
+at runtime and `of` for amounts supplied as integer units.
+
 | Call | Contract |
 | --- | --- |
 | `decimal.of(units, scale)` | Construct from signed `i64` units. `of(1999, 2)` gives `19.99`. An invalid scale traps. |

@@ -106,7 +106,7 @@ symbol. Item and module aliases retain the same types and compiler safety checks
 `const name: T = value` declares an immutable value at module scope;
 `pub const` exports it. `T` must be a concrete integer or float type, an
 [integer domain](../03-types/numbers.md#positive-and-non-negative-integers)
-such as `Positive[i64]`, a [`Quantity[T, D]`](../03-types/quantities.md#module-constants),
+such as `Positive[i64]`, a [`Decimal`](../../stdlib/decimal.md), a [`Quantity[T, D]`](../03-types/quantities.md#module-constants),
 `bool`, `str`, or `bytes`. The compiler evaluates the initializer, a constant
 expression, and each read uses the result:
 
@@ -140,6 +140,8 @@ imported, in any declaration order), numeric type constants such as `u8.MAX` or
 operators `-`, `~`, and `not`, the arithmetic, bitwise, shift, comparison, and
 logical operators, `x if c else y`, and `+` on two `str` values. Quantity
 construction, quantity operators, `.get()` and floating `.to(unit)` also fold.
+A decimal constant accepts a decimal literal, another decimal constant, or their
+negation. Decimal arithmetic and method calls run in functions.
 User function calls, f-strings, collections, and other expressions are rejected
 with "not a constant expression".
 

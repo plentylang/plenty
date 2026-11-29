@@ -391,6 +391,7 @@ struct Module {
     byte_methods: bool,
     /// See `Parser::mentions_bytes`.
     mentions_bytes: bool,
+    decimal_literals: bool,
     serial: HashSet<String>,
 }
 
@@ -480,14 +481,9 @@ impl Parser {
                     && element.name.as_deref().is_some_and(numeric_type_name)
                     && !element.name.as_deref().is_some_and(|n| n.starts_with('f')));
         let quantity = type_name == "Quantity" && output.args.len() == 2;
-        if !domain
-            && !quantity
-            && (!output.args.is_empty()
-                || !(numeric_type_name(type_name) || matches!(type_name, "bool" | "str" | "bytes")))
-        {
-            return Err(output.at.error(
-                "module constants require a concrete numeric type, an integer domain such as `Positive[i64]`, `Quantity[T, D]`, `bool`, `str`, or `bytes`",
-            ));
+        // Resolve scalar names after import binding so an alias can denote Decimal.
+        if !domain && !quantity && !output.args.is_empty() {
+            return Err(output.at.error(consts::CONSTANT_TYPES));
         }
         self.expect("=")?;
         let value = self.expr(0)?;
@@ -729,6 +725,7 @@ fn parse_items(
             binding: fstrings::FMT_BINDING.into(),
         });
     }
+    module.decimal_literals = parser.decimal_literals;
     module.slices = parser.slices;
     module.byte_methods = parser.byte_methods;
     module.mentions_bytes = parser.mentions_bytes;
@@ -1187,6 +1184,9 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
         };
         entry.push(index);
     }
+    loader
+        .decimal_literals(Some(&module))
+        .map_err(|e| at.error(e))?;
     loader.slice_bytes(Some(&module)).map_err(|e| at.error(e))?;
     let standard_sources: Vec<Arc<str>> = loader
         .loaded
@@ -1572,6 +1572,18 @@ impl Loader {
         Ok((index, at))
     }
 
+    /// Literal syntax can refer to the canonical class without binding a
+    /// user-visible name. Load it after explicit imports to avoid cycles.
+    fn decimal_literals(&mut self, entry: Option<&Module>) -> Result<()> {
+        let source = ModuleSource::Standard("std.decimal");
+        if !self.loaded.contains_key(&source)
+            && self.modules.iter().chain(entry).any(|m| m.decimal_literals)
+        {
+            self.file(source, 0, "std.decimal".into())?;
+        }
+        Ok(())
+    }
+
     /// Loads `std.bytes` for byte slices or stringlike byte methods when
     /// nothing has imported it. Byte-producing syntax includes literals,
     /// `include_bytes`, byte types and `as_bytes` method calls. An f-string
@@ -1788,6 +1800,7 @@ pub(super) fn load_graph_with(
         namespaces: Default::default(),
     };
     let (_, at) = loader.file(ModuleSource::File(entry), 0, String::new())?;
+    loader.decimal_literals(None).map_err(|e| at.error(e))?;
     loader.slice_bytes(None).map_err(|e| at.error(e))?;
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);
@@ -2809,6 +2822,7 @@ impl Scope {
             Expression::Ambiguous { .. } => unreachable!("resolved on entry"),
             Expression::ClassNew(..)
             | Expression::ClassReady(..)
+            | Expression::Decimal(_)
             | Expression::Number(_)
             | Expression::Text(_)
             | Expression::Bytes(_)

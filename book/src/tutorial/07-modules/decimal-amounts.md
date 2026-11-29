@@ -1,18 +1,17 @@
 # Calculate exact decimal amounts
 
-Use `std.decimal` for amounts that need exact decimal arithmetic. Build the
-price from integer cents and parse the tax rate from decimal text. Round
+Use `std.decimal` for amounts that need exact decimal arithmetic. Write the
+price and tax rate as exact decimal literals with the `d` suffix. Round
 the tax once, at the point where the invoice requires cents.
 
 ```plenty
-import std.decimal as decimal
 from std.decimal import Rounding
 from std.fmt import FormatError
 
-def main() -> Result[(), ParseError | AllocError | FormatError | IoError]:
-    price = decimal.of(1999, 2)
-    subtotal = price * decimal.from_int(3)
-    rate = decimal.parse("0.0825")?
+def main() -> Result[(), AllocError | FormatError | IoError]:
+    price = 19.99d
+    subtotal = price * 3d
+    rate = 0.0825d
     tax = subtotal.mul_quantize(&rate, 2, Rounding.HalfEven)
     total = subtotal + tax
     print(f"Total {total:.2f}"?)?

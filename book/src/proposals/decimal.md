@@ -190,7 +190,7 @@ to avoid, and at 55 digits it does not fit anyway.
   NaN, infinity, or a result over 38 digits is `Err(RangeError.OutOfRange)`.
 - Operators and comparisons never accept `f64`; mixing is a compile error, as
   mixing `i64` and `f64` is.
-- `parse` is the way to write a decimal constant: `decimal.parse("0.1")`.
+- `0.1d` is an exact decimal literal. Use `parse` for decimal text at runtime.
 - `to_f64()` returns the nearest `f64`.
 
 ### Overflow: the integer trap and `checked:`
@@ -267,7 +267,7 @@ built from `T`'s methods:
 
 | `NonZero[i64]` | `NonZero[Decimal]` |
 |---|---|
-| Literal converts at compile time; `0` is a compile error | No decimal literals. `decimal.nonzero(units: NonZero[i64], scale)` and `decimal.nonzero_int(value: NonZero[i64])` take integer units, so `decimal.nonzero(0, 2)` is a compile error |
+| Literal converts at compile time; `0` is a compile error | For integer units, `decimal.nonzero(units: NonZero[i64], scale)` and `decimal.nonzero_int(value: NonZero[i64])` take integer units, so `decimal.nonzero(0, 2)` is a compile error |
 | `NonZero.try_from(value) -> Result[NonZero[i64], RangeError]` | Same; `OutOfRange` when `is_zero()`, so `0.00` is rejected |
 | `.get() -> i64` | `.get() -> Decimal` |
 | `*` and unary `-` keep the type; `+` and `-` return `T` | Same, through `Decimal`'s hooks |
@@ -360,7 +360,7 @@ See the [implemented options](../design/stdlib/decimal.md#conversion-and-display
 | Numeric equality and ordering | `compare(&other)` with `@no_equality` | The named method covers numeric comparisons. Operator support is deferred |
 | Dictionary keys | Not available for classes ([B74](../backlog.md)) | `__key__` projection after B74 |
 | Non-zero divisor | `NonZero[T: ZeroTest]` for integers and opted-in standard-library classes | Decimal implements the zero test and nonzero-preserving hooks |
-| Literals and constants | `const` accepts only scalars, `str`, `bytes` | `decimal.of(1999, 2)` is allocation-free and infallible; `parse` for text |
+| Literals and constants | `19.99d` is checked during compilation | Exact decimals can initialize module constants; use `parse` for text |
 | Format specs | Applied to display text | `quantize` then display; later a spec hook |
 
 ## Core API
@@ -503,12 +503,12 @@ configuration.
    upstream test vectors.
 3. **Language integration.** Issue #1026 delivers dictionary keys and set
    members. Issue #1025 delivers fixed-point formatting such as
-   `{total:.2f}` with half-even rounding.
+   `{total:.2f}` with half-even rounding. Decimal literals such as `19.99d`
+   preserve scale and can initialize module constants.
 4. **Interchange.** Issue #1027 delivers Polars and Parquet decimal columns.
    Issue #1028 delivers JSON number text and CSV field helpers.
 5. **Only on evidence.** A standalone arbitrary-precision decimal design, or a
-   fallible libmpdec wrapper for the full GDA operation set; a decimal literal
-   suffix (`19.99d`) if `parse` and `of` prove too noisy; `@arithmetic` and
+   fallible libmpdec wrapper for the full GDA operation set; `@arithmetic` and
    `ZeroTest` for user types.
 
 ## Decisions

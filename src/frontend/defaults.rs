@@ -128,6 +128,7 @@ fn expression(e: &Expr, forbidden: &HashSet<String>) -> Result<()> {
 
         Expression::ClassNew(_)
         | Expression::Type(_)
+        | Expression::Decimal(_)
         | Expression::Number(_)
         | Expression::Text(_)
         | Expression::Bytes(_)

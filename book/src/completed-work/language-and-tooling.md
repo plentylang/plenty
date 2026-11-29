@@ -2420,3 +2420,10 @@ native dependencies through startup metadata. A native support crate can link
 one [Cargo executable runtime](../design/toolchain/01-building/linking.md#external-build-systems)
 and require the expected whole-interface guard. This is explicit build-system
 integration, not a change to ordinary applications or packages.
+
+## Exact decimal literals
+
+The lowercase `d` suffix constructs a [decimal](../design/stdlib/decimal.md)
+directly from its source digits. It preserves trailing zeros and supports
+decimal exponents, digit separators, and typed module constants. The compiler
+reports out-of-range coefficients and scales at the literal.

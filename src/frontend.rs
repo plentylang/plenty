@@ -38,6 +38,7 @@ mod consts;
 mod contexts;
 mod control;
 mod data;
+mod decimal_literals;
 mod defaults;
 mod dimension_diagnostics;
 mod dimensions;
@@ -2115,6 +2116,9 @@ impl Lower<'_> {
                 }
                 let ty = ty.resolve(self.aliases)?.unwrap();
                 Some(self.construct(ty, args, &e.at, ops)?)
+            }
+            Expression::Decimal(value) => {
+                self.call_named("std.decimal.words", &value.arguments(&e.at), &e.at, ops)?
             }
             Expression::Number(n) => Some(self.number(n, false, &e.at, ops)?),
             Expression::Text(s) => {
