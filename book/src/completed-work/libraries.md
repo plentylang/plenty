@@ -281,6 +281,14 @@ and also supplies the space for signed floor correction. The radix renderer
 shares the normalized word loop. The public timings and validation are in
 `experiments/bigint-comparison/word-division/README.md`.
 
+### Bigint division workspace (issue #987)
+
+General floor division makes bulk copies for the normalized operands and
+quotient workspace. Every quotient digit is overwritten, including zero
+digits in short, recursive and Barrett quotients. The workspace experiment
+and comparison with a two-limb estimate are recorded in
+`experiments/bigint-comparison/wide-division/README.md`.
+
 ### Bigint two-limb division (issue #987)
 
 Same-sign two-limb operands with a smaller dividend magnitude return a zero

@@ -380,11 +380,12 @@ def main() -> Result[(), BigIntError | AllocError | IoError]:
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn short_divmod_preserves_borrowed_operands_on_allocation_failure() {
+fn divmod_preserves_borrowed_operands_on_allocation_failure() {
     let output = run(
         r#"    for (n, d, q_hex, r_hex) in [
         ("fffffffffffffffffffffffffffffffe", "ffffffffffffffff", "10000000000000000", "fffffffffffffffe"),
         ("-10000000000000001", "-10000000000000002", "0", "-10000000000000001"),
+        ("1000000000000000000000000000000060000000000000000000000000000000c", "100000000000000000000000000000005", "100000000000000000000000000000001", "7"),
         ("-ffffffffffffffffffffffffffffffffffffffffffffffff", "10000000000000000", "-100000000000000000000000000000000", "1"),
         ("12e57ab99e451b08e3b38c90a8fdfd13a", "a532c826fffe674b257017b1f184e7fa", "1", "8924e372e453494315c8b1589e5ae940"),
     ]?:
@@ -416,7 +417,7 @@ fn short_divmod_preserves_borrowed_operands_on_allocation_failure() {
 "#,
         true,
     );
-    assert_eq!(output.matches("True True\n").count(), 4, "{output}");
+    assert_eq!(output.matches("True True\n").count(), 5, "{output}");
 }
 
 #[test]
@@ -470,12 +471,17 @@ def main() -> Result[(), AllocError | BigIntError | IoError]:
     low_remainder = ((one << 128)? - one)?
     shifted_a = ((shifted_divisor << 64)? + low_remainder)?
     check(&shifted_a, &shifted_divisor, &word, &low_remainder)?
+    # The normalized dividend supplies nonzero scratch where the quotient
+    # needs an interior zero word. Every quotient digit must be overwritten.
+    sparse_q = ((one << 128)? + one)?
+    sparse_a = ((shifted_divisor * sparse_q)? + low_remainder)?
+    check(&sparse_a, &shifted_divisor, &sparse_q, &low_remainder)?
     # A multiword divisor can have just one significant limb after trimming.
     square_word = (word << 64)?
     check(&square_word, &word, &word, &from_i64(0))?
     Ok(())
 "#;
-    let expected = "True True True True\n".repeat(5);
+    let expected = "True True True True\n".repeat(6);
     assert_eq!(run_program(source, false), expected);
     assert_eq!(run_program(source, true), expected);
 }
