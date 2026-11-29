@@ -333,6 +333,14 @@ and the reciprocal error bound are described in
 `experiments/bigint-comparison/truncated-transform/`. Issue #987 tracks the
 remaining arithmetic and conversion latency.
 
+### Bigint vector multiplication for skewed operands (issue #987)
+
+Multiplication can reuse the shorter operand’s prepared AVX2/FMA transform
+across full blocks when the operand lengths exceed the one-shot kernel’s
+width ratio. The portable prepared product handles machines outside the
+vector kernel’s requirements. The elapsed-time comparisons and exact-result
+checks are in `experiments/bigint-comparison/skewed-vector/README.md`.
+
 ### Bigint cyclic correction across limb boundaries (issue #987)
 
 A divisor at or just above a power-of-two limb width can use Barrett

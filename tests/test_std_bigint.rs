@@ -568,6 +568,22 @@ fn skewed_multiplication_carries_across_blocks_and_a_short_tail() {
 }
 
 #[test]
+fn skewed_products_accumulate_repeated_blocks_and_partial_tails() {
+    // With 1,025 limbs the shorter input has an odd transform packing width.
+    // The longer inputs have 5 full blocks, 4 plus 1 limb, and 4 plus 1,024.
+    let body = r#"    one = from_i64(1)
+    short = ((one << 65600)? - one)?
+    for bits in [328000, 262464, 327936]?:
+        long = ((one << bits)? - one)?
+        expected = ((short << bits)? - short)?
+        print((short * long)? == expected, ((-long)? * short)? == (-expected)?)?
+"#;
+    let expected = "True True\n".repeat(3);
+    assert_eq!(run(body, false), expected);
+    assert_eq!(run(body, true), expected);
+}
+
+#[test]
 fn barrett_division_handles_rounded_prefixes_and_signed_remainders() {
     let body = r#"    one = from_i64(1)
     base = (one << 393216)?
