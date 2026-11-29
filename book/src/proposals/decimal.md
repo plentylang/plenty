@@ -3,8 +3,7 @@
 > **Status: Bounded core implemented.** See the
 > [module reference](../design/stdlib/decimal.md) and
 > [delivery record](../completed-work/libraries.md#standard-library-decimal-core-issue-1023).
-> [B86](../backlog.md) tracks interchange.
-> Dataframe decimal columns follow under B76.
+> See the [General Decimal Arithmetic operation map](decimal-operations.md) for related operations and shared implementation components.
 
 ## Recommendation
 

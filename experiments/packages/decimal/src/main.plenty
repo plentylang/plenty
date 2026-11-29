@@ -104,6 +104,13 @@ def evaluate(line: &strview) -> Result[str, Problem]:
                     result = checked:
                         left.mul_quantize(&right, places, mode)
                     render_arithmetic(result)
+                case "fma":
+                    addend = decimal.parse(&fields[3])?
+                    places = i64.parse(&fields[4])?
+                    mode = rounding(&fields[5])?
+                    result = checked:
+                        left.fma(&right, &addend, places, mode)
+                    render_arithmetic(result)
                 case "divide":
                     divisor = NonZero.try_from(right)?
                     places = i64.parse(&fields[3])?

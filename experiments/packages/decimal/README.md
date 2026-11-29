@@ -23,5 +23,8 @@ equality operators are rejected with a hint to use `compare()`.
 Each optional `--dectest` directory contributes vectors whose operands,
 results, flags and rounding rules fit the bounded contract. The harness skips
 special values, context-rounded exact operations, positive output exponents
-for quantize and divide, and deliberate upstream test-runner failures. The
-source corpora stay in their respective checkouts.
+for quantize, divide and fused multiply-add, and deliberate upstream test-runner failures. The
+source corpora stay in their respective checkouts. For fused multiply-add the
+upstream result exponent supplies the output scale. Generated triples also
+test all seven rounding modes against CPython’s high-precision `Decimal.fma`,
+including cancellation after a product that exceeds 38 digits.

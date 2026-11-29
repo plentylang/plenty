@@ -430,17 +430,9 @@ pub class Decimal:
 
     @arithmetic
     pub def __add__(self, other: &Decimal) -> Result[Decimal, OverflowError[Decimal]]:
-        (aligned_left, aligned_right, scale) = align(self, other)
-        mut left = aligned_left
-        mut right = aligned_right
-        if self._negative == other._negative:
-            add_magnitude(&mut left, &right)
-            return pack_arithmetic(&left, scale, self._negative)
-        if compare_magnitude(&left, &right) == Order.Less:
-            subtract_magnitude(&mut right, &left)
-            return pack_arithmetic(&right, scale, other._negative)
-        subtract_magnitude(&mut left, &right)
-        pack_arithmetic(&left, scale, self._negative)
+        (left, right, scale) = align(self, other)
+        (sum, negative) = signed_sum(left, self._negative, right, other._negative)
+        pack_arithmetic(&sum, scale, negative)
 
     @arithmetic
     pub def __sub__(self, other: &Decimal) -> Result[Decimal, OverflowError[Decimal]]:
@@ -469,6 +461,21 @@ pub class Decimal:
             mut value = multiply_magnitude(&self.coefficient(), &other.coefficient())
             negative = self._negative != other._negative
             round_to_places(&mut value, self.scale() + other.scale(), places, negative, mode)
+            pack_arithmetic(&value, places, negative)
+
+    @arithmetic
+    pub def fma(self, multiplier: &Decimal, addend: &Decimal, places: i64, mode: Rounding) -> Result[Decimal, OverflowError[Decimal]]:
+        if places < 0 or places > 38:
+            __trap("Decimal.fma: places is outside 0..38")
+        unchecked:
+            mut product = multiply_magnitude(&self.coefficient(), &multiplier.coefficient())
+            mut term = addend.coefficient()
+            # Alignment can shift a 38-digit addend by 76 places. The
+            # 117-digit scratch has room for both terms and the addition carry.
+            scale = align_scales(&mut product, self.scale() + multiplier.scale(), &mut term, addend.scale())
+            (sum, negative) = signed_sum(product, self._negative != multiplier._negative, term, addend._negative)
+            mut value = sum
+            round_to_places(&mut value, scale, places, negative, mode)
             pack_arithmetic(&value, places, negative)
 
     @arithmetic
@@ -610,10 +617,27 @@ pub class Decimal:
         Ok(())
 
 def align(left: &Decimal, right: &Decimal) -> (Magnitude, Magnitude, i64):
+    mut a = left.coefficient()
+    mut b = right.coefficient()
+    scale = align_scales(&mut a, left.scale(), &mut b, right.scale())
+    (a, b, scale)
+
+def align_scales(left: &mut Magnitude, left_scale: i64, right: &mut Magnitude, right_scale: i64) -> i64:
     unchecked:
-        mut a = left.coefficient()
-        mut b = right.coefficient()
-        scale = left.scale() if left.scale() >= right.scale() else right.scale()
-        shift(&mut a, scale - left.scale())
-        shift(&mut b, scale - right.scale())
-        (a, b, scale)
+        if left_scale < right_scale:
+            shift(left, right_scale - left_scale)
+            return right_scale
+        shift(right, left_scale - right_scale)
+        left_scale
+
+def signed_sum(left: Magnitude, left_negative: bool, right: Magnitude, right_negative: bool) -> (Magnitude, bool):
+    mut sum = left
+    if left_negative == right_negative:
+        add_magnitude(&mut sum, &right)
+    elif compare_magnitude(&left, &right) == Order.Less:
+        sum = right
+        subtract_magnitude(&mut sum, &left)
+        return (sum, right_negative)
+    else:
+        subtract_magnitude(&mut sum, &right)
+    (sum, left_negative)
