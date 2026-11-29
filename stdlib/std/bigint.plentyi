@@ -1144,13 +1144,18 @@ def evaluated_product(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]
 def multiply_skewed_into(longer: &[u64], shorter: &[u64], out: &mut [u64]) -> Result[(), AllocError]:
     unchecked:
         width = len(shorter)
-        prepared = prepare_product(shorter, width)?
-        mut transform_scratch = zeros(5 * prepared.size)?
+        prepared = prepare_fixed_product(shorter, width, False)?
+        (scalar_size, vector_size) = prepared.scratch_sizes()
+        mut transform_scratch = zeros(5 * scalar_size)?
+        mut vector_scratch = vector_buffer(vector_size)?
         mut scratch = zeros(2 * width)?
         mut start = 0
         while start <= len(longer) - width:
             block = &longer[start:start + width]
-            prepared.multiply(block, &mut scratch, &mut transform_scratch, False)
+            if not prepared.multiply(block, &mut scratch, &mut transform_scratch, &mut vector_scratch, False):
+                # A vector plan can decline if the floating-point mode changes.
+                clear_words(&mut scratch)
+                multiply_into(block, shorter, &mut scratch)?
             add_shifted(out, &scratch, start)
             start += width
         if start < len(longer):
@@ -1863,23 +1868,23 @@ def inverse_division_word(divisor: u64) -> u64:
         inverse = (inverse << 1u64) | (1u64 if subtract else 0u64)
     inverse
 
-enum DivisionProduct:
+enum FixedProduct:
     Portable(PreparedProduct)
     Vector(Bytes, i64)
 
     def scratch_sizes(self) -> (i64, i64):
         match self:
-            case DivisionProduct.Portable(prepared):
+            case FixedProduct.Portable(prepared):
                 (prepared.size, 0)
-            case DivisionProduct.Vector(_, rows):
+            case FixedProduct.Vector(_, rows):
                 (0, *rows)
 
     def multiply(self, words: &[u64], out: &mut [u64], scratch: &mut [u64], rows: &mut [u8], cyclic: bool) -> bool:
         match self:
-            case DivisionProduct.Portable(prepared):
+            case FixedProduct.Portable(prepared):
                 prepared.multiply(words, out, scratch, cyclic)
                 True
-            case DivisionProduct.Vector(data, _):
+            case FixedProduct.Vector(data, _):
                 if const target.os == "linux" and target.arch == "x86_64":
                     return vector_prepared_product(words, data, rows, out, cyclic)
                 else:
@@ -1893,24 +1898,24 @@ def vector_buffer(words: i64) -> Result[Bytes, AllocError]:
         buffer.resize(size, 0u8)?
         Ok(buffer)
 
-def prepare_division_product(words: &[u64], width: i64, cyclic: bool) -> Result[DivisionProduct, AllocError]:
+def prepare_fixed_product(words: &[u64], width: i64, cyclic: bool) -> Result[FixedProduct, AllocError]:
     if const target.os == "linux" and target.arch == "x86_64":
         unchecked:
             rows = vector_prepared_rows(width, cyclic)
             if rows != 0:
                 mut data = vector_buffer(3 * rows)?
                 if vector_prepare(words, width, cyclic, &mut data):
-                    return Ok(DivisionProduct.Vector(data, rows))
+                    return Ok(FixedProduct.Vector(data, rows))
     count = width // 2 if cyclic else width
-    Ok(DivisionProduct.Portable(prepare_product(words, count)?))
+    Ok(FixedProduct.Portable(prepare_product(words, count)?))
 
 # The leading one of the fixed-point reciprocal is implicit. The
 # correction uses B^cyclic_words-1 and, when needed, a short low product.
 class DivisionReciprocal:
     digits: list[u64]
     cyclic_words: i64
-    correction: DivisionProduct
-    estimate: Option[DivisionProduct]
+    correction: FixedProduct
+    estimate: Option[FixedProduct]
 
     def transform_scratch_sizes(self) -> (i64, i64):
         (scalar, vector) = self.correction.scratch_sizes()
@@ -1939,15 +1944,15 @@ class DivisionReciprocal:
 def prepare_reciprocal_products(v: &[u64], digits: list[u64], cyclic: i64, repeat_estimate: bool) -> Result[DivisionReciprocal, AllocError]:
     width = len(digits)
     estimate = if repeat_estimate and use_transform(width, width):
-        Some(prepare_division_product(&digits, width, False)?)
+        Some(prepare_fixed_product(&digits, width, False)?)
     else:
         Nothing
     correction = if len(v) <= cyclic:
-        prepare_division_product(v, cyclic, True)?
+        prepare_fixed_product(v, cyclic, True)?
     else:
         mut folded = zeros(cyclic)?
         fold_cyclic(v, &mut folded)
-        prepare_division_product(&folded, cyclic, True)?
+        prepare_fixed_product(&folded, cyclic, True)?
     Ok(DivisionReciprocal(digits, cyclic, correction, estimate))
 
 # The omitted low limbs are zero in the divisor, so the corresponding

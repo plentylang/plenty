@@ -94,7 +94,10 @@ the packed product. The primes' 2⁴⁰ transform order exceeds the retained cap
 When the longer operand exceeds twice the shorter operand's width, qualifying
 products split it into blocks the width of the shorter operand. Full blocks
 share the shorter operand's evaluations and roots for each prime, then reuse
-the inverse and partial-product buffers. Other shapes use Toom-3, Karatsuba,
+the inverse and partial-product buffers. When the full product exceeds the
+one-shot vector kernel's limits, eligible full blocks can still use its
+AVX2/FMA linear transform with the shorter operand prepared once. The final
+partial block uses ordinary multiplication. Other shapes use Toom-3, Karatsuba,
 or schoolbook multiplication as applicable, including values above the
 transform's limb limit.
 Schoolbook multiplication writes the first product row directly, then accumulates
