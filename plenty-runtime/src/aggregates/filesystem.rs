@@ -950,6 +950,16 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 631 {
+        // SAFETY: codegen supplies a live path list and a list[u8] result descriptor.
+        return text_io::result(unsafe {
+            (|| {
+                let path = windows::canonicalize(&contiguous(a)?)?;
+                byte_list(path.as_bytes(), (&*descriptor).variants[0].fields[0])
+            })()
+        });
+    }
     if op == 634 {
         #[cfg(all(windows, target_pointer_width = "64"))]
         // SAFETY: the compiler supplies a live list[u8] and a u32 mode.
@@ -1003,6 +1013,27 @@ pub(super) unsafe fn rooted_call(
     c: u128,
     descriptor: *const Type,
 ) -> u128 {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 260 {
+        // SAFETY: the path list is borrowed and the success descriptor is a File.
+        return text_io::result(unsafe {
+            (|| {
+                let file = windows::open_root(&contiguous(a)?)?;
+                crate::files::adopt(file, true, (&*descriptor).variants[0].fields[0])
+            })()
+        });
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 611 {
+        // SAFETY: the compiler borrows the live File owner throughout this call.
+        let owner = unsafe { &*(a as *const crate::files::File) };
+        return text_io::result(
+            owner
+                .held()
+                .and_then(|file| windows::private_directory(file, b as u32))
+                .map(|()| 0),
+        );
+    }
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"

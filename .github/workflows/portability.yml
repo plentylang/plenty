@@ -78,6 +78,10 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked --workspace --timings 2>&1 | tee artifacts/build.log
+      - name: Verify Windows root acquisition, canonicalization and held-directory ACLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/native/windows-root.ps1 -Compiler "$env:CARGO_TARGET_DIR/debug/plenty.exe"
       - name: Verify Windows private directory creation and ACLs
         if: runner.os == 'Windows'
         shell: pwsh
