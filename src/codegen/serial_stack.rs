@@ -542,7 +542,8 @@ impl<'a> Graph<'a> {
                     }
                 }
                 Op::Collection(collection) => {
-                    if let Some(dest) = self.lists.destination(collection)
+                    let destination = self.lists.destination(collection);
+                    if let Some(dest) = &destination
                         && dest.reserved_row
                     {
                         use crate::list_destination::Action;
@@ -568,11 +569,14 @@ impl<'a> Graph<'a> {
                         // byte_views::lower_bytes_view may emit a cold get/set call.
                         self.call_with_frame(&method, false, true);
                     }
-                    // A loan keeps the owner alive, but doesn't bound calls made
-                    // by its allocator.
+                    let (inputs, output) = collection.signature();
+                    // Reordering a row is not growth. Account for releasing
+                    // operands and their fields below, even for non-growing ops.
                     if self.bounded_blocks.is_some()
-                        && collection.mutates_receiver_in_place()
-                        && matches!(collection.signature().0.first(), Some(list @ Ty::List(t)) if self.lists.contains(list) && super::serial_origins::row_element(t))
+                        && destination.is_some_and(|d| {
+                            d.action == crate::list_destination::Action::Grow && d.may_be_selected
+                        })
+                        && matches!(inputs.first(), Some(Ty::List(t)) if super::serial_origins::row_element(t))
                     {
                         self.provider_cleanup(true, true);
                     }
@@ -589,7 +593,6 @@ impl<'a> Graph<'a> {
                     {
                         self.cannot_bound("unknown callback in collection operation");
                     }
-                    let (inputs, output) = collection.signature();
                     for ty in inputs {
                         self.release(&ty);
                     }

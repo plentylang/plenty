@@ -9,6 +9,32 @@ from std.serial import SerialError, Fault, Step
 "#;
 
 #[test]
+fn checked_row_reordering_does_not_budget_allocation_but_growth_does() {
+    let source = include_str!("fixtures/serial_list_growth.plenty");
+    // The three allocations and releases are outside the codec. The provider's
+    // recursive allocate method has no finite stack budget inside it.
+    for body in ["self.rows.reverse()", "self.rows.swap(0, 1)"] {
+        super::test_std_alloc::assert_stdout(
+            &source.replace("self.rows.reverse()", body),
+            "1\n2\n3\n2\n-1\n-1\n-1\n",
+        );
+    }
+    super::test_std_alloc::assert_stdout(
+        &source.replace("self.rows.reverse()", "self.rows.reserve(1).unwrap()"),
+        "1\n2\n3\nstd.serial.Fault.StackLimit\n-1\n-1\n-1\n",
+    );
+    // Clear does not grow. Unlike allocation, release still needs a bound.
+    let clear = source
+        .replace("self.rows.reverse()", "self.rows.clear()")
+        .replace("print(sink.rows[0].n)", "print(len(sink.rows))");
+    super::test_std_alloc::assert_stdout(&clear, "1\n2\n3\n0\n-1\n-1\n-1\n");
+    super::test_std_alloc::assert_stdout(
+        &clear.replace("print(-1)", "print(depth(1))"),
+        "1\n2\n3\nstd.serial.Fault.StackLimit\n1\n1\n1\n",
+    );
+}
+
+#[test]
 fn builtins_roundtrip_and_range_paths() {
     support::assert_stdout(
         &format!(

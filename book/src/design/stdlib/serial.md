@@ -161,6 +161,10 @@ does not call the adapter on an unknown stack budget. Calling `slice_text` with
 only a system allocator in the emitted program, or registering a provider
 without emitting `slice_text`, does not enable this text restriction.
 
+In a checked codec with a proven spare-block provider, reversing or swapping rows
+in a selected list does not need a budget for the provider’s allocation callback.
+Growing that list still does. Cleanup of the list and its fields is budgeted separately.
+
 A checked SQLite field decoder can call [`Statement.text_in`](sqlite.md) when only the system allocator is present in the emitted program. That operation has no Plenty provider callback to budget. A closed executable with no C exports can also use a compiled spare-block provider in this path. The current proof recognizes direct setup calls of the form `alloc.system().block(request)` with a borrowed layout parameter and `alloc.allocator(&alloc.system(), state)` with moved state. All block creation and registrations must qualify. The state can hold system-backed blocks, ordinary lists of those blocks, booleans and `i64` counters, with no user destructor. Other selected-storage operations, indirect factory calls and more complex origins do not qualify. The compiler checks the emitted allocate and release wrappers and last-handle cleanup; it does not infer a bound from block size or remaining capacity.
 
 A proven callback can refuse normally. An unknown or recursive allocation segment still returns `Fault.StackLimit` before entry; an unbounded rejection path still fails compilation. This exception selects neither the typed reader's result list nor SQLite's internal workspace.
