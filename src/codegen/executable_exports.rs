@@ -33,7 +33,12 @@ pub(super) fn compile(
     let object = workspace.path().join("application.o");
     // Bypass whole-program caching: the header and checked export set must come
     // from this same frontend result. Ordinary builds retain their cache path.
-    let build = Build::new(options, false).for_executable();
+    let build = Build::new(options, false);
+    let build = if executable {
+        build.for_executable()
+    } else {
+        build
+    };
     let cache = build.cache.clone();
     emit_object(
         program.ops,

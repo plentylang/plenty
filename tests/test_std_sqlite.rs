@@ -355,6 +355,14 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
         "pool.list_with_capacity[i64](2)",
     );
     super::test_std_alloc::assert_stdout(&unrelated, "ordinary text [255]\n");
+    // An unused matching factory must not affect native stack budgeting.
+    // Call it (without using its result), and the same proof must reject.
+    let unused = unrelated.replace(
+        "def main()",
+        "def make_rows(pool: &alloc.Allocator) -> ():\n    drop(pool.list_with_capacity[Picture](2))\n\ndef main()",
+    );
+    super::test_std_alloc::assert_stdout(&unused, "ordinary text [255]\n");
+    assert_unknown_rejection(&unused.replace("    mut db =", "    make_rows(&pool)\n    mut db ="));
     // The same unproven provider must not be admitted for a selected list.
     assert_unknown_rejection(&unrelated.replace(
         "list[Picture].with_capacity",
@@ -387,7 +395,7 @@ fn row_field_workers_only_inherit_provider_locks_from_possible_selected_lists() 
             "def main()",
             "def make_rows(pool: &alloc.Allocator) -> ():\n    drop(pool.list_with_capacity[Picture](2))\n\ndef main()",
         );
-        plenty::check_source(&unused).unwrap();
+        super::test_std_alloc::assert_stdout(&unused, "ordinary text [255]\n");
         let called = unused.replace("    mut db =", "    make_rows(&pool)\n    mut db =");
         let error = support::check_error(&called);
         assert!(error.contains(diagnostic), "{error}");

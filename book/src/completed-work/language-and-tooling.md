@@ -1789,8 +1789,9 @@ queue, token, mutex, or joined thread its submitted jobs can reach (issue #789).
 
 Worker joins and nested submissions now share [reachable list factory facts](../design/facilities/03-concurrency/executors.md#submit-from-workers).
 An unused factory in a closed executable no longer adds a spurious provider-lock
-hazard. Paired SQLite row-worker checks cover unused and called factories and
-modules with no list factory. Selection is still matched by type, not by value.
+hazard or poison the [native stack proof](../design/toolchain/02-architecture/emission.md).
+Tests run the SQLite row workers in both compilation modes, reject the called
+factory, and check modules with no list factory. Selection is still matched by type, not by value.
 
 Shutdown summaries distinguish unknown future waits from unknown shutdowns
 (issue #893, bounded precision): unrelated capture-free callbacks with data-only
