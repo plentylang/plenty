@@ -120,14 +120,12 @@ pub(super) fn text_tree(ty: &Ty) -> bool {
 pub(super) fn row_element(ty: &Ty) -> bool {
     let Ty::Class(c) = ty else { return false };
     let Some(d) = c.try_get() else { return false };
-    let simple = |t: &Ty| {
-        t.is_numeric()
-            || matches!(t, Ty::Bool | Ty::Str)
-            || matches!(t, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes")
-    };
-    d.quantity.is_none() && d.destructor.is_none() && !d.fields.is_empty() && d.fields.iter().all(|(_,t)| {
-        simple(t) || matches!(t, Ty::Enum(e) if e.is_option() && e.try_get().is_some_and(|def| def.variants.iter().flat_map(|v| &v.fields).all(simple)))
-    })
+    d.quantity.is_none()
+        && d.destructor.is_none()
+        && !d.fields.is_empty()
+        && d.fields
+            .iter()
+            .all(|(_, t)| crate::sqlite::RowField::classify(t).is_some())
 }
 
 fn spare_field(ty: &Ty) -> bool {

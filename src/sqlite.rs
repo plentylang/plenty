@@ -4,6 +4,87 @@
 use crate::effects::Effect;
 use crate::{op::Ty, sum};
 
+/// Field-level facts only. The frontend checks constructor and placement
+/// eligibility; native stack analysis checks destruction independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldKind {
+    Scalar,
+    Text,
+    Bytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowField {
+    pub kind: FieldKind,
+    pub optional: bool,
+}
+
+impl RowField {
+    pub fn classify(ty: &Ty) -> Option<Self> {
+        fn kind(ty: &Ty) -> Option<FieldKind> {
+            match ty {
+                Ty::Str => Some(FieldKind::Text),
+                Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes" => Some(FieldKind::Bytes),
+                t if *t == Ty::Bool || t.is_numeric() => Some(FieldKind::Scalar),
+                _ => None,
+            }
+        }
+        if let Ty::Enum(e) = ty {
+            if !e.is_option() {
+                return None;
+            }
+            let definition = e.try_get()?;
+            let [_, some] = definition.variants.as_slice() else {
+                return None;
+            };
+            let [inner] = some.fields.as_slice() else {
+                return None;
+            };
+            Some(Self {
+                kind: kind(inner)?,
+                optional: true,
+            })
+        } else {
+            Some(Self {
+                kind: kind(ty)?,
+                optional: false,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod row_fields {
+    use super::*;
+
+    #[test]
+    fn only_one_layer_of_option_is_a_direct_field() {
+        for (ty, kind) in [
+            (Ty::Bool, FieldKind::Scalar),
+            (Ty::F32, FieldKind::Scalar),
+            (Ty::Str, FieldKind::Text),
+        ] {
+            assert_eq!(
+                RowField::classify(&ty),
+                Some(RowField {
+                    kind,
+                    optional: false
+                })
+            );
+            let optional = sum::option(ty);
+            assert_eq!(
+                RowField::classify(&optional),
+                Some(RowField {
+                    kind,
+                    optional: true
+                })
+            );
+            assert_eq!(RowField::classify(&sum::option(optional)), None);
+        }
+        assert_eq!(RowField::classify(&Ty::ByteStorage), None);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SqliteOp {
     Open,
