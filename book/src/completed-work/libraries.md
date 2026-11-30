@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows absolute path recognition
+
+[`Path.is_absolute()`](../design/stdlib/path.md) recognizes drive-qualified and network paths on Windows. The manager uses this check on its home override before accessing the filesystem (issue #1035).
+
 ## Single-variable environment lookup on Windows
 
 The manager can read its home override through [`std.env.get_bytes`](../design/stdlib/env.md) on 64-bit Windows. Lookup distinguishes missing and empty variables and preserves Unicode text (issue #1035).

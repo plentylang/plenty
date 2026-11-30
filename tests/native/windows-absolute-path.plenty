@@ -1,0 +1,10 @@
+import std.path as path
+
+def main() -> Result[(), IoError | AllocError]:
+    for rooted in ["C:\\", "z:/users/manager home", "\\\\server\\share", "//server/share/folder", "\\\\?\\C:\\home"]?:
+        if not path.from_text(rooted)?.is_absolute():
+            return Err(IoError.InvalidInput)
+    for relative in ["", "C:", "C:work", "7:/work", "/work", "\\work", "file", "\\\\server", "//server/", "///share"]?:
+        if path.from_text(relative)?.is_absolute():
+            return Err(IoError.InvalidInput)
+    Ok(())

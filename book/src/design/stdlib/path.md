@@ -5,7 +5,7 @@ Read-only text inputs accept whole strings and scalar-aligned substring views; s
 
 Import `std.path`. `Path` owns an affine `list[u8]`, preserving exact Linux path
 bytes, including invalid UTF-8, spaces, tabs, CR and LF. It is not a compact byte
-buffer or a Windows path abstraction. `from_bytes(bytes)` transfers the list
+buffer or a complete Windows path abstraction. `from_bytes(bytes)` transfers the list
 without allocating. `from_text(&text)` explicitly encodes UTF-8 and returns
 `Result[Path, IoError]`. NUL can occur in a lexical Path; filesystem operations
 reject it with `IoError.InvalidInput`.
@@ -40,7 +40,7 @@ no\xff True
 | `path.to_string()` | Escaped ASCII `Result[str, IoError]` for diagnostics |
 | `path.copy()` | Detached `Result[Path, AllocError]` |
 | `path.join(&child)` | `Result[Path, IoError]`; absolute child replaces the base |
-| `path.is_absolute()` | Whether its Linux spelling begins with `/` |
+| `path.is_absolute()` | On Unix, a leading `/`. On Windows, a drive letter and root separator, or a two-separator prefix with server and share (or namespace and object). A single leading separator or a drive-relative spelling such as `C:work` is relative |
 | `path.parent()`, `path.file_name()` | `Result[Option[Path], IoError]` |
 | `path.components()` | `Result[list[list[u8]], IoError]` with lexical components |
 
