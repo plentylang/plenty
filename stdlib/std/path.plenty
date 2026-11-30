@@ -1,4 +1,22 @@
 # Linux paths keep their exact native bytes; text conversion is explicit.
+def windows_separator(byte: u8) -> bool:
+    byte == 47u8 or byte == 92u8
+
+def windows_absolute(raw: &list[u8]) -> bool:
+    if len(raw) < 3:
+        return False
+    if raw[1] == 58u8:
+        drive = raw[0]
+        letter = (65u8 <= drive and drive <= 90u8) or (97u8 <= drive and drive <= 122u8)
+        return letter and windows_separator(raw[2])
+    if not windows_separator(raw[0]) or not windows_separator(raw[1]) or windows_separator(raw[2]):
+        return False
+    # UNC paths have a server and share; namespace paths have a prefix and object.
+    for index in range(3, len(raw)):
+        if windows_separator(raw[index]):
+            return index < len(raw) - 1 and not windows_separator(raw[index + 1])
+    False
+
 pub class Path:
     _bytes: list[u8]
 
@@ -18,7 +36,10 @@ pub class Path:
         Ok(Path(__path_join(self._bytes, child._bytes)?))
 
     pub def is_absolute(self) -> bool:
-        len(self._bytes) > 0 and self._bytes[0] == 47u8
+        if const target.os == "windows":
+            windows_absolute(self._bytes)
+        else:
+            len(self._bytes) > 0 and self._bytes[0] == 47u8
 
     pub def parent(self) -> Result[Option[Path], IoError]:
         match __path_lexical(self._bytes, 0)?:

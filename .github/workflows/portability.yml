@@ -78,6 +78,11 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked --workspace --timings 2>&1 | tee artifacts/build.log
+      - name: Verify Windows absolute paths with the built compiler
+        if: runner.os == 'Windows'
+        run: |
+          "$CARGO_TARGET_DIR/debug/plenty.exe" --compile tests/native/windows-absolute-path.plenty -o artifacts/path-probe.exe
+          ./artifacts/path-probe.exe
       - name: Verify Darwin environment lookup with the built compiler
         if: runner.os == 'macOS'
         run: |
