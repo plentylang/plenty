@@ -3588,7 +3588,7 @@ operation_entries! {
 }
 // `std.net`.
 operation_entries! {
-    410 411 412 413 414 415 416 417 418
+    410 411 412 413 414 415 416 417 418 424
 }
 // `std.ready`.
 operation_entries! {

@@ -473,6 +473,10 @@ def main() -> Result[(), std.bytes.BytesError | RangeError | SpawnError[()] | Al
     );
 }
 
+// The private-policy probes feed fixed Linux errno/class pairs without an OS
+// call. The loopback tests exercise the production classifier with real sockets.
+const LINUX_ERROR_CLASSES: &str = "def error_class(code: i32) -> i32:\n    code\n";
+
 /// Feed stale-readiness outcomes directly to the production retry policy;
 /// reproducing a kernel readiness race by timing threads is nondeterministic.
 #[test]
@@ -489,6 +493,7 @@ fn stale_transfer_readiness_rechecks_the_original_budget() {
             r#"
 from std.io import StreamError
 const would_block: i32 = 11
+{LINUX_ERROR_CLASSES}
 def named(error: IoError) -> NetError:
     NetError.Stream(StreamError.Io(error))
 {blocked}
@@ -537,6 +542,7 @@ from std.tls import TlsError
 from std.http.client import ClientError
 from std.http.https import secure_error
 {constants}
+{LINUX_ERROR_CLASSES}
 {errors}
 {blocked}
 {retry}
@@ -782,6 +788,74 @@ def main() -> Result[(), RangeError | AllocError | IoError | OverflowError[i64]]
 "#,
         "0\n",
     );
+}
+
+/// Listen in Rust so the test exercises only the outbound Plenty operations
+/// needed by the manager, including the host resolver and deadline waits.
+#[test]
+fn outbound_client_resolves_localhost_and_exchanges_bytes() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut peer = loop {
+            match listener.accept() {
+                Ok((peer, _)) => break peer,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("loopback accept: {error}"),
+            }
+        };
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut message = [0; 4];
+        peer.read_exact(&mut message).unwrap();
+        assert_eq!(&message, b"ping");
+        peer.write_all(b"pong").unwrap();
+    });
+    runs(
+        &format!(
+            r#"
+def main() -> Result[(), IoError | AllocError | RangeError | NetError | std.bytes.BytesError]:
+    cancel = CancellationToken()?
+    deadline = within(5000u32)?
+    addresses = resolve("localhost", {port}u16, &deadline, &cancel)?
+    for address in &addresses:
+        match connect(address, &deadline, &cancel):
+            case Ok(peer):
+                mut stream = peer
+                mut buffer = zeroed(1)?
+                match stream.read_now(&mut buffer, 0, 1):
+                    case Err(NetError.WouldBlock):
+                        pass
+                    case _:
+                        return Err(IoError.InvalidInput)
+                match stream.read_before(&mut buffer, 0, 1, &within(10u32)?, &cancel):
+                    case Err(NetError.TimedOut):
+                        pass
+                    case _:
+                        return Err(IoError.InvalidInput)
+                stream.set_no_delay(True)?
+                stream.write_all_before(b"ping", &deadline, &cancel)?
+                print(read_all(&mut stream, &deadline, &cancel)?.to_text()?)?
+                return Ok(())
+            case Err(NetError.Refused):
+                pass
+            case Err(error):
+                return Err(error)
+    Err(NetError.NameNotFound)
+"#
+        ),
+        "pong\n",
+    );
+    server.join().unwrap();
 }
 
 #[test]

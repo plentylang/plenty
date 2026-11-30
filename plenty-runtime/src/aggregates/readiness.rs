@@ -266,6 +266,22 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 5], descriptor: *const Type) -> u128 {
+    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+    if op == 419 {
+        let [file, interest, timeout, token, _] = operands;
+        // Darwin tokens use the bounded-poll fallback. The Plenty wait loop
+        // checks cancellation and the absolute deadline after every slice.
+        return text_io::result(unsafe {
+            match crate::control::wake(token) {
+                crate::control::Wake::Cancelled => Ok(0),
+                _ => crate::files::wait_ready(
+                    file as *const _,
+                    interest as u8,
+                    (timeout as u64).min(10_000_000),
+                ),
+            }
+        });
+    }
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         // SAFETY: codegen supplies process-lifetime output metadata.

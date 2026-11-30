@@ -12,6 +12,7 @@ from std.ready import Interest, Selector, WaitError, wait
 from std.sync import CancellationToken
 from std.time import Deadline, deadline_at, monotonic_now
 
+# Stable error classes returned by __net_error_class for a native errno.
 const would_block: i32 = 11
 const interrupted: i32 = 4
 const aborted: i32 = 103
@@ -138,26 +139,30 @@ def allocated[T](result: Result[T, AllocError]) -> Result[T, NetError]:
         case Err(cause):
             Err(NetError.Stream(StreamError.Allocation(cause)))
 
+def error_class(code: i32) -> i32:
+    __net_error_class(code)
+
 # Names the connection outcomes a caller handles differently; everything
 # else keeps its native code inside `Stream`.
 def named(error: IoError) -> NetError:
     match error:
         case IoError.System(code):
-            if code == would_block:
+            kind = error_class(code)
+            if kind == would_block:
                 return NetError.WouldBlock
-            if code == refused:
+            if kind == refused:
                 return NetError.Refused
-            if code == reset or code == broken_pipe:
+            if kind == reset or kind == broken_pipe:
                 return NetError.Reset
-            if code == in_use:
+            if kind == in_use:
                 return NetError.AddressInUse
-            if code == unavailable:
+            if kind == unavailable:
                 return NetError.AddressUnavailable
-            if code == net_unreachable or code == host_unreachable:
+            if kind == net_unreachable or kind == host_unreachable:
                 return NetError.Unreachable
-            if code == timed_out:
+            if kind == timed_out:
                 return NetError.ConnectionTimedOut
-            if code == process_handles or code == system_handles:
+            if kind == process_handles or kind == system_handles:
                 return NetError.HandleLimit
             NetError.Stream(classify(IoError.System(code)))
         case _ as other:
@@ -219,14 +224,14 @@ def done(result: Result[i64, IoError]) -> Result[(), NetError]:
 def transient(error: IoError) -> bool:
     match error:
         case IoError.System(code):
-            code == would_block or code == interrupted
+            error_class(code) == would_block or code == interrupted
         case _:
             False
 
 def blocked(error: StreamError) -> bool:
     match error:
         case StreamError.Io(IoError.System(code)):
-            code == would_block
+            error_class(code) == would_block
         case _:
             False
 
@@ -582,7 +587,7 @@ def started(result: Result[File, IoError]) -> Result[File, NetError]:
         case Err(error):
             match error:
                 case IoError.System(code):
-                    if code == would_block:
+                    if error_class(code) == would_block:
                         return Err(NetError.TryAgain)
                     Err(named(IoError.System(code)))
                 case IoError.InvalidInput:
