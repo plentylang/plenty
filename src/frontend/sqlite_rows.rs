@@ -1,6 +1,7 @@
 //! Placement of derived SQLite rows into exclusive, unpublished list storage.
 use super::serial::body;
 use super::*;
+use crate::sqlite::{FieldKind, RowField};
 
 impl Lower<'_> {
     // Only generated AST can name these operations (the prefix contains '$').
@@ -58,15 +59,6 @@ pub(super) fn direct_shape<'a>(
     let fields = &class.get().fields;
     // Explicit constructors (including defaults) and handwritten decoders
     // must run. Emit placements only for field types this protocol can own.
-    let simple = |ty: &Ty| {
-        matches!(ty, Ty::Bool | Ty::Str)
-            || ty.is_numeric()
-            || matches!(ty, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes")
-    };
-    let supported = |ty: &Ty| {
-        simple(ty)
-            || matches!(ty, Ty::Enum(e) if e.is_option() && e.get().variants.iter().flat_map(|v| v.fields.iter()).all(simple))
-    };
     if decl.derived_decode.is_none()
         || decl
             .methods
@@ -75,7 +67,7 @@ pub(super) fn direct_shape<'a>(
         || !(1..=64).contains(&fields.len())
         || !fields
             .iter()
-            .all(|(_, ty)| supported(ty) && !ty.flat_field())
+            .all(|(_, ty)| RowField::classify(ty).is_some() && !ty.flat_field())
     {
         return None;
     }
@@ -143,27 +135,16 @@ pub(super) fn expand(
             let label = format!("Field{i}");
             replacements.insert(label.clone(), generics::type_ref(t, at));
             names.push((&puts[i], format!("$sqlite_reserved_{i}")));
-            let optional = matches!(t, Ty::Enum(e) if e.is_option());
-            let def;
-            let inner = if let Ty::Enum(e) = t {
-                def = e.get();
-                def.variants
-                    .iter()
-                    .flat_map(|v| &v.fields)
-                    .next()
-                    .unwrap_or(t)
-            } else {
-                t
-            };
-            let reader = if *inner == Ty::Str {
-                Some((if optional { "optrowtext" } else { "rowtext" }, "rawtext"))
-            } else if matches!(inner, Ty::Class(c) if c.name.as_ref() == "std.bytes.Bytes") {
-                Some((
+            let RowField { kind, optional } = RowField::classify(t).expect("direct row field");
+            let reader = match kind {
+                FieldKind::Text => {
+                    Some((if optional { "optrowtext" } else { "rowtext" }, "rawtext"))
+                }
+                FieldKind::Bytes => Some((
                     if optional { "optrowbytes" } else { "rowbytes" },
                     "rawbytes",
-                ))
-            } else {
-                None
+                )),
+                FieldKind::Scalar => None,
             };
             let read = match reader {
                 Some((f, raw)) => format!(
@@ -172,7 +153,7 @@ pub(super) fn expand(
                 None => format!("at(decode[{label}, E, D](source), Step.Field({wire:?}))?"),
             };
             writeln!(code,"                    case {wire:?}:\n                        if (*seen & {bit}u64) != 0u64:\n                            return at[(),E](Err(error(source.reject(Fault.DuplicateField(key)))), Step.Field(key))\n                        item{i}: {label} = {read}\n                        put{i}[T,E](out, item{i})\n                        *seen = *seen | {bit}u64").unwrap();
-            if matches!(t, Ty::Enum(e) if e.is_option()) {
+            if optional {
                 writeln!(missing, "    if (*seen & {bit}u64) == 0u64:\n        value{i} = absent[{label},E,D](source, &{wire:?})?\n        put{i}[T,E](out, value{i})\n        *seen = *seen | {bit}u64").unwrap();
                 continue;
             }
