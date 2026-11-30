@@ -1,5 +1,6 @@
 use super::*;
 use crate::collection::{CollectionOp, Query};
+use cranelift_codegen::ir::Value as NativeValue;
 
 /// The trailing site argument a narrow runtime helper takes.
 #[derive(Clone, Copy)]
@@ -545,6 +546,29 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// Call a native helper declared with `native_pair_signature`.
+    pub(super) fn call_native_pair(
+        &mut self,
+        helper: FuncId,
+        operands: &[NativeValue],
+    ) -> (NativeValue, NativeValue) {
+        let function = self.module.declare_func_in_func(helper, self.bcx.func);
+        if self.module.target_config().default_call_conv == CallConv::WindowsFastcall {
+            let slot = self.scratch_slot(16);
+            let mut args = Vec::with_capacity(1 + operands.len());
+            args.push(self.bcx.ins().stack_addr(PTR_TY, slot, 0));
+            args.extend_from_slice(operands);
+            self.bcx.ins().call(function, &args);
+            let low = self.bcx.ins().stack_load(PTR_TY, types::I64, slot, 0);
+            let high = self.bcx.ins().stack_load(PTR_TY, types::I64, slot, 8);
+            (low, high)
+        } else {
+            let call = self.bcx.ins().call(function, operands);
+            let words = self.bcx.inst_results(call);
+            (words[0], words[1])
+        }
+    }
+
     /// `__bytes_to_text` (issue #931): the helper takes the view's address
     /// and count and returns the two words of the dispatcher's
     /// `Result[Option[str], AllocError]`. A view owns nothing to release.
@@ -552,13 +576,7 @@ impl Lowerer<'_, '_> {
         let (inputs, output) = operation.signature();
         let (view, _) = self.pop_typed(inputs[0].clone())?;
         let (address, count) = self.bcx.ins().isplit(view);
-        let function = self
-            .module
-            .declare_func_in_func(self.runtime.bytes_to_text, self.bcx.func);
-        let call = self.bcx.ins().call(function, &[address, count]);
-        let &[low, high] = self.bcx.inst_results(call) else {
-            unreachable!("the helper returns two words")
-        };
+        let (low, high) = self.call_native_pair(self.runtime.bytes_to_text, &[address, count]);
         let result = self.bcx.ins().iconcat(low, high);
         let result = self.unpack(result, &output);
         self.stack.push((result, output));
@@ -1605,9 +1623,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// `dict.get_or_insert` through `plenty_dict_get_or_insert` (issue #931):
-    /// the dictionary reference, key and default travel in registers and the
-    /// dispatcher's two result words come back in registers, so a hit writes
-    /// no argument block. `text` selects `plenty_dict_get_or_insert_text`,
+    /// pass the dictionary reference, key and default directly to the helper.
+    /// `text` selects `plenty_dict_get_or_insert_text`,
     /// which takes the key as one word.
     fn get_or_insert_call(
         &mut self,
@@ -1631,17 +1648,13 @@ impl Lowerer<'_, '_> {
                 vec![dictionary, key_low, key_high, value_low, value_high],
             )
         };
-        let function = self.module.declare_func_in_func(helper, self.bcx.func);
-        let call = self.bcx.ins().call(function, &operands);
-        let &[low, high] = self.bcx.inst_results(call) else {
-            unreachable!("the helper returns two words")
-        };
+        let (low, high) = self.call_native_pair(helper, &operands);
         self.bcx.ins().iconcat(low, high)
     }
 
     /// `dict[str, V].get_or_insert_bytes` through
     /// `plenty_dict_get_or_insert_bytes` (issue #949): the view's address and
-    /// count and the default travel in registers.
+    /// count and the default are separate arguments.
     fn get_or_insert_bytes_call(
         &mut self,
         arguments: &[cranelift_codegen::ir::Value],
@@ -1652,16 +1665,10 @@ impl Lowerer<'_, '_> {
         let (dictionary, _) = self.bcx.ins().isplit(dictionary);
         let (address, count) = self.bcx.ins().isplit(view);
         let (value_low, value_high) = self.bcx.ins().isplit(value);
-        let function = self
-            .module
-            .declare_func_in_func(self.runtime.dict_get_or_insert_bytes, self.bcx.func);
-        let call = self.bcx.ins().call(
-            function,
+        let (low, high) = self.call_native_pair(
+            self.runtime.dict_get_or_insert_bytes,
             &[dictionary, address, count, value_low, value_high],
         );
-        let &[low, high] = self.bcx.inst_results(call) else {
-            unreachable!("the helper returns two words")
-        };
         self.bcx.ins().iconcat(low, high)
     }
 

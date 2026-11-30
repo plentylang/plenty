@@ -392,7 +392,15 @@ impl Lowerer<'_, '_> {
         exponent: NativeValue,
         ty: &Ty,
     ) -> Result<NativeValue> {
-        let call = self.call_int_pow("plenty_int_pow", 1, base, exponent, ty)?;
+        let operands = self.int_pow_operands(base, exponent, ty)?;
+        let mut signature = self.module.make_signature();
+        signature.params.extend([AbiParam::new(types::I64); 4]);
+        signature.returns.push(AbiParam::new(types::I64));
+        let id = self
+            .module
+            .declare_function("plenty_int_pow", Linkage::Import, &signature)?;
+        let helper = self.module.declare_func_in_func(id, self.bcx.func);
+        let call = self.bcx.ins().call(helper, &operands);
         let result = self.bcx.inst_results(call)[0];
         Ok(self.cast(result, Self::pow_width(ty), ty.clone()))
     }
@@ -405,11 +413,15 @@ impl Lowerer<'_, '_> {
         exponent: NativeValue,
         ty: &Ty,
     ) -> Result<(NativeValue, NativeValue)> {
-        let call = self.call_int_pow("plenty_int_pow_checked", 2, base, exponent, ty)?;
-        let (result, overflow) = (
-            self.bcx.inst_results(call)[0],
-            self.bcx.inst_results(call)[1],
+        let operands = self.int_pow_operands(base, exponent, ty)?;
+        let signature = native_pair_signature(
+            self.module.target_config().default_call_conv,
+            &[types::I64; 4],
         );
+        let helper =
+            self.module
+                .declare_function("plenty_int_pow_checked", Linkage::Import, &signature)?;
+        let (result, overflow) = self.call_native_pair(helper, &operands);
         let overflow = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, overflow, 0);
         Ok((self.cast(result, Self::pow_width(ty), ty.clone()), overflow))
     }
@@ -422,39 +434,20 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Call `name(base, exponent, kind, site)` with both operands extended
-    /// to 64 bits; it returns `returns` words.
-    fn call_int_pow(
+    fn int_pow_operands(
         &mut self,
-        name: &str,
-        returns: usize,
         base: NativeValue,
         exponent: NativeValue,
         ty: &Ty,
-    ) -> Result<cranelift_codegen::ir::Inst> {
+    ) -> Result<[NativeValue; 4]> {
         let wide = Self::pow_width(ty);
         let base = self.cast(base, ty.clone(), wide.clone());
         let exponent = self.cast(exponent, ty.clone(), wide);
-        let mut signature = self.module.make_signature();
-        signature.call_conv = crate::target::native_call_conv();
-        signature.params.extend([
-            AbiParam::new(types::I64),
-            AbiParam::new(types::I64),
-            AbiParam::new(types::I64),
-            AbiParam::new(PTR_TY),
-        ]);
-        for _ in 0..returns {
-            signature.returns.push(AbiParam::new(types::I64));
-        }
-        let helper = self
-            .module
-            .declare_function(name, Linkage::Import, &signature)?;
-        let helper = self.module.declare_func_in_func(helper, self.bcx.func);
         let kind = self
             .bcx
             .ins()
             .iconst(types::I64, crate::numeric::int_kind(ty));
         let site = self.trap_site()?;
-        Ok(self.bcx.ins().call(helper, &[base, exponent, kind, site]))
+        Ok([base, exponent, kind, site])
     }
 }

@@ -11,6 +11,7 @@ Its private C ABI accepts fixed-width scalars and pointers to typed
 storage. Generated code supplies valid initialized fields, bounded immutable
 metadata, and checked ownership transfers; Rust owns buffers and narrowly scoped
 unsafe operations handle raw storage, packed pointers, counts, and callbacks.
+Native helpers returning a pair of 64-bit words follow the target C ABI. On Windows x64 the caller passes a pointer to the 16-byte result before the ordinary arguments. Linux and macOS targets return the pair in registers.
 
 The compiler build invokes the selected rustc directly for Cargo's target,
 avoiding recursive Cargo invocation and build-lock contention. It builds optimized

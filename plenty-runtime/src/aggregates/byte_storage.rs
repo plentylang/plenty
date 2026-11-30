@@ -492,7 +492,7 @@ pub(crate) unsafe extern "C" fn plenty_byte_view_rows_mut(owner: *mut u8) -> *mu
     unsafe { (*owner.cast::<Storage>()).view_parts_mut().0 }
 }
 
-/// Two result words in the two return registers of the C ABI.
+/// Two result words returned through the target C ABI.
 #[repr(C)]
 pub(crate) struct Words(pub(crate) u64, pub(crate) u64);
 

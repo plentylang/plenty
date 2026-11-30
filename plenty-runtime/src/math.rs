@@ -96,7 +96,7 @@ pub(crate) extern "C" fn plenty_int_pow(
     }
 }
 
-/// The two words `plenty_int_pow_checked` returns in `rax:rdx`.
+/// The two words `plenty_int_pow_checked` returns through the target C ABI.
 #[repr(C)]
 pub(crate) struct Power {
     /// The power modulo 2**N, extended to 64 bits from the integer type.

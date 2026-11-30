@@ -1179,6 +1179,19 @@ fn target_isa(
     optimized_isa(crate::CpuLevel::Baseline, regalloc_algorithm, "none", false)
 }
 
+/// C ABI for a repr(C) struct containing two machine words. On Windows x64
+/// the caller supplies the result address before the ordinary arguments.
+fn native_pair_signature(conv: CallConv, params: &[types::Type]) -> Signature {
+    let mut sig = Signature::new(conv);
+    if conv == CallConv::WindowsFastcall {
+        sig.params.push(AbiParam::new(PTR_TY));
+    } else {
+        sig.returns.extend([AbiParam::new(types::I64); 2]);
+    }
+    sig.params.extend(params.iter().copied().map(AbiParam::new));
+    sig
+}
+
 /// Build the target's baseline ISA without inspecting the running CPU.
 /// On x86-64 this is the original SSE2 baseline, not host-specific extensions.
 /// `opt_level` is `none` for debug builds, which favor compilation speed, and
@@ -1532,17 +1545,12 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         sig.returns.extend(ret.map(AbiParam::new));
         Ok(module.declare_function(name, Linkage::Import, &sig)?)
     }
-    /// A helper that returns two words in the C ABI's two return registers.
     fn pair_helper(
         module: &mut ObjectModule,
         name: &str,
         params: &[types::Type],
     ) -> Result<FuncId> {
-        let mut sig = module.make_signature();
-        sig.call_conv = crate::target::native_call_conv();
-        sig.params
-            .extend(params.iter().map(|ty| AbiParam::new(*ty)));
-        sig.returns.extend([AbiParam::new(types::I64); 2]);
+        let sig = native_pair_signature(module.isa().default_call_conv(), params);
         Ok(module.declare_function(name, Linkage::Import, &sig)?)
     }
     Ok(Runtime {
@@ -5407,6 +5415,45 @@ def main() -> Result[(), AllocError | IoError | ParseError]:
         assert_eq!(
             String::from_utf8(result.stdout).unwrap(),
             "[9223372036854775806, 42, -7]\nResult[i64, ParseError].Err(ParseError.Invalid)\n0\n1\n2\n"
+        );
+    }
+
+    #[test]
+    fn native_byte_views_write_and_read_a_literal() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory
+            .path()
+            .join(format!("byte-views{}", std::env::consts::EXE_SUFFIX));
+        let source = r#"
+import std.bytes as buffers
+import std.io as io
+
+def main() -> Result[(), io.StreamError | AllocError]:
+    mut file = io.open_file("output", "w+")?
+    if file.write(b"setup")? != 5:
+        return Err(io.StreamError.OutOfRange)
+    file.seek(io.SeekFrom.Start(0))?
+    mut contents = buffers.with_capacity(5)?
+    contents.resize(5, 0u8)?
+    if file.read(&mut contents, 0, 5)? != 5 or &contents[:] != &b"setup"[:]:
+        return Err(io.StreamError.OutOfRange)
+    file.close()
+"#;
+        let entry = directory.path().join("main.plenty");
+        std::fs::write(&entry, source).unwrap();
+        compile_file_to_executable(&entry, &executable, None).unwrap();
+        let result = std::process::Command::new(executable)
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("output")).unwrap(),
+            b"setup"
         );
     }
 
