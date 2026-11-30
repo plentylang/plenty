@@ -1,0 +1,78 @@
+import std.serial
+import std.alloc as alloc
+from std.serial import Fault
+
+class Row:
+    n: i64
+
+pub class Sink:
+    rows: list[Row]
+    pub def boolean(self: &mut Sink, value: bool) -> Result[(), Fault]:
+        self.rows.reverse()
+        Ok(())
+    pub def reject(self, fault: Fault) -> Fault:
+        fault
+    pub def allocation(self, cause: AllocError) -> Fault:
+        Fault.OutOfRange
+    pub def null(self: &mut Sink) -> Result[(), Fault]:
+        Ok(())
+    pub def integer(self: &mut Sink, value: i64) -> Result[(), Fault]:
+        Ok(())
+    pub def unsigned(self: &mut Sink, value: u64) -> Result[(), Fault]:
+        Ok(())
+    pub def decimal(self: &mut Sink, value: f64) -> Result[(), Fault]:
+        Ok(())
+    pub def text(self: &mut Sink, value: &str) -> Result[(), Fault]:
+        Ok(())
+    pub def start_array(self: &mut Sink) -> Result[(), Fault]:
+        Ok(())
+    pub def end_array(self: &mut Sink) -> Result[(), Fault]:
+        Ok(())
+    pub def start_object(self: &mut Sink) -> Result[(), Fault]:
+        Ok(())
+    pub def key(self: &mut Sink, name: &str) -> Result[(), Fault]:
+        Ok(())
+    pub def field(self: &mut Sink, name: &str) -> Result[(), Fault]:
+        Ok(())
+    pub def end_object(self: &mut Sink) -> Result[(), Fault]:
+        Ok(())
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    calls: i64
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.calls += 1
+        print(depth(self.calls)).unwrap()
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, storage: alloc.ByteBlock) -> ():
+        print(-1).unwrap()
+        drop(storage)
+
+def spare(request: &alloc.Layout) -> alloc.ByteBlock:
+    alloc.system().block(request).unwrap()
+
+def register(state: Spare) -> alloc.Allocator:
+    alloc.allocator(&alloc.system(), state).unwrap()
+
+def depth(n: i64) -> i64:
+    if n == 0:
+        return 0
+    unchecked:
+        return 1 + depth(n - 1)
+
+def main() -> Result[(), AllocError | IoError]:
+    layout = alloc.layout(4096, 64).unwrap()
+    blocks = [spare(&layout), spare(&layout), spare(&layout)]?
+    pool = register(Spare(blocks, 0))
+    mut rows = pool.list_with_capacity[Row](2)?
+    rows.append(Row(1))?
+    rows.append(Row(2))?
+    mut sink = Sink(rows)
+    flag = True
+    match std.serial.encode[bool, Fault, Sink](&flag, &mut sink):
+        case Err(e):
+            print(str.repr(e.cause)?)?
+        case Ok(_):
+            print(sink.rows[0].n)?
+    Ok(())
