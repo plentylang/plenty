@@ -7,6 +7,8 @@ including a path with trailing slashes. Ancestor components of the initial
 root path are resolved normally: selecting that root is the caller's trust
 decision, not a sandbox or a canonicalization operation.
 
+On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. The mutation and enumeration operations described here currently require 64-bit Linux.
+
 ```plenty
 import std.fs as fs
 import std.path as path
@@ -116,7 +118,7 @@ filesystem change: file-type bits, sticky and set-ID bits are deliberately
 unsupported. Modes are not silently masked. OS failures retain their native
 `IoError.System` code; closed streams return `IoError.Closed`. Creation can
 also return an allocation error through `IoError.Data(DataError.Allocation(...))`. These APIs have
-the same 64-bit Linux scope as the rooted helpers; unsupported hosts return
+64-bit Linux support; unsupported hosts return
 `IoError.Unsupported`. Native code is limited to descriptor creation and
 `fchmod`, because these operations require OS syscalls; mode validation and
 public policy remain Plenty code.

@@ -197,7 +197,10 @@ pub(crate) unsafe fn duplicate(pointer: *const File, ty: &'static Type) -> Resul
 
 /// Borrow only the descriptor; directory-relative operations never change a
 /// file cursor or outlive the compiler's shared loan.
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 pub(crate) unsafe fn descriptor(pointer: *const File) -> Result<i32, Error> {
     use std::os::fd::AsRawFd;
     unsafe {

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Rooted opens on macOS
+
+[Rooted directory and file opening](../design/stdlib/fs/helpers.md) supports macOS through no-follow descriptor-relative opens (issue #1033).
+
 ## B38: Library breadth
 
 Issue #49's initial B39–B70 slices are delivered. Modules are implemented in

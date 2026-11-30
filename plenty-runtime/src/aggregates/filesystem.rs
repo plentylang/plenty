@@ -44,8 +44,71 @@ pub(super) unsafe fn byte_list(bytes: &[u8], ty: &'static Type) -> Result<u128, 
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+mod directory_open {
+    use super::*;
+    use std::os::fd::FromRawFd;
+
+    pub(super) fn terminated(mut bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
+        if bytes.contains(&0) {
+            return Err(Kind::InvalidInput.into());
+        }
+        reserve(&mut bytes, 1)?;
+        bytes.push(0);
+        Ok(bytes)
+    }
+
+    pub(super) fn leaf(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
+        if bytes.is_empty() || matches!(bytes.as_slice(), b"." | b"..") || bytes.contains(&b'/') {
+            return Err(Kind::InvalidInput.into());
+        }
+        terminated(bytes)
+    }
+
+    pub(super) fn open(
+        fd: i32,
+        name: Vec<u8>,
+        root: bool,
+        directory: bool,
+    ) -> Result<std::fs::File, Error> {
+        let path = if root {
+            let mut path = name;
+            // Strip trailing slashes so O_NOFOLLOW applies to the final component.
+            while path.len() > 1 && path.last() == Some(&b'/') {
+                path.pop();
+            }
+            terminated(path)?
+        } else {
+            leaf(name)?
+        };
+        let flags = libc::O_RDONLY
+            | libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | if directory {
+                libc::O_DIRECTORY
+            } else {
+                libc::O_NONBLOCK
+            };
+        // SAFETY: path is NUL terminated. No creation flags require a mode argument.
+        let result = unsafe { libc::openat(fd, path.as_ptr().cast(), flags) };
+        if result < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: the successful open returned a new owned descriptor.
+        let file = unsafe { std::fs::File::from_raw_fd(result) };
+        if !directory && !file.metadata()?.is_file() {
+            return Err(Kind::InvalidInput.into());
+        }
+        Ok(file)
+    }
+}
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod native {
+    use super::directory_open::{leaf, terminated};
     use super::*;
     use std::ffi::{CStr, OsStr, c_char, c_void};
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
@@ -191,22 +254,6 @@ mod native {
         }
     }
 
-    fn terminated(mut bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
-        if bytes.contains(&0) {
-            return Err(Kind::InvalidInput.into());
-        }
-        reserve(&mut bytes, 1)?;
-        bytes.push(0);
-        Ok(bytes)
-    }
-
-    fn leaf(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
-        if bytes.is_empty() || matches!(bytes.as_slice(), b"." | b"..") || bytes.contains(&b'/') {
-            return Err(Kind::InvalidInput.into());
-        }
-        terminated(bytes)
-    }
-
     const DIRECTORY: i32 = libc::O_DIRECTORY;
     const NOFOLLOW: i32 = libc::O_NOFOLLOW;
     const CLOEXEC: i32 = libc::O_CLOEXEC;
@@ -325,41 +372,8 @@ mod native {
         // SAFETY: signatures supply live File loans and byte lists; none of
         // these descriptor-relative operations changes an existing cursor.
         unsafe {
-            if op == 260 {
-                let mut path = contiguous(a)?;
-                // A trailing slash makes Linux resolve a directory symlink
-                // before applying O_NOFOLLOW. Strip separators but preserve /.
-                while path.len() > 1 && path.last() == Some(&b'/') {
-                    path.pop();
-                }
-                let path = terminated(path)?;
-                return crate::files::adopt(
-                    open_at(-100, &path, DIRECTORY | NOFOLLOW)?,
-                    true,
-                    ty.variants[0].fields[0],
-                );
-            }
             let fd = crate::files::descriptor(a as *const crate::files::File)?;
             match op {
-                261 | 262 => {
-                    let name = leaf(contiguous(b)?)?;
-                    // O_NONBLOCK avoids hanging on a FIFO before its type is
-                    // checked. The flag is harmless for regular files.
-                    let file = open_at(
-                        fd,
-                        &name,
-                        NOFOLLOW
-                            | if op == 261 {
-                                DIRECTORY
-                            } else {
-                                libc::O_NONBLOCK
-                            },
-                    )?;
-                    if op == 262 && !file.metadata()?.is_file() {
-                        return Err(Kind::InvalidInput.into());
-                    }
-                    crate::files::adopt(file, true, ty.variants[0].fields[0])
-                }
                 263..=265 => {
                     let name = leaf(contiguous(b)?)?;
                     checked(match op {
@@ -1078,6 +1092,24 @@ pub(super) unsafe fn rooted_call(
     c: u128,
     descriptor: *const Type,
 ) -> u128 {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    if matches!(op, 260..=262) {
+        // SAFETY: root takes a path, child opens take a live directory File and path.
+        return text_io::result(unsafe {
+            (|| {
+                let (fd, path) = if op == 260 {
+                    (libc::AT_FDCWD, contiguous(a)?)
+                } else {
+                    (crate::files::descriptor(a as *const _)?, contiguous(b)?)
+                };
+                let file = directory_open::open(fd, path, op == 260, op != 262)?;
+                crate::files::adopt(file, true, (&*descriptor).variants[0].fields[0])
+            })()
+        });
+    }
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         text_io::result(unsafe { native::rooted_call(op, a, b, c, &*descriptor) })
