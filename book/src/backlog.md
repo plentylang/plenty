@@ -502,6 +502,8 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
+Manager prerequisite: macOS directory mutation, enumeration and temporary publication remain after [rooted opens](design/stdlib/fs/helpers.md) (issue #1033).
+
 The [portability design](proposals/cross-platform.md) records rationale and
 [toolchain evidence](proposals/cross-platform/experiments.md); this section owns
 the work sequence. Target ARM64 macOS and x86-64 Windows, preserving both Linux

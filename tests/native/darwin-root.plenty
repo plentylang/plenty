@@ -1,0 +1,12 @@
+import std.fs as fs
+import std.io as io
+import std.path as path
+
+def main() -> Result[(), AllocError | IoError | io.StreamError]:
+    root = fs.root(&path.from_text("root")?)?
+    child = root.open_dir(&path.from_text("child")?)?
+    drop(child.read_file(&path.from_text("file")?)?)
+    if fs.root(&path.from_text("link///")?).is_ok() or root.open_dir(&path.from_text("linked")?).is_ok() or child.read_file(&path.from_text("../outside")?).is_ok():
+        return Err(IoError.InvalidInput)
+    print("root and child opens passed")?
+    Ok(())

@@ -78,6 +78,16 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked --workspace --timings 2>&1 | tee artifacts/build.log
+      - name: Verify Darwin root operations with the built compiler
+        if: runner.os == 'macOS'
+        run: |
+          cd "$(mktemp -d)"
+          mkdir -p root/child
+          touch root/child/file outside
+          ln -s root link
+          ln -s child root/linked
+          "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-root.plenty" -o probe
+          ./probe
       - name: Run compiler and runtime unit tests
         run: |
           set -o pipefail
