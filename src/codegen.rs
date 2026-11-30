@@ -235,6 +235,7 @@ pub fn compile_package_to_executable(
     output: &Path,
     options: &crate::CompileOptions,
 ) -> Result<()> {
+    let _total = options.time_phase("build total");
     compile_graph_to_executable(path, graph, output, options).map(drop)
 }
 
@@ -345,6 +346,7 @@ fn compile_sources_to_executable(
     options: &crate::CompileOptions,
     test_hooks: bool,
 ) -> Result<crate::frontend::Inputs> {
+    let _total = options.time_phase("build total");
     compile_application(sources, output, options, test_hooks, false)
 }
 
@@ -355,7 +357,6 @@ fn compile_application(
     test_hooks: bool,
     package: bool,
 ) -> Result<crate::frontend::Inputs> {
-    let _total = options.time_phase("build total");
     if options.executable_exports.is_some() {
         return executable_exports::compile(sources, output, options, test_hooks, true);
     }

@@ -16,6 +16,7 @@ mod git;
 pub mod manifest;
 mod toml;
 
+use crate::toolchain::report_timing;
 use fingerprint::Fingerprint;
 use manifest::{Dependency, GitSelector, MANIFEST, Manifest, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1508,12 +1509,15 @@ fn reuse_or_build(
     if fingerprint.fresh(output, graph) {
         if progress.timings {
             if let Some(output) = output {
-                eprintln!("timing: linker skipped (fresh target {})", output.display());
+                report_timing(format_args!(
+                    "linker skipped (fresh target {})",
+                    output.display()
+                ));
             } else {
-                eprintln!(
-                    "timing: check skipped (fresh library {})",
+                report_timing(format_args!(
+                    "check skipped (fresh library {})",
                     progress.package.manifest.name
-                );
+                ));
             }
         }
         return Ok(());
@@ -1522,7 +1526,7 @@ fn reuse_or_build(
     if progress.timings
         && let Some(output) = output
     {
-        eprintln!("timing: target {}", output.display());
+        report_timing(format_args!("target {}", output.display()));
     }
     fingerprint.invalidate()?;
     let inputs = build()?;
@@ -1557,6 +1561,7 @@ fn build_member(
         && let Some(library) = &package.manifest.library
     {
         let entry = package.directory.join(library);
+        let _total = compile.time_phase("build total");
         let digest = fingerprint::digest(&graph, &entry, "library", &compile)?;
         reuse_or_build(
             Fingerprint::new(
@@ -1581,6 +1586,7 @@ fn build_member(
         }
         let entry = package.directory.join(entry);
         let output = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let _total = compile.time_phase("build total");
         let digest = fingerprint::digest(&graph, &entry, "executable", &compile)?;
         reuse_or_build(
             Fingerprint::new(&directory, &format!("bin-{name}"), digest),
@@ -1883,6 +1889,7 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
             let TestSource { path, kind, .. } = &files[case.file];
             let stem = path.file_stem().unwrap().to_string_lossy();
             let executable = directory.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+            let _total = compile.time_phase("build total");
             let digest = fingerprint::digest(&graph, path, "test", &compile)?;
             reuse_or_build(
                 Fingerprint::new(&directory, &stem, digest),

@@ -125,6 +125,39 @@ fn distribution_filename(stem: &OsStr, suffix: &str) -> OsString {
     name
 }
 
+/// Extract the reporting flag after other named options have taken their values.
+/// The output option is still positional here. Explicit modes also accept a
+/// source (or interface) literally named `--timings`.
+fn take_timings(args: &mut Vec<String>) -> bool {
+    let mut words = args.iter().enumerate();
+    let mut flag = None;
+    let mut positional_count = 0;
+    while let Some((index, word)) = words.next() {
+        if matches!(word.as_str(), "-o" | "--output") {
+            words.next();
+            continue;
+        }
+        positional_count += 1;
+        if word == "--timings" && flag.is_none() {
+            flag = Some(index);
+        }
+    }
+    let Some(index) = flag else { return false };
+    // Count the command itself and its required positional operands, excluding
+    // the output pair. A leading flag is always in option position.
+    let required = match args[0].as_str() {
+        "--dump" | "--verify-interface" => 3,
+        "--help" | "-h" | "--version" | "-V" | "--print-target" => 1,
+        mode if mode.starts_with('-') => 2,
+        _ => 1, // Bare FILE.
+    };
+    if index != 0 && positional_count <= required {
+        return false;
+    }
+    args.remove(index);
+    true
+}
+
 /// Run the compiler interface on `args`, excluding the program name.
 pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Error>> {
     let mut options = plenty::CompileOptions::default();
@@ -251,10 +284,6 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.cache_stats = true;
     }
-    if let Some(index) = args.iter().position(|a| a == "--timings") {
-        args.remove(index);
-        options.timings = true;
-    }
     if let Some(index) = args.iter().position(|a| a == "--test-hooks") {
         args.remove(index);
         options.test_hooks = true;
@@ -316,6 +345,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.strip = false;
     }
+    options.timings = take_timings(&mut args);
     if args.iter().any(|a| a == "--tests") {
         // A single file has no `tests/` directory; tests belong to packages.
         return Err("--tests requires a package: run `plenty check --tests` in a directory with plenty.toml".into());

@@ -92,7 +92,10 @@ to print elapsed wall time in milliseconds on stderr. The `object` row covers
 producing the object, including frontend checks, code generation and any cache
 lookup or restore. The `linker` row measures the external linker driver from
 launch to exit. The `build total` row includes both phases plus setup and
-output handling for that target. Program and test execution are outside it.
+output handling for that target. For package targets it starts before fingerprinting
+and includes the build-lock wait, freshness check, and recording a rebuilt target.
+Fresh targets also report a total. Package-wide dependency resolution and program
+or test execution are outside the per-target total.
 
 An executable cache hit or a fresh package executable prints the reason linking
 was skipped. An object-only build has no linker row. Static libraries report

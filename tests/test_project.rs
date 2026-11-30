@@ -1144,6 +1144,55 @@ fn add_edits_the_manifest_and_lockfile() {
 }
 
 #[test]
+fn fresh_target_total_includes_waiting_for_its_build_lock() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    succeeds(dir.path(), &["new", "app"]);
+    let app = dir.path().join("app");
+    succeeds(&app, &["build"]);
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(app.join("target/optimized/.build-locks/bin-app"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_plenty"))
+        .current_dir(&app)
+        .args(["build", "--timings"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut log = String::new();
+    stderr.read_line(&mut log).unwrap();
+    assert!(log.starts_with("Waiting for build lock "), "{log}");
+    // The child has reached the lock. Only a timer started before acquiring
+    // it can include this delay on a fresh target.
+    let hold = Duration::from_millis(50);
+    std::thread::sleep(hold);
+    drop(lock);
+    stderr.read_to_string(&mut log).unwrap();
+    assert!(child.wait().unwrap().success(), "{log}");
+    assert!(log.contains("linker skipped (fresh target"), "{log}");
+    let mut totals = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("timing: build total "));
+    let total: f64 = totals
+        .next()
+        .expect("fresh target total")
+        .strip_suffix(" ms")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(total >= hold.as_secs_f64() * 1000.0, "{log}");
+    assert!(totals.next().is_none(), "{log}");
+}
+
+#[test]
 fn builds_reuse_up_to_date_outputs() {
     let dir = tempfile::tempdir().unwrap();
     package(
@@ -1173,6 +1222,11 @@ fn builds_reuse_up_to_date_outputs() {
     assert!(!stderr.contains("Compiling"), "{stderr}");
     let timings = status_lines(&app, &["build", "--fast-compile", "--timings"]);
     assert!(timings.contains("Compiling"), "{timings}");
+    assert_eq!(
+        timings.matches("timing: build total ").count(),
+        1,
+        "{timings}"
+    );
     for phase in ["object", "linker", "build total"] {
         let prefix = format!("timing: {phase} ");
         let elapsed = timings.lines().find_map(|line| line.strip_prefix(&prefix));

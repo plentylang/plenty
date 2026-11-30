@@ -192,6 +192,13 @@ impl Default for CompileOptions {
     }
 }
 
+/// Timing output is optional. A reader closing stderr must not interrupt a build
+/// or trigger a second panic while a phase timer is being dropped.
+pub(crate) fn report_timing(message: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "timing: {message}");
+}
+
 /// Prints one elapsed wall time at scope exit, including on an error.
 struct PhaseTimer {
     phase: &'static str,
@@ -201,11 +208,11 @@ struct PhaseTimer {
 impl Drop for PhaseTimer {
     fn drop(&mut self) {
         let Some(start) = self.start else { return };
-        eprintln!(
-            "timing: {} {:.2} ms",
+        report_timing(format_args!(
+            "{} {:.2} ms",
             self.phase,
             start.elapsed().as_secs_f64() * 1000.0
-        );
+        ));
     }
 }
 
@@ -474,7 +481,7 @@ pub(crate) fn link(
     if let Some(cache) = &executable_cache {
         if cache.load(output) {
             if options.timings {
-                eprintln!("timing: linker skipped (executable cache hit)");
+                report_timing(format_args!("linker skipped (executable cache hit)"));
             }
             if options.cache_stats {
                 eprintln!("executable cache: hit");
