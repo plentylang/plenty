@@ -341,6 +341,45 @@ fn timings_spelling_is_literal_in_operand_position() {
         assert!(!check.contains("timing:"), "{check}");
         let check = compile(&["--timings", "--check", "--timings"]);
         assert!(check.contains("timing: check "), "{check}");
+        let source_path = dir.path().join("--timings");
+        let source = std::fs::read(&source_path).unwrap();
+        compile(&["--emit-object", "--timings", "-o", "reference.o"]);
+        let object = std::fs::read(dir.path().join("reference.o")).unwrap();
+
+        // A valid source in the destination makes a swapped input/output
+        // observable even if the mistaken compilation would succeed.
+        for (option, destination) in [("-o", "-o"), ("--output", "--output"), ("-o", "trailing.o")]
+        {
+            let path = dir.path().join(destination);
+            std::fs::write(&path, "def main() -> i32:\n    42i32\n").unwrap();
+            let timed = compile(&[
+                "--emit-object",
+                "--timings",
+                option,
+                destination,
+                "--timings",
+            ]);
+            assert!(
+                std::fs::read(&source_path).unwrap() == source,
+                "source overwritten by {binary}"
+            );
+            assert!(
+                std::fs::read(&path).unwrap() == object,
+                "wrong object at {path:?}"
+            );
+            assert!(timed.contains("timing: object "), "{timed}");
+        }
+        let dump = compile(&[
+            "--dump",
+            "ops",
+            "--timings",
+            "-o",
+            "source-dump",
+            "--timings",
+        ]);
+        assert!(dump.contains("timing: dump "), "{dump}");
+        assert!(dir.path().join("source-dump/index.txt").is_file());
+
         let quiet = compile(&["--emit-object", "main.p", "-o", "--timings"]);
         assert!(!quiet.contains("timing:"), "{quiet}");
         assert!(dir.path().join("--timings").is_file());

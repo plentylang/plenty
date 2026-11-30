@@ -125,37 +125,49 @@ fn distribution_filename(stem: &OsStr, suffix: &str) -> OsString {
     name
 }
 
-/// Extract the reporting flag after other named options have taken their values.
-/// The output option is still positional here. Explicit modes also accept a
-/// source (or interface) literally named `--timings`.
-fn take_timings(args: &mut Vec<String>) -> bool {
-    let mut words = args.iter().enumerate();
-    let mut flag = None;
-    let mut positional_count = 0;
-    while let Some((index, word)) = words.next() {
-        if matches!(word.as_str(), "-o" | "--output") {
-            words.next();
-            continue;
-        }
-        positional_count += 1;
-        if word == "--timings" && flag.is_none() {
-            flag = Some(index);
-        }
-    }
-    let Some(index) = flag else { return false };
-    // Count the command itself and its required positional operands, excluding
-    // the output pair. A leading flag is always in option position.
-    let required = match args[0].as_str() {
-        "--dump" | "--verify-interface" => 3,
-        "--help" | "-h" | "--version" | "-V" | "--print-target" => 1,
-        mode if mode.starts_with('-') => 2,
-        _ => 1, // Bare FILE.
+/// Locate the optional timing flag in the positional command left after named
+/// options have consumed their values. A complete command can always take a
+/// trailing flag, even when its source is `--timings` and its output is `-o`.
+fn timings_flag(args: &[String], distribution: bool) -> Option<usize> {
+    let (mode, rest) = args.split_first()?;
+    let (inputs, takes_output) = match mode.as_str() {
+        "--timings" => return Some(0),
+        "--dump" => (2, true),
+        "--compile" => (1, !distribution),
+        "--emit-object"
+        | "--fuzz"
+        | "--shared-library"
+        | "--static-library"
+        | "--runtime-interface"
+        | "--extract-interface" => (1, true),
+        "--check" | "--check-module" | "--emit-runtime" => (1, false),
+        "--verify-interface" => (2, false),
+        _ => (0, false), // Bare FILE and commands without operands.
     };
-    if index != 0 && positional_count <= required {
-        return false;
+
+    let is_output = |word: &str| matches!(word, "-o" | "--output");
+    let operands = if takes_output {
+        match rest {
+            [sources @ .., opt, _, flag]
+                if sources.len() == inputs && is_output(opt) && flag == "--timings" =>
+            {
+                return Some(args.len() - 1);
+            }
+            [sources @ .., opt, _] if is_output(opt) => sources,
+            _ => return None,
+        }
+    } else {
+        rest
+    };
+    // The output pair is already bound. Among the remaining words the flag
+    // must be additional to the required inputs, never a replacement for one.
+    if operands.len() != inputs + 1 {
+        return None;
     }
-    args.remove(index);
-    true
+    operands
+        .iter()
+        .position(|word| word == "--timings")
+        .map(|index| index + 1)
 }
 
 /// Run the compiler interface on `args`, excluding the program name.
@@ -345,7 +357,10 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.strip = false;
     }
-    options.timings = take_timings(&mut args);
+    if let Some(index) = timings_flag(&args, dist.is_some()) {
+        args.remove(index);
+        options.timings = true;
+    }
     if args.iter().any(|a| a == "--tests") {
         // A single file has no `tests/` directory; tests belong to packages.
         return Err("--tests requires a package: run `plenty check --tests` in a directory with plenty.toml".into());

@@ -97,6 +97,11 @@ and includes the build-lock wait, freshness check, and recording a rebuilt targe
 Fresh targets also report a total. Package-wide dependency resolution and program
 or test execution are outside the per-target total.
 
+A single-file build or check also accepts a trailing `--timings`. For example,
+`plenty --emit-object --timings -o app.o --timings` reads a file named
+`--timings`. If both filenames look like options, put the reporting flag first
+to make the input and output explicit.
+
 An executable cache hit or a fresh package executable prints the reason linking
 was skipped. An object-only build has no linker row. Static libraries report
 archiver time. Check and dump commands report the duration of their operation.
