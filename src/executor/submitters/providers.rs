@@ -1,5 +1,5 @@
 //! Native calls and generated cleanup can enter Plenty provider code without a Call op.
-use crate::collection::CollectionOp as C;
+use crate::collection::{BufferGrowth, CollectionOp as C};
 use crate::collection_opcodes::*;
 use crate::hash::HashSet;
 use crate::op::{CompiledFn, Op, Ty};
@@ -153,12 +153,13 @@ impl Callbacks {
                         | C::DictTryUpdate(t)
                         | C::DictGetOrInsert(t)
                         | C::DictLazyFinish(t) => self.selected(t),
-                        C::Clist(
-                            crate::clist::ClistOp::Reserve(_) | crate::clist::ClistOp::Append(_),
-                        ) => self.producers.contains(&ALLOCATOR_CLIST_SLICE),
-                        C::Bytes(b) => b.may_grow() && self.selected(&Ty::ByteStorage),
-                        C::Net(crate::net::NetOp::ReceiveFrom) => self.selected(&Ty::ByteStorage),
-                        _ => false,
+                        _ => match op.buffer_growth() {
+                            Some(BufferGrowth::Bytes) => self.selected(&Ty::ByteStorage),
+                            Some(BufferGrowth::Columns) => {
+                                self.producers.contains(&ALLOCATOR_CLIST_SLICE)
+                            }
+                            None => false,
+                        },
                     }
                 };
                 alloc |= growth;

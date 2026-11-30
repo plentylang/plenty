@@ -1,7 +1,6 @@
 //! A selected allocation retains provider state that its public type doesn't
 //! mention. Keep this join analysis separate from structural worker eligibility.
-use crate::clist::ClistOp;
-use crate::collection::CollectionOp;
+use crate::collection::{BufferGrowth, CollectionOp};
 use crate::collection_opcodes::ALLOCATOR_CLIST_SLICE;
 use crate::hash::HashSet;
 use crate::list_destination::{Action, Payload};
@@ -65,11 +64,10 @@ impl Owner {
             {
                 Some(Self::Destination)
             }
-            Op::Collection(CollectionOp::Net(crate::net::NetOp::ReceiveFrom)) => Some(Self::Bytes),
-            Op::Collection(CollectionOp::Bytes(op)) if op.may_grow() => Some(Self::Bytes),
-            Op::Collection(CollectionOp::Clist(ClistOp::Reserve(_) | ClistOp::Append(_))) => {
-                Some(Self::Clist)
-            }
+            Op::Collection(c) => c.buffer_growth().map(|growth| match growth {
+                BufferGrowth::Bytes => Self::Bytes,
+                BufferGrowth::Columns => Self::Clist,
+            }),
             _ => None,
         }
     }
