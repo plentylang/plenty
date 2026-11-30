@@ -156,10 +156,9 @@ fn slot_type(function: &CompiledFn, slot: u8) -> Option<&Ty> {
 /// code, which counts as the job's own. Futures cannot enter workers.
 /// Nonblocking operations and other I/O are allowed.
 pub fn check(
-    ops: &[Op],
+    input: &crate::worker_check::WorkerCheckInput<'_>,
     jobs: &[&Arc<Job>],
     definitions: &HashMap<&str, &CompiledFn>,
-    closed_world: bool,
     describe: impl Fn(&str) -> String,
 ) -> Result<(), String> {
     let mut callbacks = None;
@@ -173,7 +172,7 @@ pub fn check(
         if children.is_empty() {
             continue;
         }
-        let callbacks = callbacks.get_or_insert_with(|| Callbacks::new(ops, closed_world));
+        let callbacks = callbacks.get_or_insert_with(|| Callbacks::new(input));
         let mut inputs: Vec<_> = children.iter().map(|child| child.input.clone()).collect();
         callbacks.extend_child_inputs(&mut inputs);
         let reach = Reach::of(inputs.into_iter());

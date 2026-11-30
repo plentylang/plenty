@@ -8,6 +8,8 @@ use crate::list_destination::{Action, Payload};
 use crate::op::{CallableSig, Op, Ty};
 use crate::selected_lists::SelectedLists;
 use crate::threading::{self, CallableTargets, ThreadOp};
+use crate::worker_check::WorkerCheckInput;
+use std::sync::Arc;
 
 /// Per-kind worker contract: a producer, the public owner it returns, and the
 /// operations on an existing owner which can call back without destroying it.
@@ -77,7 +79,7 @@ impl Owner {
 pub(super) struct Providers {
     owners: Vec<Owner>,
     sort_workspace: bool,
-    lists: SelectedLists,
+    lists: Arc<SelectedLists>,
     state_owns_selected: bool,
     mutexes: Vec<Ty>,
     targets: CallableTargets,
@@ -106,26 +108,22 @@ pub(super) struct WorkerEffects {
 }
 
 impl Providers {
-    pub fn new(ops: &[Op], closed_world: bool) -> Self {
+    pub fn new(input: &WorkerCheckInput<'_>) -> Self {
         // Checking sees even unused monomorphic std method bodies. Importing
         // std.alloc alone must not count as constructing a selected owner.
         let mut registered = false;
-        threading::walk(ops, &mut |op| {
+        threading::walk(input.ops, &mut |op| {
             registered |= matches!(op, Op::Thread(ThreadOp::AllocatorProvider(_)));
         });
         if !registered {
             return Self::default();
         }
-        let dead = crate::op::reachability::dead_definitions(ops, &[], false);
-        let roots = ops
-            .iter()
-            .filter(|op| !matches!(op, Op::DefineFn(name, _) if dead.contains(name)));
-        let lists = SelectedLists::analyze(roots.clone(), closed_world);
+        let lists = input.selected_lists();
         let mut owners = Vec::new();
         let mut sort_workspace = false;
         let mut states = Vec::new();
         let mut addresses = Vec::new();
-        for op in roots {
+        for op in input.live_roots() {
             threading::walk(std::slice::from_ref(op), &mut |op| {
                 if let Op::FunctionAddress(name, sig) = op {
                     addresses.push((name.as_str(), sig));
@@ -371,7 +369,11 @@ def main() -> ():
                     ops.push(Op::Call("register_owner".into()));
                 }
                 assert_eq!(
-                    Providers::new(&ops, true).state_owns_selected,
+                    Providers::new(&WorkerCheckInput::new(
+                        &ops,
+                        crate::worker_check::CheckBoundary::OpenModule
+                    ))
+                    .state_owns_selected,
                     produce && register,
                     "produce={produce}, register={register}"
                 );

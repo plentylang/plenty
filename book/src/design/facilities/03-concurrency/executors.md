@@ -205,7 +205,14 @@ waits without a limit, so when a queued job holds the peer, use the stream's
 
 The same check follows retained allocator callbacks and final provider-state cleanup: dropping a selected owner may take a lock even if the worker has no explicit `lock()` call. Provider identity is erased, so a callback of a possible compiled provider can cause rejection even if this particular allocation came from a nonlocking provider. A provider with no conflicting wait is not itself a reason for rejection.
 
-For nested submissions in a closed executable, the checker distinguishes the list types a factory can select: splitting text produces a `list[str]`, not a `list[i64]`. A recursive copy can select nested lists, and a zero-copy quantity conversion keeps the list’s backing. When checking a module, the caller can supply a selected list even if the module has no list factory.
+Worker joins and nested submissions use the same rule for selected list backing.
+In a closed executable, only reachable factories count: a `list[i64]` factory
+in an unused helper cannot add a provider lock to a worker join. A reachable
+factory counts even if its result never goes to the worker. Splitting text can
+select `list[str]`, not `list[i64]`; a recursive copy can select nested lists,
+and a zero-copy quantity conversion keeps the list’s backing. Modules and
+executables with foreign exports can receive selected lists from callers, even
+when they have no list factory of their own.
 
 Everything is matched by type, as the shutdown rules match it. A job may
 still send blocking on a queue whose receiver only another thread holds, as

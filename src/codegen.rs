@@ -535,7 +535,7 @@ fn link_object(
 /// Code generation choices that do not change the program's meaning.
 #[derive(Clone, Default)]
 struct Build {
-    /// Temporary COFF executable objects omit unreachable user functions.
+    /// Temporary executable objects omit unreachable user functions.
     /// Inspectable objects, libraries and dumps preserve all user definitions.
     prune_user: bool,
     #[cfg(test)]
@@ -609,9 +609,9 @@ impl Build {
     }
 
     fn for_executable(mut self) -> Self {
-        // Unlike ELF/Mach-O garbage collection, COFF resolves undefined symbols
-        // even in discarded functions. Keep this policy out of inspectable artifacts.
-        self.prune_user = cfg!(windows);
+        // A linker's garbage collection runs too late for checked serialization:
+        // an unreachable factory must not affect the executable's stack proof.
+        self.prune_user = true;
         self
     }
 

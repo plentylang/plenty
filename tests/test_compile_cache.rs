@@ -1208,18 +1208,24 @@ fn an_unchanged_program_reuses_its_object() {
         "a program hit changed the object"
     );
 
-    // The executable runs the same program.
+    // An inspectable object cannot satisfy an executable build: only the
+    // latter prunes unused factories before native stack budgeting.
     let executable = root.join("main");
-    let output = plenty()
-        .args(["--cache-stats", "--compile"])
-        .arg(root.join("main.plenty"))
-        .arg("-o")
-        .arg(&executable)
-        .env("PLENTY_CACHE_DIR", &cache)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("program hit"));
+    for status in ["program miss", "program miss", "program hit"] {
+        let output = plenty()
+            .args(["--cache-stats", "--compile"])
+            .arg(root.join("main.plenty"))
+            .arg("-o")
+            .arg(&executable)
+            .env("PLENTY_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stderr.contains(status),
+            "{stderr}"
+        );
+    }
     let run = Command::new(&executable).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 }

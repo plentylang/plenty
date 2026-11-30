@@ -10,6 +10,7 @@ use crate::diagnostic::Position;
 use crate::executor::{ExecutorOp, Job as Submitted};
 use crate::hash::{HashMap, HashSet};
 use crate::op::{CallableSig, CompiledFn, Op, Ty};
+use crate::worker_check::{CheckBoundary, WorkerCheckInput};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The functions of a program whose bodies are being checked. The call table
@@ -17,8 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// after a submission, to another function, or a call whose result can hold a
 /// future, needs it.
 pub struct Program<'p> {
-    ops: &'p [Op],
-    closed_world: bool,
+    pub(crate) input: WorkerCheckInput<'p>,
     table: OnceLock<HashMap<&'p str, Body<'p>>>,
     /// The jobs each callee reaches, so every function is searched once.
     jobs: Mutex<HashMap<&'p str, Arc<[Job<'p>]>>>,
@@ -205,12 +205,11 @@ impl Effects {
 
 impl<'p> Program<'p> {
     pub fn new(ops: &'p [Op]) -> Self {
-        Self::with_world(ops, false)
+        Self::with_input(WorkerCheckInput::new(ops, CheckBoundary::OpenModule))
     }
-    pub(crate) fn with_world(ops: &'p [Op], closed_world: bool) -> Self {
+    pub(crate) fn with_input(input: WorkerCheckInput<'p>) -> Self {
         Self {
-            ops,
-            closed_world,
+            input,
             table: OnceLock::new(),
             jobs: Mutex::default(),
             effects: Mutex::default(),
@@ -223,7 +222,7 @@ impl<'p> Program<'p> {
     fn table(&self) -> &HashMap<&'p str, Body<'p>> {
         self.table.get_or_init(|| {
             let mut table = HashMap::default();
-            crate::threading::walk(self.ops, &mut |op| {
+            crate::threading::walk(self.input.ops, &mut |op| {
                 if let Op::DefineFn(name, function) = op {
                     table.insert(name.as_str(), body(function, self));
                 }
@@ -235,7 +234,7 @@ impl<'p> Program<'p> {
     fn definitions(&self) -> &HashMap<&'p str, &'p CompiledFn> {
         self.definitions.get_or_init(|| {
             let mut definitions = HashMap::default();
-            crate::threading::walk(self.ops, &mut |op| {
+            crate::threading::walk(self.input.ops, &mut |op| {
                 if let Op::DefineFn(name, function) = op {
                     definitions.insert(name.as_str(), &**function);
                 }
@@ -302,8 +301,7 @@ impl<'p> Program<'p> {
     }
 
     fn providers(&self) -> &Providers {
-        self.providers
-            .get_or_init(|| Providers::new(self.ops, self.closed_world))
+        self.providers.get_or_init(|| Providers::new(&self.input))
     }
 
     pub(super) fn worker_mutexes(&self, inputs: &[Ty], effects: WorkerEffects) -> Vec<Ty> {

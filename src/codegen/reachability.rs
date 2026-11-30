@@ -2,9 +2,9 @@
 //!
 //! Checking has already visited every body. Objects, libraries and dumps keep
 //! user definitions and generators as roots, preserving their inspection/debug
-//! contract without reconstructing implicit type-driven generator references. Temporary COFF executable objects instead
-//! start at the entry operations and C exports: COFF resolves undefined imports
-//! even in unused functions, unlike ELF/Mach-O linker garbage collection.
+//! contract without reconstructing implicit type-driven generator references.
+//! Temporary executable objects start at entry operations and C exports so
+//! unused definitions contribute neither provider effects nor native imports.
 //!
 //! A class's `__del__` is live when a live body arms it (`ClassOp::ArmDrop`,
 //! issue #506). Release runs the hook only for an instance whose state word

@@ -99,8 +99,8 @@ The entry's name is a SHA-256 of:
   compiler's identity: its executable's path, size and modification time;
 - a digest of every standard module's text, which the compiler embeds;
 - the target, the optimization level, and whether the build has `plenty test`
-  hooks or fuzzing coverage, and the executable reachability policy (Windows
-  temporary objects omit unreachable user helpers; inspectable objects retain
+  hooks or fuzzing coverage, and the executable reachability policy (temporary
+  executable objects omit unreachable user helpers; inspectable objects retain
   them);
 - the request: the canonical entry file and the package graph (each package's
   canonical root and package directory, identity, library and dependencies),

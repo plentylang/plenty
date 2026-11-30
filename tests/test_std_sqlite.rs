@@ -355,6 +355,14 @@ def main() -> Result[(), IoError | AllocError | sql.DbError]:
         "pool.list_with_capacity[i64](2)",
     );
     super::test_std_alloc::assert_stdout(&unrelated, "ordinary text [255]\n");
+    // An unused matching factory must not affect native stack budgeting.
+    // Call it (without using its result), and the same proof must reject.
+    let unused = unrelated.replace(
+        "def main()",
+        "def make_rows(pool: &alloc.Allocator) -> ():\n    drop(pool.list_with_capacity[Picture](2))\n\ndef main()",
+    );
+    super::test_std_alloc::assert_stdout(&unused, "ordinary text [255]\n");
+    assert_unknown_rejection(&unused.replace("    mut db =", "    make_rows(&pool)\n    mut db ="));
     // The same unproven provider must not be admitted for a selected list.
     assert_unknown_rejection(&unrelated.replace(
         "list[Picture].with_capacity",
@@ -381,13 +389,19 @@ fn row_field_workers_only_inherit_provider_locks_from_possible_selected_lists() 
         (&join, "worker can lock a `Mutex[i64]`"),
         (&nested, "locks a `Mutex[i64]`"),
     ] {
-        let selected = program.replace(
-            "list[Picture].with_capacity",
-            "pool.list_with_capacity[Picture]",
+        // The same lowered user helper supplies a matching factory only when
+        // referenced from main. Its result need not flow to this worker.
+        let unused = program.replace(
+            "def main()",
+            "def make_rows(pool: &alloc.Allocator) -> ():\n    drop(pool.list_with_capacity[Picture](2))\n\ndef main()",
         );
-        assert!(support::check_error(&selected).contains(diagnostic));
-        // Module checks cannot rule out externally supplied selected owners.
-        std::fs::write(&module, program).unwrap();
+        super::test_std_alloc::assert_stdout(&unused, "ordinary text [255]\n");
+        let called = unused.replace("    mut db =", "    make_rows(&pool)\n    mut db =");
+        let error = support::check_error(&called);
+        assert!(error.contains(diagnostic), "{error}");
+        // A module caller can provide selected backing even without a list factory.
+        let no_factory = program.replace("    drop(pool.list_with_capacity[i64](2)?)\n", "");
+        std::fs::write(&module, no_factory).unwrap();
         let error = plenty::check_module_file(&module, None)
             .unwrap_err()
             .to_string();
