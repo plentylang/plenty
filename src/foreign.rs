@@ -119,16 +119,33 @@ pub enum Intrinsic {
     },
 }
 
-/// Exclude only operations known not to create list backing. Deep copies,
-/// collection transfers, split results and unknown future factories must
-/// keep the selected-destination path, even without an explicit list factory.
-pub(crate) fn may_produce_selected_list(opcode: i64) -> bool {
+/// Possible selected backing of a successful explicit text factory result.
+/// A split selects both the outer list and any non-inline text fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectedTextResult {
+    Text,
+    ListOfText,
+}
+
+pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
-    !matches!(opcode, ALLOCATOR_SYSTEM | ALLOCATOR_SHARE | ALLOCATOR_RELEASE
-        | ALLOCATOR_BLOCK..=ALLOCATOR_DICT_SET
-        | ALLOCATOR_BYTES_SLICE | ALLOCATOR_TEXT_SLICE
-        | ALLOCATOR_TEXT_CONCAT..=ALLOCATOR_TEXT_CASE | ALLOCATOR_TEXT_QUOTE
-        | ALLOCATOR_FIELD_REPR | ALLOCATOR_SQLITE_TEXT)
+    match opcode {
+        ALLOCATOR_TEXT_SLICE
+        | ALLOCATOR_TEXT_CONCAT
+        | ALLOCATOR_TEXT_JOIN
+        | ALLOCATOR_TEXT_FINISH
+        | ALLOCATOR_TEXT_REPEAT
+        | ALLOCATOR_TEXT_REPLACE
+        | ALLOCATOR_TEXT_STRIP
+        | ALLOCATOR_TEXT_CASE
+        | ALLOCATOR_TEXT_QUOTE
+        | ALLOCATOR_FIELD_REPR
+        | ALLOCATOR_SQLITE_TEXT => Some(SelectedTextResult::Text),
+        ALLOCATOR_TEXT_SPLIT | ALLOCATOR_TEXT_SPLIT_WHITESPACE | ALLOCATOR_TEXT_SPLITLINES => {
+            Some(SelectedTextResult::ListOfText)
+        }
+        _ => None,
+    }
 }
 
 /// The emitted std allocator primitive (not a function name or a source import).

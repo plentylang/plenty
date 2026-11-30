@@ -83,25 +83,14 @@ impl Callbacks {
 
     fn selected(&self, ty: &Ty) -> bool {
         let has = |op| self.producers.contains(&op);
-        let split = has(ALLOCATOR_TEXT_SPLIT)
-            || has(ALLOCATOR_TEXT_SPLIT_WHITESPACE)
-            || has(ALLOCATOR_TEXT_SPLITLINES);
         match ty {
             Ty::Clist(_) => has(ALLOCATOR_CLIST_SLICE),
             Ty::Str => {
-                has(ALLOCATOR_TEXT_SLICE)
-                    || has(ALLOCATOR_TEXT_CONCAT)
-                    || has(ALLOCATOR_TEXT_JOIN)
-                    || has(ALLOCATOR_TEXT_FINISH)
-                    || has(ALLOCATOR_TEXT_REPEAT)
-                    || has(ALLOCATOR_TEXT_REPLACE)
-                    || has(ALLOCATOR_TEXT_STRIP)
-                    || has(ALLOCATOR_TEXT_CASE)
-                    || has(ALLOCATOR_TEXT_QUOTE)
-                    || self.row_text
-                    || has(ALLOCATOR_SQLITE_TEXT)
-                    || has(ALLOCATOR_FIELD_REPR)
-                    || split
+                self.row_text
+                    || self
+                        .producers
+                        .iter()
+                        .any(|&code| crate::foreign::selected_text_result(code).is_some())
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),

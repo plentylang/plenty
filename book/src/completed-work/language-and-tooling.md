@@ -33,6 +33,10 @@ A [typed SQLite reader](../design/stdlib/sqlite-rows.md) reserves room in the de
 
 The worker and checked-stack analyses now share [list destination facts](../design/toolchain/02-architecture/allocator-storage.md#list-destination-facts) for list growth, SQLite payload ownership, and partial-row cleanup. Admission rules and runtime behavior are unchanged.
 
+### Explicit text factory result facts
+
+Worker ownership, nested submission and codegen checks share [explicit text factory result facts](../design/toolchain/02-architecture/allocator-storage.md#explicit-text-factory-results). Join produces text; split can select both list backing and its text fields. Unknown factories retain the conservative list-backing fallback. No change to allocator routing or worker admission is intended.
+
 ### SQLite row publication retry
 
 A [typed reader](../design/stdlib/sqlite-rows.md) collecting into a prepopulated selected list preserves five completed appends when its destination refuses growth on the sixth row. A same-reader retry publishes that row exactly once. A later SQLite step error terminates the reader without losing completed rows. This tests the destination's allocator, not a configured field allocator.

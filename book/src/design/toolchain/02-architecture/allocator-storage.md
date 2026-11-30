@@ -92,6 +92,22 @@ rollback by the row's field types. Neither analysis determines the other's
 verdict. Other collections, explicit allocator factories, and SQLite connection
 effects are outside this classification.
 
+### Explicit text factory results
+
+`foreign::selected_text_result` classifies the emitted allocator opcode by
+what can retain the selected provider. Joining text borrows its inputs and
+produces a `str`, not a selected list. Splitting on a separator, whitespace
+or line boundaries produces a selected `list[str]`; each non-inline field can
+retain the provider even after it leaves that list. Neither operation supplies
+evidence of selected backing for a list of another element type.
+
+Ownership checks use either result as evidence for text cleanup in a worker.
+The nested submission check also follows selected owners to possible provider
+state. Codegen records whether text cleanup can run provider code; that fact
+is not by itself a checked-stack bound. List-backing analysis still assumes
+any list type for an unknown allocator opcode. None of these facts identify
+the provider of an individual value.
+
 ## Explicit selection and bootstrap
 
 An `Allocator` handle contains either a retained provider-state pointer or the

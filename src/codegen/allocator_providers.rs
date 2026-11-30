@@ -31,13 +31,7 @@ use crate::selected_lists::SelectedLists;
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
 pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffects {
-    use crate::collection_opcodes::{
-        ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE, ALLOCATOR_FIELD_REPR, ALLOCATOR_SQLITE_TEXT,
-        ALLOCATOR_TEXT_CASE, ALLOCATOR_TEXT_CONCAT, ALLOCATOR_TEXT_FINISH, ALLOCATOR_TEXT_JOIN,
-        ALLOCATOR_TEXT_QUOTE, ALLOCATOR_TEXT_REPEAT, ALLOCATOR_TEXT_REPLACE, ALLOCATOR_TEXT_SLICE,
-        ALLOCATOR_TEXT_SPLIT, ALLOCATOR_TEXT_SPLIT_WHITESPACE, ALLOCATOR_TEXT_SPLITLINES,
-        ALLOCATOR_TEXT_STRIP,
-    };
+    use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE};
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
         if let Op::Collection(c) = op
@@ -51,23 +45,7 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
             effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
-            effects.text |= matches!(
-                opcode,
-                ALLOCATOR_TEXT_FINISH
-                    | ALLOCATOR_TEXT_JOIN
-                    | ALLOCATOR_TEXT_CONCAT
-                    | ALLOCATOR_TEXT_SPLIT
-                    | ALLOCATOR_TEXT_SPLIT_WHITESPACE
-                    | ALLOCATOR_TEXT_SPLITLINES
-                    | ALLOCATOR_TEXT_CASE
-                    | ALLOCATOR_SQLITE_TEXT
-                    | ALLOCATOR_FIELD_REPR
-                    | ALLOCATOR_TEXT_QUOTE
-                    | ALLOCATOR_TEXT_STRIP
-                    | ALLOCATOR_TEXT_REPLACE
-                    | ALLOCATOR_TEXT_REPEAT
-                    | ALLOCATOR_TEXT_SLICE
-            );
+            effects.text |= crate::foreign::selected_text_result(opcode).is_some();
         }
     });
     effects
@@ -191,7 +169,7 @@ pub(super) fn build_adapter(
 }
 
 #[cfg(test)]
-mod row_destination_tests {
+mod tests {
     use super::*;
     use crate::collection_opcodes::*;
 
@@ -209,15 +187,52 @@ mod row_destination_tests {
                 (!closed, !closed, !closed)
             );
         }
-        for op in [
-            ALLOCATOR_LIST,
-            ALLOCATOR_COPY,
-            ALLOCATOR_LIST_SLICE,
-            ALLOCATOR_TEXT_SPLIT,
-            ALLOCATOR_INTO_VALUES,
-            i64::MAX,
+    }
+
+    #[test]
+    fn selected_text_factory_results_distinguish_text_from_outer_list_backing() {
+        use crate::foreign::{Declaration, Intrinsic, Target};
+        let strings = Ty::List(Ty::Str.into());
+        let numbers = Ty::List(Ty::I64.into());
+        for (opcode, text, text_list, other_list) in [
+            (ALLOCATOR_TEXT_JOIN, true, false, false),
+            (ALLOCATOR_TEXT_SPLIT, true, true, false),
+            (ALLOCATOR_TEXT_SPLIT_WHITESPACE, true, true, false),
+            (ALLOCATOR_TEXT_SPLITLINES, true, true, false),
+            // An unknown factory or a missing copy/construction descriptor
+            // cannot prove that any list type has ordinary backing.
+            (i64::MAX, false, true, true),
+            (ALLOCATOR_LIST, false, true, true),
+            (ALLOCATOR_COPY, false, true, true),
+            (ALLOCATOR_LIST_SLICE, false, true, true),
+            (ALLOCATOR_INTO_VALUES, false, true, true),
         ] {
-            assert!(crate::foreign::may_produce_selected_list(op), "opcode {op}");
+            let ops = [Op::ForeignCall {
+                declaration: Declaration {
+                    target: Target::Intrinsic(Arc::new(Intrinsic::Allocator {
+                        opcode,
+                        descriptor: None,
+                    })),
+                    arguments: vec![],
+                    thread_safe: true,
+                    host_callback: false,
+                },
+                sig: Arc::new(FnSig {
+                    inputs: vec![],
+                    outputs: vec![],
+                }),
+            }];
+            let lists = SelectedLists::analyze(&ops, true);
+            let effects = selected_owners(&ops, &lists);
+            assert_eq!(
+                (
+                    effects.text,
+                    lists.contains(&strings),
+                    lists.contains(&numbers)
+                ),
+                (text, text_list, other_list),
+                "opcode {opcode}"
+            );
         }
     }
 }

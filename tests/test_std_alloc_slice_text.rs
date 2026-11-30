@@ -220,14 +220,39 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn selected_split_text_whitespace_worker_certifies_erased_field_provider() {
-    check_provider_join(
-        "def work(field: str) -> ():\n    drop(field)",
-        &JOIN.replace("ARG", "picked"),
-        r#"out.split_text("abcdefgh").unwrap()[0]"#,
-        true,
-        Some(LOCK),
-    );
+fn selected_text_factory_results_carry_the_provider_into_workers() {
+    let nested_workers = "def child(field: str) -> ():
+    drop(field)
+
+def parent(handle: Submitter, m: Shared[Mutex[i64]], field: str) -> ():
+    with m.lock():
+        pass
+    _ = handle.submit_nowait(child, field).drop_job()";
+    let submit = "with ThreadPoolExecutor(1, 4).unwrap() as pool:
+        pool.submit_nowait(parent, pool.submitter(), guard.share(), picked).drop_job().unwrap()";
+    for (owner, selected) in [
+        (
+            r#"out.join_text("/", &["joined", "text"].unwrap()).unwrap()"#,
+            true,
+        ),
+        (r#"out.split_text("abcdefgh").unwrap()[0]"#, true),
+        (ORDINARY, false),
+    ] {
+        check_provider_join(
+            "def work(field: str) -> ():\n    drop(field)",
+            &JOIN.replace("ARG", "picked"),
+            owner,
+            true,
+            selected.then_some(LOCK),
+        );
+        check_provider_join(
+            nested_workers,
+            submit,
+            owner,
+            true,
+            selected.then_some("locks a `Mutex[i64]`"),
+        );
+    }
 }
 
 #[test]

@@ -2,12 +2,7 @@
 //! mention. Keep this join analysis separate from structural worker eligibility.
 use crate::clist::ClistOp;
 use crate::collection::CollectionOp;
-use crate::collection_opcodes::{
-    ALLOCATOR_CLIST_SLICE, ALLOCATOR_FIELD_REPR, ALLOCATOR_SQLITE_TEXT, ALLOCATOR_TEXT_CASE,
-    ALLOCATOR_TEXT_CONCAT, ALLOCATOR_TEXT_FINISH, ALLOCATOR_TEXT_JOIN, ALLOCATOR_TEXT_QUOTE,
-    ALLOCATOR_TEXT_REPEAT, ALLOCATOR_TEXT_REPLACE, ALLOCATOR_TEXT_SLICE, ALLOCATOR_TEXT_SPLIT,
-    ALLOCATOR_TEXT_SPLIT_WHITESPACE, ALLOCATOR_TEXT_SPLITLINES, ALLOCATOR_TEXT_STRIP,
-};
+use crate::collection_opcodes::ALLOCATOR_CLIST_SLICE;
 use crate::hash::HashSet;
 use crate::list_destination::{Action, Payload};
 use crate::op::{CallableSig, Op, Ty};
@@ -42,20 +37,7 @@ impl Owner {
             };
         }
         match crate::foreign::allocator_opcode(op)? {
-            ALLOCATOR_TEXT_FINISH
-            | ALLOCATOR_TEXT_JOIN
-            | ALLOCATOR_TEXT_CONCAT
-            | ALLOCATOR_TEXT_SPLIT
-            | ALLOCATOR_TEXT_SPLIT_WHITESPACE
-            | ALLOCATOR_TEXT_SPLITLINES
-            | ALLOCATOR_TEXT_CASE
-            | ALLOCATOR_SQLITE_TEXT
-            | ALLOCATOR_FIELD_REPR
-            | ALLOCATOR_TEXT_QUOTE
-            | ALLOCATOR_TEXT_STRIP
-            | ALLOCATOR_TEXT_REPLACE
-            | ALLOCATOR_TEXT_REPEAT
-            | ALLOCATOR_TEXT_SLICE => Some(Self::Text),
+            code if crate::foreign::selected_text_result(code).is_some() => Some(Self::Text),
             ALLOCATOR_CLIST_SLICE => Some(Self::Clist),
             _ => None,
         }
