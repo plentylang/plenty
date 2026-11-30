@@ -120,25 +120,6 @@ pub(super) unsafe fn path_call(
                 &join(&contiguous(a)?, &contiguous(b)?)?,
                 descriptor.variants[0].fields[0],
             ),
-            162 => {
-                let bytes = contiguous(a)?;
-                let path = Path::new(OsStr::from_bytes(&bytes));
-                let result = if b == 0 {
-                    path.parent().map(Path::as_os_str)
-                } else {
-                    path.file_name()
-                };
-                match result {
-                    None => Ok(0),
-                    Some(part) => Ok(super::super::wrap(
-                        byte_list(
-                            part.as_bytes(),
-                            descriptor.variants[0].fields[0].variants[1].fields[0],
-                        )?,
-                        1,
-                    )),
-                }
-            }
             163 => {
                 let bytes = contiguous(a)?;
                 let ty = descriptor.variants[0].fields[0];

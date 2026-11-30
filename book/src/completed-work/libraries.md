@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows executable filenames
+
+On Windows x64, [path filenames and parents](../design/stdlib/path.md) accept UTF-8 drive and share paths. The manager uses the filename to select its command or compiler proxy (issue #1035).
+
 ## Windows manager child directories
 
 [Rooted directory creation](../design/stdlib/fs/helpers.md) opens and creates named children relative to a held Windows directory. These operations create the manager’s locks and toolchains directories (issue #1035).
