@@ -637,7 +637,7 @@ fn single_file_runs_reuse_executables_and_invalidate_imports() {
         eprintln!("executable reuse is not supported by this host's default toolchain");
         return;
     }
-    let warm = run_script(&root, &cache, &[]);
+    let warm = run_script(&root, &cache, &["--timings"]);
     assert!(
         warm.status.success(),
         "{}",
@@ -645,6 +645,17 @@ fn single_file_runs_reuse_executables_and_invalidate_imports() {
     );
     let stderr = String::from_utf8_lossy(&warm.stderr);
     assert!(stderr.contains("executable cache: hit"), "{stderr}");
+    assert!(
+        stderr.contains("timing: linker skipped (executable cache hit)"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("timing: linker "))
+            .count(),
+        1
+    );
     assert!(!stderr.contains("link: "), "{stderr}");
     assert_eq!(warm.stdout, b"7\n");
 

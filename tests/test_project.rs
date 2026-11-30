@@ -1160,11 +1160,27 @@ fn builds_reuse_up_to_date_outputs() {
         &app.join("tests/math.plenty"),
         "import std.test\nimport util\n\ndef test_twice() -> Result[(), std.test.TestError | OverflowError[i64]]:\n    std.test.equal(&util.twice(2)?, &5)?\n    Ok(())\n",
     );
-    assert!(status_lines(&app, &["build"]).contains("Compiling app v0.1.0 (optimized)"));
-    let stderr = status_lines(&app, &["build"]);
+    let cold = status_lines(&app, &["build"]);
+    assert!(cold.contains("Compiling app v0.1.0 (optimized)"));
+    assert!(!cold.contains("timing:"), "{cold}");
+    let stderr = status_lines(&app, &["build", "--timings"]);
+    assert!(
+        stderr.contains("timing: linker skipped (fresh target"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("timing: object "), "{stderr}");
     assert!(stderr.contains("Fresh app v0.1.0 (optimized)"), "{stderr}");
     assert!(!stderr.contains("Compiling"), "{stderr}");
-    assert!(status_lines(&app, &["build", "--fast-compile"]).contains("Compiling"));
+    let timings = status_lines(&app, &["build", "--fast-compile", "--timings"]);
+    assert!(timings.contains("Compiling"), "{timings}");
+    for phase in ["object", "linker", "build total"] {
+        let prefix = format!("timing: {phase} ");
+        let elapsed = timings.lines().find_map(|line| line.strip_prefix(&prefix));
+        let ms = elapsed
+            .and_then(|s| s.strip_suffix(" ms"))
+            .and_then(|s| s.parse::<f64>().ok());
+        assert!(ms.is_some_and(|ms| ms >= 0.0), "{timings}");
+    }
 
     // A dependency's source is an input.
     write(

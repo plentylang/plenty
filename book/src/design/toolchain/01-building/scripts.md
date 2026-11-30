@@ -51,6 +51,7 @@ edit-run cycles. `--release` remains a compatibility alias for the default.
 `--cpu LEVEL` selects the [CPU level](linking.md#cpu-levels) and overrides the
 header's `[build] cpu`. `--offline`, `--locked`,
 `--verbose`, `--no-strip` and `--no-cache` retain their ordinary meanings.
+`--timings` prints [build timings](commands.md#build-timings).
 `--cache-stats` reports artifact reuse. Build status goes to stderr; a fresh cached
 run is quiet unless reporting was requested.
 

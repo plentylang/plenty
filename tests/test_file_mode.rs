@@ -271,15 +271,19 @@ fn checking_needs_no_linker_and_missing_linker_failure_cleans_up() {
     std::fs::write(&source, "def main() -> ():\n    print(42).unwrap()\n").unwrap();
     let checked = Command::new(plenty_bin())
         .arg("--check")
+        .arg("--timings")
         .arg(&source)
         .env("PATH", &empty_path)
         .output()
         .unwrap();
     assert!(checked.status.success());
     assert!(checked.stdout.is_empty());
-    assert!(checked.stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(stderr.starts_with("timing: check "), "{stderr}");
+    assert!(!stderr.contains("linker"), "{stderr}");
 
     let run = Command::new(plenty_bin())
+        .arg("--timings")
         .arg(&source)
         .env("PATH", &empty_path)
         .env("TMPDIR", &scratch)
@@ -293,5 +297,6 @@ fn checking_needs_no_linker_and_missing_linker_failure_cleans_up() {
         "{stderr}"
     );
     assert!(stderr.contains("install gcc or clang"), "{stderr}");
+    assert!(stderr.contains("timing: linker "), "{stderr}");
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
 }

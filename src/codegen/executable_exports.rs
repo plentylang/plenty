@@ -8,6 +8,7 @@ pub(super) fn compile(
     test_hooks: bool,
     executable: bool,
 ) -> Result<crate::frontend::Inputs> {
+    let object_timer = options.time_phase("object");
     let name = options.executable_exports.as_deref().unwrap();
     let mut heap = Heap::default();
     let program = sources.compile(&mut heap)?;
@@ -49,6 +50,7 @@ pub(super) fn compile(
         Some(&interface),
         build,
     )?;
+    drop(object_timer);
     report_cache(options, cache.as_deref());
     let built = if executable {
         let built = workspace.path().join("application");

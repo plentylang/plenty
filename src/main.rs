@@ -26,11 +26,11 @@ Project commands (run inside a directory containing plenty.toml or below it):
        plenty script [OPTIONS] [--] FILE [ARGS...]
        plenty new PATH [--lib] [--name NAME]
        plenty init [--lib] [--name NAME]
-       plenty check [--tests] [--locked] [--offline] [--check-all-methods]
-       plenty build [--fast-compile] [--cpu LEVEL] [--no-strip] [--locked] [--offline]
-       plenty run [--fast-compile] [--cpu LEVEL] [--no-strip] [--locked] [--offline]
+       plenty check [--tests] [--locked] [--offline] [--check-all-methods] [--timings]
+       plenty build [--timings] [--fast-compile] [--cpu LEVEL] [--no-strip] [--locked] [--offline]
+       plenty run [--timings] [--fast-compile] [--cpu LEVEL] [--no-strip] [--locked] [--offline]
                   [--bin NAME] [-- ARGS...]
-       plenty test [--fast-compile] [--cpu LEVEL] [--locked] [--offline] [--no-capture]
+       plenty test [--timings] [--fast-compile] [--cpu LEVEL] [--locked] [--offline] [--no-capture]
                    [--seed N] [--list] [--jobs N] [--timeout SECONDS] [FILTER...]
        plenty add [ALIAS] (--path DIR | --git URL (--tag TAG | --rev COMMIT) [--subdir DIR])
                   [--version REQ] [--offline]
@@ -148,7 +148,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn Error>> {
                 }
                 None => false,
             };
+            let timings = rest.iter().any(|arg| arg == "--timings");
+            rest.retain(|arg| arg != "--timings");
             let (mut options, _, _) = build_options(&rest, false, false)?;
+            options.compile.timings = timings;
             options.check = check;
             project::check(here, &options, tests)?;
         }
@@ -310,6 +313,7 @@ fn test_options(args: &[String]) -> Result<TestOptions, String> {
             "--cpu" => options.build.cpu = Some(cpu_level(args.next())?),
             "--locked" => options.build.locked = true,
             "--offline" => options.build.offline = true,
+            "--timings" => options.build.compile.timings = true,
             "--no-capture" => options.no_capture = true,
             "--list" => options.list = true,
             "--seed" => {
@@ -360,6 +364,7 @@ fn build_options(
         match arg.as_str() {
             "--release" if profiles => {}
             "--fast-compile" if profiles => options.profile = Profile::FastCompile,
+            "--timings" if profiles => options.compile.timings = true,
             "--cpu" if profiles => options.cpu = Some(cpu_level(args.next())?),
             "--no-strip" if profiles => options.compile.strip = false,
             "--test-hooks" if profiles => options.compile.test_hooks = true,

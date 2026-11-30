@@ -1110,6 +1110,8 @@ removed (#698). No speedup is claimed; remaining scope stays in the backlog.
 
 ## B19: Profiling and concluded investigations
 
+Stock builds report [object, linker and total wall times](../design/toolchain/01-building/commands.md#build-timings) with `--timings`, including the reason a build skipped linking.
+
 `--features profile` exposes hotpath timing/calls/allocations per phase
 (issue #150, local PR #188); finer lowering/ownership/native rows and isolated
 compile_bench workloads supported investigations #301–#305 (local PR #343).

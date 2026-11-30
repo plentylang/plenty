@@ -355,6 +355,7 @@ fn compile_application(
     test_hooks: bool,
     package: bool,
 ) -> Result<crate::frontend::Inputs> {
+    let _total = options.time_phase("build total");
     if options.executable_exports.is_some() {
         return executable_exports::compile(sources, output, options, test_hooks, true);
     }
@@ -363,7 +364,10 @@ fn compile_application(
     let obj_path = workspace.path().join("program.o");
     let build = Build::new(options, test_hooks).for_executable();
     let cache = build.cache.clone();
-    let inputs = application_object(sources, &obj_path, build, package.then_some(options))?;
+    let inputs = {
+        let _timer = options.time_phase("object");
+        application_object(sources, &obj_path, build, package.then_some(options))?
+    };
     report_cache(options, cache.as_deref());
     if package && let Some(backend) = crate::toolchain::gui::Backend::selected(&inputs)? {
         backend.link(&obj_path, output, options, &inputs)?;
@@ -699,13 +703,17 @@ pub fn compile_file_to_object_with_options(
     options: &crate::CompileOptions,
 ) -> Result<()> {
     crate::validate_target(None)?;
+    let _total = options.time_phase("build total");
     let sources = Sources::file(path, root)?;
     if options.executable_exports.is_some() {
         return executable_exports::compile(&sources, output, options, false, false).map(drop);
     }
     let build = Build::new(options, false);
     let cache = build.cache.clone();
-    program_object(&sources, output, build)?;
+    {
+        let _timer = options.time_phase("object");
+        program_object(&sources, output, build)?;
+    }
     report_cache(options, cache.as_deref());
     Ok(())
 }

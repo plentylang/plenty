@@ -22,6 +22,7 @@ Options precede FILE; everything after FILE is passed unchanged to the program.\
   --lockfile PATH      Use a durable lock (relative to the caller)\n\
   --verbose            Report linker commands\n\
   --no-cache           Disable compiled artifact reuse\n\
+  --timings            Print build phase wall times to stderr\n\
   --cache-stats        Report compiled artifact reuse\n\
   --no-strip           Keep executable symbols\n\
   -h, --help           Show this help\n";
@@ -188,6 +189,7 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
             "--locked" => options.resolve.locked = true,
             "--verbose" => options.build.verbose = true,
             "--no-strip" => options.build.strip = false,
+            "--timings" => options.build.timings = true,
             "--cache-stats" => options.build.cache_stats = true,
             "--no-cache" => options.build.cache = crate::cache::CacheMode::Off,
             "-o" | "--output" | "--lockfile" => {
@@ -284,6 +286,7 @@ pub fn run(args: Vec<OsString>) -> Result<ExitCode> {
     graph.packages[0].root = directory.to_path_buf();
     graph.packages[0].directory = None;
     if options.check {
+        let _timer = options.build.time_phase("check");
         eprintln!("  Checking {}", path.display());
         let mut heap = crate::value::Heap::default();
         let program = crate::frontend::compile_script(&path, &graph, &mut heap)?;

@@ -1326,6 +1326,7 @@ fn title(package: &Package) -> String {
 /// `tests`, each package's test files are also checked as `plenty test` would
 /// compile them, without linking or running them.
 pub fn check(directory: &Path, options: &BuildOptions, tests: bool) -> Result<()> {
+    let _timer = options.compile.time_phase("check");
     let project = open(directory, options)?;
     let mut test_files = vec![];
     if tests {
@@ -1468,6 +1469,7 @@ fn compile_options(options: &BuildOptions, package: &Package) -> crate::CompileO
 /// Prints the package's status line before its first stale target, or
 /// `Fresh` at the end if every target was reused.
 struct Progress<'a> {
+    timings: bool,
     package: &'a Package,
     profile: Profile,
     started: bool,
@@ -1504,9 +1506,24 @@ fn reuse_or_build(
 ) -> Result<()> {
     let _lock = fingerprint.lock()?;
     if fingerprint.fresh(output, graph) {
+        if progress.timings {
+            if let Some(output) = output {
+                eprintln!("timing: linker skipped (fresh target {})", output.display());
+            } else {
+                eprintln!(
+                    "timing: check skipped (fresh library {})",
+                    progress.package.manifest.name
+                );
+            }
+        }
         return Ok(());
     }
     progress.building();
+    if progress.timings
+        && let Some(output) = output
+    {
+        eprintln!("timing: target {}", output.display());
+    }
     fingerprint.invalidate()?;
     let inputs = build()?;
     // The Plenty-only fingerprint cannot certify a native Cargo graph. Let
@@ -1533,6 +1550,7 @@ fn build_member(
     let mut progress = Progress {
         package,
         profile: options.profile,
+        timings: compile.timings,
         started: false,
     };
     if only.is_none()
@@ -1550,6 +1568,7 @@ fn build_member(
             &graph,
             &mut progress,
             || {
+                let _timer = compile.time_phase("check");
                 check_sources(&entry, &graph, false, &crate::CheckOptions::default())
                     .map(|(_, inputs)| inputs)
             },
@@ -1851,6 +1870,7 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
         let mut progress = Progress {
             package,
             profile: options.build.profile,
+            timings: compile.timings,
             started: false,
         };
         let graph = project.test_graph(member);

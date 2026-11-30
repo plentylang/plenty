@@ -22,6 +22,8 @@ graph; imports never fetch or resolve packages.
 | `plenty clean` | Remove `target/` |
 | `plenty lsp` | Serve the [language server](language-server.md) on stdin and stdout |
 
+Use `--timings` with `build`, `run`, `test` or `check` for [build timings](commands.md#build-timings).
+
 `--locked` fails instead of creating or changing `plenty.lock`. `--offline`
 never runs `git fetch`; it uses only the package cache in `.pkg/`. Executables
 are [stripped](linking.md#symbols-and-debug-information) of their symbol table

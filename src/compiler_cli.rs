@@ -82,6 +82,7 @@ Programs require main() returning (), i32, Result[(), E], or Result[i32, E].
 --no-cache: compile/link without cached functions, objects or executables
   (also PLENTY_CACHE=off; PLENTY_CACHE_DIR selects the directory).
 --no-program-cache: reuse compiled functions but not program objects/executables.
+--timings: print build phase wall times (including the linker driver) to stderr.
 --cache-stats: report the cache's hits and misses after compiling.
 ";
 
@@ -250,6 +251,10 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.cache_stats = true;
     }
+    if let Some(index) = args.iter().position(|a| a == "--timings") {
+        args.remove(index);
+        options.timings = true;
+    }
     if let Some(index) = args.iter().position(|a| a == "--test-hooks") {
         args.remove(index);
         options.test_hooks = true;
@@ -326,22 +331,31 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         // entry; checking is where a library author asks for this.
         return Err("--check-all-methods requires --check or --check-module".into());
     }
-    if let Some(flag) = profile_flag {
-        let compiles = match args.as_slice() {
-            [source] => !source.starts_with('-'),
-            [flag, ..] => {
-                flag == "--compile"
-                    || flag == "--fuzz"
-                    || flag == "--dump"
-                    || flag == "--emit-object"
-                    || flag == "--shared-library"
-                    || flag == "--static-library"
-            }
-            [] => false,
-        };
-        if !compiles {
-            return Err(format!("{flag} requires a compilation mode").into());
-        }
+    let compiles = match args.as_slice() {
+        [source] => !source.starts_with('-'),
+        [flag, ..] => matches!(
+            flag.as_str(),
+            "--compile"
+                | "--fuzz"
+                | "--dump"
+                | "--emit-object"
+                | "--shared-library"
+                | "--static-library"
+        ),
+        [] => false,
+    };
+    if let Some(flag) = profile_flag
+        && !compiles
+    {
+        return Err(format!("{flag} requires a compilation mode").into());
+    }
+    if options.timings
+        && !compiles
+        && !args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "--check" | "--check-module"))
+    {
+        return Err("--timings requires a build or check mode".into());
     }
     if !options.strip
         && !args
@@ -530,6 +544,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         [flag, stages, source, option, output]
             if flag == "--dump" && (option == "-o" || option == "--output") =>
         {
+            let _timer = options.time_phase("dump");
             dump.stages = plenty::DumpStage::parse_list(stages)?;
             let result = plenty::dump_file(Path::new(source), root.as_deref(), &options, &dump)?;
             write_dump(&result, output)?;
@@ -541,6 +556,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             print!("{}", usage(program));
         }
         [flag, source] if (flag == "--check" || flag == "--check-module") => {
+            let _timer = options.time_phase("check");
             let warnings = plenty::check_file_with_options(
                 Path::new(source),
                 root.as_deref(),
@@ -619,6 +635,7 @@ fn with_graph(
     let graph = plenty::project::SourceGraph::read(graph)?;
     match args {
         [flag, source] if flag == "--check" || flag == "--check-module" => {
+            let _timer = options.time_phase("check");
             let warnings =
                 plenty::project::check_entry(Path::new(source), &graph, flag == "--check", check)?;
             print_warnings(&warnings);
