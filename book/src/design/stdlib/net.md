@@ -281,8 +281,7 @@ caller's arithmetic mode.
 
 ## Limits
 
-- x86_64 Linux GNU only; elsewhere every operation reports
-  `Stream(StreamError.Io(IoError.Unsupported))`.
+- The full socket backend runs on 64-bit Linux. On 64-bit macOS, name resolution and outbound TCP connections support deadline-bound reads and writes. Listeners, UDP and selectors require the Linux backend.
 - No socket timeouts beyond deadlines, multicast, or socket options other
   than no-delay and broadcast. TLS is in [`std.tls`](tls.md).
 - An abandoned name lookup keeps its helper thread until the resolver gives

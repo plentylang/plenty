@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Outbound TCP for macOS manager downloads
+
+The [network runtime](../design/stdlib/net.md#limits) supports DNS resolution, outbound IPv4 and IPv6 TCP, and cancellable single-handle waits on 64-bit macOS (issue #1041). The manager uses these operations through its existing HTTPS client.
+
 ## Rooted publication of named files on macOS
 
 On 64-bit macOS, [rooted filesystem operations](../design/stdlib/fs/helpers.md) support exclusive file creation, descriptor-based permission changes and atomic same-directory rename with an existing-destination check.

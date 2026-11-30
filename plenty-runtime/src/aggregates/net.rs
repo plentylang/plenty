@@ -12,8 +12,12 @@ use super::Type;
 use super::filesystem::{byte_list, contiguous};
 use crate::text_io::{self, Error, Kind};
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 mod native {
+    #[cfg(target_os = "linux")]
     use super::super::byte_storage::{self, Storage};
     use super::*;
     use crate::memory::AllocError;
@@ -21,32 +25,13 @@ mod native {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const AF_UNSPEC: i32 = 0;
-    const AF_UNIX: i32 = 1;
-    const AF_INET: i32 = 2;
-    const AF_INET6: i32 = 10;
-    const SOCK_STREAM: i32 = 1;
-    const SOCK_DGRAM: i32 = 2;
-    const SOCK_NONBLOCK: i32 = 0o4000;
-    const SOCK_CLOEXEC: i32 = 0o2000000;
-    const SOL_SOCKET: i32 = 1;
-    const SO_REUSEADDR: i32 = 2;
-    const SO_ERROR: i32 = 4;
-    const SO_BROADCAST: i32 = 6;
-    const IPPROTO_TCP: i32 = 6;
-    const TCP_NODELAY: i32 = 1;
-    const TCP_QUICKACK: i32 = 12;
-    const IPPROTO_IPV6: i32 = 41;
-    const IPV6_V6ONLY: i32 = 26;
-    const EINPROGRESS: i32 = 115;
-    const MSG_TRUNC: i32 = 0x20;
-    const MSG_NOSIGNAL: i32 = 0x4000;
-    const EAI_NONAME: i32 = -2;
-    const EAI_AGAIN: i32 = -3;
-    const EAI_NODATA: i32 = -5;
-    const EAI_MEMORY: i32 = -10;
-    const EAI_SYSTEM: i32 = -11;
-    const EAGAIN: i32 = 11;
+    use libc::{
+        AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, EAGAIN, EAI_AGAIN, EAI_MEMORY, EAI_NODATA,
+        EAI_NONAME, EAI_SYSTEM, EINPROGRESS, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, MSG_NOSIGNAL,
+        SO_BROADCAST, SO_ERROR, SO_REUSEADDR, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    };
+    #[cfg(target_os = "linux")]
+    use libc::{MSG_TRUNC, SOCK_CLOEXEC, SOCK_NONBLOCK, TCP_QUICKACK};
 
     const LISTEN: u8 = 1;
     const DATAGRAM: u8 = 2;
@@ -56,41 +41,19 @@ mod native {
     #[repr(C, align(8))]
     struct SocketAddress([u8; 128]);
 
-    #[repr(C)]
-    struct AddrInfo {
-        flags: i32,
-        family: i32,
-        socktype: i32,
-        protocol: i32,
-        addrlen: u32,
-        addr: *const SocketAddress,
-        canonname: *mut u8,
-        next: *mut AddrInfo,
-    }
-
-    const _: () = {
-        assert!(size_of::<SocketAddress>() == size_of::<libc::sockaddr_storage>());
-        assert!(align_of::<SocketAddress>() == align_of::<libc::sockaddr_storage>());
-        assert!(size_of::<AddrInfo>() == size_of::<libc::addrinfo>());
-        assert!(
-            std::mem::offset_of!(AddrInfo, addr) == std::mem::offset_of!(libc::addrinfo, ai_addr)
-        );
-        assert!(
-            std::mem::offset_of!(AddrInfo, next) == std::mem::offset_of!(libc::addrinfo, ai_next)
-        );
-    };
-
     unsafe extern "C" {
         fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
         fn bind(fd: i32, address: *const SocketAddress, length: u32) -> i32;
         fn listen(fd: i32, backlog: i32) -> i32;
         fn connect(fd: i32, address: *const SocketAddress, length: u32) -> i32;
+        #[cfg(target_os = "linux")]
         fn accept4(fd: i32, address: *mut SocketAddress, length: *mut u32, flags: i32) -> i32;
         fn getsockname(fd: i32, address: *mut SocketAddress, length: *mut u32) -> i32;
         fn getpeername(fd: i32, address: *mut SocketAddress, length: *mut u32) -> i32;
         fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, length: *mut u32) -> i32;
         fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, length: u32) -> i32;
         fn shutdown(fd: i32, how: i32) -> i32;
+        #[cfg(target_os = "linux")]
         fn sendto(
             fd: i32,
             data: *const u8,
@@ -99,6 +62,7 @@ mod native {
             address: *const SocketAddress,
             address_length: u32,
         ) -> isize;
+        #[cfg(target_os = "linux")]
         fn recvfrom(
             fd: i32,
             data: *mut u8,
@@ -107,19 +71,12 @@ mod native {
             address: *mut SocketAddress,
             address_length: *mut u32,
         ) -> isize;
-        fn getaddrinfo(
-            node: *const u8,
-            service: *const u8,
-            hints: *const AddrInfo,
-            result: *mut *mut AddrInfo,
-        ) -> i32;
-        fn freeaddrinfo(result: *mut AddrInfo);
         fn socketpair(domain: i32, kind: i32, protocol: i32, ends: *mut i32) -> i32;
         fn send(fd: i32, data: *const u8, length: usize, flags: i32) -> isize;
     }
 
     type Attributes = libc::pthread_attr_t;
-    const PTHREAD_CREATE_DETACHED: i32 = 1;
+    use libc::PTHREAD_CREATE_DETACHED;
 
     #[link(name = "pthread")]
     unsafe extern "C" {
@@ -156,6 +113,12 @@ mod native {
             (Some(6), 23) => AF_INET6,
             _ => return Err(Kind::InvalidInput.into()),
         };
+        #[cfg(target_os = "macos")]
+        {
+            out.0[0] = if family == AF_INET { 16 } else { 28 };
+            out.0[1] = family as u8;
+        }
+        #[cfg(target_os = "linux")]
         out.0[..2].copy_from_slice(&(family as u16).to_ne_bytes());
         out.0[2..4].copy_from_slice(&encoded[1..3]);
         if family == AF_INET {
@@ -185,6 +148,9 @@ mod native {
         output: impl FnOnce(usize) -> Result<&'a mut [u8], Error>,
     ) -> Result<(), Error> {
         let bytes = &address.0;
+        #[cfg(target_os = "macos")]
+        let family = i32::from(bytes[1]);
+        #[cfg(target_os = "linux")]
         let family = u16::from_ne_bytes([bytes[0], bytes[1]]) as i32;
         let size = match family {
             AF_INET => 7,
@@ -205,6 +171,7 @@ mod native {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn adopted(fd: i32, ty: &'static Type) -> Result<u128, Error> {
         // SAFETY: `fd` is a fresh descriptor that nothing else owns.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -225,9 +192,20 @@ mod native {
             return Err(Kind::InvalidInput.into());
         }
         // SAFETY: plain integer arguments.
-        let fd = checked(unsafe { socket(family, style | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) })?;
+        #[cfg(target_os = "linux")]
+        let style = style | SOCK_NONBLOCK | SOCK_CLOEXEC;
+        #[cfg(target_os = "macos")]
+        if kind != CONNECT {
+            return Err(Kind::Unsupported.into());
+        }
+        let fd = checked(unsafe { socket(family, style, 0) })?;
         // SAFETY: the descriptor was just created and is owned here only.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        #[cfg(target_os = "macos")]
+        {
+            configure_socket(fd)?;
+            checked(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;
+        }
         if family == AF_INET6 && kind != CONNECT {
             // An IPv6 socket serves IPv6 only, whatever the system default.
             option(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1)?;
@@ -260,6 +238,15 @@ mod native {
 
     /// Keep accepted streams nonblocking even if readiness becomes stale.
     /// An empty queue is the error EAGAIN.
+    #[cfg(target_os = "macos")]
+    fn configure_socket(fd: i32) -> Result<(), Error> {
+        // Both socket creation paths hand us fresh descriptors. Darwin uses
+        // a per-socket option to suppress SIGPIPE for plain FileStream writes.
+        checked(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+        option(fd, SOL_SOCKET, libc::SO_NOSIGPIPE, 1)
+    }
+
+    #[cfg(target_os = "linux")]
     fn accept(fd: i32, ty: &'static Type) -> Result<u128, Error> {
         // SAFETY: a listening descriptor; the peer address is not requested.
         let accepted = checked(unsafe {
@@ -315,12 +302,16 @@ mod native {
             2 => option(fd, SOL_SOCKET, SO_BROADCAST, value)?,
             // Leaving delayed-acknowledgement mode sends any pending
             // acknowledgement at once; the kernel re-enters it on its own.
+            #[cfg(target_os = "linux")]
             3 => option(fd, IPPROTO_TCP, TCP_QUICKACK, value)?,
+            #[cfg(target_os = "macos")]
+            3 => return Err(Kind::Unsupported.into()),
             _ => return Err(Kind::InvalidInput.into()),
         }
         Ok(0)
     }
 
+    #[cfg(target_os = "linux")]
     fn send_to(fd: i32, source: &[u8], encoded: &[u8]) -> Result<u128, Error> {
         let (address, length, _) = native_address(encoded)?;
         // SAFETY: a live slice and a native address of the stated length.
@@ -342,6 +333,7 @@ mod native {
 
     /// Returns the datagram's full length, which exceeds the target when the
     /// datagram was truncated, and replaces `from` with the sender's address.
+    #[cfg(target_os = "linux")]
     fn receive_from(fd: i32, target: &mut [u8], from: &mut Storage) -> Result<u128, Error> {
         let mut native = SocketAddress([0; 128]);
         let mut length = 128u32;
@@ -397,19 +389,13 @@ mod native {
             let code = code.to_be_bytes();
             [status, code[0], code[1], code[2], code[3]]
         };
-        let hints = AddrInfo {
-            flags: 0,
-            family: AF_UNSPEC,
-            socktype: SOCK_STREAM,
-            protocol: 0,
-            addrlen: 0,
-            addr: std::ptr::null(),
-            canonname: std::ptr::null_mut(),
-            next: std::ptr::null_mut(),
-        };
+        // A zero-initialized hints record selects default flags and null pointers.
+        let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
         let mut list = std::ptr::null_mut();
-        // SAFETY: a NUL-terminated name, no service and zeroed hints.
-        let status = unsafe { getaddrinfo(name.as_ptr(), std::ptr::null(), &hints, &mut list) };
+        let status =
+            unsafe { libc::getaddrinfo(name.as_ptr().cast(), std::ptr::null(), &hints, &mut list) };
         let status = match status {
             0 => FOUND,
             EAI_NONAME | EAI_NODATA => NONE,
@@ -430,15 +416,27 @@ mod native {
         while !entry.is_null() && outcome.is_ok() {
             // SAFETY: entries of the list getaddrinfo returned, freed below.
             unsafe {
-                let address = (*entry).addr;
-                if !address.is_null() && matches!((*entry).family, AF_INET | AF_INET6) {
-                    outcome = encode(&*address, &mut out);
+                let ai = &*entry;
+                let len = match ai.ai_family {
+                    AF_INET => 16,
+                    AF_INET6 => 28,
+                    _ => 0,
+                };
+                if !ai.ai_addr.is_null() && len != 0 && ai.ai_addrlen as usize >= len {
+                    // getaddrinfo can return a sockaddr shorter than sockaddr_storage.
+                    let mut addr = SocketAddress([0; 128]);
+                    std::ptr::copy_nonoverlapping(
+                        ai.ai_addr.cast::<u8>(),
+                        addr.0.as_mut_ptr(),
+                        len,
+                    );
+                    outcome = encode(&addr, &mut out);
                 }
-                entry = (*entry).next;
+                entry = ai.ai_next;
             }
         }
         // SAFETY: the list getaddrinfo returned, freed exactly once.
-        unsafe { freeaddrinfo(list) };
+        unsafe { libc::freeaddrinfo(list) };
         match outcome {
             Ok(()) => (header(FOUND, 0), out),
             Err(_) => (header(MEMORY, 0), Vec::new()),
@@ -523,13 +521,24 @@ mod native {
         }
         let mut ends = [0i32; 2];
         // SAFETY: room for two descriptors.
-        if unsafe { socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.as_mut_ptr()) } < 0 {
+        #[cfg(target_os = "linux")]
+        let style = SOCK_STREAM | SOCK_CLOEXEC;
+        #[cfg(target_os = "macos")]
+        let style = SOCK_STREAM;
+        if unsafe { socketpair(AF_UNIX, style, 0, ends.as_mut_ptr()) } < 0 {
             finished();
             return Err(std::io::Error::last_os_error().into());
         }
         // SAFETY: socketpair returned two fresh descriptors owned here only.
         let (reader, writer) =
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        #[cfg(target_os = "macos")]
+        if let Err(error) =
+            configure_socket(reader.as_raw_fd()).and_then(|_| configure_socket(writer.as_raw_fd()))
+        {
+            finished();
+            return Err(error);
+        }
         let mut job = Vec::new();
         if job.try_reserve_exact(1).is_err() {
             finished();
@@ -546,6 +555,7 @@ mod native {
         let status = unsafe {
             let mut attributes: Attributes = std::mem::zeroed();
             let mut status = pthread_attr_init(&mut attributes);
+            let initialized = status == 0;
             if status == 0 {
                 status = pthread_attr_setstacksize(&mut attributes, LOOKUP_STACK);
             }
@@ -561,7 +571,9 @@ mod native {
                     job.cast(),
                 );
             }
-            pthread_attr_destroy(&mut attributes);
+            if initialized {
+                pthread_attr_destroy(&mut attributes);
+            }
             status
         };
         if status != 0 {
@@ -580,7 +592,9 @@ mod native {
         operands: [u128; 5],
         descriptor: &'static Type,
     ) -> Result<u128, Error> {
-        let [a, b, c, d, e] = operands;
+        let [a, b, c, ..] = operands;
+        #[cfg(target_os = "linux")]
+        let [_, _, _, d, e] = operands;
         let output = descriptor.variants[0].fields[0];
         let file = |value: u128| unsafe { crate::files::descriptor(value as *const _) };
         // SAFETY: compiler signatures check each operand; byte storage and
@@ -588,6 +602,9 @@ mod native {
         unsafe {
             match op {
                 410 => open(&contiguous(a)?, b as u8, c as i64, output),
+                #[cfg(target_os = "macos")]
+                411 | 416 | 417 => Err(Kind::Unsupported.into()),
+                #[cfg(target_os = "linux")]
                 411 => accept(file(a)?, output),
                 412 => finish_connect(file(a)?),
                 413 => match b {
@@ -606,7 +623,9 @@ mod native {
                     Ok(0)
                 }
                 415 => set_option(file(a)?, b, c),
+                #[cfg(target_os = "linux")]
                 416 => send_to(file(b)?, byte_storage::view_bytes(a), &contiguous(c)?),
+                #[cfg(target_os = "linux")]
                 417 => {
                     let fd = file(d)?;
                     let bytes = (*(a as *mut Storage)).as_mut_slice();
@@ -626,7 +645,7 @@ mod native {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     mod socket_tests {
         use super::*;
         use crate::{files, memory};
@@ -790,7 +809,11 @@ mod native {
     }
 }
 
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 mod tests {
     use super::native::{Reply, start_lookup, wait_for_lookups};
     use std::io::Read;
@@ -842,7 +865,7 @@ mod tests {
 }
 
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64",
     feature = "allocation-checks",
     plenty_runtime_embedded
@@ -853,12 +876,41 @@ pub(crate) use native::wait_for_lookups;
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 5], descriptor: *const Type) -> u128 {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if op == 424 {
+        // Stable class tags used only by std.net; unknown errors retain their
+        // original errno in the public IoError.System value.
+        #[cfg(unix)]
+        return match operands[0] as i32 {
+            libc::EAGAIN => 11,
+            libc::EINTR => 4,
+            libc::ECONNABORTED => 103,
+            libc::EPIPE => 32,
+            libc::ECONNRESET => 104,
+            libc::ECONNREFUSED => 111,
+            libc::EADDRINUSE => 98,
+            libc::EADDRNOTAVAIL => 99,
+            libc::ENETUNREACH => 101,
+            libc::EHOSTUNREACH => 113,
+            libc::ETIMEDOUT => 110,
+            libc::EMFILE => 24,
+            libc::ENFILE => 23,
+            _ => 0,
+        };
+        #[cfg(not(unix))]
+        return 0;
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
     {
         // SAFETY: codegen supplies process-lifetime output metadata.
         text_io::result(unsafe { native::call(op, operands, &*descriptor) })
     }
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
     {
         let _ = (op, operands, descriptor, byte_list, contiguous);
         text_io::result(Err(Kind::Unsupported.into()))

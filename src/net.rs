@@ -29,6 +29,7 @@ pub enum NetOp {
     SelectorWatch,
     Select,
     ReadyNumber,
+    ErrorClass,
 }
 
 impl NetOp {
@@ -47,6 +48,7 @@ impl NetOp {
             "__ready_selector" => Self::SelectorOpen,
             "__ready_watch" => Self::SelectorWatch,
             "__ready_select" => Self::Select,
+            "__net_error_class" => Self::ErrorClass,
             "__ready_number" => Self::ReadyNumber,
             _ => return None,
         })
@@ -57,6 +59,7 @@ impl NetOp {
         let range = || vec![Ty::ByteStorage, Ty::I64, Ty::I64, Ty::File];
         let (inputs, output) = match self {
             // Address, socket kind, listen backlog.
+            Self::ErrorClass => return (vec![Ty::I32], Ty::I32),
             Self::Open => (vec![address(), Ty::U8, Ty::I64], Ty::File),
             Self::Accept => (vec![Ty::File], Ty::File),
             Self::FinishConnect => (vec![Ty::File], Ty::I64),
@@ -110,7 +113,8 @@ impl NetOp {
             | Self::Resolve
             | Self::ReadyWait
             | Self::SelectorOpen
-            | Self::ReadyNumber => false,
+            | Self::ReadyNumber
+            | Self::ErrorClass => false,
         }
     }
 
@@ -120,6 +124,7 @@ impl NetOp {
 
     pub fn effect(self) -> Effect {
         match self {
+            Self::ErrorClass => Effect::Compute,
             Self::Open | Self::Resolve => Effect::Network,
             Self::Accept
             | Self::FinishConnect

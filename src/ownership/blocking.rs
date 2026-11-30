@@ -212,7 +212,7 @@ fn never_blocks(op: &CollectionOp) -> bool {
                     | FsOp::LockTry
             )
             | CollectionOp::Net(
-                NetOp::Address
+                NetOp::Address | NetOp::ErrorClass
                     | NetOp::ReadyNumber
                     | NetOp::SetOption
                     | NetOp::SelectorOpen

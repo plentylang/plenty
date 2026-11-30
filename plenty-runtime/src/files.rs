@@ -298,7 +298,48 @@ pub(crate) unsafe fn wait_ready(
     Ok(ready)
 }
 
-#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+pub(crate) unsafe fn wait_ready(
+    pointer: *const File,
+    interest: u8,
+    timeout: u64,
+) -> Result<u128, Error> {
+    if !(1..=3).contains(&interest) {
+        return Err(Kind::InvalidInput.into());
+    }
+    let mut entry = libc::pollfd {
+        fd: unsafe { descriptor(pointer)? },
+        events: (if interest & 1 != 0 { libc::POLLIN } else { 0 })
+            | (if interest & 2 != 0 { libc::POLLOUT } else { 0 }),
+        revents: 0,
+    };
+    // poll uses milliseconds. Round up sub-millisecond deadlines, and let
+    // the caller recheck its absolute deadline after a bounded native wait.
+    let ms = timeout.div_ceil(1_000_000).min(i32::MAX as u64) as i32;
+    if unsafe { libc::poll(&mut entry, 1, ms) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    if entry.revents & libc::POLLNVAL != 0 {
+        return Err(Kind::Closed.into());
+    }
+    let mut ready = 0;
+    for (flag, bit) in [
+        (libc::POLLIN, 1),
+        (libc::POLLOUT, 2),
+        (libc::POLLHUP, 4),
+        (libc::POLLERR, 8),
+    ] {
+        if entry.revents & flag != 0 {
+            ready |= bit;
+        }
+    }
+    Ok(ready)
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 pub(crate) unsafe fn wait_ready(_: *const File, _: u8, _: u64) -> Result<u128, Error> {
     Err(Kind::Unsupported.into())
 }

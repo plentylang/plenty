@@ -191,7 +191,7 @@ complete program.
 
 ## Limits
 
-- x86_64 Linux GNU only; elsewhere every wait reports `IoError.Unsupported`.
+- 64-bit Linux supports single-handle waits and selectors. On 64-bit macOS, single-handle waits use `poll` and check cancellation at intervals of at most 10 ms. Poll timeouts round up to whole milliseconds.
 - Selectors are epoll instances; there is no edge-triggered or one-shot mode,
   and a wait reports at most 64 events.
 - A token does not wake an unbounded `read`, `write` or child `wait`.

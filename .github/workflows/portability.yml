@@ -141,6 +141,9 @@ jobs:
           cargo test --locked --workspace --lib --no-fail-fast -- --nocapture --test-threads=1 2>&1 | tee artifacts/unit-tests.log
       # The integration suite is not qualified on macOS yet. Run the
       # stack-overflow tests: their signal-frame handling is Darwin-specific.
+      - name: Verify the outbound TCP client used for manager downloads
+        if: runner.os == 'macOS'
+        run: cargo test --locked --test integration test_std_net::outbound_client_resolves_localhost_and_exchanges_bytes -- --exact
       - name: Run AArch64 stack-probe integration tests
         if: runner.os == 'macOS'
         run: |
