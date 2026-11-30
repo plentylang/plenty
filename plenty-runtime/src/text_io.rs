@@ -105,7 +105,7 @@ pub(crate) fn open_file_bytes(path: &[u8], mode: OpenMode) -> Result<std::fs::Fi
     if path.contains(&0) {
         return Err(Kind::InvalidInput.into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::fd::FromRawFd;
         let length = path
@@ -118,23 +118,19 @@ pub(crate) fn open_file_bytes(path: &[u8], mode: OpenMode) -> Result<std::fs::Fi
             .map_err(|_| AllocError::OutOfMemory)?;
         name.extend_from_slice(path);
         name.push(0);
-        unsafe extern "C" {
-            fn open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
-        }
-        // SAFETY: the checked fallible buffer is NUL terminated. O_CLOEXEC
-        // prevents leaking this private descriptor to a future child process.
-        let flags = 0o2000000
+        let flags = libc::O_CLOEXEC
             | match mode {
-                OpenMode::Read => 0,
-                OpenMode::Replace => 0o1 | 0o100 | 0o1000,
-                OpenMode::Append => 0o1 | 0o100 | 0o2000,
-                OpenMode::CreateNew => 0o1 | 0o100 | 0o200,
-                OpenMode::ReadWrite => 0o2,
-                OpenMode::ReplaceRead => 0o2 | 0o100 | 0o1000,
-                OpenMode::AppendRead => 0o2 | 0o100 | 0o2000,
-                OpenMode::CreateNewRead => 0o2 | 0o100 | 0o200,
+                OpenMode::Read => libc::O_RDONLY,
+                OpenMode::Replace => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                OpenMode::Append => libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                OpenMode::CreateNew => libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                OpenMode::ReadWrite => libc::O_RDWR,
+                OpenMode::ReplaceRead => libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC,
+                OpenMode::AppendRead => libc::O_RDWR | libc::O_CREAT | libc::O_APPEND,
+                OpenMode::CreateNewRead => libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
             };
-        let fd = unsafe { open(name.as_ptr().cast(), flags, 0o666u32) };
+        // SAFETY: name is NUL terminated and the mode is passed as a promoted C integer.
+        let fd = unsafe { libc::open(name.as_ptr().cast(), flags, 0o666 as libc::c_int) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -145,7 +141,7 @@ pub(crate) fn open_file_bytes(path: &[u8], mode: OpenMode) -> Result<std::fs::Fi
         }
         Ok(file)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = mode;
         Err(Kind::Unsupported.into())

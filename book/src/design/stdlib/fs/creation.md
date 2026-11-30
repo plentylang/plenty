@@ -70,9 +70,8 @@ Empty paths, embedded NUL and invalid mode bits return `IoError.InvalidInput`
 before any creation, even when the destination already exists. Native errors
 remain `IoError.System(code)`; allocation failure is
 `IoError.Data(DataError.Allocation(...))`. Supported targets match the rooted
-creation APIs (64-bit Linux); other targets return `IoError.Unsupported` for
-valid arguments. Each native prefix lookup is subject to Linux pathname limits,
-including `PATH_MAX` (4096 bytes including its terminating NUL).
+creation APIs (64-bit Linux and macOS); other targets return `IoError.Unsupported` for
+valid arguments. Each native prefix lookup is bounded by the host’s `PATH_MAX`, including the terminating NUL.
 
 Concurrent creators are accepted only after an existing entry is verified to
 resolve to a directory. Lookup and creation are separate operations; symlink

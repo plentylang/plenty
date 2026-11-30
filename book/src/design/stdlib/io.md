@@ -11,7 +11,7 @@ Writes read a [`&[u8]` view](bytes.md#byte-views), so a buffer, part of one, or
 a `b"..."` literal is written as it is, without a copy.
 
 The module is embedded Plenty code over native transport and terminal queries. It is
-available on the supported x86-64 Linux GNU target.
+available on the supported x86-64 Linux GNU target. Native path opens also support 64-bit macOS.
 
 ## Stream contracts
 
@@ -298,7 +298,7 @@ per call. Seeking a `BufReader` discards up to `capacity` bytes already read.
 
 ## Limits
 
-- Only x86-64 Linux GNU is supported. Nonblocking descriptors are not handled:
+- The full module targets x86-64 Linux GNU. Native file opens also support 64-bit macOS. Nonblocking descriptors are not handled:
   `EAGAIN` arrives as `Io(IoError.System(11))`.
 - Stdout writes pass through the Rust standard library's buffered stdout,
   which reports `EBADF` as success: writes to a closed or read-only stdout

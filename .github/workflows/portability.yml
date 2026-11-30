@@ -94,6 +94,15 @@ jobs:
           ln -s child root/linked
           "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-root.plenty" -o probe
           ./probe
+      - name: Publish a staged manager file on Darwin
+        if: runner.os == 'macOS'
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-staging.plenty" -o probe
+          ./probe
+          test "$(cat 'manager home/bin/plenty')" = manager
+          test -x 'manager home/bin/plenty-manager'
+          test ! -e 'manager home/bin/.staging'
       - name: Run compiler and runtime unit tests
         run: |
           set -o pipefail
