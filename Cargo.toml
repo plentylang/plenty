@@ -31,6 +31,7 @@ cranelift-codegen = { git = "https://github.com/plentylang/wasmtime", branch = "
 # Reserve refused TCP ports without listening in network fixtures.
 rustix = { version = "1", features = ["net"] }
 rustc-demangle = "0.1.28"
+cranelift-native = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 
 [dependencies]
 log = "0.4.22"
@@ -46,7 +47,6 @@ cranelift-codegen = { git = "https://github.com/plentylang/wasmtime", branch = "
 cranelift-frontend = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 cranelift-module = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 cranelift-object = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
-cranelift-native = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 target-lexicon = "0.13"
 tempfile = "3.27.0"
 object = { version = "0.40.0", default-features = false, features = ["read_core", "elf", "archive", "std", "macho", "coff", "pe"] }
