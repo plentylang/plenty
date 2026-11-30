@@ -351,7 +351,7 @@ pub(super) fn child_directory(
         security_descriptor: acl.as_ref().map_or(ptr::null_mut(), |acl| acl.0),
         security_qos: ptr::null_mut(),
     };
-    let open = |access| -> io::Result<fs::File> {
+    let open = |access: u32| -> io::Result<fs::File> {
         let mut handle = ptr::null_mut();
         let mut status = IoStatusBlock {
             status_or_pointer: 0,
