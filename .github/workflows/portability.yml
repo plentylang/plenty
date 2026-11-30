@@ -78,6 +78,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked --workspace --timings 2>&1 | tee artifacts/build.log
+      - name: Verify Darwin environment lookup with the built compiler
+        if: runner.os == 'macOS'
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-env.plenty" -o probe
+          env -u PLENTY_TEST_UNSET PLENTY_MANAGER_HOME='/tmp/manager home' PLENTY_TEST_EMPTY='' ./probe
       - name: Verify Darwin root operations with the built compiler
         if: runner.os == 'macOS'
         run: |

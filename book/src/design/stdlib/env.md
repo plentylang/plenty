@@ -9,8 +9,8 @@ checked view of them.
 
 Encoding and validation are checked Plenty; four native primitives read a
 variable, snapshot the environment, and read or change the working directory.
-The module is available on the supported x86-64 Linux GNU target; elsewhere
-every operation reports `IoError.Unsupported`.
+The full module is available on 64-bit Linux. On 64-bit macOS, `get` and
+`get_bytes` read individual variables.
 
 ```plenty
 import std.env
@@ -86,7 +86,7 @@ it (see [native effects](../facilities/03-concurrency/effects.md)).
 
 ## Limits
 
-- Linux x86-64 GNU only.
+- Environment snapshots and working-directory operations require 64-bit Linux.
 - No mutation of the program's own environment.
 - No executable-path lookup. The home and XDG base directories are
   [`std.fs.dirs`](fs/dirs.md); temporary-directory selection is

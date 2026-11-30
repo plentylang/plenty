@@ -7,6 +7,37 @@ use super::filesystem::{byte_list, contiguous};
 use super::{Collection, OwnedValue, Type, wrap};
 use crate::text_io::{self, Error, Kind};
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+/// Copy directly into fallible Plenty storage instead of first allocating
+/// an infallible host OsString. Plenty never mutates the process environment;
+/// foreign callers must not mutate it concurrently with runtime calls.
+unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error> {
+    // SAFETY: the intrinsic receives a live list[u8].
+    let mut name = unsafe { contiguous(name)? };
+    if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
+        return Err(Kind::InvalidInput.into());
+    }
+    name.try_reserve(1)
+        .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
+    name.push(0);
+    // SAFETY: name is terminated; environment values stay live under the
+    // no-concurrent-environment-mutation contract above.
+    unsafe {
+        let value = libc::getenv(name.as_ptr().cast());
+        if value.is_null() {
+            Ok(0)
+        } else {
+            Ok(wrap(
+                byte_list(std::ffi::CStr::from_ptr(value).to_bytes(), ty)?,
+                1,
+            ))
+        }
+    }
+}
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod native {
     use super::*;
@@ -520,33 +551,6 @@ mod native {
         }
     }
 
-    /// Copy directly into fallible Plenty storage instead of first allocating
-    /// an infallible host OsString. Plenty never mutates the process environment;
-    /// foreign callers must not mutate it concurrently with runtime calls.
-    unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error> {
-        unsafe extern "C" {
-            fn getenv(name: *const std::ffi::c_char) -> *mut std::ffi::c_char;
-        }
-        // SAFETY: the intrinsic receives a live list[u8].
-        let mut name = unsafe { contiguous(name)? };
-        if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
-            return Err(Kind::InvalidInput.into());
-        }
-        name.try_reserve(1)
-            .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
-        name.push(0);
-        // SAFETY: name is terminated; environment values stay live under the
-        // no-concurrent-environment-mutation contract above.
-        unsafe {
-            let value = getenv(name.as_ptr().cast());
-            if value.is_null() {
-                Ok(0)
-            } else {
-                Ok(wrap(byte_list(CStr::from_ptr(value).to_bytes(), ty)?, 1))
-            }
-        }
-    }
-
     unsafe fn current_directory(ty: &'static Type) -> Result<u128, Error> {
         unsafe extern "C" {
             fn getcwd(buffer: *mut std::ffi::c_char, size: usize) -> *mut std::ffi::c_char;
@@ -591,7 +595,6 @@ mod native {
         // before the caller releases its retained inputs.
         unsafe {
             match op {
-                193 => environment_value(a, output[0].variants[1].fields[0]),
                 194 => variables(output[0]),
                 195 => current_directory(output[0]),
                 196 => {
@@ -647,6 +650,17 @@ pub(super) unsafe fn spawn_call(
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const Type) -> u128 {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    if op == 193 {
+        // SAFETY: the result descriptor contains Option[list[u8]] in its success arm.
+        return text_io::result(unsafe {
+            environment_value(a, (*descriptor).variants[0].fields[0].variants[1].fields[0])
+        });
+    }
+
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         // SAFETY: codegen supplies process-lifetime output metadata.
