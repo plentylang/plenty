@@ -81,10 +81,10 @@ fn budget(selected: bool, registered: bool, checked: &str, reject: &str) -> Resu
     compiled_budget(&source)
 }
 
-pub(super) fn compiled_budget(source: &str) -> Result<u64> {
+fn compiled_output(source: &str) -> Result<Output> {
     let mut heap = Heap::default();
     let program = crate::frontend::compile(source, &mut heap)?;
-    let out = object_module(
+    object_module(
         program.ops,
         &heap,
         Some(program.returns_status),
@@ -95,7 +95,11 @@ pub(super) fn compiled_budget(source: &str) -> Result<u64> {
             optimize: true,
             ..Build::default()
         },
-    )?;
+    )
+}
+
+pub(super) fn compiled_budget(source: &str) -> Result<u64> {
+    let out = compiled_output(source)?;
     let requests = out.serial_stack.requests.lock().unwrap();
     assert_eq!(requests.len(), 1, "one checked call in main");
     let id = *requests.values().next().unwrap();
@@ -148,7 +152,7 @@ fn reference_operations_distinguish_owned_temporaries_from_loans() {
                 &lists,
             );
             graph.body(&[operation(ty.clone())]);
-            assert_eq!(graph.unknown, unknown, "mixed={mixed}, ty={ty}");
+            assert_eq!(graph.unbounded.is_some(), unknown, "mixed={mixed}, ty={ty}");
         }
     }
 }
@@ -189,9 +193,38 @@ fn mixed_program_keeps_borrowed_indexing_and_requires_a_bounded_reject_bridge() 
     assert_ne!(budget(true, false, read, reject).unwrap(), u64::MAX);
     let error = budget(true, true, read, reject).unwrap_err().to_string();
     assert!(
-        error.contains("cannot safely report serialization stack exhaustion"),
+        error.contains("cannot safely report serialization stack exhaustion: unknown callback releasing an owned value in `Sink.reject`"),
         "{error}"
     );
+}
+
+#[test]
+fn unavailable_reject_frame_names_the_reporting_helper() {
+    let source = ADAPTER
+        .replace("CHECKED_BODY", "pass")
+        .replace("REJECT_BODY", "pass")
+        .replace("PROVIDER", registration(false))
+        .replace("BUFFER", "binary.from_bytes(b\"x\")");
+    assert_ne!(compiled_budget(&source).unwrap(), u64::MAX);
+
+    // Frame sizes come from native codegen, not a construct in Plenty. Model
+    // an unavailable measurement after compiling the same accepted program.
+    let mut out = compiled_output(&source).unwrap();
+    let (_, failure) = *out
+        .serial_stack
+        .requests
+        .lock()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    out.serial_stack.frame(failure, None);
+    let error = out
+        .finish()
+        .err()
+        .expect("unavailable reject frame")
+        .to_string();
+    assert!(error.starts_with("cannot safely report serialization stack exhaustion: unavailable frame budget in `std.serial.encode_stack_error_mut["), "{error}");
 }
 
 #[test]
@@ -209,13 +242,13 @@ fn selected_text_reads_lend_but_replacement_can_release() {
         Op::Collection(CollectionOp::TextView(crate::text::TextViewOp::Len)),
     ]);
     graph.release(&Ty::ByteStorage);
-    assert!(!graph.unknown);
+    assert!(graph.unbounded.is_none());
     let nested = crate::sum::option(Ty::Box(Arc::new(Ty::Str)));
     graph.body(&[Op::WriteRef(nested.clone())]);
-    assert!(graph.unknown);
+    assert!(graph.unbounded.is_some());
     let mut graph = Graph::new(&functions, &[], &targets, effects, &lists);
     graph.release(&nested);
-    assert!(graph.unknown);
+    assert!(graph.unbounded.is_some());
 }
 
 #[test]

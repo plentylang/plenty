@@ -17,12 +17,53 @@ pub(super) struct Budgets {
     pub requests: Requests,
     protected: HashSet<FuncId>,
     calls: HashMap<FuncId, Vec<Edge>>,
-    unknown: HashSet<FuncId>,
+    unbounded: HashMap<FuncId, Unbounded>,
+    pub(super) display_names: HashMap<FuncId, Arc<str>>,
     inlined: HashSet<FuncId>,
     provider_entries: HashSet<FuncId>,
     frames: HashMap<FuncId, Option<u64>>,
     tail_arguments: HashMap<FuncId, u64>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unbounded {
+    function: FuncId,
+    reason: &'static str,
+}
+
+impl Unbounded {
+    fn unavailable_frame(function: FuncId) -> Self {
+        Self {
+            function,
+            reason: "unavailable frame budget",
+        }
+    }
+
+    fn reject_message(
+        self,
+        module: &ObjectModule,
+        display_names: &HashMap<FuncId, Arc<str>>,
+    ) -> String {
+        let symbol = module
+            .declarations()
+            .get_function_decl(self.function)
+            .linkage_name(self.function);
+        let name = display_names
+            .get(&self.function)
+            .map(AsRef::as_ref)
+            .unwrap_or_else(|| {
+                crate::record::method_display(
+                    symbol.strip_prefix("__plenty_fn_").unwrap_or(&symbol),
+                )
+            });
+        format!(
+            "cannot safely report serialization stack exhaustion: {} in `{name}`",
+            self.reason
+        )
+    }
+}
+
+type SegmentBudget = std::result::Result<u64, Unbounded>;
 
 type Adapters<'a> = &'a [(Arc<crate::threading::AllocatorProvider>, bool, FuncId)];
 
@@ -97,8 +138,14 @@ impl Budgets {
             for (_, ty) in &function.sig.inputs {
                 graph.release(ty);
             }
-            if graph.unknown {
-                self.unknown.insert(function.id);
+            if let Some(reason) = graph.unbounded {
+                self.unbounded.insert(
+                    function.id,
+                    Unbounded {
+                        function: function.id,
+                        reason,
+                    },
+                );
             }
             let arguments = graph
                 .arguments
@@ -164,45 +211,59 @@ impl Budgets {
         &self,
         function: FuncId,
         active: &mut HashSet<FuncId>,
-        memo: &mut HashMap<FuncId, Option<u64>>,
+        memo: &mut HashMap<FuncId, SegmentBudget>,
         failure: bool,
-    ) -> Option<u64> {
-        if self.unknown.contains(&function) {
-            return None;
+    ) -> SegmentBudget {
+        if let Some(cause) = self.unbounded.get(&function) {
+            return Err(*cause);
         }
         if let Some(value) = memo.get(&function) {
             return *value;
         }
+        let cause = |reason| Unbounded { function, reason };
         if !active.insert(function) {
-            return None;
+            return Err(cause("unguarded recursion"));
         }
         let result = (|| {
             let frame = match self.frames.get(&function) {
-                Some(frame) => (*frame)?,
+                Some(frame) => frame.ok_or(Unbounded::unavailable_frame(function))?,
                 // Inlined functions' storage is already in their callers'
                 // measured frames, but their non-inlined callees still count.
                 None if self.inlined.contains(&function) => 0,
-                None => return None,
+                None => return Err(Unbounded::unavailable_frame(function)),
             };
             let mut children = 0;
-            for edge in self.calls.get(&function)? {
+            for edge in self
+                .calls
+                .get(&function)
+                .ok_or(cause("unavailable call graph"))?
+            {
                 // A reject bridge cannot re-enter a checked codec: a failing
                 // nested check can re-enter rejection again without progress.
                 if failure && (edge.guarded || self.protected.contains(&edge.callee)) {
-                    return None;
+                    return Err(Unbounded {
+                        function: edge.callee,
+                        reason: "reject path re-enters a checked codec",
+                    });
                 }
                 // An explicit out-of-line call needs the callee's native frame
                 // even when other sites inline it.
                 if edge.out_of_line && !matches!(self.frames.get(&edge.callee), Some(Some(_))) {
-                    return None;
+                    return Err(Unbounded::unavailable_frame(edge.callee));
                 }
                 if !edge.guarded {
                     children = children.max(self.segment(edge.callee, active, memo, failure)?);
                 }
             }
             frame
-                .checked_add(*self.tail_arguments.get(&function)?)?
-                .checked_add(children)
+                .checked_add(
+                    *self
+                        .tail_arguments
+                        .get(&function)
+                        .ok_or(cause("unavailable argument budget"))?,
+                )
+                .and_then(|bytes| bytes.checked_add(children))
+                .ok_or(cause("stack budget overflows u64"))
         })();
         active.remove(&function);
         memo.insert(function, result);
@@ -217,12 +278,13 @@ impl Budgets {
             .provider_entries
             .iter()
             .copied()
-            .filter(|entry| {
-                self.segment(*entry, &mut HashSet::default(), &mut strict, true)
-                    .is_none()
+            .filter_map(|entry| {
+                self.segment(entry, &mut HashSet::default(), &mut strict, true)
+                    .err()
+                    .map(|cause| (entry, cause))
             })
             .collect();
-        self.unknown.extend(opaque);
+        self.unbounded.extend(opaque);
         let mut requests: Vec<_> = self
             .requests
             .lock()
@@ -234,10 +296,12 @@ impl Budgets {
         let mut memo = HashMap::default();
         let mut failure_memo = HashMap::default();
         for ((callee, failure), id) in requests {
-            let failure_bytes = self.segment(failure, &mut HashSet::default(), &mut failure_memo, true)
-                .ok_or("cannot safely report serialization stack exhaustion: the adapter's reject path re-enters a checked codec, has recursive or unknown callbacks, or has an unavailable frame budget")?;
+            let failure_bytes = self
+                .segment(failure, &mut HashSet::default(), &mut failure_memo, true)
+                .map_err(|cause| cause.reject_message(module, &self.display_names))?;
             let required = self
                 .segment(callee, &mut HashSet::default(), &mut memo, false)
+                .ok()
                 .and_then(|target| target.checked_add(failure_bytes))
                 .and_then(|bytes| bytes.checked_add(RECOVERY_BYTES))
                 .unwrap_or(u64::MAX);
@@ -277,7 +341,7 @@ struct Graph<'a> {
     system_provider_only: bool,
     bounded_blocks: Option<Adapters<'a>>,
     arguments: u64,
-    unknown: bool,
+    unbounded: Option<&'static str>,
     released: HashSet<(u8, Arc<str>)>,
 }
 
@@ -299,9 +363,13 @@ impl<'a> Graph<'a> {
             bounded_blocks: None,
             edges: Vec::new(),
             arguments: 0,
-            unknown: false,
+            unbounded: None,
             released: HashSet::default(),
         }
+    }
+
+    fn cannot_bound(&mut self, reason: &'static str) {
+        self.unbounded.get_or_insert(reason);
     }
 
     fn call(&mut self, name: &str, guarded: bool) {
@@ -310,7 +378,7 @@ impl<'a> Graph<'a> {
 
     fn call_with_frame(&mut self, name: &str, guarded: bool, out_of_line: bool) {
         let Some(target) = self.functions.get(name) else {
-            self.unknown = true;
+            self.cannot_bound("unresolved call target");
             return;
         };
         self.edges.push(Edge {
@@ -388,7 +456,7 @@ impl<'a> Graph<'a> {
                                 self.call(name, false);
                             }
                         }
-                        _ => self.unknown = true,
+                        _ => self.cannot_bound("unknown callback target for indirect call"),
                     }
                 }
                 // Without any emitted registration adapter the only retained
@@ -412,15 +480,19 @@ impl<'a> Graph<'a> {
                         Some(ALLOCATOR_SQLITE_TEXT) => self.provider_cleanup(true, true),
                         _ if matches!(&declaration.target, crate::foreign::Target::Intrinsic(i) if matches!(&**i, crate::foreign::Intrinsic::AllocatorBlockTake)) =>
                             {}
-                        _ => self.unknown = true,
+                        _ => self.cannot_bound("unknown callback in foreign call"),
                     }
                 }
-                Op::BoxedCallableCall(..)
-                | Op::ProtocolBoxCall(..)
-                | Op::Next(_)
-                | Op::ForeignCall { .. }
-                | Op::Thread(_)
-                | Op::Executor(_) => self.unknown = true,
+                Op::BoxedCallableCall(..) => {
+                    self.cannot_bound("unknown callback in boxed callable call")
+                }
+                Op::ProtocolBoxCall(..) => {
+                    self.cannot_bound("unknown callback in boxed protocol call")
+                }
+                Op::Next(_) => self.cannot_bound("unknown callback advancing an iterator"),
+                Op::ForeignCall { .. } => self.cannot_bound("unknown callback in foreign call"),
+                Op::Thread(_) => self.cannot_bound("unknown callback in thread operation"),
+                Op::Executor(_) => self.cannot_bound("unknown callback in executor operation"),
                 Op::Assumed(inner) | Op::Proved(inner, _) => self.body(std::slice::from_ref(inner)),
                 // Each nested definition is analyzed independently in prepare.
                 Op::DefineFn(..) => {}
@@ -464,7 +536,9 @@ impl<'a> Graph<'a> {
                     if self.bounded_blocks.is_some() && super::serial_origins::text_tree(ty) {
                         self.release(ty);
                     } else {
-                        self.unknown = true;
+                        self.cannot_bound(
+                            "unknown callback releasing selected storage through a reference",
+                        );
                     }
                 }
                 Op::Collection(collection) => {
@@ -478,7 +552,7 @@ impl<'a> Graph<'a> {
                                     if self.bounded_blocks.is_some() {
                                         self.provider_cleanup(true, true);
                                     } else {
-                                        self.unknown = true;
+                                        self.cannot_bound("unknown allocator callback growing selected row storage");
                                     }
                                 }
                                 continue;
@@ -520,7 +594,7 @@ impl<'a> Graph<'a> {
                             CollectionOp::ListSortBy(_) | CollectionOp::Formatted(_)
                         )
                     {
-                        self.unknown = true;
+                        self.cannot_bound("unknown callback in collection operation");
                     }
                     let (inputs, output) = collection.signature();
                     for ty in inputs {
@@ -594,13 +668,13 @@ impl<'a> Graph<'a> {
                     return;
                 }
                 let Some(definition) = class.try_get() else {
-                    self.unknown = true;
+                    self.cannot_bound("unavailable class definition for cleanup");
                     return;
                 };
                 if let Some(name) = &definition.destructor {
                     match self.functions.get(name).and_then(|f| f.drop_callback) {
                         Some(callee) => self.edges.push(Edge::direct(callee)),
-                        None => self.unknown = true,
+                        None => self.cannot_bound("unknown destructor callback"),
                     }
                 }
                 for (_, field) in &definition.fields {
@@ -612,7 +686,7 @@ impl<'a> Graph<'a> {
                     return;
                 }
                 let Some(definition) = sum.try_get() else {
-                    self.unknown = true;
+                    self.cannot_bound("unavailable enum definition for cleanup");
                     return;
                 };
                 for variant in &definition.variants {
@@ -629,7 +703,9 @@ impl<'a> Graph<'a> {
                 }
                 self.release(content);
             }
-            Ty::Clist(_) if self.providers.clists => self.unknown = true,
+            Ty::Clist(_) if self.providers.clists => {
+                self.cannot_bound("unknown allocator callback releasing columnar storage")
+            }
             Ty::List(content) | Ty::Set(content) | Ty::Shared(content) | Ty::Clist(content) => {
                 self.release(content)
             }
@@ -642,7 +718,9 @@ impl<'a> Graph<'a> {
                     self.release(field);
                 }
             }
-            _ if ty.release_runs_code(self.providers) => self.unknown = true,
+            _ if ty.release_runs_code(self.providers) => {
+                self.cannot_bound("unknown callback releasing an owned value")
+            }
             _ => {}
         }
     }
@@ -721,11 +799,20 @@ mod tests {
                     false,
                 )
             };
-            assert_eq!(segment(&budgets), None);
+            assert_eq!(
+                segment(&budgets),
+                Err(Unbounded::unavailable_frame(adapter))
+            );
             budgets.frame(adapter, Some(80));
-            assert_eq!(segment(&budgets), Some(80 + arg_bytes + 348));
+            assert_eq!(segment(&budgets), Ok(80 + arg_bytes + 348));
             budgets.calls.insert(child, vec![Edge::direct(adapter)]);
-            assert_eq!(segment(&budgets), None);
+            assert_eq!(
+                segment(&budgets),
+                Err(Unbounded {
+                    function: adapter,
+                    reason: "unguarded recursion"
+                })
+            );
         }
     }
 
@@ -734,28 +821,37 @@ mod tests {
         let (mut budgets, a, b) = sample();
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), false),
-            Some(348)
+            Ok(348)
         );
         // Same protected target, but a call without its own check. A global
         // protected-name cut would incorrectly accept this recursive graph.
         budgets.calls.get_mut(&b).unwrap().push(Edge::direct(a));
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), false),
-            None
+            Err(Unbounded {
+                function: a,
+                reason: "unguarded recursion"
+            })
         );
     }
 
     #[test]
     fn rejection_cannot_reenter_checked_code_even_through_a_guard() {
-        let (mut budgets, _, b) = sample();
+        let (mut budgets, a, b) = sample();
         assert_eq!(
             budgets.segment(b, &mut HashSet::default(), &mut HashMap::default(), true),
-            None
+            Err(Unbounded {
+                function: a,
+                reason: "reject path re-enters a checked codec"
+            })
         );
         budgets.calls.get_mut(&b).unwrap()[0].guarded = false;
         assert_eq!(
             budgets.segment(b, &mut HashSet::default(), &mut HashMap::default(), true),
-            None
+            Err(Unbounded {
+                function: a,
+                reason: "reject path re-enters a checked codec"
+            })
         );
     }
 
@@ -765,21 +861,25 @@ mod tests {
         budgets.frames.remove(&b);
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), false),
-            None
+            Err(Unbounded::unavailable_frame(b))
         );
         budgets.inlined.insert(b);
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), false),
-            Some(148)
+            Ok(148)
         );
-        budgets.unknown.insert(b);
+        let unknown = Unbounded {
+            function: b,
+            reason: "unknown callback",
+        };
+        budgets.unbounded.insert(b, unknown);
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), false),
-            None
+            Err(unknown)
         );
         assert_eq!(
             budgets.segment(a, &mut HashSet::default(), &mut HashMap::default(), true),
-            None
+            Err(unknown)
         );
     }
 
@@ -872,7 +972,7 @@ mod tests {
                 &lists,
             );
             graph.body(&[Op::Collection(op)]);
-            assert!(!graph.unknown);
+            assert!(graph.unbounded.is_none());
             let mut budgets = Budgets::default();
             budgets
                 .calls
@@ -890,9 +990,9 @@ mod tests {
                     true,
                 )
             };
-            assert_eq!(budget(&budgets), None);
+            assert_eq!(budget(&budgets), Err(Unbounded::unavailable_frame(callee)));
             budgets.frames.insert(callee, Some(96));
-            assert_eq!(budget(&budgets), Some(64 + 16 * graph.arguments + 96));
+            assert_eq!(budget(&budgets), Ok(64 + 16 * graph.arguments + 96));
         }
     }
 
@@ -930,7 +1030,7 @@ mod tests {
             &lists,
         );
         graph.body(&[Op::CallIndirect(callable.clone())]);
-        assert!(!graph.unknown);
+        assert!(graph.unbounded.is_none());
         assert_eq!(graph.arguments, native_arguments);
         assert_eq!(graph.edges.len(), 1);
         assert_eq!(graph.edges[0].callee, FuncId::from_u32(0));
@@ -945,7 +1045,7 @@ mod tests {
             &lists,
         );
         graph.body(&[Op::CallIndirect(callable)]);
-        assert!(graph.unknown);
+        assert!(graph.unbounded.is_some());
     }
 
     #[test]
@@ -985,7 +1085,8 @@ mod tests {
                 graph.system_provider_only = system_only;
                 graph.body(std::slice::from_ref(&op));
                 assert_eq!(
-                    graph.unknown, !system_only,
+                    graph.unbounded.is_some(),
+                    !system_only,
                     "opcode {opcode}, system_only={system_only}"
                 );
             }
@@ -1005,7 +1106,10 @@ mod tests {
             &lists,
         );
         graph.body(&[Op::Next(0)]);
-        assert!(graph.unknown);
+        assert_eq!(
+            graph.unbounded,
+            Some("unknown callback advancing an iterator")
+        );
         let mut graph = Graph::new(
             &functions,
             &[],
@@ -1017,6 +1121,9 @@ mod tests {
             inputs: vec![],
             output: None,
         }))]);
-        assert!(graph.unknown);
+        assert_eq!(
+            graph.unbounded,
+            Some("unknown callback target for indirect call")
+        );
     }
 }

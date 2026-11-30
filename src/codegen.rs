@@ -905,6 +905,15 @@ fn object_module(
         out.address_taken(user_fns[name].id);
     }
     crate::threading::walk(&ops, &mut |op| {
+        if !protected.is_empty()
+            && let Op::DefineFn(name, function) = op
+            && let Some(display) = &function.origins.display
+            && let Some(user_fn) = user_fns.get(name)
+        {
+            out.serial_stack
+                .display_names
+                .insert(user_fn.id, Arc::clone(display));
+        }
         if let Op::FunctionAddress(name, _) = op
             && let Some(function) = user_fns.get(name)
         {
