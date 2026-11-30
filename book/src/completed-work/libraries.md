@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Opening the Windows manager home
+
+Windows x64 supports [opening a directory and applying its private ACL by handle](../design/stdlib/fs/helpers.md) and [resolving its canonical path](../design/stdlib/fs/metadata.md). A final junction is refused for root acquisition and followed for canonicalization (issue #1035).
+
 ## Windows manager home directory creation
 
 On Windows x64, [ordinary directory creation](../design/stdlib/fs/creation.md#windows-x64) can create a missing manager home with a protected owner ACL and accept existing directories on retry (issue #1035).

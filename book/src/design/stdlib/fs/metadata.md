@@ -78,7 +78,9 @@ rooted no-follow operation. Use [Root and TempFile](helpers.md) for their
 separate confinement and publication contracts.
 
 `canonicalize(path: &Path) -> Result[Path, IoError]` returns a new absolute
-native-byte path after resolving symbolic links, `.` and `..`. Components are
+native-byte path after resolving symbolic links, `.` and `..`. On Windows x64 it opens the target following reparse points and returns the final, fully qualified Windows path in UTF-8, including its extended-length prefix. The Windows API resolves the input and supplies native error codes. Invalid Unicode is reported as a data error.
+
+On Unix, components are
 resolved in filesystem order: `link/..` refers to the target's parent. Every
 component must exist; dangling links and missing components return the native
 error, a non-directory intermediate component or a trailing slash on a file

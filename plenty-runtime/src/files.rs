@@ -197,6 +197,13 @@ pub(crate) unsafe fn duplicate(pointer: *const File, ty: &'static Type) -> Resul
     Ok(copy)
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+impl File {
+    pub(crate) fn held(&self) -> Result<&std::fs::File, Error> {
+        self.file.as_ref().ok_or_else(|| Kind::Closed.into())
+    }
+}
+
 /// Borrow only the descriptor; directory-relative operations never change a
 /// file cursor or outlive the compiler's shared loan.
 #[cfg(all(

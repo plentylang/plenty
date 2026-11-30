@@ -1,0 +1,20 @@
+import std.fs as fs
+import std.path as path
+
+def main() -> Result[(), IoError]:
+    home = path.from_text("home")?
+    link = path.from_text("junction")?
+    held = fs.root(&home)?
+    if fs.root(&link).is_ok() or fs.root(&path.from_text("junction\\")?).is_ok():
+        return Err(IoError.InvalidInput)
+    if fs.root(&path.from_text("file")?).is_ok():
+        return Err(IoError.InvalidInput)
+    target = fs.canonicalize(&home)?
+    resolved = fs.canonicalize(&link)?
+    if not target.is_absolute() or target.as_bytes() != resolved.as_bytes():
+        return Err(IoError.InvalidInput)
+    if fs.canonicalize(&path.from_text("missing")?).is_ok():
+        return Err(IoError.InvalidInput)
+    print("ready")?
+    drop(input()?.ok_or(IoError.InvalidInput)?)
+    held.set_unix_mode(0o700u32)
