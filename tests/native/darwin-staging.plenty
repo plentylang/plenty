@@ -1,0 +1,31 @@
+import std.fs as fs
+import std.io as io
+import std.path as path
+
+def main() -> Result[(), IoError | io.StreamError | io.Partial]:
+    base = path.from_text("manager home")?
+    fs.create_dirs(&base)?
+    absolute = fs.canonicalize(&base)?
+    home = fs.root(&absolute)?
+    home.set_unix_mode(0o700u32)?
+    bin = home.create_dirs(&path.from_text("bin")?)?
+    stage = path.from_text(".staging")?
+    final = path.from_text("plenty-manager")?
+    mut output = bin.create_file(&stage)?
+    io.write_all(&mut output, &b"manager")?
+    fs.set_file_unix_mode(&output, 0o755u32)?
+    output.sync()?
+    output.close()?
+    bin.move(&stage, &final)?
+    link = absolute.join(&path.from_text("bin/plenty")?)?
+    fs.symlink(&final, &link)?
+    source = io.open_path(&link, "r")?
+    drop(source)
+    drop(bin.create_file(&stage)?)
+    match bin.move(&stage, &final):
+        case Err(IoError.System(17i32)):
+            pass
+        case _:
+            return Err(IoError.InvalidInput)
+    bin.remove_file(&stage)?
+    Ok(())

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Rooted publication of named files on macOS
+
+On 64-bit macOS, [rooted filesystem operations](../design/stdlib/fs/helpers.md) support exclusive file creation, descriptor-based permission changes and atomic same-directory rename with an existing-destination check.
+
 ## Single-variable environment lookup on macOS
 
 [`std.env.get` and `get_bytes`](../design/stdlib/env.md) read individual environment variables on 64-bit macOS (issue #1038).

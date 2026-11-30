@@ -7,7 +7,7 @@ including a path with trailing slashes. Ancestor components of the initial
 root path are resolved normally: selecting that root is the caller's trust
 decision, not a sandbox or a canonicalization operation.
 
-On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. The mutation and enumeration operations described here currently require 64-bit Linux.
+On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. Both platforms also support exclusive file and directory creation, permission changes, removal and same-directory moves. Directory enumeration requires 64-bit Linux.
 
 ```plenty
 import std.fs as fs
@@ -52,7 +52,7 @@ process with permission to rename entries in the same tree.
 | `set_unix_mode(unix_mode)` | Change ordinary permission bits on this held directory |
 | `remove_file(&name)` | Unlink one non-directory, including a symlink itself |
 | `remove_dir(&name)` | Remove one empty directory; no link following |
-| `move(&source, &destination)` | Same-root atomic `renameat2(RENAME_NOREPLACE)` |
+| `move(&source, &destination)` | Atomic move within the root, refusing an existing destination |
 | `names()` | Owned lazy `Names`; `next()` yields `Result[Option[Path], IoError]` |
 
 Move refuses every existing destination, including a dangling link. It moves
@@ -74,8 +74,7 @@ owner allocation is fallible. Paths require O(name length) temporary storage.
 Native primitives make narrow OS requests; traversal, budgets, retries and
 temporary-resource lifecycle are ordinary checked Plenty code.
 
-Current target: x86_64 Linux GNU. No new dependency or linker requirement is
-introduced. The matching installed compiler embeds the module and runtime;
+The matching installed compiler embeds the module and runtime;
 imports work offline after relocation. See [temporary resources](temporary.md)
 and [bounded copying, deletion and globbing](operations.md).
 
@@ -118,7 +117,7 @@ filesystem change: file-type bits, sticky and set-ID bits are deliberately
 unsupported. Modes are not silently masked. OS failures retain their native
 `IoError.System` code; closed streams return `IoError.Closed`. Creation can
 also return an allocation error through `IoError.Data(DataError.Allocation(...))`. These APIs have
-64-bit Linux support; unsupported hosts return
+64-bit Linux and macOS support; other hosts return
 `IoError.Unsupported`. Native code is limited to descriptor creation and
 `fchmod`, because these operations require OS syscalls; mode validation and
 public policy remain Plenty code.

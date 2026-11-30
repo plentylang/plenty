@@ -502,7 +502,7 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
-Manager prerequisite: macOS directory mutation, enumeration and temporary publication remain (issue #1036) after [single-variable environment lookup](design/stdlib/env.md) and [rooted opens](design/stdlib/fs/helpers.md) (issue #1033).
+Manager qualification still needs directory enumeration and confined archive extraction on macOS (issue #1036). [Named file publication](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) supports setup in the private manager directory.
 
 The [portability design](proposals/cross-platform.md) records rationale and
 [toolchain evidence](proposals/cross-platform/experiments.md); this section owns
