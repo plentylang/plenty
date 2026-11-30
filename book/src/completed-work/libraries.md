@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Toolchain lock inheritance on macOS
+
+[`Command.exec`](../design/stdlib/process.md) on 64-bit macOS carries explicitly selected file descriptors, including shared toolchain locks, into the replacement executable (issue #1037).
+
 ## Rooted opens on macOS
 
 [Rooted directory and file opening](../design/stdlib/fs/helpers.md) supports macOS through no-follow descriptor-relative opens (issue #1033).

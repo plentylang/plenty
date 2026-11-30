@@ -550,6 +550,6 @@ B18.1 and B18.6 design research can run together; B18.3 and B18.4 can proceed in
 separate worktrees after the common description settles. Keep independent OS
 implementations separate after their contracts are agreed. A failing native
 probe changes the design before target admission. User-facing cross-compilation,
-Manager prerequisite: macOS process inheritance remains after [advisory lock acquisition](design/stdlib/fs/lock.md) (issue #1034).
+Manager qualification still requires end-to-end installation and dispatch after [advisory lock acquisition](design/stdlib/fs/lock.md) and [lock inheritance through exec](design/stdlib/process.md) (issues #1034 and #1037).
 
 Intel macOS and Windows ARM64 remain separate decisions, not implied outcomes.
