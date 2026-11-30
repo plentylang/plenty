@@ -84,6 +84,19 @@ jobs:
           cd "$(mktemp -d)"
           "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-env.plenty" -o probe
           env -u PLENTY_TEST_UNSET PLENTY_MANAGER_HOME='/tmp/manager home' PLENTY_TEST_EMPTY='' ./probe
+      - name: Verify Darwin current directory lookup on a long byte path
+        if: runner.os == 'macOS'
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-current-dir.plenty" -o probe
+          python3 - <<'PYTHON'
+          import os, subprocess
+          probe = os.path.abspath("probe")
+          path = b"a" * 140 + b"/" + b"b" * 140 + b" space"
+          os.makedirs(path)
+          os.chdir(path)
+          subprocess.run([probe], env=os.environb | {b"PLENTY_EXPECTED_DIR": os.getcwdb()}, check=True)
+          PYTHON
       - name: Verify Darwin root operations with the built compiler
         if: runner.os == 'macOS'
         run: |

@@ -10,7 +10,7 @@ checked view of them.
 Encoding and validation are checked Plenty; four native primitives read a
 variable, snapshot the environment, and read or change the working directory.
 The full module is available on 64-bit Linux. On 64-bit macOS, `get` and
-`get_bytes` read individual variables.
+`get_bytes` read individual variables. `current_dir()` returns the absolute working directory as a byte-preserving `Path`.
 
 ```plenty
 import std.env

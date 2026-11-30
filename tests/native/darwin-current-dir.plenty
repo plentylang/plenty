@@ -1,0 +1,12 @@
+import std.env as env
+
+def main() -> Result[(), IoError]:
+    cwd = env.current_dir()?
+    expected = env.get_bytes(&encode_utf8("PLENTY_EXPECTED_DIR")?)?
+    match expected:
+        case Some(raw):
+            if cwd.as_bytes() == &raw:
+                return Ok(())
+        case Nothing:
+            pass
+    Err(IoError.InvalidInput)

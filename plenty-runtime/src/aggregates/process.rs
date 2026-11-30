@@ -441,36 +441,6 @@ mod native {
         }
     }
 
-    unsafe fn current_directory(ty: &'static Type) -> Result<u128, Error> {
-        unsafe extern "C" {
-            fn getcwd(buffer: *mut std::ffi::c_char, size: usize) -> *mut std::ffi::c_char;
-        }
-        let mut size = 256usize;
-        let mut bytes = Vec::new();
-        loop {
-            bytes
-                .try_reserve(size - bytes.len())
-                .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
-            bytes.resize(size, 0u8);
-            // SAFETY: the buffer holds size writable bytes. On success getcwd
-            // writes a terminated path into that buffer, which we copy before
-            // releasing it. A supplied buffer forbids libc allocating storage.
-            if !unsafe { getcwd(bytes.as_mut_ptr().cast(), size) }.is_null() {
-                let path = unsafe { CStr::from_ptr(bytes.as_ptr().cast()) };
-                return unsafe { byte_list(path.to_bytes(), ty) };
-            }
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(34) {
-                // Linux ERANGE
-                return Err(error.into());
-            }
-            size = size
-                .checked_mul(2)
-                .filter(|size| *size <= isize::MAX as usize)
-                .ok_or(crate::memory::AllocError::CapacityOverflow)?;
-        }
-    }
-
     // Inlined so each operation's entry symbol keeps only its own arm.
     #[inline(always)]
     pub(super) unsafe fn call(
@@ -486,7 +456,6 @@ mod native {
         unsafe {
             match op {
                 194 => variables(output[0]),
-                195 => current_directory(output[0]),
                 196 => {
                     std::env::set_current_dir(OsStr::from_bytes(&contiguous(a)?))?;
                     Ok(0)
@@ -568,6 +537,16 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const
         });
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    if op == 195 {
+        // SAFETY: the success arm describes an owning list[u8] for the path.
+        return text_io::result(unsafe {
+            posix::current_directory((*descriptor).variants[0].fields[0])
+        });
+    }
     #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
     if matches!(op, 501 | 502) {
         // SAFETY: both intrinsics borrow a live File and supply its result descriptor.

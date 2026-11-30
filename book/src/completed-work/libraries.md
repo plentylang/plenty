@@ -14,7 +14,7 @@ Rooted enumeration, temporary directories and [confined archive extraction](../d
 
 ## Single-variable environment lookup on macOS
 
-[`std.env.get` and `get_bytes`](../design/stdlib/env.md) read individual environment variables on 64-bit macOS (issue #1038).
+[`std.env.get` and `get_bytes`](../design/stdlib/env.md) read individual environment variables on 64-bit macOS (issue #1038). The manager can also read the current directory to search for a project toolchain pin (issue #1040).
 
 ## Toolchain lock inheritance on macOS
 
