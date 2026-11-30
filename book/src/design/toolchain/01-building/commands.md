@@ -84,3 +84,26 @@ executable with `chmod +x FILE`; hashbang launches use the same caches.
 For argument forwarding, optional embedded manifests and isolated dependency
 resolution, use [`plenty script`](scripts.md), with the Unix shebang
 `#!/usr/bin/env -S plenty script`. The compiler shortcuts above remain unchanged.
+
+## Build timings
+
+Run `plenty --timings --compile main.plenty -o app` or `plenty build --timings`
+to print elapsed wall time in milliseconds on stderr. The `object` row covers
+producing the object, including frontend checks, code generation and any cache
+lookup or restore. The `linker` row measures the external linker driver from
+launch to exit. The `build total` row includes both phases plus setup and
+output handling for that target. For package targets it starts before fingerprinting
+and includes the build-lock wait, freshness check, and recording a rebuilt target.
+Fresh targets also report a total. Package-wide dependency resolution and program
+or test execution are outside the per-target total.
+
+A single-file build or check also accepts a trailing `--timings`. For example,
+`plenty --emit-object --timings -o app.o --timings` reads a file named
+`--timings`. If both filenames look like options, put the reporting flag first
+to make the input and output explicit.
+
+An executable cache hit or a fresh package executable prints the reason linking
+was skipped. An object-only build has no linker row. Static libraries report
+archiver time. Check and dump commands report the duration of their operation.
+For per-function compiler phases and allocation counts, see
+[Profiling the compiler](../../../development/profiling.md).

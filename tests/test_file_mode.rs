@@ -271,15 +271,19 @@ fn checking_needs_no_linker_and_missing_linker_failure_cleans_up() {
     std::fs::write(&source, "def main() -> ():\n    print(42).unwrap()\n").unwrap();
     let checked = Command::new(plenty_bin())
         .arg("--check")
+        .arg("--timings")
         .arg(&source)
         .env("PATH", &empty_path)
         .output()
         .unwrap();
     assert!(checked.status.success());
     assert!(checked.stdout.is_empty());
-    assert!(checked.stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(stderr.starts_with("timing: check "), "{stderr}");
+    assert!(!stderr.contains("linker"), "{stderr}");
 
     let run = Command::new(plenty_bin())
+        .arg("--timings")
         .arg(&source)
         .env("PATH", &empty_path)
         .env("TMPDIR", &scratch)
@@ -293,5 +297,110 @@ fn checking_needs_no_linker_and_missing_linker_failure_cleans_up() {
         "{stderr}"
     );
     assert!(stderr.contains("install gcc or clang"), "{stderr}");
+    assert!(stderr.contains("timing: linker "), "{stderr}");
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+}
+
+#[test]
+fn compile_succeeds_when_the_timing_reader_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.p"), "def main() -> i32:\n    23i32\n").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let executable = dir
+        .path()
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let status = Command::new(plenty_bin())
+        .current_dir(dir.path())
+        .args(["--timings", "--compile", "main.p", "-o"])
+        .arg(&executable)
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(23));
+}
+
+#[test]
+fn timings_spelling_is_literal_in_operand_position() {
+    for binary in [env!("CARGO_BIN_EXE_plenty"), env!("CARGO_BIN_EXE_plentyc")] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.p"), "def main() -> ():\n    pass\n").unwrap();
+        let compile = |args: &[&str]| {
+            let output = Command::new(binary)
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{args:?}: {stderr}");
+            stderr
+        };
+        std::fs::copy(dir.path().join("main.p"), dir.path().join("--timings")).unwrap();
+        let check = compile(&["--check", "--timings"]);
+        assert!(!check.contains("timing:"), "{check}");
+        let check = compile(&["--timings", "--check", "--timings"]);
+        assert!(check.contains("timing: check "), "{check}");
+        let source_path = dir.path().join("--timings");
+        let source = std::fs::read(&source_path).unwrap();
+        compile(&["--emit-object", "--timings", "-o", "reference.o"]);
+        let object = std::fs::read(dir.path().join("reference.o")).unwrap();
+
+        // A valid source in the destination makes a swapped input/output
+        // observable even if the mistaken compilation would succeed.
+        for (option, destination) in [("-o", "-o"), ("--output", "--output"), ("-o", "trailing.o")]
+        {
+            let path = dir.path().join(destination);
+            std::fs::write(&path, "def main() -> i32:\n    42i32\n").unwrap();
+            let timed = compile(&[
+                "--emit-object",
+                "--timings",
+                option,
+                destination,
+                "--timings",
+            ]);
+            assert!(
+                std::fs::read(&source_path).unwrap() == source,
+                "source overwritten by {binary}"
+            );
+            assert!(
+                std::fs::read(&path).unwrap() == object,
+                "wrong object at {path:?}"
+            );
+            assert!(timed.contains("timing: object "), "{timed}");
+        }
+        let dump = compile(&[
+            "--dump",
+            "ops",
+            "--timings",
+            "-o",
+            "source-dump",
+            "--timings",
+        ]);
+        assert!(dump.contains("timing: dump "), "{dump}");
+        assert!(dir.path().join("source-dump/index.txt").is_file());
+
+        let quiet = compile(&["--emit-object", "main.p", "-o", "--timings"]);
+        assert!(!quiet.contains("timing:"), "{quiet}");
+        assert!(dir.path().join("--timings").is_file());
+        let timed = compile(&[
+            "--emit-object",
+            "main.p",
+            "--output",
+            "--timings",
+            "--timings",
+        ]);
+        assert!(timed.contains("timing: object "), "{timed}");
+        let dump = compile(&[
+            "--dump",
+            "ops",
+            "main.p",
+            "--dump-filter",
+            "--timings",
+            "-o",
+            "dump",
+        ]);
+        assert!(!dump.contains("timing:"), "{dump}");
+        assert!(dir.path().join("dump/index.txt").is_file());
+    }
 }

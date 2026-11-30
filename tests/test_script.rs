@@ -390,12 +390,20 @@ fn git_dependencies_use_cached_pins_and_durable_locks_survive_cleanup() {
 fn warm_runs_skip_compilation_and_linking_and_failed_edits_never_run_old_code() {
     let f = Fixture::new();
     f.write("app.plenty", HELLO);
-    let first = f.run(&["script", "--verbose", "--cache-stats", "app.plenty"]);
+    let first = f.run(&[
+        "script",
+        "--verbose",
+        "--timings",
+        "--cache-stats",
+        "app.plenty",
+    ]);
     assert!(
         first.status.success(),
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
+    assert!(String::from_utf8_lossy(&first.stderr).contains("timing: linker "));
+    assert_eq!(first.stdout, b"42\n");
     let second = f.run(&["script", "--verbose", "--cache-stats", "app.plenty"]);
     assert!(second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);

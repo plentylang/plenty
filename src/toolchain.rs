@@ -115,6 +115,8 @@ pub struct CompileOptions {
     pub auto_linker: bool,
     /// Report the effective driver command before linking.
     pub verbose: bool,
+    /// Print elapsed wall time for build phases to stderr.
+    pub timings: bool,
     /// Additional driver arguments, each passed verbatim after the inputs.
     pub link_args: Vec<OsString>,
     /// Opt-in C callbacks in an application, with a generated NAME.h companion.
@@ -170,6 +172,7 @@ impl Default for CompileOptions {
             linker: if cfg!(windows) { "link.exe" } else { "cc" }.into(),
             auto_linker: true,
             verbose: false,
+            timings: false,
             link_args: Vec::new(),
             executable_exports: None,
             dataframe_engine: None,
@@ -189,7 +192,40 @@ impl Default for CompileOptions {
     }
 }
 
+/// Timing output is optional. A reader closing stderr must not interrupt a build
+/// or trigger a second panic while a phase timer is being dropped.
+pub(crate) fn report_timing(message: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "timing: {message}");
+}
+
+/// Prints one elapsed wall time at scope exit, including on an error.
+struct PhaseTimer {
+    phase: &'static str,
+    start: Option<std::time::Instant>,
+}
+
+impl Drop for PhaseTimer {
+    fn drop(&mut self) {
+        let Some(start) = self.start else { return };
+        report_timing(format_args!(
+            "{} {:.2} ms",
+            self.phase,
+            start.elapsed().as_secs_f64() * 1000.0
+        ));
+    }
+}
+
 impl CompileOptions {
+    /// When timings are requested, report this phase as the guard leaves scope.
+    #[must_use]
+    pub fn time_phase(&self, phase: &'static str) -> impl Drop + use<> {
+        PhaseTimer {
+            phase,
+            start: self.timings.then(std::time::Instant::now),
+        }
+    }
+
     pub(crate) fn automatic_linker(&self) -> Option<&'static str> {
         if !cfg!(target_os = "linux")
             || !self.auto_linker
@@ -444,6 +480,9 @@ pub(crate) fn link(
         crate::cache::Executable::new(options, &command, object, runtime.path(), &engines);
     if let Some(cache) = &executable_cache {
         if cache.load(output) {
+            if options.timings {
+                report_timing(format_args!("linker skipped (executable cache hit)"));
+            }
             if options.cache_stats {
                 eprintln!("executable cache: hit");
             }
@@ -467,7 +506,11 @@ pub(crate) fn link(
         eprintln!("link: {command:?}");
     }
     runtime.prepare()?;
-    let result = command.output().map_err(|error| {
+    let result = {
+        let _timer = options.time_phase("linker");
+        command.output()
+    }
+    .map_err(|error| {
         // Release users have no Rust toolchain, so name what to install.
         let hint = if error.kind() == std::io::ErrorKind::NotFound {
             "; Plenty links programs with a C compiler driver: install gcc or clang \

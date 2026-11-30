@@ -16,6 +16,7 @@ mod git;
 pub mod manifest;
 mod toml;
 
+use crate::toolchain::report_timing;
 use fingerprint::Fingerprint;
 use manifest::{Dependency, GitSelector, MANIFEST, Manifest, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1326,6 +1327,7 @@ fn title(package: &Package) -> String {
 /// `tests`, each package's test files are also checked as `plenty test` would
 /// compile them, without linking or running them.
 pub fn check(directory: &Path, options: &BuildOptions, tests: bool) -> Result<()> {
+    let _timer = options.compile.time_phase("check");
     let project = open(directory, options)?;
     let mut test_files = vec![];
     if tests {
@@ -1468,6 +1470,7 @@ fn compile_options(options: &BuildOptions, package: &Package) -> crate::CompileO
 /// Prints the package's status line before its first stale target, or
 /// `Fresh` at the end if every target was reused.
 struct Progress<'a> {
+    timings: bool,
     package: &'a Package,
     profile: Profile,
     started: bool,
@@ -1504,9 +1507,27 @@ fn reuse_or_build(
 ) -> Result<()> {
     let _lock = fingerprint.lock()?;
     if fingerprint.fresh(output, graph) {
+        if progress.timings {
+            if let Some(output) = output {
+                report_timing(format_args!(
+                    "linker skipped (fresh target {})",
+                    output.display()
+                ));
+            } else {
+                report_timing(format_args!(
+                    "check skipped (fresh library {})",
+                    progress.package.manifest.name
+                ));
+            }
+        }
         return Ok(());
     }
     progress.building();
+    if progress.timings
+        && let Some(output) = output
+    {
+        report_timing(format_args!("target {}", output.display()));
+    }
     fingerprint.invalidate()?;
     let inputs = build()?;
     // The Plenty-only fingerprint cannot certify a native Cargo graph. Let
@@ -1533,12 +1554,14 @@ fn build_member(
     let mut progress = Progress {
         package,
         profile: options.profile,
+        timings: compile.timings,
         started: false,
     };
     if only.is_none()
         && let Some(library) = &package.manifest.library
     {
         let entry = package.directory.join(library);
+        let _total = compile.time_phase("build total");
         let digest = fingerprint::digest(&graph, &entry, "library", &compile)?;
         reuse_or_build(
             Fingerprint::new(
@@ -1550,6 +1573,7 @@ fn build_member(
             &graph,
             &mut progress,
             || {
+                let _timer = compile.time_phase("check");
                 check_sources(&entry, &graph, false, &crate::CheckOptions::default())
                     .map(|(_, inputs)| inputs)
             },
@@ -1562,6 +1586,7 @@ fn build_member(
         }
         let entry = package.directory.join(entry);
         let output = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let _total = compile.time_phase("build total");
         let digest = fingerprint::digest(&graph, &entry, "executable", &compile)?;
         reuse_or_build(
             Fingerprint::new(&directory, &format!("bin-{name}"), digest),
@@ -1851,6 +1876,7 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
         let mut progress = Progress {
             package,
             profile: options.build.profile,
+            timings: compile.timings,
             started: false,
         };
         let graph = project.test_graph(member);
@@ -1863,6 +1889,7 @@ pub fn test(directory: &Path, options: &TestOptions) -> Result<TestSummary> {
             let TestSource { path, kind, .. } = &files[case.file];
             let stem = path.file_stem().unwrap().to_string_lossy();
             let executable = directory.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+            let _total = compile.time_phase("build total");
             let digest = fingerprint::digest(&graph, path, "test", &compile)?;
             reuse_or_build(
                 Fingerprint::new(&directory, &stem, digest),

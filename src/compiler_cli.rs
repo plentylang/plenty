@@ -82,6 +82,7 @@ Programs require main() returning (), i32, Result[(), E], or Result[i32, E].
 --no-cache: compile/link without cached functions, objects or executables
   (also PLENTY_CACHE=off; PLENTY_CACHE_DIR selects the directory).
 --no-program-cache: reuse compiled functions but not program objects/executables.
+--timings: print build phase wall times (including the linker driver) to stderr.
 --cache-stats: report the cache's hits and misses after compiling.
 ";
 
@@ -122,6 +123,51 @@ fn distribution_filename(stem: &OsStr, suffix: &str) -> OsString {
     // Append rather than replace an extension: source stems can contain dots.
     name.push(suffix);
     name
+}
+
+/// Locate the optional timing flag in the positional command left after named
+/// options have consumed their values. A complete command can always take a
+/// trailing flag, even when its source is `--timings` and its output is `-o`.
+fn timings_flag(args: &[String], distribution: bool) -> Option<usize> {
+    let (mode, rest) = args.split_first()?;
+    let (inputs, takes_output) = match mode.as_str() {
+        "--timings" => return Some(0),
+        "--dump" => (2, true),
+        "--compile" => (1, !distribution),
+        "--emit-object"
+        | "--fuzz"
+        | "--shared-library"
+        | "--static-library"
+        | "--runtime-interface"
+        | "--extract-interface" => (1, true),
+        "--check" | "--check-module" | "--emit-runtime" => (1, false),
+        "--verify-interface" => (2, false),
+        _ => (0, false), // Bare FILE and commands without operands.
+    };
+
+    let is_output = |word: &str| matches!(word, "-o" | "--output");
+    let operands = if takes_output {
+        match rest {
+            [sources @ .., opt, _, flag]
+                if sources.len() == inputs && is_output(opt) && flag == "--timings" =>
+            {
+                return Some(args.len() - 1);
+            }
+            [sources @ .., opt, _] if is_output(opt) => sources,
+            _ => return None,
+        }
+    } else {
+        rest
+    };
+    // The output pair is already bound. Among the remaining words the flag
+    // must be additional to the required inputs, never a replacement for one.
+    if operands.len() != inputs + 1 {
+        return None;
+    }
+    operands
+        .iter()
+        .position(|word| word == "--timings")
+        .map(|index| index + 1)
 }
 
 /// Run the compiler interface on `args`, excluding the program name.
@@ -311,6 +357,10 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         args.remove(index);
         options.strip = false;
     }
+    if let Some(index) = timings_flag(&args, dist.is_some()) {
+        args.remove(index);
+        options.timings = true;
+    }
     if args.iter().any(|a| a == "--tests") {
         // A single file has no `tests/` directory; tests belong to packages.
         return Err("--tests requires a package: run `plenty check --tests` in a directory with plenty.toml".into());
@@ -326,22 +376,31 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         // entry; checking is where a library author asks for this.
         return Err("--check-all-methods requires --check or --check-module".into());
     }
-    if let Some(flag) = profile_flag {
-        let compiles = match args.as_slice() {
-            [source] => !source.starts_with('-'),
-            [flag, ..] => {
-                flag == "--compile"
-                    || flag == "--fuzz"
-                    || flag == "--dump"
-                    || flag == "--emit-object"
-                    || flag == "--shared-library"
-                    || flag == "--static-library"
-            }
-            [] => false,
-        };
-        if !compiles {
-            return Err(format!("{flag} requires a compilation mode").into());
-        }
+    let compiles = match args.as_slice() {
+        [source] => !source.starts_with('-'),
+        [flag, ..] => matches!(
+            flag.as_str(),
+            "--compile"
+                | "--fuzz"
+                | "--dump"
+                | "--emit-object"
+                | "--shared-library"
+                | "--static-library"
+        ),
+        [] => false,
+    };
+    if let Some(flag) = profile_flag
+        && !compiles
+    {
+        return Err(format!("{flag} requires a compilation mode").into());
+    }
+    if options.timings
+        && !compiles
+        && !args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "--check" | "--check-module"))
+    {
+        return Err("--timings requires a build or check mode".into());
     }
     if !options.strip
         && !args
@@ -530,6 +589,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
         [flag, stages, source, option, output]
             if flag == "--dump" && (option == "-o" || option == "--output") =>
         {
+            let _timer = options.time_phase("dump");
             dump.stages = plenty::DumpStage::parse_list(stages)?;
             let result = plenty::dump_file(Path::new(source), root.as_deref(), &options, &dump)?;
             write_dump(&result, output)?;
@@ -541,6 +601,7 @@ pub fn run(program: &str, mut args: Vec<String>) -> Result<ExitCode, Box<dyn Err
             print!("{}", usage(program));
         }
         [flag, source] if (flag == "--check" || flag == "--check-module") => {
+            let _timer = options.time_phase("check");
             let warnings = plenty::check_file_with_options(
                 Path::new(source),
                 root.as_deref(),
@@ -619,6 +680,7 @@ fn with_graph(
     let graph = plenty::project::SourceGraph::read(graph)?;
     match args {
         [flag, source] if flag == "--check" || flag == "--check-module" => {
+            let _timer = options.time_phase("check");
             let warnings =
                 plenty::project::check_entry(Path::new(source), &graph, flag == "--check", check)?;
             print_warnings(&warnings);

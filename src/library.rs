@@ -129,6 +129,7 @@ pub fn compile_file_to_library(
     if options.compile.executable_exports.is_some() {
         return Err("executable exports require application output".into());
     }
+    let _total = options.compile.time_phase("build total");
     reject_cpu_level(options.compile.cpu)?;
     crate::exports::check_library_name(&options.name)?;
     if options.unloadable {
@@ -146,6 +147,7 @@ pub fn compile_file_to_library(
         }
     }
     let mut heap = crate::value::Heap::default();
+    let object_timer = options.compile.time_phase("object");
     let mut program = crate::frontend::compile_file(
         path,
         root,
@@ -203,12 +205,14 @@ pub fn compile_file_to_library(
         &interface,
         &options.compile,
     )?;
+    drop(object_timer);
     let built = workspace.path().join("library");
     match options.kind {
         LibraryKind::Static => {
             // Add the entry object to the runtime archive; the archive index lets
             // the native linker extract only required members, without a main.
             std::fs::write(&built, RUNTIME)?;
+            let _timer = options.compile.time_phase("archiver");
             let result = Command::new(&options.archiver)
                 .arg("rcsD")
                 .arg(&built)

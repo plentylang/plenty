@@ -182,6 +182,6 @@ embeds with [`include_str` or
 `include_bytes`](../../design/language/02-source/modules.md#included-files)
 can live anywhere in the package directory, such as `data/` beside `src/`; see
 [included files](../../design/toolchain/01-building/packages.md#included-files).
-`plenty clean`
-removes `target/`. Single files still run with `plenty FILE`; the compiler is
+Run `plenty build --timings` to see how much time the linker took or whether
+the build reused a fresh executable. `plenty clean` removes `target/`. Single files still run with `plenty FILE`; the compiler is
 also available alone as `plentyc`.

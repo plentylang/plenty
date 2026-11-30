@@ -34,6 +34,7 @@ The [completed proposals archive](https://github.com/plentylang/completed-propos
 - [Base64 destination decoding](completed-work/language-and-tooling.md#base64-destination-decoding).
 - [Selected byte buffers in the standard library](completed-work/language-and-tooling.md#selected-byte-buffers-in-the-standard-library).
 - [Storage selection guide](completed-work/language-and-tooling.md#storage-selection-guide).
+- [Compiler build timings](completed-work/performance.md#b19-profiling-and-concluded-investigations).
 - [Dictionary key transfer](completed-work/language-and-tooling.md#dictionary-key-transfer).
 - [Selected dictionary values](completed-work/language-and-tooling.md#selected-dictionary-values).
 - [Consuming list storage](completed-work/language-and-tooling.md#consuming-list-storage).

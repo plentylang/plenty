@@ -1,5 +1,7 @@
 # Profiling the compiler
 
+For linker wall time on a stock compiler, use [`--timings`](../design/toolchain/01-building/commands.md#build-timings).
+
 For fresh-process cold, unchanged and edited builds, see
 [Measuring module edits](module-edits.md). That workload complements the fixed
 `compile_bench` baseline and validates cached objects against uncached ones.
