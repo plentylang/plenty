@@ -1,0 +1,14 @@
+import std.fs.lock as lock
+import std.path as path
+import std.process as process
+
+def main() -> Result[(), IoError | AllocError | lock.LockError]:
+    name = path.from_text("toolchain.lock")?
+    mut lease = lock.acquire_now(&name, lock.Mode.Shared)?
+    mut child = process.command("/usr/bin/python3")?
+    fd = lease.inherit_into(&mut child)?
+    lease.close()?
+    child.arg("check_lease.py")?
+    child.arg(&f"{fd}"?)?
+    child.exec()?
+    Err(IoError.InvalidInput)

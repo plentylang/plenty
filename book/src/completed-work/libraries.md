@@ -10,6 +10,10 @@ candidates; linked references define current behavior and platform limits.
 
 [`std.env.get` and `get_bytes`](../design/stdlib/env.md) read individual environment variables on 64-bit macOS (issue #1038).
 
+## Toolchain lock inheritance on macOS
+
+[`Command.exec`](../design/stdlib/process.md) on 64-bit macOS carries explicitly selected file descriptors, including shared toolchain locks, into the replacement executable (issue #1037).
+
 ## Rooted opens on macOS
 
 [Rooted directory and file opening](../design/stdlib/fs/helpers.md) supports macOS through no-follow descriptor-relative opens (issue #1033).

@@ -105,7 +105,7 @@ Native duplication failures preserve their OS error, and allocation failures
 return `Allocation(AllocError)`. Failure leaves the lock and command unchanged.
 No raw descriptor close or unlock operation is exposed.
 
-Acquisition and close support 64-bit Linux and macOS. Passing a lock through a Plenty process command currently requires 64-bit Linux. Other targets return
+Acquisition and close support 64-bit Linux and macOS. Both systems support passing a lock through `Command.exec`; passing it through `Command.spawn` requires 64-bit Linux. Other targets return
 `Io(IoError.Unsupported)`. Network filesystems can emulate or restrict `flock`
 and have different failure/mandatory-I/O semantics; consult the mounted
 filesystem's contract. It does not provide a distributed lease or fencing token.

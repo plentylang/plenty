@@ -38,14 +38,20 @@ unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+mod posix;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod native {
     use super::*;
-    use std::ffi::{CStr, CString, OsStr};
+    use std::ffi::{CStr, OsStr};
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
@@ -79,8 +85,6 @@ mod native {
     const PIPED: u64 = 2;
     const REDIRECTED: u64 = 3;
     const MERGED: u64 = 4;
-    const CHANGE_DIR: u64 = 1 << 24;
-    const CLEAR_ENV: u64 = 1 << 25;
 
     /// Exec fails with ETXTBSY while any process has the program open for
     /// writing. A child forked by another thread holds a copy of each
@@ -176,45 +180,8 @@ mod native {
         flags: u64,
         files: u128,
         inherited: &Collection,
-        replace: bool,
     ) -> Result<u128, Error> {
-        // Replacement permits only environment edits and explicit inherited files.
-        // Reject process-global setup before Command can apply any of it.
-        if replace && flags & !CLEAR_ENV != 0 {
-            return Err(Kind::InvalidInput.into());
-        }
-        let spec = spec.strip_suffix(&[0]).ok_or(Kind::InvalidInput)?;
-        let mut parts = spec.split(|byte| *byte == 0);
-        let mut next = || parts.next().ok_or(Kind::InvalidInput);
-        let program = next()?;
-        if program.is_empty() || (replace && !program.starts_with(b"/")) {
-            return Err(Kind::InvalidInput.into());
-        }
-        let mut command = Command::new(OsStr::from_bytes(program));
-        for _ in 0..argc as u64 {
-            command.arg(OsStr::from_bytes(next()?));
-        }
-        if flags & CHANGE_DIR != 0 {
-            command.current_dir(OsStr::from_bytes(next()?));
-        }
-        if flags & CLEAR_ENV != 0 {
-            command.env_clear();
-        }
-        for edit in parts {
-            match edit.iter().position(|byte| *byte == b'=') {
-                Some(0) => return Err(Kind::InvalidInput.into()),
-                Some(at) => {
-                    command.env(
-                        OsStr::from_bytes(&edit[..at]),
-                        OsStr::from_bytes(&edit[at + 1..]),
-                    );
-                }
-                None if edit.is_empty() => return Err(Kind::InvalidInput.into()),
-                None => {
-                    command.env_remove(OsStr::from_bytes(edit));
-                }
-            }
-        }
+        let mut command = posix::command(spec, argc, flags, false)?;
         let (input, output, error) = (
             stream_code(flags, 0)?,
             stream_code(flags, 1)?,
@@ -273,84 +240,7 @@ mod native {
         }
         // Owners stay borrowed through exec, so none of these slots can be
         // reused by Command's internal error pipe. Parent flags never change.
-        let count = inherited.entries.len();
-        if count > 64 {
-            return Err(Kind::InvalidInput.into());
-        }
-        let mut descriptors = [0i32; 64];
-        for (slot, entry) in descriptors.iter_mut().zip(inherited.entries.iter()) {
-            // SAFETY: the compiler checks the borrowed list[File] operand.
-            *slot = unsafe { crate::files::descriptor(entry.key as *const crate::files::File)? };
-            if *slot < 3 {
-                return Err(Kind::InvalidInput.into());
-            }
-        }
-        if replace {
-            // Construct execve's environment without changing this process.
-            // Rust Command::exec can reset signal dispositions before a failed
-            // exec; direct execve keeps failure transparent for proxy callers.
-            let mut environment = if flags & CLEAR_ENV != 0 {
-                std::collections::BTreeMap::new()
-            } else {
-                std::env::vars_os().collect()
-            };
-            for (key, value) in command.get_envs() {
-                match value {
-                    Some(value) => {
-                        environment.insert(key.to_owned(), value.to_owned());
-                    }
-                    None => {
-                        environment.remove(key);
-                    }
-                }
-            }
-            let cstring =
-                |value: &[u8]| CString::new(value).map_err(|_| Error::from(Kind::InvalidInput));
-            let executable = cstring(command.get_program().as_bytes())?;
-            let mut arguments = vec![executable.clone()];
-            for argument in command.get_args() {
-                arguments.push(cstring(argument.as_bytes())?);
-            }
-            let mut variables = Vec::with_capacity(environment.len());
-            for (key, value) in environment {
-                let mut pair = key.as_bytes().to_vec();
-                pair.push(b'=');
-                pair.extend_from_slice(value.as_bytes());
-                variables.push(cstring(&pair)?);
-            }
-            let mut argv: Vec<_> = arguments.iter().map(|value| value.as_ptr()).collect();
-            argv.push(std::ptr::null());
-            let mut envp: Vec<_> = variables.iter().map(|value| value.as_ptr()).collect();
-            envp.push(std::ptr::null());
-            // Owners remain live across the syscall; only exec success skips
-            // restoration. Callers must quiesce other threads that spawn tools.
-            let mut old_flags = [-1; 64];
-            let outcome = (|| {
-                for (index, &fd) in descriptors[..count].iter().enumerate() {
-                    // SAFETY: live borrowed File descriptors.
-                    old_flags[index] = unsafe { fcntl(fd, 1) };
-                    if old_flags[index] == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                for &fd in &descriptors[..count] {
-                    // SAFETY: live borrowed File descriptors.
-                    if unsafe { fcntl(fd, 2, 0) } == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                // SAFETY: NUL-terminated argv/envp arrays borrow live CStrings.
-                unsafe { libc::execve(executable.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
-                Err(std::io::Error::last_os_error())
-            })();
-            for (index, &fd) in descriptors[..count].iter().enumerate() {
-                // SAFETY: owners remain borrowed and each flag was observed.
-                if old_flags[index] != -1 && unsafe { fcntl(fd, 2, old_flags[index]) } == -1 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-            }
-            return outcome.map_err(Into::into);
-        }
+        let (descriptors, count) = unsafe { posix::descriptors(inherited)? };
         if count != 0 {
             // SAFETY: after fork this callback only uses async-signal-safe
             // fcntl and errno access, with stack data and no allocation/locks.
@@ -621,6 +511,24 @@ pub(super) unsafe fn spawn_call(
     descriptor: *const Type,
     replace: bool,
 ) -> u128 {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    if replace {
+        let [spec, argc, flags, _, inherited] = operands;
+        // SAFETY: both lists are live and borrowed through this intrinsic call.
+        return text_io::result(unsafe {
+            contiguous(spec).and_then(|spec| {
+                posix::exec(
+                    &spec,
+                    argc,
+                    flags as u64,
+                    &*(inherited as *const Collection),
+                )
+            })
+        });
+    }
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         let [spec, argc, flags, files, inherited] = operands;
@@ -635,7 +543,6 @@ pub(super) unsafe fn spawn_call(
                     flags as u64,
                     files,
                     &*(inherited as *const Collection),
-                    replace,
                 )
             })
         })
@@ -661,6 +568,17 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const
         });
     }
 
+    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+    if matches!(op, 501 | 502) {
+        // SAFETY: both intrinsics borrow a live File and supply its result descriptor.
+        return text_io::result(unsafe {
+            if op == 501 {
+                crate::files::duplicate(a as *const _, (*descriptor).variants[0].fields[0])
+            } else {
+                crate::files::descriptor(a as *const _).map(|fd| fd as u128)
+            }
+        });
+    }
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         // SAFETY: codegen supplies process-lifetime output metadata.

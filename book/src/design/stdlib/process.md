@@ -366,7 +366,7 @@ Caller arithmetic modes do not change these boundaries.
 
 ## Replacing the current process
 
-`Command.exec() -> Result[(), IoError]` replaces the calling Linux process
+`Command.exec() -> Result[(), IoError]` replaces the calling process on 64-bit Linux and macOS
 with an **absolute** executable path. Success never returns: the PID, working
 directory, standard streams, signal semantics and final status belong to the
 selected executable. Arguments and environment edits retain their native bytes;
@@ -401,7 +401,7 @@ A child that outlives the program is adopted by the system as usual.
 
 ## Limits
 
-- Linux x86-64 GNU only. Starting a child uses the host allocator briefly for
+- Starting and managing children requires 64-bit Linux. Process replacement also supports 64-bit macOS. Starting a child uses the host allocator briefly for
   its argument vector and fixed session/inheritance callbacks when selected
   (at most 64 selected descriptors). These host allocations are outside fallible
   accounting; configuring file copies remains fallible.
