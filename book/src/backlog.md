@@ -502,7 +502,7 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
-Manager prerequisite: macOS directory mutation, enumeration and temporary publication remain after [rooted opens](design/stdlib/fs/helpers.md) (issue #1033).
+Manager prerequisite: macOS directory mutation, enumeration and temporary publication remain (issue #1036) after [single-variable environment lookup](design/stdlib/env.md) and [rooted opens](design/stdlib/fs/helpers.md) (issue #1033).
 
 The [portability design](proposals/cross-platform.md) records rationale and
 [toolchain evidence](proposals/cross-platform/experiments.md); this section owns

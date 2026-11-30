@@ -1,0 +1,11 @@
+import std.env as env
+
+def main() -> Result[(), IoError]:
+    if env.get("PLENTY_MANAGER_HOME")? != Some("/tmp/manager home"):
+        return Err(IoError.InvalidInput)
+    if env.get("PLENTY_TEST_EMPTY")? != Some(""):
+        return Err(IoError.InvalidInput)
+    missing: Option[str] = Nothing
+    if env.get("PLENTY_TEST_UNSET")? != missing:
+        return Err(IoError.InvalidInput)
+    Ok(())
