@@ -73,6 +73,9 @@ pub class Root:
     pub def create_dirs(self, path: &Path, unix_mode: u32 = 0o700u32) -> Result[Root, IoError]:
         valid_unix_mode(unix_mode)?
         # Validate the whole path before creating anything.
+        if const target.os == "windows":
+            if unix_mode != 0o700u32:
+                return Err(IoError.Unsupported)
         names = relative_names(path.as_bytes())?
         mut current = open_or_create_dir(self, &names[0], unix_mode)?
         for index in range(1, len(names)):
@@ -115,12 +118,21 @@ def io_alloc[T](result: Result[T, AllocError]) -> Result[T, IoError]:
 def relative_names(bytes: &list[u8]) -> Result[list[Path], IoError]:
     if len(bytes) == 0 or bytes[0] == 47u8:
         return Err(IoError.InvalidInput)
+    if const target.os == "windows":
+        # Validate the whole Windows path before creating the first component.
+        drop(decode_utf8(bytes)?)
+        if bytes[0] == 92u8 or 58u8 in bytes:
+            return Err(IoError.InvalidInput)
     mut names = io_alloc(list[Path]())?
     mut name = io_alloc(list[u8]())?
     for byte in bytes:
         if byte == 0u8:
             return Err(IoError.InvalidInput)
-        if byte != 47u8:
+        if const target.os == "windows":
+            separator = byte == 47u8 or byte == 92u8
+        else:
+            separator = byte == 47u8
+        if not separator:
             io_alloc(name.append(*byte))?
         elif len(name) > 0:
             push_name(&mut names, name)?
@@ -149,8 +161,13 @@ def open_or_create_dir(parent: &Root, name: &Path, unix_mode: u32) -> Result[Roo
     match __fs_make_dir(parent._handle, name.as_bytes(), unix_mode):
         case Ok(_):
             pass
-        case Err(IoError.System(17i32)):
-            pass
+        case Err(IoError.System(code)):
+            if const target.os == "windows":
+                exists = 183i32
+            else:
+                exists = 17i32
+            if code != exists:
+                return Err(IoError.System(code))
         case Err(error):
             return Err(error)
     parent.open_dir(name)

@@ -9,6 +9,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Root probe compilation failed' }
     New-Item -ItemType Directory home | Out-Null
     New-Item -ItemType Junction -Path junction -Target (Join-Path $scratch home) | Out-Null
+    New-Item -ItemType Directory outside | Out-Null
+    New-Item -ItemType Junction -Path 'home/escape' -Target (Join-Path $scratch outside) | Out-Null
     Set-Content -LiteralPath file -Value retained
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $scratch 'probe.exe'))
     $info.WorkingDirectory = $scratch
@@ -23,6 +25,20 @@ try {
         $original = (Get-Acl -LiteralPath home).Sddl
         Set-Content -LiteralPath renamed -Value continue
         if (!$child.WaitForExit(30000) -or $child.ExitCode -ne 0) { throw 'Held-root ACL update failed' }
+        if (!(Test-Path -LiteralPath 'moved/locks/nested' -PathType Container) -or
+            (Test-Path -LiteralPath 'home/locks') -or (Test-Path -LiteralPath 'outside/child') -or
+            (Test-Path -LiteralPath 'moved/partial')) {
+            throw 'Child directory operations failed confinement or path prevalidation'
+        }
+        foreach ($name in @('moved/locks', 'moved/locks/nested')) {
+            $childAcl = Get-Acl -LiteralPath $name
+            $childRules = @($childAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+            if (!$childAcl.AreAccessRulesProtected -or $childRules.Count -ne 1 -or
+                $childRules[0].IdentityReference.Value -ne 'S-1-3-4' -or
+                $childRules[0].AccessControlType -ne 'Allow' -or $childRules[0].FileSystemRights -ne 'FullControl') {
+                throw "Unexpected child directory ACL for $name"
+            }
+        }
         $acl = Get-Acl -LiteralPath moved
         $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
         if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
