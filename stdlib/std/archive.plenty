@@ -1607,17 +1607,40 @@ def descend(job: &mut Job, parts: &list[Path], count: i64) -> Result[Root, Archi
     Ok(current)
 
 def copied[S](source: &mut S, directory: &Root, leaf: &Path, size: NonNegative[i64], cancel: &CancellationToken) -> Result[i64, ArchiveError]:
-    match std.fs.copy_from(source, directory, leaf, size, cancel):
-        case Ok(count):
-            Ok(count)
-        case Err(FsError.Stream(cause)):
-            match source.failure():
-                case Some(error):
-                    Err(error)
-                case Nothing:
-                    Err(ArchiveError.Stream(cause))
+    # The job owns an unpublished private directory. An exclusively created
+    # member can be streamed in place; conclude removes it on any failure.
+    mut buffer = owned(std.bytes.with_capacity(8192))?
+    owned(buffer.resize(8192, 0u8))?
+    mut target = match directory.create_file(leaf):
+        case Ok(stream):
+            stream
         case Err(error):
-            Err(fs_failure(error))
+            return Err(fs_failure(FsError.Io(error)))
+    mut total = 0
+    while True:
+        if cancel.is_cancelled():
+            return Err(ArchiveError.Cancelled)
+        count = match source.read(&mut buffer, 0, 8192):
+            case Ok(value):
+                value
+            case Err(StreamError.Interrupted):
+                continue
+            case Err(cause):
+                return Err(source.failure().unwrap_or(ArchiveError.Stream(cause)))
+        if cancel.is_cancelled():
+            return Err(ArchiveError.Cancelled)
+        if count < 0 or count > 8192:
+            return Err(ArchiveError.Stream(StreamError.InvalidProgress))
+        if count == 0:
+            moved(target.flush())?
+            moved(target.close())?
+            return Ok(total)
+        # Each write is checked against the entry's remaining declared length.
+        unchecked:
+            if count > size.get() - total:
+                return Err(ArchiveError.Limit)
+            total += count
+        send(&mut target, &buffer, 0, count)?
 
 def exceeds_ratio(size: i64, compressed: i64, ratio: i64) -> bool:
     if size <= ratio_floor:
@@ -1731,7 +1754,7 @@ def conclude(job: &mut Job, outcome: Result[(), ArchiveError], parent: &Root, de
         case Ok(entries):
             match Positive.try_from(depth_bound):
                 case Ok(depth):
-                    drop(std.fs.remove_tree(parent, job.staging.name(), entries, depth, &job.cleanup))
+                    drop(job.staging.cleanup_tree(entries, depth, &job.cleanup))
                 case Err(_):
                     pass
         case Err(_):

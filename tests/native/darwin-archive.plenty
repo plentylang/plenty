@@ -1,0 +1,22 @@
+import std.archive as archive
+import std.fs as fs
+import std.path as path
+from std.sync import CancellationToken
+
+def main() -> Result[(), IoError | AllocError | archive.ArchiveError]:
+    parent = fs.root(&path.from_text(".")?)?
+    cancel = CancellationToken()?
+    policy = archive.policy()
+    for input in ["valid.tar", "valid.tar", "duplicate.tar"]?:
+        target = if input == "valid.tar":
+            path.from_text("out")?
+        else:
+            path.from_text("partial")?
+        file = parent.read_file(&path.from_text(input)?)?
+        mut reader = archive.tar_reader(file)?
+        match archive.extract_tar(&mut reader, &parent, &target, &policy, &cancel):
+            case Ok(result):
+                print(result.files)?
+            case Err(error):
+                print(error)?
+    Ok(())

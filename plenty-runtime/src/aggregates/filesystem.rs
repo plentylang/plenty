@@ -1,8 +1,8 @@
-//! Linux directory streams with detached entries and fallible owned buffers.
+//! POSIX directory streams with detached entries and fallible owned buffers.
 //! Rust's read_dir/scandir contracts, without Rust DirEntry's retained descriptor
 //! or its infallible Arc/PathBuf allocations. Native records never cross the ABI.
 //!
-//! Linux ABI bindings use the [libc crate](https://github.com/rust-lang/libc),
+//! Native filesystem ABI bindings use the [libc crate](https://github.com/rust-lang/libc),
 //! licensed MIT OR Apache-2.0.
 use super::{Collection, OwnedValue, Type};
 use crate::memory::{self, AllocError, Header};
@@ -112,12 +112,17 @@ mod directory_open {
     }
 }
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 mod native {
     use super::directory_open::{leaf, terminated};
     use super::posix::{checked, copy, join};
     use super::*;
-    use std::ffi::{CStr, c_char, c_void};
+    use std::ffi::CStr;
+    #[cfg(target_os = "linux")]
+    use std::ffi::c_char;
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
     #[cfg(test)]
     use std::os::unix::ffi::OsStrExt;
@@ -165,45 +170,23 @@ mod native {
         assert!(std::mem::offset_of!(Stat, accessed) == 64);
     };
 
-    #[repr(C)]
-    struct Dirent {
-        inode: u64,
-        offset: i64,
-        record_length: u16,
-        kind: u8,
-        name: [c_char; 256],
-    }
-    const _: () = {
-        assert!(size_of::<Dirent>() == size_of::<libc::dirent64>());
-        assert!(align_of::<Dirent>() == align_of::<libc::dirent64>());
-        assert!(std::mem::offset_of!(Dirent, name) == std::mem::offset_of!(libc::dirent64, d_name));
-        assert!(size_of::<Stat>() == size_of::<libc::statx>());
-        assert!(
-            std::mem::offset_of!(Stat, accessed) == std::mem::offset_of!(libc::statx, stx_atime)
-        );
-    };
+    #[cfg(target_os = "linux")]
+    type Dirent = libc::dirent64;
+    #[cfg(target_os = "macos")]
+    type Dirent = libc::dirent;
 
+    #[cfg(target_os = "linux")]
     unsafe extern "C" {
-        fn opendir(path: *const c_char) -> *mut c_void;
-        fn readdir64(dir: *mut c_void) -> *const Dirent;
-        fn closedir(dir: *mut c_void) -> i32;
-        fn __errno_location() -> *mut i32;
-        fn readlink(path: *const c_char, buffer: *mut u8, size: usize) -> isize;
         fn statx(fd: i32, path: *const c_char, flags: i32, mask: u32, stat: *mut Stat) -> i32;
-        fn openat(fd: i32, path: *const c_char, flags: i32, ...) -> i32;
-        fn mkdirat(fd: i32, path: *const c_char, mode: u32) -> i32;
-        fn unlinkat(fd: i32, path: *const c_char, flags: i32) -> i32;
-        fn linkat(from: i32, old: *const c_char, to: i32, new: *const c_char, flags: i32) -> i32;
-        fn fdopendir(fd: i32) -> *mut c_void;
     }
 
-    struct Stream(*mut c_void);
+    struct Stream(*mut libc::DIR);
     impl Stream {
         fn close(self) -> Result<(), Error> {
             // SAFETY: disarm Drop before consuming the sole native handle.
             let pointer = self.0;
             std::mem::forget(self);
-            if unsafe { closedir(pointer) } != 0 {
+            if unsafe { libc::closedir(pointer) } != 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
             Ok(())
@@ -213,7 +196,7 @@ mod native {
         fn drop(&mut self) {
             // SAFETY: this guard owns one successful opendir, closed once.
             unsafe {
-                closedir(self.0);
+                libc::closedir(self.0);
             }
         }
     }
@@ -269,7 +252,7 @@ mod native {
 
     fn open_at_mode(fd: i32, path: &[u8], flags: i32, mode: u32) -> Result<std::fs::File, Error> {
         // SAFETY: callers provide a terminated buffer; ownership transfers once.
-        let result = unsafe { openat(fd, path.as_ptr().cast(), flags | CLOEXEC, mode) };
+        let result = unsafe { libc::openat(fd, path.as_ptr().cast(), flags | CLOEXEC, mode) };
         if result < 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -281,7 +264,7 @@ mod native {
         let result = (|| {
             let file = open_at(fd, b".\0", DIRECTORY)?;
             // fdopendir takes ownership only on success.
-            let stream = unsafe { fdopendir(file.as_raw_fd()) };
+            let stream = unsafe { libc::fdopendir(file.as_raw_fd()) };
             if stream.is_null() {
                 return Err(std::io::Error::last_os_error().into());
             }
@@ -310,6 +293,7 @@ mod native {
 
     // Use procfs for unprivileged O_TMPFILE publication. AT_EMPTY_PATH would
     // require CAP_DAC_READ_SEARCH. The source fd remains owned for this call.
+    #[cfg(target_os = "linux")]
     fn publish(source: i32, destination: i32, name: &[u8]) -> Result<u128, Error> {
         let mut path = [0u8; 64];
         let prefix = b"/proc/self/fd/";
@@ -329,7 +313,7 @@ mod native {
             path[prefix.len() + index] = digits[count - index - 1];
         }
         checked(unsafe {
-            linkat(
+            libc::linkat(
                 -100,
                 path.as_ptr().cast(),
                 destination,
@@ -353,7 +337,7 @@ mod native {
         // descriptor validity and permission failures are reported by the kernel.
         unsafe {
             checked(libc::futimens(fd, times.as_ptr()))?;
-            checked(libc::fchmod(fd, u32::from(observation.mode & 0o777)))
+            checked(libc::fchmod(fd, (observation.mode & 0o777) as libc::mode_t))
         }
     }
 
@@ -372,10 +356,14 @@ mod native {
             let fd = crate::files::descriptor(a as *const crate::files::File)?;
             match op {
                 267 => directory_entries(fd),
+                #[cfg(target_os = "macos")]
+                268 | 269 => Err(Kind::Unsupported.into()),
+                #[cfg(target_os = "linux")]
                 268 => {
                     let file = open_at(fd, b".\0", libc::O_TMPFILE | libc::O_RDWR)?;
                     crate::files::adopt_read_write(file, ty.variants[0].fields[0])
                 }
+                #[cfg(target_os = "linux")]
                 269 => {
                     let target = crate::files::descriptor(b as *const crate::files::File)?;
                     let name = leaf(contiguous(c)?)?;
@@ -399,13 +387,13 @@ mod native {
                 272 => {
                     let name = leaf(contiguous(b)?)?;
                     crate::files::prepare(true, ty.variants[0].fields[0], || {
-                        checked(mkdirat(fd, name.as_ptr().cast(), 0o700))?;
+                        checked(libc::mkdirat(fd, name.as_ptr().cast(), 0o700))?;
                         match open_at(fd, &name, DIRECTORY | NOFOLLOW) {
                             Ok(file) => Ok(file),
                             Err(error) => {
                                 // Name and owner allocations precede mkdir;
                                 // rollback must work under allocator exhaustion.
-                                unlinkat(fd, name.as_ptr().cast(), 0x200);
+                                libc::unlinkat(fd, name.as_ptr().cast(), libc::AT_REMOVEDIR);
                                 Err(error)
                             }
                         }
@@ -413,16 +401,16 @@ mod native {
                 }
                 // AT_EMPTY_PATH: the open file itself, however it was reached,
                 // so the observation cannot be redirected by a renamed path.
-                273 => owned_metadata(stat_at(fd, b"\0", 0x1000)?),
+                273 => owned_metadata(stat_fd(fd)?),
                 516 => apply_copy_metadata(fd, &(*(b as *const Metadata)).data),
                 517 => {
-                    let ancestor = stat_at(fd, b"\0", 0x1000)?;
+                    let ancestor = stat_fd(fd)?;
                     let descendant = crate::files::descriptor(b as *const crate::files::File)?;
                     let mut current = open_at(descendant, b".\0", DIRECTORY)?;
                     // A fixed traversal cap bounds unusual mount namespaces.
                     // At most two transient ancestor descriptors are live.
                     for _ in 0..4096 {
-                        let here = stat_at(current.as_raw_fd(), b"\0", 0x1000)?;
+                        let here = stat_fd(current.as_raw_fd())?;
                         let same = |other: &Stat| {
                             here.inode == other.inode
                                 && here.dev_major == other.dev_major
@@ -432,7 +420,7 @@ mod native {
                             return Ok(1);
                         }
                         let parent = open_at(current.as_raw_fd(), b"..\0", DIRECTORY | NOFOLLOW)?;
-                        if same(&stat_at(parent.as_raw_fd(), b"\0", 0x1000)?) {
+                        if same(&stat_fd(parent.as_raw_fd())?) {
                             return Ok(0);
                         }
                         current = parent;
@@ -441,7 +429,7 @@ mod native {
                 }
                 518 => {
                     let name = leaf(contiguous(b)?)?;
-                    owned_metadata(stat_at(fd, &name, 0x100)?)
+                    owned_metadata(stat_at(fd, &name, libc::AT_SYMLINK_NOFOLLOW)?)
                 }
                 _ => unreachable!("rooted filesystem opcode"),
             }
@@ -456,7 +444,7 @@ mod native {
         let mut root = terminated(bytes)?;
         let owner = memory::try_allocate::<Directory, u8>(0)?;
         // SAFETY: checked NUL-terminated path. Owner storage precedes opening.
-        let stream = unsafe { opendir(root.as_ptr().cast()) };
+        let stream = unsafe { libc::opendir(root.as_ptr().cast()) };
         if stream.is_null() {
             let error = std::io::Error::last_os_error();
             unsafe {
@@ -480,9 +468,13 @@ mod native {
         // SAFETY: the caller holds exclusive directory access.
         unsafe {
             next_with(owner, |stream| {
-                *__errno_location() = 0;
-                let entry = readdir64(stream);
-                if entry.is_null() && *__errno_location() != 0 {
+                #[cfg(target_os = "linux")]
+                let (errno, advance) = (libc::__errno_location(), libc::readdir64);
+                #[cfg(target_os = "macos")]
+                let (errno, advance) = (libc::__error(), libc::readdir);
+                *errno = 0;
+                let entry = advance(stream);
+                if entry.is_null() && *errno != 0 {
                     Err(std::io::Error::last_os_error().into())
                 } else {
                     Ok(entry)
@@ -493,7 +485,7 @@ mod native {
 
     unsafe fn next_with(
         owner: &mut Directory,
-        mut read: impl FnMut(*mut c_void) -> Result<*const Dirent, Error>,
+        mut read: impl FnMut(*mut libc::DIR) -> Result<*const Dirent, Error>,
     ) -> Result<u128, Error> {
         let Some(stream) = &owner.stream else {
             return Ok(super::super::wrap(0, 0));
@@ -506,12 +498,12 @@ mod native {
                 }
                 // SAFETY: libc's result remains live until the next readdir call.
                 // Copy all data before advancing, never retain the native record.
-                let kind = unsafe { (*entry).kind };
+                let kind = unsafe { (*entry).d_type };
                 // A native record can be shorter than the declared d_name
                 // array. Form only a pointer to its trailing NUL-terminated
                 // bytes, never a reference spanning the entire Rust record.
-                let name =
-                    unsafe { CStr::from_ptr(std::ptr::addr_of!((*entry).name).cast()) }.to_bytes();
+                let name = unsafe { CStr::from_ptr(std::ptr::addr_of!((*entry).d_name).cast()) }
+                    .to_bytes();
                 if matches!(name, b"." | b"..") {
                     continue;
                 }
@@ -540,9 +532,14 @@ mod native {
         STAT_CALLS.with(|count| count.set(count.get() + 1));
         let path = terminated(copy(path)?)?;
         // AT_FDCWD preserves relative lookup.
-        stat_at(-100, &path, if follow { 0 } else { 0x100 })
+        stat_at(
+            libc::AT_FDCWD,
+            &path,
+            if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW },
+        )
     }
 
+    #[cfg(target_os = "linux")]
     fn stat_at(fd: i32, path: &[u8], flags: i32) -> Result<Stat, Error> {
         let mut data = Stat::default();
         // SAFETY: statx writes the stable 256-byte record, using a checked
@@ -560,6 +557,48 @@ mod native {
             return Err(Kind::Unsupported.into());
         }
         Ok(data)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stat_fd(fd: i32) -> Result<Stat, Error> {
+        stat_at(fd, b"\0", libc::AT_EMPTY_PATH)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stat_fd(fd: i32) -> Result<Stat, Error> {
+        darwin_stat(|out| unsafe { libc::fstat(fd, out) })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stat_at(fd: i32, path: &[u8], flags: i32) -> Result<Stat, Error> {
+        darwin_stat(|out| unsafe { libc::fstatat(fd, path.as_ptr().cast(), out, flags) })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn darwin_stat(observe: impl FnOnce(*mut libc::stat) -> i32) -> Result<Stat, Error> {
+        let mut out = std::mem::MaybeUninit::uninit();
+        checked(observe(out.as_mut_ptr()))?;
+        // SAFETY: successful fstat/fstatat initialized the native record.
+        let data = unsafe { out.assume_init() };
+        let timestamp = |seconds, nanos| Timestamp {
+            seconds,
+            nanos: nanos as u32,
+            reserved: 0,
+        };
+        Ok(Stat {
+            mask: 0xfff,
+            mode: data.st_mode,
+            size: data.st_size as u64,
+            inode: data.st_ino,
+            dev_minor: data.st_dev as u32,
+            uid: data.st_uid,
+            gid: data.st_gid,
+            accessed: timestamp(data.st_atime, data.st_atime_nsec),
+            modified: timestamp(data.st_mtime, data.st_mtime_nsec),
+            changed: timestamp(data.st_ctime, data.st_ctime_nsec),
+            created: timestamp(data.st_birthtime, data.st_birthtime_nsec),
+            ..Stat::default()
+        })
     }
 
     #[cfg(test)]
@@ -608,6 +647,9 @@ mod native {
             4 => data.uid as u64,
             5 => data.gid as u64,
             // Linux makedev encoding, matching Unix MetadataExt::dev.
+            #[cfg(target_os = "macos")]
+            6 => data.dev_minor as u64,
+            #[cfg(target_os = "linux")]
             6 => {
                 ((data.dev_major as u64 & 0xfffff000) << 32)
                     | ((data.dev_major as u64 & 0xfff) << 8)
@@ -647,7 +689,9 @@ mod native {
             bytes.resize(size, 0);
             // SAFETY: checked path and writable buffer. A full buffer may have
             // truncated a changing target; grow and retry rather than return it.
-            let count = unsafe { readlink(path.as_ptr().cast(), bytes.as_mut_ptr(), bytes.len()) };
+            let count = unsafe {
+                libc::readlink(path.as_ptr().cast(), bytes.as_mut_ptr().cast(), bytes.len())
+            };
             if count < 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
@@ -744,6 +788,31 @@ mod native {
         }
 
         #[test]
+        fn rooted_streams_are_independent_and_follow_the_held_directory_after_a_rename() {
+            let fixture = Fixture::new();
+            let path = fixture.0.join("tree");
+            std::fs::create_dir(&path).unwrap();
+            let held = std::fs::File::open(&path).unwrap();
+            let name = b"raw\xff";
+            std::fs::write(path.join(std::ffi::OsStr::from_bytes(name)), []).unwrap();
+            std::fs::rename(&path, fixture.0.join("moved")).unwrap();
+            std::fs::create_dir(path).unwrap();
+            let first = Owner(directory_entries(held.as_raw_fd()).unwrap());
+            let second = Owner(directory_entries(held.as_raw_fd()).unwrap());
+            for owner in [first, second] {
+                // SAFETY: owner holds a fresh exclusive stream and next detaches the entry.
+                unsafe {
+                    let stream = &mut *(owner.0 as *mut Directory);
+                    let item = next(stream).unwrap();
+                    assert_eq!(item >> 64, 1);
+                    let entry = Owner(item as u64 as u128);
+                    assert_eq!((*(entry.0 as *const Entry)).path.as_slice(), name);
+                    assert_eq!(next(stream).unwrap(), 0);
+                }
+            }
+        }
+
+        #[test]
         fn copy_metadata_rejects_missing_times_before_changing_permissions() {
             use std::os::unix::fs::PermissionsExt;
             let fixture = Fixture::new();
@@ -783,6 +852,7 @@ mod native {
         }
 
         #[test]
+        #[cfg(target_os = "linux")]
         fn rooted_no_follow_rejects_directory_link_and_anonymous_publish_refuses_collision() {
             let fixture = Fixture::new();
             let parent = std::fs::File::open(&fixture.0).unwrap();
@@ -885,7 +955,10 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         // SAFETY: codegen supplies the path operation's result descriptor.
         return text_io::result(unsafe { posix::path_call(op, a, b, &*descriptor) });
     }
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
     {
         // SAFETY: codegen supplies process-lifetime output metadata.
         let result = unsafe { native::call(op, a, b, &*descriptor) };
@@ -894,7 +967,10 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         }
         text_io::result(result)
     }
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
     {
         let _ = (a, b, descriptor);
         if matches!(op, 153 | 159) {
@@ -939,11 +1015,17 @@ pub(super) unsafe fn rooted_call(
         // SAFETY: the root/file owner remains borrowed throughout the operation.
         return text_io::result(unsafe { posix::rooted_call(op, a, b, c, &*descriptor) });
     }
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
     {
         text_io::result(unsafe { native::rooted_call(op, a, b, c, &*descriptor) })
     }
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
     {
         let _ = (op, a, b, c, descriptor);
         text_io::result(Err(Kind::Unsupported.into()))

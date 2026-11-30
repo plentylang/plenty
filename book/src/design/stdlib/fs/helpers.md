@@ -7,7 +7,7 @@ including a path with trailing slashes. Ancestor components of the initial
 root path are resolved normally: selecting that root is the caller's trust
 decision, not a sandbox or a canonicalization operation.
 
-On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. Both platforms also support exclusive file and directory creation, permission changes, removal and same-directory moves. Directory enumeration requires 64-bit Linux.
+On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. Both platforms also support exclusive file and directory creation, permission changes, removal, same-directory moves and directory enumeration. Each call to `Root.names()` opens an independent stream.
 
 ```plenty
 import std.fs as fs
