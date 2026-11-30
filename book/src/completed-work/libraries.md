@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows manager home directory creation
+
+On Windows x64, [ordinary directory creation](../design/stdlib/fs/creation.md#windows-x64) can create a missing manager home with a protected owner ACL and accept existing directories on retry (issue #1035).
+
 ## Windows absolute path recognition
 
 [`Path.is_absolute()`](../design/stdlib/path.md) recognizes drive-qualified and network paths on Windows. The manager uses this check on its home override before accessing the filesystem (issue #1035).

@@ -77,6 +77,7 @@ impl FsOp {
             | Self::ReadLink
             | Self::Symlink
             | Self::MakeDirPath
+            | Self::CreateWindowsDirs
             | Self::CheckDirPath
             | Self::Canonicalize
             | Self::Root

@@ -168,12 +168,15 @@ pub def create_dirs(path: &Path, unix_mode: u32 = 0o700u32) -> Result[(), IoErro
     bytes = path.as_bytes()
     if len(bytes) == 0 or 0u8 in bytes:
         return Err(IoError.InvalidInput)
-    mut prefix = io_alloc(list[u8].with_capacity(len(bytes)))?
-    for byte in bytes:
-        if byte == 47u8 and len(prefix) > 0:
-            ensure_directory(&prefix, unix_mode)?
-        io_alloc(prefix.append(*byte))?
-    ensure_directory(&prefix, unix_mode)
+    if const target.os == "windows":
+        __fs_create_windows_dirs(bytes, unix_mode)
+    else:
+        mut prefix = io_alloc(list[u8].with_capacity(len(bytes)))?
+        for byte in bytes:
+            if byte == 47u8 and len(prefix) > 0:
+                ensure_directory(&prefix, unix_mode)?
+            io_alloc(prefix.append(*byte))?
+        ensure_directory(&prefix, unix_mode)
 
 def ensure_directory(path: &list[u8], unix_mode: u32) -> Result[(), IoError]:
     match __fs_check_dir_path(path):

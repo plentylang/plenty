@@ -50,6 +50,9 @@ pub(super) unsafe fn byte_list(bytes: &[u8], ty: &'static Type) -> Result<u128, 
 ))]
 mod posix;
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+mod windows;
+
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
@@ -947,6 +950,17 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
+    if op == 634 {
+        #[cfg(all(windows, target_pointer_width = "64"))]
+        // SAFETY: the compiler supplies a live list[u8] and a u32 mode.
+        return text_io::result(
+            unsafe { contiguous(a) }
+                .and_then(|path| windows::create_dirs(&path, b as u32))
+                .map(|()| 0),
+        );
+        #[cfg(not(all(windows, target_pointer_width = "64")))]
+        return text_io::result(Err(Kind::Unsupported.into()));
+    }
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
