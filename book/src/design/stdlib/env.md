@@ -27,6 +27,8 @@ mode: development
 True
 ```
 
+On 64-bit Windows, single-variable lookup accepts UTF-8 names and returns UTF-8 values using the Unicode Windows environment API. Invalid UTF-8 names and values containing unpaired UTF-16 surrogates return `IoError.Data(DataError.InvalidUtf8)`.
+
 ## Variables
 
 | Function | Result | Contract |
@@ -55,7 +57,7 @@ The environment is process-wide state that other threads and native code read
 without synchronization. Give a child its variables through
 [`Command.env`](process.md#building-a-command) instead.
 Native code embedding Plenty must likewise avoid concurrent mutation of the
-process environment while runtime calls read it. Both single-variable lookup
+process environment while runtime calls read it. On Linux and macOS, both single-variable lookup
 and snapshots copy directly into fallible Plenty storage, without intermediate
 host strings or snapshots.
 

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Single-variable environment lookup on Windows
+
+The manager can read its home override through [`std.env.get_bytes`](../design/stdlib/env.md) on 64-bit Windows. Lookup distinguishes missing and empty variables and preserves Unicode text (issue #1035).
+
 ## Outbound TCP for macOS manager downloads
 
 The [network runtime](../design/stdlib/net.md#limits) supports DNS resolution, outbound IPv4 and IPv6 TCP, and cancellable single-handle waits on 64-bit macOS (issue #1041). The manager uses these operations through its existing HTTPS client.
