@@ -13,7 +13,6 @@ try {
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $scratch 'probe.exe'))
     $info.WorkingDirectory = $scratch
     $info.UseShellExecute = $false
-    $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $child = [Diagnostics.Process]::Start($info)
     try {
@@ -22,8 +21,7 @@ try {
         Rename-Item -LiteralPath home -NewName moved
         New-Item -ItemType Directory home | Out-Null
         $original = (Get-Acl -LiteralPath home).Sddl
-        $child.StandardInput.WriteLine('continue')
-        $child.StandardInput.Close()
+        Set-Content -LiteralPath renamed -Value continue
         if (!$child.WaitForExit(30000) -or $child.ExitCode -ne 0) { throw 'Held-root ACL update failed' }
         $acl = Get-Acl -LiteralPath moved
         $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))

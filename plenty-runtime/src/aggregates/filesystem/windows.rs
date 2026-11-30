@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
@@ -32,7 +32,6 @@ unsafe extern "system" {
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn ReOpenFile(handle: *mut c_void, access: u32, sharing: u32, flags: u32) -> *mut c_void;
     fn GetFinalPathNameByHandleW(
         handle: *mut c_void,
         buffer: *mut u16,
@@ -204,10 +203,16 @@ pub(super) fn open_root(bytes: &[u8]) -> Result<fs::File, Error> {
     } else {
         path
     };
-    let file = OpenOptions::new()
-        .access_mode(0x80)
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(path)?;
+    // A caller may open a read-only root. Keep WRITE_DAC when available so
+    // mode changes use the original handle without looking the name up again.
+    let mut options = OpenOptions::new();
+    options.custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT);
+    let file = match options.access_mode(0x80 | 0x40000).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            options.access_mode(0x80).open(path)?
+        }
+        result => result?,
+    };
     let metadata = file.metadata()?;
     if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
         return Err(Kind::InvalidInput.into());
@@ -221,25 +226,9 @@ pub(super) fn private_directory(file: &fs::File, mode: u32) -> Result<(), Error>
     }
     persistent_acl(file)?;
     let acl = OwnerAcl::new()?;
-    // Request WRITE_DAC only for mutation. ReOpenFile refers to the same
-    // object as the held handle, including after a rename.
-    // SAFETY: the source handle stays live; success returns one new handle.
-    let raw = unsafe {
-        ReOpenFile(
-            file.as_raw_handle(),
-            0x40000,
-            7,
-            BACKUP_SEMANTICS | OPEN_REPARSE_POINT,
-        )
-    };
-    if raw as isize == -1 {
-        return Err(io::Error::last_os_error().into());
-    }
-    // SAFETY: owns the new handle from ReOpenFile.
-    let writable = unsafe { fs::File::from_raw_handle(raw) };
     // Update the DACL and mark it protected; preserve the owner and group.
     // SAFETY: the descriptor and file both live throughout the call.
-    if unsafe { SetKernelObjectSecurity(writable.as_raw_handle(), 0x80000004, acl.0) } == 0 {
+    if unsafe { SetKernelObjectSecurity(file.as_raw_handle(), 0x80000004, acl.0) } == 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())

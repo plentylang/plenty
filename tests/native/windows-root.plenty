@@ -16,5 +16,14 @@ def main() -> Result[(), IoError]:
     if fs.canonicalize(&path.from_text("missing")?).is_ok():
         return Err(IoError.InvalidInput)
     print("ready")?
-    drop(input()?.ok_or(IoError.InvalidInput)?)
-    held.set_unix_mode(0o700u32)
+    # The parent publishes this file after renaming the directory and replacing it.
+    marker = path.from_text("renamed")?
+    for _ in range(1000000):
+        match fs.canonicalize(&marker):
+            case Ok(_):
+                return held.set_unix_mode(0o700u32)
+            case Err(IoError.System(2i32)):
+                pass
+            case Err(cause):
+                return Err(cause)
+    Err(IoError.InvalidInput)
