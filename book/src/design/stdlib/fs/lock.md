@@ -1,6 +1,6 @@
 # std.fs.lock — advisory file locks
 
-`std.fs.lock` coordinates cooperating processes through Linux `flock` locks
+`std.fs.lock` coordinates cooperating processes through `flock` locks
 on a regular file. It supports shared readers and an exclusive owner, with
 nonblocking acquisition or a total deadline and cancellation token. The lock
 is advisory: other processes can still read or write without acquiring it.
@@ -105,7 +105,7 @@ Native duplication failures preserve their OS error, and allocation failures
 return `Allocation(AllocError)`. Failure leaves the lock and command unchanged.
 No raw descriptor close or unlock operation is exposed.
 
-This API is supported on 64-bit Linux; other targets return
+Acquisition and close support 64-bit Linux and macOS. Passing a lock through a Plenty process command currently requires 64-bit Linux. Other targets return
 `Io(IoError.Unsupported)`. Network filesystems can emulate or restrict `flock`
 and have different failure/mandatory-I/O semantics; consult the mounted
 filesystem's contract. It does not provide a distributed lease or fencing token.

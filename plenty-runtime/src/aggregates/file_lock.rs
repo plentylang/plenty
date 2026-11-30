@@ -1,12 +1,15 @@
-//! Linux advisory locks; policy and bounded cancellation waits live in Plenty.
+//! Unix advisory locks; policy and bounded cancellation waits live in Plenty.
 //! Destruction only closes the File owner, never unlocking an open description
 //! that another inherited descriptor may still reference.
-//! Linux ABI bindings use libc (MIT OR Apache-2.0), already credited in
+//! Unix ABI bindings use libc (MIT OR Apache-2.0), already credited in
 //! scripts/release/third_party_notices.py.
 use super::Type;
 use crate::text_io::{self, Error, Kind};
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 mod native {
     use super::*;
     use crate::{files, memory::AllocError};
@@ -32,7 +35,7 @@ mod native {
                     | libc::O_CLOEXEC
                     | libc::O_NOFOLLOW
                     | libc::O_NONBLOCK,
-                0o600u32,
+                0o600 as libc::c_uint,
             )
         };
         if fd < 0 {
@@ -179,12 +182,18 @@ mod native {
 
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
     {
         // SAFETY: codegen supplies live borrowed operands and result metadata.
         text_io::result(unsafe { native::call(op, a, b, &*descriptor) })
     }
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
     {
         let _ = (op, a, b, descriptor);
         text_io::result(Err(Kind::Unsupported.into()))

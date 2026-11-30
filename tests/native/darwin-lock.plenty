@@ -1,0 +1,17 @@
+import std.fs.lock as lock
+import std.path as path
+
+def main() -> Result[(), IoError | lock.LockError]:
+    name = path.from_text("toolchain.lock")?
+    mut first = lock.acquire_now(&name, lock.Mode.Shared)?
+    second = lock.acquire_now(&name, lock.Mode.Shared)?
+    match lock.acquire_now(&name, lock.Mode.Exclusive):
+        case Err(lock.LockError.WouldBlock):
+            pass
+        case _:
+            return Err(IoError.InvalidInput)
+    first.close()?
+    drop(second)
+    owner = lock.acquire_now(&name, lock.Mode.Exclusive)?
+    print("shared and exclusive locks passed")?
+    Ok(())
