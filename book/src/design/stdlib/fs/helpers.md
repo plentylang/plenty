@@ -7,6 +7,8 @@ including a path with trailing slashes. Ancestor components of the initial
 root path are resolved normally: selecting that root is the caller's trust
 decision, not a sandbox or a canonicalization operation.
 
+On Windows x64, `Root.open_dir`, `Root.create_dir` and `Root.create_dirs` use the held parent handle for each child. Directory creation accepts mode 0700 and requests a protected owner ACL at creation. A child reparse point is rejected. Recursive creation accepts either slash as a separator and rejects drive prefixes, colons, invalid UTF-8, and dot components before creating directories.
+
 On Windows x64, `fs.root` opens an existing directory and rejects final reparse points, including junctions. `Root.set_unix_mode(0o700u32)` applies the same protected owner ACL as [private directory creation](creation.md#windows-x64) to the held object, even after a rename. Other directory modes and permission changes on regular files return `IoError.Unsupported`.
 
 On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. Both platforms also support exclusive file and directory creation, permission changes, removal, same-directory moves and directory enumeration. Each call to `Root.names()` opens an independent stream.

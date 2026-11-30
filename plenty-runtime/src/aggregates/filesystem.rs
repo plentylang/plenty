@@ -1014,6 +1014,22 @@ pub(super) unsafe fn rooted_call(
     descriptor: *const Type,
 ) -> u128 {
     #[cfg(all(windows, target_pointer_width = "64"))]
+    if matches!(op, 261 | 263) {
+        // SAFETY: the parent and name are borrowed; open_dir returns an owning File.
+        return text_io::result(unsafe {
+            (|| {
+                let parent = (&*(a as *const crate::files::File)).held()?;
+                let name = contiguous(b)?;
+                let child =
+                    windows::child_directory(parent, &name, (op == 263).then_some(c as u32))?;
+                if op == 263 {
+                    return Ok(0);
+                }
+                crate::files::adopt(child, true, (&*descriptor).variants[0].fields[0])
+            })()
+        });
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
     if op == 260 {
         // SAFETY: the path list is borrowed and the success descriptor is a File.
         return text_io::result(unsafe {

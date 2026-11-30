@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows manager child directories
+
+[Rooted directory creation](../design/stdlib/fs/helpers.md) opens and creates named children relative to a held Windows directory. These operations create the manager’s locks and toolchains directories (issue #1035).
+
 ## Opening the Windows manager home
 
 Windows x64 supports [opening a directory and applying its private ACL by handle](../design/stdlib/fs/helpers.md) and [resolving its canonical path](../design/stdlib/fs/metadata.md). A final junction is refused for root acquisition and followed for canonicalization (issue #1035).

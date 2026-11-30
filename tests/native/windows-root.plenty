@@ -21,7 +21,16 @@ def main() -> Result[(), IoError]:
     for _ in range(1000000):
         match fs.canonicalize(&marker):
             case Ok(_):
-                return held.set_unix_mode(0o700u32)
+                held.set_unix_mode(0o700u32)?
+                drop(held.create_dirs(&path.from_text("locks\\nested")?)?)
+                drop(held.create_dirs(&path.from_text("locks/nested")?)?)
+                if held.create_dir(&path.from_text("locks")?).is_ok():
+                    return Err(IoError.InvalidInput)
+                if held.create_dirs(&path.from_text("escape/child")?).is_ok():
+                    return Err(IoError.InvalidInput)
+                if held.create_dirs(&path.from_text("partial/bad:name")?).is_ok():
+                    return Err(IoError.InvalidInput)
+                return Ok(())
             case Err(IoError.System(2i32)):
                 pass
             case Err(cause):

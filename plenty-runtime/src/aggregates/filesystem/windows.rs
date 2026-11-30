@@ -1,11 +1,10 @@
-//! Ordinary, path-based creation. Confined Root operations require a separate
-//! handle-relative backend. Existing entries retain their security descriptors.
+//! Windows path operations and directory-handle-relative child acquisition.
 use super::{AllocError, Error, Kind};
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr;
 
@@ -271,4 +270,127 @@ pub(super) fn canonicalize(bytes: &[u8]) -> Result<String, Error> {
         text.push(ch.map_err(|_| Error::InvalidUtf8)?);
     }
     Ok(text)
+}
+
+// NtCreateFile accepts a directory handle and a counted UTF-16 child name.
+// Win32 CreateDirectoryW takes only a path and cannot provide this contract.
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root: *mut c_void,
+    name: *mut UnicodeString,
+    attributes: u32,
+    security_descriptor: *mut c_void,
+    security_qos: *mut c_void,
+}
+#[repr(C)]
+struct IoStatusBlock {
+    status_or_pointer: usize,
+    information: usize,
+}
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateFile(
+        handle: *mut *mut c_void,
+        access: u32,
+        attributes: *const ObjectAttributes,
+        status: *mut IoStatusBlock,
+        allocation: *const i64,
+        file_attributes: u32,
+        sharing: u32,
+        disposition: u32,
+        options: u32,
+        ea_buffer: *const c_void,
+        ea_length: u32,
+    ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+pub(super) fn child_directory(
+    parent: &fs::File,
+    bytes: &[u8],
+    create_mode: Option<u32>,
+) -> Result<fs::File, Error> {
+    if bytes.is_empty()
+        || matches!(bytes, b"." | b"..")
+        || bytes.iter().any(|b| matches!(b, 0 | b'/' | b'\\' | b':'))
+    {
+        return Err(Kind::InvalidInput.into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
+    let units = text.encode_utf16().count();
+    let length = u16::try_from(units.saturating_mul(2)).map_err(|_| Kind::InvalidInput)?;
+    let mut wide = Vec::new();
+    wide.try_reserve_exact(units)
+        .map_err(|_| AllocError::OutOfMemory)?;
+    wide.extend(text.encode_utf16());
+    let mut name = UnicodeString {
+        length,
+        maximum_length: length,
+        buffer: wide.as_mut_ptr(),
+    };
+    let acl = match create_mode {
+        None => None,
+        Some(0o700) => {
+            persistent_acl(parent)?;
+            Some(OwnerAcl::new()?)
+        }
+        Some(_) => return Err(Kind::Unsupported.into()),
+    };
+    let attributes = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root: parent.as_raw_handle(),
+        name: &mut name,
+        attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        security_descriptor: acl.as_ref().map_or(ptr::null_mut(), |acl| acl.0),
+        security_qos: ptr::null_mut(),
+    };
+    let open = |access: u32| -> io::Result<fs::File> {
+        let mut handle = ptr::null_mut();
+        let mut status = IoStatusBlock {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        // SAFETY: all buffers and the parent and ACL outlive this synchronous call.
+        let result = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access | 0x0010_0000,
+                &attributes,
+                &mut status,
+                ptr::null(),
+                0,
+                7,
+                if create_mode.is_some() { 2 } else { 1 },
+                0x0020_0021, // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE
+                ptr::null(),
+                0,
+            )
+        };
+        if result < 0 {
+            // SAFETY: pure conversion of the returned NTSTATUS.
+            return Err(io::Error::from_raw_os_error(
+                unsafe { RtlNtStatusToDosError(result) } as i32,
+            ));
+        }
+        // SAFETY: a successful call returned a new, owned handle.
+        Ok(unsafe { fs::File::from_raw_handle(handle) })
+    };
+    let child = match open(0x80 | 0x40000) {
+        // FILE_READ_ATTRIBUTES | WRITE_DAC
+        Err(e) if create_mode.is_none() && e.kind() == io::ErrorKind::PermissionDenied => {
+            open(0x80)?
+        }
+        result => result?,
+    };
+    if create_mode.is_none() && child.metadata()?.file_attributes() & 0x400 != 0 {
+        return Err(Kind::InvalidInput.into());
+    }
+    Ok(child)
 }
