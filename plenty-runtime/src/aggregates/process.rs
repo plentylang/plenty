@@ -38,6 +38,63 @@ unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error
     }
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error> {
+    use crate::memory::AllocError;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetEnvironmentVariableW(name: *const u16, value: *mut u16, size: u32) -> u32;
+        fn SetLastError(code: u32);
+    }
+
+    // SAFETY: the intrinsic borrows a live list[u8] for the entire call.
+    let bytes = unsafe { contiguous(name)? };
+    let name = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidUtf8)?;
+    if name.is_empty() || name.contains(['\0', '=']) {
+        return Err(Kind::InvalidInput.into());
+    }
+    let mut wide_name = Vec::new();
+    wide_name
+        .try_reserve(name.len().saturating_add(1))
+        .map_err(|_| AllocError::OutOfMemory)?;
+    wide_name.extend(name.encode_utf16().chain([0]));
+    let mut buffer = vec![];
+    let mut size = 1u32;
+    loop {
+        buffer
+            .try_reserve(size as usize - buffer.len())
+            .map_err(|_| AllocError::OutOfMemory)?;
+        buffer.resize(size as usize, 0u16);
+        // SAFETY: wide_name is terminated and buffer has size writable units.
+        let count = unsafe {
+            SetLastError(0);
+            GetEnvironmentVariableW(wide_name.as_ptr(), buffer.as_mut_ptr(), size)
+        };
+        if count == 0 {
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(203) => return Ok(0), // ERROR_ENVVAR_NOT_FOUND
+                Some(0) => (),             // present but empty
+                _ => return Err(error.into()),
+            }
+        }
+        if count >= size {
+            // The required size includes the terminator. Retry if the value grew.
+            size = count;
+            continue;
+        }
+        let mut utf8 = String::new();
+        utf8.try_reserve(count as usize * 3)
+            .map_err(|_| AllocError::OutOfMemory)?;
+        for scalar in char::decode_utf16(buffer[..count as usize].iter().copied()) {
+            utf8.push(scalar.map_err(|_| Error::InvalidUtf8)?);
+        }
+        // SAFETY: ty is the success payload descriptor for list[u8].
+        return Ok(wrap(unsafe { byte_list(utf8.as_bytes(), ty)? }, 1));
+    }
+}
+
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
@@ -527,7 +584,7 @@ pub(super) unsafe fn spawn_call(
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const Type) -> u128 {
     #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", windows),
         target_pointer_width = "64"
     ))]
     if op == 193 {
