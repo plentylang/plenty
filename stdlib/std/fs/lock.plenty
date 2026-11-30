@@ -1,4 +1,4 @@
-# Linux flock locks. The native hooks only open and attempt a nonblocking lock;
+# Advisory flock locks. The native hooks only open and attempt a nonblocking lock;
 # deadlines, cancellation and error policy live here. File destruction closes
 # the descriptor without LOCK_UN, preserving any inherited open description.
 from std.path import Path
