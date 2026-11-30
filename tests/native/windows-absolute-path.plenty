@@ -7,4 +7,15 @@ def main() -> Result[(), IoError | AllocError]:
     for relative in ["", "C:", "C:work", "7:/work", "/work", "\\work", "file", "\\\\server", "//server/", "///share"]?:
         if path.from_text(relative)?.is_absolute():
             return Err(IoError.InvalidInput)
+    exe = path.from_text("C:\\Plenty 🪟\\PLENTYC.EXE")?
+    if exe.file_name()?.ok_or(IoError.InvalidInput)?.to_text()? != "PLENTYC.EXE":
+        return Err(IoError.InvalidInput)
+    if exe.parent()?.ok_or(IoError.InvalidInput)?.to_text()? != "C:\\Plenty 🪟":
+        return Err(IoError.InvalidInput)
+    for root in ["C:\\", "\\\\server\\share", ""]?:
+        value = path.from_text(root)?
+        if value.file_name()?.is_some() or value.parent()?.is_some():
+            return Err(IoError.InvalidInput)
+    if path.from_bytes([255u8]?).file_name().is_ok():
+        return Err(IoError.InvalidInput)
     Ok(())

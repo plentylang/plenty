@@ -950,6 +950,40 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    if op == 162 {
+        use std::path::Path;
+        // SAFETY: codegen supplies a borrowed byte list and Result[Option[list[u8]], IoError].
+        return text_io::result(unsafe {
+            (|| {
+                let bytes = contiguous(a)?;
+                #[cfg(unix)]
+                let path = Path::new(
+                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&bytes),
+                );
+                #[cfg(windows)]
+                let path = Path::new(std::str::from_utf8(&bytes).map_err(|_| Error::InvalidUtf8)?);
+                let part = if b == 0 {
+                    path.parent().map(Path::as_os_str)
+                } else {
+                    path.file_name()
+                };
+                match part {
+                    None => Ok(0),
+                    Some(part) => Ok(super::wrap(
+                        byte_list(
+                            part.as_encoded_bytes(),
+                            (&*descriptor).variants[0].fields[0].variants[1].fields[0],
+                        )?,
+                        1,
+                    )),
+                }
+            })()
+        });
+    }
     #[cfg(all(windows, target_pointer_width = "64"))]
     if op == 631 {
         // SAFETY: codegen supplies a live path list and a list[u8] result descriptor.
@@ -975,7 +1009,7 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    if matches!(op, 161..=164 | 630..=633) {
+    if matches!(op, 161 | 163..=164 | 630..=633) {
         // SAFETY: codegen supplies the path operation's result descriptor.
         return text_io::result(unsafe { posix::path_call(op, a, b, &*descriptor) });
     }

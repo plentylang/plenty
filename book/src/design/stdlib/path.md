@@ -44,7 +44,9 @@ no\xff True
 | `path.parent()`, `path.file_name()` | `Result[Option[Path], IoError]` |
 | `path.components()` | `Result[list[list[u8]], IoError]` with lexical components |
 
-Lexical operations use Rust's Unix `Path` rules. Components remove redundant
+On Windows x64, `parent()` and `file_name()` use Windows path components on UTF-8 input. They preserve filename spelling and return an error for invalid UTF-8. Drive and share roots have neither a filename nor a parent.
+
+On Unix, lexical operations use Rust's Unix `Path` rules. Components remove redundant
 separators and interior `.` components; an initial relative `.` is retained.
 They preserve `..`, including across a symlink. Joining preserves the base's
 spelling and relative root; it does not canonicalize, resolve links, test
