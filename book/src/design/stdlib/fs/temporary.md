@@ -2,7 +2,7 @@
 
 For ordinary scratch storage with `with` support, prefer
 [`std.tempfile`](../tempfile.md). These lower-level owners provide rooted staging
-and explicit publication.
+and explicit publication. Rooted temporary directories are implemented on 64-bit Linux and macOS. Anonymous temporary files require Linux filesystem support for `O_TMPFILE`.
 
 `temporary_file(&root) -> Result[TempFile, IoError]` creates an **unnamed**
 `O_TMPFILE` inode in the root's filesystem, mode 0600 restricted by umask.

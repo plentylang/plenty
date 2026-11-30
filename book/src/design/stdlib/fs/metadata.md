@@ -109,9 +109,9 @@ The baseline is Rust's explicit `metadata`/`symlink_metadata` split and
 non-following DirEntry behavior. This differs from Python's default followed
 DirEntry predicates/stat; those defaults are not mixed. The native backend uses
 Linux's stable 256-byte `statx` ABI, also used by Rust's Unix fs backend, to avoid
-std's infallible long-path CString allocation. It requires 64-bit Linux and
+std's infallible long-path CString allocation. On Linux it requires a 64-bit target and
 libc/kernel statx support; absent kernel support or required basic fields returns
-`IoError.Unsupported`. Native layouts and descriptors are private.
+`IoError.Unsupported`. On 64-bit macOS, path observations use `fstatat` and held files use `fstat`. Native layouts and descriptors are private.
 
 ## Acknowledgements
 

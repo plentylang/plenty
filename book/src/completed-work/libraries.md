@@ -10,6 +10,8 @@ candidates; linked references define current behavior and platform limits.
 
 On 64-bit macOS, [rooted filesystem operations](../design/stdlib/fs/helpers.md) support exclusive file creation, descriptor-based permission changes and atomic same-directory rename with an existing-destination check.
 
+Rooted enumeration, temporary directories and [confined archive extraction](../design/stdlib/archive.md#extraction) use held directory descriptors. Extraction writes each file exclusively inside the private staging tree and publishes the tree with one no-replace rename (issue #1036).
+
 ## Single-variable environment lookup on macOS
 
 [`std.env.get` and `get_bytes`](../design/stdlib/env.md) read individual environment variables on 64-bit macOS (issue #1038).

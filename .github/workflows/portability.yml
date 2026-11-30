@@ -103,6 +103,25 @@ jobs:
           test "$(cat 'manager home/bin/plenty')" = manager
           test -x 'manager home/bin/plenty-manager'
           test ! -e 'manager home/bin/.staging'
+      - name: Exercise confined archive publication and cleanup on Darwin
+        if: runner.os == 'macOS'
+        run: |
+          cd "$(mktemp -d)"
+          mkdir -p tree/bin
+          echo payload > tree/bin/compiler
+          tar --format=ustar -cf valid.tar tree
+          mkdir second
+          cp -R tree second/tree
+          tar --format=ustar -cf duplicate.tar tree -C second tree/bin/compiler
+          "$GITHUB_WORKSPACE/$CARGO_TARGET_DIR/debug/plenty" --compile "$GITHUB_WORKSPACE/tests/native/darwin-archive.plenty" -o probe
+          ./probe > result
+          test "$(wc -l < result | tr -d ' ')" = 3
+          sed -n '1p' result | grep -Fx 1
+          sed -n '2p' result | grep -E '(^|\.)Exists$'
+          sed -n '3p' result | grep -E '(^|\.)Duplicate$'
+          cmp tree/bin/compiler out/tree/bin/compiler
+          test ! -e partial
+          test -z "$(find . -name '.plenty-extract-*' -print)"
       - name: Run compiler and runtime unit tests
         run: |
           set -o pipefail

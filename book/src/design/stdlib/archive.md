@@ -6,7 +6,7 @@
 
 The module is ordinary Plenty over [`std.bytes`](bytes.md),
 [`std.compress`](compress.md) (DEFLATE and CRC-32) and `std.fs`; it adds no
-runtime code. It is available on the supported x86-64 Linux GNU target.
+runtime code. The archive suite runs on x86-64 GNU/Linux. The Apple Silicon qualification workflow exercises confined TAR extraction.
 
 ```plenty
 import std.archive
@@ -210,8 +210,8 @@ extracted:
 2. For each entry, in archive order: check `cancel`, the entry count, and
    the name; refuse or skip links and special files; check the size limits;
    then create the directory or write the file inside the staging
-   directory. Files are written through `std.fs.copy_from`, so each is
-   staged anonymously and published with a no-replace link.
+   directory. Each regular member is created exclusively under its held parent
+   directory. A duplicate name fails before any existing bytes are overwritten.
 3. The staging directory is renamed to `destination` without replacing
    anything. An existing `destination` is `Exists`.
 
@@ -356,7 +356,7 @@ the central directory and once per opened entry.
   checksums do not wrap.
 - An unrepresentable PAX output record length is
   `Allocation(AllocError.CapacityOverflow)` before appending the record.
-- One target, x86-64 Linux GNU.
+- The full archive suite is qualified on x86-64 GNU/Linux.
 
 ## Acknowledgements
 
