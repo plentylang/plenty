@@ -218,7 +218,7 @@ is no method returning the inner stream; exchange it with
 | Constructor | Stream | Protocols |
 |---|---|---|
 | `open_file(path: &strview, mode: &strview)` | `Result[FileStream, StreamError]` | `Reader`, `Writer`, `Seeker`, `Closer` |
-| `open_path(path: &Path, mode: &strview)` | `Result[FileStream, StreamError]` | the same, preserving native path bytes |
+| `open_path(path: &Path, mode: &strview)` | `Result[FileStream, StreamError]` | the same, preserving Unix path bytes and accepting UTF-8 paths on Windows x64 |
 | `from_file(file: File)` | `FileStream` | the same |
 | `stdin()` | `Stdin` | `Reader` |
 | `stdout()`, `stderr()` | `Stdout`, `Stderr` | `Writer` |

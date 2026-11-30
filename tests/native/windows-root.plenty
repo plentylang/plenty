@@ -30,6 +30,19 @@ def main() -> Result[(), IoError]:
                     return Err(IoError.InvalidInput)
                 if held.create_dirs(&path.from_text("partial/bad:name")?).is_ok():
                     return Err(IoError.InvalidInput)
+                stage = path.from_text("stage")?
+                final = path.from_text("published")?
+                drop(held.create_file(&stage)?)
+                if held.create_file(&stage).is_ok() or held.create_file(&path.from_text("../escape")?).is_ok():
+                    return Err(IoError.InvalidInput)
+                held.move(&stage, &final)?
+                drop(held.read_file(&final)?)
+                drop(held.create_file(&stage)?)
+                if held.move(&stage, &final).is_ok():
+                    return Err(IoError.InvalidInput)
+                held.remove_file(&stage)?
+                if held.read_file(&stage).is_ok() or held.read_file(&path.from_text("escape")?).is_ok():
+                    return Err(IoError.InvalidInput)
                 return Ok(())
             case Err(IoError.System(2i32)):
                 pass

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows setup file operations
+
+Windows x64 supports [ordinary file streams](../design/stdlib/io.md) and [private, rooted file creation and publication](../design/stdlib/fs/helpers.md) for staging the manager and its compiler proxies (issue #1035).
+
 ## Windows executable filenames
 
 On Windows x64, [path filenames and parents](../design/stdlib/path.md) accept UTF-8 drive and share paths. The manager uses the filename to select its command or compiler proxy (issue #1035).

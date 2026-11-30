@@ -312,11 +312,15 @@ unsafe extern "system" {
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
-pub(super) fn child_directory(
-    parent: &fs::File,
-    bytes: &[u8],
-    create_mode: Option<u32>,
-) -> Result<fs::File, Error> {
+pub(super) enum Child {
+    Directory(Option<u32>),
+    CreateFile(u32),
+    ReadFile,
+    RemoveFile,
+    Move,
+}
+
+fn child_name(bytes: &[u8]) -> Result<Vec<u16>, Error> {
     if bytes.is_empty()
         || matches!(bytes, b"." | b"..")
         || bytes.iter().any(|b| matches!(b, 0 | b'/' | b'\\' | b':'))
@@ -325,23 +329,41 @@ pub(super) fn child_directory(
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
     let units = text.encode_utf16().count();
-    let length = u16::try_from(units.saturating_mul(2)).map_err(|_| Kind::InvalidInput)?;
+    u16::try_from(units.saturating_mul(2)).map_err(|_| Kind::InvalidInput)?;
     let mut wide = Vec::new();
     wide.try_reserve_exact(units)
         .map_err(|_| AllocError::OutOfMemory)?;
     wide.extend(text.encode_utf16());
+    Ok(wide)
+}
+
+pub(super) fn open_child(
+    parent: &fs::File,
+    bytes: &[u8],
+    operation: Child,
+) -> Result<fs::File, Error> {
+    let mut wide = child_name(bytes)?;
+    let length = (wide.len() * 2) as u16;
     let mut name = UnicodeString {
         length,
         maximum_length: length,
         buffer: wide.as_mut_ptr(),
     };
-    let acl = match create_mode {
-        None => None,
-        Some(0o700) => {
+    let create = matches!(operation, Child::CreateFile(_) | Child::Directory(Some(_)));
+    let acl = match operation {
+        Child::CreateFile(0o600) | Child::Directory(Some(0o700)) => {
             persistent_acl(parent)?;
             Some(OwnerAcl::new()?)
         }
-        Some(_) => return Err(Kind::Unsupported.into()),
+        Child::CreateFile(_) | Child::Directory(Some(_)) => return Err(Kind::Unsupported.into()),
+        _ => None,
+    };
+    let (access, kind) = match operation {
+        Child::Directory(_) => (0x40080, 1), // WRITE_DAC | FILE_READ_ATTRIBUTES, directory
+        Child::CreateFile(_) => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
+        Child::ReadFile => (0x80000000, 0x40),
+        Child::RemoveFile => (0x10000, 0x40), // DELETE, non-directory
+        Child::Move => (0x10000, 0),          // DELETE, either file or directory
     };
     let attributes = ObjectAttributes {
         length: size_of::<ObjectAttributes>() as u32,
@@ -367,8 +389,8 @@ pub(super) fn child_directory(
                 ptr::null(),
                 0,
                 7,
-                if create_mode.is_some() { 2 } else { 1 },
-                0x0020_0021, // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE
+                if create { 2 } else { 1 },
+                0x0020_0020 | kind, // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
                 ptr::null(),
                 0,
             )
@@ -382,15 +404,94 @@ pub(super) fn child_directory(
         // SAFETY: a successful call returned a new, owned handle.
         Ok(unsafe { fs::File::from_raw_handle(handle) })
     };
-    let child = match open(0x80 | 0x40000) {
+    let child = match open(access) {
         // FILE_READ_ATTRIBUTES | WRITE_DAC
-        Err(e) if create_mode.is_none() && e.kind() == io::ErrorKind::PermissionDenied => {
+        Err(e)
+            if matches!(operation, Child::Directory(None))
+                && e.kind() == io::ErrorKind::PermissionDenied =>
+        {
             open(0x80)?
         }
         result => result?,
     };
-    if create_mode.is_none() && child.metadata()?.file_attributes() & 0x400 != 0 {
+    if matches!(operation, Child::Directory(None) | Child::ReadFile)
+        && child.metadata()?.file_attributes() & 0x400 != 0
+    {
         return Err(Kind::InvalidInput.into());
     }
     Ok(child)
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSetInformationFile(
+        handle: *mut c_void,
+        status: *mut IoStatusBlock,
+        data: *mut c_void,
+        len: u32,
+        class: u32,
+    ) -> i32;
+}
+
+// The native call consumes the buffer synchronously and never retains it.
+fn set_information(file: &fs::File, class: u32, data: &mut [u8]) -> Result<(), Error> {
+    let mut io = IoStatusBlock {
+        status_or_pointer: 0,
+        information: 0,
+    };
+    // SAFETY: data has the layout and alignment required by the specified class.
+    let result = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut io,
+            data.as_mut_ptr().cast(),
+            data.len() as u32,
+            class,
+        )
+    };
+    if result < 0 {
+        return Err(
+            io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32).into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn remove_file(parent: &fs::File, bytes: &[u8]) -> Result<(), Error> {
+    let file = open_child(parent, bytes, Child::RemoveFile)?;
+    set_information(&file, 13, &mut [1]) // FileDispositionInformation, delete on close
+}
+
+pub(super) fn move_child(parent: &fs::File, from: &[u8], to: &[u8]) -> Result<(), Error> {
+    #[repr(C)]
+    struct Rename {
+        replace: u32,
+        root: *mut c_void,
+        length: u32,
+        name: [u16; 1],
+    }
+    let name = child_name(to)?;
+    let bytes = name.len() * 2;
+    let size = size_of::<Rename>().max(std::mem::offset_of!(Rename, name) + bytes);
+    let words = size.div_ceil(size_of::<usize>());
+    let mut buffer = Vec::<usize>::new();
+    buffer
+        .try_reserve_exact(words)
+        .map_err(|_| AllocError::OutOfMemory)?;
+    buffer.resize(words, 0);
+    let source = open_child(parent, from, Child::Move)?;
+    // SAFETY: the initialized word buffer provides the header's pointer alignment
+    // and space for the counted UTF-16 tail. Zero replace means no overwrite.
+    unsafe {
+        let header = buffer.as_mut_ptr().cast::<Rename>();
+        (*header).root = parent.as_raw_handle();
+        (*header).length = bytes as u32;
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (&raw mut (*header).name).cast::<u16>(),
+            name.len(),
+        );
+        let data = std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), size);
+        set_information(&source, 10, data) // FileRenameInformation
+    }
 }

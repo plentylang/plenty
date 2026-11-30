@@ -141,7 +141,38 @@ pub(crate) fn open_file_bytes(path: &[u8], mode: OpenMode) -> Result<std::fs::Fi
         }
         Ok(file)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        let path = std::str::from_utf8(path).map_err(|_| Error::InvalidUtf8)?;
+        let mut options = std::fs::OpenOptions::new();
+        match mode {
+            OpenMode::Read => options.read(true),
+            OpenMode::ReadWrite => options.read(true).write(true),
+            OpenMode::Replace | OpenMode::ReplaceRead => options
+                .read(matches!(mode, OpenMode::ReplaceRead))
+                .write(true)
+                .create(true)
+                .truncate(true),
+            OpenMode::Append | OpenMode::AppendRead => options
+                .read(matches!(mode, OpenMode::AppendRead))
+                .append(true)
+                .create(true),
+            OpenMode::CreateNew | OpenMode::CreateNewRead => options
+                .read(matches!(mode, OpenMode::CreateNewRead))
+                .write(true)
+                .create_new(true),
+        };
+        let mut file = options.open(path)?;
+        if matches!(mode, OpenMode::AppendRead) {
+            file.seek(std::io::SeekFrom::End(0))?;
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(windows, target_pointer_width = "64")
+    )))]
     {
         let _ = mode;
         Err(Kind::Unsupported.into())

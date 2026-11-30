@@ -30,7 +30,11 @@ try {
             (Test-Path -LiteralPath 'moved/partial')) {
             throw 'Child directory operations failed confinement or path prevalidation'
         }
-        foreach ($name in @('moved/locks', 'moved/locks/nested')) {
+        if (!(Test-Path -LiteralPath 'moved/published' -PathType Leaf) -or
+            (Test-Path -LiteralPath 'home/published') -or (Test-Path -LiteralPath 'moved/stage')) {
+            throw 'File publication escaped its held root or left a staged file'
+        }
+        foreach ($name in @('moved/locks', 'moved/locks/nested', 'moved/published')) {
             $childAcl = Get-Acl -LiteralPath $name
             $childRules = @($childAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
             if (!$childAcl.AreAccessRulesProtected -or $childRules.Count -ne 1 -or

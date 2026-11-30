@@ -1048,18 +1048,34 @@ pub(super) unsafe fn rooted_call(
     descriptor: *const Type,
 ) -> u128 {
     #[cfg(all(windows, target_pointer_width = "64"))]
-    if matches!(op, 261 | 263) {
-        // SAFETY: the parent and name are borrowed; open_dir returns an owning File.
+    if matches!(op, 261..=264 | 266 | 610) {
+        use windows::Child;
+        // SAFETY: codegen supplies a live parent and byte list. Only child
+        // opens return File owners. Move takes a second borrowed byte list.
         return text_io::result(unsafe {
             (|| {
                 let parent = (&*(a as *const crate::files::File)).held()?;
                 let name = contiguous(b)?;
-                let child =
-                    windows::child_directory(parent, &name, (op == 263).then_some(c as u32))?;
-                if op == 263 {
-                    return Ok(0);
+                match op {
+                    261 | 262 => {
+                        let operation = if op == 261 {
+                            Child::Directory(None)
+                        } else {
+                            Child::ReadFile
+                        };
+                        let child = windows::open_child(parent, &name, operation)?;
+                        crate::files::adopt(child, true, (&*descriptor).variants[0].fields[0])
+                    }
+                    263 => windows::open_child(parent, &name, Child::Directory(Some(c as u32)))
+                        .map(|_| 0),
+                    264 => windows::remove_file(parent, &name).map(|()| 0),
+                    266 => windows::move_child(parent, &name, &contiguous(c)?).map(|()| 0),
+                    610 => crate::files::prepare_read_write(
+                        (&*descriptor).variants[0].fields[0],
+                        || windows::open_child(parent, &name, Child::CreateFile(c as u32)),
+                    ),
+                    _ => unreachable!(),
                 }
-                crate::files::adopt(child, true, (&*descriptor).variants[0].fields[0])
             })()
         });
     }
