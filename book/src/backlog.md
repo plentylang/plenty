@@ -502,7 +502,7 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
-Windows manager qualification still needs path joins and traversal after [absolute path recognition](completed-work/libraries.md#windows-absolute-path-recognition), confined setup and ZIP installation, and compiler dispatch after [environment lookup](completed-work/libraries.md#single-variable-environment-lookup-on-windows) (issue #1035).
+Windows manager qualification still needs path joins and traversal after [absolute path recognition](completed-work/libraries.md#windows-absolute-path-recognition), root-handle acquisition and canonicalization after [ordinary directory creation](completed-work/libraries.md#windows-manager-home-directory-creation), confined setup and ZIP installation, and compiler dispatch after [environment lookup](completed-work/libraries.md#single-variable-environment-lookup-on-windows) (issue #1035).
 
 Manager qualification still needs a native live update and default-proxy compile using the [outbound TCP backend](completed-work/libraries.md#outbound-tcp-for-macos-manager-downloads) (issue #1041). Project pin lookup uses the [working-directory implementation](design/stdlib/env.md) from issue #1040. [Archive staging and enumeration](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) track the filesystem portion (issue #1036). [Named file publication](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) supports setup in the private manager directory.
 

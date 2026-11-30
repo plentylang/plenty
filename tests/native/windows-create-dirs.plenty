@@ -1,0 +1,17 @@
+import std.env as env
+import std.fs as fs
+import std.path as path
+
+def main() -> Result[(), IoError]:
+    target = path.from_text(env.get("PLENTY_TEST_CREATE_DIRS")?.ok_or(IoError.InvalidInput)?)?
+    fs.create_dirs(&target)?
+    fs.create_dirs(&target)?
+    fs.create_dirs(&path.from_text("relative/child")?)?
+    match fs.create_dirs(&path.from_text("uncreated")?, 0o755u32):
+        case Err(IoError.Unsupported):
+            pass
+        case _:
+            return Err(IoError.InvalidInput)
+    if fs.create_dirs(&path.from_text("file/child")?).is_ok():
+        return Err(IoError.InvalidInput)
+    Ok(())

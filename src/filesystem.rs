@@ -48,11 +48,13 @@ pub enum FsOp {
     SetUnixMode,
     MakeDirPath,
     CheckDirPath,
+    CreateWindowsDirs,
 }
 
 impl FsOp {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "__fs_create_windows_dirs" => Self::CreateWindowsDirs,
             "__fs_make_dir_path" => Self::MakeDirPath,
             "__fs_check_dir_path" => Self::CheckDirPath,
             "__fs_lock_open" => Self::LockOpen,
@@ -104,7 +106,7 @@ impl FsOp {
     pub fn signature(self) -> (Vec<Ty>, Ty) {
         let bytes = || Ty::List(Arc::new(Ty::U8));
         let (inputs, output) = match self {
-            Self::MakeDirPath => (vec![bytes(), Ty::U32], Ty::Unit),
+            Self::MakeDirPath | Self::CreateWindowsDirs => (vec![bytes(), Ty::U32], Ty::Unit),
             Self::CheckDirPath => (vec![bytes()], Ty::Unit),
             Self::LockOpen => (vec![bytes()], Ty::File),
             Self::LockTry => (vec![Ty::File, Ty::Bool], Ty::Bool),
@@ -162,6 +164,7 @@ impl FsOp {
             Self::Canonicalize => return 631,
             Self::MakeDirPath => return 632,
             Self::CheckDirPath => return 633,
+            Self::CreateWindowsDirs => return 634,
             _ => {}
         }
         match self as i64 {

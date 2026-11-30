@@ -37,7 +37,11 @@ guarantee. Rooted traversal does not isolate callers from every concurrent
 rename. Opening the initial [`Root`](helpers.md) rejects a final symlink but
 resolves ancestor components normally; these contracts are unchanged.
 
-## Resolution and permissions
+## Windows x64
+
+The default mode (0700) creates missing directories on volumes that support persistent access control lists. Each directory receives a protected DACL at creation, with an inheritable full-control entry for the Windows owner rights SID. Existing directories retain their ACLs. Unsupported mode requests or creation on a volume without persistent ACLs return `IoError.Unsupported`. Names must be valid UTF-8. Both drive-qualified and relative paths use Windows path resolution. Rooted directory creation has a separate platform contract.
+
+## Unix resolution and permissions
 
 Relative paths start at the process working directory; the function never
 changes it. Absolute paths start at the filesystem root. Repeated and trailing
@@ -69,9 +73,8 @@ broadening permissions.
 Empty paths, embedded NUL and invalid mode bits return `IoError.InvalidInput`
 before any creation, even when the destination already exists. Native errors
 remain `IoError.System(code)`; allocation failure is
-`IoError.Data(DataError.Allocation(...))`. Supported targets match the rooted
-creation APIs (64-bit Linux and macOS); other targets return `IoError.Unsupported` for
-valid arguments. Each native prefix lookup is bounded by the host’s `PATH_MAX`, including the terminating NUL.
+`IoError.Data(DataError.Allocation(...))`. The Unix implementation supports 64-bit Linux and macOS. Targets without an implementation return `IoError.Unsupported` for
+valid arguments. On Unix each native prefix lookup is bounded by the host’s `PATH_MAX`, including the terminating NUL.
 
 Concurrent creators are accepted only after an existing entry is verified to
 resolve to a directory. Lookup and creation are separate operations; symlink
@@ -81,7 +84,7 @@ cancellation parameter.
 
 The operation is not atomic. A later error leaves earlier directories in place;
 there is no rollback. Retrying after correcting the problem uses those existing
-directories. Traversal and retry policy are iterative Plenty code. Temporary
+directories. On Unix traversal and retry policy are iterative Plenty code. Temporary
 storage is bounded by the input path length, and no directory descriptors are
 opened. Narrow native `stat` and `mkdir` primitives provide OS resolution and
 permission behavior. Calls are permitted in workers under the normal
