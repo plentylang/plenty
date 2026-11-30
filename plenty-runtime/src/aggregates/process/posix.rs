@@ -6,6 +6,32 @@ use std::process::Command;
 const CHANGE_DIR: u64 = 1 << 24;
 const CLEAR_ENV: u64 = 1 << 25;
 
+pub(super) unsafe fn current_directory(ty: &'static Type) -> Result<u128, Error> {
+    let mut size = 256usize;
+    let mut bytes = Vec::new();
+    loop {
+        bytes
+            .try_reserve(size - bytes.len())
+            .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
+        bytes.resize(size, 0u8);
+        // SAFETY: the buffer holds size writable bytes. On success getcwd
+        // writes a terminated path into that buffer, which we copy before
+        // releasing it. A supplied buffer forbids libc allocating storage.
+        if !unsafe { libc::getcwd(bytes.as_mut_ptr().cast(), size) }.is_null() {
+            let path = unsafe { std::ffi::CStr::from_ptr(bytes.as_ptr().cast()) };
+            return unsafe { byte_list(path.to_bytes(), ty) };
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ERANGE) {
+            return Err(error.into());
+        }
+        size = size
+            .checked_mul(2)
+            .filter(|size| *size <= isize::MAX as usize)
+            .ok_or(crate::memory::AllocError::CapacityOverflow)?;
+    }
+}
+
 pub(super) fn command(
     spec: &[u8],
     argc: u128,
