@@ -4,7 +4,7 @@
 //! The budget includes the longest unguarded call segment, the failure helper,
 //! and recovery space. A missing frame or an unguarded cycle fails closed.
 use super::*;
-use crate::collection::CollectionOp;
+use crate::collection::{BufferGrowth, CollectionOp};
 use crate::hash::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -569,26 +569,19 @@ impl<'a> Graph<'a> {
                         self.call_with_frame(&method, false, true);
                     }
                     // A loan keeps the owner alive, but doesn't bound calls made
-                    // by its allocator. recvfrom reserves its sender-address buffer.
+                    // by its allocator.
                     if self.bounded_blocks.is_some()
                         && collection.mutates_receiver_in_place()
                         && matches!(collection.signature().0.first(), Some(list @ Ty::List(t)) if self.lists.contains(list) && super::serial_origins::row_element(t))
                     {
                         self.provider_cleanup(true, true);
                     }
-                    let grows_bytes = matches!(collection, CollectionOp::Bytes(op) if op.may_grow())
-                        || matches!(
-                            collection,
-                            CollectionOp::Net(crate::net::NetOp::ReceiveFrom)
-                        );
-                    let grows_columns = matches!(
-                        collection,
-                        CollectionOp::Clist(
-                            crate::clist::ClistOp::Reserve(_) | crate::clist::ClistOp::Append(_)
-                        )
-                    );
-                    if self.providers.clists && grows_columns
-                        || self.providers.bytes && grows_bytes
+                    let provider_growth = match collection.buffer_growth() {
+                        Some(BufferGrowth::Bytes) => self.providers.bytes,
+                        Some(BufferGrowth::Columns) => self.providers.clists,
+                        None => false,
+                    };
+                    if provider_growth
                         || matches!(
                             collection,
                             CollectionOp::ListSortBy(_) | CollectionOp::Formatted(_)

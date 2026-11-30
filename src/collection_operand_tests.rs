@@ -5,6 +5,33 @@ use crate::{
     sqlite::SqliteOp, stream::StreamOp, tls::TlsOp,
 };
 
+#[test]
+fn growth_of_existing_buffers_excludes_in_place_writes() {
+    use crate::{
+        clist::ClistOp,
+        collection::{BufferGrowth, CollectionOp as C},
+        op::Ty,
+    };
+    let columns = Ty::Clist(Ty::I64.into());
+    for (operation, expected) in [
+        (C::Bytes(BytesOp::Append), Some(BufferGrowth::Bytes)),
+        (C::Bytes(BytesOp::Overwrite), None),
+        (C::Net(NetOp::ReceiveFrom), Some(BufferGrowth::Bytes)),
+        (C::Net(NetOp::SendTo), None),
+        (
+            C::Clist(ClistOp::Reserve(columns.clone())),
+            Some(BufferGrowth::Columns),
+        ),
+        (
+            C::Clist(ClistOp::Append(columns.clone())),
+            Some(BufferGrowth::Columns),
+        ),
+        (C::Clist(ClistOp::Set(columns, 0)), None),
+    ] {
+        assert_eq!(operation.buffer_growth(), expected, "{operation:?}");
+    }
+}
+
 macro_rules! check_family {
     ($family:ident: $($variant:ident),+ $(,)?) => {{
         for operation in [$($family::$variant),+] {

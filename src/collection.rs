@@ -634,7 +634,27 @@ pub enum ReservedRow {
     Publish,
 }
 
+/// Existing buffer that this operation may grow (not element cleanup or scratch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BufferGrowth {
+    Bytes,
+    Columns,
+}
+
 impl CollectionOp {
+    /// List destinations are classified separately by `SelectedLists::destination`.
+    pub(crate) fn buffer_growth(&self) -> Option<BufferGrowth> {
+        match self {
+            Self::Bytes(op) if op.may_grow() => Some(BufferGrowth::Bytes),
+            // recvfrom reserves its sender-address buffer.
+            Self::Net(crate::net::NetOp::ReceiveFrom) => Some(BufferGrowth::Bytes),
+            Self::Clist(crate::clist::ClistOp::Append(_) | crate::clist::ClistOp::Reserve(_)) => {
+                Some(BufferGrowth::Columns)
+            }
+            _ => None,
+        }
+    }
+
     /// The `Bytes` method a cached byte access stands for: what it calls for
     /// an index outside the cached length, and what it becomes again when
     /// the loop turns out to change the buffer.
