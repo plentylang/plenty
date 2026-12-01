@@ -4,15 +4,15 @@
 //! Unix ABI bindings use libc (MIT OR Apache-2.0), already credited in
 //! scripts/release/third_party_notices.py.
 use super::Type;
-use crate::text_io::{self, Error, Kind};
+use crate::text_io;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
 mod native {
-    use super::*;
     use crate::memory::AllocError;
+    use crate::text_io::{Error, Kind};
     use std::os::fd::{FromRawFd, RawFd};
 
     pub(super) fn open(path: &[u8]) -> Result<std::fs::File, Error> {
@@ -201,6 +201,6 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
     )))]
     {
         let _ = (op, a, b, descriptor);
-        text_io::result(Err(Kind::Unsupported.into()))
+        text_io::result(Err(text_io::Kind::Unsupported.into()))
     }
 }

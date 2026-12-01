@@ -170,6 +170,7 @@ impl Storage {
         }
     }
     // The socket historically maps any Vec::try_reserve error to OutOfMemory.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     pub(in crate::aggregates) fn reserve_address(&mut self, size: usize) -> Result<(), AllocError> {
         match &mut self.bytes {
             Buffer::Ordinary(bytes) => bytes.try_reserve(size).map_err(|_| AllocError::OutOfMemory),

@@ -1,7 +1,7 @@
 //! Three inotify syscalls. File ownership, byte transport and readiness use
 //! existing runtime facilities; bounded batches and event decoding are Plenty.
 use super::Type;
-use crate::text_io::{self, Error, Kind};
+use crate::text_io::{self, Kind};
 
 #[cfg(all(
     target_os = "linux",
@@ -9,6 +9,7 @@ use crate::text_io::{self, Error, Kind};
 ))]
 mod native {
     use super::*;
+    use crate::text_io::Error;
     use crate::{files, memory::AllocError};
     use std::os::fd::FromRawFd;
 

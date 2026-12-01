@@ -95,7 +95,7 @@ fn read_name(file: &File) -> Result<Option<String>, Error> {
         }
         let length = buffer[2] as usize;
         if !(12..=size_of_val(&buffer)).contains(&status.information)
-            || length % 2 != 0
+            || !length.is_multiple_of(2)
             || length > status.information - 12
         {
             return Err(Kind::InvalidInput.into());
