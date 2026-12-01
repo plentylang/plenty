@@ -208,28 +208,29 @@ def bundle(path: &str) -> Option[str]:
 # NoTrustRoots.
 pub def system_roots() -> Result[TrustRoots, TlsError]:
     if const target.os == "windows":
-        return Ok(TrustRoots(opened(__tls_system_roots())?))
-    match bundle("/etc/ssl/certs/ca-certificates.crt"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/ssl/ca-bundle.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/ssl/cert.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    Err(TlsError.NoTrustRoots)
+        Ok(TrustRoots(opened(__tls_system_roots())?))
+    else:
+        match bundle("/etc/ssl/certs/ca-certificates.crt"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/ssl/ca-bundle.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/ssl/cert.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        Err(TlsError.NoTrustRoots)
 
 # Settings for client sessions. Outside actors, sessions share the immutable
 # parsed state. Actor sessions reconstruct it in their own heap.
