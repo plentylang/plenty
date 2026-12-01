@@ -193,8 +193,15 @@ fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, i64> {
 /// may hold some; none usable is `NO_ROOTS`.
 fn roots(pem: &[u8]) -> Result<u128, i64> {
     let mut store = RootCertStore::empty();
-    let (added, _) = store.add_parsable_certificates(certificates(pem)?);
-    if added == 0 {
+    store.add_parsable_certificates(certificates(pem)?);
+    own_roots(store)
+}
+
+#[cfg(windows)]
+mod windows_roots;
+
+fn own_roots(store: RootCertStore) -> Result<u128, i64> {
+    if store.is_empty() {
         return Err(NO_ROOTS);
     }
     create(Roots {
@@ -706,6 +713,10 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
             }
             493 => version(&connection(a)) as u128,
             494 => suite(&connection(a)) as u128,
+            #[cfg(windows)]
+            495 => opened(windows_roots::load().and_then(own_roots)),
+            #[cfg(not(windows))]
+            495 => opened(Err(NO_ROOTS)),
             _ => crate::fail("unknown tls operation"),
         }
     }

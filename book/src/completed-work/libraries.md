@@ -11,6 +11,10 @@ candidates; linked references define current behavior and platform limits.
 [`std.collections.Counter`](../design/stdlib/collections.md#counter) counts
 dictionary keys, supports signed adjustments, and reports the most or least common keys with ties in insertion order.
 
+## Windows TLS trust roots
+
+The manager can construct its HTTPS client from [Windows trust roots](../design/stdlib/tls.md#trust-roots-and-configuration) (issue #1035).
+
 ## Windows directory enumeration
 
 Windows x64 supports listing UTF-8 child names through an [open directory](../design/stdlib/fs/helpers.md). Each listing has its own cursor (issue #1035).

@@ -66,7 +66,7 @@ fn scratch_operand_contract_matches_typed_primitives() {
         Server, Feed, Take, Read, Write, State, Close, Builder, BuilderRoots,
         BuilderCertificate, BuilderProtocol, BuilderVersion, BuilderSuite,
         BuilderRevocations, Build, Protocol, ServerName, PeerCertificate,
-        Version, Suite);
+        Version, Suite, SystemRoots);
     check_family!(SqliteOp: Open, Message, Execute, Prepare, Changes, LastRowid,
         BusyTimeout, Close, Begin, Commit, Rollback, Step, Reset, ClearBindings,
         ParameterCount, ParameterIndex, BindNull, BindInteger, BindReal, BindText,

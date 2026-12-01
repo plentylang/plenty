@@ -422,6 +422,7 @@ fn unreached_tls_helpers_do_not_link_the_tls_stack() {
     assert!(symbols(&program("", "client_for(\"ca.pem\")?\n")) > 1);
 }
 
+#[cfg(not(windows))] // Native Windows qualification checks the certificate store.
 #[test]
 fn system_roots_read_the_platform_bundle() {
     let bundles = [

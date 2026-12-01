@@ -68,7 +68,7 @@ closing the TCP stream after a failed close-notify.
 | Function | Result | Contract |
 |---|---|---|
 | `roots_from_pem(pem: &strview)` | `Result[TrustRoots, TlsError]` | The `CERTIFICATE` blocks of `pem` as trust anchors |
-| `system_roots()` | `Result[TrustRoots, TlsError]` | The operating system's certificate bundle |
+| `system_roots()` | `Result[TrustRoots, TlsError]` | The operating system's trust anchors |
 | `client_config(roots: &TrustRoots)` | `Result[ClientConfig, TlsError]` | Client settings verifying servers against `roots` |
 | `server_config(chain_pem: &strview, key_pem: &strview)` | `Result[ServerConfig, TlsError]` | Server settings presenting `chain_pem`, leaf first, with its private key |
 
@@ -77,7 +77,9 @@ closing the TCP stream after a failed close-notify.
 anchor is skipped, since system bundles may hold some; when none is usable
 the result is `NoTrustRoots`. `TrustRoots.len()` counts the anchors kept.
 
-`system_roots` reads the first readable file of:
+On Windows, `system_roots()` reads the current user's logical ROOT store, which includes machine roots. It imports currently valid certificates eligible for every purpose and skips roots explicitly blocked in the user or machine Disallowed store. This snapshot can be used for both client and server configurations. Rustls verifies peers against the snapshot. Applications needing Windows chain policy or online revocation checks need a platform verifier. An empty usable store returns `NoTrustRoots`.
+
+On Unix, `system_roots` reads the first readable file of:
 
 1. `/etc/ssl/certs/ca-certificates.crt` (Debian, Ubuntu, Arch, Alpine)
 2. `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` (Fedora, RHEL)
@@ -453,10 +455,12 @@ certificates and application protocols.
   [actor TLS](actor-tls.md#memory) contains it by discarding the actor heap.
 - HTTPS in [`std.http`](http.md) is not built in; wrap a `TlsStream` with its
   framing.
-- One target, x86-64 Linux GNU.
+- Windows x64 supports trust-root loading and client configuration. Network handshakes require a supported TCP backend.
 
 
 ## Acknowledgements
+
+- Windows trust anchor discovery uses the operating system’s [Crypt32 certificate stores](https://learn.microsoft.com/en-us/windows/win32/seccrypto/system-store-locations).
 
 - Wraps [rustls](https://github.com/rustls/rustls) 0.23.46 with the [ring](https://github.com/briansmith/ring) 0.17.14 crypto provider and [rustls-webpki](https://github.com/rustls/webpki) 0.103.15, vendored in the runtime; see [Supply](#supply) for licences.
 - The CA bundle paths are drawn from the Linux list in Go's [`crypto/x509`](https://go.dev/src/crypto/x509/root_linux.go).

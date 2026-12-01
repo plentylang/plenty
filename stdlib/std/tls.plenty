@@ -3,6 +3,7 @@
 # runtime; a session there never touches a socket. This module moves
 # ciphertext between the session and the TCP stream, so the stream's deadlines
 # and cancellation bound every handshake and transfer.
+# Windows trust anchors are read through the Crypt32 system store API.
 # See book/src/design/stdlib/tls.md.
 import std.bytes
 from std.bytes import Bytes, BytesError
@@ -199,33 +200,37 @@ def bundle(path: &str) -> Option[str]:
         case Err(_):
             Nothing
 
-# The operating system's certificate bundle: the first readable file of
+# Windows snapshots currently valid, unrestricted roots from its system store.
+# Unix uses the first readable file of
 # /etc/ssl/certs/ca-certificates.crt (Debian, Ubuntu, Arch, Alpine),
 # /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem (Fedora, RHEL),
 # /etc/ssl/ca-bundle.pem (openSUSE) and /etc/ssl/cert.pem. None readable is
 # NoTrustRoots.
 pub def system_roots() -> Result[TrustRoots, TlsError]:
-    match bundle("/etc/ssl/certs/ca-certificates.crt"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/ssl/ca-bundle.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    match bundle("/etc/ssl/cert.pem"):
-        case Some(text):
-            return roots_from_pem(&text)
-        case Nothing:
-            pass
-    Err(TlsError.NoTrustRoots)
+    if const target.os == "windows":
+        Ok(TrustRoots(opened(__tls_system_roots())?))
+    else:
+        match bundle("/etc/ssl/certs/ca-certificates.crt"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/ssl/ca-bundle.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        match bundle("/etc/ssl/cert.pem"):
+            case Some(text):
+                return roots_from_pem(&text)
+            case Nothing:
+                pass
+        Err(TlsError.NoTrustRoots)
 
 # Settings for client sessions. Outside actors, sessions share the immutable
 # parsed state. Actor sessions reconstruct it in their own heap.

@@ -33,11 +33,13 @@ pub enum TlsOp {
     PeerCertificate,
     Version,
     Suite,
+    SystemRoots,
 }
 
 impl TlsOp {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "__tls_system_roots" => Self::SystemRoots,
             "__tls_roots" => Self::Roots,
             "__tls_roots_count" => Self::RootsCount,
             "__tls_client_config" => Self::ClientConfig,
@@ -75,6 +77,7 @@ impl TlsOp {
         let opened = || sum::result(handle(), Ty::I64);
         let range = || vec![handle(), handle(), Ty::I64, Ty::I64];
         match self {
+            Self::SystemRoots => (vec![], opened()),
             // PEM text.
             Self::Roots => (vec![crate::frontend::text_view()], opened()),
             Self::RootsCount | Self::State | Self::Close | Self::Version | Self::Suite => {
@@ -145,6 +148,7 @@ impl TlsOp {
         match self {
             Self::Client | Self::Server => Effect::Entropy,
             Self::Feed => Effect::Clock,
+            Self::SystemRoots => Effect::Environment,
             Self::Roots
             | Self::RootsCount
             | Self::ClientConfig

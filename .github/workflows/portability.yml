@@ -78,6 +78,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked --workspace --timings 2>&1 | tee artifacts/build.log
+      - name: Load Windows TLS trust roots with the built compiler
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked -p plenty-runtime --lib windows_anchor_snapshot_respects_trust_policy
+          "$CARGO_TARGET_DIR/debug/plenty.exe" --compile tests/native/windows-trust-roots.plenty -o artifacts/trust-probe.exe
+          ./artifacts/trust-probe.exe
       - name: Verify Windows root acquisition, canonicalization and held-directory ACLs
         if: runner.os == 'Windows'
         shell: pwsh
