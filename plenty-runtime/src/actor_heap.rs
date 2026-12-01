@@ -70,10 +70,6 @@ pub(crate) enum TrapKind {
     Other = 5,
 }
 
-/// `CREATE` failures.
-const BAD_LIMIT: i64 = -1;
-const TABLE_FULL: i64 = -2;
-const RESERVE_FAILED: i64 = -3;
 const UNSUPPORTED: i64 = -4;
 
 #[cfg(all(
@@ -116,6 +112,11 @@ mod native {
     use std::alloc::{GlobalAlloc, Layout};
     use std::cell::{Cell, UnsafeCell};
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+
+    /// Native `CREATE` failures.
+    pub(super) const BAD_LIMIT: i64 = -1;
+    const TABLE_FULL: i64 = -2;
+    const RESERVE_FAILED: i64 = -3;
 
     /// Virtual bytes reserved per heap; also the largest limit.
     pub(super) const SLOT_BYTES: usize = 1 << 26;
@@ -1471,7 +1472,7 @@ mod native {
         match op {
             CREATE | PREPARE => UNSUPPORTED,
             USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND => 0,
-            SWITCH => -1,
+            DISCARD | USED | SWITCH => -1,
             _ => -1,
         }
     }

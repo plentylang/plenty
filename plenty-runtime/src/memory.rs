@@ -111,15 +111,27 @@ pub(crate) fn queue_depth() -> usize {
 }
 
 /// The drop queue as it was before an actor handler ran.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[derive(Clone, Copy)]
 pub(crate) struct SavedQueue(Queue);
 
 /// After a contained trap, `std.actor` restores the queue, abandoning any
 /// entries the handler queued: they belong to the heap being discarded.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub(crate) fn save_queue() -> SavedQueue {
     SavedQueue(QUEUE.with(Cell::get))
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub(crate) fn restore_queue(saved: SavedQueue) {
     QUEUE.with(|q| q.set(saved.0));
 }

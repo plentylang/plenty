@@ -11,7 +11,6 @@
 //! Linux ABI bindings use the [libc crate](https://github.com/rust-lang/libc),
 //! licensed MIT OR Apache-2.0.
 use crate::aggregates::Type;
-use crate::files;
 use crate::text_io::Error;
 
 #[cfg(all(
@@ -20,6 +19,7 @@ use crate::text_io::Error;
 ))]
 mod native {
     use super::*;
+    use crate::files;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -145,7 +145,7 @@ pub(crate) fn listen(ty: &'static Type) -> Result<u128, Error> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     )))]
     {
-        let _ = (ty, files::adopt_socket);
+        let _ = ty;
         Err(crate::text_io::Kind::Unsupported.into())
     }
 }

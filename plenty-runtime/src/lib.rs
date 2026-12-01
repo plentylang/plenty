@@ -53,6 +53,7 @@ mod regex;
 mod render_buffer;
 mod serial_stack;
 mod signal_context;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod signals;
 #[cfg(all(
     target_os = "linux",

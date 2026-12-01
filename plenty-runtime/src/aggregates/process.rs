@@ -4,7 +4,7 @@
 //! `Command` builds its argument vector with the host allocator; that short
 //! transient and fixed pre-exec callbacks are outside Plenty's fallible accounting.
 use super::filesystem::{byte_list, contiguous};
-use super::{Collection, OwnedValue, Type, wrap};
+use super::{Collection, Type, wrap};
 use crate::text_io::{self, Error, Kind};
 
 #[cfg(all(
@@ -129,6 +129,7 @@ mod posix;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod native {
     use super::*;
+    use crate::aggregates::OwnedValue;
     use std::ffi::{CStr, OsStr};
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;

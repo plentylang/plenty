@@ -24,6 +24,7 @@ pub(crate) enum Wake {
     /// Already cancelled: the wait must not block.
     Cancelled,
     /// Readable once the token is cancelled. It lives as long as the token.
+    #[cfg(target_os = "linux")]
     Descriptor(i32),
     /// No descriptor could be created (for example at the descriptor limit);
     /// the wait must block for at most one bounded slice and recheck.
@@ -50,7 +51,7 @@ pub(crate) unsafe fn wake(pointer: u128) -> Wake {
         return Wake::Cancelled;
     }
     match guard.as_ref() {
-        Some(fd) => Wake::Descriptor(native::descriptor(fd)),
+        Some(fd) => native::wake(fd),
         None => Wake::Unavailable,
     }
 }
@@ -69,8 +70,8 @@ mod native {
 
     pub(super) type Event = OwnedFd;
 
-    pub(super) fn descriptor(fd: &Event) -> i32 {
-        std::os::fd::AsRawFd::as_raw_fd(fd)
+    pub(super) fn wake(fd: &Event) -> super::Wake {
+        super::Wake::Descriptor(std::os::fd::AsRawFd::as_raw_fd(fd))
     }
 
     pub(super) fn event() -> Option<OwnedFd> {
@@ -100,7 +101,7 @@ mod native {
         None
     }
 
-    pub(super) fn descriptor(event: &Event) -> i32 {
+    pub(super) fn wake(event: &Event) -> super::Wake {
         match *event {}
     }
 

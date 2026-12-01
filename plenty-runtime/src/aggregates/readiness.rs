@@ -9,7 +9,7 @@
 //! token's wake descriptor, then collects ready events without blocking.
 //! Deadlines, retries and event decoding are checked Plenty in std.ready.
 use super::Type;
-use crate::text_io::{self, Error, Kind};
+use crate::text_io::{self, Kind};
 
 /// Bytes per event in a selector's event buffer: the key as eight
 /// little-endian bytes, the readiness bits, then seven zero bytes.
@@ -20,6 +20,7 @@ mod native {
     use super::super::byte_storage::Storage;
     use super::*;
     use crate::control::{Wake, wake};
+    use crate::text_io::Error;
     use std::os::fd::{FromRawFd, OwnedFd};
 
     /// The longest a wait blocks when the token has no wake descriptor.

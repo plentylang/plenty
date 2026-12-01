@@ -117,6 +117,10 @@ pub(crate) fn adopt(file: std::fs::File, readable: bool, ty: &'static Type) -> R
 /// Wraps a socket, which reads and writes through one descriptor. A peer that
 /// has gone is an error value, as for a child's pipe. A failed owner
 /// allocation closes the socket.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 pub(crate) fn adopt_socket(file: std::fs::File, ty: &'static Type) -> Result<u128, Error> {
     let pointer = adopt(file, true, ty)?;
     // SAFETY: `adopt` initialized this owner and nothing else refers to it yet.
@@ -156,6 +160,7 @@ pub(crate) fn adopt_network(
 
 /// Wraps a regular file opened for reading and writing, such as an unnamed
 /// temporary file that is written and then read back.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) fn adopt_read_write(file: std::fs::File, ty: &'static Type) -> Result<u128, Error> {
     prepare_read_write(ty, || Ok(file))
 }

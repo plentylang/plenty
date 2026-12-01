@@ -171,7 +171,7 @@ fn start_lookup(host: &str) -> Result<NetworkFile, Error> {
         return Err(Kind::InvalidInput.into());
     }
     LOOKUPS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < 32).then_some(n + 1)
         })
         .map_err(|_| io::Error::from_raw_os_error(10035))?;
