@@ -6,6 +6,11 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Frequency counters
+
+[`std.collections.Counter`](../design/stdlib/collections.md#counter) counts
+dictionary keys, supports signed adjustments, and ranks ties in insertion order.
+
 ## Windows setup file operations
 
 Windows x64 supports [ordinary file streams](../design/stdlib/io.md) and [private, rooted file creation and publication](../design/stdlib/fs/helpers.md) for staging the manager and its compiler proxies (issue #1035).

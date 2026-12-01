@@ -1,11 +1,14 @@
-//! `std.collections` heaps, including heap drains as pipeline sources.
+//! `std.collections` frequency counters and heaps, including heap drains as pipeline sources.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-const HEADER: &str = "from std.collections import Heap, HeapBy, drain, drain_by\n";
+const HEADER: &str = "from std.collections import Counter, Heap, HeapBy, drain, drain_by\n";
 
 const DECLARATIONS: &str = r#"
+class Tag:
+    name: str
+
 class Guard:
     n: i64
     def __del__(self) -> ():
@@ -689,5 +692,49 @@ for n in [4, 2, 1, 3]?:
 print(str.repr(drain_by(heap).try_fold(0, below_three))?)?
 "#,
         "True True\ndrop 1\ndrop 2\ndrop 3\ndrop 4\nResult[i64, OverflowError[i64] | str].Err(\"too large\")",
+    );
+}
+
+#[test]
+fn counter_signed_counts_ranking_and_overflow() {
+    native(
+        r#"
+mut counts = Counter[i64]()?
+print(counts.is_empty(), counts.count(&7), len(counts))?
+counts.update(&[3, 5, 3, 5, 9]?)?
+counts.add(9, -1)?
+counts.add(4, -2)?
+print(counts.total()?, len(counts), counts.most_common()?)?
+print(counts.remove(&3), counts.remove(&3))?
+counts.add(3, 2)?
+print(counts.most_common(1)?, counts.most_common(0)?, counts.most_common(-1)?)?
+counts.add(7, i64.MAX)?
+print(counts.add(7).is_err(), counts.count(&7), counts.total().is_err())?
+print(counts.update(&[8, 7, 11]?).is_err(), counts.count(&8), counts.count(&11))?
+"#,
+        r#"
+True 0 0
+2 4 [(3, 2), (5, 2), (9, 0), (4, -2)]
+Option[i64].Some(2) Option[i64].Nothing
+[(5, 2)] [] []
+True 9223372036854775807 True
+True 1 0
+"#,
+    );
+}
+
+#[test]
+fn counter_borrows_keys_and_returns_owned_rankings() {
+    native(
+        r#"
+tags = [Tag("red"), Tag("blue"), Tag("red")]?
+mut counts = Counter[Tag]()?
+counts.update(&tags)?
+key = Tag("red")
+ranking = counts.most_common(1)?
+print(counts.count(&key), counts.remove(&key), counts.count(&key))?
+print(ranking, len(tags))?
+"#,
+        "2 Option[i64].Some(2) 0\n[(Tag(name=\"red\"), 2)] 3",
     );
 }

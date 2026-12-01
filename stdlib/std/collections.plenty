@@ -184,3 +184,54 @@ pub def drain_by[T, F: Callable[[&T, &T], bool]](heap: HeapBy[T, F]) -> Generato
                 yield value
             case Nothing:
                 return
+
+
+# Signed frequency counts modelled on Python collections.Counter.
+pub class Counter[K: KeyType]:
+    _counts: dict[K, i64]
+
+    pub def __init__(self) -> Result[(), AllocError]:
+        self._counts = dict[K, i64]()?
+        Ok(())
+
+    pub def add(self: &mut Counter[K], key: K, amount: i64 = 1) -> Result[(), AllocError | OverflowError[i64]]:
+        *self._counts.get_or_insert(key, 0)? += amount
+        Ok(())
+
+    pub def update(self: &mut Counter[K], keys: &[K]) -> Result[(), AllocError | OverflowError[i64]]:
+        for key in keys:
+            match self._counts.get_mut(key):
+                case Some(count):
+                    *count += 1
+                case Nothing:
+                    self._counts.insert(copy(key)?, 1)?
+        Ok(())
+
+    pub def count(self, key: &K) -> i64:
+        self._counts.get(key, 0)
+
+    pub def len(self) -> i64:
+        len(self._counts)
+
+    pub def is_empty(self) -> bool:
+        len(self._counts) == 0
+
+    pub def remove(self: &mut Counter[K], key: &K) -> Option[i64]:
+        self._counts.pop(key)
+
+    pub def total(self) -> Result[i64, OverflowError[i64]]:
+        mut sum = 0
+        for value in self._counts.values():
+            sum += *value
+        Ok(sum)
+
+    pub def most_common(self, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
+        mut rows: list[(K, i64)] = []?
+        if limit <= 0:
+            return Ok(rows)
+        for key, value in self._counts.items():
+            rows.append((copy(key)?, *value))?
+        rows.sort_stable_by_key(def(row: &(K, i64)) -> i64: row[1], descending=True)?
+        while len(rows) > limit:
+            drop(rows.pop())
+        Ok(rows)
