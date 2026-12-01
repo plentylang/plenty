@@ -131,8 +131,8 @@ with an annotation or a constructor such as `dict[str, i64]()?`.
 ## Count frequencies
 
 Use `Counter` from `std.collections` to count repeated values and find the
-most frequent ones. Here two colours tie for second place. Blue appears first
-in the input, so it gets the remaining place in the result.
+most and least frequent ones. Blue and green each have one vote. Blue appears
+first in the input, so it wins the tie in both rankings.
 
 ```plenty
 from std.collections import Counter, CounterAddError
@@ -143,11 +143,13 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | CounterAddE
     colours.update(&votes)?
     colours.add("red")?
     print(colours.most_common(2)?)?
+    print(colours.least_common(1)?)?
     print(colours.count(&"yellow"))?
     Ok(())
 ```
 ```output
 [("red", 2), ("blue", 1)]
+[("blue", 1)]
 0
 ```
 

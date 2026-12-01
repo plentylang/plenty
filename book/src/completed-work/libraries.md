@@ -9,7 +9,7 @@ candidates; linked references define current behavior and platform limits.
 ## Frequency counters
 
 [`std.collections.Counter`](../design/stdlib/collections.md#counter) counts
-dictionary keys, supports signed adjustments, and ranks ties in insertion order.
+dictionary keys, supports signed adjustments, and reports the most or least common keys with ties in insertion order.
 
 ## Windows setup file operations
 

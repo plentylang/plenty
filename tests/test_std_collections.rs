@@ -725,6 +725,26 @@ True 1 0
 }
 
 #[test]
+fn counter_least_common_orders_signed_counts_and_keeps_first_seen_ties() {
+    native(
+        r#"
+mut counts = Counter[str]()?
+print(counts.least_common()?)?
+counts.update(&["red", "blue", "green", "red"]?)?
+counts.add("zero", 0).unwrap()
+counts.add("debt", i64.MIN).unwrap()
+print(counts.least_common()?)?
+print(counts.least_common(3)?, counts.least_common(0)?, counts.least_common(-1)?)?
+"#,
+        r#"
+[]
+[("debt", -9223372036854775808), ("zero", 0), ("blue", 1), ("green", 1), ("red", 2)]
+[("debt", -9223372036854775808), ("zero", 0), ("blue", 1)] [] []
+"#,
+    );
+}
+
+#[test]
 fn counter_borrows_keys_and_returns_owned_rankings() {
     native(
         r#"
@@ -782,7 +802,11 @@ match result:
 
 #[test]
 fn counter_copying_operations_reject_cleanup_keys() {
-    for call in ["counts.update(&keys)", "counts.most_common(1)"] {
+    for call in [
+        "counts.update(&keys)",
+        "counts.most_common(1)",
+        "counts.least_common(1)",
+    ] {
         let diagnostic = rejected(&format!(
             "mut counts = Counter[Guard]()?\nkeys = [Guard(1)]?\ndrop({call})"
         ));

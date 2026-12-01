@@ -15,7 +15,11 @@ counter owns its keys and stores a signed `i64` count for each. A lookup of an a
 | `len(counter)`, `is_empty()` | Count stored keys or test whether there are any. Zero and negative counts remain stored. |
 | `remove(&key)` | Remove the entry and return its count as `Option[i64]`. Reinsertion gives the key a new insertion position. |
 | `total()?` | Sum signed counts in insertion order. A running sum outside the `i64` range returns `OverflowError[i64]`. |
-| `most_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in descending count order. Ties keep insertion order. A nonpositive limit gives an empty list. |
+| `most_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in descending count order. |
+| `least_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in ascending count order. |
+
+Both rankings include zero and negative counts, preserve insertion order among
+ties and return an empty list for a nonpositive limit.
 
 `add` returns `Result[(), CounterAddError[K]]`. Match
 `CounterAddError.Allocation(key, cause)` to recover the key and its
@@ -24,10 +28,10 @@ its `OverflowError[i64]`. A successful adjustment of an existing entry
 drops the incoming key.
 
 Construction and ranking can return `AllocError`. Bulk updates can return
-`AllocError` or `OverflowError[i64]`. Both `update` and `most_common` require
+`AllocError` or `OverflowError[i64]`. `update`, `most_common` and `least_common` require
 keys that Plenty can explicitly copy. A key with custom cleanup, including
 a nested field with custom cleanup, supports `add`, lookup, removal and totals.
-The compiler rejects `update` and `most_common` for that key type even on an
+The compiler rejects all three operations for that key type even on an
 empty input. See [dictionary key rules](../facilities/01-builtins/collections.md).
 
 For a positive limit,

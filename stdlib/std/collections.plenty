@@ -245,12 +245,18 @@ pub class Counter[K: KeyType]:
         Ok(sum)
 
     pub def most_common(self, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
+        self.ranked(limit, descending=True)
+
+    pub def least_common(self, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
+        self.ranked(limit, descending=False)
+
+    def ranked(self, limit: i64, descending: bool) -> Result[list[(K, i64)], AllocError]:
         mut rows: list[(K, i64)] = []?
         if limit <= 0:
             return Ok(rows)
         for key, value in self._counts.items():
             rows.append((copy(key)?, *value))?
-        rows.sort_stable_by_key(def(row: &(K, i64)) -> i64: row[1], descending=True)?
+        rows.sort_stable_by_key(def(row: &(K, i64)) -> i64: row[1], descending=descending)?
         while len(rows) > limit:
             drop(rows.pop())
         Ok(rows)
