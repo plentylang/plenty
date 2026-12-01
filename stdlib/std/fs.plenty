@@ -147,6 +147,11 @@ def push_name(names: &mut list[Path], name: list[u8]) -> Result[(), IoError]:
         return Err(IoError.InvalidInput)
     io_alloc(names.append(from_bytes(name)))
 
+if const target.os == "windows":
+    const directory_exists: i32 = 183i32
+else:
+    const directory_exists: i32 = 17i32
+
 # Open first: an existing directory needs no write permission on its parent.
 # EEXIST after ENOENT is a concurrent creator; the reopen then decides whether
 # what it made is a directory.
@@ -162,11 +167,7 @@ def open_or_create_dir(parent: &Root, name: &Path, unix_mode: u32) -> Result[Roo
         case Ok(_):
             pass
         case Err(IoError.System(code)):
-            if const target.os == "windows":
-                exists = 183i32
-            else:
-                exists = 17i32
-            if code != exists:
+            if code != directory_exists:
                 return Err(IoError.System(code))
         case Err(error):
             return Err(error)
@@ -344,7 +345,7 @@ pub def temporary_dir(parent: &Root, prefix: &Path, attempts: Positive[i64] __ma
             case Err(error):
                 match error:
                     case FsError.Io(IoError.System(code)):
-                        if code != 17i32:
+                        if code != directory_exists:
                             return Err(FsError.Io(IoError.System(code)))
                     case _:
                         return Err(error)
@@ -598,8 +599,13 @@ def delete_directory_contents(parent: &Root, name: &Path, child: &Root, budget: 
                         case Err(error):
                             match error:
                                 case IoError.System(code):
-                                    if code != 20i32 and code != 40i32:
-                                        return Err(FsError.Io(IoError.System(code)))
+                                    if const target.os == "windows":
+                                        # A regular file opened with FILE_DIRECTORY_FILE.
+                                        if code != 267i32:
+                                            return Err(FsError.Io(IoError.System(code)))
+                                    else:
+                                        if code != 20i32 and code != 40i32:
+                                            return Err(FsError.Io(IoError.System(code)))
                                 case _:
                                     return Err(FsError.Io(error))
                             budget.step()?

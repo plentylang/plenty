@@ -31,6 +31,12 @@ unsafe extern "system" {
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetFileInformationByHandleEx(
+        handle: *mut c_void,
+        class: i32,
+        info: *mut c_void,
+        size: u32,
+    ) -> i32;
     fn GetFinalPathNameByHandleW(
         handle: *mut c_void,
         buffer: *mut u16,
@@ -380,6 +386,7 @@ pub(super) enum Child {
     ReadFile,
     Lock,
     RemoveFile,
+    RemoveDir,
     Move,
 }
 
@@ -433,6 +440,7 @@ pub(super) fn open_child(
         Child::CreateFile(_) | Child::Lock => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
         Child::ReadFile => (0x80000000, 0x40),
         Child::RemoveFile => (0x10000, 0x40), // DELETE, non-directory
+        Child::RemoveDir => (0x10080, 1),     // DELETE | FILE_READ_ATTRIBUTES, directory
         Child::Move => (0x10000, 0),          // DELETE, either file or directory
     };
     let attributes = ObjectAttributes {
@@ -496,7 +504,7 @@ pub(super) fn open_child(
     };
     if matches!(
         operation,
-        Child::Directory(None) | Child::ReadFile | Child::Lock
+        Child::Directory(None) | Child::ReadFile | Child::Lock | Child::RemoveDir
     ) && child.metadata()?.file_attributes() & 0x400 != 0
     {
         return Err(Kind::InvalidInput.into());
@@ -537,6 +545,45 @@ fn set_information(file: &fs::File, class: u32, data: &mut [u8]) -> Result<(), E
         );
     }
     Ok(())
+}
+
+#[repr(C)]
+#[derive(Default, Eq, PartialEq)]
+struct FileIdInfo {
+    volume: u64,
+    id: [u8; 16],
+}
+
+fn directory_id(file: &fs::File) -> Result<FileIdInfo, Error> {
+    let mut info = FileIdInfo::default();
+    // FileIdInfo (18) identifies the open object by volume and 128-bit file ID.
+    // SAFETY: this live, aligned output is exactly the required structure size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            18,
+            ptr::from_mut(&mut info).cast(),
+            size_of::<FileIdInfo>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(info)
+}
+
+pub(super) fn same_directory(
+    held: &fs::File,
+    parent: &fs::File,
+    name: &[u8],
+) -> Result<bool, Error> {
+    let current = open_child(parent, name, Child::Directory(None))?;
+    Ok(directory_id(held)? == directory_id(&current)?)
+}
+
+pub(super) fn remove_dir(parent: &fs::File, bytes: &[u8]) -> Result<(), Error> {
+    let child = open_child(parent, bytes, Child::RemoveDir)?;
+    set_information(&child, 13, &mut [1])
 }
 
 pub(super) fn remove_file(parent: &fs::File, bytes: &[u8]) -> Result<(), Error> {

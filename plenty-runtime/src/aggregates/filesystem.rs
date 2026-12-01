@@ -1078,7 +1078,7 @@ pub(super) unsafe fn rooted_call(
         return text_io::result(owner.held().and_then(windows_names::open));
     }
     #[cfg(all(windows, target_pointer_width = "64"))]
-    if matches!(op, 261..=264 | 266 | 610) {
+    if matches!(op, 261..=266 | 272 | 610) {
         use windows::Child;
         // SAFETY: codegen supplies a live parent and byte list. Only child
         // opens return File owners. Move takes a second borrowed byte list.
@@ -1099,6 +1099,12 @@ pub(super) unsafe fn rooted_call(
                     263 => windows::open_child(parent, &name, Child::Directory(Some(c as u32)))
                         .map(|_| 0),
                     264 => windows::remove_file(parent, &name).map(|()| 0),
+                    265 => windows::remove_dir(parent, &name).map(|()| 0),
+                    272 => {
+                        crate::files::prepare(true, (&*descriptor).variants[0].fields[0], || {
+                            windows::open_child(parent, &name, Child::Directory(Some(0o700)))
+                        })
+                    }
                     266 => windows::move_child(parent, &name, &contiguous(c)?).map(|()| 0),
                     610 => crate::files::prepare_read_write(
                         (&*descriptor).variants[0].fields[0],
@@ -1106,6 +1112,25 @@ pub(super) unsafe fn rooted_call(
                     ),
                     _ => unreachable!(),
                 }
+            })()
+        });
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if matches!(op, 270 | 271) {
+        // SAFETY: both operations borrow live directory handles. SameDir also
+        // borrows the parent and a leaf name; DuplicateRoot returns a new owner.
+        return text_io::result(unsafe {
+            (|| {
+                let held = (&*(a as *const crate::files::File)).held()?;
+                if op == 270 {
+                    let parent = (&*(b as *const crate::files::File)).held()?;
+                    return Ok(windows::same_directory(held, parent, &contiguous(c)?)? as u128);
+                }
+                crate::files::adopt(
+                    held.try_clone()?,
+                    true,
+                    (&*descriptor).variants[0].fields[0],
+                )
             })()
         });
     }
