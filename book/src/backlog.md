@@ -502,7 +502,7 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
-Windows manager qualification still needs filesystem traversal after [path joining](completed-work/libraries.md#windows-path-joining), child lock lifetime after [shared and exclusive acquisition](completed-work/libraries.md#windows-manager-lockfiles), confined ZIP installation after [setup file operations](completed-work/libraries.md#windows-setup-file-operations), and compiler dispatch after [environment lookup](completed-work/libraries.md#single-variable-environment-lookup-on-windows) (issue #1035).
+Windows manager qualification still needs toolchain state recovery after [directory enumeration](completed-work/libraries.md#windows-directory-enumeration), child lock lifetime after [shared and exclusive acquisition](completed-work/libraries.md#windows-manager-lockfiles), confined ZIP installation after [setup file operations](completed-work/libraries.md#windows-setup-file-operations), and compiler dispatch after [environment lookup](completed-work/libraries.md#single-variable-environment-lookup-on-windows) (issue #1035).
 
 Manager qualification still needs a native live update and default-proxy compile using the [outbound TCP backend](completed-work/libraries.md#outbound-tcp-for-macos-manager-downloads) (issue #1041). Project pin lookup uses the [working-directory implementation](design/stdlib/env.md) from issue #1040. [Archive staging and enumeration](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) track the filesystem portion (issue #1036). [Named file publication](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) supports setup in the private manager directory.
 

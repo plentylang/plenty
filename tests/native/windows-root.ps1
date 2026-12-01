@@ -11,6 +11,7 @@ try {
     New-Item -ItemType Junction -Path junction -Target (Join-Path $scratch home) | Out-Null
     New-Item -ItemType Directory outside | Out-Null
     New-Item -ItemType Junction -Path 'home/escape' -Target (Join-Path $scratch outside) | Out-Null
+    Set-Content -LiteralPath 'home/entry 🪟' -Value retained
     Set-Content -LiteralPath file -Value retained
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $scratch 'probe.exe'))
     $info.WorkingDirectory = $scratch

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows directory enumeration
+
+Windows x64 supports listing UTF-8 child names through an [open directory](../design/stdlib/fs/helpers.md). Each listing has its own cursor (issue #1035).
+
 ## Windows manager lockfiles
 
 Windows x64 supports [shared and exclusive lock acquisition and close](../design/stdlib/fs/lock.md) for private manager lockfiles (issue #1035).

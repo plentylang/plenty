@@ -1,6 +1,26 @@
 import std.fs as fs
 import std.path as path
 
+def check_names(names: &mut fs.Names) -> Result[(), IoError]:
+    mut link = False
+    mut unicode = False
+    while True:
+        match names.next()?:
+            case Some(name):
+                text = name.to_text()?
+                if text == "escape" and not link:
+                    link = True
+                elif text == "entry 🪟" and not unicode:
+                    unicode = True
+                else:
+                    return Err(IoError.InvalidInput)
+            case Nothing:
+                break
+    names.close()?
+    if not link or not unicode or names.next()?.is_some():
+        return Err(IoError.InvalidInput)
+    Ok(())
+
 def main() -> Result[(), IoError]:
     home = path.from_text("home")?
     link = path.from_text("junction")?
@@ -15,12 +35,19 @@ def main() -> Result[(), IoError]:
         return Err(IoError.InvalidInput)
     if fs.canonicalize(&path.from_text("missing")?).is_ok():
         return Err(IoError.InvalidInput)
+    mut before = held.names()?
     print("ready")?
     # The parent publishes this file after renaming the directory and replacing it.
     marker = path.from_text("renamed")?
     for _ in range(1000000):
         match fs.canonicalize(&marker):
             case Ok(_):
+                mut after = held.names()?
+                check_names(&mut before)?
+                check_names(&mut after)?
+                mut empty = fs.root(&home)?.names()?
+                if empty.next()?.is_some():
+                    return Err(IoError.InvalidInput)
                 held.set_unix_mode(0o700u32)?
                 drop(held.create_dirs(&path.from_text("locks\\nested")?)?)
                 drop(held.create_dirs(&path.from_text("locks/nested")?)?)

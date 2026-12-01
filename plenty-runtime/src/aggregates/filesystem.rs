@@ -53,6 +53,8 @@ mod posix;
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod windows;
 #[cfg(all(windows, target_pointer_width = "64"))]
+mod windows_names;
+#[cfg(all(windows, target_pointer_width = "64"))]
 pub(super) use windows::open_lock;
 
 #[cfg(all(
@@ -1008,6 +1010,15 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
             })()
         });
     }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if matches!(op, 151..=154) {
+        let result = unsafe { windows_names::call(op, a, descriptor) };
+        return if op == 153 {
+            result.expect("infallible directory observation")
+        } else {
+            text_io::result(result)
+        };
+    }
     if op == 634 {
         #[cfg(all(windows, target_pointer_width = "64"))]
         // SAFETY: the compiler supplies a live list[u8] and a u32 mode.
@@ -1061,6 +1072,11 @@ pub(super) unsafe fn rooted_call(
     c: u128,
     descriptor: *const Type,
 ) -> u128 {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 267 {
+        let owner = unsafe { &*(a as *const crate::files::File) };
+        return text_io::result(owner.held().and_then(windows_names::open));
+    }
     #[cfg(all(windows, target_pointer_width = "64"))]
     if matches!(op, 261..=264 | 266 | 610) {
         use windows::Child;

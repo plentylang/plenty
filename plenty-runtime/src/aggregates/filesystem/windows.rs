@@ -351,9 +351,9 @@ struct ObjectAttributes {
     security_qos: *mut c_void,
 }
 #[repr(C)]
-struct IoStatusBlock {
-    status_or_pointer: usize,
-    information: usize,
+pub(super) struct IoStatusBlock {
+    pub(super) status_or_pointer: usize,
+    pub(super) information: usize,
 }
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -370,7 +370,7 @@ unsafe extern "system" {
         ea_buffer: *const c_void,
         ea_length: u32,
     ) -> i32;
-    fn RtlNtStatusToDosError(status: i32) -> u32;
+    pub(super) fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
 pub(super) enum Child {

@@ -11,7 +11,7 @@ On Windows x64, `Root.open_dir`, `Root.create_dir` and `Root.create_dirs` use th
 
 On Windows x64, `fs.root` opens an existing directory and rejects final reparse points, including junctions. `Root.set_unix_mode(0o700u32)` applies the same protected owner ACL as [private directory creation](creation.md#windows-x64) to the held object, even after a rename. Other directory modes and permission changes on regular files return `IoError.Unsupported`.
 
-Windows x64 also supports opening a regular child with `Root.read_file`, creating it exclusively with `Root.create_file` (mode 0600), removing a file, and moving a single child within the held root. A move fails when the destination exists. New files receive a protected owner-only ACL at creation.
+Windows x64 also supports opening a regular child with `Root.read_file`, creating it exclusively with `Root.create_file` (mode 0600), removing a file, and moving a single child within the held root. A move fails when the destination exists. Each call to `Root.names()` opens an independent directory stream that continues to list the held directory after a rename. Names must be representable as UTF-8. New files receive a protected owner-only ACL at creation.
 
 On 64-bit Linux and macOS, `fs.root`, `Root.open_dir` and `Root.read_file` open directories and regular files with these checks. Both platforms also support exclusive file and directory creation, permission changes, removal, same-directory moves and directory enumeration. Each call to `Root.names()` opens an independent stream.
 
