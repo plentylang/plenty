@@ -122,6 +122,10 @@ pub(super) fn load() -> Result<RootCertStore, i64> {
         Store::disallowed(CURRENT_USER)?,
         Store::disallowed(LOCAL_MACHINE)?,
     ];
+    snapshot(&roots, &blocked)
+}
+
+fn snapshot(roots: &Store, blocked: &[Option<Store>]) -> Result<RootCertStore, i64> {
     let mut store = RootCertStore::empty();
     let mut cursor = Cursor(ptr::null());
     loop {
@@ -152,5 +156,64 @@ pub(super) fn load() -> Result<RootCertStore, i64> {
             let der = unsafe { slice::from_raw_parts(cert.encoded, cert.length as usize) };
             let _ = store.add(CertificateDer::from(der));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::pem::PemObject;
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CertAddEncodedCertificateToStore(
+            store: *mut c_void,
+            encoding: u32,
+            der: *const u8,
+            len: u32,
+            disposition: u32,
+            cert: *mut *const Certificate,
+        ) -> i32;
+    }
+
+    fn memory_store(fixtures: &[&[u8]]) -> Store {
+        // CERT_STORE_PROV_MEMORY, CERT_STORE_CREATE_NEW_FLAG. Isolated stores
+        // exercise real Crypt32 policy without altering the machine's trust.
+        let handle = unsafe { CertOpenStore(2 as _, 0, 0, 0x2000, ptr::null()) };
+        assert!(!handle.is_null());
+        let store = Store(handle);
+        for fixture in fixtures {
+            let der = CertificateDer::from_pem_slice(fixture).unwrap();
+            assert_ne!(
+                unsafe {
+                    CertAddEncodedCertificateToStore(
+                        store.0,
+                        1,
+                        der.as_ptr(),
+                        der.len() as u32,
+                        4,
+                        ptr::null_mut(),
+                    )
+                },
+                0
+            );
+        }
+        store
+    }
+
+    #[test]
+    fn windows_anchor_snapshot_respects_trust_policy() {
+        let trusted = include_bytes!("../../../../tests/fixtures/tls/ca.pem");
+        let denied = include_bytes!("../../../../tests/fixtures/tls/other-ca.pem");
+        let server_only = include_bytes!("../../../../tests/fixtures/tls/leaf.pem");
+        let expired = include_bytes!("../../../../tests/fixtures/tls/expired.pem");
+        let roots = memory_store(&[trusted, denied, server_only, expired]);
+        let blocked = memory_store(&[denied]);
+        let snapshot = snapshot(&roots, &[None, Some(blocked)]).unwrap();
+        let mut expected = RootCertStore::empty();
+        expected
+            .add(CertificateDer::from_pem_slice(trusted).unwrap())
+            .unwrap();
+        assert_eq!(snapshot.roots, expected.roots);
     }
 }
