@@ -125,6 +125,37 @@ pub(super) fn load() -> Result<RootCertStore, i64> {
     snapshot(&roots, &blocked)
 }
 
+const SERVER_AUTH: &CStr = c"1.3.6.1.5.5.7.3.1";
+const CLIENT_AUTH: &CStr = c"1.3.6.1.5.5.7.3.2";
+
+fn allows_tls_peers(cert: *const Certificate) -> bool {
+    let mut count = 0;
+    let mut bytes = 0;
+    if unsafe { CertGetValidUsages(1, &cert, &mut count, ptr::null_mut(), &mut bytes) } == 0 {
+        return false;
+    }
+    if count == -1 {
+        return true;
+    }
+    if count < 2 || bytes == 0 {
+        return false;
+    }
+    // Crypt32 writes an aligned pointer array followed by its NUL-terminated OIDs.
+    let mut buffer = vec![ptr::null_mut(); (bytes as usize).div_ceil(size_of::<*mut c_char>())];
+    if unsafe { CertGetValidUsages(1, &cert, &mut count, buffer.as_mut_ptr(), &mut bytes) } == 0 {
+        return false;
+    }
+    let Some(oids) = buffer.get(..count as usize) else {
+        return false;
+    };
+    // A snapshot can verify either kind of TLS peer, so both usages are required.
+    let permits = |usage: &CStr| {
+        oids.iter()
+            .any(|&oid| !oid.is_null() && unsafe { CStr::from_ptr(oid) } == usage)
+    };
+    permits(SERVER_AUTH) && permits(CLIENT_AUTH)
+}
+
 fn snapshot(roots: &Store, blocked: &[Option<Store>]) -> Result<RootCertStore, i64> {
     let mut store = RootCertStore::empty();
     let mut cursor = Cursor(ptr::null());
@@ -137,12 +168,7 @@ fn snapshot(roots: &Store, blocked: &[Option<Store>]) -> Result<RootCertStore, i
                 _ => Err(NO_ROOTS),
             };
         };
-        let mut uses = 0;
-        let mut size = 0;
-        // A TrustRoots value can verify both servers and clients. Importing
-        // a purpose-restricted anchor would discard its Windows store policy.
-        if unsafe { CertGetValidUsages(1, &cursor.0, &mut uses, ptr::null_mut(), &mut size) } == 0
-            || uses != -1
+        if !allows_tls_peers(cursor.0)
             || unsafe { CertVerifyTimeValidity(ptr::null(), cert.info) } != 0
         {
             continue;
@@ -199,6 +225,45 @@ mod tests {
             );
         }
         store
+    }
+
+    #[repr(C)]
+    struct EnhancedKeyUsage {
+        count: u32,
+        oids: *mut *mut c_char,
+    }
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CertSetEnhancedKeyUsage(cert: *const Certificate, usage: *const EnhancedKeyUsage)
+        -> i32;
+    }
+
+    #[test]
+    fn windows_anchor_snapshot_requires_both_tls_usages() {
+        let trusted = include_bytes!("../../../../tests/fixtures/tls/ca.pem");
+        let roots = memory_store(&[trusted]);
+        let cert = Cursor(unsafe { CertEnumCertificatesInStore(roots.0, ptr::null()) });
+        assert!(!cert.0.is_null());
+        for (purposes, accepted) in [
+            (vec![CLIENT_AUTH, SERVER_AUTH], true),
+            (vec![SERVER_AUTH], false),
+            (vec![CLIENT_AUTH], false),
+            (vec![SERVER_AUTH, c"1.3.6.1.5.5.7.3.3"], false),
+            (vec![], false),
+        ] {
+            let mut oids: Vec<_> = purposes.iter().map(|oid| oid.as_ptr().cast_mut()).collect();
+            let usage = EnhancedKeyUsage {
+                count: oids.len() as u32,
+                oids: oids.as_mut_ptr(),
+            };
+            assert_ne!(unsafe { CertSetEnhancedKeyUsage(cert.0, &usage) }, 0);
+            assert_eq!(
+                snapshot(&roots, &[]).unwrap().len(),
+                usize::from(accepted),
+                "{purposes:?}"
+            );
+        }
     }
 
     #[test]

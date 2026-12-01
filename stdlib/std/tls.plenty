@@ -200,7 +200,7 @@ def bundle(path: &str) -> Option[str]:
         case Err(_):
             Nothing
 
-# Windows snapshots currently valid, unrestricted roots from its system store.
+# Windows snapshots currently valid roots eligible for both TLS client and server authentication from its system store.
 # Unix uses the first readable file of
 # /etc/ssl/certs/ca-certificates.crt (Debian, Ubuntu, Arch, Alpine),
 # /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem (Fedora, RHEL),

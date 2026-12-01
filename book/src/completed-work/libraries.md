@@ -17,7 +17,7 @@ The manager can [resolve release hostnames and open outbound TCP connections](..
 
 ## Windows TLS trust roots
 
-The manager can construct its HTTPS client from [Windows trust roots](../design/stdlib/tls.md#trust-roots-and-configuration) (issue #1035).
+The manager can construct its HTTPS client from [Windows trust roots](../design/stdlib/tls.md#trust-roots-and-configuration) (issue #1035). The snapshot accepts roots whose effective Windows usages explicitly permit both TLS client and server authentication.
 
 ## Windows directory enumeration
 
