@@ -8,7 +8,7 @@ candidates; linked references define current behavior and platform limits.
 
 ## Windows setup file operations
 
-The compiler now uses the Windows x64 C return convention for byte views and other two-word native helper results (issue #1042).
+The compiler now uses the Windows x64 C return convention for byte views and other two-word native helper results (issue #1042). The native Windows runner verified fresh manager setup, executable hashes and partial-install recovery with this fix.
 Windows x64 supports [ordinary file streams](../design/stdlib/io.md) and [private, rooted file creation and publication](../design/stdlib/fs/helpers.md) for staging the manager and its compiler proxies (issue #1035).
 
 ## Windows path joining
