@@ -38,4 +38,5 @@ including the invocation name at index zero. Each call produces an independent
 list with fallible text construction. Invalid UTF-8 is rejected rather than
 replaced or escaped; failed construction releases partial output. OS argument
 storage is only borrowed during construction.
+Standalone Windows executables read Unicode arguments from the wide C runtime argument vector.
 Use [args_bytes](bytes-paths.md) for lossless Unix arguments and paths.

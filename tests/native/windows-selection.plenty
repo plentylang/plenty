@@ -1,0 +1,17 @@
+import std.env as env
+
+def main() -> Result[(), IoError]:
+    cwd = env.current_dir()?
+    expected = env.get("PLENTY_TEST_CWD")?.ok_or(IoError.InvalidInput)?
+    if cwd.to_text()? != expected:
+        return Err(IoError.InvalidInput)
+    text = args()?
+    raw = args_bytes()?
+    if len(text) != 4 or len(raw) != len(text) or not text[0].endswith("probe 🪟.exe"):
+        return Err(IoError.InvalidInput)
+    if text[1] != "" or text[2] != "argument 🪟" or text[3] != "a\"b":
+        return Err(IoError.InvalidInput)
+    for i in range(len(text)):
+        if decode_utf8(raw[i])? != text[i]:
+            return Err(IoError.InvalidInput)
+    Ok(())

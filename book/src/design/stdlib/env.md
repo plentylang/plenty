@@ -27,7 +27,7 @@ mode: development
 True
 ```
 
-On 64-bit Windows, single-variable lookup accepts UTF-8 names and returns UTF-8 values using the Unicode Windows environment API. Invalid UTF-8 names and values containing unpaired UTF-16 surrogates return `IoError.Data(DataError.InvalidUtf8)`.
+On 64-bit Windows, single-variable lookup accepts UTF-8 names and returns UTF-8 values using the Unicode Windows environment API. `current_dir()` reads the absolute Unicode working directory and returns its UTF-8 path. Invalid UTF-8 names and values or paths containing unpaired UTF-16 surrogates return `IoError.Data(DataError.InvalidUtf8)`.
 
 ## Variables
 
@@ -72,8 +72,7 @@ options are [`std.cli`](cli.md).
 | `current_dir()` | `Result[Path, IoError]` | The absolute working directory |
 | `set_current_dir(path: &Path)` | `Result[(), IoError]` | Change it for the whole process |
 
-Both use [`std.path.Path`](path.md), so a directory name that is not UTF-8
-round-trips. `current_dir` fails with the system error when the directory has
+Both use [`std.path.Path`](path.md). Unix working-directory paths preserve arbitrary non-NUL bytes. `current_dir` fails with the system error when the directory has
 been removed. `set_current_dir` reports a missing directory as
 `IoError.System(2)` and leaves the working directory unchanged.
 `current_dir()` grows a fallible native buffer and reports allocation failure
@@ -88,7 +87,7 @@ it (see [native effects](../facilities/03-concurrency/effects.md)).
 
 ## Limits
 
-- Environment snapshots and working-directory operations require 64-bit Linux.
+- Environment snapshots and changing the working directory are supported on 64-bit Linux.
 - No mutation of the program's own environment.
 - No executable-path lookup. The home and XDG base directories are
   [`std.fs.dirs`](fs/dirs.md); temporary-directory selection is

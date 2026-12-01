@@ -13,26 +13,117 @@ pub(crate) unsafe fn set_arguments(argc: i32, argv: *const *const u8) {
     ARG_COUNT.store(argc.max(0) as usize, Ordering::Release);
 }
 
-pub(crate) unsafe fn arguments(ty: &'static crate::aggregates::Type) -> Result<u128, Error> {
-    // SAFETY: startup publishes immutable process-lifetime arguments.
-    unsafe {
-        crate::aggregates::try_text_list(
-            argument_bytes()
-                .map(|bytes| std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)),
-            ty,
-        )
+// The ordinary Windows application has a narrow CRT main. Ask the same CRT
+// for its wide, unexpanded argv so quoting and empty arguments retain their
+// native meaning. Custom executable entry points still own their supplied argv.
+#[cfg(all(
+    target_env = "msvc",
+    plenty_runtime_embedded,
+    not(feature = "executable")
+))]
+mod windows_arguments {
+    use super::*;
+    use std::sync::OnceLock;
+
+    unsafe extern "C" {
+        fn _configure_wide_argv(mode: i32) -> i32;
+        fn __p___argc() -> *const i32;
+        fn __p___wargv() -> *const *const *const u16;
+    }
+
+    pub(super) fn snapshot() -> Result<Vec<String>, Error> {
+        static CONFIGURED: OnceLock<i32> = OnceLock::new();
+        // UCRT owns this immutable, process-lifetime argv after initialization.
+        if *CONFIGURED.get_or_init(|| unsafe { _configure_wide_argv(1) }) != 0 {
+            return Err(AllocError::OutOfMemory.into());
+        }
+        let count = unsafe { *__p___argc() } as usize;
+        let argv = unsafe { *__p___wargv() };
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(count)
+            .map_err(|_| AllocError::OutOfMemory)?;
+        for index in 0..count {
+            let start = unsafe { *argv.add(index) };
+            let mut len = 0;
+            while unsafe { *start.add(len) } != 0 {
+                len += 1;
+            }
+            result.push(wide_text(unsafe {
+                std::slice::from_raw_parts(start, len)
+            })?);
+        }
+        Ok(result)
     }
 }
 
-pub(crate) unsafe fn argument_bytes() -> impl ExactSizeIterator<Item = &'static [u8]> {
-    let count = ARG_COUNT.load(Ordering::Acquire);
-    let vector = ARG_VECTOR.load(Ordering::Relaxed);
-    // SAFETY: startup publishes argc pointers to immutable process-lifetime
-    // NUL-terminated arguments before any Plenty code can request a snapshot.
-    unsafe {
-        (0..count)
-            .map(move |index| std::ffi::CStr::from_ptr((*vector.add(index)).cast()).to_bytes())
+#[cfg(windows)]
+pub(crate) fn wide_text(wide: &[u16]) -> Result<String, Error> {
+    let mut text = String::new();
+    text.try_reserve(
+        wide.len()
+            .checked_mul(3)
+            .ok_or(AllocError::CapacityOverflow)?,
+    )
+    .map_err(|_| AllocError::OutOfMemory)?;
+    for scalar in char::decode_utf16(wide.iter().copied()) {
+        text.push(scalar.map_err(|_| Error::InvalidUtf8)?);
     }
+    Ok(text)
+}
+
+pub(crate) struct Arguments {
+    #[cfg(all(
+        target_env = "msvc",
+        plenty_runtime_embedded,
+        not(feature = "executable")
+    ))]
+    wide: Vec<String>,
+}
+
+impl Arguments {
+    pub(crate) fn snapshot() -> Result<Self, Error> {
+        Ok(Self {
+            #[cfg(all(
+                target_env = "msvc",
+                plenty_runtime_embedded,
+                not(feature = "executable")
+            ))]
+            wide: windows_arguments::snapshot()?,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        #[cfg(all(
+            target_env = "msvc",
+            plenty_runtime_embedded,
+            not(feature = "executable")
+        ))]
+        {
+            self.wide.iter().map(String::as_bytes)
+        }
+        #[cfg(not(all(
+            target_env = "msvc",
+            plenty_runtime_embedded,
+            not(feature = "executable")
+        )))]
+        {
+            let count = ARG_COUNT.load(Ordering::Acquire);
+            let vector = ARG_VECTOR.load(Ordering::Relaxed);
+            // Startup publishes immutable, process-lifetime arguments.
+            (0..count).map(move |index| unsafe {
+                std::ffi::CStr::from_ptr((*vector.add(index)).cast()).to_bytes()
+            })
+        }
+    }
+}
+
+pub(crate) unsafe fn arguments(ty: &'static crate::aggregates::Type) -> Result<u128, Error> {
+    let args = Arguments::snapshot()?;
+    let texts = args
+        .bytes()
+        .map(|bytes| std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8));
+    unsafe { crate::aggregates::try_text_list(texts, ty) }
 }
 
 /// Failures the runtime detects itself, so no OS error code exists for them.

@@ -84,14 +84,39 @@ unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error
             size = count;
             continue;
         }
-        let mut utf8 = String::new();
-        utf8.try_reserve(count as usize * 3)
-            .map_err(|_| AllocError::OutOfMemory)?;
-        for scalar in char::decode_utf16(buffer[..count as usize].iter().copied()) {
-            utf8.push(scalar.map_err(|_| Error::InvalidUtf8)?);
-        }
+        let utf8 = text_io::wide_text(&buffer[..count as usize])?;
         // SAFETY: ty is the success payload descriptor for list[u8].
         return Ok(wrap(unsafe { byte_list(utf8.as_bytes(), ty)? }, 1));
+    }
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+unsafe fn current_directory(ty: &'static Type) -> Result<u128, Error> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentDirectoryW(size: u32, buffer: *mut u16) -> u32;
+    }
+    let mut buffer = Vec::<u16>::new();
+    loop {
+        // A short buffer returns the required size including NUL. Retry if
+        // another thread changed the working directory between calls.
+        let output = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr()
+        };
+        let count = unsafe { GetCurrentDirectoryW(buffer.len() as u32, output) };
+        if count == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if (count as usize) < buffer.len() {
+            let text = text_io::wide_text(&buffer[..count as usize])?;
+            return unsafe { byte_list(text.as_bytes(), ty) };
+        }
+        buffer
+            .try_reserve_exact(count as usize - buffer.len())
+            .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
+        buffer.resize(count as usize, 0);
     }
 }
 
@@ -603,6 +628,10 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const
         return text_io::result(unsafe {
             posix::current_directory((*descriptor).variants[0].fields[0])
         });
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 195 {
+        return text_io::result(unsafe { current_directory((*descriptor).variants[0].fields[0]) });
     }
     #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
     if matches!(op, 501 | 502) {

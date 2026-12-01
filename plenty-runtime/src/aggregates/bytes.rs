@@ -78,7 +78,8 @@ pub(super) unsafe fn call(
         match op {
             142 => {
                 let ty = (*descriptor).variants[0].fields[0];
-                let args = text_io::argument_bytes();
+                let snapshot = text_io::Arguments::snapshot()?;
+                let args = snapshot.bytes();
                 let owner = new(ty, args.len())?;
                 for arg in args {
                     let child = OwnedValue {

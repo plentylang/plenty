@@ -14,12 +14,14 @@ order and remain available. Results use `IoError`; allocation failures are
 | --- | --- | --- |
 | `encode_utf8(text)` | `Result[list[u8], IoError]` | Independent owned copy of the exact UTF-8 bytes |
 | `decode_utf8(bytes)` | `Result[str, IoError]` | Strict validation and independent text; invalid input returns `DataError.InvalidUtf8` |
-| `args_bytes()` | `Result[list[list[u8]], IoError]` | Independent snapshot including invocation name at index zero; no decoding |
+| `args_bytes()` | `Result[list[list[u8]], IoError]` | Independent snapshot including invocation name at index zero |
 | `input_bytes(delimiter: u8)` | `Result[Option[list[u8]], IoError]` | Read one stdin record, removing only its delimiter |
 | `write_stdout_bytes(source: &[u8])` | `Result[i64, IoError]` | Exact bytes with no added framing; returns byte count |
 | `write_stderr_bytes(source: &[u8])` | `Result[i64, IoError]` | Same contract on stderr |
 | `read_bytes(path)` | `Result[list[u8], IoError]` | Read whole file without decoding or newline translation |
 | `write_bytes(path, source: &[u8])` | `Result[i64, IoError]` | Create or truncate, write exact bytes, check close, return byte count |
+
+Standalone Windows executables return UTF-8 bytes for the Unicode arguments parsed by the Microsoft C runtime, including empty and quoted arguments. Unpaired UTF-16 surrogates return `DataError.InvalidUtf8`. Unix executables preserve native argument bytes unchanged.
 
 The writers read `source` as a [slice view](../../language/04-expressions/slices.md#slice-views):
 pass `&bytes` for a `list[u8]` or `std.bytes.Bytes`, `&buffer[a:b]` for part of
