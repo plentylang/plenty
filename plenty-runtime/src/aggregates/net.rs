@@ -12,6 +12,9 @@ use super::Type;
 use super::filesystem::{byte_list, contiguous};
 use crate::text_io::{self, Error, Kind};
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) mod windows;
+
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
@@ -896,7 +899,23 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 5], descriptor: *const Type)
             libc::ENFILE => 23,
             _ => 0,
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        return match operands[0] as i32 {
+            10004 => 4,
+            10024 => 24,
+            10035 => 11,
+            10048 => 98,
+            10049 => 99,
+            10051 => 101,
+            10053 => 103,
+            10054 => 104,
+            10058 => 32,
+            10060 => 110,
+            10061 => 111,
+            10065 => 113,
+            _ => 0,
+        };
+        #[cfg(not(any(unix, windows)))]
         return 0;
     }
     #[cfg(all(
@@ -907,8 +926,12 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 5], descriptor: *const Type)
         // SAFETY: codegen supplies process-lifetime output metadata.
         text_io::result(unsafe { native::call(op, operands, &*descriptor) })
     }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        text_io::result(unsafe { windows::call(op, operands, &*descriptor) })
+    }
     #[cfg(not(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", windows),
         target_pointer_width = "64"
     )))]
     {

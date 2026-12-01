@@ -11,6 +11,10 @@ candidates; linked references define current behavior and platform limits.
 [`std.collections.Counter`](../design/stdlib/collections.md#counter) counts
 dictionary keys, supports signed adjustments, and reports the most or least common keys with ties in insertion order.
 
+## Windows outbound TCP and hostname resolution
+
+The manager can [resolve release hostnames and open outbound TCP connections](../design/stdlib/net.md#limits) on Windows x64. Nonblocking socket operations support deadlines and cancellation (issue #1035).
+
 ## Windows TLS trust roots
 
 The manager can construct its HTTPS client from [Windows trust roots](../design/stdlib/tls.md#trust-roots-and-configuration) (issue #1035).

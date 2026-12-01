@@ -1,0 +1,43 @@
+import std.bytes
+import std.io
+from std.net import NetError, Shutdown, connect, resolve
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now
+
+def main() -> Result[(), IoError | AllocError | ParseError | std.io.StreamError | RangeError | NetError | std.bytes.BytesError]:
+    port = u16.parse(&read_text("port.txt")?)?
+    cancel = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &milliseconds(5000u32))?
+    addresses = resolve("localhost", port, &deadline, &cancel)?
+    for address in &addresses:
+        match connect(address, &deadline, &cancel):
+            case Ok(peer):
+                mut stream = peer
+                mut buffer = std.bytes.with_capacity(1)?
+                buffer.resize(1, 0u8)?
+                match stream.read_now(&mut buffer, 0, 1):
+                    case Err(NetError.WouldBlock):
+                        pass
+                    case _:
+                        return Err(IoError.InvalidInput)
+                brief = deadline_after(&monotonic_now(), &milliseconds(10u32))?
+                match stream.read_before(&mut buffer, 0, 1, &brief, &cancel):
+                    case Err(NetError.TimedOut):
+                        pass
+                    case _:
+                        return Err(IoError.InvalidInput)
+                stream.set_no_delay(True)?
+                stream.write_all_before(b"ping", &deadline, &cancel)?
+                stream.shutdown(Shutdown.Write)?
+                for expected in b"pong":
+                    if stream.read_before(&mut buffer, 0, 1, &deadline, &cancel)? != 1 or buffer[0] != expected:
+                        return Err(IoError.InvalidInput)
+                if stream.read_before(&mut buffer, 0, 1, &deadline, &cancel)? != 0:
+                    return Err(IoError.InvalidInput)
+                stream.close()?
+                return Ok(())
+            case Err(NetError.Refused):
+                pass
+            case Err(error):
+                return Err(error)
+    Err(NetError.NameNotFound)

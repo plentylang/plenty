@@ -240,7 +240,7 @@ called once and its addresses are returned in its order, each with `port`. No
 address is `NameNotFound`.
 
 The C resolver cannot be interrupted, so the lookup runs on a helper thread
-with a 1 MiB stack, which writes its result to a socket pair. `resolve` waits
+with a 1 MiB stack. It writes its result to a private pipe on Windows and a socket pair on Unix. `resolve` waits
 on the reading end within the deadline and the token, so it returns
 `TimedOut` or `Cancelled` on time even while the resolver is still working.
 An abandoned lookup finishes on the resolver's own timeouts
@@ -281,7 +281,7 @@ caller's arithmetic mode.
 
 ## Limits
 
-- The full socket backend runs on 64-bit Linux. On 64-bit macOS, name resolution and outbound TCP connections support deadline-bound reads and writes. Listeners, UDP and selectors require the Linux backend.
+- The full socket backend runs on 64-bit Linux. On 64-bit macOS and Windows x64, name resolution and outbound TCP connections support deadline-bound reads and writes. Listeners, UDP and selectors require the Linux backend.
 - No socket timeouts beyond deadlines, multicast, or socket options other
   than no-delay and broadcast. TLS is in [`std.tls`](tls.md).
 - An abandoned name lookup keeps its helper thread until the resolver gives

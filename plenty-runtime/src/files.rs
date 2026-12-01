@@ -9,6 +9,8 @@ pub(crate) struct File {
     header: Header,
     ty: &'static Type,
     file: Option<std::fs::File>,
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    pub(crate) network: Option<crate::aggregates::net::windows::NetworkFile>,
     writable: bool,
     readable: bool,
     skip_lf: bool,
@@ -85,6 +87,8 @@ pub(crate) fn open_bytes(path: &[u8], mode: &str, ty: &'static Type) -> Result<u
                     header: Header::new(destroy),
                     ty,
                     file: Some(file),
+                    #[cfg(all(windows, target_pointer_width = "64"))]
+                    network: None,
                     writable,
                     readable,
                     skip_lf: false,
@@ -122,6 +126,32 @@ pub(crate) fn adopt_socket(file: std::fs::File, ty: &'static Type) -> Result<u12
         owner.pipe = true;
     }
     Ok(pointer)
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) fn adopt_network(
+    network: crate::aggregates::net::windows::NetworkFile,
+    ty: &'static Type,
+) -> Result<u128, Error> {
+    let pointer = memory::try_allocate::<File, u8>(0)?;
+    let writable = matches!(
+        network,
+        crate::aggregates::net::windows::NetworkFile::Stream(_)
+    );
+    unsafe {
+        pointer.write(File {
+            header: Header::new(destroy),
+            ty,
+            file: None,
+            network: Some(network),
+            writable,
+            readable: true,
+            skip_lf: false,
+            pipe: false,
+        })
+    };
+    crate::actor_heap::track_file(pointer);
+    Ok(pointer as u128)
 }
 
 /// Wraps a regular file opened for reading and writing, such as an unnamed
@@ -169,6 +199,8 @@ pub(crate) fn prepare(
             header: Header::new(destroy),
             ty,
             file: Some(file),
+            #[cfg(all(windows, target_pointer_width = "64"))]
+            network: None,
             writable: !readable,
             readable,
             skip_lf: false,
@@ -359,8 +391,22 @@ pub(crate) unsafe fn wait_ready(
     Ok(ready)
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) unsafe fn wait_ready(
+    pointer: *const File,
+    interest: u8,
+    timeout: u64,
+) -> Result<u128, Error> {
+    let owner = unsafe { &*pointer };
+    match &owner.network {
+        Some(network) => network.wait(interest, timeout),
+        None if owner.file.is_none() => Err(Kind::Closed.into()),
+        None => Err(Kind::Unsupported.into()),
+    }
+}
+
 #[cfg(not(all(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     target_pointer_width = "64"
 )))]
 pub(crate) unsafe fn wait_ready(_: *const File, _: u8, _: u64) -> Result<u128, Error> {
@@ -371,6 +417,8 @@ pub(crate) unsafe fn close(pointer: *mut File) -> Result<u128, Error> {
     // SAFETY: the compiler holds exclusive access and supplies a live owner.
     // Taking first makes repeated close and destruction safe, even after error.
     crate::actor_heap::untrack_file(pointer);
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    drop(unsafe { (*pointer).network.take() });
     if let Some(file) = unsafe { (*pointer).file.take() } {
         text_io::close(file)?;
     }
@@ -379,6 +427,10 @@ pub(crate) unsafe fn close(pointer: *mut File) -> Result<u128, Error> {
 
 pub(crate) unsafe fn closed(pointer: *const File) -> bool {
     // SAFETY: caller holds a live shared or exclusive loan.
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if unsafe { (*pointer).network.is_some() } {
+        return false;
+    }
     unsafe { (*pointer).file.is_none() }
 }
 
@@ -487,6 +539,10 @@ pub(crate) unsafe fn seek(pointer: *mut File, cookie: u64) -> Result<u128, Error
 pub(crate) unsafe fn read_bytes(pointer: *mut File, target: &mut [u8]) -> Result<u128, Error> {
     // SAFETY: the compiler supplies a live exclusively borrowed owner.
     let owner = unsafe { &mut *pointer };
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if let Some(network) = &mut owner.network {
+        return Ok(network.read(target)? as u128);
+    }
     let file = owner.file.as_mut().ok_or(Kind::Closed)?;
     if !owner.readable {
         return Err(Kind::NotReadable.into());
@@ -501,6 +557,10 @@ pub(crate) unsafe fn read_bytes(pointer: *mut File, target: &mut [u8]) -> Result
 pub(crate) unsafe fn write_bytes(pointer: *mut File, source: &[u8]) -> Result<u128, Error> {
     // SAFETY: the compiler supplies a live exclusively borrowed owner.
     let owner = unsafe { &mut *pointer };
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if let Some(network) = &mut owner.network {
+        return Ok(network.write(source)? as u128);
+    }
     let file = owner.file.as_mut().ok_or(Kind::Closed)?;
     if !owner.writable {
         return Err(Kind::NotWritable.into());
@@ -630,6 +690,8 @@ mod tests {
                 header: Header::new(destroy),
                 ty: &TYPE,
                 file: None,
+                #[cfg(all(windows, target_pointer_width = "64"))]
+                network: None,
                 writable: false,
                 readable: true,
                 skip_lf: false,
