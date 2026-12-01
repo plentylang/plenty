@@ -5,6 +5,7 @@ Delivery history and retired backlog entries live here, separate from the
 
 The [completed proposals archive](https://github.com/plentylang/completed-proposals/blob/main/index.md) holds the design rationale for shipped features and the outcomes of concluded investigations.
 
+- [Frequency counters](completed-work/libraries.md#frequency-counters).
 - [Bigint division workspace](completed-work/libraries.md#bigint-division-workspace-issue-987).
 - [Bigint two-limb division](completed-work/libraries.md#bigint-two-limb-division-issue-987).
 - [Bigint single-word division](completed-work/libraries.md#bigint-single-word-division-issue-987).

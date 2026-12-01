@@ -1,5 +1,46 @@
 # std.collections
 
+The module provides frequency counters and priority queues.
+
+## Counter
+
+`Counter[K]()?` creates an empty counter for any dictionary key type. The
+counter owns its keys and stores a signed `i64` count for each. A lookup of an absent key returns zero without creating an entry.
+
+| Operation | Behavior |
+|---|---|
+| `add(key, amount=1)?` | Add a signed amount. A new entry takes ownership of the key. An existing entry keeps its original key. On failure the error returns the incoming key and the count stays unchanged. |
+| `update(&keys)?` | Count each element of a borrowed slice once, copying a key on first insertion. If allocation or addition fails, earlier elements stay counted. |
+| `count(&key)` | Read the count without allocating or inserting. |
+| `len(counter)`, `is_empty()` | Count stored keys or test whether there are any. Zero and negative counts remain stored. |
+| `remove(&key)` | Remove the entry and return its count as `Option[i64]`. Reinsertion gives the key a new insertion position. |
+| `total()?` | Sum signed counts in insertion order. A running sum outside the `i64` range returns `OverflowError[i64]`. |
+| `most_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in descending count order. |
+| `least_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in ascending count order. |
+
+Both rankings include zero and negative counts, preserve insertion order among
+ties and return an empty list for a nonpositive limit.
+
+`add` returns `Result[(), CounterAddError[K]]`. Match
+`CounterAddError.Allocation(key, cause)` to recover the key and its
+`AllocError`, or `CounterAddError.Overflow(key, cause)` for the key and
+its `OverflowError[i64]`. A successful adjustment of an existing entry
+drops the incoming key.
+
+Construction and ranking can return `AllocError`. Bulk updates can return
+`AllocError` or `OverflowError[i64]`. `update`, `most_common` and `least_common` require
+keys that Plenty can explicitly copy. A key with custom cleanup, including
+a nested field with custom cleanup, supports `add`, lookup, removal and totals.
+The compiler rejects all three operations for that key type even on an
+empty input. See [dictionary key rules](../facilities/01-builtins/collections.md).
+
+For a positive limit,
+ranking copies all stored keys and sorts the pairs before trimming the result.
+For *k* stored keys this takes O(*k* log *k*) comparisons and O(*k*) temporary
+entries, plus the cost of copying keys. See the [frequency-counting example](../../tutorial/04-collections/dictionaries.md#count-frequencies).
+
+## Heaps
+
 `from std.collections import Heap, HeapBy, drain, drain_by` provides owned
 binary heaps (priority queues). They are ordinary embedded Plenty code over a
 private `list[T]`; no native code or runtime primitive is involved.
@@ -44,7 +85,7 @@ Option[tuple[i64, str]].Some((1, "fix crash"))
 3 write docs
 ```
 
-## Operations
+### Operations
 
 Both types share one interface. `heap` is `Heap[T]` or `HeapBy[T, F]`.
 
@@ -75,7 +116,7 @@ Elements that compare equal leave in an unspecified order. For first-in,
 first-out ties, store an increasing sequence number in the element and compare
 it after the priority.
 
-## Ownership and cleanup
+### Ownership and cleanup
 
 A heap owns its elements and moves like any other owner; duplicate it only
 with an explicit `copy`. `push` takes ownership, and `pop` transfers it back.
@@ -89,7 +130,7 @@ the frame early destroys the elements not yet yielded.
 A heap holds no OS resource and no shared state. It has no thread-safety
 contract of its own; it is an ordinary owned value of its element type.
 
-## Errors and costs
+### Errors and costs
 
 `AllocError` is the only error. `push` allocates only when the backing list must grow and `reserve`
 only when the requested room is missing. On failure both leave the existing
@@ -107,7 +148,7 @@ operation, including `drain`, allocates nothing.
 Supported target: `x86_64-unknown-linux-gnu`. See the runnable
 [priority queue lesson](../../tutorial/07-modules/05-priority-queues.md).
 
-## Limits
+### Limits
 
 There is no construction from an existing list, bulk insertion, merging,
 indexed access, borrowed iteration, removal of an arbitrary element, or
@@ -116,4 +157,5 @@ gives an unspecified order but cannot break memory safety.
 
 ## Acknowledgements
 
+- Python’s [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) provides the model for signed counts, zero on missing keys and first-seen ranking ties.
 - Modelled on Python's [`heapq`](https://docs.python.org/3/library/heapq.html), which also puts the least element first, and Rust's [`BinaryHeap`](https://doc.rust-lang.org/std/collections/struct.BinaryHeap.html).

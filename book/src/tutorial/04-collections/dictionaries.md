@@ -128,6 +128,35 @@ See the [full view contract](../../design/facilities/01-builtins/dictionaries.md
 for restrictions and cost details. `{}` is an empty dictionary; select its types
 with an annotation or a constructor such as `dict[str, i64]()?`.
 
+## Count frequencies
+
+Use `Counter` from `std.collections` to count repeated values and find the
+most and least frequent ones. Blue and green each have one vote. Blue appears
+first in the input, so it wins the tie in both rankings.
+
+```plenty
+from std.collections import Counter, CounterAddError
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64] | CounterAddError[str]]:
+    votes = ["red", "blue", "green"]?
+    mut colours = Counter[str]()?
+    colours.update(&votes)?
+    colours.add("red")?
+    print(colours.most_common(2)?)?
+    print(colours.least_common(1)?)?
+    print(colours.count(&"yellow"))?
+    Ok(())
+```
+```output
+[("red", 2), ("blue", 1)]
+[("blue", 1)]
+0
+```
+
+For a correction, pass a signed amount such as `colours.add("red", -1)?`.
+If an adjustment fails, `CounterAddError` carries the incoming key and the cause.
+See [Counter](../../design/stdlib/collections.md#counter) for totals and removal.
+
 ## Reuse a borrowed view
 
 Bind a shared view when several observations use the same dictionary. The
