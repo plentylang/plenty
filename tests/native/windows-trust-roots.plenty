@@ -1,0 +1,9 @@
+import std.tls as tls
+
+def main() -> Result[(), tls.TlsError | IoError]:
+    roots = tls.system_roots()?
+    if roots.len() == 0:
+        return Err(tls.TlsError.NoTrustRoots)
+    drop(tls.client_config(&roots)?)
+    print("Usable Windows trust anchors:", roots.len())?
+    Ok(())

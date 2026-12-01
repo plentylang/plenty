@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows TLS trust roots
+
+The manager can construct its HTTPS client from [Windows trust roots](../design/stdlib/tls.md#trust-roots-and-configuration) (issue #1035).
+
 ## Windows directory enumeration
 
 Windows x64 supports listing UTF-8 child names through an [open directory](../design/stdlib/fs/helpers.md). Each listing has its own cursor (issue #1035).

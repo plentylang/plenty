@@ -3597,7 +3597,7 @@ operation_entries! {
 // `std.tls`.
 operation_entries! {
     470 471 472 473 474 475 476 477 478 479 480 481 482 483 484 485 486 487 488 489
-    490 491 492 493 494
+    490 491 492 493 494 495
 }
 // Primitive column storage.
 operation_entries! {
