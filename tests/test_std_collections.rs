@@ -304,6 +304,85 @@ again.push(Guard(50))?
 }
 
 #[test]
+fn heap_build_and_fixed_size_updates_preserve_storage_and_order() {
+    native(
+        r#"
+mut seed = [6, 2, 1, 5, 3, 4]?
+seed.reserve(1)?
+mut heap = Heap[i64]()?
+heap.push(99)?
+print("__test_fail_allocations_after_0__")?
+print("__test_begin_no_allocations__")?
+mut ranked = heap.with_items(seed)
+ranked.push(7).unwrap()
+low = ranked.push_pop(0)
+high = ranked.push_pop(9)
+new_low = ranked.replace_top(-4).unwrap()
+print("__test_restore_allocations__")?
+print("__test_end_no_allocations__")?
+print(low, high, new_low, ranked.len())?
+for n in drain(ranked):
+    print(n)?
+mut empty = Heap[i64]()?.with_items(list[i64].new()?)
+first = empty.push_pop(8)
+match empty.replace_top(10):
+    case Err(value):
+        print(first, value, empty.len())?
+    case Ok(_):
+        print("unexpected replacement")?
+"#,
+        "0 1 2 7\n-4\n3\n4\n5\n6\n7\n9\n8 10 0",
+    );
+}
+
+#[test]
+fn comparator_heap_returns_the_exact_owner_on_ties_and_empty_replacement() {
+    native(
+        r#"
+before = (def(a: &Guard, b: &Guard) -> bool: a.n // 10 > b.n // 10)
+mut initial = HeapBy(before)?
+initial.push(Guard(99))?
+mut heap = initial.with_items([Guard(12), Guard(21)]?)
+discarded = heap.push_pop(Guard(23))
+print("tie", discarded.n)?
+drop(discarded)
+old = heap.replace_top(Guard(35)).unwrap()
+print("replaced", old.n)?
+drop(old)
+removed = heap.push_pop(Guard(16))
+print("removed", removed.n)?
+drop(removed)
+for guard in drain_by(heap):
+    print("kept", guard.n)?
+mut empty = HeapBy(larger)?
+drop(empty.push_pop(Guard(41)))
+match empty.replace_top(Guard(42)):
+    case Err(returned):
+        print("empty", empty.len(), returned.n)?
+    case Ok(_):
+        print("unexpected replacement")?
+"#,
+        "drop 99\ntie 23\ndrop 23\nreplaced 21\ndrop 21\nremoved 35\ndrop 35\nkept 16\ndrop 16\nkept 12\ndrop 12\ndrop 41\nempty 0 42\ndrop 42",
+    );
+}
+
+#[test]
+fn bulk_build_takes_linear_comparisons_and_rejected_candidate_takes_one() {
+    let text = output(
+        r#"
+values = [256 - n for n in range(256)]?
+mut heap = HeapBy(counted)?.with_items(values)
+print("built", heap.len())?
+print("returned", heap.push_pop(0))?
+"#,
+    );
+    let (build, update) = text.split_once("built 256\n").unwrap();
+    let comparisons = build.lines().filter(|line| *line == "compare").count();
+    assert!((255..512).contains(&comparisons), "{comparisons}");
+    assert_eq!(update, "compare\nreturned 0");
+}
+
+#[test]
 fn heap_operations_take_logarithmic_comparisons() {
     const COUNT: usize = 512;
     let text = output(&format!(

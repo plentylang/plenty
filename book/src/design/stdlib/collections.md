@@ -93,6 +93,7 @@ Both types share one interface. `heap` is `Heap[T]` or `HeapBy[T, F]`.
 |---|---|---|
 | `Heap[T]()` | `Result[Heap[T], AllocError]` | Construct an empty heap |
 | `HeapBy(before)` | `Result[HeapBy[T, F], AllocError]` | Construct an empty heap owning its comparator |
+| `heap.with_items(items)` | Same heap type | Consume the heap and an owned `list[T]`. Replace all contents with the list's elements in heap order, preserving the comparator |
 | `heap.len()` | `i64` | Observe the element count |
 | `heap.is_empty()` | `bool` | Observe whether the count is zero |
 | `heap.reserve(additional)` | `Result[(), AllocError]` | Make room for at least `additional: i64` more elements |
@@ -100,11 +101,13 @@ Both types share one interface. `heap` is `Heap[T]` or `HeapBy[T, F]`.
 | `heap.peek()` | `Option[T]` | Copy the first element; copyable `T` only |
 | `heap.peek_ref()` | `Option[&T]` | Borrow the first element |
 | `heap.pop()` | `Option[T]` | Remove and transfer the first element |
+| `heap.push_pop(value)` | `T` | Return the first of the root and the incoming value. On a tie or an empty heap, return the incoming value |
+| `heap.replace_top(value)` | `Result[T, T]` | Replace the root and return it as `Ok(old_root)`. An empty heap returns `Err(value)` |
 | `heap.clear()` | `()` | Destroy all elements, retaining capacity |
 | `drain(heap)` | `Generator[T]` | Consume a `Heap[T]`, yielding elements in removal order |
 | `drain_by(heap)` | `Generator[T]` | The same for a `HeapBy[T, F]` |
 
-Mutation requires a mutable owner or exclusive reference. On an empty heap,
+In-place mutation requires a mutable owner or exclusive reference. On an empty heap,
 `pop`, `peek` and `peek_ref` return `Nothing`. `peek` follows the
 [copying lookup rule](../facilities/01-builtins/collections.md#copying-and-borrowed-lookup):
 it type-checks only for a copyable `T`, and is checked where it is called, so a
@@ -115,6 +118,12 @@ changing the first element in place could break the heap order.
 Elements that compare equal leave in an unspecified order. For first-in,
 first-out ties, store an increasing sequence number in the element and compare
 it after the priority.
+
+Both `push_pop` and `replace_top` keep the length fixed. With a min-heap
+whose root is 5, `push_pop(3)` returns 3 and leaves 5 in place.
+`replace_top(3)` on the same heap returns `Ok(5)` and keeps 3. Use
+`push_pop` when the incoming element has to earn a place in the heap, and
+`replace_top` when the root has already been selected for removal.
 
 ### Ownership and cleanup
 
@@ -127,21 +136,29 @@ Dropping or clearing a heap destroys the remaining elements once each, in
 storage order, not priority order. A `drain` frame owns the heap: abandoning
 the frame early destroys the elements not yet yielded.
 
+`with_items` drops the heap's previous elements in storage order and takes
+over the incoming list's buffer and capacity. It restores heap order from the
+bottom up without copying elements. An empty list produces an empty heap.
+
 A heap holds no OS resource and no shared state. It has no thread-safety
 contract of its own; it is an ordinary owned value of its element type.
 
 ### Errors and costs
 
-`AllocError` is the only error. `push` allocates only when the backing list must grow and `reserve`
-only when the requested room is missing. On failure both leave the existing
-contents and order unchanged, and `push` drops the incoming value. Every other
-operation, including `drain`, allocates nothing.
+The empty constructors can return `AllocError`. `push` allocates only when the
+backing list must grow and `reserve` only when the requested room is missing.
+On allocation failure both preserve the existing contents and order, and
+`push` drops the incoming value. All other operations, including `with_items`,
+`push_pop` and `replace_top`, require no allocation by the heap itself.
 
 | Operation | Time for `n` elements |
 |---|---|
 | `len`, `is_empty`, `peek`, `peek_ref` | Constant |
+| `with_items` | `O(n)` comparisons for the incoming list, plus cleanup of the previous contents |
 | `push` | At most `floor(log2 n)` comparisons; a growing push also moves the backing list |
 | `pop` | At most `2 * floor(log2 n)` comparisons |
+| `push_pop` | Zero comparisons on an empty heap. One comparison on a nonempty heap, followed by at most one `O(log n)` sift down if the root changes |
+| `replace_top` | Constant on an empty heap. At most one `O(log n)` sift down on success |
 | `clear`, drop | Linear, plus element cleanup |
 | Draining all elements | `O(n log n)` comparisons |
 
@@ -150,10 +167,11 @@ Supported target: `x86_64-unknown-linux-gnu`. See the runnable
 
 ### Limits
 
-There is no construction from an existing list, bulk insertion, merging,
-indexed access, borrowed iteration, removal of an arbitrary element, or
-priority update. A comparator cannot fail; one that reports inconsistent answers
-gives an unspecified order but cannot break memory safety.
+`with_items` replaces the entire backing list. Bulk insertion into the existing
+contents, merging, indexed access, borrowed iteration, removal of an arbitrary
+element and priority updates are unsupported. A comparator must be
+infallible. Inconsistent answers give an unspecified order but cannot break
+memory safety.
 
 ## Acknowledgements
 

@@ -11,6 +11,14 @@ candidates; linked references define current behavior and platform limits.
 [`std.collections.Counter`](../design/stdlib/collections.md#counter) counts
 dictionary keys, supports signed adjustments, and reports the most or least common keys with ties in insertion order.
 
+## Fixed-size heap operations
+
+Both [heap types](../design/stdlib/collections.md#heaps) can build a queue
+from an owned list in linear time. A min-heap's `push_pop` keeps the larger of
+the root and the incoming value. `replace_top` always replaces an existing
+root. The [top-three example](../tutorial/07-modules/05-priority-queues.md#keep-the-three-highest-scores)
+keeps the largest scores as they arrive.
+
 ## Windows outbound TCP and hostname resolution
 
 The manager can [resolve release hostnames and open outbound TCP connections](../design/stdlib/net.md#limits) on Windows x64. Nonblocking socket operations support deadlines and cancellation (issue #1035).
