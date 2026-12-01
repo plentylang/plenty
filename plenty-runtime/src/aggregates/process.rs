@@ -555,6 +555,9 @@ mod native {
     }
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+mod windows;
+
 /// `__process_spawn`, the process operation with separate redirection and inheritance operands.
 #[inline(always)]
 pub(super) unsafe fn spawn_call(
@@ -562,6 +565,16 @@ pub(super) unsafe fn spawn_call(
     descriptor: *const Type,
     replace: bool,
 ) -> u128 {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    if replace {
+        let [spec, argc, flags, _, inherited] = operands;
+        // SAFETY: the command holds the request and all selected File owners.
+        return text_io::result(unsafe {
+            contiguous(spec).and_then(|bytes| {
+                windows::exec(&bytes, argc, flags, &*(inherited as *const Collection))
+            })
+        });
+    }
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
@@ -633,7 +646,7 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, c: u128, descriptor: *const
     if op == 195 {
         return text_io::result(unsafe { current_directory((*descriptor).variants[0].fields[0]) });
     }
-    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+    #[cfg(all(any(windows, target_os = "macos"), target_pointer_width = "64"))]
     if matches!(op, 501 | 502) {
         // SAFETY: both intrinsics borrow a live File and supply its result descriptor.
         return text_io::result(unsafe {

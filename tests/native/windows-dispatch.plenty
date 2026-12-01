@@ -1,0 +1,21 @@
+import std.fs.lock as locks
+import std.path as path
+import std.process as process
+
+def main() -> Result[(), IoError | AllocError | locks.LockError | OverflowError[i64]]:
+    arguments = args()?
+    lockfile = path.from_text("toolchain.lock")?
+    if len(arguments) == 1:
+        owner = locks.acquire_now(&lockfile, locks.Mode.Exclusive)?
+        return Ok(())
+    lease = locks.acquire_now(&lockfile, locks.Mode.Shared)?
+    mut command = process.command(&arguments[1])?
+    command.arg(&arguments[2])?
+    command.arg("child")?
+    handle = lease.inherit_into(&mut command)?
+    command.arg(&f"{handle}"?)?
+    for i in range(3, len(arguments)):
+        command.arg(&arguments[i])?
+    command.env("Plenty_Test_Edit", "new 🪟")?
+    command.env_remove("Plenty_Test_Remove")?
+    command.exec()

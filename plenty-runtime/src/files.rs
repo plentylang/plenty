@@ -213,7 +213,7 @@ pub(crate) fn prepare(
 
 /// A separately owned, close-on-exec copy sharing the open file description.
 #[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
+    any(windows, target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
 pub(crate) unsafe fn duplicate(pointer: *const File, ty: &'static Type) -> Result<u128, Error> {
@@ -250,6 +250,14 @@ pub(crate) unsafe fn try_lock(pointer: *const File, exclusive: bool) -> Result<b
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+/// Windows child protocols receive a native HANDLE value. Kernel handles
+/// are interoperable between 32- and 64-bit processes via their low 32 bits.
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) unsafe fn descriptor(pointer: *const File) -> Result<i32, Error> {
+    use std::os::windows::io::AsRawHandle;
+    Ok(unsafe { &*pointer }.held()?.as_raw_handle() as usize as i32)
 }
 
 /// Borrow only the descriptor; directory-relative operations never change a

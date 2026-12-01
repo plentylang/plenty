@@ -373,6 +373,16 @@ selected executable. Arguments and environment edits retain their native bytes;
 `env_clear` and explicit inherited file copies work as with `spawn`. This is
 useful for executable proxies that must forward signals and status directly.
 
+On Windows x64, `exec` starts the absolute native executable as a separate
+process in the same console and working directory. The proxy waits and exits
+with the child's 32-bit exit status. Arguments and environment edits are UTF-8,
+and the child's standard streams follow the caller. Each explicitly selected
+file has the same native Windows handle value in the child that
+`inherit_file` returned to the caller. Windows child code can adopt this value
+as a HANDLE. If the proxy is terminated, the child keeps its selected handles
+until it closes them or exits. Quiesce concurrent process creation during the
+launch, including process creation by foreign code.
+
 Replacement rejects relative executable paths, a configured working directory,
 stream redirection, and a changed process group with `IoError.InvalidInput`.
 These restrictions keep a failed replacement from applying those changes to the
@@ -401,7 +411,7 @@ A child that outlives the program is adopted by the system as usual.
 
 ## Limits
 
-- Starting and managing children requires 64-bit Linux. Process replacement also supports 64-bit macOS. Starting a child uses the host allocator briefly for
+- Starting and managing children requires 64-bit Linux. Process replacement also supports 64-bit macOS, and foreground `exec` supports Windows x64. Starting a child uses the host allocator briefly for
   its argument vector and fixed session/inheritance callbacks when selected
   (at most 64 selected descriptors). These host allocations are outside fallible
   accounting; configuring file copies remains fallible.
