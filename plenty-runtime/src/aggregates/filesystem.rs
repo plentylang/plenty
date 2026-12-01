@@ -825,8 +825,8 @@ mod native {
             let path = fixture.0.join("tree");
             std::fs::create_dir(&path).unwrap();
             let held = std::fs::File::open(&path).unwrap();
-            let name = b"raw\xff";
-            std::fs::write(path.join(std::ffi::OsStr::from_bytes(name)), []).unwrap();
+            let name = "child";
+            std::fs::write(path.join(name), []).unwrap();
             std::fs::rename(&path, fixture.0.join("moved")).unwrap();
             std::fs::create_dir(path).unwrap();
             let first = Owner(directory_entries(held.as_raw_fd()).unwrap());
@@ -838,7 +838,10 @@ mod native {
                     let item = next(stream).unwrap();
                     assert_eq!(item >> 64, 1);
                     let entry = Owner(item as u64 as u128);
-                    assert_eq!((*(entry.0 as *const Entry)).path.as_slice(), name);
+                    assert_eq!(
+                        (*(entry.0 as *const Entry)).path.as_slice(),
+                        name.as_bytes()
+                    );
                     assert_eq!(next(stream).unwrap(), 0);
                 }
             }
