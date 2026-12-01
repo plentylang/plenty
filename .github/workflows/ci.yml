@@ -22,7 +22,7 @@ jobs:
     name: Link build-only book examples
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq mold libx11-dev libxkbcommon-x11-dev libegl1-mesa-dev
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --locked --bin plenty --target-dir target
@@ -45,7 +45,7 @@ jobs:
     env:
       POLARS_MAX_THREADS: "2"
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Select engine test environment
         run: |
           engine=${{ matrix.engine }}
@@ -94,7 +94,7 @@ jobs:
       FN_CACHE: target/plenty-cache/fn
       FN_CACHE_PREFIX: plenty-fn-Linux-${{ matrix.runner }}-shard-${{ matrix.shard }}-of-4-
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install mold and ccache
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold ccache
       # .cargo/config.toml points COMPILER_PATH at /usr/libexec/mold; without
@@ -259,7 +259,7 @@ jobs:
       matrix:
         runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install mold
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
       - name: Check mold is cc's linker
@@ -291,7 +291,7 @@ jobs:
       matrix:
         runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -317,7 +317,7 @@ jobs:
       matrix:
         runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Install mold
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
       - name: Check mold is cc's linker
@@ -353,7 +353,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
       - name: Summarize job and step durations
         env:
           GH_TOKEN: ${{ github.token }}
