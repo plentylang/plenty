@@ -135,12 +135,13 @@ most frequent ones. Here two colours tie for second place. Blue appears first
 in the input, so it gets the remaining place in the result.
 
 ```plenty
-from std.collections import Counter
+from std.collections import Counter, CounterAddError
 
-def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
-    votes = ["red", "blue", "green", "red"]?
+def main() -> Result[(), AllocError | IoError | OverflowError[i64] | CounterAddError[str]]:
+    votes = ["red", "blue", "green"]?
     mut colours = Counter[str]()?
     colours.update(&votes)?
+    colours.add("red")?
     print(colours.most_common(2)?)?
     print(colours.count(&"yellow"))?
     Ok(())
@@ -150,8 +151,8 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 0
 ```
 
-For values arriving one at a time, use `colours.add(vote)?`. A signed amount
-also lets you correct a tally with `colours.add("red", -1)?`.
+For a correction, pass a signed amount such as `colours.add("red", -1)?`.
+If an adjustment fails, `CounterAddError` carries the incoming key and the cause.
 See [Counter](../../design/stdlib/collections.md#counter) for totals and removal.
 
 ## Reuse a borrowed view

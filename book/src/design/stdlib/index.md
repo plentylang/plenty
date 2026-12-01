@@ -31,7 +31,7 @@ the [prelude](../language/02-source/names.md) and are specified under
 | [`std.cli`](cli.md) | Explicit typed options/positionals, repeatable values, generated help and lossless path arguments | `CliError` |
 | [`std.cli.fileinput`](cli-fileinput.md) | Buffered fallible UTF-8 lines across native paths or command-line files, with stdin fallback | `FileInputError` |
 | [`std.cli.progress`](cli-progress.md) | Terminal-only stderr bars and spinners with counts, rates, ETA and throttled redraws | `ProgressError` |
-| [`std.collections`](collections.md) | Frequency counters and owned binary heaps | `AllocError`, `OverflowError[i64]` |
+| [`std.collections`](collections.md) | Frequency counters and owned binary heaps | `AllocError`, `OverflowError[i64]`, `CounterAddError[K]` |
 | [`std.complex`](complex.md) | `Complex` numbers over `f64` with arithmetic operators, polar form, `exp`, `log`, `sqrt`, `pow`, and `a+bi` display | None |
 | [`std.decimal`](decimal.md) | Exact 38-digit decimal arithmetic, scale-preserving display, explicit rounding, and exact amount splitting | `ParseError`, `RangeError`, `OverflowError[Decimal]`, `AllocError`, `FormatError` |
 | [`std.compress`](compress.md) | Bounded gzip, zlib, DEFLATE and Brotli compression of buffers and `std.io` streams, and CRC-32 | `CompressError` |

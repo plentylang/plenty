@@ -3,7 +3,8 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-const HEADER: &str = "from std.collections import Counter, Heap, HeapBy, drain, drain_by\n";
+const HEADER: &str =
+    "from std.collections import Counter, CounterAddError, Heap, HeapBy, drain, drain_by\n";
 
 const DECLARATIONS: &str = r#"
 class Tag:
@@ -702,13 +703,13 @@ fn counter_signed_counts_ranking_and_overflow() {
 mut counts = Counter[i64]()?
 print(counts.is_empty(), counts.count(&7), len(counts))?
 counts.update(&[3, 5, 3, 5, 9]?)?
-counts.add(9, -1)?
-counts.add(4, -2)?
+counts.add(9, -1).unwrap()
+counts.add(4, -2).unwrap()
 print(counts.total()?, len(counts), counts.most_common()?)?
 print(counts.remove(&3), counts.remove(&3))?
-counts.add(3, 2)?
+counts.add(3, 2).unwrap()
 print(counts.most_common(1)?, counts.most_common(0)?, counts.most_common(-1)?)?
-counts.add(7, i64.MAX)?
+counts.add(7, i64.MAX).unwrap()
 print(counts.add(7).is_err(), counts.count(&7), counts.total().is_err())?
 print(counts.update(&[8, 7, 11]?).is_err(), counts.count(&8), counts.count(&11))?
 "#,
@@ -737,4 +738,57 @@ print(ranking, len(tags))?
 "#,
         "2 Option[i64].Some(2) 0\n[(Tag(name=\"red\"), 2)] 3",
     );
+}
+
+#[test]
+fn counter_returns_cleanup_key_on_overflow() {
+    native(
+        r#"
+mut counts = Counter[Guard]()?
+counts.add(Guard(8), i64.MAX).unwrap()
+match counts.add(Guard(8)):
+    case Err(CounterAddError.Overflow(key, cause)):
+        print("recovered", key.n, counts.count(&key) == i64.MAX)?
+        counts.add(key, -1).unwrap()
+    case _:
+        print("unexpected result")?
+print(counts.total()? == i64.MAX - 1)?
+"#,
+        "recovered 8 True\ndrop 8\nTrue\ndrop 8",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn counter_returns_cleanup_key_on_allocation_failure() {
+    native(
+        r#"
+mut counts = Counter[Guard]()?
+key = Guard(17)
+print("__test_fail_allocations_after_0__")?
+result = counts.add(key)
+print("__test_restore_allocations__")?
+match result:
+    case Err(CounterAddError.Allocation(recovered, cause)):
+        print(recovered.n, cause, counts.is_empty())?
+        counts.add(recovered).unwrap()
+        print(counts.total()?)?
+    case _:
+        print("unexpected result")?
+"#,
+        "17 AllocError.OutOfMemory True\n1\ndrop 17",
+    );
+}
+
+#[test]
+fn counter_copying_operations_reject_cleanup_keys() {
+    for call in ["counts.update(&keys)", "counts.most_common(1)"] {
+        let diagnostic = rejected(&format!(
+            "mut counts = Counter[Guard]()?\nkeys = [Guard(1)]?\ndrop({call})"
+        ));
+        assert!(
+            diagnostic.contains("this resource cannot be copied"),
+            "{diagnostic}"
+        );
+    }
 }

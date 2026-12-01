@@ -9,7 +9,7 @@ counter owns its keys and stores a signed `i64` count for each. A lookup of an a
 
 | Operation | Behavior |
 |---|---|
-| `add(key, amount=1)?` | Take ownership of the key, including on failure, and add a signed amount to its count. A new key may allocate. An allocation failure or count overflow leaves the counter unchanged. |
+| `add(key, amount=1)?` | Add a signed amount. A new entry takes ownership of the key. An existing entry keeps its original key. On failure the error returns the incoming key and the count stays unchanged. |
 | `update(&keys)?` | Count each element of a borrowed slice once, copying a key on first insertion. If allocation or addition fails, earlier elements stay counted. |
 | `count(&key)` | Read the count without allocating or inserting. |
 | `len(counter)`, `is_empty()` | Count stored keys or test whether there are any. Zero and negative counts remain stored. |
@@ -17,8 +17,20 @@ counter owns its keys and stores a signed `i64` count for each. A lookup of an a
 | `total()?` | Sum signed counts in insertion order. A running sum outside the `i64` range returns `OverflowError[i64]`. |
 | `most_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in descending count order. Ties keep insertion order. A nonpositive limit gives an empty list. |
 
-Construction, insertion, bulk updates and ranking can return `AllocError`.
-`add` and `update` also report `OverflowError[i64]`. For a positive limit,
+`add` returns `Result[(), CounterAddError[K]]`. Match
+`CounterAddError.Allocation(key, cause)` to recover the key and its
+`AllocError`, or `CounterAddError.Overflow(key, cause)` for the key and
+its `OverflowError[i64]`. A successful adjustment of an existing entry
+drops the incoming key.
+
+Construction and ranking can return `AllocError`. Bulk updates can return
+`AllocError` or `OverflowError[i64]`. Both `update` and `most_common` require
+keys that Plenty can explicitly copy. A key with custom cleanup, including
+a nested field with custom cleanup, supports `add`, lookup, removal and totals.
+The compiler rejects `update` and `most_common` for that key type even on an
+empty input. See [dictionary key rules](../facilities/01-builtins/collections.md).
+
+For a positive limit,
 ranking copies all stored keys and sorts the pairs before trimming the result.
 For *k* stored keys this takes O(*k* log *k*) comparisons and O(*k*) temporary
 entries, plus the cost of copying keys. See the [frequency-counting example](../../tutorial/04-collections/dictionaries.md#count-frequencies).

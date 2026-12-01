@@ -187,6 +187,10 @@ pub def drain_by[T, F: Callable[[&T, &T], bool]](heap: HeapBy[T, F]) -> Generato
 
 
 # Signed frequency counts modelled on Python collections.Counter.
+pub enum CounterAddError[K]:
+    Allocation(K, AllocError)
+    Overflow(K, OverflowError[i64])
+
 pub class Counter[K: KeyType]:
     _counts: dict[K, i64]
 
@@ -194,8 +198,23 @@ pub class Counter[K: KeyType]:
         self._counts = dict[K, i64]()?
         Ok(())
 
-    pub def add(self: &mut Counter[K], key: K, amount: i64 = 1) -> Result[(), AllocError | OverflowError[i64]]:
-        *self._counts.get_or_insert(key, 0)? += amount
+    pub def add(self: &mut Counter[K], key: K, amount: i64 = 1) -> Result[(), CounterAddError[K]]:
+        match self._counts.get_mut(&key):
+            case Some(count):
+                next_count = checked:
+                    *count + amount
+                match next_count:
+                    case Ok(value):
+                        *count = value
+                    case Err(error):
+                        return Err(CounterAddError[K].Overflow(key, error))
+            case Nothing:
+                match self._counts.reserve(1):
+                    case Err(error):
+                        return Err(CounterAddError[K].Allocation(key, error))
+                    case Ok(_):
+                        # A reserved dictionary slot can be filled without allocating.
+                        self._counts.insert(key, amount).unwrap()
         Ok(())
 
     pub def update(self: &mut Counter[K], keys: &[K]) -> Result[(), AllocError | OverflowError[i64]]:
