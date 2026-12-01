@@ -79,3 +79,34 @@ instead, as in [returning a borrow that may be absent](../06-data/borrowing-meth
 The heap cannot change while that borrow is in use. Elements that
 compare equal leave in no promised order. See
 [the module reference](../../design/stdlib/collections.md) for costs and limits.
+
+## Keep the three highest scores
+
+When scores arrive one at a time, the smallest of the three leaders is the
+one a new score has to beat. An ordinary min-heap keeps that score at the
+root. Build it from the first three scores, then call `push_pop` for each
+new arrival.
+
+```plenty
+from std.collections import Heap, drain
+
+def main() -> Result[(), AllocError | IoError]:
+    first_scores = [72, 81, 65]?
+    mut leaders = Heap[i64]()?.with_items(first_scores)
+    for score in [70, 95, 60, 88]?:
+        drop(leaders.push_pop(score))
+    for score in drain(leaders):
+        print(score)?
+    Ok(())
+```
+
+```output
+81
+88
+95
+```
+
+`with_items` reuses the list's storage. Each `push_pop` returns the score to
+discard, so the heap holds exactly three scores throughout the input loop.
+`drain` then yields the leaders from lowest to highest. To keep the three
+lowest scores, use `HeapBy` with a greatest-first comparator and `drain_by`.

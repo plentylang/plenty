@@ -7,6 +7,42 @@ def first_child(parent: i64, bound: i64) -> Option[i64]:
     unchecked:
         Some(2 * parent + 1)
 
+def sift_down[H](heap: &mut H, start: i64, bound: i64) -> ():
+    mut parent = start
+    while True:
+        mut first = parent
+        left = match first_child(parent, bound):
+            case Some(index):
+                index
+            case Nothing:
+                break
+        # left < bound <= i64.MAX, so the right sentinel fits too.
+        right = unchecked:
+            left + 1
+        if heap.precedes(left, first):
+            first = left
+        if right < bound and heap.precedes(right, first):
+            first = right
+        if first == parent:
+            break
+        heap._items.swap(parent, first)
+        parent = first
+
+def heapify[H](heap: &mut H) -> ():
+    bound = len(heap._items)
+    # Leaves are heaps already. Visit each parent after both of its children.
+    mut parent = bound // 2
+    while parent > 0:
+        unchecked:
+            parent -= 1
+        sift_down(heap, parent, bound)
+
+def replace_root[H, T](heap: &mut H, value: T) -> T:
+    old = replace(heap._items[0], value)
+    bound = len(heap._items)
+    sift_down(heap, 0, bound)
+    old
+
 # Binary heaps over a private list. Sifting exchanges rows with `swap`, so
 # elements are never copied or dropped while the heap is reordered.
 pub class Heap[T]:
@@ -49,11 +85,30 @@ pub class Heap[T]:
             # child > 0 bounds the subtraction; the divisor is positive.
             parent = unchecked:
                 (child - 1) // 2
-            if not (self._items[child] < self._items[parent]):
+            if not self.precedes(child, parent):
                 break
             self._items.swap(child, parent)
             child = parent
         Ok(())
+
+    def precedes(self: &Heap[T], left: i64, right: i64) -> bool:
+        self._items[left] < self._items[right]
+
+    pub def with_items(self: Heap[T], items: list[T]) -> Heap[T]:
+        mut heap = self
+        heap._items = items
+        heapify(&mut heap)
+        heap
+
+    pub def push_pop(self: &mut Heap[T], value: T) -> T:
+        if len(self._items) == 0 or not (self._items[0] < value):
+            return value
+        replace_root(self, value)
+
+    pub def replace_top(self: &mut Heap[T], value: T) -> Result[T, T]:
+        if len(self._items) == 0:
+            return Err(value)
+        Ok(replace_root(self, value))
 
     pub def pop(self: &mut Heap[T]) -> Option[T]:
         # List lengths are in 0..=i64.MAX; the empty sentinel is -1.
@@ -63,25 +118,7 @@ pub class Heap[T]:
             return Nothing
         self._items.swap(0, last)
         result = self._items.pop()
-        mut parent = 0
-        while True:
-            mut first = parent
-            left = match first_child(parent, last):
-                case Some(index):
-                    index
-                case Nothing:
-                    break
-            # left < last <= i64.MAX - 1, so the right sentinel fits too.
-            right = unchecked:
-                left + 1
-            if left < last and self._items[left] < self._items[first]:
-                first = left
-            if right < last and self._items[right] < self._items[first]:
-                first = right
-            if first == parent:
-                break
-            self._items.swap(parent, first)
-            parent = first
+        sift_down(self, 0, last)
         result
 
     pub def clear(self: &mut Heap[T]) -> ():
@@ -129,11 +166,30 @@ pub class HeapBy[T, F: Callable[[&T, &T], bool]]:
             # child > 0 bounds the subtraction; the divisor is positive.
             parent = unchecked:
                 (child - 1) // 2
-            if not (self._before(&self._items[child], &self._items[parent])):
+            if not self.precedes(child, parent):
                 break
             self._items.swap(child, parent)
             child = parent
         Ok(())
+
+    def precedes(self: &mut HeapBy[T, F], left: i64, right: i64) -> bool:
+        self._before(&self._items[left], &self._items[right])
+
+    pub def with_items(self: HeapBy[T, F], items: list[T]) -> HeapBy[T, F]:
+        mut heap = self
+        heap._items = items
+        heapify(&mut heap)
+        heap
+
+    pub def push_pop(self: &mut HeapBy[T, F], value: T) -> T:
+        if len(self._items) == 0 or not (self._before(&self._items[0], &value)):
+            return value
+        replace_root(self, value)
+
+    pub def replace_top(self: &mut HeapBy[T, F], value: T) -> Result[T, T]:
+        if len(self._items) == 0:
+            return Err(value)
+        Ok(replace_root(self, value))
 
     pub def pop(self: &mut HeapBy[T, F]) -> Option[T]:
         # List lengths are in 0..=i64.MAX; the empty sentinel is -1.
@@ -143,25 +199,7 @@ pub class HeapBy[T, F: Callable[[&T, &T], bool]]:
             return Nothing
         self._items.swap(0, last)
         result = self._items.pop()
-        mut parent = 0
-        while True:
-            mut first = parent
-            left = match first_child(parent, last):
-                case Some(index):
-                    index
-                case Nothing:
-                    break
-            # left < last <= i64.MAX - 1, so the right sentinel fits too.
-            right = unchecked:
-                left + 1
-            if left < last and self._before(&self._items[left], &self._items[first]):
-                first = left
-            if right < last and self._before(&self._items[right], &self._items[first]):
-                first = right
-            if first == parent:
-                break
-            self._items.swap(parent, first)
-            parent = first
+        sift_down(self, 0, last)
         result
 
     pub def clear(self: &mut HeapBy[T, F]) -> ():
