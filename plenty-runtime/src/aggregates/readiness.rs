@@ -266,10 +266,10 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, operands: [u128; 5], descriptor: *const Type) -> u128 {
-    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+    #[cfg(all(any(target_os = "macos", windows), target_pointer_width = "64"))]
     if op == 419 {
         let [file, interest, timeout, token, _] = operands;
-        // Darwin tokens use the bounded-poll fallback. The Plenty wait loop
+        // These platforms use the bounded-poll fallback. The Plenty wait loop
         // checks cancellation and the absolute deadline after every slice.
         return text_io::result(unsafe {
             match crate::control::wake(token) {
