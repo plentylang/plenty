@@ -56,7 +56,7 @@ existence, or change the working directory. A root has no parent or filename;
 `a` has the empty relative path as its parent. All owned output buffers are
 fallible. OS ABI details stay private.
 
-Display is explicit: `to_string()` preserves printable ASCII, escapes backslash
+On Windows, Linux and macOS, `to_string()` preserves printable ASCII, escapes backslash
 and double quote, and emits other bytes as `\xhh`. This representation keeps
 invalid UTF-8 and control bytes visible without replacement decoding; it is not
 an input parser. `to_text()` validates, while `as_bytes()` allows exact binary

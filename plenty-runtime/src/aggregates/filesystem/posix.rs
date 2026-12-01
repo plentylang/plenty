@@ -137,34 +137,6 @@ pub(super) unsafe fn path_call(
                 }
                 Ok(owner.into_value())
             }
-            164 => {
-                let bytes = contiguous(a)?;
-                let mut escaped = Vec::new();
-                reserve(
-                    &mut escaped,
-                    bytes
-                        .len()
-                        .checked_mul(4)
-                        .ok_or(AllocError::CapacityOverflow)?,
-                )?;
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                for byte in bytes {
-                    match byte {
-                        b'\\' | b'"' => escaped.extend_from_slice(&[b'\\', byte]),
-                        0x20..=0x7e => escaped.push(byte),
-                        _ => escaped.extend_from_slice(&[
-                            b'\\',
-                            b'x',
-                            HEX[(byte >> 4) as usize],
-                            HEX[(byte & 15) as usize],
-                        ]),
-                    }
-                }
-                Ok(
-                    crate::strings::try_new(std::str::from_utf8(&escaped).expect("ASCII escapes"))?
-                        as u128,
-                )
-            }
             _ => unreachable!("POSIX path opcode"),
         }
     }

@@ -20,6 +20,31 @@ fn reserve(bytes: &mut Vec<u8>, count: usize) -> Result<(), Error> {
     Ok(())
 }
 
+fn display_path(bytes: Vec<u8>) -> Result<u128, Error> {
+    let mut escaped = Vec::new();
+    reserve(
+        &mut escaped,
+        bytes
+            .len()
+            .checked_mul(4)
+            .ok_or(AllocError::CapacityOverflow)?,
+    )?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in bytes {
+        match byte {
+            b'\\' | b'"' => escaped.extend_from_slice(&[b'\\', byte]),
+            0x20..=0x7e => escaped.push(byte),
+            _ => escaped.extend_from_slice(&[
+                b'\\',
+                b'x',
+                HEX[(byte >> 4) as usize],
+                HEX[(byte & 15) as usize],
+            ]),
+        }
+    }
+    Ok(crate::strings::try_new(std::str::from_utf8(&escaped).expect("ASCII escapes"))? as u128)
+}
+
 pub(super) unsafe fn contiguous(value: u128) -> Result<Vec<u8>, Error> {
     // SAFETY: the compiler supplies a live borrowed list[u8].
     let list = unsafe { &*(value as *const Collection) };
@@ -954,6 +979,10 @@ mod native {
 // Inlined so each operation's entry symbol keeps only its own arm.
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
+    if op == 164 {
+        // SAFETY: the display operand is a live, borrowed byte list.
+        return text_io::result(unsafe { contiguous(a) }.and_then(display_path));
+    }
     #[cfg(all(
         any(windows, target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
@@ -1034,7 +1063,7 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    if matches!(op, 161 | 163..=164 | 630..=633) {
+    if matches!(op, 161 | 163 | 630..=633) {
         // SAFETY: codegen supplies the path operation's result descriptor.
         return text_io::result(unsafe { posix::path_call(op, a, b, &*descriptor) });
     }

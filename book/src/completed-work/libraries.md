@@ -25,7 +25,7 @@ Windows x64 supports listing UTF-8 child names through an [open directory](../de
 
 ## Windows toolchain selection
 
-On Windows x64, the manager can read the [current working directory](../design/stdlib/env.md#working-directory) to locate a project pin. Standalone executables read [Unicode command-line arguments](../design/facilities/02-io/streams-args.md#arguments), including an invocation path outside the active ANSI code page (issue #1035).
+On Windows x64, the manager can read the [current working directory](../design/stdlib/env.md#working-directory) to locate a project pin. Standalone executables read [Unicode command-line arguments](../design/facilities/02-io/streams-args.md#arguments), including an invocation path outside the active ANSI code page (issue #1035). [Path display](../design/stdlib/path.md) escapes Windows path bytes for manager selection diagnostics.
 
 ## Windows installation staging directories
 
