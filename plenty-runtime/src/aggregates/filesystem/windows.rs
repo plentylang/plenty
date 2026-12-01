@@ -263,7 +263,7 @@ pub(super) fn open_root(bytes: &[u8]) -> Result<fs::File, Error> {
 }
 
 /// Open a permanent lockfile without truncating it or following a final reparse point.
-pub(crate) fn open_lock(bytes: &[u8]) -> Result<fs::File, Error> {
+pub(crate) fn open_lock(bytes: &[u8], exclusive: bool) -> Result<fs::File, Error> {
     let path = checked_path(bytes)?;
     // Path::file_name strips trailing separators and ".". The lock must
     // refer to the caller's final named file, not a normalized predecessor.
@@ -283,7 +283,11 @@ pub(crate) fn open_lock(bytes: &[u8]) -> Result<fs::File, Error> {
         .access_mode(0x80)
         .custom_flags(BACKUP_SEMANTICS)
         .open(parent)?;
-    open_child(&directory, leaf.as_encoded_bytes(), Child::Lock)
+    open_child(
+        &directory,
+        leaf.as_encoded_bytes(),
+        Child::Lock { exclusive },
+    )
 }
 
 pub(super) fn private_directory(file: &fs::File, mode: u32) -> Result<(), Error> {
@@ -384,7 +388,7 @@ pub(super) enum Child {
     ListHeldDirectory,
     CreateFile(u32),
     ReadFile,
-    Lock,
+    Lock { exclusive: bool },
     RemoveFile,
     RemoveDir,
     Move,
@@ -427,7 +431,7 @@ pub(super) fn open_child(
     };
     let create = matches!(operation, Child::CreateFile(_) | Child::Directory(Some(_)));
     let acl = match operation {
-        Child::CreateFile(0o600) | Child::Lock | Child::Directory(Some(0o700)) => {
+        Child::CreateFile(0o600) | Child::Lock { .. } | Child::Directory(Some(0o700)) => {
             persistent_acl(parent)?;
             Some(OwnerAcl::new()?)
         }
@@ -437,7 +441,8 @@ pub(super) fn open_child(
     let (access, kind) = match operation {
         Child::ListHeldDirectory => (1, 1), // FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE
         Child::Directory(_) => (0x40080, 1), // WRITE_DAC | FILE_READ_ATTRIBUTES, directory
-        Child::CreateFile(_) | Child::Lock => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
+        Child::Lock { exclusive: false } => (0x80000000, 0x40), // GENERIC_READ, non-directory
+        Child::CreateFile(_) | Child::Lock { exclusive: true } => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
         Child::ReadFile => (0x80000000, 0x40),
         Child::RemoveFile => (0x10000, 0x40), // DELETE, non-directory
         Child::RemoveDir => (0x10080, 1),     // DELETE | FILE_READ_ATTRIBUTES, directory
@@ -466,12 +471,14 @@ pub(super) fn open_child(
                 &mut status,
                 ptr::null(),
                 0,
-                if matches!(operation, Child::Lock) {
-                    3
-                } else {
-                    7
-                }, // prevent replacing a live lockfile
-                if matches!(operation, Child::Lock) {
+                match operation {
+                    // The reservation belongs to the file object and survives
+                    // in a duplicate handle even if the opening process dies.
+                    Child::Lock { exclusive: false } => 1, // FILE_SHARE_READ
+                    Child::Lock { exclusive: true } => 0,
+                    _ => 7,
+                },
+                if matches!(operation, Child::Lock { .. }) {
                     3
                 } else if create {
                     2
@@ -504,7 +511,7 @@ pub(super) fn open_child(
     };
     if matches!(
         operation,
-        Child::Directory(None) | Child::ReadFile | Child::Lock | Child::RemoveDir
+        Child::Directory(None) | Child::ReadFile | Child::Lock { .. } | Child::RemoveDir
     ) && child.metadata()?.file_attributes() & 0x400 != 0
     {
         return Err(Kind::InvalidInput.into());
@@ -622,5 +629,87 @@ pub(super) fn move_child(parent: &fs::File, from: &[u8], to: &[u8]) -> Result<()
         );
         let data = std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), size);
         set_information(&source, 10, data) // FileRenameInformation
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn DuplicateHandle(
+            source_process: *mut c_void,
+            source: *mut c_void,
+            target_process: *mut c_void,
+            target: *mut *mut c_void,
+            access: u32,
+            inherit: i32,
+            options: u32,
+        ) -> i32;
+    }
+
+    #[test]
+    fn lock_copy_outlives_owner_process() {
+        const OWNER_PATH: &str = "PLENTY_TEST_LOCK_OWNER_PATH";
+        if let Ok(path) = std::env::var(OWNER_PATH) {
+            let file = open_lock(path.as_bytes(), false).unwrap();
+            file.try_lock_shared().unwrap();
+            println!("PLENTY_HANDLE={}", file.as_raw_handle() as usize);
+            io::stdout().flush().unwrap();
+            let mut end = [0];
+            io::stdin().read_exact(&mut end).unwrap();
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("plenty-lock-owner-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("compiler.lock");
+        let bytes = path.to_str().unwrap().as_bytes();
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .args(["lock_copy_outlives_owner_process", "--nocapture"])
+            .env(OWNER_PATH, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let handle = BufReader::new(owner.stdout.take().unwrap())
+            .lines()
+            .map(Result::unwrap)
+            .find_map(|line| line.split_once("PLENTY_HANDLE=")?.1.parse::<usize>().ok())
+            .expect("owner did not publish its lock handle");
+        let mut copy = ptr::null_mut();
+        // SAFETY: the owner holds this handle until killed. The destination
+        // belongs to this process and receives one independently owned handle.
+        let result = unsafe {
+            DuplicateHandle(
+                owner.as_raw_handle(),
+                handle as *mut _,
+                GetCurrentProcess(),
+                &mut copy,
+                0,
+                0,
+                2,
+            )
+        };
+        assert_ne!(result, 0, "{}", io::Error::last_os_error());
+        let copy = unsafe { fs::File::from_raw_handle(copy) };
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+
+        let shared = open_lock(bytes, false).unwrap();
+        shared.try_lock_shared().unwrap();
+        drop(shared);
+        assert!(matches!(open_lock(bytes, true), Err(Error::System(error))
+            if error.raw_os_error() == Some(32)));
+        drop(copy);
+        let exclusive = open_lock(bytes, true).unwrap();
+        exclusive.try_lock().unwrap();
+        drop(exclusive);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

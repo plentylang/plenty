@@ -1,12 +1,21 @@
 import std.fs.lock as lock
 import std.path as path
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now
 
-def main() -> Result[(), IoError | lock.LockError]:
+def main() -> Result[(), IoError | AllocError | RangeError | lock.LockError]:
     name = path.from_text("toolchain.lock")?
     mut first = lock.acquire_now(&name, lock.Mode.Shared)?
     second = lock.acquire_now(&name, lock.Mode.Shared)?
     match lock.acquire_now(&name, lock.Mode.Exclusive):
         case Err(lock.LockError.WouldBlock):
+            pass
+        case _:
+            return Err(IoError.InvalidInput)
+    cancel = CancellationToken()?
+    deadline = deadline_after(&monotonic_now(), &milliseconds(25))?
+    match lock.acquire_before(&name, lock.Mode.Exclusive, &deadline, &cancel):
+        case Err(lock.LockError.TimedOut):
             pass
         case _:
             return Err(IoError.InvalidInput)

@@ -502,7 +502,7 @@ Thread-confined providers remain supported by the experimental generic owner.
 
 ## B18 — macOS and Windows implementation sequence
 
-Windows manager qualification still needs child lock lifetime and compiler dispatch after [shared and exclusive acquisition](completed-work/libraries.md#windows-manager-lockfiles) and [Unicode arguments and working-directory lookup](completed-work/libraries.md#windows-toolchain-selection). Live update installs the published compiler ZIP using [private staging directories](completed-work/libraries.md#windows-installation-staging-directories) (issue #1035).
+Windows manager qualification still needs explicit child handle transfer and compiler dispatch after [shared and exclusive acquisition](completed-work/libraries.md#windows-manager-lockfiles) and [Unicode arguments and working-directory lookup](completed-work/libraries.md#windows-toolchain-selection). Live update installs the published compiler ZIP using [private staging directories](completed-work/libraries.md#windows-installation-staging-directories) (issue #1035).
 
 Manager qualification still needs a native live update and default-proxy compile using the [outbound TCP backend](completed-work/libraries.md#outbound-tcp-for-macos-manager-downloads) (issue #1041). Project pin lookup uses the [working-directory implementation](design/stdlib/env.md) from issue #1040. [Archive staging and enumeration](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) track the filesystem portion (issue #1036). [Named file publication](completed-work/libraries.md#rooted-publication-of-named-files-on-macos) supports setup in the private manager directory.
 

@@ -179,10 +179,10 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
                 620 => {
                     let path = super::filesystem::contiguous(a)?;
                     #[cfg(windows)]
-                    use super::filesystem::open_lock as open;
+                    let open = || super::filesystem::open_lock(&path, b != 0);
                     #[cfg(unix)]
-                    use native::open;
-                    files::prepare(true, (&*descriptor).variants[0].fields[0], || open(&path))
+                    let open = || native::open(&path);
+                    files::prepare(true, (&*descriptor).variants[0].fields[0], open)
                 }
                 621 => {
                     #[cfg(unix)]

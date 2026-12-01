@@ -108,7 +108,7 @@ impl FsOp {
         let (inputs, output) = match self {
             Self::MakeDirPath | Self::CreateWindowsDirs => (vec![bytes(), Ty::U32], Ty::Unit),
             Self::CheckDirPath => (vec![bytes()], Ty::Unit),
-            Self::LockOpen => (vec![bytes()], Ty::File),
+            Self::LockOpen => (vec![bytes(), Ty::Bool], Ty::File),
             Self::LockTry => (vec![Ty::File, Ty::Bool], Ty::Bool),
             Self::OpenFilePath => (vec![bytes(), crate::frontend::text_view()], Ty::File),
             Self::Open => (vec![bytes()], Ty::FsReadDir),

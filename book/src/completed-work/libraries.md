@@ -41,7 +41,7 @@ Windows x64 supports [private temporary directories](../design/stdlib/fs/tempora
 
 ## Windows manager lockfiles
 
-Windows x64 supports [shared and exclusive lock acquisition and close](../design/stdlib/fs/lock.md) for private manager lockfiles (issue #1035).
+Windows x64 supports [shared and exclusive lock acquisition and close](../design/stdlib/fs/lock.md) for private manager lockfiles. The native sharing reservation keeps an exclusive contender out while another process retains a copy of the shared handle (issue #1035).
 
 ## Windows setup file operations
 

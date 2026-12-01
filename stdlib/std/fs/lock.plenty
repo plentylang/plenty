@@ -44,44 +44,63 @@ pub class Lock:
     pub def is_closed(self) -> bool:
         self._file.closed
 
-def open_lock(path: &Path) -> Result[File, LockError]:
+def open_lock(path: &Path, mode: Mode) -> Result[File, LockError]:
     if len(path.as_bytes()) == 0 or len(path.as_bytes()) > 4096:
         return Err(LockError.InvalidPath)
     for byte in path.as_bytes():
         if *byte == 0u8:
             return Err(LockError.InvalidPath)
-    io(__fs_lock_open(path.as_bytes()))
+    result = __fs_lock_open(path.as_bytes(), mode == Mode.Exclusive)
+    if const target.os == "windows":
+        match result:
+            case Err(IoError.System(32i32)):
+                return Err(LockError.WouldBlock)
+            case _ as other:
+                return io(other)
+    else:
+        io(result)
 
 pub def acquire_now(path: &Path, mode: Mode) -> Result[Lock, LockError]:
-    file = open_lock(path)?
+    file = open_lock(path, mode)?
     if io(__fs_lock_try(file, mode == Mode.Exclusive))?:
         return Ok(Lock(file))
     Err(LockError.WouldBlock)
 
-pub def acquire_before(path: &Path, mode: Mode, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lock, LockError]:
+def check_budget(deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LockError]:
     if cancel.is_cancelled():
         return Err(LockError.Cancelled)
     if deadline.expired(&monotonic_now()):
         return Err(LockError.TimedOut)
-    file = open_lock(path)?
+    Ok(())
+
+def wait_for_retry(deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LockError]:
+    remaining = deadline.remaining(&monotonic_now()).as_timeout_ms()
+    slice = 10u64 if remaining > 10u64 else remaining
+    if cancel.wait_timeout_ms(slice):
+        return Err(LockError.Cancelled)
+    Ok(())
+
+def open_before(path: &Path, mode: Mode, deadline: &Deadline, cancel: &CancellationToken) -> Result[File, LockError]:
     while True:
-        if cancel.is_cancelled():
-            return Err(LockError.Cancelled)
-        if deadline.expired(&monotonic_now()):
-            return Err(LockError.TimedOut)
+        check_budget(deadline, cancel)?
+        match open_lock(path, mode):
+            case Ok(file):
+                return Ok(file)
+            case Err(LockError.WouldBlock):
+                wait_for_retry(deadline, cancel)?
+            case Err(error):
+                return Err(error)
+
+pub def acquire_before(path: &Path, mode: Mode, deadline: &Deadline, cancel: &CancellationToken) -> Result[Lock, LockError]:
+    file = open_before(path, mode, deadline, cancel)?
+    while True:
+        check_budget(deadline, cancel)?
         match __fs_lock_try(file, mode == Mode.Exclusive):
             case Ok(True):
                 return Ok(Lock(file))
             case Ok(False):
-                pass
+                wait_for_retry(deadline, cancel)?
             case Err(IoError.System(4i32)):
-                # Interrupted syscall: retry only after rechecking the budget.
                 continue
             case Err(error):
                 return Err(LockError.Io(error))
-        remaining = deadline.remaining(&monotonic_now()).as_timeout_ms()
-        # flock has no pollable readiness. Cancellation wakes this bounded
-        # token wait directly; retry contention at most every ten milliseconds.
-        slice = 10u64 if remaining > 10u64 else remaining
-        if cancel.wait_timeout_ms(slice):
-            return Err(LockError.Cancelled)
