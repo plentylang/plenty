@@ -565,7 +565,11 @@ mod tests {
         std::fs::write(&file, "a").unwrap();
         let before = snapshot(&file).unwrap();
         assert_ne!(absent, before);
-        std::fs::write(&file, "b").unwrap();
+        // Replace through a new inode: an in-place rewrite can keep the same
+        // inode, mtime and ctime when both writes land in one clock tick.
+        let replacement = dir.path().join("replacement");
+        std::fs::write(&replacement, "b").unwrap();
+        std::fs::rename(&replacement, &file).unwrap();
         assert_ne!(before, snapshot(&file).unwrap());
     }
 }
