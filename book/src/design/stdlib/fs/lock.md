@@ -105,7 +105,9 @@ Native duplication failures preserve their OS error, and allocation failures
 return `Allocation(AllocError)`. Failure leaves the lock and command unchanged.
 No raw descriptor close or unlock operation is exposed.
 
-Acquisition and close support 64-bit Linux and macOS. Both systems support passing a lock through `Command.exec`; passing it through `Command.spawn` requires 64-bit Linux. Other targets return
+On Windows x64, acquisition opens or creates a regular UTF-8-named lockfile without truncation. Creation uses an owner-only protected ACL. A final reparse point is rejected. Shared and exclusive locks cover the file, and a live lock handle denies deletion and renaming. Closing the owner releases the lock. Windows child lock inheritance is unsupported.
+
+Acquisition and close also support 64-bit Linux and macOS. Both systems support passing a lock through `Command.exec`; passing it through `Command.spawn` requires 64-bit Linux. Other targets without native lock acquisition return
 `Io(IoError.Unsupported)`. Network filesystems can emulate or restrict `flock`
 and have different failure/mandatory-I/O semantics; consult the mounted
 filesystem's contract. It does not provide a distributed lease or fencing token.

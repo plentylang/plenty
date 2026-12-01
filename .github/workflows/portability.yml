@@ -82,6 +82,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tests/native/windows-root.ps1 -Compiler "$env:CARGO_TARGET_DIR/debug/plenty.exe"
+      - name: Check Windows shared and exclusive file locks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/native/windows-lock.ps1 -Compiler "$env:CARGO_TARGET_DIR/debug/plenty.exe"
       - name: Verify Windows private directory creation and ACLs
         if: runner.os == 'Windows'
         shell: pwsh

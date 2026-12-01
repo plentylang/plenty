@@ -12,10 +12,10 @@ use crate::text_io::{self, Error, Kind};
 ))]
 mod native {
     use super::*;
-    use crate::{files, memory::AllocError};
+    use crate::memory::AllocError;
     use std::os::fd::{FromRawFd, RawFd};
 
-    fn open(path: &[u8]) -> Result<std::fs::File, Error> {
+    pub(super) fn open(path: &[u8]) -> Result<std::fs::File, Error> {
         if path.is_empty() || path.len() > 4096 || path.contains(&0) {
             return Err(Kind::InvalidInput.into());
         }
@@ -49,7 +49,7 @@ mod native {
         Ok(file)
     }
 
-    fn try_lock(fd: RawFd, exclusive: bool) -> Result<bool, Error> {
+    pub(super) fn try_lock(fd: RawFd, exclusive: bool) -> Result<bool, Error> {
         // SAFETY: fd is borrowed from a live File. Nonblocking flock never
         // borrows memory; the owner is closed on failure by its caller.
         let result = unsafe {
@@ -71,21 +71,6 @@ mod native {
             Ok(false)
         } else {
             Err(error.into())
-        }
-    }
-
-    #[inline(always)]
-    pub(super) unsafe fn call(op: i64, a: u128, b: u128, ty: &'static Type) -> Result<u128, Error> {
-        // SAFETY: compiler signatures supply a live list[u8] or File loan.
-        unsafe {
-            match op {
-                620 => {
-                    let path = super::super::filesystem::contiguous(a)?;
-                    files::prepare(true, ty.variants[0].fields[0], || open(&path))
-                }
-                621 => Ok(try_lock(files::descriptor(a as *const _)?, b != 0)? as u128),
-                _ => crate::fail("invalid file lock operation"),
-            }
         }
     }
 
@@ -183,15 +168,35 @@ mod native {
 #[inline(always)]
 pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) -> u128 {
     #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(windows, target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
     {
+        use crate::files;
         // SAFETY: codegen supplies live borrowed operands and result metadata.
-        text_io::result(unsafe { native::call(op, a, b, &*descriptor) })
+        text_io::result(unsafe {
+            (|| match op {
+                620 => {
+                    let path = super::filesystem::contiguous(a)?;
+                    #[cfg(windows)]
+                    use super::filesystem::open_lock as open;
+                    #[cfg(unix)]
+                    use native::open;
+                    files::prepare(true, (&*descriptor).variants[0].fields[0], || open(&path))
+                }
+                621 => {
+                    #[cfg(unix)]
+                    let locked = native::try_lock(files::descriptor(a as *const _)?, b != 0)?;
+                    #[cfg(windows)]
+                    let locked = files::try_lock(a as *const _, b != 0)?;
+                    Ok(locked as u128)
+                }
+                _ => crate::fail("invalid file lock operation"),
+            })()
+        })
     }
     #[cfg(not(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(windows, target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     )))]
     {

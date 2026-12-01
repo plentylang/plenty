@@ -52,6 +52,8 @@ mod posix;
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod windows;
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(super) use windows::open_lock;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),

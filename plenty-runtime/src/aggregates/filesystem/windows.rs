@@ -256,6 +256,30 @@ pub(super) fn open_root(bytes: &[u8]) -> Result<fs::File, Error> {
     Ok(file)
 }
 
+/// Open a permanent lockfile without truncating it or following a final reparse point.
+pub(crate) fn open_lock(bytes: &[u8]) -> Result<fs::File, Error> {
+    let path = checked_path(bytes)?;
+    // Path::file_name strips trailing separators and ".". The lock must
+    // refer to the caller's final named file, not a normalized predecessor.
+    if bytes
+        .rsplit(|b| matches!(b, b'/' | b'\\'))
+        .next()
+        .is_none_or(|name| name.is_empty() || name == b".")
+    {
+        return Err(Kind::InvalidInput.into());
+    }
+    let leaf = path.file_name().ok_or(Kind::InvalidInput)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let directory = OpenOptions::new()
+        .access_mode(0x80)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(parent)?;
+    open_child(&directory, leaf.as_encoded_bytes(), Child::Lock)
+}
+
 pub(super) fn private_directory(file: &fs::File, mode: u32) -> Result<(), Error> {
     if mode != 0o700 || !file.metadata()?.is_dir() {
         return Err(Kind::Unsupported.into());
@@ -353,6 +377,7 @@ pub(super) enum Child {
     Directory(Option<u32>),
     CreateFile(u32),
     ReadFile,
+    Lock,
     RemoveFile,
     Move,
 }
@@ -388,7 +413,7 @@ pub(super) fn open_child(
     };
     let create = matches!(operation, Child::CreateFile(_) | Child::Directory(Some(_)));
     let acl = match operation {
-        Child::CreateFile(0o600) | Child::Directory(Some(0o700)) => {
+        Child::CreateFile(0o600) | Child::Lock | Child::Directory(Some(0o700)) => {
             persistent_acl(parent)?;
             Some(OwnerAcl::new()?)
         }
@@ -397,7 +422,7 @@ pub(super) fn open_child(
     };
     let (access, kind) = match operation {
         Child::Directory(_) => (0x40080, 1), // WRITE_DAC | FILE_READ_ATTRIBUTES, directory
-        Child::CreateFile(_) => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
+        Child::CreateFile(_) | Child::Lock => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
         Child::ReadFile => (0x80000000, 0x40),
         Child::RemoveFile => (0x10000, 0x40), // DELETE, non-directory
         Child::Move => (0x10000, 0),          // DELETE, either file or directory
@@ -425,8 +450,18 @@ pub(super) fn open_child(
                 &mut status,
                 ptr::null(),
                 0,
-                7,
-                if create { 2 } else { 1 },
+                if matches!(operation, Child::Lock) {
+                    3
+                } else {
+                    7
+                }, // prevent replacing a live lockfile
+                if matches!(operation, Child::Lock) {
+                    3
+                } else if create {
+                    2
+                } else {
+                    1
+                }, // OPEN_IF / CREATE / OPEN
                 0x0020_0020 | kind, // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
                 ptr::null(),
                 0,
@@ -451,8 +486,10 @@ pub(super) fn open_child(
         }
         result => result?,
     };
-    if matches!(operation, Child::Directory(None) | Child::ReadFile)
-        && child.metadata()?.file_attributes() & 0x400 != 0
+    if matches!(
+        operation,
+        Child::Directory(None) | Child::ReadFile | Child::Lock
+    ) && child.metadata()?.file_attributes() & 0x400 != 0
     {
         return Err(Kind::InvalidInput.into());
     }

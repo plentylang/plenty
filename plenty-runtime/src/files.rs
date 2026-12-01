@@ -204,6 +204,22 @@ impl File {
     }
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) unsafe fn try_lock(pointer: *const File, exclusive: bool) -> Result<bool, Error> {
+    // SAFETY: the caller holds a live File loan throughout the operation.
+    let file = unsafe { &*pointer }.file.as_ref().ok_or(Kind::Closed)?;
+    let result = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match result {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 /// Borrow only the descriptor; directory-relative operations never change a
 /// file cursor or outlive the compiler's shared loan.
 #[cfg(all(

@@ -6,6 +6,10 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Windows manager lockfiles
+
+Windows x64 supports [shared and exclusive lock acquisition and close](../design/stdlib/fs/lock.md) for private manager lockfiles (issue #1035).
+
 ## Windows setup file operations
 
 The compiler now uses the Windows x64 C return convention for byte views and other two-word native helper results (issue #1042). The native Windows runner verified fresh manager setup, executable hashes and partial-install recovery with this fix.
