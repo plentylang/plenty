@@ -76,6 +76,8 @@ before removing its entry. Successful cleanup disarms the owner. Failure can
 leave partial cleanup and leaves it armed. `std.tempfile.TemporaryDirectory`
 uses this operation for its best-effort destructor.
 
+On Windows x64, temporary directories are created under the held parent with a protected owner-only ACL. Cleanup compares the volume and file ID before removing the named directory. Recursive cleanup supports ordinary files and directories without following reparse points.
+
 Temporary directories require a parent whose entries other actors do not
 rename while the owner is live. Cleanup compares the held directory's device
 and inode to the named directory and reports `FsError.Replaced` for a changed

@@ -23,6 +23,10 @@ The manager can construct its HTTPS client from [Windows trust roots](../design/
 
 Windows x64 supports listing UTF-8 child names through an [open directory](../design/stdlib/fs/helpers.md). Each listing has its own cursor (issue #1035).
 
+## Windows installation staging directories
+
+Windows x64 supports [private temporary directories](../design/stdlib/fs/temporary.md) under a held parent, with exclusive creation, identity-checked cleanup and bounded deletion of ordinary staged files (issue #1035).
+
 ## Windows manager lockfiles
 
 Windows x64 supports [shared and exclusive lock acquisition and close](../design/stdlib/fs/lock.md) for private manager lockfiles (issue #1035).

@@ -1,5 +1,6 @@
 import std.fs as fs
 import std.path as path
+import std.sync as sync
 
 def check_names(names: &mut fs.Names) -> Result[(), IoError]:
     mut link = False
@@ -21,7 +22,31 @@ def check_names(names: &mut fs.Names) -> Result[(), IoError]:
         return Err(IoError.InvalidInput)
     Ok(())
 
-def main() -> Result[(), IoError]:
+def check_staging(parent: &fs.Root) -> Result[(), IoError | fs.FsError | AllocError]:
+    name = path.from_text("stage-dir")?
+    moved = path.from_text("held-stage")?
+    mut stage = fs.temporary_dir_named(parent, &name)?
+    if fs.temporary_dir_named(parent, &name).is_ok():
+        return Err(IoError.InvalidInput)
+    parent.move(&name, &moved)?
+    mut replacement = fs.temporary_dir_named(parent, &name)?
+    match stage.cleanup():
+        case Err(fs.FsError.Replaced):
+            pass
+        case _:
+            return Err(IoError.InvalidInput)
+    stage.keep()
+    replacement.cleanup()?
+    drop(stage)
+    parent.remove_dir(&moved)?
+    mut tree = fs.temporary_dir(parent, &path.from_text(".install-")?, 16)?
+    drop(tree.root().create_file(&path.from_text("content")?)?)
+    if tree.cleanup().is_ok():
+        return Err(IoError.InvalidInput)
+    tree.cleanup_tree(10, 4, &sync.CancellationToken()?)?
+    Ok(())
+
+def main() -> Result[(), IoError | fs.FsError | AllocError]:
     home = path.from_text("home")?
     link = path.from_text("junction")?
     held = fs.root(&home)?
@@ -48,6 +73,7 @@ def main() -> Result[(), IoError]:
                 mut empty = fs.root(&home)?.names()?
                 if empty.next()?.is_some():
                     return Err(IoError.InvalidInput)
+                check_staging(&held)?
                 held.set_unix_mode(0o700u32)?
                 drop(held.create_dirs(&path.from_text("locks\\nested")?)?)
                 drop(held.create_dirs(&path.from_text("locks/nested")?)?)
