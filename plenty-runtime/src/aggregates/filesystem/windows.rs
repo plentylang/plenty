@@ -375,6 +375,7 @@ unsafe extern "system" {
 
 pub(super) enum Child {
     Directory(Option<u32>),
+    ListHeldDirectory,
     CreateFile(u32),
     ReadFile,
     Lock,
@@ -404,7 +405,13 @@ pub(super) fn open_child(
     bytes: &[u8],
     operation: Child,
 ) -> Result<fs::File, Error> {
-    let mut wide = child_name(bytes)?;
+    // A zero-length NT name reopens the root handle's own object. Keep it
+    // private to enumeration; user-supplied child names still require a leaf.
+    let mut wide = if matches!(operation, Child::ListHeldDirectory) {
+        Vec::new()
+    } else {
+        child_name(bytes)?
+    };
     let length = (wide.len() * 2) as u16;
     let mut name = UnicodeString {
         length,
@@ -421,6 +428,7 @@ pub(super) fn open_child(
         _ => None,
     };
     let (access, kind) = match operation {
+        Child::ListHeldDirectory => (1, 1), // FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE
         Child::Directory(_) => (0x40080, 1), // WRITE_DAC | FILE_READ_ATTRIBUTES, directory
         Child::CreateFile(_) | Child::Lock => (0xc0000000, 0x40), // GENERIC_READ | GENERIC_WRITE, non-directory
         Child::ReadFile => (0x80000000, 0x40),

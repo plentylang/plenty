@@ -1,18 +1,13 @@
 //! Name-only streams created by Root.names. Each stream has its own file cursor.
-use super::windows::{IoStatusBlock, RtlNtStatusToDosError};
+use super::windows::{Child, IoStatusBlock, RtlNtStatusToDosError, open_child};
 use super::{Error, Header, Kind, Type, byte_list, memory};
 use crate::aggregates::wrap;
 use crate::memory::AllocError;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn ReOpenFile(handle: *mut c_void, access: u32, sharing: u32, flags: u32) -> *mut c_void;
-}
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -59,18 +54,8 @@ impl<T> Owner<T> {
     }
 }
 
-fn reopen(root: &File) -> io::Result<File> {
-    // FILE_LIST_DIRECTORY, share read/write/delete, FILE_FLAG_BACKUP_SEMANTICS.
-    let handle = unsafe { ReOpenFile(root.as_raw_handle(), 1, 7, 0x0200_0000) };
-    if handle as isize == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: ReOpenFile returns a new synchronous handle to the same object.
-    Ok(unsafe { File::from_raw_handle(handle) })
-}
-
 pub(super) fn open(root: &File) -> Result<u128, Error> {
-    Owner::create(Some(reopen(root)?))
+    Owner::create(Some(open_child(root, b"", Child::ListHeldDirectory)?))
 }
 
 fn read_name(file: &File) -> Result<Option<String>, Error> {
