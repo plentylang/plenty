@@ -77,7 +77,7 @@ closing the TCP stream after a failed close-notify.
 anchor is skipped, since system bundles may hold some; when none is usable
 the result is `NoTrustRoots`. `TrustRoots.len()` counts the anchors kept.
 
-On Windows, `system_roots()` reads the current user's logical ROOT store, which includes machine roots. It imports currently valid certificates eligible for every purpose and skips roots explicitly blocked in the user or machine Disallowed store. This snapshot can be used for both client and server configurations. Rustls verifies peers against the snapshot. Applications needing Windows chain policy or online revocation checks need a platform verifier. An empty usable store returns `NoTrustRoots`.
+On Windows, `system_roots()` reads the current user's logical ROOT store, which includes machine roots. It imports currently valid certificates eligible for both TLS server and TLS client authentication, including unrestricted roots and skips roots explicitly blocked in the user or machine Disallowed store. This snapshot can be used for both client and server configurations. Rustls verifies peers against the snapshot. Applications needing Windows chain policy or online revocation checks need a platform verifier. An empty usable store returns `NoTrustRoots`.
 
 On Unix, `system_roots` reads the first readable file of:
 
