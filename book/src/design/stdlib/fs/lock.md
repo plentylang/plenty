@@ -1,9 +1,7 @@
 # std.fs.lock — advisory file locks
 
-`std.fs.lock` coordinates cooperating processes through `flock` locks
-on a regular file. It supports shared readers and an exclusive owner, with
-nonblocking acquisition or a total deadline and cancellation token. The lock
-is advisory: other processes can still read or write without acquiring it.
+`std.fs.lock` coordinates cooperating processes through locks on a regular file. It supports shared readers and an exclusive owner, with
+nonblocking acquisition or a total deadline and cancellation token. Unix uses advisory `flock` locks. On Windows the OS can also reject conflicting reads and writes to the locked file.
 
 ```plenty
 import std.fs.lock as lock
