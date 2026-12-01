@@ -20,9 +20,9 @@ env:
 jobs:
   book-example-builds:
     name: Link build-only book examples
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq mold libx11-dev libxkbcommon-x11-dev libegl1-mesa-dev
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --locked --bin plenty --target-dir target
@@ -41,11 +41,11 @@ jobs:
       fail-fast: false
       matrix:
         engine: [dataframe, linalg]
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     env:
       POLARS_MAX_THREADS: "2"
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: Select engine test environment
         run: |
           engine=${{ matrix.engine }}
@@ -82,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     env:
       SHARDS: 4
       HOST_CC: ccache cc
@@ -94,7 +94,7 @@ jobs:
       FN_CACHE: target/plenty-cache/fn
       FN_CACHE_PREFIX: plenty-fn-Linux-${{ matrix.runner }}-shard-${{ matrix.shard }}-of-4-
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: Install mold and ccache
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold ccache
       # .cargo/config.toml points COMPILER_PATH at /usr/libexec/mold; without
@@ -257,9 +257,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: Install mold
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
       - name: Check mold is cc's linker
@@ -289,9 +289,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -315,9 +315,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: Install mold
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
       - name: Check mold is cc's linker
@@ -348,12 +348,12 @@ jobs:
     name: Check timing report
     if: always()
     needs: [native-engines, test, doctests, lint, proxy_tests]
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - name: Summarize job and step durations
         env:
           GH_TOKEN: ${{ github.token }}
