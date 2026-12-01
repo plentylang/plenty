@@ -121,6 +121,43 @@ fn is_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Lexical joining keeps both operands' spelling. A rooted child without a
+/// drive retains the base prefix. A prefixed child supplies its own drive.
+pub(super) fn join(mut base: Vec<u8>, child: Vec<u8>) -> Result<Vec<u8>, Error> {
+    use std::path::{Component, Prefix};
+
+    let base_path = Path::new(std::str::from_utf8(&base).map_err(|_| Error::InvalidUtf8)?);
+    let child_path = Path::new(std::str::from_utf8(&child).map_err(|_| Error::InvalidUtf8)?);
+    if matches!(child_path.components().next(), Some(Component::Prefix(_))) {
+        return Ok(child);
+    }
+    let prefix = match base_path.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix),
+        _ => None,
+    };
+    let verbatim = prefix.is_some_and(|p| p.kind().is_verbatim());
+    if child_path.has_root() {
+        base.truncate(prefix.map_or(0, |p| p.as_os_str().len()));
+    } else {
+        let bare_drive = prefix.is_some_and(|p| {
+            matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                && p.as_os_str().len() == base.len()
+        });
+        if !bare_drive && base.last().is_some_and(|b| !matches!(b, b'/' | b'\\')) {
+            super::reserve(&mut base, 1)?;
+            base.push(b'\\');
+        }
+    }
+    super::reserve(&mut base, child.len())?;
+    if verbatim {
+        // Verbatim filesystem paths recognize only backslashes as separators.
+        base.extend(child.into_iter().map(|b| if b == b'/' { b'\\' } else { b }));
+    } else {
+        base.extend_from_slice(&child);
+    }
+    Ok(base)
+}
+
 pub(super) fn create_dirs(bytes: &[u8], mode: u32) -> Result<(), Error> {
     if bytes.is_empty() || bytes.contains(&0) || mode > 0o777 {
         return Err(Kind::InvalidInput.into());

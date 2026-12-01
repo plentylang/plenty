@@ -7,6 +7,22 @@ def main() -> Result[(), IoError | AllocError]:
     for relative in ["", "C:", "C:work", "7:/work", "/work", "\\work", "file", "\\\\server", "//server/", "///share"]?:
         if path.from_text(relative)?.is_absolute():
             return Err(IoError.InvalidInput)
+    for (base, child, expected) in [
+        ("C:\\Plenty 🪟", "locks/mutation.lock", "C:\\Plenty 🪟\\locks/mutation.lock"),
+        ("C:\\old", "D:\\new", "D:\\new"),
+        ("C:\\old", "D:relative", "D:relative"),
+        ("C:", "relative", "C:relative"),
+        ("", "child", "child"),
+        ("C:/old/", "child", "C:/old/child"),
+        ("C:\\old", "\\new", "C:\\new"),
+        ("\\\\server\\share\\old", "\\new", "\\\\server\\share\\new"),
+        ("\\\\?\\C:\\base", "locks/file", "\\\\?\\C:\\base\\locks\\file"),
+    ]?:
+        joined = path.from_text(base)?.join(&path.from_text(child)?)?
+        if joined.to_text()? != expected:
+            return Err(IoError.InvalidInput)
+    if path.from_text("base")?.join(&path.from_bytes([255u8]?)).is_ok():
+        return Err(IoError.InvalidInput)
     exe = path.from_text("C:\\Plenty 🪟\\PLENTYC.EXE")?
     if exe.file_name()?.ok_or(IoError.InvalidInput)?.to_text()? != "PLENTYC.EXE":
         return Err(IoError.InvalidInput)

@@ -985,6 +985,18 @@ pub(super) unsafe fn call(op: i64, a: u128, b: u128, descriptor: *const Type) ->
         });
     }
     #[cfg(all(windows, target_pointer_width = "64"))]
+    if op == 161 {
+        // SAFETY: both operands are live borrowed byte lists.
+        return text_io::result(unsafe {
+            (|| {
+                byte_list(
+                    &windows::join(contiguous(a)?, contiguous(b)?)?,
+                    (&*descriptor).variants[0].fields[0],
+                )
+            })()
+        });
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
     if op == 631 {
         // SAFETY: codegen supplies a live path list and a list[u8] result descriptor.
         return text_io::result(unsafe {

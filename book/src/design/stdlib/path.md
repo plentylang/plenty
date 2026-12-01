@@ -44,6 +44,8 @@ no\xff True
 | `path.parent()`, `path.file_name()` | `Result[Option[Path], IoError]` |
 | `path.components()` | `Result[list[list[u8]], IoError]` with lexical components |
 
+On Windows x64, `join` takes UTF-8 paths. A child with a drive or share prefix replaces the base. A child rooted with a single separator keeps the base drive or share. A relative child appends to the base, including a drive-relative base such as `C:`. Joining is lexical and preserves dot components. Under a verbatim base, forward slashes in the child become backslashes.
+
 On Windows x64, `parent()` and `file_name()` use Windows path components on UTF-8 input. They preserve filename spelling and return an error for invalid UTF-8. Drive and share roots have neither a filename nor a parent.
 
 On Unix, lexical operations use Rust's Unix `Path` rules. Components remove redundant

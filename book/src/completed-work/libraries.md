@@ -11,6 +11,10 @@ candidates; linked references define current behavior and platform limits.
 The compiler now uses the Windows x64 C return convention for byte views and other two-word native helper results (issue #1042).
 Windows x64 supports [ordinary file streams](../design/stdlib/io.md) and [private, rooted file creation and publication](../design/stdlib/fs/helpers.md) for staging the manager and its compiler proxies (issue #1035).
 
+## Windows path joining
+
+The manager can [join UTF-8 paths](../design/stdlib/path.md) to its home directory, drive and share roots on Windows x64 (issue #1035).
+
 ## Windows executable filenames
 
 On Windows x64, [path filenames and parents](../design/stdlib/path.md) accept UTF-8 drive and share paths. The manager uses the filename to select its command or compiler proxy (issue #1035).
