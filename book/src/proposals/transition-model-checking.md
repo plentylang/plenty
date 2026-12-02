@@ -72,39 +72,57 @@ scheduling, and synchronization internals require their own tests.
 
 ## Start with scheduler shutdown
 
-Extract the decision logic of a small application scheduler based on the
+Use a small application scheduler based on the
 [tutorial's worker-pool examples](../tutorial/11-concurrency/scheduler-window.md).
 Give the scenario two job IDs, one worker slot and one queue slot. Explore
-admission, worker completion, a stop request, and the outcomes of trying to
-cancel a queued job. Include the race in which the worker claims that job before
-cancellation takes effect. Keep job bodies and the native pool behind the driver.
-Use a real worker pool in a companion integration test for the handoff contract.
+nonblocking admission, worker claims and completion, stop, and cancellation.
+Keep job bodies and native pool operations behind the driver.
+
+The driver takes ownership of the future when submission succeeds and returns
+the original job on refusal. On stop, it closes admission and requests
+cancellation of outstanding futures. [`Future.cancel()`](../design/facilities/03-concurrency/futures.md)
+returns `True` when cancellation succeeds and `False` after the worker starts
+or completes. Use the result of consuming each future as the single source of
+terminal outcomes, including `FutureError.Cancelled`. The scheduler may proceed
+to native pool shutdown once every accepted job has been accounted for.
 
 Check that each accepted job produces at most one terminal outcome, that an
-admission refusal leaves the job with the submitter, and that shutdown completes
-only after every accepted job has a terminal outcome. Check for a nonterminal
+admission refusal leaves the job with the submitter, and that the scheduler
+cannot close with any accepted job unaccounted for. Check for a nonterminal
 state with no enabled event in the modeled environment.
 
-Seed a bug by treating a cancellation request as a terminal outcome before
-confirmation. For example, the pool accepts a job, a stop request makes the
-scheduler ask to cancel it, and the worker claims it before the driver can
-cancel it. Cancellation reports that the job is already running, and the
-worker later completes. A broken transition can emit both cancellation and
-completion for the same job. The corrected transition waits for a successful
-cancellation or a worker outcome before emitting a terminal result.
+### Runnable spike
 
-The checker should report the modeled events in order, indicate which were
-delivered to the transition, and show the job state, emitted outcomes, and
-violated property. Replay the delivered events in a normal Plenty regression
-test. After the fix, the same sequence should yield one terminal outcome, and
-exploration of the finite scenario should complete.
+From the checkout, run `plenty examples/transition_model_checking/main.plenty`.
+The finite harness and the real-pool probe both call the same job transition
+and shutdown predicate. The harness retains a predecessor for each visited state
+and replays the reported event sequence through the model.
+
+The seed deliberately emits an outcome on a cancellation request. The shortest
+trace is admit, stop, cancel, collect. Cancellation succeeds on that path, so
+collecting the cancelled future exposes the duplicate. A second replay inserts
+a worker claim before cancellation and a worker finish before collection. Both
+traces expose the seeded bug and pass with the correction.
+
+The corrected search exhausted 107 reachable states. It reached both a refused
+admission and shutdown after accounting for two accepted jobs. Projecting the
+visited-state key onto scheduler status and the property monitor, with the
+worker phase and pending cancellation omitted, cut exploration to 11 states
+and lost the two-job shutdown path. The probe also held a worker with a channel
+gate and filled its queue. A further submission returned its original closure.
+Cancellation returned true for the queued job and false for the running and
+completed job. Shutdown became eligible only after both futures were collected.
+
+The compiled probe passed 20 repeated runs with Plenty 0.9.6. Median elapsed
+time was about 3.3 ms on the development machine, including process startup and
+the real-pool probe. The model assumes one offer per job and no offers after
+stop. After stop the modeled driver attempts cancellation on each outstanding
+future before collecting it. The model omits when cancelled queue entries
+release capacity because admission is already closed. It models full-queue
+refusal. Allocation failure, retry, and concurrency within the driver are
+outside the scenario.
 
 ## Decide what to generalize after the experiment
-
-The experiment succeeds if the live driver and harness call the same transition
-function, the seeded bug produces a replayable trace, and the corrected scenario
-finishes within practical test-suite limits. Record state counts and elapsed
-time, and document which driver orderings were assumed and how they were tested.
 
 Try a second application with different events, such as a Sans-I/O session
 receiving EOF while a close timeout is pending, before designing a common
