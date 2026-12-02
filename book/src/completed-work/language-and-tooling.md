@@ -11,6 +11,8 @@ Issue #1047 lets a [`with` suite](../design/language/08-errors/03-resource-scope
 produce a value for an outer binding, assignment, or return. A file read can
 now supply owned text directly. Execution tests cover cleanup before use of
 the result, nested managers, early exits and rejection of escaping manager borrows.
+Borrow tests cover references selected from outer owners, wrapped entry results,
+and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 

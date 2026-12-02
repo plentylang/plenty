@@ -914,6 +914,10 @@ impl Lower<'_> {
     }
 
     pub(super) fn cleanup(&self, start: usize, ops: &mut Vec<Op>) {
+        self.cleanup_locals(start, ops, false);
+    }
+
+    pub(super) fn cleanup_locals(&self, start: usize, ops: &mut Vec<Op>, borrowing_result: bool) {
         // A scope-end marker must not claim the cleanup that follows it, and no
         // marker may end the sequence, so the source position is restored lazily.
         let mut restore = None;
@@ -925,7 +929,15 @@ impl Lower<'_> {
                 self.context_receiver(context, ops);
                 ops.extend(context.exit.iter().cloned());
             }
-            if self.locals[i].managed() {
+            // With a borrowing result, also end loans of unmanaged storage.
+            // DropLocal accepts a moved or uninitialized slot and generates no
+            // code for scalars. Joined loans keep their real owners borrowed;
+            // the synthetic referent itself lives for the whole function.
+            if self.locals[i].managed()
+                || (borrowing_result
+                    && !self.absent_referents.contains(&slot)
+                    && self.loans.iter().any(|loan| loan.root == slot))
+            {
                 ops.extend(restore.take().map(Op::Site));
                 ops.push(Op::DropLocal(slot));
             }

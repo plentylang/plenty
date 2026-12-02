@@ -51,7 +51,9 @@ exclusive reference must also be explicitly reborrowed with `&mut`.
 [returned-reference contract](../05-ownership/04-returned-references.md).
 The entry binding carries that loan and must finish before exit: it cannot
 escape an owned context or stay live across a borrowed manager's exit call.
-Owned entry results may move out normally.
+The same rule applies when an entry result wraps the reference in `Option` or
+`Result`. Owned entry results may move out normally. The body may also return
+a reference to an outer owner when that borrow remains valid through cleanup.
 
 Resource-scope bookkeeping adds no runtime allocation; manager methods retain
 their own costs. `yield` inside `with` is unsupported. Traps and process aborts

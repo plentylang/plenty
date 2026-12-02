@@ -261,13 +261,18 @@ impl BranchJoin {
     }
 }
 
-/// A `mut` holder of a reference-carrying type that started empty.
+const RETURNED_FRAME_ORIGIN: &str =
+    "a returned generator may borrow only through the function's reference parameters";
+
+/// A holder of the possible source loans for a value.
 #[derive(Default)]
 pub(super) struct Holder {
     /// The loans of every borrowing assignment lowered so far.
     pub(super) assigned: Vec<usize>,
     /// Whether some `return` returns the holder.
     pub(super) returned: bool,
+    /// A generator return can capture a later assignment on another loop iteration.
+    pub(super) returned_in_frame: bool,
 }
 
 impl Lower<'_> {
@@ -765,10 +770,14 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<()> {
         let holder = self.holders.entry(held).or_default();
+        let returned_in_frame = holder.returned_in_frame;
         if holder.returned {
             // A `return` of the holder, possibly earlier in a loop, can
             // return this value, so it must have the returned origin.
             self.check_returned_value(origin, at)?;
+        }
+        if returned_in_frame {
+            self.check_frame_sources(origin, at)?;
         }
         // A loan of its own, emitted here, so the checker sees it marked.
         let mutable = self.loans[origin].mutable;
@@ -975,7 +984,7 @@ impl Lower<'_> {
                     join,
                     Holder {
                         assigned: branch.assigned,
-                        returned: false,
+                        ..Default::default()
                     },
                 );
             }
@@ -1098,7 +1107,7 @@ impl Lower<'_> {
             join,
             Holder {
                 assigned,
-                returned: false,
+                ..Default::default()
             },
         );
         Ok(())
@@ -1172,35 +1181,38 @@ impl Lower<'_> {
     /// checking that it and every loan it keeps borrow only the caller's
     /// data through reference parameters (issue #899).
     #[inline(never)]
-    pub(super) fn check_returned_frame(&self, e: &Expr, ops: &[Op]) -> Result<usize> {
-        const MESSAGE: &str =
-            "a returned generator may borrow only through the function's reference parameters";
+    pub(super) fn check_returned_frame(&mut self, e: &Expr, ops: &[Op]) -> Result<usize> {
         let id = self
             .reference_origin(e, ops)
-            .map_err(|_| e.at.error(MESSAGE))?;
-        let sig = self.sigs.get(&self.function_name);
-        let external = |loan: usize| {
-            let root = self.loans[loan].root;
-            self.parameter_referents.contains(&root)
-                || sig.is_some_and(|sig| {
-                    sig.inputs
-                        .get(root as usize)
-                        .is_some_and(|(_, ty)| lends(ty))
-                })
-        };
-        let sound = |loan: usize| {
-            external(loan) && self.loans[loan].dependencies.iter().all(|&d| external(d))
-        };
-        // A frame chosen by a conditional or an `if`/`match` value keeps
-        // the loans of every arm; each must borrow only the caller's data.
-        let checked = match self.holder_of(id).and_then(|decl| self.holders.get(&decl)) {
-            Some(holder) => holder.assigned.iter().all(|&loan| sound(loan)),
-            None => sound(id),
-        };
-        if !checked {
-            return Err(e.at.error(MESSAGE));
-        }
+            .map_err(|_| e.at.error(RETURNED_FRAME_ORIGIN))?;
+        self.check_frame_sources(id, &e.at)?;
         Ok(id)
+    }
+
+    fn check_frame_sources(&mut self, id: usize, at: &Token) -> Result<()> {
+        // A frame can come through nested choices or keep several arguments.
+        // Follow every holder and dependency to its backing storage.
+        let mut pending = vec![id];
+        let mut seen = HashSet::default();
+        while let Some(loan) = pending.pop() {
+            if !seen.insert(loan) {
+                continue;
+            }
+            let fact = &self.loans[loan];
+            if !self.absent_loan(loan)
+                && !self.parameter_referents.contains(&fact.root)
+                && !self.parameter_type(fact.root).is_some_and(lends)
+            {
+                return Err(at.error(RETURNED_FRAME_ORIGIN));
+            }
+            pending.extend(fact.parent);
+            pending.extend(&fact.dependencies);
+            if let Some(holder) = self.holders.get_mut(&loan) {
+                holder.returned_in_frame = true;
+                pending.extend(&holder.assigned);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check_return_reference(&mut self, e: &Expr, ops: &[Op]) -> Result<usize> {

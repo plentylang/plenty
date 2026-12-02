@@ -112,20 +112,10 @@ impl Lower<'_> {
     }
 
     pub(super) fn finish_with(&self, start: usize, result: &BlockResult, ops: &mut Vec<Op>) {
-        let BlockResult::Continues(value) = result else {
-            return;
-        };
-        // Managed locals end their loans at DropLocal. A scalar has no
-        // destructor, but a borrowing result must respect its scope too.
-        if value.as_ref().is_some_and(references::BranchJoin::carries) {
-            for (i, ty) in self.locals.iter().enumerate().skip(start) {
-                let slot = (self.parameters + i) as u8;
-                if !ty.managed() && self.loans.iter().any(|loan| loan.root == slot) {
-                    ops.push(Op::Access(slot, true, None));
-                }
-            }
+        if let BlockResult::Continues(value) = result {
+            let borrowing = value.as_ref().is_some_and(references::BranchJoin::carries);
+            self.cleanup_locals(start, ops, borrowing);
         }
-        self.cleanup(start, ops);
     }
 
     /// Build the entry and register its cleanup before recursing into the body.
@@ -258,7 +248,10 @@ impl Lower<'_> {
             ops,
         )?;
         ops.push(Op::UseLoan(entry_loan));
-        let result_loan = matches!(entry, Some(Ty::Ref(..))).then(|| self.loans.len() - 1);
+        let result_loan = entry
+            .as_ref()
+            .is_some_and(references::BranchJoin::carries)
+            .then(|| self.loans.len() - 1);
         self.contexts.push(context);
         if let Some(name) = name {
             if self.names.contains_key(name) {

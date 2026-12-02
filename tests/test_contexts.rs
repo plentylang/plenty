@@ -462,3 +462,178 @@ fn with_lock_can_produce_owned_data_but_the_guarded_borrow_ends_at_unlock() {
         "cannot unlock",
     );
 }
+
+#[test]
+fn nested_with_results_borrow_their_underlying_owners() {
+    let source = r#"
+class Scope:
+    def __enter__(self: &mut Scope) -> ():
+        pass
+    def __exit__(self: &mut Scope) -> ():
+        pass
+def choose(flag: bool, a: &i64, b: &i64) -> i64:
+    selected = with Scope():
+        inner = with Scope():
+            a if flag else b
+        wrapped: Option[&i64] = Some(inner)
+        wrapped.unwrap_or(a)
+    *selected
+def main() -> ():
+    a = 1
+    b = 2
+    print(choose(True, &a, &b), choose(False, &a, &b)).unwrap()
+"#;
+    run(source, "1 2\n");
+    reject(
+        &source.replace(
+            "a if flag else b",
+            "local = 3\n            a if flag else &local",
+        ),
+        "borrow",
+    );
+}
+
+#[test]
+fn ending_a_borrowing_suite_allows_uninitialized_or_moved_body_locals() {
+    run(
+        r#"
+from std.sync import Mutex
+class Item:
+    value: i64
+def choose(flag: bool, outer: &i64) -> i64:
+    lock = Mutex(2)
+    result = with lock.lock():
+        if flag:
+            item = Item(8)
+            field = &item.value
+            print(*field).unwrap()
+            drop(item)
+        outer
+    *result
+def main() -> ():
+    x = 7
+    print(choose(False, &x), choose(True, &x)).unwrap()
+"#,
+        "8\n7 7\n",
+    );
+}
+
+#[test]
+fn intrinsic_manager_cleanup_allows_a_reference_to_an_outer_owner() {
+    run(
+        r#"
+from std.sync import CancellationToken, Mutex
+from std.concurrent import ThreadPoolExecutor
+def worker() -> ():
+    pass
+def main() -> ():
+    x = 7
+    mutex = Mutex(2)
+    guarded = with mutex.lock() as held:
+        print(*held).unwrap()
+        &x
+    stop = CancellationToken().unwrap()
+    sender, receiver = channel[i64](1).unwrap()
+    wrapped: Result[&i64, IoError] = with ThreadPoolExecutor(1, 1).unwrap(), spawn(worker).unwrap(), stop.cancel_on_exit(), sender, receiver:
+        Ok(guarded)
+    print(*wrapped.unwrap(), stop.is_cancelled()).unwrap()
+"#,
+        "2\n7 True\n",
+    );
+}
+
+#[test]
+fn with_entry_tracks_a_borrow_in_a_success_payload() {
+    for (ty, entry) in [("Option[&i64]", "Some"), ("Result[&i64, IoError]", "Ok")] {
+        let source = format!(
+            r#"
+class Manager:
+    n: i64
+    def __enter__(self: &mut Manager) -> {ty}:
+        {entry}(&self.n)
+    def __exit__(self: &mut Manager) -> ():
+        pass
+def main() -> ():
+    number = with Manager(9) as payload:
+        *payload.unwrap()
+    print(number).unwrap()
+"#
+        );
+        run(&source, "9\n");
+        reject(
+            &source
+                .replace("*payload.unwrap()", "payload")
+                .replace("print(number)", "print(*number.unwrap())"),
+            "borrow",
+        );
+    }
+}
+
+#[test]
+fn a_joined_return_keeps_the_manager_borrow_live_through_exit() {
+    for form in ["return with", "with"] {
+        let body = format!(
+            "{BORROWING_MANAGER}\ndef take(owner: &mut Counter, flag: bool) -> &Counter:\n    {form} &mut owner as counter:\n        &counter if flag else &counter\n"
+        );
+        reject(&body, "cannot modify `owner` while it is borrowed");
+    }
+}
+
+#[test]
+fn returning_a_generator_from_with_checks_every_underlying_owner() {
+    let source = r#"
+from std.sync import Mutex
+def read_both(a: &i64, b: &i64) -> Generator[i64]:
+    yield *a
+    yield *b
+def choose(a: &i64, b: &i64, flag: bool) -> Generator[i64]:
+    lock = Mutex(0)
+    frame = with lock.lock():
+        read_both(a, b) if flag else read_both(b, a)
+    frame
+def main() -> ():
+    a = 1
+    b = 2
+    for value in choose(&a, &b, False):
+        print(value).unwrap()
+"#;
+    run(source, "2\n1\n");
+    reject(
+        &source
+            .replace("else read_both(b, a)", "else read_both(b, &local)")
+            .replace("    frame = with", "    local = 3\n    frame = with"),
+        "a returned generator may borrow only through",
+    );
+}
+
+#[test]
+fn returning_a_frame_checks_values_assigned_on_later_iterations() {
+    let source = r#"
+from std.sync import Mutex
+def read(n: Option[&i64]) -> Generator[i64]:
+    match n:
+        case Some(value):
+            yield *value
+        case Nothing:
+            pass
+def choose(outer: &i64) -> Generator[i64]:
+    local = 3
+    lock = Mutex(2)
+    mut held: Option[&i64] = Nothing
+    for i in range(2):
+        if held.is_some():
+            return with lock.lock():
+                read(held)
+        held = Some(outer)
+    read(Some(outer))
+def main() -> ():
+    n = 7
+    for value in choose(&n):
+        print(value).unwrap()
+"#;
+    run(source, "7\n");
+    reject(
+        &source.replace("held = Some(outer)", "held = Some(&local)"),
+        "a returned generator may borrow only through",
+    );
+}

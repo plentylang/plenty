@@ -3812,11 +3812,10 @@ impl Lower<'_> {
         self.refine_return(ty, at)?;
         let returned_loan =
             if self.return_origin.is_some() && carries_loan && !references::loan_free(e.unwrap()) {
-                // A value from a started-empty holder names no real loan; the
-                // return check confined each value assigned to it to the origin
-                // parameter, which cleanup cannot reach.
+                // Even a joined reference into a parameter stays live across
+                // a context exit, which can reborrow that same parameter.
                 Some(self.check_return_reference(e.unwrap(), &returned)?)
-                    .filter(|loan| !self.absent_loan(*loan))
+                    .filter(|loan| !self.contexts.is_empty() || !self.absent_loan(*loan))
             } else if lends_frame {
                 Some(self.check_returned_frame(e.unwrap(), &returned)?)
             } else {
