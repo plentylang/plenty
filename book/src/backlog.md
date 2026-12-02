@@ -139,6 +139,10 @@ C ABI callbacks and foreign-library lifetimes remain B28.
 
 These belong to B17 and are not scheduled implementation commitments:
 
+- [Model checking Plenty transition logic](proposals/transition-model-checking.md):
+  try one scheduler with shared production transitions, finite event exploration,
+  and replayable counterexamples before designing reusable tooling.
+
 - [Compiler boundaries](https://github.com/plentylang/completed-proposals/blob/main/compiler-refactoring.md): structured
   diagnostics, scoped recorder/teardown policy, the `op` and syntax-layer splits
   and grouped pipeline state are delivered (issues #691–#695). A compilation
