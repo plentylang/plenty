@@ -10,6 +10,26 @@ It draws inspiration from:
 - Go (interfaces)
 - D (fast compilation)
 
+## Install Plenty
+
+**Linux x86_64 (glibc 2.28 or later) and Apple Silicon macOS** use the same shell installer.
+
+```sh
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/plentylang/plenty-manager/releases/latest/download/install.sh | sh
+```
+
+On **Windows x64**, download and run [plenty-manager-init.exe](https://github.com/plentylang/plenty-manager/releases/latest/download/plenty-manager-init.exe).
+
+Add the directory printed by setup to your `PATH`. In a terminal with the updated
+`PATH`, install the stable compiler and check its version.
+
+```sh
+plenty-manager update
+plenty --version
+```
+
+For linker prerequisites and the ARM64 Linux compiler archive, see [Setting up](book/src/tutorial/00-setting-up.md).
+
 ## Documentation
 
 - [Install Plenty](book/src/design/toolchain/01-building/installing.md) and [Learn Plenty](book/src/tutorial/index.md)

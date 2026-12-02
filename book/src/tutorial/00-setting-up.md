@@ -3,13 +3,56 @@
 Install Plenty once, then use the `plenty` command throughout this tutorial.
 You do not need Rust, Cargo, or a copy of the compiler's source repository.
 
+## Install with plenty-manager
+
+**Linux x86_64 (glibc 2.28 or later) and Apple Silicon macOS** use the same shell installer.
+
+```sh
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/plentylang/plenty-manager/releases/latest/download/install.sh | sh
+```
+
+On **Windows x64**, download and run [plenty-manager-init.exe](https://github.com/plentylang/plenty-manager/releases/latest/download/plenty-manager-init.exe).
+
+Put the directory printed by setup first on your `PATH` so your shell finds the
+managed compiler. In Bash or Zsh, replace the example path with the directory
+setup printed and run this line in your terminal. Add the same line to
+`~/.bashrc` or `~/.zshrc` for future sessions.
+
+```sh
+export PATH="/path/printed/by/setup:$PATH"
+```
+
+In Fish, use `fish_add_path --prepend --move "/path/printed/by/setup"`.
+On Windows, add the printed directory to **Path** in your user environment
+variables and open a new terminal.
+
+With the updated `PATH`, install the stable compiler and check its version.
+
+```sh
+plenty-manager update
+plenty --version
+```
+
+The version output names your compiler version and target. Run
+`plenty-manager update` again when you want to update the compiler.
+
+To compile [your first program](01-first-program/index.md), install the native
+linker for your system. For Linux packages, see the
+[installation requirements](../design/toolchain/01-building/installing.md#requirements).
+On macOS, install the Xcode Command Line Tools with `xcode-select --install`.
+On Windows, install the Visual Studio Build Tools with **Desktop development
+with C++** and the Windows SDK, then use an x64 Developer Command Prompt.
+
+## Manual compiler installation
+
+On ARM64 Linux, use the compiler archive. You can also install an archive
+manually on the manager-supported systems.
+
 Building from a source checkout instead? The [local build recipes](../development/workflow.md#build-a-complete-local-installation)
 provide `just build` for the release compiler, both optional engines, and their
-licenses/metadata. Put that checkout's `target/release/` on PATH. These builds
-require Rust and native build tools and target your local system, unlike the
-portable binary download described here.
+licenses/metadata. Put that checkout's `target/release/` on PATH.
 
-## Check your system
+### Check your system
 
 Binary releases support **x86-64 and ARM64 Linux with glibc 2.28 or later**.
 This page uses the x86-64 archive names; on an ARM64 machine (`uname -m`
@@ -35,7 +78,7 @@ sudo dnf install gcc tar gzip
 sudo pacman -Syu --needed gcc
 ```
 
-## Download and extract Plenty
+### Download and extract Plenty
 
 Open [Plenty's GitHub Releases](https://github.com/plentylang/plenty/releases) and
 choose a published release. Under **Assets**, download both:
@@ -61,13 +104,13 @@ Check that the checksum command reports `OK` before extracting. The resulting
 directory contains `bin/plenty` and `bin/plentyc`. Keep the extracted directory;
 the shell setup below points to its `bin` directory.
 
-## Add Plenty to your PATH
+### Add Plenty to your PATH
 
 `PATH` is the list of directories your shell searches for commands. Choose the
 instructions for your shell. These paths are quoted so they also work when
 your home directory contains spaces.
 
-### Bash
+#### Bash
 
 Add this line to `~/.bashrc`, replacing `VERSION`:
 
@@ -80,7 +123,7 @@ interactive terminals read `.bashrc`. If you use a Bash login shell, ensure
 your login startup file also sources `.bashrc`; see
 [Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html).
 
-### Zsh
+#### Zsh
 
 Add this line to `~/.zshrc`, replacing `VERSION`:
 
@@ -92,7 +135,7 @@ Run that same line in your current terminal. New interactive Zsh terminals
 read `.zshrc`. If you configured `ZDOTDIR`, use `$ZDOTDIR/.zshrc` instead;
 see [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html).
 
-### Fish
+#### Fish
 
 Run this command once in Fish, replacing `VERSION`:
 
@@ -105,7 +148,7 @@ updates the current shell and remembers the directory for future Fish sessions.
 The directory must already exist, so extract the archive first. There is no
 need to edit `config.fish` for this universal setting.
 
-## Check the installation
+### Check the installation
 
 In any of these shells, run:
 
