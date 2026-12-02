@@ -151,9 +151,7 @@ impl Lower<'_> {
             _ => None,
         };
         let list_literal = owner.is_some_and(|owner| {
-            matches!(
-                &owner.kind, Expression::Collection { kind, .. } if kind == "list"
-            )
+            matches!(&owner.kind, Expression::Collection { kind: "list", .. })
         });
         (hint.is_some() || self.is_view(base) || list_literal).then_some(hint == Some(text_view()))
     }

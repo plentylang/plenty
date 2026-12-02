@@ -215,7 +215,9 @@ pub(super) enum Expression {
     Bytes(Vec<u8>),
     Bool(bool),
     Collection {
-        kind: String,
+        /// Closing delimiter of a list, set or dictionary display.
+        close: Pos,
+        kind: &'static str,
         entries: Vec<(Expr, Option<Expr>)>,
         clauses: Vec<Clause>,
     },
@@ -293,9 +295,9 @@ impl SliceBounds {
     }
 }
 
-/// Where a member name was written. Expressions carry only the position of
-/// their first token, so `a.b.c` would otherwise not say where `c` is. A
-/// synthetic member has the default position, which no source token has.
+/// A token position within an expression, such as a member name or a closing
+/// bracket. The expression's first token supplies the source file. The default
+/// position denotes a token that was not written in source.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Pos {
     pub(super) line: u32,

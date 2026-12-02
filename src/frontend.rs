@@ -1306,6 +1306,8 @@ struct Lower<'a> {
     /// ownership diagnostic can still name it.
     slot_names: Vec<Option<Arc<str>>>,
     value_origins: HashMap<u8, provenance::Origin>,
+    /// Closing delimiters of inferred immutable bindings initialized by collection displays.
+    collection_ends: HashMap<u8, Position>,
     /// Position of the last source marker, restored after scope cleanup.
     site: std::cell::Cell<Option<crate::ownership::Site>>,
     /// The next identity for `Forward` markers.
@@ -1769,7 +1771,7 @@ impl Lower<'_> {
         // A collection literal's error is always AllocError, so its context keeps
         // that error and the mismatch is reported below rather than as a missing `?`.
         let literal = match &ungroup(value).kind {
-            Expression::Collection { kind, .. } if kind != "generator" => {
+            Expression::Collection { kind, .. } if *kind != "generator" => {
                 Some(FixedError::Collection)
             }
             Expression::Format(format) if matches!(**format, fstrings::Format::Literal(..)) => {
@@ -4011,6 +4013,7 @@ impl Lower<'_> {
                 kind,
                 entries,
                 clauses,
+                ..
             } if entries.is_empty() && clauses.is_empty() => collection_example(kind),
             Expression::Call(name, args)
                 if args.is_empty()
@@ -4464,6 +4467,12 @@ impl Lower<'_> {
                                 self.slot_intervals.remove(&slot);
                             }
                         }
+                        if !*mutable
+                            && annotation.is_none()
+                            && let Some(end) = collections::display_end(value)
+                        {
+                            self.collection_ends.insert(slot, end);
+                        }
                         self.note_declared(slot, &ty, &value.at);
                         ide::local_type(&stmt.at, &ty);
                         if annotation.is_none() {
@@ -4684,7 +4693,7 @@ fn list_display(e: &Expr) -> Option<&Expr> {
         Expression::Method(inner, name, args, _) if name == "unwrap" && args.is_empty() => {
             list_display(inner)
         }
-        Expression::Collection { kind, .. } if kind == "list" => Some(e),
+        Expression::Collection { kind: "list", .. } => Some(e),
         _ => None,
     }
 }
@@ -5622,6 +5631,7 @@ fn lower_body(
                 },
                 slot_names: Vec::new(),
                 value_origins: HashMap::default(),
+                collection_ends: HashMap::default(),
                 site: Default::default(),
                 forwarded: Default::default(),
                 postfix_tries: HashSet::default(),

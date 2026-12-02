@@ -579,11 +579,12 @@ fn literal_progression(iterable: &Expr) -> Option<(i64, i64, i64)> {
         kind,
         entries,
         clauses,
+        ..
     } = &literal.kind
     else {
         return None;
     };
-    if kind != "list" || !clauses.is_empty() || entries.is_empty() {
+    if *kind != "list" || !clauses.is_empty() || entries.is_empty() {
         return None;
     }
     let mut first = 0;
@@ -691,7 +692,8 @@ impl Parser {
 
     pub(super) fn generator_display(&mut self, element: Expr) -> Result<Expression> {
         Ok(Expression::Collection {
-            kind: "generator".into(),
+            close: Pos::default(),
+            kind: "generator",
             entries: vec![(element, None)],
             clauses: self.comprehension_clauses()?,
         })
@@ -768,11 +770,26 @@ impl Parser {
             }
         }
         Ok(Expression::Collection {
-            kind: kind.into(),
+            close: Pos::of(&self.tokens[self.pos - 1]),
+            kind,
             entries,
             clauses,
         })
     }
+}
+
+/// The token to mark when a collection display's allocation result is
+/// used as the collection itself. Generators have no such delimiter here.
+pub(super) fn display_end(value: &Expr) -> Option<Position> {
+    let value = ungroup(value);
+    let Expression::Collection { close, .. } = &value.kind else {
+        return None;
+    };
+    (close.line != 0).then(|| Position {
+        file: value.at.source(),
+        line: close.line,
+        column: close.column,
+    })
 }
 
 /// What computed a `len(x)` call.
@@ -1622,13 +1639,13 @@ impl Lower<'_> {
                 Expression::Tuple(values) => Some(sum.get().variants.iter().map(|v| &v.fields[0])
                     .filter(|ty| matches!(ty, Ty::Enum(t) if t.tuple() && t.get().variants[0].fields.len() == values.len()))
                     .cloned().collect()),
-                Expression::Collection { kind, .. } if kind != "generator" => Some(sum.get().variants.iter().map(|v| &v.fields[0])
+                Expression::Collection { kind, .. } if *kind != "generator" => Some(sum.get().variants.iter().map(|v| &v.fields[0])
                     .filter(|ty| matches!(ty, Ty::Enum(t) if t.is_result() && kind_matches(kind, &t.get().variants[0].fields[0])))
                     .cloned().collect()),
                 // `[..]?` and `list()?` produce the collection itself, so
                 // select the collection member before checking elements.
                 Expression::Try(inner) => match &ungroup(inner).kind {
-                    Expression::Collection { kind, .. } if kind != "generator" => Some(sum.get().variants.iter().map(|v| &v.fields[0])
+                    Expression::Collection { kind, .. } if *kind != "generator" => Some(sum.get().variants.iter().map(|v| &v.fields[0])
                         .filter(|ty| kind_matches(kind, ty)).cloned().collect()),
                     Expression::Call(name, args)
                         if matches!(name.as_str(), "list" | "dict" | "set")
@@ -2018,10 +2035,12 @@ impl Lower<'_> {
             kind,
             entries,
             clauses,
+            ..
         } = &e.kind
         else {
             unreachable!()
         };
+        let kind = *kind;
         if let Some(ty @ Ty::Array(..)) = expected.as_ref() {
             if kind != "list" || !clauses.is_empty() || entries.is_empty() {
                 return Err(e.at.error("array context requires a nonempty list literal; use array[T, 0].filled(value) for an empty array"));
@@ -2765,6 +2784,11 @@ impl Lower<'_> {
             self.expression_temps.truncate(temporary_start);
             return Ok(plan);
         }
+        if let Ty::Enum(sum) = &ty
+            && sum.is_result()
+        {
+            return Err(self.result_iteration_error(iterable, &ty, sum));
+        }
         if borrowed && matches!(ty, Ty::Class(_)) {
             ops.push(Op::ReadRef(ty.clone()));
         }
@@ -2996,12 +3020,8 @@ impl Lower<'_> {
                 kind => kind,
             };
             let hint = match literal {
-                Expression::Collection { kind, .. } if kind == "list" => {
-                    Some(Ty::List(Arc::new(Ty::Str)))
-                }
-                Expression::Collection { kind, .. } if kind == "set" => {
-                    Some(Ty::Set(Arc::new(Ty::Str)))
-                }
+                Expression::Collection { kind: "list", .. } => Some(Ty::List(Arc::new(Ty::Str))),
+                Expression::Collection { kind: "set", .. } => Some(Ty::Set(Arc::new(Ty::Str))),
                 _ => None,
             };
             self.observe_expected(argument, hint, ops)?
@@ -3243,6 +3263,62 @@ impl Lower<'_> {
         })
     }
 
+    /// Report a missing unwrap only when the success value is an iteration source.
+    /// The caller has already tried user-defined iteration.
+    fn result_iteration_error(
+        &self,
+        iterable: &Expr,
+        ty: &Ty,
+        sum: &crate::nominal::Nominal<crate::sum::EnumType>,
+    ) -> Box<dyn Error> {
+        let source = ungroup(iterable);
+        let source = match &source.kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => ungroup(inner),
+            _ => source,
+        };
+        let success = &sum.get().variants[0].fields[0];
+        let error = &sum.get().variants[1].fields[0];
+        let (subject, end) = match &source.kind {
+            Expression::Name(name) => (
+                format!("`{name}`"),
+                self.names
+                    .get(name)
+                    .and_then(|local| self.collection_ends.get(&local.slot))
+                    .cloned(),
+            ),
+            _ => ("the source expression".to_owned(), display_end(source)),
+        };
+        let mut message = format!("cannot iterate over {subject} of type `{ty}`");
+        if let Some(end) = end {
+            let close = if matches!(success, Ty::List(_)) {
+                "]"
+            } else {
+                "}"
+            };
+            message.push_str(". The collection literal can fail to allocate. ");
+            if self.result_success(ty).is_some() {
+                message.push_str(&format!(
+                    "Add `?` after the closing `{close}` to propagate `{error}`, or use `match` to handle the result"
+                ));
+            } else {
+                message.push_str("Use `match` to handle the result before iterating");
+            }
+            return Box::new(Diagnostic::new(Some(end), message));
+        }
+        if success.element().is_some()
+            || matches!(success, Ty::View(..))
+            || byte_buffers::byte_buffer(success).is_some()
+        {
+            message.push_str(&format!(". Use `match` to get the `{success}` from `Ok`"));
+            if self.result_success(ty).is_some() {
+                message.push_str(&format!(
+                    ", or propagate `{error}` with `?` before iterating"
+                ));
+            }
+        }
+        source.at.error(message)
+    }
+
     fn iteration_on_stack(&mut self, ty: Ty, at: &Token, ops: &mut Vec<Op>) -> Result<Iteration> {
         self.iteration_on_stack_direction(ty, false, at, ops)
     }
@@ -3365,7 +3441,7 @@ impl Lower<'_> {
         }
         let element = ty
             .element()
-            .ok_or_else(|| at.error("for requires an iterable"))?;
+            .ok_or_else(|| at.error(format!("for requires an iterable, got `{ty}`")))?;
         let source = self.slot(ty.clone(), at)?;
         let target = self.slot(element.clone(), at)?;
         ops.push(Op::StoreLocal(source));

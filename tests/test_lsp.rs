@@ -736,6 +736,49 @@ fn boxed_protocol_method_navigates_to_its_requirement() {
 }
 
 #[test]
+fn unhandled_list_result_points_to_the_closing_bracket_until_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.plenty");
+    let source = r#"def main() -> Result[(), AllocError | IoError]:
+    demo_inputs = [
+        ("roygbv", 11),
+        ("vbgyor", 30),
+        ("vvvvvv", 35),
+    ]
+    for waypoints, distance in iter(&demo_inputs):
+        print(waypoints, distance)?
+    Ok(())
+"#;
+    write(&main, source);
+    let mut client = Client::start(&dir.path().join("cache"));
+    let diagnostics = client.open(&main);
+    let reports = diagnostics.as_array().unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(
+        reports[0]["range"]["start"],
+        json!({"line": 5, "character": 4})
+    );
+    let message = reports[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`demo_inputs` of type `Result[list["),
+        "{message}"
+    );
+    assert!(
+        message.contains("Add `?` after the closing `]` to propagate `AllocError`"),
+        "{message}"
+    );
+
+    let fixed = source.replace("    ]\n", "    ]?\n");
+    let uri = uri(&main);
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": fixed}]}),
+    );
+    assert_eq!(client.published(&uri), json!([]));
+    client.exit();
+}
+
+#[test]
 fn warnings_are_published_with_warning_severity_and_their_lint_name() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.plenty");

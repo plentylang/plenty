@@ -3317,13 +3317,14 @@ impl Lower<'_> {
             kind,
             entries,
             clauses,
+            ..
         } = &ungroup(e).kind
         else {
             return Ok(None);
         };
         if pattern.name.as_deref() != Some("array")
             || pattern.args.len() != 2
-            || kind != "list"
+            || *kind != "list"
             || entries.is_empty()
             || !clauses.is_empty()
         {

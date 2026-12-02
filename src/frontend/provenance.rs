@@ -214,6 +214,7 @@ impl Lower<'_> {
                 kind,
                 entries,
                 clauses,
+                ..
             } if clauses.is_empty() => {
                 let common = |values: Vec<Origin>| {
                     values
@@ -227,7 +228,7 @@ impl Lower<'_> {
                         .map(|(value, _)| self.value_origin(value))
                         .collect(),
                 );
-                let children = if kind == "dict" {
+                let children = if *kind == "dict" {
                     vec![
                         first,
                         common(

@@ -242,7 +242,7 @@ fn collections_preserve_typed_function_results() {
 #[case("print([1].unwrap()[False]).unwrap()", "expected i64")]
 #[case("print({1, 2}.unwrap()[0]).unwrap()", "indexing requires")]
 #[case("print(True in [1].unwrap()).unwrap()", "expected i64")]
-#[case("for x in 42:\n    pass", "requires an iterable")]
+#[case("for x in 42:\n    pass", "requires an iterable, got `i64`")]
 #[case(
     "for x in [1].unwrap():\n    pass\nprint(x).unwrap()",
     "unknown binding"
@@ -263,6 +263,37 @@ fn invalid_collections(#[case] source: &str, #[case] diagnostic: &str) {
         error.contains(diagnostic),
         "{source}\nexpected {diagnostic:?}, got {error:?}"
     );
+}
+
+#[test]
+fn iteration_hints_respect_the_error_type_and_the_binding_initializer() {
+    let literal = "    xs = {1, 2}\n    for x in xs:\n        pass\n";
+    for (returns, tail, propagate) in [
+        ("Result[(), AllocError]", "Ok(())", true),
+        ("Result[(), IoError]", "Ok(())", false),
+        ("()", "pass", false),
+    ] {
+        let source = format!("def main() -> {returns}:\n{literal}    {tail}");
+        let error = support::check_source(&source).unwrap_err().to_string();
+        assert!(error.contains("`match` to handle the result"), "{error}");
+        assert_eq!(error.contains("`?`"), propagate, "{error}");
+        if propagate {
+            assert!(error.contains("after the closing `}`"), "{error}");
+        }
+    }
+
+    let source = "def items() -> Result[list[i64], AllocError]:\n    [1, 2]\ndef main() -> Result[(), AllocError]:\n    xs = items()\n    for x in xs:\n        pass\n    Ok(())";
+    let error = support::check_source(source).unwrap_err().to_string();
+    assert!(
+        error.contains("propagate `AllocError` with `?` before iterating"),
+        "{error}"
+    );
+    assert!(!error.contains("literal"), "{error}");
+
+    let source = "def count() -> Result[i64, AllocError]:\n    Ok(1)\ndef main() -> Result[(), AllocError]:\n    for x in count():\n        pass\n    Ok(())";
+    let error = support::check_source(source).unwrap_err().to_string();
+    assert!(error.contains("Result[i64, AllocError]"), "{error}");
+    assert!(!error.contains("`?`"), "{error}");
 }
 
 #[rstest]

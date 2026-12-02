@@ -240,7 +240,7 @@ impl Lower<'_> {
                 .templates
                 .get(name)
                 .is_some_and(|function| function.output.name.as_deref() == Some("Generator")),
-            Expression::Collection { kind, .. } => kind == "generator",
+            Expression::Collection { kind, .. } => *kind == "generator",
             Expression::Try(inner) => success_is_generator(inner),
             Expression::Conditional { yes, no, .. } => {
                 self.is_generator_source(yes) && self.is_generator_source(no)
