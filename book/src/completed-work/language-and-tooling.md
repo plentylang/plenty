@@ -2433,13 +2433,16 @@ signal dispositions and descriptor flags. Relative executable paths and setup
 that would alter the calling process before execution are rejected. See
 [process replacement](../design/stdlib/process.md#replacing-the-current-process).
 
-The separately maintained Plenty toolchain-manager application uses this boundary
-for offline compiler selection and installation leases. Manager binary publication
-requires an already published compiler containing this API and host/packaging
-qualification. The accepted download contract uses the fixed compiler repository
-on GitHub Releases over verified system TLS; no separate signing service is
-required. The [manager proposal](../proposals/plenty-manager.md) remains active
-until its distribution gates are met.
+The separately maintained [Plenty toolchain manager](../proposals/plenty-manager.md) uses this boundary
+for offline compiler selection and installation leases.
+
+## Plenty manager installation
+
+The [setup guide](../tutorial/00-setting-up.md#install-with-plenty-manager) covers
+the shared shell installer for Linux x86_64 and Apple Silicon macOS and the
+standalone Windows x64 installer. Manager v0.1.2 installs the stable compiler
+from GitHub Releases and exposes it through the manager's bin directory.
+ARM64 Linux users can install the compiler archive directly.
 
 ## Native executable callbacks
 

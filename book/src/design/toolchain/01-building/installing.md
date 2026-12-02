@@ -1,5 +1,7 @@
 # Installing a release
 
+For Linux x86_64, Apple Silicon macOS and Windows x64, see [Install with plenty-manager](../../../tutorial/00-setting-up.md#install-with-plenty-manager). To install a compiler archive directly, use the instructions here.
+
 Each Plenty release on the project's GitHub Releases page provides a compiler archive
 for each Linux target, such as `plenty-VERSION-x86_64-unknown-linux-gnu.tar.gz`
 or `plenty-VERSION-aarch64-unknown-linux-gnu.tar.gz`, and its `.sha256` checksum.
