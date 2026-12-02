@@ -814,6 +814,9 @@ fn outbound_client_resolves_localhost_and_exchanges_bytes() {
                 Err(error) => panic!("loopback accept: {error}"),
             }
         };
+        // macOS inherits the listener's nonblocking mode. Wait for the client
+        // to finish its deadline check and send the ping.
+        peer.set_nonblocking(false).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut message = [0; 4];
         peer.read_exact(&mut message).unwrap();
