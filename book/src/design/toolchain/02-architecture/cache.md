@@ -178,10 +178,12 @@ its native inputs, including startup objects, libraries and linker scripts.
 Entries record those inputs' resolved paths, sizes, timestamps and file
 identities, plus library/tool search directories (including absent ones),
 GCC specs and `collect2`. Replacing a native input or adding a library to a
-watched search directory invalidates the entry. This uses filesystem metadata,
-not content hashing of system libraries; it is not a defense against deliberate
-filesystem tampering. Environment changes conservatively miss even when they
-would only affect the running program.
+watched search directory invalidates the entry. Directory snapshots hash the
+immediate entry names so additions and removals are visible even when the
+directory timestamps coincide. System libraries are tracked by file metadata.
+Deliberate filesystem tampering remains outside the cache's guarantees.
+Environment changes conservatively miss even when they would only affect the
+running program.
 
 A hit verifies the checksummed entry, validates native inputs, and writes a
 private executable with owner-only execute permissions in the run's temporary

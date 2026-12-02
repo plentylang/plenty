@@ -360,11 +360,35 @@ fn identity(path: &Path) -> Option<String> {
 }
 
 fn snapshot(path: &Path) -> Option<String> {
-    match std::fs::metadata(path) {
-        Ok(_) => identity(path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some("absent".into()),
-        Err(_) => None,
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some("absent".into()),
+        Err(_) => return None,
+    };
+    let mut snapshot = identity(path)?;
+    if metadata.is_dir() {
+        // Adding a search candidate can leave directory timestamps unchanged
+        // when both operations land in one filesystem clock tick.
+        snapshot.push(' ');
+        snapshot.push_str(&directory_names_hash(path)?);
     }
+    Some(snapshot)
+}
+
+fn directory_names_hash(path: &Path) -> Option<String> {
+    let mut names = std::fs::read_dir(path)
+        .ok()?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    names.sort_unstable();
+    let mut hash = Sha256::new();
+    for name in names {
+        hash.update(name.as_encoded_bytes());
+        // A filename cannot contain a NUL byte, so adjacent names are distinct.
+        hash.update([0]);
+    }
+    Some(crate::hash_hex::encode(&hash.finalize()))
 }
 
 /// Read just the first make rule; subsequent rules are empty phony targets.
@@ -461,7 +485,7 @@ mod tests {
         );
         exe.store(&output);
         std::fs::write(search.join("libnew.a"), b"new").unwrap();
-        assert!(!exe.load(&restored));
+        assert!(!exe.load(&restored), "new search candidate must invalidate");
         exe.store(&output);
         std::fs::write(&native, b"changed").unwrap();
         assert!(!exe.load(&restored));
@@ -472,6 +496,23 @@ mod tests {
         exe.store(&output);
         std::fs::remove_file(&other).unwrap();
         assert!(!exe.load(&restored));
+    }
+
+    #[test]
+    fn directory_name_hash_tracks_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for name in ["liba.a", "libb.a"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        for name in ["libb.a", "liba.a"] {
+            std::fs::write(other.path().join(name), []).unwrap();
+        }
+        let before = directory_names_hash(dir.path()).unwrap();
+        assert_eq!(before, directory_names_hash(other.path()).unwrap());
+
+        std::fs::rename(dir.path().join("liba.a"), dir.path().join("libc.a")).unwrap();
+        assert_ne!(before, directory_names_hash(dir.path()).unwrap());
     }
 
     #[test]
