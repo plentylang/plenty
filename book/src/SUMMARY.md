@@ -761,6 +761,7 @@
         - [Session progress, ownership and resource contract](proposals/sans-io-protocols/contract.md)
         - [Blocking and actor protocol drivers](proposals/sans-io-protocols/drivers.md)
         - [WebSocket validation and acceptance](proposals/sans-io-protocols/websocket.md)
+    - [Model checking Plenty transition logic](proposals/transition-model-checking.md)
     - [An HTTP server on supervised actors](proposals/actor-http-server.md)
     - [Actor budgets and retained stacks](proposals/actor-budget-scheduling.md)
         - [Actor stack-switching probe evidence](proposals/actor-budget-scheduling/evidence.md)

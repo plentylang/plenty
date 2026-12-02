@@ -1,0 +1,309 @@
+# A finite scheduler model and a real worker-pool probe share advance().
+@copy
+enum JobStatus:
+    CallerOwned
+    AwaitingResult
+    Returned
+    Accounted
+
+@copy
+enum EventKind:
+    Admit
+    Refuse
+    Claim
+    Finish
+    Stop
+    Cancel
+    Collect
+    Close
+
+@copy
+class Event:
+    kind: EventKind
+    second: bool
+
+@copy
+enum Phase:
+    Offered
+    Queued
+    Running
+    Finished
+    Cancelled
+    Collected
+    Refused
+
+@copy
+class Job:
+    status: JobStatus
+    phase: Phase
+    cancel_due: bool
+    reported: bool
+
+@copy
+class State:
+    first: Job
+    second: Job
+    stopping: bool
+    closed: bool
+
+@copy
+class Node:
+    state: State
+    parent: i64
+    event: Option[Event]
+
+@copy
+enum Violation:
+    DuplicateOutcome
+    RefusalLostJob
+    ClosedWithOutstandingJob
+    Stuck
+
+# Cancel requests carry no terminal outcome. Only collecting the future
+# accounts for the job. The mutation deliberately reports on request.
+def advance(status: JobStatus, event: EventKind, seeded_bug: bool) -> (JobStatus, bool):
+    match event:
+        case EventKind.Admit:
+            (JobStatus.AwaitingResult, False)
+        case EventKind.Refuse:
+            (JobStatus.Returned, False)
+        case EventKind.Cancel:
+            (status, seeded_bug)
+        case EventKind.Collect:
+            (JobStatus.Accounted, True)
+        case _:
+            (status, False)
+
+def ready_to_close(stopping: bool, first: JobStatus, second: JobStatus) -> bool:
+    stopping and first != JobStatus.AwaitingResult and second != JobStatus.AwaitingResult
+
+def enabled_for_job(state: State, second: bool, events: &mut list[Event]) -> Result[(), AllocError]:
+    job = state.second if second else state.first
+    other = state.first if second else state.second
+    match job.phase:
+        case Phase.Offered:
+            if not state.stopping:
+                if other.phase == Phase.Queued:
+                    events.append(Event(EventKind.Refuse, second))?
+                else:
+                    events.append(Event(EventKind.Admit, second))?
+        case Phase.Queued:
+            if other.phase != Phase.Running:
+                events.append(Event(EventKind.Claim, second))?
+        case Phase.Running:
+            events.append(Event(EventKind.Finish, second))?
+        case Phase.Finished | Phase.Cancelled:
+            if not job.cancel_due:
+                events.append(Event(EventKind.Collect, second))?
+        case _:
+            pass
+    if job.cancel_due:
+        events.append(Event(EventKind.Cancel, second))?
+    Ok(())
+
+def enabled(state: State) -> Result[list[Event], AllocError]:
+    mut events: list[Event] = []?
+    if not state.closed:
+        if not state.stopping:
+            events.append(Event(EventKind.Stop, False))?
+        if ready_to_close(state.stopping, state.first.status, state.second.status):
+            events.append(Event(EventKind.Close, False))?
+        enabled_for_job(state, False, &mut events)?
+        enabled_for_job(state, True, &mut events)?
+    Ok(events)
+
+def on_stop(job: Job) -> Job:
+    Job(job.status, job.phase, job.status == JobStatus.AwaitingResult, job.reported)
+
+def resolved(job: Job) -> bool:
+    job.phase == Phase.Offered or job.phase == Phase.Refused or (job.phase == Phase.Collected and job.reported)
+
+def step(state: State, event: Event, seeded_bug: bool) -> (State, Option[Violation]):
+    if event.kind == EventKind.Stop:
+        return (State(on_stop(state.first), on_stop(state.second), True, False), Nothing)
+    if event.kind == EventKind.Close:
+        violation = if not resolved(state.first) or not resolved(state.second):
+            Some(Violation.ClosedWithOutstandingJob)
+        else:
+            Nothing
+        return (State(state.first, state.second, True, True), violation)
+
+    job = state.second if event.second else state.first
+    status, emitted = advance(job.status, event.kind, seeded_bug)
+    phase = match event.kind:
+        case EventKind.Admit:
+            Phase.Queued
+        case EventKind.Refuse:
+            Phase.Refused
+        case EventKind.Claim:
+            Phase.Running
+        case EventKind.Finish:
+            Phase.Finished
+        case EventKind.Cancel:
+            Phase.Cancelled if job.phase == Phase.Queued else job.phase
+        case EventKind.Collect:
+            Phase.Collected
+        case _:
+            job.phase
+    updated = Job(status, phase, job.cancel_due and event.kind != EventKind.Cancel, job.reported or emitted)
+    next = if event.second:
+        State(state.first, updated, state.stopping, False)
+    else:
+        State(updated, state.second, state.stopping, False)
+    if emitted and job.reported:
+        return (next, Some(Violation.DuplicateOutcome))
+    if event.kind == EventKind.Refuse and status != JobStatus.Returned:
+        return (next, Some(Violation.RefusalLostJob))
+    (next, Nothing)
+
+def initial() -> State:
+    job = Job(JobStatus.CallerOwned, Phase.Offered, False, False)
+    State(job, job, False, False)
+
+def trace(nodes: &list[Node], from_node: i64, last: Option[Event]) -> Result[list[Event], AllocError]:
+    mut events: list[Event] = []?
+    match last:
+        case Some(event):
+            events.append(event)?
+        case Nothing:
+            pass
+    mut index = from_node
+    while index >= 0:
+        item = nodes[index]
+        match item.event:
+            case Some(event):
+                events.append(event)?
+            case Nothing:
+                pass
+        index = item.parent
+    events.reverse()
+    Ok(events)
+
+type CheckError = AllocError | IoError | OverflowError[i64]
+
+def check(seeded_bug: bool) -> Result[Option[(Violation, list[Event])], CheckError]:
+    start = initial()
+    mut seen = {start}?
+    mut nodes = [Node(start, -1, Nothing)]?
+    mut index = 0
+    mut refused = False
+    mut closed_with_two = False
+    while index < len(nodes):
+        state = nodes[index].state
+        events = enabled(state)?
+        if len(events) == 0 and not state.closed:
+            return Ok(Some((Violation.Stuck, trace(&nodes, index, Nothing)?)))
+        closed_with_two = closed_with_two or (state.closed and state.first.reported and state.second.reported)
+        for event in events:
+            refused = refused or event.kind == EventKind.Refuse
+            next, violation = step(state, event, seeded_bug)
+            match violation:
+                case Some(problem):
+                    return Ok(Some((problem, trace(&nodes, index, Some(event))?)))
+                case Nothing:
+                    pass
+            if next not in seen:
+                seen.add(next)?
+                nodes.append(Node(next, index, Some(event)))?
+        index += 1
+    print("exhausted", len(nodes), "states")?
+    print("covered refusal and two-job shutdown", refused, closed_with_two)?
+    if not refused or not closed_with_two:
+        return Ok(Some((Violation.Stuck, []?)))
+    Ok(Nothing)
+
+def replay(events: &list[Event], seeded_bug: bool) -> Option[Violation]:
+    mut state = initial()
+    for event in events:
+        next, violation = step(state, *event, seeded_bug)
+        if violation.is_some():
+            return violation
+        state = next
+    Nothing
+
+type WorkerError = SendTimeoutError[bool] | RecvTimeoutError
+type NativeError = WorkerError | AllocError | PoolError | IoError | SubmitError[()] | FutureError
+
+def gated(started: Sender[bool], release: Receiver[bool]) -> Result[bool, WorkerError]:
+    started.send_timeout_ms(True, 2000)?
+    release.recv_timeout_ms(2000)
+
+def quick() -> bool:
+    True
+
+def refusal_returns_job(pool: &ThreadPoolExecutor) -> bool:
+    value = 42
+    job = def once [value]() -> i64:
+        value
+    match pool.submit_nowait(job):
+        case Err(SubmitError.Full(returned)):
+            status, emitted = advance(JobStatus.CallerOwned, EventKind.Refuse, False)
+            returned() == 42 and status == JobStatus.Returned and not emitted
+        case Ok(future):
+            drop(future)
+            False
+        case Err(_):
+            False
+
+def native_probe() -> Result[bool, NativeError]:
+    started_tx, started_rx = channel[bool](1)?
+    release_tx, release_rx = channel[bool](1)?
+    with ThreadPoolExecutor(1, 1)? as pool:
+        running = pool.submit(gated, started_tx, release_rx).drop_job()?
+        with started_rx as inbox:
+            drop(inbox.recv_timeout_ms(2000)?)
+
+        queued = pool.submit(quick).drop_job()?
+        recovered = refusal_returns_job(pool)
+        first, _ = advance(JobStatus.CallerOwned, EventKind.Admit, False)
+        second, _ = advance(JobStatus.CallerOwned, EventKind.Admit, False)
+        early_close = ready_to_close(True, first, second)
+
+        cancelled_running = running.cancel()
+        cancelled_queued = queued.cancel()
+        queued_result = match queued.result():
+            case Err(FutureError.Cancelled):
+                True
+            case _:
+                False
+        second_done, reported_second = advance(second, EventKind.Collect, False)
+        partial_close = ready_to_close(True, first, second_done)
+
+        release_tx.send_timeout_ms(True, 2000)?
+        ready = running.wait_timeout_ms(2000)
+        cancelled_finished = running.cancel()
+        running_result = (running.result()?)?
+        first_done, reported_first = advance(first, EventKind.Collect, False)
+        close = ready_to_close(True, first_done, second_done)
+
+        print("native refusal returned job", recovered)?
+        print("native cancel queued, running, completed", cancelled_queued, cancelled_running, cancelled_finished)?
+        print("native shutdown ready before, between, after collection", early_close, partial_close, close)?
+        return Ok(recovered and cancelled_queued and not cancelled_running and not cancelled_finished
+            and ready and queued_result and running_result and reported_first and reported_second
+            and not early_close and not partial_close and close)
+
+def main() -> Result[i32, CheckError | NativeError]:
+    missed = [
+        Event(EventKind.Admit, False),
+        Event(EventKind.Stop, False),
+        Event(EventKind.Claim, False),
+        Event(EventKind.Cancel, False),
+        Event(EventKind.Finish, False),
+        Event(EventKind.Collect, False),
+    ]?
+    if replay(&missed, True) != Some(Violation.DuplicateOutcome) or replay(&missed, False).is_some():
+        return Ok(1)
+    print("missed cancellation replay detects duplicate only with seeded bug")?
+    match check(True)?:
+        case Some((Violation.DuplicateOutcome, events)):
+            print("duplicate outcome", events)?
+            if replay(&events, True) != Some(Violation.DuplicateOutcome) or replay(&events, False).is_some():
+                return Ok(1)
+        case _:
+            return Ok(2)
+    if check(False)?.is_some():
+        return Ok(3)
+    if not native_probe()?:
+        return Ok(4)
+    Ok(0)
