@@ -330,7 +330,10 @@ for n in &[1, 2, 3].unwrap():
     "def main() -> Result[(), IoError]:\n    for n in [1, 2]?:\n        pass\n    Ok(())",
     "cannot propagate as IoError"
 )]
-#[case("def main() -> ():\n    for n in [1, 2]:\n        pass", "iterable")]
+#[case(
+    "def main() -> ():\n    for n in [1, 2]:\n        pass",
+    "cannot iterate over the source expression of type `Result[list[i64], AllocError]`"
+)]
 #[case(
     "def main() -> ():\n    for n in [1i8, 2i64].unwrap():\n        pass",
     "expected list[i8]"
