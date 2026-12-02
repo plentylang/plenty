@@ -260,9 +260,9 @@ pub(super) enum Expression {
     /// written inside it.
     /// Arithmetic suite: `checked:` or `unchecked:`.
     Checked(Suite, Vec<Stmt>),
-    /// One conditional statement used as a whole statement value; retaining
-    /// its suites shares branch joins, lazy tests, and cleanup with tail `if`.
-    If(Vec<Stmt>),
+    /// An `if` or `with` suite used as a whole statement value, or a
+    /// synthesized sequence whose final expression supplies its value.
+    Block(Vec<Stmt>),
 }
 
 /// The arithmetic contract an explicit suite selects; see

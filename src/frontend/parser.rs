@@ -1180,37 +1180,7 @@ impl Parser {
             return Err(self.peek().error(message));
         }
         if self.peek().is("with") {
-            let at = self.take();
-            let mut managers = Vec::new();
-            loop {
-                let manager = self.expr(0)?;
-                let name = if self.eat("as") {
-                    Some(self.name()?)
-                } else {
-                    None
-                };
-                managers.push((manager, name));
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            // Each further manager is a `with` nested in the previous one.
-            let inner = managers.len() - 1;
-            self.depth += inner;
-            let body = self.suite();
-            self.depth -= inner;
-            let mut body = body?;
-            for (manager, name) in managers.into_iter().rev() {
-                body = vec![Stmt {
-                    at: at.clone(),
-                    kind: Statement::With {
-                        manager,
-                        name,
-                        body,
-                    },
-                }];
-            }
-            return Ok(body.pop().unwrap());
+            return self.with_statement();
         }
         if self.peek().is("enum") {
             return Err(self.peek().error("enums must be declared at module scope"));
@@ -1462,8 +1432,6 @@ impl Parser {
         }
         Ok(Stmt { at, kind })
     }
-    /// The value that ends a binding, an assignment, or a `return`: an
-    /// expression, or a value-producing `if`/`match`/arithmetic-mode block.
     /// Arithmetic mode names are contextual: only a colon followed by a
     /// newline opens a suite; `unchecked: i64 = 0` still declares a name.
     fn checked_block(&self) -> Option<Suite> {
@@ -1496,15 +1464,56 @@ impl Parser {
         }
         Ok(())
     }
+    fn with_statement(&mut self) -> Result<Stmt> {
+        let at = self.take();
+        let mut managers = Vec::new();
+        loop {
+            let manager = self.expr(0)?;
+            let name = if self.eat("as") {
+                Some(self.name()?)
+            } else {
+                None
+            };
+            managers.push((manager, name));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        // Each further manager is a `with` nested in the previous one.
+        let inner = managers.len() - 1;
+        self.depth += inner;
+        let body = self.suite();
+        self.depth -= inner;
+        let mut body = body?;
+        for (manager, name) in managers.into_iter().rev() {
+            body = vec![Stmt {
+                at: at.clone(),
+                kind: Statement::With {
+                    manager,
+                    name,
+                    body,
+                },
+            }];
+        }
+        Ok(body.pop().unwrap())
+    }
+    /// An expression or a complete value-producing suite on the right of a binding,
+    /// assignment or return.
     fn statement_value(&mut self) -> Result<Expr> {
-        if self.peek().is("if") {
-            if let Some(at) = self.token(self.pos + 1).filter(|at| at.is("const")) {
+        if self.peek().is("if") || self.peek().is("with") {
+            if self.peek().is("if")
+                && let Some(at) = self.token(self.pos + 1).filter(|at| at.is("const"))
+            {
                 return Err(at.error("`if const` selects statements at compile time and cannot be used as a block value; put the binding or return in its selected arm"));
             }
-            let statement = self.conditional_statement()?;
+            let statement = if self.peek().is("with") {
+                self.with_statement()?
+            } else {
+                self.conditional_statement()?
+            };
             return Ok(Expr {
                 at: statement.at.clone(),
-                kind: Expression::If(vec![statement]),
+                kind: Expression::Block(vec![statement]),
             });
         }
         self.reject_trap_suite()?;
@@ -1768,6 +1777,7 @@ impl Parser {
             }
             _ if at.is("match") => return Err(at.error(MATCH_VALUE_POSITION)),
             _ if at.is("if") => return Err(at.error(IF_VALUE_POSITION)),
+            _ if at.is("with") => return Err(at.error(WITH_VALUE_POSITION)),
             _ if at.is("None") => return Err(at.error(NONE_VALUE)),
             Kind::Word(s) if unused_keyword(s).is_some() => {
                 return Err(at.error(unused_keyword(s).unwrap_or_default()));

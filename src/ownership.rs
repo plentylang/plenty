@@ -721,6 +721,8 @@ pub enum Joined {
     /// The value of an `if` or `match` arm; the holder is that expression's
     /// join loan, and each arm ends the others' loans.
     Arm,
+    /// The final value of a `with` suite, live through the manager exit.
+    With,
     /// The payload or the default of `unwrap_or`; the holder is its result's
     /// join loan.
     Fallback,
@@ -2654,6 +2656,11 @@ impl Checker<'_, '_> {
                     Some(Op::MoveLocal(root)) => Some((*root, true, None, None, "move")),
                     Some(Op::StoreLocal(root)) => Some((*root, true, None, None, "assign to")),
                     Some(Op::DropLocal(root)) => Some((*root, true, None, None, "drop")),
+                    // Releasing the lock ends access to the guarded value.
+                    // A result that still borrows it cannot cross this exit.
+                    Some(Op::Mutex(MutexOp::Unlock(guard))) => {
+                        Some((*guard, true, None, None, "unlock"))
+                    }
                     Some(Op::Next(root)) => Some((*root, true, None, None, "advance")),
                     _ => None,
                 };
@@ -2850,7 +2857,10 @@ impl Checker<'_, '_> {
                             if decl.is_some()
                                 && arm.holder.is_some_and(|assigned| {
                                     Some(assigned.holder) == decl
-                                        && matches!(assigned.kind, Joined::Arm | Joined::Method(_))
+                                        && matches!(
+                                            assigned.kind,
+                                            Joined::Arm | Joined::With | Joined::Method(_)
+                                        )
                                 })
                                 && let Some(owner) = self.place(arm.root, &[], false)
                                 && !owners.contains(&owner)
@@ -2869,6 +2879,7 @@ impl Checker<'_, '_> {
                                 ),
                                 _ => match loan.holder.map(|assigned| assigned.kind) {
                                 Some(Joined::Arm) => format!("`{holder}` holds this arm's value: an `if` or `match` value keeps the value of every arm borrowed"),
+                                Some(Joined::With) => format!("`{holder}` holds the value of this `with` block and keeps its source borrowed through cleanup"),
                                 Some(Joined::Fallback) => format!("`{holder}` holds an `unwrap_or` result, which keeps both the payload and the default borrowed"),
                                 Some(Joined::Method(method)) => format!("`{holder}` holds a `{}` result, which keeps both the mapped payload and the fallback borrowed", method.name()),
                                 _ => format!("`{holder}` started empty, so it keeps every value assigned to it borrowed; use a separate binding per value"),
@@ -3093,7 +3104,12 @@ fn loan_flow(ops: &[Op]) -> Option<LoanFlow<'_>> {
         .values()
         .filter_map(|l| {
             l.holder
-                .filter(|assigned| matches!(assigned.kind, Joined::Arm | Joined::Method(_)))
+                .filter(|assigned| {
+                    matches!(
+                        assigned.kind,
+                        Joined::Arm | Joined::With | Joined::Method(_)
+                    )
+                })
                 .map(|assigned| (l.id, assigned.holder))
         })
         .collect();
@@ -3119,7 +3135,7 @@ fn loan_flow(ops: &[Op]) -> Option<LoanFlow<'_>> {
                         // EndLoan boundary, this definition starts a new item
                         // only when no descendant keeps the old join live.
                         let carried = l.holder.is_some_and(|assigned| {
-                            assigned.kind == Joined::Arm
+                            matches!(assigned.kind, Joined::Arm | Joined::With)
                                 && before
                                     .0
                                     .iter()

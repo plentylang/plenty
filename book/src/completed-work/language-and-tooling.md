@@ -5,6 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Values from resource scopes
+
+Issue #1047 lets a [`with` suite](../design/language/08-errors/03-resource-scopes.md)
+produce a value for an outer binding, assignment, or return. A file read can
+now supply owned text directly. Execution tests cover cleanup before use of
+the result, nested managers, early exits and rejection of escaping manager borrows.
+Borrow tests cover references selected from outer owners, wrapped entry results,
+and generators that borrow through a scope.
+
 ## B13 — explicit allocator experiments
 
 ### Buffered delimiter reads after refused growth

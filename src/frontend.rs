@@ -1004,6 +1004,7 @@ const NONE_TYPE: &str =
     "Plenty has no `None` type; write `()` for no result, or `Option[T]` for an optional value";
 const IF_VALUE_POSITION: &str = "an `if` block is a value only as the whole right side of a binding, a single-target assignment, or `return`; bind its value to a name first";
 const MATCH_VALUE_POSITION: &str = "a `match` block is a value only as the whole right side of a binding, a single-target assignment, or `return`; bind its value to a name first";
+const WITH_VALUE_POSITION: &str = "a `with` block is a value only as the whole right side of a binding, a single-target assignment, or `return`; bind its value to a name first";
 
 fn collection_example(kind: &str) -> Option<&'static str> {
     match kind {
@@ -2095,7 +2096,7 @@ impl Lower<'_> {
             Expression::Checked(suite, body) => {
                 self.checked_value(&e.at, *suite, body, None, ops)?
             }
-            Expression::If(body) => self.if_value(&e.at, body, None, ops)?,
+            Expression::Block(body) => self.suite_value(&e.at, body, None, ops)?,
             Expression::Type(ty) => {
                 if let Some(ty @ Ty::Class(_)) = ty.resolve(self.aliases)? {
                     return self.class_constructor_value(ty, &e.at, ops).map(Some);
@@ -3811,11 +3812,10 @@ impl Lower<'_> {
         self.refine_return(ty, at)?;
         let returned_loan =
             if self.return_origin.is_some() && carries_loan && !references::loan_free(e.unwrap()) {
-                // A value from a started-empty holder names no real loan; the
-                // return check confined each value assigned to it to the origin
-                // parameter, which cleanup cannot reach.
+                // Even a joined reference into a parameter stays live across
+                // a context exit, which can reborrow that same parameter.
                 Some(self.check_return_reference(e.unwrap(), &returned)?)
-                    .filter(|loan| !self.absent_loan(*loan))
+                    .filter(|loan| !self.contexts.is_empty() || !self.absent_loan(*loan))
             } else if lends_frame {
                 Some(self.check_returned_frame(e.unwrap(), &returned)?)
             } else {
@@ -3975,7 +3975,7 @@ impl Lower<'_> {
             _ => false,
         })
     }
-    fn if_value(
+    fn suite_value(
         &mut self,
         at: &Token,
         body: &[Stmt],
@@ -3985,14 +3985,42 @@ impl Lower<'_> {
         let outer = std::mem::replace(&mut self.checked_value_tail, false);
         let arms = match body.last().map(|stmt| &stmt.kind) {
             Some(Statement::If { elifs, .. }) => elifs.len() + 2,
+            Some(Statement::With { .. }) => 1,
             _ => 0,
         };
         let result = self.branch_value(at, arms, ops, |lower, ops| {
-            lower.block(body, ops, &Tail::Value(expected))
+            let tail = Tail::Value(expected);
+            if let [
+                Stmt {
+                    kind:
+                        Statement::With {
+                            manager,
+                            name,
+                            body,
+                        },
+                    ..
+                },
+            ] = body
+            {
+                // A with introduces its own scope. Enter it directly so nested
+                // bindings need only one recursive block frame per suite.
+                let start = lower.expression_temps.len();
+                lower.mark(at, ops);
+                let result = lower.with_statement(manager, name.as_deref(), body, &tail, ops)?;
+                if matches!(result, BlockResult::Continues(_)) {
+                    lower.finish_statement_temporaries(start, ops);
+                }
+                Ok(result)
+            } else {
+                lower.block(body, ops, &tail)
+            }
         });
         self.checked_value_tail = outer;
         match result? {
             BlockResult::Continues(ty) => Ok(ty),
+            BlockResult::Exits if at.is("with") => Err(at.error(
+                "every path through this `with` exits, so it has no value; write it as a statement",
+            )),
             BlockResult::Exits => Err(at.error(
                 "every branch of this `if` exits, so it has no value; write it as a statement",
             )),
@@ -4114,15 +4142,10 @@ impl Lower<'_> {
                     manager,
                     name,
                     body: inner,
-                } => {
-                    if matches!(
-                        self.with_statement(manager, name.as_deref(), inner, ops)?,
-                        BlockResult::Exits
-                    ) {
-                        return exited_block(body, i);
-                    }
-                    None
-                }
+                } => match self.with_statement(manager, name.as_deref(), inner, tail, ops)? {
+                    BlockResult::Exits => return exited_block(body, i),
+                    BlockResult::Continues(ty) => ty,
+                },
                 Statement::Yield(e) => {
                     let expected = self.yield_type.clone().ok_or_else(|| {
                         stmt.at
@@ -4224,7 +4247,7 @@ impl Lower<'_> {
                         return Err(e.at.error(if self.checked_value_tail {
                             "a `checked:` block cannot produce a reference or a closure with borrowed captures; produce an owned value"
                         } else {
-                            "an `if` or `match` block used as a value cannot produce a view or a closure with borrowed captures; produce an owned value, or assign in each arm"
+                            "a block used as a value cannot produce a view or a closure with borrowed captures; produce an owned value, or assign inside the block"
                         }));
                     }
                     if last {
@@ -4271,7 +4294,7 @@ impl Lower<'_> {
                     return exited_block(body, i);
                 }
                 Statement::Return(Some(Expr {
-                    kind: Expression::If(suite),
+                    kind: Expression::Block(suite),
                     ..
                 })) => {
                     if self.yield_type.is_some() {
@@ -4830,7 +4853,7 @@ fn type_name(ty: Type) -> String {
 fn block_value(e: &Expr) -> bool {
     matches!(
         ungroup(e).kind,
-        Expression::Match(..) | Expression::Checked(..) | Expression::If(_)
+        Expression::Match(..) | Expression::Checked(..) | Expression::Block(_)
     )
 }
 

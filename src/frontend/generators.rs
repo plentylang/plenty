@@ -71,7 +71,7 @@ pub(super) fn yields(body: &[Stmt]) -> bool {
         | Statement::Return(Some(value))
         | Statement::Expr(value) => match &value.kind {
             Expression::Match(_, cases) => cases.iter().any(|case| yields(&case.body)),
-            Expression::Checked(_, body) | Expression::If(body) => yields(body),
+            Expression::Checked(_, body) | Expression::Block(body) => yields(body),
             _ => false,
         },
         _ => false,
@@ -914,6 +914,10 @@ impl Lower<'_> {
     }
 
     pub(super) fn cleanup(&self, start: usize, ops: &mut Vec<Op>) {
+        self.cleanup_locals(start, ops, false);
+    }
+
+    pub(super) fn cleanup_locals(&self, start: usize, ops: &mut Vec<Op>, borrowing_result: bool) {
         // A scope-end marker must not claim the cleanup that follows it, and no
         // marker may end the sequence, so the source position is restored lazily.
         let mut restore = None;
@@ -925,7 +929,15 @@ impl Lower<'_> {
                 self.context_receiver(context, ops);
                 ops.extend(context.exit.iter().cloned());
             }
-            if self.locals[i].managed() {
+            // With a borrowing result, also end loans of unmanaged storage.
+            // DropLocal accepts a moved or uninitialized slot and generates no
+            // code for scalars. Joined loans keep their real owners borrowed;
+            // the synthetic referent itself lives for the whole function.
+            if self.locals[i].managed()
+                || (borrowing_result
+                    && !self.absent_referents.contains(&slot)
+                    && self.loans.iter().any(|loan| loan.root == slot))
+            {
                 ops.extend(restore.take().map(Op::Site));
                 ops.push(Op::DropLocal(slot));
             }
@@ -1110,7 +1122,7 @@ fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String
             }
         }
         Expression::Ambiguous { .. } => unreachable!("module resolution precedes lowering"),
-        Expression::Match(..) | Expression::Checked(..) | Expression::If(_) => {
+        Expression::Match(..) | Expression::Checked(..) | Expression::Block(_) => {
             unreachable!("a block value is a statement's whole value")
         }
         Expression::ClassNew(_)

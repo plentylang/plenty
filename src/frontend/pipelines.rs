@@ -1290,7 +1290,7 @@ impl Lower<'_> {
             join,
             references::Holder {
                 assigned: arms.into_iter().flatten().collect(),
-                returned: false,
+                ..Default::default()
             },
         );
         self.pipeline.streaming_items.insert(join);

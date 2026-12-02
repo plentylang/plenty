@@ -315,8 +315,11 @@ even
 1 i
 ```
 
-Block `if` and `match` can also be the whole value of a binding, a single-place
-assignment, or `return`; see [conditional values](../language/04-expressions/branches.md#an-if-as-a-statements-value).
+Block `if`, `match`, and `with` can supply the whole value of a binding, a
+single-place assignment, or a `return`. With `text = with open(path)? as file:`,
+the body can end in `file.read()?` and the owned text is available after the
+file closes. See [conditional values](../language/04-expressions/branches.md#an-if-as-a-statements-value)
+and [resource scopes](../language/08-errors/03-resource-scopes.md).
 A suite's final expression is its value, so `return` is only needed for early
 exits. Conditions must be `bool`; there is no truthiness. Chained comparisons
 and loop `else` are rejected. `match` works on enums, classes, tuples, integers, `str`,

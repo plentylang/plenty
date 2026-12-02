@@ -333,6 +333,22 @@ fn managers(count: usize) -> String {
     )
 }
 
+/// A binding evaluates a whole resource scope at each level.
+fn with_values(count: usize) -> String {
+    let mut source = String::from(
+        "class Scope:\n    def __enter__(self: &mut Scope) -> ():\n        pass\n    def __exit__(self: &mut Scope) -> ():\n        pass\ndef pick(x: i64) -> i64:\n",
+    );
+    for i in 0..count {
+        source.push_str(&format!("{}v{i} = with Scope():\n", "    ".repeat(i + 1)));
+    }
+    source.push_str(&format!("{}x\n", "    ".repeat(count + 1)));
+    for i in (0..count).rev() {
+        source.push_str(&format!("{}v{i}\n", "    ".repeat(i + 1)));
+    }
+    source.push_str(MAIN);
+    source
+}
+
 fn clauses(conditions: usize) -> String {
     fallible(
         &format!(
@@ -478,6 +494,7 @@ const WORKER_STACK: usize = 2 << 20;
 #[case::propagations("propagations", propagations, 31, "7\n")]
 #[case::tuples("tuples", tuples, 62, "7\n")]
 #[case::managers("managers", managers, 62, "7\n")]
+#[case::with_values("with_values", with_values, 62, "7\n")]
 #[case::clauses("clauses", clauses, 59, "7\n")]
 fn limit_shapes_compile_on_a_worker_stack(
     #[case] name: &str,

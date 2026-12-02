@@ -576,7 +576,7 @@ impl Walk<'_> {
                 self.expr(value, scope);
                 self.cases(cases, scope);
             }
-            Expression::Checked(_, body) | Expression::If(body) => self.nested(body, scope, &[]),
+            Expression::Checked(_, body) | Expression::Block(body) => self.nested(body, scope, &[]),
             Expression::Ambiguous { generic, .. } => self.expr(generic, scope),
             // The operands include the fields of nested format specs.
             Expression::Format(format) => {

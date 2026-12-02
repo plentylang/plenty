@@ -212,7 +212,7 @@ fn literal_index(collection: &Ty, index: &Expr) -> Option<usize> {
     (value < crate::ownership::ELEMENT_LIMIT).then_some(crate::ownership::ELEMENT | value)
 }
 
-/// An `if` or `match` being lowered as a value: see [`Lower::branch_value`].
+/// A value-producing suite being lowered: see [`Lower::branch_value`].
 pub(super) struct BranchJoin {
     /// The id of the loan the value takes.
     join: usize,
@@ -222,9 +222,8 @@ pub(super) struct BranchJoin {
     next: usize,
     /// The loans of the arm values that borrow.
     assigned: Vec<usize>,
-    /// The sum method this branch lowers, if any; see
-    /// `Lower::branch_adapter`.
-    adapter: Option<crate::ownership::Adapter>,
+    /// The construct whose final value keeps these loans live.
+    kind: crate::ownership::Joined,
 }
 
 /// Rejects assigning `value`, a borrowing generator, to the binding `name`
@@ -262,13 +261,18 @@ impl BranchJoin {
     }
 }
 
-/// A `mut` holder of a reference-carrying type that started empty.
+const RETURNED_FRAME_ORIGIN: &str =
+    "a returned generator may borrow only through the function's reference parameters";
+
+/// A holder of the possible source loans for a value.
 #[derive(Default)]
 pub(super) struct Holder {
     /// The loans of every borrowing assignment lowered so far.
     pub(super) assigned: Vec<usize>,
     /// Whether some `return` returns the holder.
     pub(super) returned: bool,
+    /// A generator return can capture a later assignment on another loop iteration.
+    pub(super) returned_in_frame: bool,
 }
 
 impl Lower<'_> {
@@ -445,7 +449,7 @@ impl Lower<'_> {
         if !matches!(
             &ungroup(value).kind,
             Expression::Call(..)
-                | Expression::If(..)
+                | Expression::Block(..)
                 | Expression::Match(..)
                 | Expression::Conditional { .. }
                 | Expression::Invoke(..)
@@ -766,10 +770,14 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<()> {
         let holder = self.holders.entry(held).or_default();
+        let returned_in_frame = holder.returned_in_frame;
         if holder.returned {
             // A `return` of the holder, possibly earlier in a loop, can
             // return this value, so it must have the returned origin.
             self.check_returned_value(origin, at)?;
+        }
+        if returned_in_frame {
+            self.check_frame_sources(origin, at)?;
         }
         // A loan of its own, emitted here, so the checker sees it marked.
         let mutable = self.loans[origin].mutable;
@@ -896,7 +904,7 @@ impl Lower<'_> {
             || matches!(
                 &ungroup(e).kind,
                 Expression::Call(..)
-                    | Expression::If(..)
+                    | Expression::Block(..)
                     | Expression::Match(..)
                     | Expression::Conditional { .. }
                     | Expression::GenericCall(..)
@@ -950,7 +958,11 @@ impl Lower<'_> {
             reserved,
             next: 0,
             assigned: Vec::new(),
-            adapter: std::mem::take(&mut self.branch_adapter),
+            kind: match self.branch_adapter.take() {
+                Some(method) => crate::ownership::Joined::Method(method),
+                None if at.is("with") => crate::ownership::Joined::With,
+                None => crate::ownership::Joined::Arm,
+            },
         });
         let result = lower(self, ops);
         let branch = self.branch_joins.pop().expect("pushed above");
@@ -972,7 +984,7 @@ impl Lower<'_> {
                     join,
                     Holder {
                         assigned: branch.assigned,
-                        returned: false,
+                        ..Default::default()
                     },
                 );
             }
@@ -1031,11 +1043,8 @@ impl Lower<'_> {
         let own = branch.reserved.get(arm).copied();
         if !loan_free(e) {
             let origin = self.reference_origin(e, ops)?;
-            let join = self
-                .branch_joins
-                .last()
-                .expect("inside a branch value")
-                .join;
+            let branch = self.branch_joins.last().expect("inside a branch value");
+            let (join, kind) = (branch.join, branch.kind);
             let mutable = self.loans[origin].mutable;
             let fresh = self.new_loan(self.loans[origin].root, mutable, Some(origin), ops);
             // An arm past the reserved count keeps its fresh id, and the
@@ -1043,14 +1052,7 @@ impl Lower<'_> {
             let id = own.unwrap_or(fresh);
             let mut loan = self.loans[fresh].clone();
             loan.id = id;
-            let method = self.branch_joins.last().and_then(|branch| branch.adapter);
-            loan.holder = Some(crate::ownership::Assigned {
-                holder: join,
-                kind: method.map_or(
-                    crate::ownership::Joined::Arm,
-                    crate::ownership::Joined::Method,
-                ),
-            });
+            loan.holder = Some(crate::ownership::Assigned { holder: join, kind });
             if let Some(Op::Loan(fact)) = ops.last_mut() {
                 *fact = loan.clone();
             }
@@ -1105,7 +1107,7 @@ impl Lower<'_> {
             join,
             Holder {
                 assigned,
-                returned: false,
+                ..Default::default()
             },
         );
         Ok(())
@@ -1179,35 +1181,38 @@ impl Lower<'_> {
     /// checking that it and every loan it keeps borrow only the caller's
     /// data through reference parameters (issue #899).
     #[inline(never)]
-    pub(super) fn check_returned_frame(&self, e: &Expr, ops: &[Op]) -> Result<usize> {
-        const MESSAGE: &str =
-            "a returned generator may borrow only through the function's reference parameters";
+    pub(super) fn check_returned_frame(&mut self, e: &Expr, ops: &[Op]) -> Result<usize> {
         let id = self
             .reference_origin(e, ops)
-            .map_err(|_| e.at.error(MESSAGE))?;
-        let sig = self.sigs.get(&self.function_name);
-        let external = |loan: usize| {
-            let root = self.loans[loan].root;
-            self.parameter_referents.contains(&root)
-                || sig.is_some_and(|sig| {
-                    sig.inputs
-                        .get(root as usize)
-                        .is_some_and(|(_, ty)| lends(ty))
-                })
-        };
-        let sound = |loan: usize| {
-            external(loan) && self.loans[loan].dependencies.iter().all(|&d| external(d))
-        };
-        // A frame chosen by a conditional or an `if`/`match` value keeps
-        // the loans of every arm; each must borrow only the caller's data.
-        let checked = match self.holder_of(id).and_then(|decl| self.holders.get(&decl)) {
-            Some(holder) => holder.assigned.iter().all(|&loan| sound(loan)),
-            None => sound(id),
-        };
-        if !checked {
-            return Err(e.at.error(MESSAGE));
-        }
+            .map_err(|_| e.at.error(RETURNED_FRAME_ORIGIN))?;
+        self.check_frame_sources(id, &e.at)?;
         Ok(id)
+    }
+
+    fn check_frame_sources(&mut self, id: usize, at: &Token) -> Result<()> {
+        // A frame can come through nested choices or keep several arguments.
+        // Follow every holder and dependency to its backing storage.
+        let mut pending = vec![id];
+        let mut seen = HashSet::default();
+        while let Some(loan) = pending.pop() {
+            if !seen.insert(loan) {
+                continue;
+            }
+            let fact = &self.loans[loan];
+            if !self.absent_loan(loan)
+                && !self.parameter_referents.contains(&fact.root)
+                && !self.parameter_type(fact.root).is_some_and(lends)
+            {
+                return Err(at.error(RETURNED_FRAME_ORIGIN));
+            }
+            pending.extend(fact.parent);
+            pending.extend(&fact.dependencies);
+            if let Some(holder) = self.holders.get_mut(&loan) {
+                holder.returned_in_frame = true;
+                pending.extend(&holder.assigned);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check_return_reference(&mut self, e: &Expr, ops: &[Op]) -> Result<usize> {
@@ -1908,7 +1913,7 @@ impl Lower<'_> {
                             | Expression::GenericMethod(..)
                             | Expression::Invoke(..)
                             | Expression::Try(..)
-                            | Expression::If(..)
+                            | Expression::Block(..)
                             | Expression::Match(..)
                     ))
         {
