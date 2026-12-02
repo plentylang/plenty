@@ -349,3 +349,116 @@ print(pair.right).unwrap()
         "enter\n2\nentry dropped\nexit\n2\nmanager dropped\n",
     );
 }
+
+#[test]
+fn with_values_move_owned_results_after_nested_cleanup() {
+    run(
+        &format!(
+            r#"{MANAGER}
+def take() -> Resource:
+    return with Manager("return") as entry:
+        entry
+def tail() -> str:
+    with Manager("tail"):
+        "tail value"
+def main() -> ():
+    value = with Manager("outer"), Manager("inner") as entry:
+        local = Resource("body local")
+        entry
+    print("outside", value.name).unwrap()
+    drop(value)
+    drop(take())
+    print(tail()).unwrap()
+"#
+        ),
+        "outer\nentry dropped\ninner\nbody local\nexit\nmanager dropped\nexit\nmanager dropped\noutside entry dropped\nentry dropped\nreturn\nexit\nmanager dropped\nentry dropped\ntail\nentry dropped\nexit\nmanager dropped\ntail value\n",
+    );
+}
+
+#[test]
+fn with_value_preserves_context_and_early_exits() {
+    run(
+        &format!(
+            r#"{BORROWING_MANAGER}
+def maybe(flag: bool) -> Option[i64]:
+    result: Option[i64] = with Counter(3) as counter:
+        if flag:
+            return Some(counter.count)
+        Nothing
+    result
+def main() -> ():
+    for i in range(3):
+        value = with Counter(i) as counter:
+            if i == 0:
+                continue
+            if i == 2:
+                break
+            counter.count
+        print("got", value).unwrap()
+    print(maybe(True), maybe(False)).unwrap()
+"#
+        ),
+        "0\ndrop\n1\ndrop\ngot 1\n2\ndrop\n3\ndrop\n3\ndrop\nOption[i64].Some(3) Option[i64].Nothing\n",
+    );
+}
+
+#[test]
+fn with_value_cannot_carry_the_manager_loan_past_exit() {
+    for manager in ["Counter(1)", "&mut original"] {
+        reject(
+            &format!(
+                "{BORROWING_MANAGER}\nmut original = Counter(0)\nescaped = with {manager} as counter:\n    counter\nprint(escaped.count).unwrap()\n"
+            ),
+            "borrow",
+        );
+    }
+    for local in ["\"body\"", "2"] {
+        reject(
+            &format!(
+                "{MANAGER}\nescaped = with Manager(\"scope\"):\n    local = {local}\n    &local\nprint(*escaped).unwrap()\n"
+            ),
+            "holds the value of this `with` block",
+        );
+    }
+    run(
+        &format!(
+            "{BORROWING_MANAGER}\nouter = 2\nescaped = with Counter(1):\n    &outer\nprint(*escaped).unwrap()\n"
+        ),
+        "1\ndrop\n2\n",
+    );
+    reject(
+        &format!(
+            "{MANAGER}\ndef bad() -> i64:\n    x = with Manager(\"x\"):\n        return 2\n    x\n"
+        ),
+        "every path through this `with` exits",
+    );
+}
+
+#[test]
+fn with_value_cannot_keep_a_sender_across_the_join_of_its_receiver() {
+    reject(
+        r#"def start(sender: Sender[i64], receiver: Receiver[i64]) -> ():
+    consumer = def once [receiver]() -> Result[i64, RecvError]:
+        receiver.recv()
+    kept = with spawn(consumer).unwrap():
+        sender
+    drop(kept)
+def main() -> ():
+    sender, receiver = channel[i64](1).unwrap()
+    start(sender, receiver)
+"#,
+        "the expression being evaluated still holds `Sender[i64]`",
+    );
+}
+
+#[test]
+fn with_lock_can_produce_owned_data_but_the_guarded_borrow_ends_at_unlock() {
+    let source = "from std.sync import Mutex\ndef main() -> ():\n    mutex = Mutex(2)\n    value = with mutex.lock() as held:\n        *held\n    print(value).unwrap()\n";
+    run(source, "2\n");
+    reject(
+        &source
+            .replace("        *held", "        held")
+            .replace("print(value)", "print(*value)"),
+        "cannot unlock",
+    );
+}

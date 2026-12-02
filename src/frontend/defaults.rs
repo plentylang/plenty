@@ -122,7 +122,7 @@ fn expression(e: &Expr, forbidden: &HashSet<String>) -> Result<()> {
             }
             expression(body, &inner)?;
         }
-        Expression::Match(..) | Expression::Checked(..) | Expression::If(_) => {
+        Expression::Match(..) | Expression::Checked(..) | Expression::Block(_) => {
             unreachable!("a block value is a statement's whole value")
         }
 

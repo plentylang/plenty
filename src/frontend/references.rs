@@ -212,7 +212,7 @@ fn literal_index(collection: &Ty, index: &Expr) -> Option<usize> {
     (value < crate::ownership::ELEMENT_LIMIT).then_some(crate::ownership::ELEMENT | value)
 }
 
-/// An `if` or `match` being lowered as a value: see [`Lower::branch_value`].
+/// A value-producing suite being lowered: see [`Lower::branch_value`].
 pub(super) struct BranchJoin {
     /// The id of the loan the value takes.
     join: usize,
@@ -222,9 +222,8 @@ pub(super) struct BranchJoin {
     next: usize,
     /// The loans of the arm values that borrow.
     assigned: Vec<usize>,
-    /// The sum method this branch lowers, if any; see
-    /// `Lower::branch_adapter`.
-    adapter: Option<crate::ownership::Adapter>,
+    /// The construct whose final value keeps these loans live.
+    kind: crate::ownership::Joined,
 }
 
 /// Rejects assigning `value`, a borrowing generator, to the binding `name`
@@ -445,7 +444,7 @@ impl Lower<'_> {
         if !matches!(
             &ungroup(value).kind,
             Expression::Call(..)
-                | Expression::If(..)
+                | Expression::Block(..)
                 | Expression::Match(..)
                 | Expression::Conditional { .. }
                 | Expression::Invoke(..)
@@ -896,7 +895,7 @@ impl Lower<'_> {
             || matches!(
                 &ungroup(e).kind,
                 Expression::Call(..)
-                    | Expression::If(..)
+                    | Expression::Block(..)
                     | Expression::Match(..)
                     | Expression::Conditional { .. }
                     | Expression::GenericCall(..)
@@ -950,7 +949,11 @@ impl Lower<'_> {
             reserved,
             next: 0,
             assigned: Vec::new(),
-            adapter: std::mem::take(&mut self.branch_adapter),
+            kind: match self.branch_adapter.take() {
+                Some(method) => crate::ownership::Joined::Method(method),
+                None if at.is("with") => crate::ownership::Joined::With,
+                None => crate::ownership::Joined::Arm,
+            },
         });
         let result = lower(self, ops);
         let branch = self.branch_joins.pop().expect("pushed above");
@@ -1031,11 +1034,8 @@ impl Lower<'_> {
         let own = branch.reserved.get(arm).copied();
         if !loan_free(e) {
             let origin = self.reference_origin(e, ops)?;
-            let join = self
-                .branch_joins
-                .last()
-                .expect("inside a branch value")
-                .join;
+            let branch = self.branch_joins.last().expect("inside a branch value");
+            let (join, kind) = (branch.join, branch.kind);
             let mutable = self.loans[origin].mutable;
             let fresh = self.new_loan(self.loans[origin].root, mutable, Some(origin), ops);
             // An arm past the reserved count keeps its fresh id, and the
@@ -1043,14 +1043,7 @@ impl Lower<'_> {
             let id = own.unwrap_or(fresh);
             let mut loan = self.loans[fresh].clone();
             loan.id = id;
-            let method = self.branch_joins.last().and_then(|branch| branch.adapter);
-            loan.holder = Some(crate::ownership::Assigned {
-                holder: join,
-                kind: method.map_or(
-                    crate::ownership::Joined::Arm,
-                    crate::ownership::Joined::Method,
-                ),
-            });
+            loan.holder = Some(crate::ownership::Assigned { holder: join, kind });
             if let Some(Op::Loan(fact)) = ops.last_mut() {
                 *fact = loan.clone();
             }
@@ -1908,7 +1901,7 @@ impl Lower<'_> {
                             | Expression::GenericMethod(..)
                             | Expression::Invoke(..)
                             | Expression::Try(..)
-                            | Expression::If(..)
+                            | Expression::Block(..)
                             | Expression::Match(..)
                     ))
         {

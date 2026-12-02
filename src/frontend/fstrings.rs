@@ -1936,7 +1936,7 @@ impl Lower<'_> {
             if let Some(ty) = &quantity_debug {
                 return expr(
                     at,
-                    Expression::If(vec![
+                    Expression::Block(vec![
                         statement(try_(method(
                             at,
                             name(at, OUT),
@@ -1957,7 +1957,7 @@ impl Lower<'_> {
             }
             expr(
                 at,
-                Expression::If(vec![
+                Expression::Block(vec![
                     statement(try_(write)),
                     statement(method(
                         at,

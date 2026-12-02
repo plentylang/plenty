@@ -1741,6 +1741,7 @@ impl Lower<'_> {
         };
         match self.hinted_form(e, expected, ops)? {
             Hinted::Done(ty) => Ok(ty),
+            Hinted::Block(body, expected) => self.suite_value(&e.at, body, expected, ops),
             Hinted::Expr => match method {
                 Some(expected) => self.method_expected(e, expected, ops),
                 None => self.expr(e, ops),
@@ -1814,7 +1815,7 @@ impl Lower<'_> {
             Expression::Checked(suite, body) => {
                 self.checked_value(&e.at, *suite, body, expected, ops)
             }
-            Expression::If(body) => self.if_value(&e.at, body, expected, ops),
+            Expression::Block(body) => return Ok(Hinted::Block(body, expected)),
 
             Expression::Method(base, name, args, _)
                 if sum_methods::method(name)
@@ -7335,6 +7336,8 @@ pub(super) fn repr_rejection(source: &Ty) -> Option<String> {
 /// What `expr_hinted` lowers once `hinted_form` has returned.
 enum Hinted<'e> {
     Done(Type),
+    /// A suite recurses after the dispatch frame has returned.
+    Block(&'e [Stmt], Type),
     /// Lowered without the expected type.
     Expr,
     /// A group, lowered as its content.

@@ -364,7 +364,7 @@ fn expression(e: &Expr, visit: &mut impl FnMut(Node<'_>)) {
             expression(no, visit);
         }
         Expression::Match(value, cases) => matching(value, cases, visit),
-        Expression::Checked(_, body) | Expression::If(body) => block(body, visit),
+        Expression::Checked(_, body) | Expression::Block(body) => block(body, visit),
         Expression::Anonymous(f) => {
             for (name, _) in &f.inputs {
                 visit(Node::Binding(name));

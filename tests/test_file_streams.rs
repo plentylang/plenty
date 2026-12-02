@@ -22,6 +22,27 @@ fn reject(source: &str, expected: &str) {
 }
 
 #[test]
+fn text_from_with_survives_close_and_read_errors_propagate() {
+    let source = r#"
+def read(path: &str) -> Result[str, IoError]:
+    text = with open(path)? as file:
+        file.read()?
+    Ok(text)
+def main() -> ():
+    print(str.repr(read("sample.txt")).unwrap()).unwrap()
+"#;
+    let (ok, _) = run(source, Some(b"red\r\nblue"));
+    assert_eq!(
+        String::from_utf8_lossy(&ok.stdout),
+        "Result[str, IoError].Ok(\"red\\nblue\")\n"
+    );
+    let (bad, _) = run(source, Some(b"\xff"));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("DataError.InvalidUtf8"));
+    let (missing, _) = run(source, None);
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("IoError.System("));
+}
+
+#[test]
 fn sized_read_counts_unicode_and_translated_newlines() {
     let (out, _) = run(
         r#"

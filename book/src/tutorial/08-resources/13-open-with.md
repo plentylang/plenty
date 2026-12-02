@@ -15,13 +15,11 @@ and bare CR to LF and validating UTF-8. At EOF it returns an empty string.
 Run this in a scratch directory: it replaces `plenty-reading.txt`.
 
 ```plenty
-def read_example() -> Result[str, IoError]:
-    write_text("plenty-reading.txt", "hello\r\nworld")?
-    with open("plenty-reading.txt")? as file:
-        return Ok(file.read()?)
-
 def main() -> Result[(), IoError]:
-    print(read_example()?)?
+    write_text("plenty-reading.txt", "hello\r\nworld")?
+    text = with open("plenty-reading.txt")? as file:
+        file.read()?
+    print(text)?
     Ok(())
 ```
 ```output
@@ -29,5 +27,6 @@ hello
 world
 ```
 
-The returned text owns its storage and survives closing the file. Read errors
+The last expression in the block supplies the value of `text`. By the time
+`print(text)` runs, the file has closed. The text owns its storage. Read errors
 may consume input before failing. File I/O requires Linux.

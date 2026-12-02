@@ -91,7 +91,7 @@ fn plain(e: &Expr, bound: &HashSet<String>, enclosing: &HashMap<String, Local>) 
         | Expression::Anonymous(_)
         | Expression::Match(..)
         | Expression::Checked(..)
-        | Expression::If(_)
+        | Expression::Block(_)
         | Expression::Ambiguous { .. }
         | Expression::ClassNew(_)
         | Expression::ClassReady(..) => false,

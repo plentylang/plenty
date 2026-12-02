@@ -27,14 +27,32 @@ pub(super) struct Context {
     pub at: crate::ownership::Site,
 }
 
+/// The entry binding, body and use of its final value for any manager.
+#[derive(Clone, Copy)]
+pub(super) struct WithSuite<'a> {
+    pub name: Option<&'a str>,
+    pub body: &'a [Stmt],
+    pub tail: &'a Tail,
+}
+
 impl Lower<'_> {
     pub(super) fn with_statement(
         &mut self,
         manager: &Expr,
         name: Option<&str>,
         body: &[Stmt],
+        tail: &Tail,
         ops: &mut Vec<Op>,
     ) -> Result<BlockResult> {
+        // Preserve the discarded body of a final with in a unit function.
+        // Return a function result with the manager still registered so its
+        // exit is included in the return's ownership checks.
+        let tail = match tail {
+            Tail::Function if self.return_type == Some(None) => &Tail::Discard,
+            Tail::Function => &Tail::Return,
+            other => other,
+        };
+        let suite = WithSuite { name, body, tail };
         if let Some((base, call)) = mutex::lock_expression(manager) {
             if matches!(self.place_type(base), Some(Ty::Shared(_))) {
                 let mut content = shared::content(base);
@@ -47,7 +65,7 @@ impl Lower<'_> {
                     .and_then(crate::mutex::class)
                     .is_some()
                 {
-                    return self.with_lock(manager, &content, call, name, body, ops);
+                    return self.with_lock(manager, &content, call, suite, ops);
                 }
             }
             if self
@@ -56,7 +74,7 @@ impl Lower<'_> {
                 .and_then(crate::mutex::class)
                 .is_some()
             {
-                return self.with_lock(manager, base, call, name, body, ops);
+                return self.with_lock(manager, base, call, suite, ops);
             }
             if self
                 .expression_type_hint(base)
@@ -74,16 +92,49 @@ impl Lower<'_> {
             return Err(manager.at.error("yield inside with is not supported yet"));
         }
         if let Some((call, propagate, drop_job)) = threads::spawn_expression(manager) {
-            return self.with_thread(call, propagate, drop_job, name, body, ops);
+            return self.with_thread(call, propagate, drop_job, suite, ops);
         }
         if let Expression::Method(base, method, args, _) = &ungroup(manager).kind
             && method == "cancel_on_exit"
             && self.token_place(base)
         {
-            return self.with_cancel(manager, base, args, name, body, ops);
+            return self.with_cancel(manager, base, args, suite, ops);
         }
         let saved = self.names.clone();
         let start = self.locals.len();
+        let contexts = self.contexts.len();
+        self.enter_manager(manager, name, ops)?;
+        let result = self.block_inner(body, ops, tail)?;
+        self.finish_with(start, &result, ops);
+        self.contexts.truncate(contexts);
+        self.names = saved;
+        Ok(result)
+    }
+
+    pub(super) fn finish_with(&self, start: usize, result: &BlockResult, ops: &mut Vec<Op>) {
+        let BlockResult::Continues(value) = result else {
+            return;
+        };
+        // Managed locals end their loans at DropLocal. A scalar has no
+        // destructor, but a borrowing result must respect its scope too.
+        if value.as_ref().is_some_and(references::BranchJoin::carries) {
+            for (i, ty) in self.locals.iter().enumerate().skip(start) {
+                let slot = (self.parameters + i) as u8;
+                if !ty.managed() && self.loans.iter().any(|loan| loan.root == slot) {
+                    ops.push(Op::Access(slot, true, None));
+                }
+            }
+        }
+        self.cleanup(start, ops);
+    }
+
+    /// Build the entry and register its cleanup before recursing into the body.
+    fn enter_manager(
+        &mut self,
+        manager: &Expr,
+        name: Option<&str>,
+        ops: &mut Vec<Op>,
+    ) -> Result<()> {
         let manager_start = ops.len();
         let (ty, loan) = if let Expression::Unary(op, base) = &ungroup(manager).kind {
             if op == "&mut" {
@@ -128,12 +179,7 @@ impl Lower<'_> {
                     },
                 );
             }
-            let result = self.block_inner(body, ops, &Tail::Discard)?;
-            if matches!(result, BlockResult::Continues(_)) {
-                self.cleanup(start, ops);
-            }
-            self.names = saved;
-            return Ok(result);
+            return Ok(());
         }
         if !matches!(owner, Ty::Class(_) | Ty::File) {
             return Err(manager
@@ -236,13 +282,7 @@ impl Lower<'_> {
         } else if entry.is_some() {
             ops.push(Op::Drop);
         }
-        let result = self.block_inner(body, ops, &Tail::Discard)?;
-        if matches!(result, BlockResult::Continues(_)) {
-            self.cleanup(start, ops);
-        }
-        self.contexts.pop();
-        self.names = saved;
-        Ok(result)
+        Ok(())
     }
 
     /// A token, or a reference to one, at a written place.
@@ -264,10 +304,10 @@ impl Lower<'_> {
         manager: &Expr,
         base: &Expr,
         args: &[Expr],
-        name: Option<&str>,
-        body: &[Stmt],
+        suite: WithSuite<'_>,
         ops: &mut Vec<Op>,
     ) -> Result<BlockResult> {
+        let WithSuite { name, body, tail } = suite;
         if !args.is_empty() {
             return Err(manager.at.error("cancel_on_exit takes no arguments"));
         }
@@ -294,10 +334,8 @@ impl Lower<'_> {
             kind: Kind::Cancel,
             at: site(&manager.at, true),
         });
-        let result = self.block_inner(body, ops, &Tail::Discard)?;
-        if matches!(result, BlockResult::Continues(_)) {
-            self.cleanup(start, ops);
-        }
+        let result = self.block_inner(body, ops, tail)?;
+        self.finish_with(start, &result, ops);
         self.contexts.pop();
         self.names = saved;
         Ok(result)

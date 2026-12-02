@@ -166,10 +166,10 @@ impl Lower<'_> {
         manager: &Expr,
         base: &Expr,
         LockCall { args, acquire }: LockCall<'_>,
-        name: Option<&str>,
-        body: &[Stmt],
+        suite: contexts::WithSuite<'_>,
         ops: &mut Vec<Op>,
     ) -> Result<BlockResult> {
+        let contexts::WithSuite { name, body, tail } = suite;
         let Some(class) = self
             .place_type(base)
             .as_ref()
@@ -299,10 +299,8 @@ impl Lower<'_> {
         if let (Some(when), Some(deadline), Some(name)) = (&when, deadline, name) {
             self.wait_until_ready(manager, &class, guard, deadline, when, name, ops)?;
         }
-        let result = self.block_inner(body, ops, &Tail::Discard)?;
-        if matches!(result, BlockResult::Continues(_)) {
-            self.cleanup(start, ops);
-        }
+        let result = self.block_inner(body, ops, tail)?;
+        self.finish_with(start, &result, ops);
         self.contexts.pop();
         self.names = saved;
         Ok(result)

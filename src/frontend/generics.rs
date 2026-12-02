@@ -2972,7 +2972,7 @@ fn positional_protocol_methods(body: &[Stmt]) -> Result<()> {
                     positional_protocol_methods(&case.body)?;
                 }
             }
-            Expression::Checked(_, body) | Expression::If(body) => {
+            Expression::Checked(_, body) | Expression::Block(body) => {
                 positional_protocol_methods(body)?
             }
             Expression::Collection {
@@ -3135,7 +3135,7 @@ fn substitute_match(
 pub(super) fn substitute_expr(e: &mut Expr, substitutions: &Substitution) -> Result<()> {
     match &mut e.kind {
         Expression::Match(value, cases) => substitute_match(value, cases, substitutions)?,
-        Expression::Checked(_, body) | Expression::If(body) => {
+        Expression::Checked(_, body) | Expression::Block(body) => {
             substitute_block(body, substitutions)?
         }
 

@@ -99,10 +99,10 @@ impl Lower<'_> {
         call: &Expr,
         propagate: bool,
         drop_job: Option<&[Expr]>,
-        name: Option<&str>,
-        body: &[Stmt],
+        suite: contexts::WithSuite<'_>,
         ops: &mut Vec<Op>,
     ) -> Result<BlockResult> {
+        let contexts::WithSuite { name, body, tail } = suite;
         let Expression::Call(_, args) = &call.kind else {
             unreachable!()
         };
@@ -326,10 +326,8 @@ impl Lower<'_> {
                 },
             );
         }
-        let result = self.block_inner(body, ops, &Tail::Discard)?;
-        if matches!(result, BlockResult::Continues(_)) {
-            self.cleanup(start, ops);
-        }
+        let result = self.block_inner(body, ops, tail)?;
+        self.finish_with(start, &result, ops);
         self.contexts.pop();
         self.names = saved;
         Ok(result)

@@ -8,6 +8,24 @@ Without `as`, an unused owned result drops before the body. Entry is an
 ordinary call: it does not implicitly unwrap a Result. Perform fallible
 acquisition with `?` in the manager expression.
 
+A `with` suite can supply the whole value of a binding, a single-place
+assignment, or a `return`, in the same positions as a [block `if`](../04-expressions/branches.md#an-if-as-a-statements-value).
+Its last expression is evaluated while the manager is active. The caller
+receives the value after cleanup. For example, `contents` can own the text
+read through a file that has already closed:
+
+```plenty fragment
+def load(path: &str) -> Result[str, IoError]:
+    contents = with open(path)? as file:
+        file.read()?
+    Ok(contents)
+```
+
+A final `with` in a value-returning function can supply its result directly.
+Bindings introduced by the body, including the `as` name, stay inside it.
+An early `return` or `?` inside the body still returns from the enclosing
+function. A path that exits supplies no value to an assignment.
+
 Comma-separated managers nest left to right, each one a level of
 [nesting](../04-expressions/index.md#nesting). Each acquisition and entry
 completes before evaluating the next expression, which can use earlier entry
