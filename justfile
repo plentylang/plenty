@@ -23,6 +23,20 @@ docs:
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
     python3 -B scripts/build_docs_site.py
 
+# Serve the complete docs site and rebuild it when source files change.
+docs-serve host="127.0.0.1" port="8081":
+    #!/usr/bin/env bash
+    set -eu
+    python3 -B scripts/build_docs_site.py
+    watchexec --postpone --watch book/src --watch book/theme --watch book/book.toml \
+        --watch book/releases.json --watch website --watch logos --watch examples \
+        --watch benchmarks/game --watch plenty-runtime/README.md --watch Cargo.toml \
+        --watch scripts/build_docs_site.py --watch scripts/build_book.py \
+        --watch scripts/check_book_output.py -- python3 -B scripts/build_docs_site.py &
+    watcher=$!
+    trap 'kill "$watcher" 2>/dev/null || true' EXIT
+    live-server --poll --host "$1" --port "$2" book/site
+
 # Steps and logs: see scripts/local_ci.sh --help. `just ci test clippy` runs two.
 # Check and lint the AArch64 Linux build from this host (needs zig or aarch64-linux-gnu-gcc).
 arm-lint:

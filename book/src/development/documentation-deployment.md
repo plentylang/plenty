@@ -23,23 +23,13 @@ commit, explicitly marking local changes. Each version's
 `docs-version.json` records the full revision and Cargo package version;
 the package version alone does not identify a development build. Labels are
 static HTML. Raw `mdbook serve` previews content without deployment metadata.
-To preview the complete site with Live Server, run these commands from the
-repository root and open `http://127.0.0.1:8081/`.
+Run `just docs-serve` from the checkout root or the `book/` directory, then open
+`http://127.0.0.1:8081/`. The recipe uses `watchexec` to rebuild the complete
+site after edits and `live-server` to reload the browser. To preview from another
+device on your LAN, run `just docs-serve 0.0.0.0 8081` and open port 8081 on
+your machine's LAN address. Press Ctrl-C to stop the preview.
 
-```sh
-python3 -B scripts/build_docs_site.py
-live-server --host 127.0.0.1 --port 8081 --poll book/site
-```
-
-Run the build command again after edits. To rebuild automatically while editing
-the landing page or its artwork, run this in another terminal.
-
-```sh
-watchexec --postpone --watch website --watch logos -- \
-  python3 -B scripts/build_docs_site.py
-```
-
-Live Server reloads when the output changes. To test missing routes as GitHub
+To test missing routes as GitHub
 serves them, use a static HTTP server configured to serve the root `404.html`
 for unknown paths.
 
