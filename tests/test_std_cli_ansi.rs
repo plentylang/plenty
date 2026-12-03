@@ -53,6 +53,7 @@ def main() -> Result[(), IoError | AllocError | FormatError]:
     print(styled)?
     print(f"<{styled}>"?)?
     raw = styled.as_str()
+    print(f"|{raw:>3.1}|"?)?
     print(owned(styled.as_str()), *borrowed(&raw), viewed(styled.as_str()))?
     heap_text = ansi("β".repeat(32)?).blue().as_str()
     print(owned(heap_text) == *borrowed(heap_text), heap_text.byte_len())?
@@ -70,8 +71,65 @@ def main() -> Result[(), IoError | AllocError | FormatError]:
     assert_eq!(
         output(command(&executable).env("NO_COLOR", "1")),
         format!(
-            "\x1b[1;44;34mβé{reset}\n<\x1b[1;44;34mβé{reset}>\nβé βé 4\nTrue 64\nβé True False\nx\n\x1b[2;3;4;5;7;8;9;106;95mx{reset}\n{nested}é{reset}{nested}🙂{reset}{nested}{reset}\n18 True\n"
+            "\x1b[1;44;34mβé{reset}\n<\x1b[1;44;34mβé{reset}>\n|  β|\nβé βé 4\nTrue 64\nβé True False\nx\n\x1b[2;3;4;5;7;8;9;106;95mx{reset}\n{nested}é{reset}{nested}🙂{reset}{nested}{reset}\n18 True\n"
         )
+    );
+}
+
+#[test]
+fn styled_fields_reject_format_specs() {
+    for field in ["styled:.6", "styled:>10", "styled!s:.{precision}"] {
+        let source = format!(
+            r#"
+from std.cli.ansi import ansi, Mode
+from std.fmt import FormatError
+
+def main() -> Result[(), IoError | AllocError | FormatError]:
+    styled = ansi("ready", mode=Mode.Always).blue()
+    precision = 6
+    print(f"|{{{field}}}|"?)?
+    Ok(())
+"#
+        );
+        let error = plenty::check_source(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("`AnsiText` display does not accept a format spec"),
+            "{field}: {error}"
+        );
+    }
+}
+
+#[test]
+fn limit_failure_leaves_stream_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = compile(
+        directory.path(),
+        r#"
+import std.fmt
+from std.cli.ansi import ansi, Mode
+from std.fmt import FormatError
+
+def main() -> Result[(), IoError | FormatError]:
+    styled = ansi("é\u{1b}[0m🙂", mode=Mode.Always).blue()
+    mut limited = std.fmt.stderr_formatter(24, 1)?
+    limited.text(">")?
+    match std.fmt.display(styled, &mut limited):
+        case Err(FormatError.LimitExceeded):
+            print(limited.completed())?
+        case _:
+            print("expected LimitExceeded")?
+    limited.text("later")?
+    mut exact = std.fmt.stderr_formatter(24, 1)?
+    std.fmt.display(styled, &mut exact)?
+    Ok(())
+"#,
+    );
+    let result = command(&executable).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim_end(), "1");
+    assert_eq!(
+        result.stderr,
+        ">later\x1b[34mé\x1b[0m\x1b[34m🙂\x1b[0m".as_bytes()
     );
 }
 

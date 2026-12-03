@@ -64,12 +64,18 @@ Use it for existing `str` APIs. For a function that lends back an `&str`,
 bind the result to a local and borrow that local. `AnsiText` has its own type
 because it stores both the string and its style.
 
-`print(value)` and ordinary f-string fields use the display hook.
+`print(value)` and ordinary f-string fields use the display hook. A field
+that uses this hook rejects a format spec such as `{value:>10}` or
+`{value:.6}` at compile time. Apply the spec to `value.as_str()` and style
+the resulting string when you need both layout and color.
 `value.to_string(max_bytes)` collects the same output, including any escape
 bytes, within the supplied byte budget. It returns `FormatError.LimitExceeded`
-if the output would exceed the budget. Formatting uses the caller's formatter
-and propagates its allocation and output failures. An allocation failure while
-reading a color environment variable is reported through `FormatError.Allocation`.
+if the output would exceed the budget. Display checks the complete
+encoded size against the caller's remaining byte budget before writing
+any of the styled value. It allocates a temporary buffer for the opening
+escape sequence with a 64-byte limit. Allocation errors from that buffer
+and environment lookups are reported through `FormatError.Allocation`.
+A writer error can still leave partial output.
 Absent or invalid UTF-8 environment values are treated as unset.
 
 Styled output ends with a full SGR reset. When input contains an existing

@@ -12,7 +12,9 @@ candidates; linked references define current behavior and platform limits.
 attributes to CLI text. Rendering honors terminal detection and the color
 environment, with a Windows virtual-terminal mode hook. `as_str()` shares the
 original text for string APIs. Implicit wrapper-to-string coercion remains a
-compiler design question (issue #1053).
+compiler design question (issue #1053). Styled fields reject format specs,
+and the complete escape sequence and text must fit the byte budget before
+the formatter writes any part of the styled value (issue #1054).
 
 ## Frequency counters
 

@@ -351,7 +351,23 @@ pub class AnsiText:
             terminal == "truecolor" or terminal == "24bit"
         else:
             False
-        self.write_start(out, rgb)?
+        if out.has_failed():
+            return Err(FormatError.OutputClosed)
+        # One SGR prefix contains at most eight attributes and two RGB colors.
+        mut prefix = std.fmt.string_formatter(64, 0)?
+        self.write_start(&mut prefix, rgb)?
+        start_code = std.fmt.finish(&prefix)?
+        # The input already includes the embedded resets. Each one adds a
+        # prefix, and only the trailing reset is new. Divide the budget to
+        # avoid overflow when calculating the total for a large string.
+        unchecked:
+            budget = out.remaining_bytes() - RESET.byte_len()
+            if budget < self._text.byte_len():
+                return Err(FormatError.LimitExceeded)
+            prefix_budget = budget - self._text.byte_len()
+            if prefix_budget // start_code.byte_len() <= self._text.count(RESET):
+                return Err(FormatError.LimitExceeded)
+        out.text(start_code)?
         mut remaining: &strview = &self._text
         while True:
             match remaining.find(RESET):
@@ -360,7 +376,7 @@ pub class AnsiText:
                     unchecked:
                         stop = start + 4
                         out.text(&remaining[:stop])?
-                        self.write_start(out, rgb)?
+                        out.text(start_code)?
                         remaining = &remaining[stop:]
                 case Nothing:
                     out.text(remaining)?
