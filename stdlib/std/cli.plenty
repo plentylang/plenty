@@ -1,4 +1,8 @@
 from std.path import Path, from_bytes
+from std.cli.ansi import AnsiText, Mode, ansi as ansi_text
+
+pub def ansi(text: str, mode: Mode = Mode.Auto) -> AnsiText:
+    ansi_text(text, mode=mode)
 
 @copy
 pub enum Kind:

@@ -6,6 +6,14 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## ANSI terminal styling
+
+[`std.cli.ansi`](../design/stdlib/cli-ansi.md) adds chainable colors and
+attributes to CLI text. Rendering honors terminal detection and the color
+environment, with a Windows virtual-terminal mode hook. `as_str()` shares the
+original text for string APIs. Implicit wrapper-to-string coercion remains a
+compiler design question (issue #1053).
+
 ## Frequency counters
 
 [`std.collections.Counter`](../design/stdlib/collections.md#counter) counts

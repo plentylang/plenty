@@ -103,6 +103,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ("std.time", include_str!("../../stdlib/std/time.plenty")),
     ("std.cli", include_str!("../../stdlib/std/cli.plenty")),
     (
+        "std.cli.ansi",
+        include_str!("../../stdlib/std/cli/ansi.plenty"),
+    ),
+    (
         "std.cli.fileinput",
         include_str!("../../stdlib/std/cli/fileinput.plenty"),
     ),

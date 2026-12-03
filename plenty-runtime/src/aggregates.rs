@@ -3530,7 +3530,7 @@ operation_entries! {
     100 101 102 103 104 105 106 107 110 111 112 113 114 117 118 119 120 121 122 123 124
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
-    613 614 615 616
+    613 614 615 616 617
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -4436,6 +4436,7 @@ pub(crate) unsafe fn collection_at(
             80 | 82 => crate::io::write_stream(text_views::text(a), op == 82),
             510 => crate::io::report_write(a, b as i64),
             511 => crate::io::is_terminal(a as u8) as u128,
+            617 => crate::io::enable_ansi_stdout() as u128,
             81 | 83 => crate::io::flush_stream(op == 83),
             79 => match crate::numbers::format(a, (*descriptor).kind) {
                 Ok(text) => wrap(text as u128, 0),

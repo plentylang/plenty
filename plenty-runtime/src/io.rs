@@ -10,6 +10,47 @@ pub(crate) fn is_terminal(stream: u8) -> bool {
     }
 }
 
+/// Prepare a terminal for ANSI escapes. A caller that explicitly forces ANSI
+/// output can still write escapes to a pipe or a file.
+#[cfg(not(windows))]
+pub(crate) fn enable_ansi_stdout() -> bool {
+    is_terminal(1)
+}
+
+#[cfg(windows)]
+pub(crate) fn enable_ansi_stdout() -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    const FILE_TYPE_PIPE: u32 = 3;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(handle: std::os::windows::io::RawHandle) -> u32;
+        fn GetConsoleMode(handle: std::os::windows::io::RawHandle, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: std::os::windows::io::RawHandle, mode: u32) -> i32;
+    }
+
+    let stdout = std::io::stdout();
+    if !stdout.is_terminal() {
+        return false;
+    }
+    let _guard = stdout.lock();
+    let handle = stdout.as_raw_handle();
+    let mut mode = 0;
+    // SAFETY: stdout supplies the OS handle. GetConsoleMode only writes to
+    // mode during the call. The console functions borrow the handle.
+    unsafe {
+        if GetConsoleMode(handle, &mut mode) == 0 {
+            // Rust also recognizes MSYS/Cygwin PTY pipes as terminals.
+            return GetFileType(handle) == FILE_TYPE_PIPE;
+        }
+        let enabled_mode = mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        mode == enabled_mode || SetConsoleMode(handle, enabled_mode) != 0
+    }
+}
+
 /// `IoError` has nine variants, so its tag is wider than the one bit `wrap`
 /// writes. Must match the variant count in the compiler's `sum::io_error`.
 const IO_ERROR_TAG_BITS: u32 = 4;
