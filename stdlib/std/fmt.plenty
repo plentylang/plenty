@@ -136,6 +136,11 @@ pub class Formatter[W]:
     pub def completed(self) -> i64:
         self._written
 
+    pub def remaining_bytes(self) -> i64:
+        # Emission checks the limit before advancing the byte counter.
+        unchecked:
+            self._limit - self._written
+
     pub def has_failed(self) -> bool:
         self._failed
 

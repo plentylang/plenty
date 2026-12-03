@@ -1710,6 +1710,14 @@ impl Lower<'_> {
             Some(FieldSpec::Nested(text, spec_at)) => Some(parse_spec(text, spec_at, &kinds)?),
         };
         let debug = matches!(field.conversion, Conversion::Repr | Conversion::Ascii);
+        if spec.is_some()
+            && !debug
+            && matches!(&ty, Ty::Class(class) if class.name.as_ref() == "std.cli.ansi.AnsiText")
+        {
+            return Err(at.error(
+                "`AnsiText` display does not accept a format spec; apply the spec to `as_str()` before styling",
+            ));
+        }
         let quantity = self.aliases.quantity(&ty);
         let quantity_debug =
             (quantity.is_some() && field.conversion == Conversion::Repr && spec.is_none())

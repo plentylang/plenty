@@ -29,6 +29,7 @@ the [prelude](../language/02-source/names.md) and are specified under
 | [`std.cache.lru`](cache-lru.md) | Fixed-capacity caches that evict the least recently used entry, with constant-time lookup, promotion and eviction | `AllocError` |
 | [`std.channel`](channel.md) | Bounded channels, endpoints and selection | Channel/send/receive/selection errors |
 | [`std.cli`](cli.md) | Explicit typed options/positionals, repeatable values, generated help and lossless path arguments | `CliError` |
+| [`std.cli.ansi`](cli-ansi.md) | Chainable terminal colors and text attributes with automatic stdout detection | `FormatError` |
 | [`std.cli.fileinput`](cli-fileinput.md) | Buffered fallible UTF-8 lines across native paths or command-line files, with stdin fallback | `FileInputError` |
 | [`std.cli.progress`](cli-progress.md) | Terminal-only stderr bars and spinners with counts, rates, ETA and throttled redraws | `ProgressError` |
 | [`std.collections`](collections.md) | Frequency counters and owned binary heaps | `AllocError`, `OverflowError[i64]`, `CounterAddError[K]` |

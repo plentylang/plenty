@@ -254,6 +254,8 @@ pub enum CollectionOp {
     ReportWrite,
     /// Std only: whether a process stream is attached to a terminal.
     IsTerminal,
+    /// Std only: detect stdout terminal support and prepare its ANSI output mode.
+    EnableAnsiStdout,
     /// Std only: writes the nearest non-std caller's `file:line:column: `
     /// to standard error; false when there is none.
     CallerLocation,
@@ -890,6 +892,7 @@ impl CollectionOp {
             CallerLocation => (vec![], Ty::Bool),
             Trap => (vec![Ty::Str], Ty::Unit),
             IsTerminal => (vec![Ty::U8], Ty::Bool),
+            EnableAnsiStdout => (vec![], Ty::Bool),
             TestFault => (vec![Ty::I64, Ty::I64, Ty::I32], Ty::Bool),
             SerialStackReady { .. } => (vec![], Ty::Bool),
             ActorHeap => (vec![Ty::I64, Ty::I64], Ty::I64),
@@ -1441,6 +1444,7 @@ impl CollectionOp {
             // Report transport primitives have their own range after process I/O.
             Self::ReportWrite => 510,
             Self::IsTerminal => 511,
+            Self::EnableAnsiStdout => 617,
             Self::FlushStderr => 83,
             Self::Input => 84,
             Self::Args => 85,

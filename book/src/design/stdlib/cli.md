@@ -1,5 +1,6 @@
 # `std.cli`
 
+For terminal text styling, see [`std.cli.ansi`](cli-ansi.md).
 For terminal progress bars and spinners, see [`std.cli.progress`](cli-progress.md).
 
 `std.cli` parses an explicit schema into typed owned values. Its policy is checked

@@ -764,6 +764,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__sqlite_reserve_append"
                 | list_retag::LIST_RETAG
                 | "__io_is_terminal"
+                | "__io_enable_ansi_stdout"
                 | "flush_stdout"
                 | "flush_stderr"
                 | "input"
@@ -3192,6 +3193,7 @@ impl Lower<'_> {
                 "__actor_heap" => Some(CollectionOp::ActorHeap),
                 "__report_write" => Some(CollectionOp::ReportWrite),
                 "__io_is_terminal" => Some(CollectionOp::IsTerminal),
+                "__io_enable_ansi_stdout" => Some(CollectionOp::EnableAnsiStdout),
                 _ => None,
             } {
                 // Trusted std hooks are not user-visible API.

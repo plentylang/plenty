@@ -1,0 +1,389 @@
+# The chainable styling API and automatic color policy are modelled on
+# colored (https://docs.rs/colored/3.1.1/).
+from std.fmt import Formatter, FormatError
+import std.fmt
+import std.env
+
+const RESET: str = "\u{1b}[0m"
+
+@copy
+pub enum Mode:
+    Auto
+    Always
+    Never
+
+@copy
+pub enum Color:
+    Black
+    Red
+    Green
+    Yellow
+    Blue
+    Magenta
+    Cyan
+    White
+    BrightBlack
+    BrightRed
+    BrightGreen
+    BrightYellow
+    BrightBlue
+    BrightMagenta
+    BrightCyan
+    BrightWhite
+    Indexed(u8)
+    Rgb(u8, u8, u8)
+
+def env_value(name: &strview) -> Result[Option[str], FormatError]:
+    match std.env.get(name):
+        case Ok(value):
+            Ok(value)
+        case Err(IoError.Data(DataError.Allocation(error))):
+            Err(FormatError.Allocation(error))
+        case Err(_):
+            Ok(Nothing)
+
+def color_enabled(mode: Mode) -> Result[bool, FormatError]:
+    match mode:
+        case Mode.Never:
+            return Ok(False)
+        case Mode.Always:
+            # Try to enable Windows console processing even for forced output.
+            __io_enable_ansi_stdout()
+            return Ok(True)
+        case Mode.Auto:
+            pass
+    if env_value("CLICOLOR_FORCE")?.unwrap_or("0") != "0":
+        __io_enable_ansi_stdout()
+        return Ok(True)
+    if env_value("NO_COLOR")?.is_some() or env_value("CLICOLOR")?.unwrap_or("1") == "0":
+        return Ok(False)
+    Ok(__io_enable_ansi_stdout())
+
+def is_rgb(color: Option[Color]) -> bool:
+    match color:
+        case Some(Color.Rgb(_, _, _)):
+            True
+        case _:
+            False
+
+# Xterm's standard 16-color palette, as used by colored 3.1.1 (MPL-2.0).
+def closest_color(red: u8, green: u8, blue: u8) -> u64:
+    palette: array[u32, 16] = [
+        0x000000u32, 0xcd0000u32, 0x00cd00u32, 0xcdcd00u32,
+        0x0000eeu32, 0xcd00cdu32, 0x00cdcdu32, 0xe5e5e5u32,
+        0x7f7f7fu32, 0xff0000u32, 0x00ff00u32, 0xffff00u32,
+        0x5c5cffu32, 0xff00ffu32, 0x00ffffu32, 0xffffffu32]
+    mut nearest = 0u64
+    mut best = i64.MAX
+    # Channel differences fit [-255, 255]; the sum of squares fits i64.
+    unchecked:
+        for index in range(16):
+            rgb = palette[index]
+            dr = i64(red) - i64(rgb >> 16)
+            dg = i64(green) - i64((rgb >> 8) & 255u32)
+            db = i64(blue) - i64(rgb & 255u32)
+            distance = dr * dr + dg * dg + db * db
+            if distance < best:
+                best = distance
+                nearest = u64(index)
+        nearest + (30u64 if nearest < 8u64 else 82u64)
+
+def write_color[W](out: &mut Formatter[W], color: Color, offset: u64, rgb: bool) -> Result[(), FormatError]:
+    # The private callers supply offset 0 or 10.
+    unchecked:
+        code = match color:
+            case Color.Black:
+                30u64
+            case Color.Red:
+                31u64
+            case Color.Green:
+                32u64
+            case Color.Yellow:
+                33u64
+            case Color.Blue:
+                34u64
+            case Color.Magenta:
+                35u64
+            case Color.Cyan:
+                36u64
+            case Color.White:
+                37u64
+            case Color.BrightBlack:
+                90u64
+            case Color.BrightRed:
+                91u64
+            case Color.BrightGreen:
+                92u64
+            case Color.BrightYellow:
+                93u64
+            case Color.BrightBlue:
+                94u64
+            case Color.BrightMagenta:
+                95u64
+            case Color.BrightCyan:
+                96u64
+            case Color.BrightWhite:
+                97u64
+            case Color.Indexed(index):
+                out.unsigned(38u64 + offset, 10)?
+                out.text(";5;")?
+                return out.unsigned(u64(index), 10)
+            case Color.Rgb(red, green, blue):
+                if rgb:
+                    out.unsigned(38u64 + offset, 10)?
+                    out.text(";2;")?
+                    out.unsigned(u64(red), 10)?
+                    out.text(";")?
+                    out.unsigned(u64(green), 10)?
+                    out.text(";")?
+                    return out.unsigned(u64(blue), 10)
+                closest_color(red, green, blue)
+        out.unsigned(code + offset, 10)
+
+@copy
+pub class AnsiText:
+    _text: str
+    _mode: Mode
+    _foreground: Option[Color]
+    _background: Option[Color]
+    _attributes: u16
+
+    pub def as_str(self) -> str:
+        self._text
+
+    pub def color(self, color: Color) -> AnsiText:
+        AnsiText(self._text, self._mode, Some(color), self._background, self._attributes)
+
+    pub def on_color(self, color: Color) -> AnsiText:
+        AnsiText(self._text, self._mode, self._foreground, Some(color), self._attributes)
+
+    pub def clear(self) -> AnsiText:
+        ansi(self._text, mode=self._mode)
+
+    pub def normal(self) -> AnsiText:
+        self.clear()
+
+    pub def is_plain(self) -> bool:
+        self._attributes == 0u16 and self._foreground.is_none() and self._background.is_none()
+
+    def with_attribute(self, bit: u16) -> AnsiText:
+        AnsiText(self._text, self._mode, self._foreground, self._background, self._attributes | bit)
+
+    pub def ansi_color(self, index: u8) -> AnsiText:
+        self.color(Color.Indexed(index))
+
+    pub def on_ansi_color(self, index: u8) -> AnsiText:
+        self.on_color(Color.Indexed(index))
+
+    pub def truecolor(self, red: u8, green: u8, blue: u8) -> AnsiText:
+        self.color(Color.Rgb(red, green, blue))
+
+    pub def on_truecolor(self, red: u8, green: u8, blue: u8) -> AnsiText:
+        self.on_color(Color.Rgb(red, green, blue))
+
+    pub def black(self) -> AnsiText:
+        self.color(Color.Black)
+
+    pub def red(self) -> AnsiText:
+        self.color(Color.Red)
+
+    pub def green(self) -> AnsiText:
+        self.color(Color.Green)
+
+    pub def yellow(self) -> AnsiText:
+        self.color(Color.Yellow)
+
+    pub def blue(self) -> AnsiText:
+        self.color(Color.Blue)
+
+    pub def magenta(self) -> AnsiText:
+        self.color(Color.Magenta)
+
+    pub def cyan(self) -> AnsiText:
+        self.color(Color.Cyan)
+
+    pub def white(self) -> AnsiText:
+        self.color(Color.White)
+
+    pub def bright_black(self) -> AnsiText:
+        self.color(Color.BrightBlack)
+
+    pub def bright_red(self) -> AnsiText:
+        self.color(Color.BrightRed)
+
+    pub def bright_green(self) -> AnsiText:
+        self.color(Color.BrightGreen)
+
+    pub def bright_yellow(self) -> AnsiText:
+        self.color(Color.BrightYellow)
+
+    pub def bright_blue(self) -> AnsiText:
+        self.color(Color.BrightBlue)
+
+    pub def bright_magenta(self) -> AnsiText:
+        self.color(Color.BrightMagenta)
+
+    pub def bright_cyan(self) -> AnsiText:
+        self.color(Color.BrightCyan)
+
+    pub def bright_white(self) -> AnsiText:
+        self.color(Color.BrightWhite)
+
+    pub def purple(self) -> AnsiText:
+        self.magenta()
+
+    pub def bright_purple(self) -> AnsiText:
+        self.bright_magenta()
+
+    pub def on_black(self) -> AnsiText:
+        self.on_color(Color.Black)
+
+    pub def on_red(self) -> AnsiText:
+        self.on_color(Color.Red)
+
+    pub def on_green(self) -> AnsiText:
+        self.on_color(Color.Green)
+
+    pub def on_yellow(self) -> AnsiText:
+        self.on_color(Color.Yellow)
+
+    pub def on_blue(self) -> AnsiText:
+        self.on_color(Color.Blue)
+
+    pub def on_magenta(self) -> AnsiText:
+        self.on_color(Color.Magenta)
+
+    pub def on_cyan(self) -> AnsiText:
+        self.on_color(Color.Cyan)
+
+    pub def on_white(self) -> AnsiText:
+        self.on_color(Color.White)
+
+    pub def on_bright_black(self) -> AnsiText:
+        self.on_color(Color.BrightBlack)
+
+    pub def on_bright_red(self) -> AnsiText:
+        self.on_color(Color.BrightRed)
+
+    pub def on_bright_green(self) -> AnsiText:
+        self.on_color(Color.BrightGreen)
+
+    pub def on_bright_yellow(self) -> AnsiText:
+        self.on_color(Color.BrightYellow)
+
+    pub def on_bright_blue(self) -> AnsiText:
+        self.on_color(Color.BrightBlue)
+
+    pub def on_bright_magenta(self) -> AnsiText:
+        self.on_color(Color.BrightMagenta)
+
+    pub def on_bright_cyan(self) -> AnsiText:
+        self.on_color(Color.BrightCyan)
+
+    pub def on_bright_white(self) -> AnsiText:
+        self.on_color(Color.BrightWhite)
+
+    pub def on_purple(self) -> AnsiText:
+        self.on_magenta()
+
+    pub def on_bright_purple(self) -> AnsiText:
+        self.on_bright_magenta()
+
+    pub def bold(self) -> AnsiText:
+        self.with_attribute(2u16)
+
+    pub def dimmed(self) -> AnsiText:
+        self.with_attribute(4u16)
+
+    pub def italic(self) -> AnsiText:
+        self.with_attribute(8u16)
+
+    pub def underline(self) -> AnsiText:
+        self.with_attribute(16u16)
+
+    pub def blink(self) -> AnsiText:
+        self.with_attribute(32u16)
+
+    pub def reversed(self) -> AnsiText:
+        self.with_attribute(128u16)
+
+    pub def hidden(self) -> AnsiText:
+        self.with_attribute(256u16)
+
+    pub def strikethrough(self) -> AnsiText:
+        self.with_attribute(512u16)
+
+    pub def reverse(self) -> AnsiText:
+        self.reversed()
+
+    def write_start[W](self, out: &mut Formatter[W], rgb: bool) -> Result[(), FormatError]:
+        out.text("\u{1b}[")?
+        mut separated = False
+        for code in range(1, 10):
+            if (self._attributes & (1u16 << (u16(code) & 15u16))) == 0u16:
+                continue
+            if separated:
+                out.text(";")?
+            out.unsigned(u64(code), 10)?
+            separated = True
+        match self._background:
+            case Some(color):
+                if separated:
+                    out.text(";")?
+                write_color(out, color, 10u64, rgb)?
+                separated = True
+            case Nothing:
+                pass
+        match self._foreground:
+            case Some(color):
+                if separated:
+                    out.text(";")?
+                write_color(out, color, 0u64, rgb)?
+            case Nothing:
+                pass
+        out.text("m")
+
+    pub def display[W](self, out: &mut Formatter[W]) -> Result[(), FormatError]:
+        if self.is_plain() or not color_enabled(self._mode)?:
+            return out.text(self._text)
+        rgb = if is_rgb(self._foreground) or is_rgb(self._background):
+            terminal = env_value("COLORTERM")?.unwrap_or("")
+            terminal == "truecolor" or terminal == "24bit"
+        else:
+            False
+        if out.has_failed():
+            return Err(FormatError.OutputClosed)
+        # One SGR prefix contains at most eight attributes and two RGB colors.
+        mut prefix = std.fmt.string_formatter(64, 0)?
+        self.write_start(&mut prefix, rgb)?
+        start_code = std.fmt.finish(&prefix)?
+        # The input already includes the embedded resets. Each one adds a
+        # prefix, and only the trailing reset is new. Divide the budget to
+        # avoid overflow when calculating the total for a large string.
+        unchecked:
+            budget = out.remaining_bytes() - RESET.byte_len()
+            if budget < self._text.byte_len():
+                return Err(FormatError.LimitExceeded)
+            prefix_budget = budget - self._text.byte_len()
+            if prefix_budget // start_code.byte_len() <= self._text.count(RESET):
+                return Err(FormatError.LimitExceeded)
+        out.text(start_code)?
+        mut remaining: &strview = &self._text
+        while True:
+            match remaining.find(RESET):
+                case Some(start):
+                    # find located the complete four-scalar reset in remaining.
+                    unchecked:
+                        stop = start + 4
+                        out.text(&remaining[:stop])?
+                        out.text(start_code)?
+                        remaining = &remaining[stop:]
+                case Nothing:
+                    out.text(remaining)?
+                    return out.text(RESET)
+
+    pub def to_string(self, max_bytes: NonNegative[i64]) -> Result[str, FormatError]:
+        std.fmt.to_string(self, max_bytes, 1)
+
+pub def ansi(text: str, mode: Mode = Mode.Auto) -> AnsiText:
+    AnsiText(text, mode, Nothing, Nothing, 0u16)

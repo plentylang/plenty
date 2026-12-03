@@ -210,6 +210,9 @@ return `OutputClosed` without writing. Other destinations retain their writer's
 recovery policy: a writer error does not make the formatter sticky. Allocation
 and byte/depth limit failures do not set `has_failed()`. `completed()` is the exact count accepted by the
 writer since construction, including a successful prefix before any error.
+`remaining_bytes() -> i64` returns the unused byte budget in constant time
+without allocating. Use it to check the size of multi-part output before
+writing its first part.
 
 The writer's positive short counts are retried, `Interrupted` is retried, zero
 is `WriteZero`, and negative/oversized counts are `InvalidProgress`. An `Err`

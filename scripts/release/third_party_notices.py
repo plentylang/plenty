@@ -190,6 +190,14 @@ def uncovered_vendor_dirs(repo, packages):
 # the text together when the upstream version changes.
 EMBEDDED = (
     (
+        "colored 3.1.1 (std.cli.ansi RGB fallback palette)",
+        "MPL-2.0",
+        "stdlib/std/cli/ansi.plenty uses the standard xterm palette values "
+        "recorded by colored for RGB fallback.",
+        "https://docs.rs/crate/colored/3.1.1/source/src/color.rs",
+        "colored-3.1.1-LICENSE.txt",
+    ),
+    (
         "CPython textwrap (std.text paragraph tools)",
         "PSF-2.0",
         "stdlib/std/text.plenty adapts the textwrap algorithms to bounded Plenty "
