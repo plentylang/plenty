@@ -59,6 +59,22 @@ build receives its own `site-url` prefix for nested 404 assets. Check navigation
 anchors, search, print, version switching and Plenty highlighting under each
 prefix; repeat those checks on the public site after deployment.
 
+## Edit paragraphs with Codex
+
+With the Codex CLI installed and signed in, run `just docs-edit` in the
+primary Plenty checkout on `main`. Stop any preview already using port 8081,
+or pass a different port, such as `just docs-edit 8082`. Open the URL printed
+in the terminal. Hover over a paragraph or Tab to its **Edit** button, type
+your instruction, and choose **Send to Codex**. The editor sends the Markdown
+path, page, section, and paragraph text with the instruction.
+
+Submissions run in order in a dedicated Codex session. The status panel shows
+the latest response, and the preview reloads after the site rebuilds. An open
+prompt stays in place until you send or dismiss it. Edits go into the current
+working tree as unstaged Markdown changes, ready for you to review and commit.
+Ctrl-C ends the editing session. The controls are available on development
+chapters served by the loopback editor.
+
 ## Homepage and documentation paths
 
 `website/index.html` and `website/assets/site.css` provide the homepage at `/`.
