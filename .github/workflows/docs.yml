@@ -46,6 +46,11 @@ jobs:
         run: |
           test "$("$HOME/.local/share/plenty-mdbook/bin/mdbook" --version)" = "mdbook v$MDBOOK_VERSION"
           echo "$HOME/.local/share/plenty-mdbook/bin" >> "$GITHUB_PATH"
+      - name: Build Plenty for tutorial charts
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cargo +"$RUST_VERSION" build --locked --bin plenty --target-dir target
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
       - name: Check and build documentation
         run: |
           python3 -B scripts/check_links.py book/src

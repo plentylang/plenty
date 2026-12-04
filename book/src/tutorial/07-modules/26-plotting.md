@@ -1,19 +1,17 @@
 # Draw a chart
 
 [`std.plot`](../../design/stdlib/plot.md) turns data into SVG without an external
-plotting program. Its names follow [ggplot2](https://ggplot2.tidyverse.org/): a plot combines a table, mappings
-from column names to visual properties, and a list of layers and styling choices.
+plotting program. Its names follow [ggplot2](https://ggplot2.tidyverse.org/).
+A plot combines a table, mappings from column names to visual properties, and
+a list of layers and styling choices.
 
-This example renders into a memory stream so the lesson creates no files:
+Save the chart as an SVG and check the rendering notes:
 
 ```plenty
 import std.plot as gg
-import std.io
-import std.bytes
 from std.plot import Column, PlotError
-from std.bytes import BytesError
 
-def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
+def main() -> Result[(), AllocError | IoError | PlotError]:
     data = gg.table([
         ("hour", Column.Num([9.0, 12.0, 15.0]?)),
         ("temperature", Column.Num([16.0, 22.0, 20.0]?)),
@@ -24,24 +22,20 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
         gg.labs(title="Afternoon temperatures", x="Hour", y="Degrees C"),
         gg.theme_minimal(),
     ]?)?
-    mut output = std.io.cursor(std.bytes.empty()?)
-    notes = chart.write_svg(&mut output)?
+    notes = chart.save("temperatures.svg")?
     print(notes)?
-    print(output.data.to_text()?.startswith("<svg"))?
     Ok(())
 ```
 ```output
 []
-True
 ```
 
-![Line chart showing 16 °C at 09:00, 22 °C at noon, and 20 °C at 15:00.](temperatures.svg)
+{{#chart temperatures.svg Line chart showing 16 °C at 09:00, 22 °C at noon, and 20 °C at 15:00.}}
 
-For a file, replace the cursor and `write_svg` with
-`notes = chart.save("temperatures.svg")?`. Open the file in a browser or include
-it in a document. Saving borrows the chart, so you can save it again at another
-size. The default is 6 by 4 inches; named `width`, `height`, and `units` control
-dimensions. Only SVG is supported currently.
+Open the file in a browser or include it in a document. Saving borrows the chart,
+so you can save it again at another size. The default is 6 by 4 inches. Set
+`width`, `height`, and `units` to change it. To stream SVG to a writer, use
+`chart.write_svg(&mut output)?`.
 
 The distinction between **mapping** and **setting** matters. `aes(colour="kind")`
 looks up a column and creates a colour scale and legend. `geom_point(colour="navy")`
@@ -55,16 +49,13 @@ evaluate strings as expressions.
 
 ```plenty
 import std.plot as gg
-import std.io
-import std.bytes
 from std.plot import PlotError
-from std.bytes import BytesError
 
 class Sale:
     region: str
     amount: f64
 
-def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
+def main() -> Result[(), AllocError | IoError | PlotError]:
     sales = [Sale("North", 12.0), Sale("South", 18.0), Sale("North", 5.0)]?
     data = gg.rows(&sales, [
         gg.text("region", def(s: &Sale) -> str: s.region)?,
@@ -76,16 +67,15 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
         gg.theme_minimal(),
     ]?)?
     labelled = base.plus([gg.labs(title="Sales by region", y="Sales")]?)?
-    mut output = std.io.cursor(std.bytes.empty()?)
-    drop(labelled.write_svg(&mut output)?)
-    print(len(sales), output.data.to_text()?.startswith("<svg"))?
+    notes = labelled.save("sales-by-region.svg")?
+    print(notes)?
     Ok(())
 ```
 ```output
-3 True
+[]
 ```
 
-![Sales by region. The North bar stacks 12 and 5 for a total of 17. The South bar reaches 18.](sales-by-region.svg)
+{{#chart sales-by-region.svg Sales by region. The North bar stacks 12 and 5 for a total of 17. The South bar reaches 18.}}
 
 `geom_col` uses supplied heights and stacks rows at the same x by default. Use
 `geom_bar` with no y mapping to count rows instead, or `geom_histogram(bins=20)`
@@ -104,8 +94,6 @@ copies selected values, so the original records also remain usable. For columns
 you already own, `table` moves the lists without copying them.
 
 Missing and non-finite mapped values are omitted, with a note returned by the
-renderer. Check these notes when interpreting a chart. The final example
-discards them deliberately because its small, fixed dataset contains no missing
-values. File/stream errors and allocation failures still propagate through `?`.
+renderer. Both examples print these notes.
 See the [reference](../../design/stdlib/plot.md) for supported layers, layout
 limits, and differences from the larger plotting proposal.
