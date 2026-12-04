@@ -350,7 +350,7 @@ impl Lower<'_> {
                 }
                 let value = match &step.argument {
                     Some(value) => {
-                        let actual = self.expr_expected(value, Some(compared.clone()), ops)?;
+                        let actual = self.owned_argument(value, Some(compared.clone()), ops)?;
                         if actual.as_ref() != Some(&compared) {
                             return Err(value.at.error(format!(
                                 "filter_value compares {} items with a {} value; it requires {}",

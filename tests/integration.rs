@@ -430,6 +430,8 @@ mod test_nested_indexing;
 mod test_nesting;
 #[path = "test_newtype_classes.rs"]
 mod test_newtype_classes;
+#[path = "test_newtype_coercion.rs"]
+mod test_newtype_coercion;
 #[path = "test_newtype_operators.rs"]
 mod test_newtype_operators;
 #[path = "test_nowait_workers.rs"]

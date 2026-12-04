@@ -229,7 +229,7 @@ impl Lower<'_> {
             at: base.at.clone(),
             kind: Expression::Bool(false),
         });
-        let (actual, loans) = self.observe_expected(&descending, Some(Ty::Bool), ops)?;
+        let (actual, loans) = self.observed_argument(&descending, Ty::Bool, ops)?;
         self.same(Some(actual), Some(Ty::Bool), &descending.at)?;
         let slot = self.slot(Ty::Bool, &descending.at)?;
         ops.push(Op::StoreLocal(slot));
@@ -259,7 +259,7 @@ impl Lower<'_> {
                 .at
                 .error(format!("{name} requires one i64 index argument")));
         };
-        let (actual, reads) = self.observe_expected(index, Some(Ty::I64), ops)?;
+        let (actual, reads) = self.observed_argument(index, Ty::I64, ops)?;
         self.same(Some(actual), Some(Ty::I64), &index.at)?;
         Self::end_reads(reads, ops);
         let (view, loan) = self.view_source(base, ops)?;

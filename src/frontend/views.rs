@@ -483,7 +483,12 @@ impl Lower<'_> {
     /// argument holds one, and `arg` is rewritten to view that holder. A view
     /// cannot outlive the call it is passed to, so the holder outlives it.
     /// `None` leaves `arg` as written.
-    fn held_temporary(&mut self, arg: &Expr, ops: &mut Vec<Op>) -> Result<Option<Expr>> {
+    fn held_temporary(
+        &mut self,
+        arg: &Expr,
+        coerce_str: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
         let Expression::Unary(op, inner) = &ungroup(arg).kind else {
             return Ok(None);
         };
@@ -505,9 +510,11 @@ impl Lower<'_> {
         } else {
             None
         };
-        let viewable = view_loan.is_some()
-            || matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
-            || byte_buffers::byte_buffer(&ty).is_some();
+        let viewable =
+            (coerce_str && bounds.is_none() && self.aliases.coerced_field(&ty, &Ty::Str).is_some())
+                || view_loan.is_some()
+                || matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
+                || byte_buffers::byte_buffer(&ty).is_some();
         if !viewable {
             return Err(owner.at.error(format!(
                 "this parameter takes a slice view of a list, Bytes, bytes, or str value, got {ty}"
@@ -609,6 +616,17 @@ impl Lower<'_> {
         text: bool,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
+        self.view_call_argument(arg, mutable, text, false, ops)
+    }
+
+    pub(super) fn view_call_argument(
+        &mut self,
+        arg: &Expr,
+        mutable: bool,
+        text: bool,
+        coerce_str: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, usize)> {
         if self.text_bytes_receiver(arg).is_some() {
             if mutable {
                 return Err(arg
@@ -639,7 +657,7 @@ impl Lower<'_> {
         let held = if mutable {
             None
         } else {
-            self.held_temporary(arg, ops)?
+            self.held_temporary(arg, coerce_str, ops)?
         };
         let arg = held.as_ref().unwrap_or(arg);
         let converted = self.owner_view(arg, mutable, text, ops)?;
@@ -649,8 +667,17 @@ impl Lower<'_> {
             // A whole string lends the same place (or full-expression temporary)
             // as a `&str` argument. Convert that loan to a byte-range view;
             // copying the string value here would retain it unnecessarily.
-            let (reference, loan) = self.call_borrow(arg, false, Some(Ty::Str), ops)?;
             let expected = Ty::Ref(Arc::new(Ty::Str), false);
+            let projected = coerce_str
+                .then(|| self.project_newtype_place(arg, &expected))
+                .flatten();
+            let (reference, loan) =
+                self.call_borrow(projected.as_ref().unwrap_or(arg), false, Some(Ty::Str), ops)?;
+            let reference = if coerce_str && projected.is_none() {
+                self.project_borrowed_argument(reference, &Ty::Str, loan, ops)
+            } else {
+                reference
+            };
             let reference = self.lend_content(reference, &expected, ops);
             if reference != expected {
                 return Err(arg.at.error(format!(

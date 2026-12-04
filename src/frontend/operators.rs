@@ -849,7 +849,7 @@ impl Lower<'_> {
             kind: Expression::Member(
                 Box::new(operand.clone()),
                 class.get().fields[0].0.clone(),
-                Pos::default(),
+                MemberSite::Ordinary(Pos::default()),
             ),
         }
     }
@@ -1030,7 +1030,8 @@ impl Lower<'_> {
         } else {
             sig.inputs.clone()
         };
-        let loans = self.call_arguments(&[left.clone(), right.clone()], &inputs, ops)?;
+        let loans =
+            self.lower_call_arguments(&[left.clone(), right.clone()], &inputs, false, ops)?;
         if reverse {
             ops.push(Op::Swap);
         }
@@ -1207,7 +1208,14 @@ impl Lower<'_> {
             }
             return Err(target.at.error(format!("operator `{op}=` requires `{hook}`; use explicit assignment for a value-producing or fallible operation")));
         }
-        self.class_method(target, owner, hook, None, std::slice::from_ref(value), ops)?;
+        self.dispatch_class_method(
+            target,
+            owner,
+            (hook, None),
+            std::slice::from_ref(value),
+            calls::CallSite::Operator,
+            ops,
+        )?;
         Ok(true)
     }
 }

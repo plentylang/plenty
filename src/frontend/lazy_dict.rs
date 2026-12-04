@@ -20,7 +20,7 @@ impl Lower<'_> {
             unreachable!()
         };
         let start = self.locals.len();
-        let key_actual = self.expr_expected(key_arg, Some((**key_ty).clone()), ops)?;
+        let key_actual = self.owned_argument(key_arg, Some((**key_ty).clone()), ops)?;
         self.same(key_actual, Some((**key_ty).clone()), &key_arg.at)?;
         let key = self.slot((**key_ty).clone(), &key_arg.at)?;
         ops.push(Op::StoreLocal(key));

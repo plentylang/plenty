@@ -206,7 +206,7 @@ pub(super) enum Expression {
     // Boxed: a type reference inline would more than double every expression node.
     Type(Box<TypeRef>),
     /// The position is the member name's, for editor queries; see [`Pos`].
-    Member(Box<Expr>, String, Pos),
+    Member(Box<Expr>, String, MemberSite),
     Number(String),
     Decimal(decimal_literals::DecimalLiteral),
     Text(String),
@@ -293,6 +293,14 @@ impl SliceBounds {
             .into_iter()
             .flatten()
     }
+}
+
+/// Only the outer field access synthesized for an opted-in newtype has
+/// declaration-authorized visibility. Its base keeps its own access sites.
+#[derive(Clone, Copy)]
+pub(super) enum MemberSite {
+    Ordinary(Pos),
+    NewtypeArgument,
 }
 
 /// A token position within an expression, such as a member name or a closing

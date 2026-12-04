@@ -1550,9 +1550,20 @@ impl Lower<'_> {
             )));
         }
         let mut loans = Vec::new();
-        for (arg, expected) in args.iter().zip(inputs) {
+        for (index, (arg, expected)) in args.iter().zip(inputs).enumerate() {
             if let Ty::View(element, mutable) = &expected {
-                let (ty, loan) = self.view_argument(arg, *mutable, **element == Ty::Text, ops)?;
+                // A text method accepting str also accepts a substring view.
+                // Its range backend represents both as views; keep the source
+                // parameter type when checking an argument to the str overload.
+                let text_arg = self.aliases.data.has_coercions
+                    && index != 0
+                    && **element == Ty::Text
+                    && matches!(
+                        operation,
+                        CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
+                    );
+                let (ty, loan) =
+                    self.view_call_argument(arg, *mutable, **element == Ty::Text, text_arg, ops)?;
                 self.same(Some(ty), Some(expected.clone()), &arg.at)?;
                 loans.push(loan);
                 continue;
@@ -1561,7 +1572,7 @@ impl Lower<'_> {
                 loans.push(loan);
                 continue;
             }
-            let (actual, reads) = self.observe_expected(arg, Some(expected.clone()), ops)?;
+            let (actual, reads) = self.observed_argument(arg, expected.clone(), ops)?;
             self.same(Some(actual), Some(expected), &arg.at)?;
             loans.extend(reads);
         }
@@ -4426,7 +4437,7 @@ impl Lower<'_> {
             }
         };
         let actual = self
-            .expr_expected(argument, argument_hint.clone(), ops)?
+            .owned_argument(argument, argument_hint.clone(), ops)?
             .unwrap_or_else(|| {
                 ops.push(Op::PushUnit);
                 Ty::Unit
@@ -4666,7 +4677,11 @@ impl Lower<'_> {
         ) {
             let field = Expr {
                 at: base.at.clone(),
-                kind: Expression::Member(Box::new(base.clone()), name.into(), Pos::default()),
+                kind: Expression::Member(
+                    Box::new(base.clone()),
+                    name.into(),
+                    MemberSite::Ordinary(Pos::default()),
+                ),
             };
             return self.call_value(&field, args, ops).map(Some);
         }
@@ -4800,7 +4815,7 @@ impl Lower<'_> {
                 let operation = match (name, args) {
                     ("new", []) => crate::clist::ClistOp::New(ty),
                     ("with_capacity", [capacity]) => {
-                        let actual = self.expr_expected(capacity, Some(Ty::I64), ops)?;
+                        let actual = self.owned_argument(capacity, Some(Ty::I64), ops)?;
                         self.same(actual, Some(Ty::I64), &capacity.at)?;
                         crate::clist::ClistOp::WithCapacity(ty)
                     }
@@ -4896,7 +4911,7 @@ impl Lower<'_> {
                         )
                         .map(Some);
                 }
-                let (actual, loans) = self.observe(&args[0], ops)?;
+                let (actual, loans) = self.observed_argument(&args[0], Ty::Str, ops)?;
                 self.same(Some(actual), Some(Ty::Str), &args[0].at)?;
                 let operation = CollectionOp::ParseNumber(ty);
                 let (_, result) = operation.signature();
@@ -5162,10 +5177,10 @@ impl Lower<'_> {
             if args.len() != count {
                 return Err(base.at.error(format!("{name} takes {count} arguments")));
             }
-            let argument = self.expr_expected(&args[0], Some(Ty::U64), ops)?;
+            let argument = self.owned_argument(&args[0], Some(Ty::U64), ops)?;
             self.same(argument, Some(Ty::U64), &args[0].at)?;
             let last = if name == "carrying_add" {
-                let carry = self.expr_expected(&args[1], Some(Ty::Bool), ops)?;
+                let carry = self.owned_argument(&args[1], Some(Ty::Bool), ops)?;
                 self.same(carry, Some(Ty::Bool), &args[1].at)?;
                 ops.push(Op::Integer(IntegerOp::CarryingAdd));
                 Ty::Bool
@@ -5184,7 +5199,7 @@ impl Lower<'_> {
             if args.len() != 1 {
                 return Err(base.at.error("wrapping arithmetic takes one argument"));
             }
-            let argument = self.expr_expected(&args[0], Some(ty.clone()), ops)?;
+            let argument = self.owned_argument(&args[0], Some(ty.clone()), ops)?;
             self.same(argument, Some(ty.clone()), &args[0].at)?;
             ops.push(Op::Integer(match name {
                 "wrapping_add" => IntegerOp::WrappingAdd,
@@ -5200,7 +5215,7 @@ impl Lower<'_> {
                     .at
                     .error(format!("{name} takes one count of the receiver's type")));
             };
-            let argument = self.expr_expected(count, Some(ty.clone()), ops)?;
+            let argument = self.owned_argument(count, Some(ty.clone()), ops)?;
             self.same(argument, Some(ty.clone()), &count.at)?;
             ops.push(Op::Integer(if name == "rotate_left" {
                 IntegerOp::RotateLeft
@@ -5343,7 +5358,7 @@ impl Lower<'_> {
             }
             let mut reads = vec![];
             if let Some(arg) = args.first() {
-                let (actual, borrowed) = self.observe(arg, ops)?;
+                let (actual, borrowed) = self.observed_argument(arg, Ty::Bool, ops)?;
                 self.same(Some(actual), Some(Ty::Bool), &arg.at)?;
                 reads = borrowed;
             } else {
@@ -5409,7 +5424,7 @@ impl Lower<'_> {
             };
             let mut argument_loans = vec![];
             for argument in args {
-                let (actual, reads) = self.observe_expected(argument, Some(Ty::I64), ops)?;
+                let (actual, reads) = self.observed_argument(argument, Ty::I64, ops)?;
                 self.same(Some(actual), Some(Ty::I64), &argument.at)?;
                 argument_loans.extend(reads);
             }
@@ -5428,8 +5443,7 @@ impl Lower<'_> {
                     .at
                     .error(format!("{name} requires one element argument")));
             }
-            let (actual, reads) =
-                self.observe_expected(&args[0], Some((**element).clone()), ops)?;
+            let (actual, reads) = self.observed_argument(&args[0], (**element).clone(), ops)?;
             self.same(Some(actual), Some((**element).clone()), &args[0].at)?;
             let operation = match name {
                 "count" => CollectionOp::ListCount(ty),
@@ -5498,8 +5512,7 @@ impl Lower<'_> {
             };
             let mut argument_loans = vec![];
             for argument in args {
-                let (actual, loans) =
-                    self.observe_expected(argument, Some(expected.clone()), ops)?;
+                let (actual, loans) = self.observed_argument(argument, expected.clone(), ops)?;
                 self.same(Some(actual), Some(expected.clone()), &argument.at)?;
                 argument_loans.extend(loans);
             }
@@ -5562,7 +5575,7 @@ impl Lower<'_> {
             } else {
                 ty.clone()
             };
-            let (actual, reads) = self.observe_expected(argument, Some(expected), ops)?;
+            let (actual, reads) = self.observed_argument(argument, expected, ops)?;
             if matches!(ty, Ty::KeyView(_)) || matches!(actual, Ty::KeyView(_)) {
                 if !matches!(actual, Ty::Set(_) | Ty::KeyView(_))
                     || actual.element() != ty.element()
@@ -5649,10 +5662,10 @@ impl Lower<'_> {
                     "get cannot return owned {collection} values; borrow with `get_ref({place})` or `get_mut({place})`, which return `Nothing` when absent, or `&items[{place}]`, which traps; {duplicate}, or remove and take ownership with `pop`"
                 )));
             }
-            let (key, key_loans) = self.observe_expected(&args[0], Some(expected.clone()), ops)?;
+            let (key, key_loans) = self.observed_argument(&args[0], expected.clone(), ops)?;
             self.same(Some(key), Some(expected), &args[0].at)?;
             let default = if let Some(argument) = args.get(1) {
-                let actual = self.expr_expected(argument, Some(element.clone()), ops)?;
+                let actual = self.owned_argument(argument, Some(element.clone()), ops)?;
                 self.same(actual, Some(element.clone()), &argument.at)?;
                 let slot = self.slot(element.clone(), &argument.at)?;
                 ops.push(Op::StoreLocal(slot));
@@ -5762,7 +5775,7 @@ impl Lower<'_> {
         // Observe the key/index before borrowing the receiver exclusively. Its
         // observation stays borrowed until the operation finishes.
         let loans = if let Some(argument) = args.first() {
-            let (actual, loans) = self.observe_expected(argument, Some(key.clone()), ops)?;
+            let (actual, loans) = self.observed_argument(argument, key.clone(), ops)?;
             self.same(Some(actual), Some(key.clone()), &argument.at)?;
             loans
         } else {
@@ -5817,7 +5830,7 @@ impl Lower<'_> {
         let key = inputs[1].clone();
         // Observe the key before borrowing the receiver exclusively, as `pop`
         // does, and keep its loan through the lookup.
-        let (actual, reads) = self.observe_expected(argument, Some(key.clone()), ops)?;
+        let (actual, reads) = self.observed_argument(argument, key.clone(), ops)?;
         self.same(Some(actual), Some(key.clone()), &argument.at)?;
         let reads = if key.has_destructor() {
             reads
@@ -5862,7 +5875,7 @@ impl Lower<'_> {
         // does; hidden locals own the key if the default exits early.
         let mut slots = Vec::new();
         for (arg, expected) in [key_arg, default_arg].into_iter().zip(&inputs[1..]) {
-            let actual = self.expr_expected(arg, Some(expected.clone()), ops)?;
+            let actual = self.owned_argument(arg, Some(expected.clone()), ops)?;
             self.same(actual, Some(expected.clone()), &arg.at)?;
             let slot = self.slot(expected.clone(), &arg.at)?;
             ops.push(Op::StoreLocal(slot));
@@ -5912,7 +5925,7 @@ impl Lower<'_> {
         self.same(Some(actual), Some(inputs[1].clone()), &source_arg.at)?;
         let view = self.slot(inputs[1].clone(), &source_arg.at)?;
         ops.push(Op::StoreLocal(view));
-        let actual = self.expr_expected(default_arg, Some(inputs[2].clone()), ops)?;
+        let actual = self.owned_argument(default_arg, Some(inputs[2].clone()), ops)?;
         self.same(actual, Some(inputs[2].clone()), &default_arg.at)?;
         let default = self.slot(inputs[2].clone(), &default_arg.at)?;
         ops.push(Op::StoreLocal(default));
@@ -5943,7 +5956,7 @@ impl Lower<'_> {
         }
         let ty = classes::unbox(self.place_type(base).expect("set place"));
         let argument = &args[0];
-        let (actual, reads) = self.observe_expected(argument, Some(ty.clone()), ops)?;
+        let (actual, reads) = self.observed_argument(argument, ty.clone(), ops)?;
         let key_view = matches!(actual, Ty::KeyView(_)) && actual.element() == ty.element();
         if !key_view {
             self.same(Some(actual.clone()), Some(ty.clone()), &argument.at)?;
@@ -6007,14 +6020,14 @@ impl Lower<'_> {
         };
         let ty = classes::unbox(self.place_type(base).expect("collection place"));
         let element = ty.element().expect("list element");
-        let (actual, loans) = self.observe_expected(index, Some(Ty::I64), ops)?;
+        let (actual, loans) = self.observed_argument(index, Ty::I64, ops)?;
         self.same(Some(actual), Some(Ty::I64), &index.at)?;
         let index_slot = self.slot(Ty::I64, &index.at)?;
         ops.push(Op::StoreLocal(index_slot));
         Self::end_reads(loans, ops);
         // A hidden local owns the element if the receiver's loan cannot be
         // taken, as `fallible_mutation` does for `append`.
-        let actual = self.expr_expected(value, Some(element.clone()), ops)?;
+        let actual = self.owned_argument(value, Some(element.clone()), ops)?;
         self.same(actual, Some(element.clone()), &value.at)?;
         let value_slot = self.slot(element, &value.at)?;
         ops.push(Op::StoreLocal(value_slot));
@@ -6036,7 +6049,7 @@ impl Lower<'_> {
         // an index may be computed from the same list.
         let mut slots = Vec::new();
         for argument in args {
-            let (actual, loans) = self.observe_expected(argument, Some(Ty::I64), ops)?;
+            let (actual, loans) = self.observed_argument(argument, Ty::I64, ops)?;
             self.same(Some(actual), Some(Ty::I64), &argument.at)?;
             let slot = self.slot(Ty::I64, &argument.at)?;
             ops.push(Op::StoreLocal(slot));
@@ -6103,7 +6116,7 @@ impl Lower<'_> {
             return Err(at.error("type nesting exceeds the implementation limit of 64"));
         }
         if let Some(capacity) = args.first() {
-            let actual = self.expr_expected(capacity, Some(Ty::I64), ops)?;
+            let actual = self.owned_argument(capacity, Some(Ty::I64), ops)?;
             self.same(actual, Some(Ty::I64), &capacity.at)?;
         } else {
             ops.push(Op::PushInt(Value::I64(0)));
@@ -6149,7 +6162,7 @@ impl Lower<'_> {
         // append. Hidden locals also own earlier inputs if a later argument exits.
         let mut slots = Vec::new();
         for (arg, expected) in args.iter().zip(inputs) {
-            let actual = self.expr_expected(arg, Some(expected.clone()), ops)?;
+            let actual = self.owned_argument(arg, Some(expected.clone()), ops)?;
             self.same(actual, Some(expected.clone()), &arg.at)?;
             let slot = self.slot(expected, &arg.at)?;
             ops.push(Op::StoreLocal(slot));
@@ -6214,7 +6227,7 @@ impl Lower<'_> {
             }
             before_stop = self.loans.len();
             self.interval = None;
-            let actual = self.expr_expected(arg, Some(element.clone()), ops)?;
+            let actual = self.owned_argument(arg, Some(element.clone()), ops)?;
             self.same(actual, Some(element.clone()), &arg.at)?;
             bounds[first + i] = self.operand_interval(arg, element);
         }
@@ -6739,7 +6752,7 @@ impl Lower<'_> {
                     }
                     _ => value,
                 };
-                let actual = self.expr_expected(value, Some(storage.clone()), ops)?;
+                let actual = self.owned_argument(value, Some(storage.clone()), ops)?;
                 self.same(actual, Some(storage), &value.at)?;
                 ops.push(Op::Class(crate::record::ClassOp::WrapQuantity(
                     class.clone(),
@@ -7410,7 +7423,7 @@ impl Lower<'_> {
                     "array.filled requires a copyable element type; use from_fn for owned elements",
                 ));
             }
-            let actual = self.expr_expected(arg, Some((**element).clone()), ops)?;
+            let actual = self.owned_argument(arg, Some((**element).clone()), ops)?;
             self.same(actual, Some((**element).clone()), &arg.at)?;
             (None, (**element).clone())
         } else {

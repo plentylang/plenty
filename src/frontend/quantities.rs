@@ -62,7 +62,11 @@ pub(super) fn binary_dimension(
 fn field(value: &Expr, declared: &Token) -> Expr {
     Expr {
         at: declared.clone(),
-        kind: Expression::Member(Box::new(value.clone()), "value".into(), Pos::default()),
+        kind: Expression::Member(
+            Box::new(value.clone()),
+            "value".into(),
+            MemberSite::Ordinary(Pos::default()),
+        ),
     }
 }
 

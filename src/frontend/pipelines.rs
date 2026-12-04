@@ -460,7 +460,7 @@ impl Lower<'_> {
                             plan.iteration.body.push(branch(vec![], rejected));
                         }
                     } else {
-                        let actual = self.expr_expected(argument, Some(Ty::I64), ops)?;
+                        let actual = self.owned_argument(argument, Some(Ty::I64), ops)?;
                         self.same(actual, Some(Ty::I64), &argument.at)?;
                         let remaining = self.slot(Ty::I64, &e.at)?;
                         ops.push(Op::StoreLocal(remaining));
@@ -962,7 +962,7 @@ impl Lower<'_> {
                     Expression::NamedArgument(name, value) if name == "start" => value,
                     _ => start,
                 };
-                let actual = self.expr_expected(start, Some(Ty::I64), ops)?;
+                let actual = self.owned_argument(start, Some(Ty::I64), ops)?;
                 self.same(actual, Some(Ty::I64), &start.at)?;
             } else {
                 ops.push(Op::PushInt(Value::I64(0)));
@@ -1505,7 +1505,7 @@ impl Lower<'_> {
                 } else {
                     target.clone()
                 };
-                let actual = self.expr_expected(value, Some(expected.clone()), ops)?;
+                let actual = self.owned_argument(value, Some(expected.clone()), ops)?;
                 if actual.as_ref() != Some(&expected) {
                     let accepted = if borrowed {
                         format!("{} or {}", type_name(Some(target.clone())), shared)

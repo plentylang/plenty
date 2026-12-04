@@ -210,7 +210,7 @@ impl Lower<'_> {
             };
             return Err(at.error(format!("{class}.try_from takes one {item}")));
         };
-        let actual = self.expr_expected(value, element.clone(), ops)?;
+        let actual = self.owned_argument(value, element.clone(), ops)?;
         let accepts = |ty: &Ty| {
             ty.is_int() || (domain == IntegerDomain::NonZero && self.aliases.supports_zero_test(ty))
         };
@@ -263,7 +263,7 @@ impl Lower<'_> {
             vec![expression(Expression::Member(
                 Box::new(expression(Expression::Name("RangeError".into()))),
                 "OutOfRange".into(),
-                Pos::default(),
+                MemberSite::Ordinary(Pos::default()),
             ))],
         ));
         let accepted = expression(Expression::Call(
@@ -362,7 +362,7 @@ impl Lower<'_> {
     /// Check the public positive-count type, then pass its integer to primitive IR.
     pub(super) fn positive_count(&mut self, value: &Expr, ops: &mut Vec<Op>) -> Result<()> {
         let ty = self.domain_type(IntegerDomain::Positive, &Ty::I64, &value.at)?;
-        let actual = self.expr_expected(value, Some(ty.clone()), ops)?;
+        let actual = self.owned_argument(value, Some(ty.clone()), ops)?;
         self.same(actual, Some(ty.clone()), &value.at)?;
         let Ty::Class(class) = ty else { unreachable!() };
         ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));

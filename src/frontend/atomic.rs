@@ -48,7 +48,7 @@ impl Lower<'_> {
         let [value] = args else {
             return Err(at.error("Atomic takes one initial value"));
         };
-        let actual = self.expr_expected(value, named.clone(), ops)?;
+        let actual = self.owned_argument(value, named.clone(), ops)?;
         if named.is_some() {
             self.same(actual.clone(), named, &value.at)?;
         }
@@ -190,7 +190,7 @@ impl Lower<'_> {
         }
         let (_, loan) = self.borrow(base, false, ops)?;
         for value in &args[..values] {
-            let actual = self.expr_expected(value, Some(element.clone()), ops)?;
+            let actual = self.owned_argument(value, Some(element.clone()), ops)?;
             self.same(actual, Some(element.clone()), &value.at)?;
         }
         if name == "fetch_not" {

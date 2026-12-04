@@ -20,6 +20,7 @@ pub(super) struct ClassDecl {
     /// operators are lowered as if written at this token, in the class's
     /// own module; see `operators::Lower::forward_binary`.
     pub(super) newtype: Option<Token>,
+    pub(super) coerce: bool,
     /// Declared `@redacted`: automatic formatting writes `Name(@redacted)`.
     pub(super) redacted: bool,
     pub(super) no_equality: bool,
@@ -49,6 +50,7 @@ impl ClassDecl {
             copy: self.copy.clone(),
             zero_test: self.zero_test.clone(),
             newtype: self.newtype.clone(),
+            coerce: self.coerce,
             redacted: self.redacted,
             no_equality: self.no_equality,
             derived_decode: self.derived_decode,
@@ -191,6 +193,7 @@ impl Parser {
             copy: None,
             zero_test: None,
             newtype: None,
+            coerce: false,
             redacted: false,
             no_equality: false,
             derived_decode: None,
@@ -506,7 +509,7 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
                                 Expression::Member(
                                     Box::new(name(at, "self")),
                                     field.clone(),
-                                    Pos::default(),
+                                    MemberSite::Ordinary(Pos::default()),
                                 ),
                             ),
                             value: name(at, field),
@@ -1167,7 +1170,7 @@ impl Lower<'_> {
             super::clists::field_access(crate::clist::ClistOp::Get(owner, field), view, ops);
             return Ok((ty, vec![loan]));
         }
-        let Expression::Member(base, name, _) = &e.kind else {
+        let Expression::Member(base, name, site) = &e.kind else {
             unreachable!()
         };
         // A Quantity is a copyable numeric value. Projecting its coherent
@@ -1179,7 +1182,7 @@ impl Lower<'_> {
                 unreachable!()
             };
             let index = field_index(class, name, &e.at)?;
-            modules::check_member(self.access, &class.name, name, &e.at)?;
+            site.check_field(self.access, &class.name, name, &e.at)?;
             let (actual, loans) = self.observe(base, ops)?;
             self.same(Some(actual), Some(ty.clone()), &base.at)?;
             let output = class.get().fields[index].1.clone();
@@ -1211,11 +1214,11 @@ impl Lower<'_> {
         let Ty::Class(class) = ty else {
             return Err(e.at.error("field access requires a class instance"));
         };
-        if let Expression::Member(_, _, pos) = &e.kind {
+        if let Expression::Member(_, _, MemberSite::Ordinary(pos)) = &e.kind {
             super::ide::refer_member(&e.at, *pos, name, super::ide::field_key(&class.name, name));
         }
         let index = field_index(&class, name, &e.at)?;
-        modules::check_member(self.access, &class.name, name, &e.at)?;
+        site.check_field(self.access, &class.name, name, &e.at)?;
         let ty = class.get().fields[index].1.clone();
         ops.push(Op::Class(ClassOp::Field(class, index)));
         Ok((ty, loans))
@@ -1224,7 +1227,7 @@ impl Lower<'_> {
     /// class fields held inline, a reference, or something else (a temporary,
     /// a Box, a Shared handle, an element, or a closure capture).
     pub(super) fn field_owner(&self, e: &Expr) -> Result<FieldOwner> {
-        let Expression::Member(base, name, _) = &ungroup(e).kind else {
+        let Expression::Member(base, name, site) = &ungroup(e).kind else {
             return Ok(FieldOwner::Other);
         };
         let (local, mut steps, class) = match &ungroup(base).kind {
@@ -1255,7 +1258,7 @@ impl Lower<'_> {
             _ => return Ok(FieldOwner::Other),
         };
         let index = field_index(&class, name, &e.at)?;
-        modules::check_member(self.access, &class.name, name, &e.at)?;
+        site.check_field(self.access, &class.name, name, &e.at)?;
         steps.push((class, index));
         Ok(FieldOwner::Owned(OwnedField { local, steps }))
     }
@@ -1530,6 +1533,25 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        self.dispatch_class_method(
+            base,
+            owner,
+            (name, types),
+            args,
+            calls::CallSite::Method,
+            ops,
+        )
+    }
+
+    pub(super) fn dispatch_class_method(
+        &mut self,
+        base: &Expr,
+        owner: &str,
+        (name, types): (&str, Option<&[TypeRef]>),
+        args: &[Expr],
+        site: calls::CallSite,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
         }
@@ -1654,7 +1676,7 @@ impl Lower<'_> {
             return self.call_named_with_receiver(&wrapper, &arguments, &base.at, true, ops);
         }
         if sig.inputs.iter().any(|(_, t)| t.unresolved_generator()) {
-            return self.frame_call_with_receiver(&callee, &arguments, &base.at, true, ops);
+            return self.frame_call_with_receiver(&callee, &arguments, &base.at, site, ops);
         }
         if sig.inputs.len() != args.len() + 1 {
             return Err(base.at.error(format!(
@@ -1704,7 +1726,12 @@ impl Lower<'_> {
             self.reserve_receiver(loan, ops);
         }
         let mut loans = vec![loan];
-        loans.extend(self.call_arguments(args, &sig.inputs[1..], ops)?);
+        loans.extend(self.lower_call_arguments(
+            args,
+            &sig.inputs[1..],
+            site.coerces() && self.aliases.data.has_coercions,
+            ops,
+        )?);
         if *mutable {
             self.mark(&base.at, ops);
             loans[0] = self.activate_receiver(loan, ops);

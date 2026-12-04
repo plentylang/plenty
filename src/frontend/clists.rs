@@ -151,7 +151,7 @@ impl Lower<'_> {
         }
         let mut slots = Vec::new();
         for (arg, expected) in args.iter().zip(&inputs[1..]) {
-            let actual = self.expr_expected(arg, Some(expected.clone()), ops)?;
+            let actual = self.owned_argument(arg, Some(expected.clone()), ops)?;
             self.same(actual, Some(expected.clone()), &arg.at)?;
             let slot = self.slot(expected.clone(), &arg.at)?;
             ops.push(Op::StoreLocal(slot));

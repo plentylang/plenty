@@ -778,7 +778,8 @@ impl Items<'_, '_> {
                 annotations::Annotation::Redacted
                 | annotations::Annotation::Serial
                 | annotations::Annotation::Copy => token.is("class") || token.is("enum"),
-                annotations::Annotation::Newtype
+                annotations::Annotation::Coerce
+                | annotations::Annotation::Newtype
                 | annotations::Annotation::NoEquality
                 | annotations::Annotation::ZeroTest => token.is("class"),
             });
@@ -957,6 +958,15 @@ impl Items<'_, '_> {
                 .iter()
                 .find(|(_, a)| *a == annotations::Annotation::Newtype)
                 .map(|(at, _)| at.clone());
+            if let Some((at, _)) = annotations
+                .iter()
+                .find(|(_, a)| *a == annotations::Annotation::Coerce)
+            {
+                if c.newtype.is_none() {
+                    return Err(at.error("`@coerce` requires `@newtype`"));
+                }
+                c.coerce = true;
+            }
             if let Some(at) = &c.newtype {
                 if c.fields.len() != 1 {
                     return Err(at.error(format!(
@@ -2614,9 +2624,8 @@ impl Scope {
         }
         if let Some(symbol) = symbol {
             let member = match &e.kind {
-                Expression::Member(_, name, pos) | Expression::Method(_, name, _, pos) => {
-                    Some((name.as_str(), *pos))
-                }
+                Expression::Member(_, name, MemberSite::Ordinary(pos))
+                | Expression::Method(_, name, _, pos) => Some((name.as_str(), *pos)),
                 Expression::GenericMethod(_, name, _, _, pos) => Some((&**name, *pos)),
                 _ => None,
             };
@@ -3713,6 +3722,21 @@ fn resolve(
     }
     result.dimension_names.shadows = std::mem::take(&mut *dimension_shadows.lock().unwrap());
     Ok(result)
+}
+
+impl MemberSite {
+    pub(super) fn check_field(
+        &self,
+        access: &AccessMap,
+        class: &str,
+        name: &str,
+        at: &Token,
+    ) -> Result<()> {
+        match self {
+            Self::Ordinary(_) => check_member(access, class, name, at),
+            Self::NewtypeArgument => Ok(()),
+        }
+    }
 }
 
 pub(super) fn check_member(

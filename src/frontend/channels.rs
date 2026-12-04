@@ -40,18 +40,18 @@ impl Lower<'_> {
             return Ok(Some(ty));
         }
         let op = if *sender && matches!(name, "send" | "send_nowait") && args.len() == 1 {
-            let actual = self.expr_expected(&args[0], Some((**message).clone()), ops)?;
+            let actual = self.owned_argument(&args[0], Some((**message).clone()), ops)?;
             self.same(actual, Some((**message).clone()), &args[0].at)?;
             ChannelOp::Send((**message).clone(), name == "send_nowait")
         } else if *sender && matches!(name, "send_timeout" | "send_timeout_ms") && args.len() == 2 {
-            let actual = self.expr_expected(&args[0], Some((**message).clone()), ops)?;
+            let actual = self.owned_argument(&args[0], Some((**message).clone()), ops)?;
             self.same(actual, Some((**message).clone()), &args[0].at)?;
-            let actual = self.expr_expected(&args[1], Some(Ty::U64), ops)?;
+            let actual = self.owned_argument(&args[1], Some(Ty::U64), ops)?;
             self.same(actual, Some(Ty::U64), &args[1].at)?;
             ChannelOp::SendTimeout((**message).clone())
         } else if !*sender && matches!(name, "recv_timeout" | "recv_timeout_ms") && args.len() == 1
         {
-            let actual = self.expr_expected(&args[0], Some(Ty::U64), ops)?;
+            let actual = self.owned_argument(&args[0], Some(Ty::U64), ops)?;
             self.same(actual, Some(Ty::U64), &args[0].at)?;
             ChannelOp::RecvTimeout((**message).clone())
         } else if !*sender && matches!(name, "recv" | "recv_nowait") && args.is_empty() {
@@ -105,7 +105,7 @@ impl Lower<'_> {
             loans.extend(reads);
         }
         if let Some(timeout) = args.get(2) {
-            let actual = self.expr_expected(timeout, Some(Ty::U64), ops)?;
+            let actual = self.owned_argument(timeout, Some(Ty::U64), ops)?;
             self.same(actual, Some(Ty::U64), &timeout.at)?;
         }
         let op = ChannelOp::Select(

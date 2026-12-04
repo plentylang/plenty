@@ -192,9 +192,9 @@ collection; `@copy` instances copy. `__hash__` and `__eq__` hooks are unsupporte
 
 An annotation is `@name` alone on a line directly before a declaration. The
 set is closed and compiler-known; there are no user decorators. The
-annotations are `@copy`, `@newtype`, `@no_equality`, `@redacted`, `@serial`,
+annotations are `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`, `@serial`,
 `@thread_safe`, `@host_callback`, `@thread_movable`, and `@thread_shareable`.
-`@copy` and `@redacted` apply to classes and enums. `@newtype` and
+`@copy` and `@redacted` apply to classes and enums. `@newtype`, `@coerce` and
 `@no_equality` apply to classes. These annotations also apply to public declarations. [`@serial`](../../stdlib/serial-derive.md)
 applies to classes and enums and generates missing format-neutral codec hooks.
 Inside such a type, `@serial.name("wire")` above a field or variant is the one
@@ -243,6 +243,37 @@ without `@newtype`, and a `@newtype` value prints as its class
 (`Seconds(value=3.0)`). Annotation names follow
 `@` and do not reserve words: `copy` remains an ordinary name, and the builtin
 `copy(value)` is unaffected.
+
+### Newtype argument coercion
+
+Add `@coerce` to a [`@newtype` class](../04-expressions/operators.md#newtype-forwarding)
+to let callers pass it to a function or method expecting its field type.
+The match is exact after type arguments are instantiated. For example, a
+`Label` wrapping `str` can satisfy a `str` or `&str` parameter. A parameter
+of type `Label` still receives the wrapper. An unconstrained generic
+parameter infers `Label`. For a generic `pair[T](left: T, right: T)`,
+`pair("first", label)` supplies conflicting types for `T`. Writing
+`pair[str]("first", label)` fixes the parameter type and enables coercion.
+
+At a value parameter, the field copies or [moves](../05-ownership/01-bindings-moves-and-copies.md#moving-fields)
+under the ordinary field-access rules. At a shared parameter, `f(label)`,
+`f(&label)` and passing an existing `&Label` all borrow the field in place.
+A returned reference keeps the original loan. A temporary wrapper can supply
+a copyable field or lend its field for the full expression. Bind the wrapper
+first to move out an affine field. A class with a destructor must keep all
+its affine fields initialized.
+
+Built-in methods follow the same rule for concrete argument types. For
+example, `"prefix".startswith(label)` observes the string in `label`.
+A list's `count` observes a matching wrapped element, while `append`
+takes it by value.
+
+The annotation grants callers access to this conversion across module
+boundaries, including for a private field. Explicit field reads and the
+field constructor keep their [usual visibility](../02-source/visibility.md).
+Coercion projects one field at a call. Mutable-reference parameters,
+operators, assignments, and container element types retain their ordinary
+type checks. The wrapped value itself cannot satisfy a wrapper parameter.
 
 ### Redacted types
 

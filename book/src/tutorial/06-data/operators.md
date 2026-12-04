@@ -114,3 +114,33 @@ compile errors rather than silently ignored; see
 and [reserved method names](../../design/language/04-expressions/operators.md#reserved-method-names).
 For supported hooks, exact signatures, and resolution rules, see
 [user-defined arithmetic operators](../../design/language/04-expressions/operators.md).
+
+## Pass a wrapper to an existing function
+
+A wrapper can also work with a function that already accepts its field type.
+Opt in when that conversion is part of the type's public interface:
+
+```plenty
+@newtype
+@coerce
+class Label:
+    text: str
+
+def show(text: &str) -> Result[(), IoError]:
+    print(text)
+
+def main() -> Result[(), IoError]:
+    label = Label("east")
+    show(label)?
+    show(label)?
+    Ok(())
+```
+```output
+east
+east
+```
+
+The parameter of `show` borrows the string, so `label` is available for both
+calls. Code outside the defining module can use the same conversion when the
+field is private. See [newtype argument coercion](../../design/language/03-types/classes.md#newtype-argument-coercion)
+for owned arguments and temporary wrappers.

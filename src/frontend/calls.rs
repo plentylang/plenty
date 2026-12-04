@@ -2,7 +2,146 @@
 //! omitted defaults the callee's error and ownership boundary.
 use super::*;
 
+/// Function/method call syntax enables argument coercion. An operator uses
+/// method lookup and specialization, but keeps nominal operand checks.
+#[derive(Clone, Copy)]
+pub(super) enum CallSite {
+    Function,
+    Method,
+    Operator,
+}
+
+impl CallSite {
+    pub(super) fn method(self) -> bool {
+        !matches!(self, Self::Function)
+    }
+
+    pub(super) fn coerces(self) -> bool {
+        !matches!(self, Self::Operator)
+    }
+}
+
 impl Lower<'_> {
+    /// A named affine wrapper must stay in its caller's storage: moving the
+    /// whole wrapper first would lose both field-move and destructor checks.
+    pub(super) fn project_newtype_place(&self, arg: &Expr, expected: &Ty) -> Option<Expr> {
+        let (place, target) = match expected {
+            Ty::Ref(_, true) => return None,
+            Ty::Ref(inner, false) => match &ungroup(arg).kind {
+                Expression::Unary(op, base) if op == "&" => (base.as_ref(), inner.as_ref()),
+                _ => (arg, inner.as_ref()),
+            },
+            ty => (arg, ty),
+        };
+        let owner = self.place_type(place)?;
+        let class = self.aliases.coerced_field(&owner, target)?;
+        Some(Expr {
+            at: arg.at.clone(),
+            kind: Expression::Member(
+                Box::new(place.clone()),
+                class.get().fields[0].0.clone(),
+                MemberSite::NewtypeArgument,
+            ),
+        })
+    }
+
+    /// The argument has already been evaluated. The ordinary shared-argument
+    /// path holds temporary owners until the full expression ends and reborrows
+    /// reference results from their original loan.
+    pub(super) fn project_borrowed_argument(
+        &mut self,
+        ty: Ty,
+        target: &Ty,
+        loan: usize,
+        ops: &mut Vec<Op>,
+    ) -> Ty {
+        if let Ty::Ref(owner, false) = &ty
+            && let Some(class) = self.aliases.coerced_field(owner, target)
+        {
+            self.project_loan(loan, 0, ops);
+            ops.push(Op::Class(crate::record::ClassOp::FieldRef(class, 0, false)));
+            return Ty::Ref(Arc::new(target.clone()), false);
+        }
+        ty
+    }
+
+    pub(super) fn project_value_argument(
+        &mut self,
+        ty: Ty,
+        target: &Ty,
+        arg: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Ty> {
+        if let Ty::Ref(owner, mutable) = &ty
+            && let Some(class) = self.aliases.coerced_field(owner, target)
+        {
+            if target.affine() {
+                return Err(arg
+                    .at
+                    .error("cannot move an affine field from a borrowed newtype"));
+            }
+            let loan = self.reference_origin(arg, ops)?;
+            ops.push(Op::Access(self.loans[loan].root, false, Some(loan)));
+            ops.push(Op::Class(crate::record::ClassOp::FieldRef(
+                class, 0, *mutable,
+            )));
+            ops.push(Op::ReadRef(target.clone()));
+            ops.push(Op::UseLoan(loan));
+            return Ok(target.clone());
+        }
+        if let Some(class) = self.aliases.coerced_field(&ty, target) {
+            if target.affine() {
+                return Err(arg.at.error("cannot move an affine field from a temporary newtype; bind the wrapper before passing it"));
+            }
+            ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
+            return Ok(target.clone());
+        }
+        Ok(ty)
+    }
+
+    /// Builtins that observe an operand must keep the owner's existing loans
+    /// through the operation, including when a temporary supplies an affine field.
+    pub(super) fn observed_argument(
+        &mut self,
+        arg: &Expr,
+        expected: Ty,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, Vec<usize>)> {
+        if !self.aliases.data.has_coercions {
+            return self.observe_expected(arg, Some(expected), ops);
+        }
+        if let Some(place) = self.project_newtype_place(arg, &expected) {
+            return self.observe_expected(&place, Some(expected), ops);
+        }
+        let (actual, loans) = self.observe_expected(arg, Some(expected.clone()), ops)?;
+        if let Some(class) = self.aliases.coerced_field(&actual, &expected) {
+            ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
+            return Ok((expected, loans));
+        }
+        Ok((actual, loans))
+    }
+
+    /// An owning builtin operand uses the field's ordinary move/copy rules.
+    pub(super) fn owned_argument(
+        &mut self,
+        arg: &Expr,
+        expected: Type,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if !self.aliases.data.has_coercions {
+            return self.expr_expected(arg, expected, ops);
+        }
+        let Some(target) = expected else {
+            return self.expr_expected(arg, None, ops);
+        };
+        if let Some(place) = self.project_newtype_place(arg, &target) {
+            return self.expr_expected(&place, Some(target), ops);
+        }
+        self.expr_expected(arg, Some(target.clone()), ops)?
+            .map(|actual| self.project_value_argument(actual, &target, arg, ops))
+            .transpose()
+    }
+
     pub(super) fn validate_defaults(&mut self, function: &Function) -> Result<()> {
         if !function.defaults.iter().any(Option::is_some) {
             return Ok(());

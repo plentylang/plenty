@@ -155,7 +155,7 @@ impl Lower<'_> {
         for (index, arg) in args.iter().enumerate() {
             let eager = index == 0 && name == "map_or";
             let ty = if eager {
-                self.expr_expected(arg, output.clone(), ops)?
+                self.owned_argument(arg, output.clone(), ops)?
                     .unwrap_or_else(|| {
                         ops.push(Op::PushUnit);
                         Ty::Unit
@@ -262,7 +262,8 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let at = &base.at;
         let source = self.hide(Ty::Enum(sum.clone()), at, ops)?;
-        let output = self.stored_value(default, expected, ops)?;
+        let output = self.owned_argument(default, expected, ops)?;
+        let output = self.stored(output, ops);
         let fallback = self.hide(output.clone(), &default.at, ops)?;
         let payload = sum.get().variants[usize::from(sum.is_option())].fields[0].clone();
         let mut function = function.clone();
@@ -440,7 +441,7 @@ impl Lower<'_> {
         };
         let source = self.slot(Ty::Enum(sum.clone()), &base.at)?;
         ops.push(Op::StoreLocal(source));
-        let actual = self.expr_expected(message, Some(Ty::Str), ops)?;
+        let actual = self.owned_argument(message, Some(Ty::Str), ops)?;
         self.same(actual, Some(Ty::Str), &message.at)?;
         let message = self.slot(Ty::Str, &message.at)?;
         ops.push(Op::StoreLocal(message));

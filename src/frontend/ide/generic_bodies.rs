@@ -480,7 +480,10 @@ impl Walk<'_> {
                 }
                 self.exprs(args, scope);
             }
-            Expression::Member(base, name, pos) => {
+            Expression::Member(base, name, site) => {
+                let MemberSite::Ordinary(pos) = site else {
+                    return;
+                };
                 match self.result(base, scope) {
                     Some(Known::Data(owner))
                         if self
