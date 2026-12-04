@@ -634,8 +634,16 @@ impl Lower<'_> {
                     Some(Ty::Bool)
                 } else if a == Ty::Str && b == Ty::Str && op == "+" {
                     Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
-                } else if a == b && numeric_operand_type(op, &a) {
-                    Some(a)
+                } else if a.is_numeric() && b.is_numeric() {
+                    // A fixed-width operand supplies the type of an unsuffixed
+                    // literal on either side, just as in numeric lowering.
+                    let ty = if a == b {
+                        a
+                    } else {
+                        self.numeric_hint(left)
+                            .or_else(|| self.numeric_hint(right))?
+                    };
+                    numeric_operand_type(op, &ty).then_some(ty)
                 } else {
                     None
                 }

@@ -1006,3 +1006,23 @@ def main() -> ():
         "True True\n",
     );
 }
+
+#[test]
+fn bitwise_operands_retain_the_width_supplied_by_either_side() {
+    expect(
+        r#"
+class V:
+    def __add__(self, value: i8) -> bool:
+        True
+    def __add__(self, value: i64) -> bool:
+        False
+def masked_shift(n: i8) -> i8:
+    n >> (n & 7)
+def main() -> ():
+    v = V()
+    n = 5i8
+    print(v + (n & 7), v + (7 & n), v + (5 & 7), v + masked_shift(n)).unwrap()
+"#,
+        "True True False True\n",
+    );
+}
