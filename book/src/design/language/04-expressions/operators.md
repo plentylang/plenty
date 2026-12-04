@@ -99,13 +99,18 @@ ordinary operator rules for the field type, then wraps the result:
 - `target += value` performs the field's own in-place operation,
   `target.value += value.value`, so it follows the field type's `+=`.
 
-Forwarding happens only when no hook is selected and both operands have the
-same `@newtype` class. Typing stays nominal: `Metres + i64`, `i64 + Metres`,
-and `Metres + Feet` are errors unless a hook accepts them; there is no
-implicit conversion. An explicit hook replaces forwarding for its operator
-only: a `@newtype` class with `__add__` uses it for `+` and still forwards `-`.
-Reflected hooks apply only to mixed operand types, so they never compete with
-forwarding.
+Binary forwarding requires two operands of the same `@newtype` class. For
+`Metres(2) + Metres(3)`, both operands identify `Metres` as the result type.
+For `Metres(2) + 3`, either `Metres` or `i64` could be the intended result.
+To support that expression, define `__add__` on `Metres` with an `i64`
+operand and choose the result type in its signature. For `3 + Metres(2)`,
+define `__radd__` on `Metres`. These rules also apply when the class opts into
+[argument coercion](../03-types/classes.md#newtype-argument-coercion).
+
+An explicit `__add__` replaces forwarding for `+`, so an `__add__` that takes
+`i64` also takes precedence for `Metres(2) + Metres(3)`, which then fails the
+operand type check. Other operators still forward. Reflected hooks on newtypes
+apply only to mixed operand types.
 
 Each operand is evaluated once, left to right, and borrowed as a hook operand
 would be; forwarding never moves or copies the wrapper. Overflow errors,
