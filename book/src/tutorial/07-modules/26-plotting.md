@@ -1,7 +1,7 @@
 # Draw a chart
 
 [`std.plot`](../../design/stdlib/plot.md) turns data into SVG without an external
-plotting program. Its names follow ggplot2: a plot combines a table, mappings
+plotting program. Its names follow [ggplot2](https://ggplot2.tidyverse.org/): a plot combines a table, mappings
 from column names to visual properties, and a list of layers and styling choices.
 
 This example renders into a memory stream so the lesson creates no files:
@@ -34,6 +34,8 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
 []
 True
 ```
+
+![Line chart showing 16 °C at 09:00, 22 °C at noon, and 20 °C at 15:00.](temperatures.svg)
 
 For a file, replace the cursor and `write_svg` with
 `notes = chart.save("temperatures.svg")?`. Open the file in a browser or include
@@ -82,6 +84,8 @@ def main() -> Result[(), AllocError | IoError | PlotError | BytesError]:
 ```output
 3 True
 ```
+
+![Sales by region. The North bar stacks 12 and 5 for a total of 17. The South bar reaches 18.](sales-by-region.svg)
 
 `geom_col` uses supplied heights and stacks rows at the same x by default. Use
 `geom_bar` with no y mapping to count rows instead, or `geom_histogram(bins=20)`

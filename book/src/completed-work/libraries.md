@@ -775,8 +775,9 @@ tables/record accessors, layer-specific data/inherited mappings, nine geoms
 (including supplied errors/ranges/ribbons), grouped counts/binning/bar positions,
 wrapped/grid facets, transformed continuous/discrete position scales with breaks/
 labels, palettes/gradients, basic themes/legends, wrapped text layout preflight
-and streaming SVG. This is not a claim that the accepted core milestone is
-finished; its remaining scope stays **B80** in the [backlog](../backlog.md).
+and streaming SVG. [Draw a chart](../tutorial/07-modules/26-plotting.md) shows
+the SVGs from both examples. Remaining scope is tracked under **B80** in the
+[backlog](../backlog.md).
 
 ## B81: LRU cache
 

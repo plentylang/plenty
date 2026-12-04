@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432.00pt" height="288.00pt" viewBox="0 0 432.00 288.00">
+<g font-family="Liberation Sans,Arial,Helvetica,sans-serif" fill="#333333">
+<rect x="0.00" y="0.00" width="432.00" height="288.00" fill="white" stroke="none"/>
+<rect x="69.55" y="44.64" width="292.89" height="185.48" fill="white" stroke="none"/>
+<text x="12.00" y="25.20" font-size="13.20" text-anchor="start" textLength="176.09" lengthAdjust="spacingAndGlyphs">Afternoon temperatures</text>
+<line x1="127.24" y1="44.64" x2="127.24" y2="230.12" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="127.24" y="251.08" font-size="8.80" text-anchor="middle" textLength="10.91" lengthAdjust="spacingAndGlyphs">10</text>
+<line x1="216.00" y1="44.64" x2="216.00" y2="230.12" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="216.00" y="251.08" font-size="8.80" text-anchor="middle" textLength="10.91" lengthAdjust="spacingAndGlyphs">12</text>
+<line x1="304.76" y1="44.64" x2="304.76" y2="230.12" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="304.76" y="251.08" font-size="8.80" text-anchor="middle" textLength="10.91" lengthAdjust="spacingAndGlyphs">14</text>
+<line x1="69.55" y1="221.69" x2="362.45" y2="221.69" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="63.55" y="224.33" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">16</text>
+<line x1="69.55" y1="165.48" x2="362.45" y2="165.48" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="63.55" y="168.12" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">18</text>
+<line x1="69.55" y1="109.28" x2="362.45" y2="109.28" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="63.55" y="111.92" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">20</text>
+<line x1="69.55" y1="53.07" x2="362.45" y2="53.07" stroke="#DDDDDD" stroke-width="0.50"/>
+<text x="63.55" y="55.71" font-size="8.80" text-anchor="end" textLength="10.91" lengthAdjust="spacingAndGlyphs">22</text>
+<text x="216.00" y="271.60" font-size="11.00" text-anchor="middle" textLength="27.28" lengthAdjust="spacingAndGlyphs">Hour</text>
+<g transform="translate(19.70,137.38) rotate(-90)">
+<text x="0.00" y="3.30" font-size="11.00" text-anchor="middle" textLength="58.08" lengthAdjust="spacingAndGlyphs">Degrees C</text>
+</g>
+<defs><clipPath id="panel"><rect x="69.55" y="44.64" width="292.89" height="185.48"/></clipPath></defs>
+<g clip-path="url(#panel)">
+<g data-geom="line" opacity="1.00">
+<line x1="82.87" y1="221.69" x2="216.00" y2="53.07" stroke="navy" stroke-width="1.42"/>
+<line x1="216.00" y1="53.07" x2="349.13" y2="109.28" stroke="navy" stroke-width="1.42"/>
+</g>
+<g data-geom="point" opacity="1.00">
+<circle cx="82.87" cy="221.69" r="2.83" fill="navy"/>
+<circle cx="216.00" cy="53.07" r="2.83" fill="navy"/>
+<circle cx="349.13" cy="109.28" r="2.83" fill="navy"/>
+</g>
+</g>
+</g>
+</svg>
