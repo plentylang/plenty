@@ -873,6 +873,36 @@ impl Lower<'_> {
             return rank;
         }
         match &ungroup(operand).kind {
+            Expression::Binary(op, left, right)
+                if expected.is_numeric()
+                    && matches!(op.as_str(), "+" | "-" | "*" | "/" | "//" | "%")
+                    && self.operator_output_hint(op, left, right).is_none() =>
+            {
+                let left = self.operand_match(left, self.operator_hint(left).as_ref(), expected);
+                let right = self.operand_match(right, self.operator_hint(right).as_ref(), expected);
+                return left.min(right);
+            }
+            Expression::Call(name, args)
+                if actual.is_none()
+                    && !self.names.contains_key(name)
+                    && let Some(template) = self.generics.templates.get(name)
+                    && let Some((inputs, needs_context)) =
+                        self.contextual_call_inputs(template, args, expected, &operand.at) =>
+            {
+                let mut rank = if needs_context {
+                    OperandMatch::Context
+                } else {
+                    OperandMatch::Exact
+                };
+                for (arg, input) in args.iter().zip(inputs) {
+                    rank = rank.min(self.operand_match(
+                        arg,
+                        self.operator_hint(arg).as_ref(),
+                        unreferenced(&input),
+                    ));
+                }
+                return rank;
+            }
             Expression::Conditional { yes, no, .. } => {
                 return self
                     .operand_match(yes, self.operator_hint(yes).as_ref(), expected)
@@ -1133,17 +1163,17 @@ impl Lower<'_> {
                 if reverse && a.is_none() && self.may_be_operator_data(left) {
                     break;
                 }
-                let member = self
-                    .matching_hook(owner, hook, operand, other.as_ref())?
-                    .or_else(|| {
-                        // With no alternative implementation on the operand, the sole
-                        // hook supplies context exactly as a named call would.
-                        (other.is_none()
-                            && !self.may_be_operator_data(operand)
-                            && self.sigs.contains_key(&method(owner, hook))
-                            && !self.sigs.contains_key(&method(owner, &format!("{hook}$1"))))
-                        .then(|| hook.to_owned())
-                    });
+                // A sole hook with no competing implementation uses ordinary
+                // argument lowering. An inferred type is only a hint: the
+                // hook can supply the numeric or generic result context.
+                let member = if self.sigs.contains_key(&method(owner, hook))
+                    && !self.sigs.contains_key(&method(owner, &format!("{hook}$1")))
+                    && !self.may_be_operator_data(operand)
+                {
+                    Some(hook.to_owned())
+                } else {
+                    self.matching_hook(owner, hook, operand, other.as_ref())?
+                };
                 if let Some(member) = member {
                     modules::check_member(self.access, owner, &member, at)?;
                     return self
@@ -1541,7 +1571,16 @@ impl Lower<'_> {
             return false;
         }
         if let Some(ty) = self.operator_hint(e) {
-            return classes::method_owner(&ty).is_some();
+            return classes::inherent_receiver(unreferenced(&ty));
+        }
+        // Option and Result have no user-defined operator hooks, even when
+        // their generic payload needs the other operand's parameter context.
+        if let Expression::Call(name, _) = &ungroup(e).kind
+            && !self.names.contains_key(name)
+            && let Some(template) = self.generics.templates.get(name)
+            && matches!(template.output.name.as_deref(), Some("Option" | "Result"))
+        {
+            return false;
         }
         !matches!(
             &ungroup(e).kind,

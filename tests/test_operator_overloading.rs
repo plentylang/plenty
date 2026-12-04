@@ -878,3 +878,74 @@ def main() -> ():
         );
     }
 }
+
+#[test]
+fn arithmetic_and_generic_results_receive_the_hook_parameter_context() {
+    for (ty, expr) in [("i32", "(1 + 2)"), ("Option[i64]", "empty()")] {
+        let source = format!(
+            r#"
+def empty[T]() -> Option[T]:
+    Nothing
+class V:
+    def __add__(self, value: {ty}) -> bool:
+        True
+    def __radd__(self, value: {ty}) -> bool:
+        True
+    def __iadd__(self: &mut V, value: {ty}) -> ():
+        pass
+def main() -> ():
+    mut v = V()
+    v += {expr}
+    print(v + {expr}, v.__add__({expr}), {expr} + v).unwrap()
+"#
+        );
+        expect(&source, "True True True\n");
+        let overloaded = source.replace(
+            "def main()",
+            r#"    def __add__(self, value: str) -> bool:
+        False
+    def __radd__(self, value: str) -> bool:
+        False
+    def __iadd__(self: &mut V, value: str) -> ():
+        pass
+def main()"#,
+        );
+        expect(&overloaded, "True True True\n");
+    }
+}
+
+#[test]
+fn hook_context_preserves_natural_types_and_rejects_contextual_ties() {
+    let source = r#"
+def empty[T]() -> Option[T]:
+    Nothing
+def from_label[T: IntType, U](label: U) -> Option[T]:
+    Nothing
+def ident[T](value: T) -> T:
+    value
+class Left:
+    def __add__(self, x: i32) -> bool:
+        False
+    def __add__(self, x: i64) -> bool:
+        True
+class Right:
+    def __radd__(self, x: &Left) -> bool:
+        True
+class Ambiguous:
+    def __add__(self, x: Option[i64]) -> bool:
+        False
+    def __add__(self, x: Option[bool]) -> bool:
+        True
+def main() -> ():
+    left = Left()
+    print(left + (1 + 2), left + ident(Right()), left + ident(1)).unwrap()
+    print(Ambiguous() + from_label("x")).unwrap()
+"#;
+    expect(source, "True True True\nFalse\n");
+    for expr in ["Ambiguous() + empty()", "Ambiguous().__add__(empty())"] {
+        let err = support::check_source(&source.replace("left + (1 + 2)", expr))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ambiguous overload"), "{err}");
+    }
+}
