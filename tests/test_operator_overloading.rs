@@ -818,3 +818,63 @@ def main() -> ():
         .replace("probe(&V())", "probe(&V(), &I())");
     expect(&from_projection, "True\n");
 }
+
+#[test]
+fn operator_syntax_and_named_calls_share_constructor_context() {
+    for (ty, operand) in [
+        ("array[i64, 2]", "[1, 2]"),
+        ("list[i64]", "[].unwrap()"),
+        ("(Option[i64], bool)", "(Nothing, True)"),
+        ("(list[i64] | bool)", "[]?"),
+    ] {
+        let source = format!(
+            r#"
+class V:
+    def __add__(self, value: &{ty}) -> bool:
+        True
+    def __radd__(self, value: &{ty}) -> bool:
+        True
+    def __iadd__(self: &mut V, value: &{ty}) -> ():
+        pass
+def main() -> Result[(), IoError | AllocError]:
+    mut v = V()
+    v += {operand}
+    print(v + {operand}, v.__add__({operand}), {operand} + v)?
+    Ok(())
+"#
+        );
+        expect(&source, "True True True\n");
+        let overloaded = source.replace(
+            "def main()",
+            r#"    def __add__(self, n: str) -> bool:
+        False
+    def __radd__(self, n: str) -> bool:
+        False
+    def __iadd__(self: &mut V, n: str) -> ():
+        pass
+def main()"#,
+        );
+        expect(&overloaded, "True True True\n");
+    }
+}
+
+#[test]
+fn collection_overloads_rank_the_complete_result_type() {
+    let exact = "    def __add__(self, x: &Result[list[i64], AllocError]) -> bool:\n        True";
+    let wider = "    def __add__(self, x: &Result[list[i64], AllocError | IoError]) -> bool:\n        False";
+    for hooks in [format!("{exact}\n{wider}"), format!("{wider}\n{exact}")] {
+        expect(
+            &format!(
+                r#"
+class V:
+{hooks}
+def main() -> ():
+    v = V()
+    xs = [1]
+    print(v + xs, v + [1], v.__add__([1]), v + []).unwrap()
+"#
+            ),
+            "True True True True\n",
+        );
+    }
+}

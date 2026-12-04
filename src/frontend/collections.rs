@@ -1634,7 +1634,7 @@ impl Lower<'_> {
     /// the sum itself. Outlined from `expr_expected`, which every operand of a
     /// nested call recurses through (issue #849).
     #[inline(never)]
-    fn anonymous_member_hint(
+    pub(super) fn anonymous_member_hint(
         &self,
         e: &Expr,
         sum: &crate::nominal::Nominal<crate::sum::EnumType>,

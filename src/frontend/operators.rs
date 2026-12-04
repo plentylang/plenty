@@ -23,9 +23,21 @@ fn binary(op: &str) -> Option<(&'static str, &'static str, &'static str)> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OperandMatch {
     None,
+    WidenedContext,
     Context,
     Widen,
     Exact,
+}
+
+impl OperandMatch {
+    /// Widening a constructor also widens its contextual element match.
+    fn widened(self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Context | Self::WidenedContext => Self::WidenedContext,
+            Self::Exact | Self::Widen => Self::Widen,
+        }
+    }
 }
 
 /// Ordering comparisons have no hooks; only `@newtype` forwarding gives a
@@ -752,6 +764,9 @@ impl Lower<'_> {
     fn collection_operand_match(&self, expr: &Expr, expected: &Ty) -> Option<OperandMatch> {
         let inner = match &ungroup(expr).kind {
             Expression::Try(inner) => Some(ungroup(inner)),
+            Expression::Method(inner, name, args, _) if name == "unwrap" && args.is_empty() => {
+                Some(ungroup(inner))
+            }
             _ => None,
         };
         let expr = inner.unwrap_or_else(|| ungroup(expr));
@@ -772,7 +787,11 @@ impl Lower<'_> {
             _ => return None,
         };
         let result_type;
-        let collection = if inner.is_some() {
+        let mut widen_error = false;
+        let array_literal = inner.is_none()
+            && matches!(expected, Ty::Array(_, count)
+            if kind == "list" && !entries.is_empty() && clauses.is_empty() && entries.len() == *count);
+        let collection = if inner.is_some() || array_literal {
             expected
         } else {
             let Ty::Enum(result) = expected else {
@@ -783,12 +802,16 @@ impl Lower<'_> {
             }
             result_type = result.get();
             let error = &result_type.variants[1].fields[0];
-            if !crate::sum::accepts(error, &crate::sum::alloc_error()) {
+            let alloc_error = crate::sum::alloc_error();
+            widen_error = error != &alloc_error;
+            if widen_error && !result.discards_error() && !crate::sum::accepts(error, &alloc_error)
+            {
                 return None;
             }
             result_type.variants[0].fields.first()?
         };
         let (key, value) = match (kind, collection) {
+            ("list", Ty::Array(t, _)) if array_literal => (t, None),
             ("list", Ty::List(t)) | ("set", Ty::Set(t)) => (t, None),
             ("dict", Ty::Dict(k, v)) => (k, Some(v)),
             _ => return None,
@@ -797,7 +820,11 @@ impl Lower<'_> {
             // Comprehension variables are only in scope during lowering.
             return None;
         }
-        let mut rank = OperandMatch::Exact;
+        let mut rank = if entries.is_empty() {
+            OperandMatch::Context
+        } else {
+            OperandMatch::Exact
+        };
         for (entry, field) in entries {
             rank = rank.min(self.operand_match(entry, self.operator_hint(entry).as_ref(), key));
             if let (Some(field), Some(value)) = (field, value) {
@@ -805,14 +832,43 @@ impl Lower<'_> {
                     rank.min(self.operand_match(field, self.operator_hint(field).as_ref(), value));
             }
         }
-        Some(if entries.is_empty() {
-            OperandMatch::Context
+        Some(if widen_error {
+            rank.widened()
+        } else if array_literal {
+            // A bare display has an inferred Result type; an array needs context.
+            rank.min(OperandMatch::Context)
         } else {
             rank
         })
     }
 
     fn operand_match(&self, operand: &Expr, actual: Option<&Ty>, expected: &Ty) -> OperandMatch {
+        if actual.map(unreferenced) == Some(expected) {
+            return OperandMatch::Exact;
+        }
+        if let Ty::Enum(sum) = expected {
+            if sum.anonymous()
+                && let Ok(Some(member)) = self.anonymous_member_hint(operand, sum)
+                && &member != expected
+            {
+                return self.operand_match(operand, actual, &member).widened();
+            }
+            if sum.tuple()
+                && let Expression::Tuple(values) = &ungroup(operand).kind
+            {
+                let tuple = sum.get();
+                let fields = &tuple.variants[0].fields;
+                if fields.len() != values.len() {
+                    return OperandMatch::None;
+                }
+                return values
+                    .iter()
+                    .zip(fields)
+                    .fold(OperandMatch::Exact, |rank, (value, ty)| {
+                        rank.min(self.operand_match(value, self.operator_hint(value).as_ref(), ty))
+                    });
+            }
+        }
         if let Some(rank) = self.collection_operand_match(operand, expected) {
             return rank;
         }
@@ -858,9 +914,8 @@ impl Lower<'_> {
         };
         match actual.map(unreferenced) {
             Some(ty)
-                if expected == ty
-                    || (expected.unresolved_generator()
-                        && crate::generator::refine(expected, ty).is_some()) =>
+                if expected.unresolved_generator()
+                    && crate::generator::refine(expected, ty).is_some() =>
             {
                 OperandMatch::Exact
             }
@@ -1078,7 +1133,18 @@ impl Lower<'_> {
                 if reverse && a.is_none() && self.may_be_operator_data(left) {
                     break;
                 }
-                if let Some(member) = self.matching_hook(owner, hook, operand, other.as_ref())? {
+                let member = self
+                    .matching_hook(owner, hook, operand, other.as_ref())?
+                    .or_else(|| {
+                        // With no alternative implementation on the operand, the sole
+                        // hook supplies context exactly as a named call would.
+                        (other.is_none()
+                            && !self.may_be_operator_data(operand)
+                            && self.sigs.contains_key(&method(owner, hook))
+                            && !self.sigs.contains_key(&method(owner, &format!("{hook}$1"))))
+                        .then(|| hook.to_owned())
+                    });
+                if let Some(member) = member {
                     modules::check_member(self.access, owner, &member, at)?;
                     return self
                         .emit_operator_binary(method(owner, &member), reverse, left, right, at, ops)
