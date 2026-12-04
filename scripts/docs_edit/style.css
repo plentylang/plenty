@@ -1,0 +1,98 @@
+.docs-edit-paragraph {
+    position: relative;
+}
+
+.docs-edit-button {
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block-start: 0;
+    transform: translateX(100%);
+    opacity: 0;
+    z-index: 1;
+}
+
+.docs-edit-paragraph:hover > .docs-edit-button,
+.docs-edit-button:focus-visible {
+    opacity: 1;
+}
+
+.docs-edit-button, .docs-edit-dialog, .docs-edit-dialog button, .docs-edit-status {
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--searchbar-border-color);
+    border-radius: 0.4rem;
+}
+
+.docs-edit-button, .docs-edit-dialog button {
+    cursor: pointer;
+    padding: 0.25em 0.55em;
+}
+
+.docs-edit-dialog {
+    box-sizing: border-box;
+    width: min(52rem, 92vw);
+    padding: 1.6rem;
+}
+
+.docs-edit-dialog::backdrop {
+    background: rgb(0 0 0 / 55%);
+}
+
+.docs-edit-dialog label {
+    font-weight: bold;
+}
+
+.docs-edit-dialog blockquote {
+    margin: 0.8rem 0;
+    padding: 0.5rem 1rem;
+    max-height: 25vh;
+    overflow: auto;
+}
+
+.docs-edit-dialog textarea {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 0.7rem;
+    resize: vertical;
+    font: inherit;
+    color: var(--fg);
+    background: var(--bg);
+}
+
+.docs-edit-dialog footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    margin-top: 1rem;
+}
+
+.docs-edit-status {
+    position: fixed;
+    z-index: 10;
+    inset-inline-end: 1rem;
+    inset-block-end: 1rem;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(44rem, calc(100vw - 2rem));
+    max-height: 25vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    padding: 0.6em 0.9em;
+}
+
+@media (hover: none) {
+    .docs-edit-button {
+        position: static;
+        transform: none;
+        opacity: 1;
+        margin-inline-start: 0.5rem;
+    }
+}
+
+@media (max-width: 700px) {
+    .docs-edit-button {
+        position: static;
+        transform: none;
+        margin-inline-start: 0.5rem;
+    }
+}

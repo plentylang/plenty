@@ -23,10 +23,16 @@ docs:
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
     python3 -B scripts/build_docs_site.py
 
+# Enable paragraph editing with Codex in the primary main checkout.
+docs-edit port="8081": (docs-serve "127.0.0.1" port "edit")
+
 # Serve the complete docs site and rebuild it when source files change.
-docs-serve host="127.0.0.1" port="8081":
+docs-serve host="127.0.0.1" port="8081" mode="preview":
     #!/usr/bin/env bash
     set -eu
+    if [[ "$3" == edit ]]; then
+        python3 -B scripts/docs_edit_server.py --check
+    fi
     python3 -B scripts/build_docs_site.py
     watchexec --postpone --watch book/src --watch book/theme --watch book/book.toml \
         --watch book/releases.json --watch website --watch logos --watch examples \
@@ -35,7 +41,11 @@ docs-serve host="127.0.0.1" port="8081":
         --watch scripts/render_book_charts.py --watch scripts/check_book_output.py -- python3 -B scripts/build_docs_site.py &
     watcher=$!
     trap 'kill "$watcher" 2>/dev/null || true' EXIT
-    live-server --poll --host "$1" --port "$2" book/site
+    if [[ "$3" == edit ]]; then
+        python3 -B scripts/docs_edit_server.py --port "$2"
+    else
+        live-server --poll --host "$1" --port "$2" book/site
+    fi
 
 # Steps and logs: see scripts/local_ci.sh --help. `just ci test clippy` runs two.
 # Check and lint the AArch64 Linux build from this host (needs zig or aarch64-linux-gnu-gcc).
