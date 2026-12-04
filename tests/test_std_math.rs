@@ -539,10 +539,13 @@ fn every_listed_standard_module_imports() {
     assert!(names.contains(&"std.db.sqlite"), "{message}");
     // Retained allocators and actor operations intentionally cannot coexist,
     // even in unrelated lowered bodies. Keep both import checks, separately.
+    // A module may export a function with the same name as a child module
+    // (std.cli.ansi). Give each import its own binding.
     let imports: String = names
         .iter()
         .filter(|name| **name != "std.alloc")
-        .map(|name| format!("import {name}\n"))
+        .enumerate()
+        .map(|(index, name)| format!("import {name} as module_{index}\n"))
         .collect();
     std::fs::write(&source, format!("{imports}def main() -> ():\n    pass\n")).unwrap();
     if let Err(error) = plenty::check_file(&source, None) {

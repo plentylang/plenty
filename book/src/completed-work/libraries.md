@@ -14,7 +14,9 @@ environment, with a Windows virtual-terminal mode hook. `as_str()` shares the
 original text for string APIs. Implicit wrapper-to-string coercion remains a
 compiler design question (issue #1053). Styled fields reject format specs,
 and the complete escape sequence and text must fit the byte budget before
-the formatter writes any part of the styled value (issue #1054).
+the formatter writes any part of the styled value (issue #1054). The standard
+module import test binds each module under a distinct alias so it checks both
+`std.cli` and its `std.cli.ansi` submodule (issue #1055).
 
 ## Frequency counters
 
