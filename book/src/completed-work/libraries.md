@@ -776,7 +776,7 @@ tables/record accessors, layer-specific data/inherited mappings, nine geoms
 wrapped/grid facets, transformed continuous/discrete position scales with breaks/
 labels, palettes/gradients, basic themes/legends, wrapped text layout preflight
 and streaming SVG. [Draw a chart](../tutorial/07-modules/26-plotting.md) shows
-the SVGs from both examples. Remaining scope is tracked under **B80** in the
+the SVGs generated from both examples during the book build. Remaining scope is tracked under **B80** in the
 [backlog](../backlog.md).
 
 ## B81: LRU cache

@@ -5,6 +5,9 @@ authors = ["Caleb Hattingh"]
 language = "en"
 src = "src"
 
+[preprocessor.charts]
+command = "python3 -B ../scripts/render_book_charts.py"
+
 [output.html]
 default-theme = "plenty"
 preferred-dark-theme = "plenty"

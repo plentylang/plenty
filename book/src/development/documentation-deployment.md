@@ -22,7 +22,12 @@ For only the current checkout, `python3 -B scripts/build_book.py` writes
 commit, explicitly marking local changes. Each version's
 `docs-version.json` records the full revision and Cargo package version;
 the package version alone does not identify a development build. Labels are
-static HTML. Raw `mdbook serve` previews content without deployment metadata.
+static HTML. The book requires `plenty` on PATH to render chart previews.
+A `{{#chart}}` directive after a runnable Plenty fence and its output names
+the SVG file and gives its alt text. The build runs that example in a temporary
+directory and embeds the resulting SVG in the page.
+
+Raw `mdbook serve` previews content without deployment metadata.
 Run `just docs-serve` from the checkout root or the `book/` directory, then open
 `http://127.0.0.1:8081/`. The recipe uses `watchexec` to rebuild the complete
 site after edits and `live-server` to reload the browser. To preview from another

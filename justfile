@@ -32,7 +32,7 @@ docs-serve host="127.0.0.1" port="8081":
         --watch book/releases.json --watch website --watch logos --watch examples \
         --watch benchmarks/game --watch plenty-runtime/README.md --watch Cargo.toml \
         --watch scripts/build_docs_site.py --watch scripts/build_book.py \
-        --watch scripts/check_book_output.py -- python3 -B scripts/build_docs_site.py &
+        --watch scripts/render_book_charts.py --watch scripts/check_book_output.py -- python3 -B scripts/build_docs_site.py &
     watcher=$!
     trap 'kill "$watcher" 2>/dev/null || true' EXIT
     live-server --poll --host "$1" --port "$2" book/site
