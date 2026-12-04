@@ -509,3 +509,242 @@ fn enums_cannot_declare_context_hooks() {
         );
     }
 }
+
+#[test]
+fn overloads_select_by_operand_and_preserve_nominal_forwarding() {
+    expect(
+        r#"
+@newtype
+@coerce
+class Count:
+    n: i64
+    def __add__(self, x: i64) -> i64:
+        x
+    def __add__(self, x: bool) -> str:
+        return "bool"
+    def __radd__(self, x: i64) -> str:
+        return "right int"
+    def __radd__(self, x: bool) -> str:
+        return "right bool"
+    def __iadd__(self: &mut Count, x: i64) -> ():
+        self.n = x
+    def __iadd__(self: &mut Count, x: bool) -> ():
+        self.n = 11
+def identity[T](x: T) -> T:
+    x
+def main() -> Result[(), IoError | OverflowError[i64]]:
+    mut c = Count(2)
+    print(c + 3, c + True, c + Count(3), 3 + c, True + c)?
+    print(c.__add__(x=True), c.__add__(identity(12)), (c + True).startswith("b"))?
+    c += 4
+    c += Count(3)
+    print(c)?
+    c += identity(True)
+    print(c)?
+    Ok(())
+"#,
+        "3 bool Count(n=5) right int right bool\nbool 12 True\nCount(n=7)\nCount(n=11)\n",
+    );
+}
+
+#[test]
+fn matching_left_then_reflected_then_forwarded() {
+    expect(
+        r#"
+@newtype
+class Left[T]:
+    value: T
+    def __add__(self, x: str) -> str:
+        return "left text"
+    def __add__(self, x: &Left[T]) -> bool:
+        True
+enum Right:
+    Only
+    def __radd__(self, x: &Left[i64]) -> str:
+        return "right"
+    def __radd__(self, x: bool) -> str:
+        return "bool"
+def main() -> Result[(), IoError]:
+    a = Left[i64](2)
+    print(a + a, a + Right.Only, a + "x", False + Right.Only)?
+    Ok(())
+"#,
+        "True right left text bool\n",
+    );
+}
+
+#[test]
+fn overloads_keep_literal_context_and_do_not_use_the_return_type() {
+    expect(
+        r#"
+class V:
+    def __add__(self, x: i32) -> i32:
+        x
+    def __add__(self, x: i64) -> bool:
+        True
+v = V()
+print(v + 1, v + 2i32).unwrap()
+"#,
+        "True 2\n",
+    );
+    for (source, diagnostic) in [
+        (
+            "class V:\n    def __add__(self, x: i8) -> bool:\n        True\n    def __add__(self, x: i16) -> str:\n        \"wrong\"\nv = V()\na: bool = v + 3",
+            "ambiguous overload",
+        ),
+        (
+            "class V:\n    def __add__(self, x: i64) -> i64:\n        x\n    def __add__(self, y: i64) -> bool:\n        False",
+            "duplicate operand type",
+        ),
+        (
+            "class V:\n    def foo(self, x: bool) -> ():\n        pass\n    def foo(self, x: i64) -> ():\n        pass",
+            "duplicate class member",
+        ),
+        (
+            "class V:\n    def __neg__(self) -> bool:\n        True\n    def __neg__(self) -> i64:\n        1",
+            "duplicate class member",
+        ),
+        (
+            "@newtype\n@coerce\nclass Count:\n    n: i64\nclass Sink:\n    def __add__(self, x: i64) -> i64:\n        x\n    def __add__(self, x: str) -> str:\n        x\na = Sink() + Count(1)",
+            "forwards",
+        ),
+        (
+            "@newtype\n@coerce\nclass Count:\n    n: i64\nclass Sink:\n    def __add__(self, x: i64) -> i64:\n        x\n    def __add__(self, x: str) -> str:\n        x\na = Sink().__add__(Count(1))",
+            "no matching overload",
+        ),
+    ] {
+        let err = support::check_source(source).unwrap_err().to_string();
+        assert!(err.contains(diagnostic), "{err}");
+    }
+}
+
+#[test]
+fn overloaded_protocol_slots_and_generator_hooks_call_the_selected_body() {
+    expect(
+        r#"
+protocol AddFlag:
+    def __add__(self, value: bool) -> i64:
+        pass
+class Accumulator:
+    n: i64
+    def __add__(self, value: i64) -> i64:
+        value
+    def __add__(self, value: bool) -> i64:
+        self.n
+    def __add__(self, value: &Generator[i64]) -> i64:
+        42
+    def __iadd__(self: &mut Accumulator, value: i64) -> ():
+        self.n = value
+    def __iadd__(self: &mut Accumulator, value: &Generator[i64]) -> ():
+        self.n = 11
+def bounded[T: AddFlag](x: &T) -> i64:
+    x.__add__(True)
+def numbers() -> Generator[i64]:
+    yield 7
+def main() -> Result[(), IoError | AllocError]:
+    mut a = Accumulator(9)
+    print(bounded(a), a + numbers())?
+    a += numbers()
+    boxed = Box[AddFlag](a)?
+    print(boxed.__add__(True))?
+    Ok(())
+"#,
+        "9 42\n11\n",
+    );
+}
+
+#[test]
+fn visibility_belongs_to_the_matching_overload() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.plenty");
+    std::fs::write(dir.path().join("numbers.plenty"), "pub class Number:\n    def __add__(self, x: bool) -> bool:\n        x\n    pub def __add__(self, x: i64) -> i64:\n        x\n").unwrap();
+    for expression in ["n + 4", "n.__add__(4)"] {
+        std::fs::write(&main, format!("from numbers import Number\ndef main() -> ():\n    n = Number()\n    print({expression}).unwrap()\n")).unwrap();
+        plenty::check_file(&main, None).unwrap();
+    }
+    for expression in ["n + False", "n.__add__(False)"] {
+        std::fs::write(&main, format!("from numbers import Number\ndef main() -> ():\n    n = Number()\n    print({expression}).unwrap()\n")).unwrap();
+        let err = plenty::check_file(&main, None).unwrap_err().to_string();
+        assert!(err.contains("private"), "{err}");
+    }
+}
+
+#[test]
+fn overload_dispatch_evaluates_operands_once_in_source_order() {
+    expect(
+        r#"
+class V:
+    n: i64
+    def __radd__(self, x: i64) -> i64:
+        x
+    def __radd__(self, x: bool) -> bool:
+        x
+    def __iadd__(self: &mut V, x: i64) -> ():
+        self.n = x
+    def __iadd__(self: &mut V, x: bool) -> ():
+        self.n = 13
+def mark[T](x: T, label: str) -> T:
+    print(label).unwrap()
+    x
+def main() -> Result[(), IoError | AllocError]:
+    print(mark(True, "left") + mark(V(4), "right"))?
+    mut values = [V(1)]?
+    values[mark(0, "index")] += mark(True, "rhs")
+    print(values)?
+    Ok(())
+"#,
+        "left\nright\nTrue\nindex\nrhs\n[V(n=13)]\n",
+    );
+}
+
+#[test]
+fn identical_specialized_signatures_and_ambiguous_borrows_are_rejected() {
+    for (source, diagnostic) in [
+        (
+            "type Number = i64\nclass V:\n    def __add__(self, n: Number) -> i64:\n        n\n    def __add__(self, n: i64) -> bool:\n        True",
+            "duplicate operand type",
+        ),
+        (
+            "class V[T]:\n    def __add__(self, n: &T) -> bool:\n        True\n    def __add__(self, n: &i64) -> i64:\n        1\nv = V[i64]()",
+            "duplicate operand type",
+        ),
+        (
+            "class V:\n    def __add__(self, n: &i64) -> bool:\n        True\n    def __add__(self, n: i64) -> i64:\n        1\na: bool = V() + 1",
+            "ambiguous overload",
+        ),
+        (
+            "enum E:\n    A\n    def value(self) -> bool:\n        True\n    def value(self) -> i64:\n        1",
+            "duplicate enum member",
+        ),
+        (
+            "protocol P:\n    def __add__(self, value: i64) -> i64:\n        pass\nclass C:\n    def __add__(self, value: i64) -> i64:\n        value\n@newtype\n@coerce\nclass Count:\n    n: i64\np = Box[P](C()).unwrap()\nx = p.__add__(Count(1))",
+            "expected i64",
+        ),
+    ] {
+        let err = support::check_source(source).unwrap_err().to_string();
+        assert!(err.contains(diagnostic), "{err}");
+    }
+}
+
+#[test]
+fn overloaded_hooks_preserve_context_for_conditionals_and_enum_constructors() {
+    expect(
+        r#"
+class V:
+    def __add__(self, value: i32) -> i32:
+        value
+    def __add__(self, value: Option[i64]) -> bool:
+        True
+    def __sub__(self, value: Option[i64]) -> bool:
+        True
+    def __sub__(self, value: Option[str]) -> bool:
+        False
+def main() -> ():
+    flag = True
+    v = V()
+    print(v + (1 if flag else 2), v + Nothing, v.__add__(Nothing)).unwrap()
+    print(v - Some(1), v - Some("x")).unwrap()
+"#,
+        "1 True True\nTrue False\n",
+    );
+}

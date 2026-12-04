@@ -1,7 +1,7 @@
 //! Operator syntax resolves to ordinary direct calls, before built-in arithmetic.
 //! A `@newtype` class without a selected hook forwards to its field's operator.
 use super::*;
-use crate::record::ClassType;
+use crate::record::{ClassType, method};
 
 fn binary(op: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match op {
@@ -18,6 +18,14 @@ fn binary(op: &str) -> Option<(&'static str, &'static str, &'static str)> {
         ">>" => ("__rshift__", "__rrshift__", "__irshift__"),
         _ => return None,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OperandMatch {
+    None,
+    Context,
+    Widen,
+    Exact,
 }
 
 /// Ordering comparisons have no hooks; only `@newtype` forwarding gives a
@@ -65,10 +73,64 @@ fn known_hook(name: &str) -> bool {
     ) || ["+", "-", "~"]
         .into_iter()
         .any(|op| unary(op) == Some(name))
-        || ["+", "-", "*", "/", "//", "%", "&", "|", "^", "<<", ">>"]
+        || overloadable(name)
+}
+
+/// Binary hooks are distinguished by the type of the other operand. Keep the
+/// first spelling for existing symbols and give subsequent bodies distinct
+/// internal names before module visibility and generic specialization run.
+pub(super) fn overloadable(name: &str) -> bool {
+    name.starts_with("__")
+        && ["+", "-", "*", "/", "//", "%", "&", "|", "^", "<<", ">>"]
             .into_iter()
             .filter_map(binary)
             .any(|(a, b, c)| [a, b, c].contains(&name))
+}
+
+pub(super) fn source_hook(name: &str) -> &str {
+    name.split_once('$')
+        .filter(|(hook, _)| overloadable(hook))
+        .map_or(name, |(hook, _)| hook)
+}
+
+pub(super) fn members(hook: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(hook.to_owned()).chain((1..).map(move |index| format!("{hook}${index}")))
+}
+
+pub(super) fn name_overload(f: &mut Function, earlier: &[Function]) {
+    if overloadable(&f.name) {
+        let count = earlier
+            .iter()
+            .filter(|m| source_hook(&m.name) == f.name)
+            .count();
+        if count > 0 {
+            f.name = format!("{}${count}", f.name);
+        }
+    }
+}
+
+pub(super) fn validate_overloads(methods: &[Function], aliases: &TypeAliases) -> Result<()> {
+    for (i, f) in methods
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.name.contains('$'))
+    {
+        let hook = source_hook(&f.name);
+        let Some((_, operand)) = f.inputs.get(1) else {
+            continue;
+        };
+        let ty = operand.resolve(aliases)?;
+        for other in methods[..i].iter().filter(|m| source_hook(&m.name) == hook) {
+            if let Some((_, prev)) = other.inputs.get(1)
+                && prev.resolve(aliases)? == ty
+            {
+                return Err(f.at.error(format!(
+                    "duplicate operand type for `{hook}`; overloads must differ in operand type"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every other `__name__` method is rejected: Plenty would never call it, and
@@ -77,7 +139,7 @@ fn known_hook(name: &str) -> bool {
 /// (user-defined keys) replace this for the hooks they admit.
 /// See book/src/design/language/04-expressions/operators.md#reserved-method-names.
 pub(super) fn reject_unsupported_hook(f: &Function) -> Result<()> {
-    let name = f.name.as_str();
+    let name = source_hook(&f.name);
     if name.len() <= 4 || !name.starts_with("__") || !name.ends_with("__") || known_hook(name) {
         return Ok(());
     }
@@ -122,17 +184,18 @@ pub(super) fn reject_unsupported_hook(f: &Function) -> Result<()> {
 
 pub(super) fn validate(f: &Function, aliases: &TypeAliases) -> Result<()> {
     reject_unsupported_hook(f)?;
+    let name = source_hook(&f.name);
     let unary = ["+", "-", "~"]
         .into_iter()
-        .any(|op| unary(op) == Some(&f.name));
+        .any(|op| unary(op) == Some(name));
     let binary = ["+", "-", "*", "/", "//", "%", "&", "|", "^", "<<", ">>"]
         .into_iter()
         .filter_map(binary)
-        .find(|(a, b, c)| [*a, *b, *c].contains(&f.name.as_str()));
+        .find(|(a, b, c)| [*a, *b, *c].contains(&name));
     if !unary && binary.is_none() {
         return Ok(());
     }
-    let inplace = binary.is_some_and(|(_, _, name)| name == f.name);
+    let inplace = binary.is_some_and(|(_, _, inplace)| inplace == name);
     if !f.type_params.is_empty()
         || f.defaults.iter().any(Option::is_some)
         || generators::yields(&f.body)
@@ -506,11 +569,23 @@ impl Lower<'_> {
                 }
                 _ => None,
             },
-            Expression::Method(base, name, _, _) => {
+            Expression::Method(base, name, args, _) => {
                 let ty = self.operator_hint(base)?;
+                if overloadable(name)
+                    && let Some(owner) = classes::method_owner(&ty)
+                    && let [arg] = args.as_slice()
+                {
+                    let operand = match &arg.kind {
+                        Expression::NamedArgument(_, value) => value,
+                        _ => arg,
+                    };
+                    let member = self
+                        .matching_hook(owner, name, operand, self.operator_hint(operand).as_ref())
+                        .ok()??;
+                    return self.direct_output_hint(&method(owner, &member));
+                }
                 if let Some(owner) = classes::method_owner(&ty)
-                    && let Some(output) =
-                        self.direct_output_hint(&crate::record::method(owner, name))
+                    && let Some(output) = self.direct_output_hint(&method(owner, name))
                 {
                     return Some(output);
                 }
@@ -520,7 +595,7 @@ impl Lower<'_> {
             Expression::Unary(op, inner) if unary(op).is_some() => {
                 let ty = self.operator_hint(inner)?;
                 if let Some(owner) = classes::method_owner(&ty) {
-                    self.direct_output_hint(&crate::record::method(owner, unary(op)?))
+                    self.direct_output_hint(&method(owner, unary(op)?))
                 } else {
                     Some(ty)
                 }
@@ -531,15 +606,8 @@ impl Lower<'_> {
             Expression::Binary(op, left, right) => {
                 let a = self.operator_hint(left)?;
                 let b = self.operator_hint(right)?;
-                if let Some((normal, reflected, _)) = binary(op) {
-                    for (ty, hook) in [(&a, normal), (&b, reflected)] {
-                        if let Some(owner) = classes::method_owner(ty)
-                            && let Some(output) =
-                                self.direct_output_hint(&crate::record::method(owner, hook))
-                        {
-                            return Some(output);
-                        }
-                    }
+                if let Some(output) = self.operator_output_hint_for_types(op, left, right, &a, &b) {
+                    return output;
                 }
                 if is_comparison(op) || matches!(op.as_str(), "in" | "not in") {
                     Some(Ty::Bool)
@@ -566,7 +634,7 @@ impl Lower<'_> {
             return Ok(None);
         };
         self.sync_data()?;
-        let callee = crate::record::method(owner, hook);
+        let callee = method(owner, hook);
         if !self.sigs.contains_key(&callee) {
             return Ok(None);
         }
@@ -574,14 +642,237 @@ impl Lower<'_> {
         Ok(Some(callee))
     }
 
-    pub(super) fn operator_output_hint(&self, op: &str, left: &Expr, right: &Expr) -> Option<Type> {
-        let (normal, reflected, _) = binary(op)?;
-        for (expression, hook) in [(left, normal), (right, reflected)] {
-            if let Some(ty) = self.operator_hint(expression)
-                && let Some(owner) = classes::method_owner(&ty)
-                && let Some(sig) = self.sigs.get(&crate::record::method(owner, hook))
+    /// Evaluate a method receiver before an operand whose type is only known
+    /// after lowering (for example an inferred generic call). Keep its place
+    /// and reserve exclusive access just as an ordinary mutable method does.
+    pub(super) fn hold_hook_receiver(
+        &mut self,
+        base: &Expr,
+        mutable: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Expr, usize)> {
+        let (reference, loan) = self.borrow(base, mutable, ops)?;
+        let ty = self.unbox_reference(reference, ops);
+        if mutable {
+            self.reserve_receiver(loan, ops);
+        }
+        let slot = self.slot(ty.clone(), &base.at)?;
+        ops.push(Op::StoreLocal(slot));
+        self.bind_reference(slot, loan, false, ops);
+        let name = format!("$receiver{slot}");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+            },
+        );
+        Ok((
+            Expr {
+                at: base.at.clone(),
+                kind: Expression::Name(name),
+            },
+            loan,
+        ))
+    }
+
+    pub(super) fn named_operator_hook(
+        &mut self,
+        base: &Expr,
+        owner: &str,
+        name: &str,
+        types: Option<&[TypeRef]>,
+        args: &[Expr],
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        self.sync_data()?;
+        let [arg] = args else {
+            return Err(base
+                .at
+                .error(format!("method `{name}` expects one operand")));
+        };
+        let (label, operand) = match &arg.kind {
+            Expression::NamedArgument(label, value) => (Some(label), value.as_ref()),
+            _ => (None, arg),
+        };
+        let actual = self.operator_hint(operand);
+        let overloaded = self.sigs.contains_key(&method(owner, &format!("{name}$1")));
+        let selected = self.matching_hook(owner, name, operand, actual.as_ref())?;
+        if actual.is_none() && overloaded && selected.is_none() {
+            let mutable = matches!(
+                self.sigs[&method(owner, name)].inputs[0].1,
+                Ty::Ref(_, true)
+            );
+            let (base, loan) = self.hold_hook_receiver(base, mutable, ops)?;
+            let (held, read) = self.hold_operator_operand(operand, ops)?;
+            let arg = if let Some(label) = label {
+                Expr {
+                    at: arg.at.clone(),
+                    kind: Expression::NamedArgument(label.clone(), Box::new(held.clone())),
+                }
+            } else {
+                held.clone()
+            };
+            let result = self.named_operator_hook(&base, owner, name, types, &[arg], ops);
+            self.release_operator_operand(&held, read, ops);
+            self.release_operator_operand(&base, Some(loan), ops);
+            return result;
+        }
+        let member = match selected {
+            Some(member) => member,
+            None if !overloaded => name.to_owned(),
+            None => {
+                return Err(operand
+                    .at
+                    .error(format!("no matching overload for `{owner}.{name}`")));
+            }
+        };
+        if let Some(label) = label
+            && let Some(sig) = self.sigs.get(&method(owner, &member))
+            && sig.inputs[1].0 != *label
+        {
+            return Err(arg
+                .at
+                .error(format!("unknown named argument `{label}` for `{name}`")));
+        }
+        self.dispatch_class_method(
+            base,
+            owner,
+            (&member, types),
+            std::slice::from_ref(operand),
+            calls::CallSite::Operator,
+            ops,
+        )
+    }
+
+    fn operand_match(&self, operand: &Expr, actual: Option<&Ty>, expected: &Ty) -> OperandMatch {
+        match &ungroup(operand).kind {
+            Expression::Conditional { yes, no, .. } => {
+                return self
+                    .operand_match(yes, self.operator_hint(yes).as_ref(), expected)
+                    .min(self.operand_match(no, self.operator_hint(no).as_ref(), expected));
+            }
+            Expression::Name(name)
+                if actual.is_none()
+                    && name == "Nothing"
+                    && enums::prelude_owner(name, expected) =>
             {
-                return Some(sig.outputs.first().cloned());
+                return OperandMatch::Context;
+            }
+            Expression::Call(name, args)
+                if actual.is_none()
+                    && enums::prelude_variant(name)
+                    && enums::prelude_owner(name, expected) =>
+            {
+                if let Ty::Enum(sum) = expected
+                    && let [arg] = args.as_slice()
+                    && let Some(field) = sum
+                        .get()
+                        .variants
+                        .iter()
+                        .find(|v| v.name == *name)
+                        .and_then(|v| v.fields.first())
+                {
+                    return self.operand_match(arg, self.operator_hint(arg).as_ref(), field);
+                }
+            }
+            _ => {}
+        }
+        let literal = match &ungroup(operand).kind {
+            Expression::Number(n) => Some((n, false)),
+            Expression::Unary(op, inner) if op == "-" => match &ungroup(inner).kind {
+                Expression::Number(n) => Some((n, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match actual.map(unreferenced) {
+            Some(ty)
+                if expected == ty
+                    || (expected.unresolved_generator()
+                        && crate::generator::refine(expected, ty).is_some()) =>
+            {
+                OperandMatch::Exact
+            }
+            Some(ty) if crate::sum::accepts(expected, ty) => OperandMatch::Widen,
+            _ if literal.is_some_and(|(n, neg)| {
+                !numeric_suffix(n)
+                    && expected.is_numeric()
+                    && (expected.is_float() || !n.contains(['.', 'e', 'E']))
+                    && self
+                        .number(&format!("{n}{expected}"), neg, &operand.at, &mut Vec::new())
+                        .is_ok()
+            }) =>
+            {
+                OperandMatch::Context
+            }
+            _ => OperandMatch::None,
+        }
+    }
+
+    /// Rank nominal matches before contextual numeric literals and sum widening.
+    /// No candidate projects a newtype field. Equal ranks are ambiguous even
+    /// if the result context would distinguish the two declarations.
+    pub(super) fn matching_hook(
+        &self,
+        owner: &str,
+        hook: &str,
+        operand: &Expr,
+        actual: Option<&Ty>,
+    ) -> Result<Option<String>> {
+        let mut selected = None;
+        let mut best = OperandMatch::None;
+        let mut ambiguous = false;
+        for member in members(hook) {
+            let symbol = method(owner, &member);
+            let Some(sig) = self.sigs.get(&symbol) else {
+                break;
+            };
+            let expected = unreferenced(&sig.inputs[1].1);
+            let score = self.operand_match(operand, actual, expected);
+            if score == OperandMatch::None {
+                continue;
+            }
+            if score > best {
+                selected = Some(member);
+                best = score;
+                ambiguous = false;
+            } else if score == best {
+                ambiguous = true;
+            }
+        }
+        if ambiguous {
+            return Err(operand.at.error(format!(
+                "ambiguous overload for `{owner}.{hook}`; give the operand a distinct type"
+            )));
+        }
+        Ok(selected)
+    }
+
+    pub(super) fn operator_output_hint(&self, op: &str, left: &Expr, right: &Expr) -> Option<Type> {
+        let a = self.operator_hint(left)?;
+        let b = self.operator_hint(right)?;
+        self.operator_output_hint_for_types(op, left, right, &a, &b)
+    }
+
+    fn operator_output_hint_for_types(
+        &self,
+        op: &str,
+        left: &Expr,
+        right: &Expr,
+        a: &Ty,
+        b: &Ty,
+    ) -> Option<Type> {
+        let (normal, reflected, _) = binary(op)?;
+        for (ty, hook, other, actual) in [(a, normal, right, b), (b, reflected, left, a)] {
+            if hook == reflected && a == b && self.forwarding(a).is_some() {
+                continue;
+            }
+            if let Some(owner) = classes::method_owner(ty)
+                && let Some(member) = self.matching_hook(owner, hook, other, Some(actual)).ok()?
+            {
+                return Some(self.direct_output_hint(&method(owner, &member)));
             }
         }
         None
@@ -692,27 +983,39 @@ impl Lower<'_> {
         }
         let a = self.operator_hint(left);
         let b = self.operator_hint(right);
-        let mut selected = None;
-        if let Some((normal, reflected, _)) = hooks {
-            selected = match &a {
-                Some(ty) => self
-                    .operator_symbol(ty, normal, at)?
-                    .map(|name| (name, false)),
-                None => None,
-            };
-            if selected.is_none() && (a.is_some() || !self.may_be_operator_data(left)) {
-                selected = match &b {
-                    Some(ty) => self
-                        .operator_symbol(ty, reflected, at)?
-                        .map(|name| (name, true)),
-                    None => None,
+        if let Some((normal, reflected, _)) = hooks
+            && [a.as_ref(), b.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|ty| classes::method_owner(ty).is_some())
+        {
+            self.sync_data()?;
+            for (receiver, other, operand, hook, reverse) in [
+                (&a, &b, right, normal, false),
+                (&b, &a, left, reflected, true),
+            ] {
+                let Some(owner) = receiver.as_ref().and_then(classes::method_owner) else {
+                    continue;
                 };
+                if reverse
+                    && a == b
+                    && receiver
+                        .as_ref()
+                        .and_then(|ty| self.forwarding(ty))
+                        .is_some()
+                {
+                    continue;
+                }
+                if reverse && a.is_none() && self.may_be_operator_data(left) {
+                    break;
+                }
+                if let Some(member) = self.matching_hook(owner, hook, operand, other.as_ref())? {
+                    modules::check_member(self.access, owner, &member, at)?;
+                    return self
+                        .emit_operator_binary(method(owner, &member), reverse, left, right, at, ops)
+                        .map(Some);
+                }
             }
-        }
-        if let Some((name, reverse)) = selected {
-            return self
-                .emit_operator_binary(name, reverse, left, right, at, ops)
-                .map(Some);
         }
         // Forwarding is the fallback after hook selection, and only between
         // two operands of the same `@newtype` class: identity stays nominal.
@@ -733,6 +1036,30 @@ impl Lower<'_> {
                 unreferenced(class),
                 unreferenced(class)
             )));
+        }
+        if let (Some((normal, reflected, _)), Some(a), Some(b)) = (hooks, &a, &b) {
+            for (receiver, hook, other) in [(a, normal, b), (b, reflected, a)] {
+                let Some(owner) = classes::method_owner(receiver) else {
+                    continue;
+                };
+                if let Some(sig) = self.sigs.get(&method(owner, hook)) {
+                    if self.sigs.contains_key(&method(owner, &format!("{hook}$1"))) {
+                        return Err(at.error(format!(
+                            "no matching overload for `{owner}.{hook}` with operand {other}"
+                        )));
+                    }
+                    let expected = &sig.inputs[1].1;
+                    let borrow = if matches!(expected, Ty::Ref(..)) {
+                        "&"
+                    } else {
+                        ""
+                    };
+                    return Err(at.error(format!(
+                        "operator `{op}` expected {expected}, got {borrow}{}",
+                        unreferenced(other)
+                    )));
+                }
+            }
         }
         if ordering {
             // Compound quantities and inferred generic calls may hide both
@@ -767,7 +1094,9 @@ impl Lower<'_> {
         if a.is_none() || b.is_none() {
             // Text/collection displays and built-in arithmetic should keep their
             // context-directed lowering unless an operand can be user data.
-            if (a.is_some() || !self.may_be_operator_data(left))
+            if !(a.as_ref().and_then(classes::method_owner).is_some()
+                || b.as_ref().and_then(classes::method_owner).is_some())
+                && (a.is_some() || !self.may_be_operator_data(left))
                 && (b.is_some() || !self.may_be_operator_data(right))
             {
                 return Ok(None);
@@ -1024,6 +1353,29 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let sig = self.sigs[&name].clone();
+        if sig.inputs.iter().any(|(_, ty)| ty.unresolved_generator()) {
+            let (left, l) = self.hold_operator_operand(left, ops)?;
+            let (right, r) = self.hold_operator_operand(right, ops)?;
+            let (receiver, operand) = if reverse {
+                (&right, &left)
+            } else {
+                (&left, &right)
+            };
+            let (owner, member) = crate::record::method_display(&name)
+                .rsplit_once('.')
+                .unwrap();
+            let result = self.dispatch_class_method(
+                receiver,
+                owner,
+                (member, None),
+                std::slice::from_ref(operand),
+                calls::CallSite::Operator,
+                ops,
+            );
+            self.release_operator_operand(&right, r, ops);
+            self.release_operator_operand(&left, l, ops);
+            return result;
+        }
         let start = ops.len();
         let inputs = if reverse {
             vec![sig.inputs[1].clone(), sig.inputs[0].clone()]
@@ -1159,7 +1511,22 @@ impl Lower<'_> {
         let Some(owner) = classes::method_owner(&ty) else {
             return Ok(false);
         };
-        if self.operator_symbol(&ty, hook, &target.at)?.is_none() {
+        self.sync_data()?;
+        let actual = self.operator_hint(value);
+        let selected = self.matching_hook(owner, hook, value, actual.as_ref())?;
+        if actual.is_none()
+            && selected.is_none()
+            && (self.forwarding(&ty).is_some()
+                || self.sigs.contains_key(&method(owner, &format!("{hook}$1"))))
+        {
+            let (base, loan) = self.hold_hook_receiver(target, true, ops)?;
+            let (operand, read) = self.hold_operator_operand(value, ops)?;
+            let result = self.overloaded_augment(&base, op, &operand, ops);
+            self.release_operator_operand(&operand, read, ops);
+            self.release_operator_operand(&base, Some(loan), ops);
+            return result;
+        }
+        let Some(member) = selected else {
             if unreferenced(&ty)
                 .nonzero_element()
                 .is_some_and(|element| !element.is_int())
@@ -1206,12 +1573,30 @@ impl Lower<'_> {
                     unreferenced(&ty)
                 )));
             }
+            // For a sole explicit hook, retain its detailed operand diagnostic
+            // and its argument context (including generator specialization).
+            if self.sigs.contains_key(&method(owner, hook)) {
+                if self.sigs.contains_key(&method(owner, &format!("{hook}$1"))) {
+                    return Err(value
+                        .at
+                        .error(format!("no matching overload for `{owner}.{hook}`")));
+                }
+                self.dispatch_class_method(
+                    target,
+                    owner,
+                    (hook, None),
+                    std::slice::from_ref(value),
+                    calls::CallSite::Operator,
+                    ops,
+                )?;
+                return Ok(true);
+            }
             return Err(target.at.error(format!("operator `{op}=` requires `{hook}`; use explicit assignment for a value-producing or fallible operation")));
-        }
+        };
         self.dispatch_class_method(
             target,
             owner,
-            (hook, None),
+            (&member, None),
             std::slice::from_ref(value),
             calls::CallSite::Operator,
             ops,

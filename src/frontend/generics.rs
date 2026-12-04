@@ -2290,10 +2290,26 @@ impl Engine {
                     );
                 }
                 for requirement in &protocol.methods {
-                    modules::check_member_at(access, owner, &requirement.name, &bound.at, at)?;
+                    let member = protocols::implementation(
+                        &self.methods,
+                        owner,
+                        &requirement.name,
+                        || {
+                            let mut operand = requirement.inputs.get(1)?.1.clone();
+                            substitute(&mut operand, &substitutions).ok()?;
+                            let known = inferred
+                                .iter()
+                                .map(|(n, arg)| (n.clone(), arg.reference(at)))
+                                .collect();
+                            substitute(&mut operand, &known).ok()?;
+                            operand.resolve(aliases).ok()?
+                        },
+                        at,
+                    )?;
+                    modules::check_member_at(access, owner, &member, &bound.at, at)?;
                     let (inputs, output) = self
                         .methods
-                        .get(&crate::record::method(owner, &requirement.name))
+                        .get(&crate::record::method(owner, &member))
                         .ok_or_else(|| {
                             at.error(format!(
                                 "{actual} does not satisfy {}: missing method `{}`",
@@ -2697,12 +2713,18 @@ impl Engine {
                     // Satisfying a bound uses the methods it requires, whether
                     // or not this instance's body calls them.
                     if let Some(owner) = classes::method_owner(ty) {
-                        demanded.extend(
-                            protocol
-                                .methods
-                                .iter()
-                                .map(|requirement| crate::record::method(owner, &requirement.name)),
-                        );
+                        for req in &protocol.methods {
+                            let member = protocols::required_member(
+                                &self.methods,
+                                owner,
+                                ty,
+                                req,
+                                aliases,
+                                at,
+                                &protocol,
+                            )?;
+                            demanded.push(crate::record::method(owner, &member));
+                        }
                     }
                 }
             }

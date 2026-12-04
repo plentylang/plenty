@@ -281,8 +281,10 @@ pub(super) fn project(
     for requirement in &protocol.methods {
         let name = &requirement.name;
         let found = if let Some(owner) = owner {
-            modules::check_member_at(access, owner, name, bound, call)?;
-            let key = crate::record::method(owner, name);
+            let member =
+                required_member(methods, owner, actual, requirement, aliases, call, protocol)?;
+            modules::check_member_at(access, owner, &member, bound, call)?;
+            let key = crate::record::method(owner, &member);
             if templates.contains_key(&key) {
                 return Err(call.error(format!(
                     "{actual} does not satisfy {}: method `{name}` must have a concrete signature",
@@ -346,6 +348,56 @@ pub(super) fn bind_associated(protocol: &mut Protocol, evidence: &[Ty]) -> Resul
         generics::substitute(&mut method.output, &substitutions)?;
     }
     Ok(())
+}
+
+/// Protocol slots specify the operand type exactly (including borrowing).
+/// Check the result and visibility of the selected implementation afterwards.
+pub(super) fn implementation<'a>(
+    methods: &HashMap<String, generics::Signature>,
+    owner: &str,
+    name: &'a str,
+    operand: impl FnOnce() -> Option<Ty>,
+    at: &Token,
+) -> Result<std::borrow::Cow<'a, str>> {
+    if operators::overloadable(name)
+        && methods.contains_key(&crate::record::method(owner, &format!("{name}$1")))
+    {
+        let expected = operand().ok_or_else(|| at.error(format!("ambiguous overload for `{owner}.{name}` in protocol requirement; specify the operand type")))?;
+        for member in operators::members(name) {
+            let Some(sig) = methods.get(&crate::record::method(owner, &member)) else {
+                break;
+            };
+            if sig.0.get(1) == Some(&expected) {
+                return Ok(member.into());
+            }
+        }
+        return Err(at.error(format!(
+            "no matching overload for protocol requirement `{owner}.{name}` with operand {expected}"
+        )));
+    }
+    Ok(name.into())
+}
+
+pub(super) fn required_member<'a>(
+    methods: &HashMap<String, generics::Signature>,
+    owner: &str,
+    actual: &Ty,
+    f: &'a Function,
+    aliases: &TypeAliases,
+    at: &Token,
+    protocol: &Protocol,
+) -> Result<std::borrow::Cow<'a, str>> {
+    implementation(
+        methods,
+        owner,
+        &f.name,
+        || {
+            let mut scope = aliases.clone();
+            scope.insert(protocol.name.clone(), Some(actual.clone()));
+            f.inputs.get(1)?.1.resolve(&scope).ok()?
+        },
+        at,
+    )
 }
 
 pub(super) fn signature(f: &Function, aliases: &TypeAliases) -> Result<generics::Signature> {
@@ -625,7 +677,16 @@ pub(super) fn check(
     };
     for requirement in &protocol.methods {
         let name = &requirement.name;
-        let key = crate::record::method(owner, name);
+        let member = required_member(
+            methods,
+            owner,
+            actual,
+            requirement,
+            &aliases,
+            call,
+            protocol,
+        )?;
+        let key = crate::record::method(owner, &member);
         if access.arithmetic_methods.contains(&key) {
             return Err(call.error(format!(
                 "`@arithmetic` method `{name}` cannot implement a protocol requirement"
@@ -639,7 +700,7 @@ pub(super) fn check(
                     missing(name)
                 }
             })?;
-            modules::check_member_at(access, owner, name, bound, call)?;
+            modules::check_member_at(access, owner, &member, bound, call)?;
             if *method != signature(requirement, &aliases)? {
                 return Err(mismatch(name));
             }
@@ -651,7 +712,7 @@ pub(super) fn check(
                     missing(name)
                 }
             })?;
-            modules::check_member_at(access, owner, name, bound, call)?;
+            modules::check_member_at(access, owner, &member, bound, call)?;
             if !same_generic(requirement, method, (&protocol.name, actual), &aliases)? {
                 return Err(mismatch(name));
             }
@@ -946,10 +1007,15 @@ impl Lower<'_> {
                     body.push(Op::ReadRef(Ty::ByteStr));
                     body.push(Op::Collection(CollectionOp::Len(Ty::ByteStr)));
                 } else {
-                    let callee = crate::record::method(
-                        classes::method_owner(&source).unwrap(),
+                    let owner = classes::method_owner(&source).unwrap();
+                    let selected = implementation(
+                        &self.generics.methods,
+                        owner,
                         &method.name,
-                    );
+                        || method.signature.inputs.first().cloned(),
+                        at,
+                    )?;
+                    let callee = crate::record::method(owner, &selected);
                     self.ensure_concrete_output(&callee, at)?;
                     self.generics
                         .demand_method(&callee, || Some(at.position()), None);
@@ -1019,7 +1085,12 @@ impl Lower<'_> {
             self.reserve_receiver(loan, ops);
         }
         let mut loans = vec![loan];
-        loans.extend(self.call_arguments(args, &sig.inputs[1..], ops)?);
+        loans.extend(self.lower_call_arguments(
+            args,
+            &sig.inputs[1..],
+            self.aliases.data.has_coercions && !operators::overloadable(name),
+            ops,
+        )?);
         if method.mutable {
             self.mark(&base.at, ops);
             loans[0] = self.activate_receiver(loan, ops);

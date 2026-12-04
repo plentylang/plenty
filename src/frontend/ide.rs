@@ -781,7 +781,7 @@ pub(super) fn declare_program(resolved: &modules::Resolved) {
         }
         for f in &c.methods {
             let symbol = crate::record::method(&c.name, &f.name);
-            let name = format!("{}.{}", c.name, f.name);
+            let name = format!("{}.{}", c.name, operators::source_hook(&f.name));
             declare_function(&global(&symbol), SymbolKind::Method, &name, f);
             with(|r| r.parameters.insert(global(&symbol), parameters(f)));
         }
@@ -821,7 +821,7 @@ pub(super) fn declare_program(resolved: &modules::Resolved) {
         }
         for f in &e.methods {
             let symbol = crate::record::method(&e.name, &f.name);
-            let name = format!("{}.{}", e.name, f.name);
+            let name = format!("{}.{}", e.name, operators::source_hook(&f.name));
             declare_function(&global(&symbol), SymbolKind::Method, &name, f);
             with(|r| r.parameters.insert(global(&symbol), parameters(f)));
         }
@@ -861,7 +861,7 @@ fn declare_function(key: &str, kind: SymbolKind, name: &str, f: &Function) {
         kind,
         name,
         &f.at,
-        Find::After(short),
+        Find::After(operators::source_hook(&short).to_owned()),
         Shape::Header,
         &f.doc,
     );

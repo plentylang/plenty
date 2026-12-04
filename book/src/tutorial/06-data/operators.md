@@ -104,8 +104,29 @@ Seconds(value=140)
 `run + run` adds the two `value` fields and wraps the sum back in `Metres`, and
 comparisons such as `>` return `bool`. Typing stays nominal: `run + lap` and
 `run + 100` are compile errors, which keeps metres and seconds apart. An
-explicit hook such as `__add__` takes over its own operator. `@newtype` does
-not make the class copy; add `@copy` for that.
+explicit hook takes over for the operand type it accepts. For example, a count
+can support adding a plain integer and still forward addition between counts:
+
+```plenty
+@newtype
+class Count:
+    value: i64
+
+    def __add__(self, extra: i64) -> Result[Count, OverflowError[i64]]:
+        Ok(Count(self.value + extra))
+
+def main() -> Result[(), IoError | OverflowError[i64]]:
+    count = Count(2)
+    print((count + 3)?, count + Count(3))?
+    Ok(())
+```
+```output
+Count(value=5) Count(value=5)
+```
+
+Here the author chose `Count` as the mixed addition's success type. A second
+`__add__` taking `&Count` could give same-type addition its own implementation.
+Add `@copy` separately if the wrapper should copy on assignment.
 
 Equality still compares fields automatically. Python special methods that
 Plenty never calls, such as `__eq__`, `__hash__`, `__str__` and `__len__`, are

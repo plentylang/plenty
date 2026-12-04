@@ -5,6 +5,10 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Operator hook overloads
+
+Classes and enums can select [arithmetic hooks](../design/language/04-expressions/operators.md#signatures-and-resolution) by operand type. A mixed hook can coexist with same-newtype forwarding.
+
 ## Newtype argument coercion
 
 Issue #1053 adds [`@coerce` on newtypes](../design/language/03-types/classes.md#newtype-argument-coercion).
