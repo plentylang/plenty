@@ -1,114 +1,112 @@
 # Standard library
 
-The standard library is the set of modules under the reserved `std` namespace.
-They are written in Plenty or expose existing compiler facilities, and are embedded in the compiler: importing one needs no
-source installation, network, Cargo, or rustc. Native compilation still requires
-the supported [linker environment](../toolchain/01-building/linking.md).
-Using `std.dataframe` additionally requires its separately installed
-[optional native engine](dataframe-engine.md); unused imports need no engine.
+Import modules from the reserved `std` namespace. Their sources and built-in
+facilities ship with the compiler, so imports work offline without Cargo,
+rustc, or a source installation. Names available without imports belong to
+the [prelude](../language/02-source/names.md) and [built-in facilities](../facilities/index.md).
 
-Building a package executable that imports either [GUI backend](gui-build.md) requires the matching source toolchain and its locked native dependencies.
-
-A standard module must be imported. Names available without an import belong to
-the [prelude](../language/02-source/names.md) and are specified under
-[built-in facilities](../facilities/index.md).
+Native builds need a [linker](../toolchain/01-building/linking.md).
+Programs that use native operations from [dataframes](dataframe-engine.md) or
+[linear algebra](linalg.md) need the corresponding engine. An unused import alone needs neither.
+Package executables importing a [GUI backend](gui-build.md) need its source
+toolchain and locked native dependencies.
 
 ## Modules
 
 | Module | Contents | Error type |
 |---|---|---|
-| [`std.actor`](actor.md) | Supervised actors on one thread, each with its own heap, bounded mailbox and copied messages; a trap discards only that actor's heap and files; timers, request-reply and restart | `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
-| [`std.actor.net`](actor-net.md) | TCP for actors: a listener that starts one actor per connection with admission limits, connections with bounded buffers, back-pressure and deadlines, and nonblocking connect and lookup | `NetError`, `TimerError`, `BytesError` |
-| [`std.actor.tls`](actor-tls.md) | TLS for actor connections: a std.tls session over a `std.actor.net` connection, with plaintext back-pressure and the session in the connection actor's heap | `TlsError`, `TimerError` |
-| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS on isolated connection actors, bounded request/response handlers or resumable streaming events, deadlines and draining | `ServerError` |
-| [`std.alloc`](alloc.md) | Retained system and custom allocators for boxes, lists (including generator collection), dictionaries, sets and safe byte blocks; explicit output allocator for copies, owning list and packed byte slices, view-to-list copies, key-view conversion and set algebra on sets or dictionary key views; allocation-free layouts | `AllocError`, `BoxError[T]`, `LayoutError`, `RegistrationError[P]` |
-| [`std.archive`](archive.md) | TAR and ZIP readers and writers over `std.io`, and extraction into a new directory under explicit path, link, and size limits | `ArchiveError` |
+| [`std.actor`](actor.md) | Supervised single-thread actors with isolated heaps, bounded mailboxes, timers, request-reply and restart | `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
+| [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
+| [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
+| [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, deadlines and draining | `ServerError` |
+| [`std.alloc`](alloc.md) | System and custom allocators for collections, copies, slices, set algebra, boxes and byte blocks, plus allocation-free layouts | `AllocError`, `BoxError[T]`, `LayoutError`, `RegistrationError[P]` |
+| [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
 | [`std.atomic`](atomic.md) | Inline atomic integers and booleans with compile-time checked orderings, and fences | None |
 | [`std.bigint`](bigint.md) | Signed arbitrary-precision integers, fallible arithmetic, bounded radix conversion and inline small values | `BigIntError` |
 | [`std.bytes`](bytes.md) | Compact owning byte buffers with checked ranges, explicit copies and validated text conversion | `BytesError` |
-| [`std.cache.lru`](cache-lru.md) | Fixed-capacity caches that evict the least recently used entry, with constant-time lookup, promotion and eviction | `AllocError` |
+| [`std.cache.lru`](cache-lru.md) | Fixed-capacity least-recently-used caches with constant-time lookup and eviction | `AllocError` |
 | [`std.channel`](channel.md) | Bounded channels, endpoints and selection | Channel/send/receive/selection errors |
 | [`std.cli`](cli.md) | Explicit typed options/positionals, repeatable values, generated help and lossless path arguments | `CliError` |
 | [`std.cli.ansi`](cli-ansi.md) | Chainable terminal colors and text attributes with automatic stdout detection | `FormatError` |
 | [`std.cli.fileinput`](cli-fileinput.md) | Buffered fallible UTF-8 lines across native paths or command-line files, with stdin fallback | `FileInputError` |
 | [`std.cli.progress`](cli-progress.md) | Terminal-only stderr bars and spinners with counts, rates, ETA and throttled redraws | `ProgressError` |
 | [`std.collections`](collections.md) | Frequency counters and owned binary heaps | `AllocError`, `OverflowError[i64]`, `CounterAddError[K]` |
-| [`std.complex`](complex.md) | `Complex` numbers over `f64` with arithmetic operators, polar form, `exp`, `log`, `sqrt`, `pow`, and `a+bi` display | None |
-| [`std.decimal`](decimal.md) | Exact 38-digit decimal arithmetic, scale-preserving display, explicit rounding, and exact amount splitting | `ParseError`, `RangeError`, `OverflowError[Decimal]`, `AllocError`, `FormatError` |
+| [`std.complex`](complex.md) | Double-precision complex arithmetic, polar form, elementary functions and display | None |
+| [`std.decimal`](decimal.md) | Exact 38-digit arithmetic, scale-preserving display, rounding and amount splitting | `ParseError`, `RangeError`, `OverflowError[Decimal]`, `AllocError`, `FormatError` |
 | [`std.compress`](compress.md) | Bounded gzip, zlib, DEFLATE and Brotli compression of buffers and `std.io` streams, and CRC-32 | `CompressError` |
 | [`std.concurrent`](concurrent.md) | Executors, futures and parallel operations | Pool/submission/future/parallel errors |
 | [`std.crypto`](crypto.md) | Digests, HMAC, BLAKE3 hashing/key derivation, constant-time comparison, AEAD encryption, Ed25519, X25519, and HKDF over `std.bytes` | `CryptoError`, `AdvancedError` |
 | [`std.csv`](csv.md) | Streaming CSV readers and writers over `std.io` with explicit dialects, size limits, and positioned errors | `CsvError` |
 | [`std.dataframe`](dataframe.md) | Optional Polars analytical expression plans, typed nullable columns, schema inspection, grouping, and CSV/Parquet I/O | `DataFrameError` |
 | [`std.db.kv`](kv.md) | Ordered byte-key maps, atomic transactions and bounded scans over a versioned SQLite store | `KvError` |
-| [`std.db.sqlite.rows`](sqlite-rows.md) | Named SQL projections decoded into serial classes; fresh lists or atomic row append into an existing list | `SerialError[ReadError]` |
-| [`std.db.sqlite`](sqlite.md) | SQLite databases through prepared statements with typed parameters and reads, owned transactions that roll back on drop, and an explicit value-size limit | `DbError` |
+| [`std.db.sqlite.rows`](sqlite-rows.md) | Named SQL columns decoded into serial classes, with atomic list append | `SerialError[ReadError]` |
+| [`std.db.sqlite`](sqlite.md) | Prepared SQLite statements, typed parameters and reads, rollback-on-drop transactions and value-size limits | `DbError` |
 | [`std.deque`](deque.md) | Owned generic ring buffers with constant-time removal at either end | `AllocError` |
 | [`std.experimental.alloc`](experimental-alloc.md) | Experimental retained allocators, safe byte blocks and generic owned lists; not builtin allocator selection | `AllocError` |
-| [`std.diff`](diff.md) | Line, word, character, byte, and list differences as edit operations, with Myers and patience algorithms and unified-diff output | `AllocError` |
-| [`std.encoding`](encoding.md) | Hex, base32/base64, MIME base64 and validated custom alphabets, plus fixed-width integer and IEEE 754 float packing with explicit byte order, over `std.bytes` | `EncodingError` |
+| [`std.diff`](diff.md) | Myers and patience diffs for text, bytes and lists, including unified output | `AllocError` |
+| [`std.encoding`](encoding.md) | Hex, base32/base64, MIME and custom alphabets, plus endian-aware integer and float packing | `EncodingError` |
 | [`std.env`](env.md) | Environment variables as text or bytes, a detached snapshot, and the working directory | `IoError` |
 | [`std.error`](error.md) | Explicit error mapping, operation/path context, descriptions, and standard-error reports | Mapper-selected error, `Context[E]`, `AllocError` |
 | [`std.fmt`](fmt.md) | Writer-generic value/report formatting, bounded output and fallible strings | `FormatError` |
-| [`std.fs`](fs.md) | Directories, metadata/walking, symbolic links and canonical paths, rooted mutation, owned temporary resources, bounded file/tree copy, metadata preservation, delete/glob | `IoError`, `AllocError`, `WalkError`, `FsError`, `TreeCopyError` |
-| [`std.fs.dirs`](fs/dirs.md) | The home directory and the XDG configuration, cache, data, and state directories, from the environment | `IoError` |
+| [`std.fs`](fs.md) | Directory walks, metadata, links, canonical paths, rooted operations, temporary resources, bounded copies, deletion and globbing | `IoError`, `AllocError`, `WalkError`, `FsError`, `TreeCopyError` |
+| [`std.fs.dirs`](fs/dirs.md) | Home and XDG configuration, cache, data and state directories | `IoError` |
 | [`std.fs.lock`](fs/lock.md) | Owned Linux shared/exclusive advisory locks, nonblocking and cancellable deadline acquisition | `LockError` |
 | [`std.fs.watch`](fs/watch.md) | Bounded Linux filesystem change batches, rename cookies, overflow and readiness waits | `WatchError`, `WaitError` |
-| [`std.graph`](graph.md) | Directed and undirected graphs with node and edge data, stable handles, traversal, shortest paths, topological order, components and spanning trees | `AllocError`, `GraphError` |
+| [`std.graph`](graph.md) | Directed and undirected graphs, stable handles, traversal, shortest paths, ordering, components and spanning trees | `AllocError`, `GraphError` |
 | [`std.gui.immediate.egui`](gui-egui.md) | Single-pass labels, buttons and bounded editable text with checked responses | `EguiError` |
 | [`std.gui.retained.iced.shader`](gui-iced-widgets/shader.md) | Opt-in wgpu fragment expressions | `IcedError` |
 | [`std.gui.retained.iced`](gui-iced.md) | Retained model updates and validated row, column, text and button snapshots | `IcedError` |
-| [`std.http`](http.md) | Bounded HTTP/1.1 message heads and streamed `Content-Length`, chunked, and close-delimited bodies over `std.io` streams | `HttpError` |
+| [`std.http`](http.md) | HTTP/1.1 headers and streamed fixed-length, chunked or close-delimited bodies | `HttpError` |
 | [`std.http.decoder`](http-decoder.md) | Resumable bounded HTTP/1.x request framing over caller-supplied bytes, without I/O | `HttpError` |
-| [`std.http.body`](http-body.md) | Bounded request bodies for handlers: URL-encoded forms, JSON, and multipart uploads into unnamed temporary files | `BodyError` |
-| [`std.http.client`](http-client.md) | HTTP/1.1 client: pooled connections, deadlines and cancellation, bounded redirects, an explicit proxy, and replay of idempotent requests only | `ClientError` |
-| [`std.http.cookie`](http-cookie.md) | Cookie fields read leniently and `Set-Cookie` fields validated against injection, with secure defaults | `CookieError` |
-| [`std.http.files`](http-files.md) | Static files below a `Root`, opened one segment at a time without following links, with media types and conditional requests | `FilesError` |
+| [`std.http.body`](http-body.md) | Bounded form, JSON and multipart request bodies with unnamed temporary upload files | `BodyError` |
+| [`std.http.client`](http-client.md) | Pooled HTTP/1.1 requests with deadlines, cancellation, bounded redirects, proxies and idempotent replay | `ClientError` |
+| [`std.http.cookie`](http-cookie.md) | Lenient cookie parsing and injection-checked Set-Cookie fields with secure defaults | `CookieError` |
+| [`std.http.files`](http-files.md) | Rooted static files with symlink protection, media types and conditional requests | `FilesError` |
 | [`std.http.https`](http-client.md#https) | `std.http.client` for `https` URLs through [`std.tls`](tls.md), verified by default, with `CONNECT` tunnels through a proxy | `ClientError` |
 | [`std.http.proxy`](http-proxy.md) | The client address and scheme behind explicitly trusted reverse proxies; deployment guidance | `ProxyError` |
-| [`std.http.server`](http-server.md) | HTTP/1.1 server: routing, a bounded worker pool and admission queue, idle connections parked off the workers, per-phase deadlines, and graceful shutdown | `ServerError` |
-| [`std.http.sse`](sse.md) | Server-Sent Events from a server exchange: `event`, `id`, multi-line `data`, comments and `retry`, flushed per event, with disconnect and shutdown detection | `SseError` |
+| [`std.http.server`](http-server.md) | HTTP/1.1 routing, bounded workers and admission, parked idle connections, deadlines and graceful shutdown | `ServerError` |
+| [`std.http.sse`](sse.md) | Server-Sent Events with per-event flushing, retry hints and disconnect detection | `SseError` |
 | [`std.http.tls`](http-server.md#https) | `std.http.server` over [`std.tls`](tls.md), with handshake deadlines | `ServerError` |
 | [`std.http.typed`](http-typed.md) | Typed head parsing and writes, fixed/chunked/close-delimited bodies, and guarded connection recovery with concrete causes and progress | `FramingError[E]`, `Partial[E]` |
-| [`std.http.websocket`](websocket.md) | RFC 6455 WebSocket connections: the handshake as a server exchange or a `ws` client, bounded framed messages, pings and the closing handshake | `WebSocketError` |
+| [`std.http.websocket`](websocket.md) | RFC 6455 server and client handshakes, bounded messages, pings and shutdown | `WebSocketError` |
 | [`std.http.wss`](websocket.md#wss) | `std.http.websocket` clients for `wss` URLs through [`std.tls`](tls.md) | `WebSocketError` |
 | [`std.image`](image.md) | Owned 8-bit pixel buffers, bounded PNG decoding and encoding, cropping, colour conversion and resizing | `ImageError` |
-| [`std.io`](io.md) | Partial-progress byte stream contracts, retry helpers, fixed-capacity buffering, file and process-stream adapters, and checked sequential binary fields in an owned memory cursor | `StreamError`, `Partial`, `CopyError`, `CloseError`, `BinaryError` |
-| [`std.io.typed`](io-typed.md) | Byte stream protocols that carry a caller-chosen error type, buffering, adapters for `std.io` streams, and exact read, write, and copy helpers | `StepError[E]`, `Partial[E]`, `CopyFailure[R, W]` |
+| [`std.io`](io.md) | Byte streams, partial progress, retries, buffering, file and process adapters, and binary memory cursors | `StreamError`, `Partial`, `CopyError`, `CloseError`, `BinaryError` |
+| [`std.io.typed`](io-typed.md) | Streams with caller-defined errors, buffering, adapters and exact read, write and copy helpers | `StepError[E]`, `Partial[E]`, `CopyFailure[R, W]` |
 | [`std.serial`](serial.md) | Format-neutral typed codecs, derived or handwritten class/enum hooks, canonical bytes, and typed error paths | `SerialError[E]` |
-| [`std.json`](json.md) | Strict JSON under depth, input, and output limits: resumable event decoder, validating encoder, and a value tree | `JsonError` |
-| [`std.jwt`](jwt.md) | JSON Web Tokens: compact JWS signing and verification with the algorithm fixed by the key, strict decoding, and explicit-clock claim checks | `JwtError` |
-| [`std.log`](log.md) | Leveled events with typed fields, delivered to caller-chosen sinks: logfmt lines, bounded memory, or a nonblocking channel | `LogError` |
+| [`std.json`](json.md) | Strict bounded JSON event decoding, validating encoding and value trees | `JsonError` |
+| [`std.jwt`](jwt.md) | Compact JWS signing and verification, key-bound algorithms and explicit-clock claim checks | `JwtError` |
+| [`std.log`](log.md) | Structured log events sent to logfmt, bounded memory or a nonblocking channel | `LogError` |
 | [`std.markdown`](markdown.md) | CommonMark 0.31.2 parsing into events and HTML rendering, under input, depth, and output limits | `MarkdownError` |
 | [`std.template`](template.md) | Bounded Jinja-style text templates with explicit JSON values, HTML escaping, conditions, loops and named inheritance | `TemplateError` |
 | [`std.math`](math.md) | Floating-point functions, checked rounding, integer algorithms, integer and float helpers, and constants | `MathError`, `OverflowError[T]` |
-| [`std.mime`](mime.md) | Media types: RFC 9110 parsing and formatting with parameters, media-range matching, and the file-extension table | `ParseError`, `AllocError` |
+| [`std.mime`](mime.md) | RFC 9110 media types, parameters, range matching and file extensions | `ParseError`, `AllocError` |
 | [`std.net`](net.md) | TCP listeners and streams, UDP sockets, IP addresses and name lookup, with deadlines and cancellation | `NetError` |
 | [`std.path`](path.md) | Lossless Linux paths, lexical operations, checked text conversion and escaped display | `IoError`, `AllocError` |
-| [`std.process`](process.md) | Children spawned from an argument vector with no implicit shell, piped streams, bounded output collection, signals, and explicit reaping | `IoError`, `StreamError` |
+| [`std.process`](process.md) | Child processes with explicit arguments, pipes, bounded output, signals and reaping | `IoError`, `StreamError` |
 | [`std.random`](random.md) | Caller-owned seeded generators with unbiased ranges, shuffling, and index sampling; not for secrets | `RandomError` |
 | [`std.ready`](ready.md) | Readiness waits on pipes and other handles, bounded by a deadline and a cancellation token | `WaitError` |
-| [`std.regex`](regex.md) | Linear-time regular expressions over text and bytes: search, captures, iteration, split, and replacement under explicit pattern, memory, and work limits | `RegexError` |
+| [`std.regex`](regex.md) | Linear-time text and byte regexes with captures, split and replacement under resource limits | `RegexError` |
 | [`std.report`](report.md) | Bounded human-readable report rendering with `std.fmt` | `FormatError` |
 | [`std.secrets`](secrets.md) | Operating-system entropy: secret bytes, hex and base64url tokens, and unbiased integers, with no fallback source | `SecretsError` |
 | [`std.shlex`](shlex.md) | Shell-style word splitting and POSIX argument quoting, without execution or expansion | `ShlexError`, `AllocError` |
 | [`std.sketch`](sketch.md) | Bounded distinct counts, sampled quantiles and frequent-item bounds with versioned checkpoints | `SketchError`, `AllocError`, `BytesError` |
 | [`std.sketch.xor`](sketch-xor.md) | Static approximate membership over numeric identities with bounded construction | `SketchError`, `AllocError`, `BytesError` |
 | [`std.sketch.cuckoo`](sketch-cuckoo.md) | Scalable approximate membership with bounded growth and receipt-directed deletion | `SketchError`, `AllocError`, `BytesError` |
-| [`std.signal`](signal.md) | `SIGTERM` and `SIGINT` as an event to wait or select on, and a helper that cancels a token on one | `SignalError`, `WaitError` |
+| [`std.signal`](signal.md) | Wait or select on SIGTERM and SIGINT, or cancel a token on receipt | `SignalError`, `WaitError` |
 | [`std.simd`](simd.md) | Portable fixed-lane values, masks, checked and wrapping arithmetic, selection, and bounded list loads/stores | None |
 | [`std.stat`](stat.md) | Descriptive f64 statistics, inclusive quantiles, and normal, uniform and exponential distributions with explicit RNG sampling | `StatError` |
 | [`std.plot`](plot.md) | Layered charts from owned columns or record accessors, validated mappings, grouped statistics, and deterministic streaming SVG | `PlotError` |
 | [`std.linalg`](linalg.md) | Dense f64 matrices, products, solves, LU, QR, Cholesky, SVD and eigen decompositions through an optional faer engine | `AllocError`, `LinalgError` |
 | [`std.sync`](sync.md) | Cancellation tokens, `Mutex`, typed deadline waits, pool result collection | `AllocError` |
-| [`std.system`](system.md) | CPU availability estimates and bounded Linux procfs snapshots: CPUs, memory, load, uptime, block devices, disk I/O and process status | `IoError`, `SystemError` |
-| [`std.tempfile`](tempfile.md) | Unnamed and named temporary files, recursively cleaned directories, context managers and explicit ownership transfer | `IoError`, `FsError`, `StreamError`, `AllocError` |
-| [`std.test`](test.md) | Assertions that explain their failure on standard error, self-removing scratch directories, the seeded generator for `plenty test`, and fake clocks and streams | `TestError` |
+| [`std.system`](system.md) | CPU availability and bounded Linux procfs snapshots of system, storage and process metrics | `IoError`, `SystemError` |
+| [`std.tempfile`](tempfile.md) | Owned temporary files and self-cleaning directories with context managers and ownership transfer | `IoError`, `FsError`, `StreamError`, `AllocError` |
+| [`std.test`](test.md) | Reporting assertions, self-cleaning scratch directories, seeded generators, fake clocks and streams | `TestError` |
 | [`std.text`](text.md) | Bounded builders, joining, scalar/word wrapping, shortening, and indentation | `TextError` |
 | [`std.thread`](thread.md) | Explicit scoped thread and owned-job imports | `ThreadError`, `SpawnError[F]` |
 | [`std.time`](time.md) | Checked durations, monotonic instants and deadlines, wall timestamps, and sleep | `RangeError` |
-| [`std.tls`](tls.md) | TLS 1.2 and 1.3 client and server streams over `std.net` TCP, with verified certificates, client certificates, ALPN, deadlines, and cancellation | `TlsError` |
-| [`std.toml`](toml.md) | Strict TOML 1.0 parsing, value-tree writing and format-preserving document edits, under depth, input, and output limits | `TomlError` |
+| [`std.tls`](tls.md) | TLS 1.2/1.3 TCP streams, certificate verification, client authentication, ALPN, deadlines and cancellation | `TlsError` |
+| [`std.toml`](toml.md) | Bounded TOML 1.0 parsing, value-tree writing and format-preserving edits | `TomlError` |
 | [`std.unicode`](unicode.md) | Unicode 17 normalization, combining classes, and Mark classification | `TextError` |
 | [`std.units`](units.md) | SI dimensions, prefixed and common units, physical constants, and dimension-aware square roots, sums and trigonometry over `Quantity` | `MathError`, `RangeError` |
 | [`std.units.catalogue`](units-catalogue.md) | Every SI prefix on every SI unit and the other named units of NIST SP 811 | None |
