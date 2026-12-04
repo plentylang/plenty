@@ -263,6 +263,11 @@ a copyable field or lend its field for the full expression. Bind the wrapper
 first to move out an affine field. A class with a destructor must keep all
 its affine fields initialized.
 
+Built-in methods follow the same rule for concrete argument types. For
+example, `"prefix".startswith(label)` observes the string in `label`.
+A list's `count` observes a matching wrapped element, while `append`
+takes it by value.
+
 The annotation grants callers access to this conversion across module
 boundaries, including for a private field. Explicit field reads and the
 field constructor keep their [usual visibility](../02-source/visibility.md).

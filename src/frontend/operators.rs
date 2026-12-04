@@ -1156,10 +1156,10 @@ impl Lower<'_> {
         let Some(ty) = self.place_type(target) else {
             return Ok(false);
         };
-        if classes::method_owner(&ty).is_none() {
+        let Some(owner) = classes::method_owner(&ty) else {
             return Ok(false);
-        }
-        let Some(callee) = self.operator_symbol(&ty, hook, &target.at)? else {
+        };
+        if self.operator_symbol(&ty, hook, &target.at)?.is_none() {
             if unreferenced(&ty)
                 .nonzero_element()
                 .is_some_and(|element| !element.is_int())
@@ -1207,28 +1207,15 @@ impl Lower<'_> {
                 )));
             }
             return Err(target.at.error(format!("operator `{op}=` requires `{hook}`; use explicit assignment for a value-producing or fallible operation")));
-        };
-        // Reserve the mutable receiver while checking the right operand.
-        // Operator operands keep their nominal types, including for `+=`.
-        super::ide::method_call(&target.at, hook, &callee);
-        let sig = self.sigs[&callee].clone();
-        let start = ops.len();
-        let (reference, receiver) = self.borrow(target, true, ops)?;
-        self.unbox_reference(reference, ops);
-        self.reserve_receiver(receiver, ops);
-        let mut loans = vec![receiver];
-        loans.extend(self.lower_call_arguments(
+        }
+        self.dispatch_class_method(
+            target,
+            owner,
+            (hook, None),
             std::slice::from_ref(value),
-            &sig.inputs[1..],
-            false,
+            calls::CallSite::Operator,
             ops,
-        )?);
-        self.mark(&target.at, ops);
-        loans[0] = self.activate_receiver(receiver, ops);
-        self.record_direct_call(&callee, &target.at, &loans, ops);
-        self.passes(start, &sig.inputs, None, ops);
-        self.push_call(Op::Call(callee), &sig.inputs, &loans, &target.at, ops)?;
-        Self::end_reads(loans, ops);
+        )?;
         Ok(true)
     }
 }

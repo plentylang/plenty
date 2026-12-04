@@ -48,7 +48,7 @@ impl Lower<'_> {
         let [value] = args else {
             return Err(at.error("Bounded.try_from takes one integer"));
         };
-        let actual = self.expr_expected(value, Some(element.clone()), ops)?;
+        let actual = self.owned_argument(value, Some(element.clone()), ops)?;
         let actual = if let Some(Ty::Ref(inner, _)) = actual {
             ops.push(Op::ReadRef((*inner).clone()));
             Some((*inner).clone())

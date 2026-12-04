@@ -2,6 +2,25 @@
 //! omitted defaults the callee's error and ownership boundary.
 use super::*;
 
+/// Function/method call syntax enables argument coercion. An operator uses
+/// method lookup and specialization, but keeps nominal operand checks.
+#[derive(Clone, Copy)]
+pub(super) enum CallSite {
+    Function,
+    Method,
+    Operator,
+}
+
+impl CallSite {
+    pub(super) fn method(self) -> bool {
+        !matches!(self, Self::Function)
+    }
+
+    pub(super) fn coerces(self) -> bool {
+        !matches!(self, Self::Operator)
+    }
+}
+
 impl Lower<'_> {
     /// A named affine wrapper must stay in its caller's storage: moving the
     /// whole wrapper first would lose both field-move and destructor checks.
@@ -78,6 +97,49 @@ impl Lower<'_> {
             return Ok(target.clone());
         }
         Ok(ty)
+    }
+
+    /// Builtins that observe an operand must keep the owner's existing loans
+    /// through the operation, including when a temporary supplies an affine field.
+    pub(super) fn observed_argument(
+        &mut self,
+        arg: &Expr,
+        expected: Ty,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, Vec<usize>)> {
+        if !self.aliases.data.has_coercions {
+            return self.observe_expected(arg, Some(expected), ops);
+        }
+        if let Some(place) = self.project_newtype_place(arg, &expected) {
+            return self.observe_expected(&place, Some(expected), ops);
+        }
+        let (actual, loans) = self.observe_expected(arg, Some(expected.clone()), ops)?;
+        if let Some(class) = self.aliases.coerced_field(&actual, &expected) {
+            ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
+            return Ok((expected, loans));
+        }
+        Ok((actual, loans))
+    }
+
+    /// An owning builtin operand uses the field's ordinary move/copy rules.
+    pub(super) fn owned_argument(
+        &mut self,
+        arg: &Expr,
+        expected: Type,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if !self.aliases.data.has_coercions {
+            return self.expr_expected(arg, expected, ops);
+        }
+        let Some(target) = expected else {
+            return self.expr_expected(arg, None, ops);
+        };
+        if let Some(place) = self.project_newtype_place(arg, &target) {
+            return self.expr_expected(&place, Some(target), ops);
+        }
+        self.expr_expected(arg, Some(target.clone()), ops)?
+            .map(|actual| self.project_value_argument(actual, &target, arg, ops))
+            .transpose()
     }
 
     pub(super) fn validate_defaults(&mut self, function: &Function) -> Result<()> {

@@ -1533,6 +1533,25 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        self.dispatch_class_method(
+            base,
+            owner,
+            (name, types),
+            args,
+            calls::CallSite::Method,
+            ops,
+        )
+    }
+
+    pub(super) fn dispatch_class_method(
+        &mut self,
+        base: &Expr,
+        owner: &str,
+        (name, types): (&str, Option<&[TypeRef]>),
+        args: &[Expr],
+        site: calls::CallSite,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
         }
@@ -1657,7 +1676,7 @@ impl Lower<'_> {
             return self.call_named_with_receiver(&wrapper, &arguments, &base.at, true, ops);
         }
         if sig.inputs.iter().any(|(_, t)| t.unresolved_generator()) {
-            return self.frame_call_with_receiver(&callee, &arguments, &base.at, true, ops);
+            return self.frame_call_with_receiver(&callee, &arguments, &base.at, site, ops);
         }
         if sig.inputs.len() != args.len() + 1 {
             return Err(base.at.error(format!(
@@ -1707,7 +1726,12 @@ impl Lower<'_> {
             self.reserve_receiver(loan, ops);
         }
         let mut loans = vec![loan];
-        loans.extend(self.call_arguments(args, &sig.inputs[1..], ops)?);
+        loans.extend(self.lower_call_arguments(
+            args,
+            &sig.inputs[1..],
+            site.coerces() && self.aliases.data.has_coercions,
+            ops,
+        )?);
         if *mutable {
             self.mark(&base.at, ops);
             loans[0] = self.activate_receiver(loan, ops);

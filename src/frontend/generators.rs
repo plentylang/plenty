@@ -823,9 +823,10 @@ impl Lower<'_> {
         name: &str,
         args: &[Expr],
         at: &Token,
-        method: bool,
+        site: calls::CallSite,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        let method = site.method();
         let signature = self.sigs[name].clone();
         if args.len() != signature.inputs.len() {
             return Err(at.error(format!(
@@ -849,7 +850,8 @@ impl Lower<'_> {
                 actual.push(ty);
                 continue;
             }
-            let coerce = self.aliases.data.has_coercions && !(method && index == 0);
+            let coerce =
+                site.coerces() && self.aliases.data.has_coercions && !(method && index == 0);
             let projected = coerce
                 .then(|| self.project_newtype_place(arg, expected))
                 .flatten();

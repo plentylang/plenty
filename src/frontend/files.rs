@@ -89,7 +89,7 @@ impl Lower<'_> {
         if let Some(loan) = self.buffer_storage(arg, &expected, false, ops)? {
             return Ok(vec![loan]);
         }
-        let (actual, loans) = self.observe_expected(arg, Some(expected.clone()), ops)?;
+        let (actual, loans) = self.observed_argument(arg, expected.clone(), ops)?;
         self.same(Some(actual), Some(expected), &arg.at)?;
         Ok(loans)
     }
@@ -120,7 +120,7 @@ impl Lower<'_> {
         }
         let mut loans = vec![self.borrow(text, false, ops)?.1];
         loans.extend(self.operand(set, crate::bytes::byte_view(), ops)?);
-        let (actual, reads) = self.observe_expected(member, Some(Ty::U8), ops)?;
+        let (actual, reads) = self.observed_argument(member, Ty::U8, ops)?;
         self.same(Some(actual), Some(Ty::U8), &member.at)?;
         loans.extend(reads);
         ops.push(Op::Collection(CollectionOp::Text(TextOp::FindIn)));
@@ -301,7 +301,7 @@ impl Lower<'_> {
         let mut reads = Vec::new();
         if let Some(arg) = args.first() {
             let expected = inputs[1].clone();
-            let (ty, loans) = self.observe_expected(arg, Some(expected.clone()), ops)?;
+            let (ty, loans) = self.observed_argument(arg, expected.clone(), ops)?;
             self.same(Some(ty), Some(expected), &arg.at)?;
             reads = loans;
         }

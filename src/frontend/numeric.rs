@@ -168,7 +168,7 @@ impl Lower<'_> {
         right: &Expr,
         ops: &mut Vec<Op>,
     ) -> Result<Vec<usize>> {
-        let (other, loans) = self.observe_expected(right, Some(ty.clone()), ops)?;
+        let (other, loans) = self.observed_argument(right, ty.clone(), ops)?;
         if other.is_numeric() && other != *ty {
             return Err(mixed_numeric(left, ty, right, &other));
         }
@@ -230,7 +230,7 @@ impl Lower<'_> {
             return Err(at.error("float representation conversion takes one argument"));
         };
         let (input, output) = operation.signature();
-        let (actual, loans) = self.observe_expected(argument, Some(input.clone()), ops)?;
+        let (actual, loans) = self.observed_argument(argument, input.clone(), ops)?;
         self.same(Some(actual), Some(input), &argument.at)?;
         ops.push(Op::Numeric(NumericOp::Bits(operation)));
         Self::end_reads(loans, ops);

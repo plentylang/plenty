@@ -515,7 +515,7 @@ impl Lower<'_> {
         let [heap, worker, args @ ..] = args else {
             return Err(at.error("use __actor_run(heap, function, arguments...)"));
         };
-        let actual = self.expr_expected(heap, Some(Ty::I64), ops)?;
+        let actual = self.owned_argument(heap, Some(Ty::I64), ops)?;
         self.same(actual, Some(Ty::I64), &heap.at)?;
         let Expression::Name(function) = &ungroup(worker).kind else {
             return Err(worker.at.error("__actor_run requires a named function"));

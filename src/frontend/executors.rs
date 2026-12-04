@@ -83,7 +83,7 @@ impl Lower<'_> {
                 "result" => ExecutorOp::Result((*output).clone()),
                 "done" => ExecutorOp::Done((*output).clone()),
                 "wait_timeout" | "wait_timeout_ms" => {
-                    let actual = self.expr_expected(&args[0], Some(Ty::U64), ops)?;
+                    let actual = self.owned_argument(&args[0], Some(Ty::U64), ops)?;
                     self.same(actual, Some(Ty::U64), &args[0].at)?;
                     ExecutorOp::WaitTimeout((*output).clone())
                 }

@@ -136,6 +136,12 @@ pub class Payload:
 pub def text() -> Wrapped[str]:
     Wrapped[str]("private")
 
+pub def byte() -> Wrapped[u8]:
+    Wrapped[u8](65u8)
+
+pub def index() -> Wrapped[i64]:
+    Wrapped[i64](2)
+
 pub def holder() -> Holder:
     Holder(text())
 
@@ -160,6 +166,25 @@ pub def payload() -> Wrapped[Payload]:
     );
     let output = support::assert_success(std::process::Command::new(exe).output().unwrap());
     assert_eq!(output.stdout, b"private private private 7\n");
+    let exe = support::compile_file(
+        dir.path(),
+        &main(
+            r#"w = lib.text()
+i = lib.index()
+s = "private/private"
+v = &s[:]
+print(s.startswith(w), v.startswith(lib.text()), v.repeat(i).unwrap()).unwrap()
+print(s.split(w).unwrap(), (1).wrapping_add(i)).unwrap()
+mut values: list[str] = [].unwrap()
+values.append(w).unwrap()
+print(values.count(w), b"AA".count(lib.byte())).unwrap()"#,
+        ),
+    );
+    let output = support::assert_success(std::process::Command::new(exe).output().unwrap());
+    assert_eq!(
+        output.stdout,
+        b"True True private/privateprivate/private\n[\"\", \"/\", \"\"] 3\n1 2\n"
+    );
     for (body, diagnostic) in [
         (
             "w = lib.text()\ns = owned(w.value)",
@@ -190,4 +215,54 @@ pub def payload() -> Wrapped[Payload]:
         let error = plenty::check_file(&path, None).unwrap_err().to_string();
         assert!(error.contains(diagnostic), "{body}\n{error}");
     }
+}
+
+#[test]
+fn augmented_hook_specializes_generator_operands() {
+    support::assert_stdout(
+        r#"
+class Sink:
+    count: i64
+    def __iadd__(self: &mut Sink, values: &Generator[i64]) -> ():
+        self.count = 42
+
+def numbers() -> Generator[i64]:
+    yield 7
+
+def main() -> ():
+    mut sink = Sink(0)
+    sink += numbers()
+    print(sink.count).unwrap()
+"#,
+        "42\n",
+    );
+}
+
+#[test]
+fn builtin_observations_keep_owners_and_mutations_take_affine_fields() {
+    support::assert_stdout(
+        r#"
+@newtype
+@coerce
+class Row:
+    data: list[i64]
+
+@newtype
+@coerce
+class Watched:
+    text: str
+    def __del__(self) -> ():
+        print("drop").unwrap()
+
+def main() -> ():
+    row = Row([8].unwrap())
+    mut rows: list[list[i64]] = [[8].unwrap()].unwrap()
+    print(rows.count(row), rows.count(Row([8].unwrap()))).unwrap()
+    print(row.data[0]).unwrap()
+    rows.append(row).unwrap()
+    print(rows[1][0]).unwrap()
+    print("abc".startswith(Watched("a"))).unwrap()
+"#,
+        "1 1\n8\n8\nTrue\ndrop\n",
+    );
 }

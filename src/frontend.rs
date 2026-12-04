@@ -3341,7 +3341,12 @@ impl Lower<'_> {
             .get(name)
             .is_some_and(|s| s.inputs.iter().any(|(_, t)| t.unresolved_generator()))
         {
-            return self.frame_call_with_receiver(name, args, at, method, ops);
+            let site = if method {
+                calls::CallSite::Method
+            } else {
+                calls::CallSite::Function
+            };
+            return self.frame_call_with_receiver(name, args, at, site, ops);
         }
         self.ensure_concrete_output(name, at)?;
         let sig = self

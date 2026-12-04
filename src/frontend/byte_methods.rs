@@ -130,8 +130,15 @@ impl Lower<'_> {
             return Ok(None);
         }
         let byte = args.first().is_some_and(|arg| {
-            matches!(self.byte_argument_hint(arg), Some(Ty::U8))
-                || matches!(&arg.kind, Expression::Number(..))
+            matches!(&arg.kind, Expression::Number(..))
+                || self.byte_argument_hint(arg).is_some_and(|ty| {
+                    let source = if let Ty::Ref(inner, _) = &ty {
+                        inner.as_ref()
+                    } else {
+                        &ty
+                    };
+                    *source == Ty::U8 || self.aliases.coerced_field(source, &Ty::U8).is_some()
+                })
         });
         let function = match name {
             "find" if byte => "find_byte",
