@@ -849,8 +849,18 @@ impl Lower<'_> {
                 actual.push(ty);
                 continue;
             }
+            let coerce = self.aliases.data.has_coercions && !(method && index == 0);
+            let projected = coerce
+                .then(|| self.project_newtype_place(arg, expected))
+                .flatten();
+            let arg = projected.as_ref().unwrap_or(arg);
             let ty = if let Ty::Ref(inner, mutable) = expected {
                 let (ty, loan) = self.call_borrow(arg, *mutable, Some((**inner).clone()), ops)?;
+                let ty = if coerce && !*mutable && projected.is_none() {
+                    self.project_borrowed_argument(ty, inner, loan, ops)
+                } else {
+                    ty
+                };
                 loans.push(loan);
                 self.lend_content(ty, expected, ops)
             } else if let Ty::View(_, mutable) = expected {
@@ -859,8 +869,14 @@ impl Lower<'_> {
                 loans.push(loan);
                 ty
             } else {
-                self.expr_expected(arg, Some(expected.clone()), ops)?
-                    .ok_or_else(|| arg.at.error("expected a generator argument, got ()"))?
+                let ty = self
+                    .expr_expected(arg, Some(expected.clone()), ops)?
+                    .ok_or_else(|| arg.at.error("expected a generator argument, got ()"))?;
+                if coerce && projected.is_none() {
+                    self.project_value_argument(ty, expected, arg, ops)?
+                } else {
+                    ty
+                }
             };
             if references::borrowing_closure(&ty) {
                 return Err(arg.at.error("pass a borrowing closure by reference"));

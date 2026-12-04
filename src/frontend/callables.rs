@@ -477,7 +477,11 @@ impl Lower<'_> {
                 }
                 let field = Expr {
                     at: e.at.clone(),
-                    kind: Expression::Member(base.clone(), name.clone(), Pos::default()),
+                    kind: Expression::Member(
+                        base.clone(),
+                        name.clone(),
+                        MemberSite::Ordinary(Pos::default()),
+                    ),
                 };
                 output(&self.place_type(&field)?)
             }

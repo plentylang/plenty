@@ -87,7 +87,7 @@ impl Lower<'_> {
             vec![expression(Expression::Member(
                 Box::new(expression(Expression::Name("RangeError".into()))),
                 "OutOfRange".into(),
-                Pos::default(),
+                MemberSite::Ordinary(Pos::default()),
             ))],
         ));
         let accepted = expression(Expression::Call(

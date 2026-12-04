@@ -1327,7 +1327,7 @@ fn site(at: &Token, scope_end: bool) -> crate::ownership::Site {
 impl Lower<'_> {
     /// Record the field or enum variant that `e`, a member expression, names.
     fn ide_member(&self, e: &Expr) {
-        let Expression::Member(base, name, pos) = &e.kind else {
+        let Expression::Member(base, name, MemberSite::Ordinary(pos)) = &e.kind else {
             return;
         };
         if !ide::active() {
@@ -3441,9 +3441,23 @@ impl Lower<'_> {
         inputs: &[(String, Ty)],
         ops: &mut Vec<Op>,
     ) -> Result<Vec<usize>> {
+        self.lower_call_arguments(args, inputs, self.aliases.data.has_coercions, ops)
+    }
+
+    fn lower_call_arguments(
+        &mut self,
+        args: &[Expr],
+        inputs: &[(String, Ty)],
+        coerce: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<Vec<usize>> {
         let mut argument_loans = Vec::new();
         let mut frames = Vec::new();
         for (arg, (_, expected)) in args.iter().zip(inputs) {
+            let projected = coerce
+                .then(|| self.project_newtype_place(arg, expected))
+                .flatten();
+            let arg = projected.as_ref().unwrap_or(arg);
             if expected.dictionary_view() {
                 return Err(arg.at.error(format!(
                     "{expected} is local-only; dictionary views cannot be passed to this call"
@@ -3458,6 +3472,11 @@ impl Lower<'_> {
             }
             if let Ty::Ref(inner, mutable) = expected {
                 let (ty, loan) = self.call_borrow(arg, *mutable, Some((**inner).clone()), ops)?;
+                let ty = if coerce && !*mutable && projected.is_none() {
+                    self.project_borrowed_argument(ty, inner, loan, ops)
+                } else {
+                    ty
+                };
                 // A borrowed Box or Shared owner also lends its content.
                 let ty = if ty == *expected {
                     ty
@@ -3474,6 +3493,11 @@ impl Lower<'_> {
                 continue;
             }
             let ty = self.stored_value(arg, Some(expected.clone()), ops)?;
+            let ty = if coerce && projected.is_none() {
+                self.project_value_argument(ty, expected, arg, ops)?
+            } else {
+                ty
+            };
             self.same(Some(ty), Some(expected.clone()), &arg.at)?;
             if expected.carried_reference().is_some() {
                 argument_loans.push(self.carried_argument(arg, expected, ops)?);

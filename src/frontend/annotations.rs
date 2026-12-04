@@ -1,5 +1,5 @@
 //! Declaration annotations: compiler-known facts written alone on the lines
-//! above a declaration, such as `@copy`, `@newtype`, `@no_equality`, `@redacted`,
+//! above a declaration, such as `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`,
 //! `@thread_safe`, `@host_callback`, `@thread_movable` or `@thread_shareable`. The set
 //! is closed; there are no user decorators. `@serial.name("wire")` is the one
 //! member annotation and the one that takes an argument. Names live after `@`, outside the
@@ -32,6 +32,7 @@ pub(super) enum Annotation {
     ZeroTest,
     Copy,
     Newtype,
+    Coerce,
     NoEquality,
     Redacted,
     ThreadSafe,
@@ -47,6 +48,7 @@ impl Annotation {
             "arithmetic" => Some(Self::Arithmetic),
             "zero_test" => Some(Self::ZeroTest),
             "copy" => Some(Self::Copy),
+            "coerce" => Some(Self::Coerce),
             "newtype" => Some(Self::Newtype),
             "no_equality" => Some(Self::NoEquality),
             "redacted" => Some(Self::Redacted),
@@ -63,6 +65,7 @@ impl Annotation {
             Self::Arithmetic => "arithmetic",
             Self::ZeroTest => "zero_test",
             Self::Copy => "copy",
+            Self::Coerce => "coerce",
             Self::Newtype => "newtype",
             Self::NoEquality => "no_equality",
             Self::Redacted => "redacted",
@@ -76,7 +79,7 @@ impl Annotation {
     pub(super) fn targets(self) -> &'static str {
         match self {
             Self::Redacted | Self::Serial | Self::Copy => "class and enum declarations",
-            Self::Newtype | Self::NoEquality => "class declarations",
+            Self::Coerce | Self::Newtype | Self::NoEquality => "class declarations",
             Self::Arithmetic => "standard-library class methods",
             Self::ZeroTest => "standard-library class declarations",
             Self::ThreadSafe => "`extern def` and `export def` declarations",
@@ -102,7 +105,7 @@ impl Parser {
             }
             let Some(annotation) = Annotation::named(spelling) else {
                 return Err(name.error(format!(
-                    "unknown annotation `@{spelling}`; the annotations are `@copy`, `@newtype`, `@no_equality`, `@redacted`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`"
+                    "unknown annotation `@{spelling}`; the annotations are `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`"
                 )));
             };
             if self.peek().kind != Kind::Newline {

@@ -1797,7 +1797,7 @@ impl Parser {
             }
             if self.peek().is("[") {
                 let saved = self.pos;
-                if let Expression::Member(base, name, pos) = &left.kind {
+                if let Expression::Member(base, name, MemberSite::Ordinary(pos)) = &left.kind {
                     if let Ok(types) = self.type_arguments()
                         && self.peek().is("(")
                     {
@@ -1892,7 +1892,7 @@ impl Parser {
                 } else {
                     Expr {
                         at,
-                        kind: Expression::Member(Box::new(left), name, pos),
+                        kind: Expression::Member(Box::new(left), name, MemberSite::Ordinary(pos)),
                     }
                 };
                 continue;

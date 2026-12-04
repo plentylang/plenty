@@ -367,7 +367,7 @@ fn literal(value: &Value, domain: bool, at: &Token, aliases: &TypeAliases) -> Ex
                 expr(Expression::Member(
                     Box::new(expr(Expression::Name(ty.to_string()))),
                     name.into(),
-                    Default::default(),
+                    super::MemberSite::Ordinary(Default::default()),
                 ))
             };
             let magnitude = if x.is_nan() {

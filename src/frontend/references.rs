@@ -276,6 +276,21 @@ pub(super) struct Holder {
 }
 
 impl Lower<'_> {
+    pub(super) fn project_loan(&mut self, loan: usize, index: usize, ops: &mut [Op]) {
+        if self.loans[loan].precise {
+            self.loans[loan].fields.push(index);
+        }
+        // Recursive projections refine the one loan created at the root.
+        // Update its emitted fact before any checker sees the final place.
+        for op in ops.iter_mut().rev() {
+            if let Op::Loan(fact) = op
+                && fact.id == loan
+            {
+                *fact = self.loans[loan].clone();
+                break;
+            }
+        }
+    }
     /// Keep a method's already-evaluated place stable while arguments run.
     /// Runtime reference construction stays in source order; only exclusivity
     /// starts later, so argument reads may finish before the call.
@@ -1814,7 +1829,7 @@ impl Lower<'_> {
                     .error("`*` requires a reference, a Box, or a Shared handle")),
             };
         }
-        if let Expression::Member(base, name, _) = &ungroup(e).kind
+        if let Expression::Member(base, name, site) = &ungroup(e).kind
             && !self.is_function_place(e)
         {
             if matches!(self.place_type(base), Some(Ty::Shared(_))) {
@@ -1824,7 +1839,7 @@ impl Lower<'_> {
                         kind: Expression::Member(
                             Box::new(shared::content(base)),
                             name.clone(),
-                            Pos::default(),
+                            MemberSite::Ordinary(Pos::default()),
                         ),
                     },
                     mutable,
@@ -1844,20 +1859,8 @@ impl Lower<'_> {
                 return Err(e.at.error("field borrowing requires a class"));
             };
             let index = classes::field_index(class, name, &e.at)?;
-            modules::check_member(self.access, &class.name, name, &e.at)?;
-            if self.loans[loan].precise {
-                self.loans[loan].fields.push(index);
-            }
-            // Recursive projections refine the one loan created at the root.
-            // Update its emitted fact before any checker sees the final place.
-            for op in ops.iter_mut().rev() {
-                if let Op::Loan(fact) = op
-                    && fact.id == loan
-                {
-                    *fact = self.loans[loan].clone();
-                    break;
-                }
-            }
+            site.check_field(self.access, &class.name, name, &e.at)?;
+            self.project_loan(loan, index, ops);
             let field = class.get().fields[index].1.clone();
             if let Ty::Ref(content, writable) | Ty::View(content, writable) = &field {
                 if mutable && !writable {

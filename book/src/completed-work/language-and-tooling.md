@@ -5,6 +5,13 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Newtype argument coercion
+
+Issue #1053 adds [`@coerce` on newtypes](../design/language/03-types/classes.md#newtype-argument-coercion).
+A function accepting the wrapped value or a shared reference can take an
+opted-in wrapper across module boundaries. Field moves and returned borrows
+follow the caller's ownership and lifetime rules.
+
 ## Values from resource scopes
 
 Issue #1047 lets a [`with` suite](../design/language/08-errors/03-resource-scopes.md)

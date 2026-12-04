@@ -28,6 +28,7 @@ pub(crate) struct TypeAliases {
 
 #[derive(Default)]
 pub(super) struct DataTypes {
+    pub(super) has_coercions: bool,
     enums: Arc<HashMap<String, enums::EnumDecl>>,
     classes: Arc<HashMap<String, classes::ClassDecl>>,
     instances: RefCell<HashMap<(String, Vec<Argument>), Ty>>,
@@ -311,13 +312,28 @@ impl DataTypes {
     }
 }
 impl TypeAliases {
-    /// The `@newtype` annotation of class `name`, a concrete instance name
-    /// such as `Wrap[i64]` included.
     /// Where the class `name` is declared, which reaches its private members.
     pub(super) fn class_declaration(&self, name: &str) -> Option<Token> {
         Some(self.data.classes.get(name)?.at.clone())
     }
 
+    pub(super) fn coerced_field(
+        &self,
+        source: &Ty,
+        target: &Ty,
+    ) -> Option<crate::nominal::Nominal<crate::record::ClassType>> {
+        let Ty::Class(class) = source else {
+            return None;
+        };
+        let base = class.name.split('[').next()?;
+        if !self.data.classes.get(base)?.coerce {
+            return None;
+        }
+        let definition = class.try_get()?;
+        (definition.fields[0].1 == *target).then(|| class.clone())
+    }
+
+    /// The `@newtype` annotation of a class, including a concrete generic instance.
     pub(super) fn newtype_annotation(&self, name: &str) -> Option<Token> {
         let base = name.split('[').next().unwrap_or(name);
         self.data.classes.get(base)?.newtype.clone()
@@ -422,6 +438,7 @@ impl TypeAliases {
             data: Rc::new(DataTypes {
                 enums: self.data.enums.clone(),
                 classes: self.data.classes.clone(),
+                has_coercions: self.data.has_coercions,
                 instances: self.data.instances.clone(),
                 named: self.data.named.clone(),
                 arguments: self.data.arguments.clone(),
@@ -463,6 +480,7 @@ impl TypeAliases {
         let data = DataTypes {
             enums: Arc::new(enum_declarations),
             classes: Arc::new(class_declarations),
+            has_coercions: classes.iter().any(|c| c.coerce),
             ..DataTypes::default()
         };
         data.deferred.set(true);

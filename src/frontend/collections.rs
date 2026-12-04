@@ -4666,7 +4666,11 @@ impl Lower<'_> {
         ) {
             let field = Expr {
                 at: base.at.clone(),
-                kind: Expression::Member(Box::new(base.clone()), name.into(), Pos::default()),
+                kind: Expression::Member(
+                    Box::new(base.clone()),
+                    name.into(),
+                    MemberSite::Ordinary(Pos::default()),
+                ),
             };
             return self.call_value(&field, args, ops).map(Some);
         }

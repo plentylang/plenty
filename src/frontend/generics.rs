@@ -1736,7 +1736,8 @@ impl Lower<'_> {
             )));
         }
         let mut inferred = HashMap::default();
-        let hint = expected
+        let mut hint = expected
+            .as_ref()
             .map(|e| result_evidence(&template, e.ty, e.open_error, self.aliases, at))
             .unwrap_or_default();
         // A lent pipeline's item type is known from its binding without
@@ -1955,6 +1956,15 @@ impl Lower<'_> {
         }
         self.sync_data()?;
         let from_arguments = inferred.clone();
+        // A bare result parameter can retain the wrapper determined by the
+        // arguments. Its consumer decides whether this result may project.
+        if let Some(param) = &template.output.name
+            && let Some(Argument::Type(actual)) = inferred.get(param)
+            && let Some(Argument::Type(target)) = hint.get(param)
+            && self.aliases.coerced_field(actual, target).is_some()
+        {
+            hint.remove(param);
+        }
         let filled = combine_result_evidence(name, &hint, &mut inferred, at)?;
         if let Err(error) =
             self.generics
