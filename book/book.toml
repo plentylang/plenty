@@ -17,6 +17,9 @@ additional-css = ["theme/plenty-highlight.css", "theme/typography.css", "theme/b
 enable = true
 
 [output.html.redirect]
+"proposals/declared-vectors.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors.md"
+"proposals/declared-vectors/contract.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors/contract.md"
+"proposals/declared-vectors/evidence.html" = "https://github.com/plentylang/completed-proposals/blob/main/declared-vectors/evidence.md"
 "proposals/completed/allocation-audit.html" = "https://github.com/plentylang/completed-proposals/blob/main/allocation-audit.md"
 "proposals/completed/allocation-free-generators.html" = "https://github.com/plentylang/completed-proposals/blob/main/allocation-free-generators.md"
 "proposals/completed/arenas/prototype.html" = "https://github.com/plentylang/completed-proposals/blob/main/arenas/prototype.md"

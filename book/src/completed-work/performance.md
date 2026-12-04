@@ -1995,6 +1995,8 @@ in `experiments/kernels/escape-copies/`.
 
 ## Rejected declared-vector adoption (issue #967)
 
+The [archived proposal](https://github.com/plentylang/completed-proposals/blob/main/declared-vectors.md) preserves the candidate contract and evidence gates.
+
 The source-level Vec3 prototype in local PR #1274 implemented the initial f64
 API and private native-local lowering while retaining ordinary class storage.
 Actual compiled Plenty n-body retired 22.25% fewer AVX2 instructions, but median
