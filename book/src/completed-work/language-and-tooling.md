@@ -5,6 +5,12 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Book navigation and installation
+
+The [setup guide](../tutorial/00-setting-up.md) gives the archive installation steps,
+and the [installation reference](../design/toolchain/01-building/installing.md#requirements)
+maintains platform requirements and Linux linker packages.
+
 ## Newtype argument coercion
 
 Issue #1053 adds [`@coerce` on newtypes](../design/language/03-types/classes.md#newtype-argument-coercion).

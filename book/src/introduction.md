@@ -4,60 +4,48 @@
 
 # Introduction
 
-Plenty is a general-purpose programming language.
-Plenty is statically-typed and compiles ahead of time to native code.
-Plenty is most heavily influenced by Python, Rust, and Zig.
+Plenty is a statically typed, general-purpose language that compiles ahead of
+time to native code. Its syntax draws on Python, its ownership rules on Rust,
+and its treatment of allocation failure on Zig.
+
+[Learn Plenty](tutorial/index.md) walks you through building a command-line
+tool. Use the [Reference](design/index.md) to look up language rules, library
+operations, and compiler behavior.
 
 ## Why the name "Plenty"?
 
-I wanted a language without trade-offs: simple syntax that is easy
-to learn, easy to read and write, but also produces fast code, and
-is safe and reliable, and with a huge standard library to reduce the
-need for third-party dependencies. And more! I wanted everything that
-is good about each programming language. The programmer's version of
-"a land of plenty" where you can have it all.
+I wanted a language that was easy to learn, read, and write, produced fast,
+reliable programs, and shipped enough libraries for most everyday work.
+The name comes from that idea of a programmer’s “land of plenty.”
 
 ## Goals
 
-There are multiple goals for Plenty:
-
-- **Convenience and safety**: Could we merge the best parts of Python and Rust? This is Plenty.
-- **Explicit ownership**: Ownership and borrowing are explicit, with compile-time checks.
-- **Sum types**: Enums are tagged unions and are used to represent sum types. Very similar to Rust.
-- **Fast compilation**: The compiler is designed to compile quickly, even for large codebases.
-- **Efficient**: An optimizing compiler generating machine code (Cranelift). SIMD support. Parallel tools like Rust's `rayon`. Exploit hardware features.
-- **No garbage collector**: Deterministic memory usage patterns.
-- **No dynamic behaviour**: Figure out as much as possible at compile time.
-- **Fallible memory allocation**: All operations that allocate memory can report allocation failure without exceptions.
-- **Simple FFI interop with C**: In both directions. There is an interface file format to specify lifetime information for resources from a C library so that Plenty can manage them safely.
-- **No inheritance**: Classes and enums have fixed declarations rather than dynamic attributes or inheritance.
-- **Generics and Protocols**: A native version of Python's `typing.Protocol`. Something like Go interfaces, or a simpler version of Rust's traits.
-- **Batteries included**: A standard library so stuffed to the gills with awesome that many programs can be written using the standard library alone.
-- **Simple package management**: No central package repo. Use golang-inspired git links for dependencies.
-
-The primary influences on Plenty are:
-- Python, for syntax
-- Rust, for ownership and borrowing, and getting the details right
-- Zig, for emphasizing fallible memory allocation
+- **Predictable memory use.** The compiler checks ownership and borrowing.
+  Resources have deterministic cleanup without a garbage collector, and
+  allocating operations can report failure without exceptions.
+- **Static interfaces.** Classes and tagged enums have fixed declarations.
+  Generics and protocols let types share behavior without inheritance or
+  dynamic attributes.
+- **Fast builds and execution.** Plenty aims to compile large projects quickly.
+  Cranelift generates native code, with SIMD and parallel operations for
+  workloads that benefit from them.
+- **C interoperability.** Plenty can call C and export code to C. Interface
+  files describe the lifetimes of foreign resources.
+- **Dependency management.** A broad standard library covers common tasks.
+  Packages can declare Git dependencies without a central registry.
 
 ## Getting Started
 
-This book provides:
-
-- **[Learn Plenty](tutorial/index.md)** teaches the language with runnable
-  examples. Start here.
-- **[Reference](design/index.md)** defines language rules, built-in facilities,
-  and compiler/runtime architecture in separate areas.
+Start with [Setting up](tutorial/00-setting-up.md), then
+[run your first program](tutorial/01-first-program/run-a-program.md).
 
 ## Tested examples
 
-`cargo test --test integration test_tutorial::` compiles and runs every
-example in *Learn Plenty*. It compares the output with the expected output on
-the page. An example that must fail must give the expected diagnostic.
+`cargo test --test integration test_tutorial::` checks tutorial examples
+against their published output or expected diagnostics.
 
 ## Build this book
 
 ```sh
 mdbook serve book --open
 ```
-

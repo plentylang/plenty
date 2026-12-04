@@ -1,22 +1,10 @@
 # Installing a release
 
-For Linux x86_64, Apple Silicon macOS and Windows x64, see [Install with plenty-manager](../../../tutorial/00-setting-up.md#install-with-plenty-manager). To install a compiler archive directly, use the instructions here.
-
-Each Plenty release on the project's GitHub Releases page provides a compiler archive
-for each Linux target, such as `plenty-VERSION-x86_64-unknown-linux-gnu.tar.gz`
-or `plenty-VERSION-aarch64-unknown-linux-gnu.tar.gz`, and its `.sha256` checksum.
-Download the archive matching your machine's architecture.
-Extract it anywhere and put its `bin/` directory on `PATH`. No installer, root
-access, fixed location, Rust, Cargo, or source checkout is needed. The README
-in the archive repeats these instructions.
-
-The Linux archive includes the native engines for `std.dataframe` and
-`std.linalg` in `bin/`, where the compiler finds them. Programs that do not reach
-an engine's native operations do not depend on it. To ship a program that does,
-follow [application deployment](../../stdlib/dataframe-deployment.md).
-
-For a step-by-step download guide and persistent PATH examples for Bash, Zsh,
-and Fish, start with [Setting up](../../../tutorial/00-setting-up.md).
+Use [plenty-manager](../../../tutorial/00-setting-up.md#install-with-plenty-manager)
+on x86-64 Linux, Apple Silicon macOS, or x64 Windows. For ARM64 Linux or a
+manual installation, follow [download, checksum verification, and PATH setup](../../../tutorial/00-setting-up.md#manual-compiler-installation).
+Archives extract anywhere without root access, Rust, Cargo, or a source checkout.
+Each includes installation instructions.
 
 ```text
 plenty-VERSION-x86_64-unknown-linux-gnu/
@@ -34,10 +22,10 @@ plenty-VERSION-x86_64-unknown-linux-gnu/
   licenses/rust/              the Rust standard library's notices
 ```
 
-The standard-library sources and ordinary runtime are built into the
-executables, so the compiler works from any directory. Dataframe and linear
-algebra operations use the shared engines in `bin/`; keep them beside the
-compiler.
+The executables embed the standard library and ordinary runtime. On Linux,
+keep both shared engines beside the compiler. Programs depend on an engine
+only if they reach its native operations. See [application deployment](../../stdlib/dataframe-deployment.md)
+to ship the required libraries.
 
 ## Requirements
 
@@ -111,24 +99,20 @@ archive's README gives installation and troubleshooting steps for each system.
 
 ## Install and use
 
+After [setting PATH](../../../tutorial/00-setting-up.md#add-plenty-to-your-path),
+check the compiler and build a program from your working directory.
+
 ```sh
-cd ~/Downloads
-sha256sum -c plenty-VERSION-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf plenty-VERSION-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$HOME/Downloads/plenty-VERSION-x86_64-unknown-linux-gnu/bin:$PATH"
 plenty --version
 plenty --compile hello.plenty -o hello
 ./hello
 ```
 
-Add the `export` line to your shell's startup file to keep it. The directory
-can be moved or renamed, and paths may contain spaces; update `PATH` to match.
-Plenty writes nothing inside it: the [compiled-function cache](../02-architecture/cache.md)
-lives in `~/.cache/plenty`, and temporary files in `TMPDIR`.
-
-`plenty --version` prints the compiler's version and target:
-`plenty X.Y.Z (x86_64-unknown-linux-gnu)`, with `X.Y.Z` replaced by the installed
-version (including any pre-release suffix).
+The version line includes the target, for example
+`plenty X.Y.Z (x86_64-unknown-linux-gnu)`, and any pre-release suffix.
+You can move or rename the installation, including to a path with spaces.
+Update PATH to match. Plenty stores its [compiled-function cache](../02-architecture/cache.md)
+in `~/.cache/plenty` and temporary files in `TMPDIR`, outside the installation.
 
 ## Upgrade and switch versions
 
