@@ -2290,22 +2290,51 @@ impl Engine {
                     );
                 }
                 for requirement in &protocol.methods {
-                    let member = protocols::implementation(
-                        &self.methods,
-                        owner,
-                        &requirement.name,
-                        || {
-                            let mut operand = requirement.inputs.get(1)?.1.clone();
-                            substitute(&mut operand, &substitutions).ok()?;
-                            let known = inferred
-                                .iter()
-                                .map(|(n, arg)| (n.clone(), arg.reference(at)))
-                                .collect();
-                            substitute(&mut operand, &known).ok()?;
-                            operand.resolve(aliases).ok()?
-                        },
-                        at,
-                    )?;
+                    let member = if protocols::overloaded(&self.methods, owner, &requirement.name) {
+                        let known: Substitution = inferred
+                            .iter()
+                            .map(|(n, arg)| (n.clone(), arg.reference(at)))
+                            .collect();
+                        let mut application = bound.clone();
+                        substitute(&mut application, &known)?;
+                        let mut scope =
+                            protocols::operand_scope(protocol, &actual, &application, aliases);
+                        if !protocol.associated.is_empty() {
+                            // Projection can itself depend on an ordinary type argument.
+                            // Let other requirements supply it and revisit on the next pass.
+                            let Ok(members) = protocols::project(
+                                protocol,
+                                &actual,
+                                &self.methods,
+                                &self.templates,
+                                aliases,
+                                access,
+                                &application,
+                                at,
+                            ) else {
+                                continue;
+                            };
+                            for (member, ty) in protocol.associated.iter().zip(members) {
+                                scope.insert(member.name.clone(), Some(ty));
+                            }
+                        }
+                        let Some(operand) = requirement
+                            .inputs
+                            .get(1)
+                            .and_then(|(_, ty)| ty.resolve(&scope).ok().flatten())
+                        else {
+                            continue;
+                        };
+                        protocols::implementation(
+                            &self.methods,
+                            owner,
+                            &requirement.name,
+                            || Some(operand),
+                            at,
+                        )?
+                    } else {
+                        requirement.name.as_str().into()
+                    };
                     modules::check_member_at(access, owner, &member, &bound.at, at)?;
                     let (inputs, output) = self
                         .methods
@@ -2432,40 +2461,59 @@ impl Engine {
         at: &Token,
     ) -> Result<Vec<(usize, Vec<Ty>)>> {
         let mut evidence = Vec::new();
-        for (index, ((parameter, bound), argument)) in
-            template.type_params.iter().zip(actual).enumerate()
-        {
-            let Some(bound) = bound else { continue };
-            let Some(protocol) = bound
-                .name
-                .as_ref()
-                .and_then(|name| self.protocols.get(name))
-            else {
-                continue;
-            };
-            let Some(ty) = argument
-                .as_type()
-                .filter(|_| !protocol.associated.is_empty())
-            else {
-                continue;
-            };
-            let members = protocols::project(
-                protocol,
-                ty,
-                &self.methods,
-                &self.templates,
-                aliases,
-                access,
-                &bound.at,
-                at,
-            )?;
-            for (member, ty) in protocol.associated.iter().zip(&members) {
-                replacements
-                    .projections
-                    .push((format!("{parameter}.{}", member.name), type_ref(ty, at)));
+        let mut pending: Vec<_> = template
+            .type_params
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, bound))| {
+                let protocol = self.protocols.get(bound.as_ref()?.name.as_ref()?)?;
+                (!protocol.associated.is_empty() && actual[index].as_type().is_some())
+                    .then_some((index, protocol))
+            })
+            .collect();
+        loop {
+            let count = pending.len();
+            let mut deferred = Vec::new();
+            let mut last_error = None;
+            for (index, protocol) in pending {
+                let (parameter, bound) = &template.type_params[index];
+                let ty = actual[index].as_type().unwrap();
+                let mut application = bound.as_ref().unwrap().clone();
+                substitute(&mut application, replacements)?;
+                let members = match protocols::project(
+                    protocol,
+                    ty,
+                    &self.methods,
+                    &self.templates,
+                    aliases,
+                    access,
+                    &application,
+                    at,
+                ) {
+                    Ok(members) => members,
+                    Err(error) if contains_projection(&application) => {
+                        deferred.push((index, protocol));
+                        last_error = Some(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for (member, ty) in protocol.associated.iter().zip(&members) {
+                    replacements
+                        .projections
+                        .push((format!("{parameter}.{}", member.name), type_ref(ty, at)));
+                }
+                evidence.push((index, members));
             }
-            evidence.push((index, members));
+            if deferred.is_empty() {
+                break;
+            }
+            if deferred.len() == count {
+                return Err(last_error.unwrap());
+            }
+            pending = deferred;
         }
+        evidence.sort_unstable_by_key(|(index, _)| *index);
         Ok(evidence)
     }
 

@@ -746,7 +746,76 @@ impl Lower<'_> {
         )
     }
 
+    /// Match collection displays against the same collection type that argument
+    /// lowering supplies. A bare display returns Result, while `?` takes the
+    /// successful collection. Empty displays need that type even for one hook.
+    fn collection_operand_match(&self, expr: &Expr, expected: &Ty) -> Option<OperandMatch> {
+        let inner = match &ungroup(expr).kind {
+            Expression::Try(inner) => Some(ungroup(inner)),
+            _ => None,
+        };
+        let expr = inner.unwrap_or_else(|| ungroup(expr));
+        let (kind, entries, clauses) = match &expr.kind {
+            Expression::Collection {
+                kind,
+                entries,
+                clauses,
+                ..
+            } => (*kind, entries.as_slice(), clauses.as_slice()),
+            Expression::Call(name, args)
+                if args.is_empty()
+                    && !self.names.contains_key(name)
+                    && matches!(name.as_str(), "list" | "dict" | "set") =>
+            {
+                (name.as_str(), &[][..], &[][..])
+            }
+            _ => return None,
+        };
+        let result_type;
+        let collection = if inner.is_some() {
+            expected
+        } else {
+            let Ty::Enum(result) = expected else {
+                return None;
+            };
+            if !result.is_result() {
+                return None;
+            }
+            result_type = result.get();
+            let error = &result_type.variants[1].fields[0];
+            if !crate::sum::accepts(error, &crate::sum::alloc_error()) {
+                return None;
+            }
+            result_type.variants[0].fields.first()?
+        };
+        let (key, value) = match (kind, collection) {
+            ("list", Ty::List(t)) | ("set", Ty::Set(t)) => (t, None),
+            ("dict", Ty::Dict(k, v)) => (k, Some(v)),
+            _ => return None,
+        };
+        if !clauses.is_empty() {
+            // Comprehension variables are only in scope during lowering.
+            return None;
+        }
+        let mut rank = OperandMatch::Exact;
+        for (entry, field) in entries {
+            rank = rank.min(self.operand_match(entry, self.operator_hint(entry).as_ref(), key));
+            if let (Some(field), Some(value)) = (field, value) {
+                rank =
+                    rank.min(self.operand_match(field, self.operator_hint(field).as_ref(), value));
+            }
+        }
+        Some(if entries.is_empty() {
+            OperandMatch::Context
+        } else {
+            rank
+        })
+    }
+
     fn operand_match(&self, operand: &Expr, actual: Option<&Ty>, expected: &Ty) -> OperandMatch {
+        if let Some(rank) = self.collection_operand_match(operand, expected) {
+            return rank;
+        }
         match &ungroup(operand).kind {
             Expression::Conditional { yes, no, .. } => {
                 return self
@@ -1111,8 +1180,7 @@ impl Lower<'_> {
                     if matches!(op.as_str(), "+" | "-") && matches!(ungroup(inner).kind, Expression::Number(_)))
             };
             let left_literal = literal(left);
-            let right_literal = literal(right);
-            if left_literal || right_literal {
+            if left_literal || a.is_none() {
                 let (held, loan) =
                     self.hold_operator_operand(if left_literal { right } else { left }, ops)?;
                 let (a, b) = if left_literal {

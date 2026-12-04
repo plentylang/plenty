@@ -249,6 +249,36 @@ pub(super) fn unknown_associated(at: &Token) -> TypeRef {
     pattern
 }
 
+/// The names in an operator requirement belong to the protocol declaration.
+pub(super) fn operand_scope(
+    protocol: &Protocol,
+    actual: &Ty,
+    bound: &TypeRef,
+    aliases: &TypeAliases,
+) -> TypeAliases {
+    let mut scope = aliases.clone();
+    scope.insert(protocol.name.clone(), Some(actual.clone()));
+    for member in &protocol.associated {
+        scope.remove(&member.name);
+    }
+    for ((name, _), arg) in protocol.type_params.iter().zip(positional_arguments(bound)) {
+        scope.remove(name);
+        if let Ok(ty) = arg.resolve(aliases) {
+            scope.insert(name.clone(), Some(ty.unwrap_or(Ty::Unit)));
+        }
+    }
+    // Bindings guide selection. Only a selected signature contributes evidence,
+    // so an explicit equality cannot hide a contradictory implementation.
+    for arg in &bound.args {
+        if let Some(name) = arg.associated_binding()
+            && let Ok(ty) = arg.resolve(aliases)
+        {
+            scope.insert(name.to_owned(), Some(ty.unwrap_or(Ty::Unit)));
+        }
+    }
+    scope
+}
+
 /// Resolve each member using only visible method signatures. Ordinary
 /// protocol arguments are checked separately, once their values are known.
 #[allow(clippy::too_many_arguments)]
@@ -259,7 +289,7 @@ pub(super) fn project(
     templates: &HashMap<String, Arc<Function>>,
     aliases: &TypeAliases,
     access: &modules::AccessMap,
-    bound: &Token,
+    bound: &TypeRef,
     call: &Token,
 ) -> Result<Vec<Ty>> {
     let builtin = builtin_methods(actual);
@@ -278,32 +308,60 @@ pub(super) fn project(
         )));
     }
     let mut evidence = HashMap::default();
-    for requirement in &protocol.methods {
-        let name = &requirement.name;
-        let found = if let Some(owner) = owner {
-            let member =
-                required_member(methods, owner, actual, requirement, aliases, call, protocol)?;
-            modules::check_member_at(access, owner, &member, bound, call)?;
-            let key = crate::record::method(owner, &member);
-            if templates.contains_key(&key) {
+    let mut pending: Vec<_> = protocol.methods.iter().collect();
+    let mut scope = operand_scope(protocol, actual, bound, aliases);
+    loop {
+        let count = pending.len();
+        let mut deferred = Vec::new();
+        for requirement in pending {
+            let name = &requirement.name;
+            let found = if let Some(owner) = owner {
+                let member = if overloaded(methods, owner, name) {
+                    let Some(operand) = requirement
+                        .inputs
+                        .get(1)
+                        .and_then(|(_, t)| t.resolve(&scope).ok().flatten())
+                    else {
+                        deferred.push(requirement);
+                        continue;
+                    };
+                    implementation(methods, owner, name, || Some(operand), call)?
+                } else {
+                    name.as_str().into()
+                };
+                modules::check_member_at(access, owner, &member, &bound.at, call)?;
+                let key = crate::record::method(owner, &member);
+                if templates.contains_key(&key) {
+                    return Err(call.error(format!(
+                        "{actual} does not satisfy {}: method `{name}` must have a concrete signature",
+                        protocol.name
+                    )));
+                }
+                methods.get(&key)
+            } else {
+                builtin
+                    .as_ref()
+                    .and_then(|methods| methods.iter().find(|(n, _)| n == name).map(|(_, sig)| sig))
+            };
+            let Some(found) = found else {
                 return Err(call.error(format!(
-                    "{actual} does not satisfy {}: method `{name}` must have a concrete signature",
+                    "{actual} does not satisfy {}: missing method `{name}`",
                     protocol.name
                 )));
+            };
+            generics::infer_associated(protocol, requirement, found, &mut evidence, aliases, call)?;
+            for (name, value) in &evidence {
+                scope.insert(name.clone(), value.as_type().cloned());
             }
-            methods.get(&key)
-        } else {
-            builtin
-                .as_ref()
-                .and_then(|methods| methods.iter().find(|(n, _)| n == name).map(|(_, sig)| sig))
-        };
-        let Some(found) = found else {
-            return Err(call.error(format!(
-                "{actual} does not satisfy {}: missing method `{name}`",
-                protocol.name
-            )));
-        };
-        generics::infer_associated(protocol, requirement, found, &mut evidence, aliases, call)?;
+        }
+        if deferred.is_empty() {
+            break;
+        }
+        if deferred.len() == count {
+            let name = &deferred[0].name;
+            return Err(call.error(format!("ambiguous overload for `{actual}.{name}` in protocol requirement; specify the operand type")));
+        }
+        pending = deferred;
     }
     protocol.associated.iter().map(|member| {
         let ty = evidence.remove(&member.name).and_then(|a| a.as_type().cloned()).ok_or_else(|| {
@@ -350,6 +408,15 @@ pub(super) fn bind_associated(protocol: &mut Protocol, evidence: &[Ty]) -> Resul
     Ok(())
 }
 
+pub(super) fn overloaded(
+    methods: &HashMap<String, generics::Signature>,
+    owner: &str,
+    name: &str,
+) -> bool {
+    operators::overloadable(name)
+        && methods.contains_key(&crate::record::method(owner, &format!("{name}$1")))
+}
+
 /// Protocol slots specify the operand type exactly (including borrowing).
 /// Check the result and visibility of the selected implementation afterwards.
 pub(super) fn implementation<'a>(
@@ -359,9 +426,7 @@ pub(super) fn implementation<'a>(
     operand: impl FnOnce() -> Option<Ty>,
     at: &Token,
 ) -> Result<std::borrow::Cow<'a, str>> {
-    if operators::overloadable(name)
-        && methods.contains_key(&crate::record::method(owner, &format!("{name}$1")))
-    {
+    if overloaded(methods, owner, name) {
         let expected = operand().ok_or_else(|| at.error(format!("ambiguous overload for `{owner}.{name}` in protocol requirement; specify the operand type")))?;
         for member in operators::members(name) {
             let Some(sig) = methods.get(&crate::record::method(owner, &member)) else {

@@ -748,3 +748,73 @@ def main() -> ():
         "1 True True\nTrue False\n",
     );
 }
+
+#[test]
+fn context_dependent_operator_arguments_keep_the_selected_parameter_type() {
+    let source = r#"
+class V:
+    def __add__(self, xs: &list[i64]) -> i64:
+        len(xs)
+    def __sub__(self, x: Option[i64]) -> bool:
+        True
+def ident[T](x: T) -> T:
+    x
+def main() -> Result[(), IoError | AllocError]:
+    v = V()
+    print(v + []?, v.__add__([]?), ident(V()) + list()?, ident(V()) - Nothing)?
+    Ok(())
+"#;
+    expect(source, "0 0 0 True\n");
+    let overloaded = source.replace(
+        "    def __sub__",
+        "    def __add__(self, x: bool) -> i64:\n        42\n    def __sub__",
+    );
+    expect(&overloaded, "0 0 0 True\n");
+    let ambiguous = overloaded.replace("x: bool", "x: &list[str]");
+    for expr in ["v + []?", "v.__add__([]?)"] {
+        let case = ambiguous.replace(
+            "v + []?, v.__add__([]?), ident(V()) + list()?, ident(V()) - Nothing",
+            expr,
+        );
+        let err = support::check_source(&case).unwrap_err().to_string();
+        assert!(err.contains("ambiguous overload"), "{err}");
+    }
+}
+
+#[test]
+fn associated_operand_overloads_use_constraints_and_sibling_evidence() {
+    let source = r#"
+protocol P:
+    type Item
+    def __add__(self, value: Item) -> bool:
+        pass
+class V:
+    def __add__(self, value: bool) -> bool:
+        False
+    def __add__(self, value: i64) -> bool:
+        True
+def probe[T: P[Item = i64]](x: &T) -> bool:
+    x.__add__(1)
+def main() -> ():
+    print(probe(&V())).unwrap()
+"#;
+    expect(source, "True\n");
+    let ambiguous = source.replace("P[Item = i64]", "P");
+    let err = support::check_source(&ambiguous).unwrap_err().to_string();
+    assert!(err.contains("ambiguous overload"), "{err}");
+    let from_sibling = ambiguous
+        .replace("class V:", "    def sample(self) -> Item:\n        pass\nclass V:\n    def sample(self) -> i64:\n        1");
+    expect(&from_sibling, "True\n");
+    let inferred_return = from_sibling
+        .replace("protocol P:", "protocol P[Output]:")
+        .replace("value: Item) -> bool", "value: Item) -> Output")
+        .replace(
+            "probe[T: P](x: &T) -> bool",
+            "probe[R, T: P[R]](x: &T) -> R",
+        );
+    expect(&inferred_return, "True\n");
+    let from_projection = source
+        .replace("def probe[T: P[Item = i64]](x: &T)", "protocol Source:\n    type Number\n    def get(self) -> Number:\n        pass\nclass I:\n    def get(self) -> i64:\n        0\ndef probe[T: P[Item = S.Number], S: Source](x: &T, s: &S)")
+        .replace("probe(&V())", "probe(&V(), &I())");
+    expect(&from_projection, "True\n");
+}
