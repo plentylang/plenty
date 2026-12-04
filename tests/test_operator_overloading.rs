@@ -949,3 +949,60 @@ def main() -> ():
         assert!(err.contains("ambiguous overload"), "{err}");
     }
 }
+
+#[test]
+fn contextual_generic_operands_bind_named_arguments_and_defaults() {
+    expect(
+        r#"
+def empty[T](flag: bool = True, scale: i64 = 1) -> Option[T]:
+    Nothing
+class V:
+    def __add__(self, value: Option[i64]) -> bool:
+        True
+    def __add__(self, value: str) -> bool:
+        False
+def main() -> ():
+    v = V()
+    print(v + empty(), v + empty(False), v + empty(scale=2)).unwrap()
+    print(v.__add__(empty(scale=2, flag=False)), v + empty(False, scale=2)).unwrap()
+"#,
+        "True True True\nTrue True\n",
+    );
+}
+
+#[test]
+fn arithmetic_overload_selection_respects_the_numeric_operator() {
+    let float = "    def __add__(self, value: f64) -> bool:\n        True";
+    let int = "    def __add__(self, value: i64) -> bool:\n        False";
+    for hooks in [format!("{float}\n{int}"), format!("{int}\n{float}")] {
+        expect(
+            &format!(
+                r#"
+class V:
+{hooks}
+def main() -> ():
+    v = V()
+    print(v + (1 / 2), v.__add__(1 / 2), v + (1 // 2), v + (1 % 2)).unwrap()
+"#
+            ),
+            "True True False False\n",
+        );
+    }
+}
+
+#[test]
+fn integer_only_operators_select_a_contextual_integer_overload() {
+    expect(
+        r#"
+class V:
+    def __add__(self, value: f64) -> bool:
+        False
+    def __add__(self, value: i32) -> bool:
+        True
+def main() -> ():
+    v = V()
+    print(v + (7 // 2), v + (7 % 2)).unwrap()
+"#,
+        "True True\n",
+    );
+}

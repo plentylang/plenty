@@ -21,6 +21,68 @@ impl CallSite {
     }
 }
 
+pub(super) struct BoundArguments<'a> {
+    pub(super) bindings: Vec<(usize, &'a Expr)>,
+    supplied: Vec<bool>,
+}
+
+/// Bind supplied expressions in source order without evaluating them or
+/// creating a wrapper. Overload probes use the same rules as ordinary calls.
+pub(super) fn bind_arguments<'a>(
+    name: &str,
+    inputs: &[(String, TypeRef)],
+    defaults: &[Option<Expr>],
+    args: &'a [Expr],
+    at: &Token,
+    method: bool,
+) -> Result<BoundArguments<'a>> {
+    let mut supplied = vec![false; inputs.len()];
+    let mut bindings = Vec::with_capacity(args.len());
+    let mut saw_named = false;
+    for (position, argument) in args.iter().enumerate() {
+        let (index, value) = if let Expression::NamedArgument(label, value) = &argument.kind {
+            saw_named = true;
+            let index = inputs
+                .iter()
+                .position(|(parameter, _)| parameter == label)
+                .filter(|index| !method || *index != 0)
+                .ok_or_else(|| {
+                    argument
+                        .at
+                        .error(format!("unknown named argument `{label}` for `{name}`"))
+                })?;
+            (index, &**value)
+        } else {
+            if saw_named {
+                return Err(argument
+                    .at
+                    .error("positional arguments must precede named arguments"));
+            }
+            if position >= inputs.len() {
+                return Err(at.error(format!(
+                    "`{name}` expects at most {} arguments, got {}",
+                    inputs.len(),
+                    args.len()
+                )));
+            }
+            (position, argument)
+        };
+        if std::mem::replace(&mut supplied[index], true) {
+            return Err(argument.at.error(format!(
+                "duplicate argument: parameter `{}` is supplied more than once",
+                inputs[index].0
+            )));
+        }
+        bindings.push((index, value));
+    }
+    for (index, (parameter, _)) in inputs.iter().enumerate() {
+        if !supplied[index] && defaults.get(index).and_then(Option::as_ref).is_none() {
+            return Err(at.error(format!("missing argument `{parameter}` for `{name}`")));
+        }
+    }
+    Ok(BoundArguments { bindings, supplied })
+}
+
 impl Lower<'_> {
     /// A named affine wrapper must stay in its caller's storage: moving the
     /// whole wrapper first would lose both field-move and destructor checks.
@@ -290,52 +352,15 @@ impl Lower<'_> {
         {
             return Err(at.error("method defaults cannot be omitted in a protocol-constrained function; pass all arguments required by the protocol"));
         }
-        let mut supplied = vec![false; inputs.len()];
+        let bound = bind_arguments(name, &inputs, defaults, args, at, method)?;
         let mut positions = Vec::with_capacity(args.len());
         let mut values = Vec::with_capacity(args.len());
-        let mut saw_named = false;
-        for (position, argument) in args.iter().enumerate() {
-            let (index, value) = if let Expression::NamedArgument(label, value) = &argument.kind {
-                saw_named = true;
-                let index = inputs
-                    .iter()
-                    .position(|(parameter, _)| parameter == label)
-                    .filter(|index| !method || *index != 0)
-                    .ok_or_else(|| {
-                        argument
-                            .at
-                            .error(format!("unknown named argument `{label}` for `{name}`"))
-                    })?;
-                super::ide::named_argument(&argument.at, label, name, index);
-                (index, &**value)
-            } else {
-                if saw_named {
-                    return Err(argument
-                        .at
-                        .error("positional arguments must precede named arguments"));
-                }
-                if position >= inputs.len() {
-                    return Err(at.error(format!(
-                        "`{name}` expects at most {} arguments, got {}",
-                        inputs.len(),
-                        args.len()
-                    )));
-                }
-                (position, argument)
-            };
-            if std::mem::replace(&mut supplied[index], true) {
-                return Err(argument.at.error(format!(
-                    "duplicate argument: parameter `{}` is supplied more than once",
-                    inputs[index].0
-                )));
+        for (arg, (index, value)) in args.iter().zip(bound.bindings) {
+            if let Expression::NamedArgument(label, _) = &arg.kind {
+                super::ide::named_argument(&arg.at, label, name, index);
             }
             positions.push(index);
             values.push(value.clone());
-        }
-        for (index, (parameter, _)) in inputs.iter().enumerate() {
-            if !supplied[index] && defaults.get(index).and_then(Option::as_ref).is_none() {
-                return Err(at.error(format!("missing argument `{parameter}` for `{name}`")));
-            }
         }
         if positions.iter().copied().eq(0..inputs.len()) {
             return Ok(Some((name.to_owned(), values)));
@@ -355,7 +380,7 @@ impl Lower<'_> {
                 at: at.clone(),
                 kind: Expression::Name(parameter.clone()),
             };
-            if supplied[index] {
+            if bound.supplied[index] {
                 forwarded.push(value);
                 continue;
             }

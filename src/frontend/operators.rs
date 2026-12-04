@@ -20,6 +20,15 @@ fn binary(op: &str) -> Option<(&'static str, &'static str, &'static str)> {
     })
 }
 
+fn numeric_operand_type(op: &str, ty: &Ty) -> bool {
+    match op {
+        "+" | "-" | "*" => ty.is_numeric(),
+        "/" => ty.is_float(),
+        "//" | "%" => ty.is_int(),
+        _ => IntegerOp::binary(op).is_some() && ty.is_int(),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OperandMatch {
     None,
@@ -625,7 +634,7 @@ impl Lower<'_> {
                     Some(Ty::Bool)
                 } else if a == Ty::Str && b == Ty::Str && op == "+" {
                     Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
-                } else if a.is_numeric() && b.is_numeric() {
+                } else if a == b && numeric_operand_type(op, &a) {
                     Some(a)
                 } else {
                     None
@@ -874,8 +883,8 @@ impl Lower<'_> {
         }
         match &ungroup(operand).kind {
             Expression::Binary(op, left, right)
-                if expected.is_numeric()
-                    && matches!(op.as_str(), "+" | "-" | "*" | "/" | "//" | "%")
+                if IntegerOp::binary(op).is_none()
+                    && numeric_operand_type(op, expected)
                     && self.operator_output_hint(op, left, right).is_none() =>
             {
                 let left = self.operand_match(left, self.operator_hint(left).as_ref(), expected);
@@ -894,7 +903,7 @@ impl Lower<'_> {
                 } else {
                     OperandMatch::Exact
                 };
-                for (arg, input) in args.iter().zip(inputs) {
+                for (arg, input) in inputs {
                     rank = rank.min(self.operand_match(
                         arg,
                         self.operator_hint(arg).as_ref(),

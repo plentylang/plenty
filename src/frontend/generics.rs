@@ -1611,19 +1611,29 @@ impl Lower<'_> {
     /// Reuse generic call inference to check an operator candidate without
     /// specializing or evaluating the operand. Return whether the result
     /// context supplies a parameter that the arguments alone do not determine.
-    pub(super) fn contextual_call_inputs(
+    pub(super) fn contextual_call_inputs<'a>(
         &self,
         template: &Function,
-        args: &[Expr],
+        args: &'a [Expr],
         expected: &Ty,
         at: &Token,
-    ) -> Option<(Vec<Ty>, bool)> {
+    ) -> Option<(Vec<(&'a Expr, Ty)>, bool)> {
         let context = result_evidence(template, expected, false, self.aliases, at);
-        if context.is_empty() || template.inputs.len() != args.len() {
+        if context.is_empty() {
             return None;
         }
+        let bound = calls::bind_arguments(
+            &template.name,
+            &template.inputs,
+            &template.defaults,
+            args,
+            at,
+            false,
+        )
+        .ok()?;
         let mut inferred = HashMap::default();
-        for ((_, pattern), arg) in template.inputs.iter().zip(args) {
+        for &(index, arg) in &bound.bindings {
+            let pattern = &template.inputs[index].1;
             if let Some(mut ty) = self.operator_hint(arg) {
                 if let Some(mode @ ("&" | "&mut")) = pattern.name.as_deref()
                     && !matches!(ty, Ty::Ref(..))
@@ -1679,10 +1689,10 @@ impl Lower<'_> {
         if resolve(&template.output)? != *expected {
             return None;
         }
-        let inputs = template
-            .inputs
-            .iter()
-            .map(|(_, ty)| resolve(ty))
+        let inputs = bound
+            .bindings
+            .into_iter()
+            .map(|(index, arg)| Some((arg, resolve(&template.inputs[index].1)?)))
             .collect::<Option<_>>()?;
         Some((inputs, needs_context))
     }
