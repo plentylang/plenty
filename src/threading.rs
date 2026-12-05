@@ -35,11 +35,10 @@ impl Task {
     // second. The result starts at the next aligned slot; copied inputs follow
     // it. None of these addresses may escape their scope.
     pub fn argument_offset(&self, index: usize) -> usize {
-        16 + self.output.slot_bytes()
-            + self.inputs[..index]
-                .iter()
-                .map(Ty::slot_bytes)
-                .sum::<usize>()
+        Self::frame_bytes(&self.inputs[..index], &self.output)
+    }
+    pub fn frame_bytes(inputs: &[Ty], output: &Ty) -> usize {
+        16 + output.slot_bytes() + inputs.iter().map(Ty::slot_bytes).sum::<usize>()
     }
     pub fn bytes(&self) -> usize {
         self.argument_offset(self.inputs.len())
@@ -70,6 +69,8 @@ pub enum ThreadOp {
     Dispatch(Arc<Task>, Ty, bool),
     /// Acquire the stage for one synchronous std.actor context operation.
     StageAccess(Ty),
+    /// Reserve an actor heap together with its concrete callback storage.
+    Admit,
     /// std.actor: pop an owned value without releasing it; its actor heap is
     /// discarded as a whole.
     Forget(Ty),
@@ -190,6 +191,7 @@ fn check_with_exports(
                 ThreadOp::Run(_)
                     | ThreadOp::Dispatch(..)
                     | ThreadOp::StageAccess(_)
+                    | ThreadOp::Admit
                     | ThreadOp::Forget(_)
             ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );

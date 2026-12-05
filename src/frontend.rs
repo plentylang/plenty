@@ -758,6 +758,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_heap"
                 | "__actor_turn"
                 | "__actor_bound"
+                | "__actor_frame_bytes"
+                | "__actor_admit"
                 | "__actor_access"
                 | "__actor_run"
                 | "__actor_forget"
@@ -2906,6 +2908,8 @@ impl Lower<'_> {
                     | "__actor_forget"
                     | "__actor_turn"
                     | "__actor_bound"
+                    | "__actor_frame_bytes"
+                    | "__actor_admit"
                     | "__actor_access"
             ) && !self.names.contains_key(name)
                 && !self.sigs.contains_key(name)
@@ -2922,6 +2926,20 @@ impl Lower<'_> {
                 }
                 return (match name.as_str() {
                     "__actor_forget" => self.actor_forget(args, &e.at, ops),
+                    "__actor_frame_bytes" => self.actor_frame_bytes(args, &e.at, ops),
+                    "__actor_admit" => {
+                        let [limit, size] = args.as_slice() else {
+                            return Err(e
+                                .at
+                                .error("expected a heap limit and a callback frame size"));
+                        };
+                        for arg in [limit, size] {
+                            let ty = self.value(arg, ops)?;
+                            self.same(Some(ty), Some(Ty::I64), &arg.at)?;
+                        }
+                        ops.push(Op::Thread(ThreadOp::Admit));
+                        Ok(Some(Ty::I64))
+                    }
                     "__actor_access" => self.actor_access(args, &e.at, ops),
                     _ => self.actor_run(name, args, &e.at, ops),
                 })

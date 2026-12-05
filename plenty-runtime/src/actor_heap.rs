@@ -53,7 +53,7 @@ const SWITCH: i64 = 6;
 const PREPARE: i64 = 7;
 /// The kind of the last trap `plenty_actor_run` contained on this thread.
 const TRAP_KIND: i64 = 8;
-const ADMIT_STACK: i64 = 9;
+const COUNTER_SCOPE: i64 = 9;
 const PARKED: i64 = 10;
 const END_ACCESS: i64 = 11;
 const STACK_RESERVED: i64 = 12;
@@ -120,7 +120,7 @@ mod native {
     /// Native `CREATE` failures.
     pub(super) const BAD_LIMIT: i64 = -1;
     const TABLE_FULL: i64 = -2;
-    const RESERVE_FAILED: i64 = -3;
+    pub(super) const RESERVE_FAILED: i64 = -3;
 
     /// Virtual bytes reserved per heap; also the largest limit.
     pub(super) const SLOT_BYTES: usize = 1 << 26;
@@ -1178,11 +1178,7 @@ mod native {
             #[cfg(not(target_env = "gnu"))]
             STACK_RESERVED => 0,
             #[cfg(target_env = "gnu")]
-            ADMIT_STACK => i64::from(activation::admit(argument)),
-            #[cfg(target_env = "gnu")]
             PARKED => i64::from(activation::parked(argument)),
-            #[cfg(not(target_env = "gnu"))]
-            ADMIT_STACK => 1,
             #[cfg(not(target_env = "gnu"))]
             PARKED => 0,
             PREPARE => prepare(),
@@ -1502,7 +1498,7 @@ mod native {
         match op {
             CREATE | PREPARE => UNSUPPORTED,
             USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND | STACK_RESERVED => 0,
-            PARKED | ADMIT_STACK => 0,
+            PARKED => 0,
             DISCARD | USED | SWITCH => -1,
             _ => -1,
         }
@@ -1605,9 +1601,34 @@ pub unsafe extern "C" fn plenty_actor_bound(
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_checkpoint() {}
 
+/// Admit all storage before the stage publishes an actor address.
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_admit(limit: i64, _frame_bytes: usize) -> i64 {
+    let heap = native::operate(CREATE, limit);
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if heap >= 0 && !native::activation::admit(heap, _frame_bytes) {
+        native::operate(DISCARD, heap);
+        return native::RESERVE_FAILED;
+    }
+    heap
+}
+
 /// Heap operations for `std.actor`; see the constants above.
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_heap(op: i64, argument: i64) -> i64 {
+    if op == COUNTER_SCOPE {
+        // Counters can be copied into messages and retained after stage drop.
+        // Never reuse a scope, even when two stages reuse the same heap slots.
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        return NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .unwrap_or(0);
+    }
     if op == END_ACCESS {
         STAGE.with(|slot| {
             let mut loan = slot.get();

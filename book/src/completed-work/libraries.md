@@ -843,6 +843,9 @@ actor has a guarded stack, and each handler owns its node and context while
 suspended. Mail waits for the active handler to return. A deadline or
 cancellation can return control to the caller, which can run the stage again
 or discard suspended handlers under the [stage shutdown contract](../design/stdlib/actor.md#actors-and-stages).
+Admission reserves the full callback frame before publishing the actor. A
+declined deferred restart resolves incoming requests, and stage-owned counters
+preserve HTTP completion counts through forced drain (issues #1057–#1059).
 The [native probe](../proposals/actor-budget-scheduling/evidence.md) records
 the experiment that preceded compiler and stage integration.
 

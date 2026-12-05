@@ -230,6 +230,9 @@ continue to follow the configured restart policy.
 | `Context.stop()` | Stops the running actor after this handler returns |
 | `Context.stop_actor(to)` | As `Stage.stop_actor` |
 | `Context.spawn(tag, limit: Positive[i64])` | `Result[Address, StartError]`: reserves a child slot, heap and mailbox now; the parent's `spawn` hook builds the child after the handler returns |
+| `Stage.add_counter(initial=0u64)` | Returns `Result[StageCounter, AllocError]`. The stage owns the counter until the stage is dropped. |
+| `Context.increment(counter)` | Increments the counter up to `u64.MAX`. Returns `False` for a counter from another stage. |
+| `Stage.counter_value(counter)` | Returns `Option[u64]`. A published count is readable between runs, including when its writer is suspended or after shutdown. A counter from another stage returns `Nothing`. |
 | `Context.restart(child, limit, &window)` | `bool`: restarts the child when it fails or traps, at most `limit` times per `window`; see [Restart](#restart) |
 | `Context.after(&delay, tag)`, `every(&period, tag)` | `Result[Timer, TimerError]`: delivers `Mail.Timer` once after `delay`, or every `period` |
 | `Context.cancel(timer)` | `bool`: no `Mail.Timer` for it follows; `False` when it has already ended |
@@ -489,7 +492,9 @@ the running actor when it fails or traps. Restart is opt-in per child; `limit`
 The parent receives no mail for a restart. At most `limit` restarts happen per
 `window`, counted from the first restart in the window. After that, or when
 the hook returns `Nothing` or no heap can be reserved, the child stops and the
-parent receives `Down` with its exit. When the hook fails or traps, the parent
+parent receives `Down` with its exit. Requests accepted while reconstruction
+was deferred receive `Gone` if the replacement stops before answering.
+When the hook fails or traps, the parent
 ends as for any hook error, and the child's exit is counted in `Stats.lost`.
 
 Restart suits service actors that the hook can rebuild from the tag. An actor
@@ -549,10 +554,10 @@ return `Allocation` when it does not fit; see
 `heap_bytes_committed()` the pages made writable; discarding a heap returns
 both. At most 1024 heaps are live per process.
 
-Admission also reserves a fixed 1 MiB stack per actor, with a guard page at
-either end and space for control records. Larger callback argument and result
-frames can require a separate mapping. Stack reservation can fail with
-`StartError.Heaps`. `stack_bytes_reserved()` measures these virtual mappings
+Admission reserves the callback argument and result frame together with a
+fixed 1 MiB stack, a guard page at either end of the stack and its control
+record. If reservation fails, the start returns `StartError.Heaps` before
+running the handler or publishing a child address. `stack_bytes_reserved()` measures these virtual mappings
 separately from the actor heap limit. Physical memory use depends on the
 pages touched. Discarding an actor releases its mappings.
 

@@ -17,7 +17,7 @@ const op_live: i64 = 5
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
-const op_admit_stack: i64 = 9
+const op_counter_scope: i64 = 9
 const op_parked: i64 = 10
 const op_end_access: i64 = 11
 const op_stack_reserved: i64 = 12
@@ -41,6 +41,12 @@ pub class Address:
 
     pub def key(self) -> u64:
         self._key
+
+# Index of an application counter in the stage that allocated it.
+@copy
+pub class StageCounter:
+    _scope: i64
+    _index: i64
 
 def address(slot: i64, generation: u32) -> Address:
     Address((u64(generation) << 32u64) | u64(slot))
@@ -334,13 +340,6 @@ class Clock:
     # A request whose receiver stopped: `Reply.Gone` instead of `TimedOut`.
     gone: bool
 
-def create_heap(limit: i64) -> i64:
-    heap = __actor_heap(op_create, limit)
-    if heap >= 0 and __actor_heap(op_admit_stack, heap) == 0:
-        __actor_heap(op_discard, heap)
-        return -3
-    heap
-
 def clock_now() -> u64:
     monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
 
@@ -354,6 +353,18 @@ pub class Context[M, E]:
     # The running actor's address.
     pub def address(self) -> Address:
         self._identity
+
+    # Increments a stage-local counter, saturating at u64.MAX.
+    pub def increment(self: &mut Context[M, E], counter: StageCounter) -> bool:
+        state = __actor_access(&mut self._witness)
+        valid = counter._scope == state._counter_scope and counter._index < len(state._counters)
+        if valid:
+            value = state._counters[counter._index]
+            if value < u64.MAX:
+                unchecked:
+                    state._counters[counter._index] = value + 1u64
+        __actor_heap(op_end_access, 0)
+        valid
 
     # Stops the running actor after this handler returns.
     pub def stop(self: &mut Context[M, E]) -> ():
@@ -487,6 +498,7 @@ class StageState[M, E]:
     _queued: list[bool]
     _selector: Selector
     _mailbox: i64
+    _frame_bytes: i64
     _self: u64
     _stopping: bool
     # A spawn hook is running; it cannot request more spawns.
@@ -495,6 +507,8 @@ class StageState[M, E]:
     _spawn_tags: list[i64]
     _spawn_count: i64
     _stats: Stats
+    _counter_scope: i64
+    _counters: list[u64]
     _clocks: list[Clock]
     # Free records, linked through `owner_next`.
     _clock_free: i64
@@ -968,7 +982,7 @@ class StageState[M, E]:
     def reserve(self: &mut StageState[M, E], limit: i64) -> Result[i64, StartError]:
         if len(self._free) == 0:
             return Err(StartError.Capacity)
-        heap = create_heap(limit)
+        heap = __actor_admit(limit, self._frame_bytes)
         if heap == unsupported:
             return Err(StartError.Unsupported)
         if heap < 0:
@@ -1058,14 +1072,16 @@ pub class Stage[N, M, E]:
     pub def start(self: &mut Stage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Stage.start: limit is above max_heap_limit")
+        self._context._frame_bytes = __actor_frame_bytes(run_turn[N, M, E])
         index = self._context.reserve(limit.get())?
         self._nodes[index] = Some(node)
         # A reserved free slot bounds live actors by stage capacity.
         unchecked:
             self._live += 1
         self._context._stats.started = count_event(self._context._stats.started)
+        identity = address(index, self._context._boxes[index].generation)
         self.begin(index)
-        Ok(address(index, self._context._boxes[index].generation))
+        Ok(identity)
 
     # Copies `message` into the receiver's heap and queues it.
     pub def send(self: &mut Stage[N, M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
@@ -1107,6 +1123,21 @@ pub class Stage[N, M, E]:
 
     pub def stats(self) -> Stats:
         self._context._stats
+
+    # Stage-owned observations remain readable across suspension and shutdown.
+    pub def add_counter(self: &mut Stage[N, M, E], initial: u64 = 0u64) -> Result[StageCounter, AllocError]:
+        if self._context._counter_scope == 0:
+            self._context._counter_scope = __actor_heap(op_counter_scope, 0)
+            if self._context._counter_scope == 0:
+                return Err(AllocError.CapacityOverflow)
+        index = len(self._context._counters)
+        self._context._counters.append(initial)?
+        Ok(StageCounter(self._context._counter_scope, index))
+
+    pub def counter_value(self, counter: StageCounter) -> Option[u64]:
+        if counter._scope != self._context._counter_scope or counter._index >= len(self._context._counters):
+            return Nothing
+        Some(self._context._counters[counter._index])
 
     # A shared observation between runs. The stage cannot run or retire an
     # actor while this borrow is live, so its heap remains valid.
@@ -1463,12 +1494,10 @@ pub class Stage[N, M, E]:
         for position in range(start, stop):
             self.release(self._context._spawn_slots[position])
 
-    # Frees a slot that never held a started actor.
+    # Drain this incarnation while its heap is still live, then free the slot.
     def release(self: &mut Stage[N, M, E], index: i64) -> ():
         self.clear(index)
-        # The spawn hook may have started timers or requests for the child.
         self.drop_clocks(index)
-        __actor_heap(op_discard, self._context._boxes[index].heap)
         self.free(index)
 
     # Drops a stopped node with its heap current, so a trap in a destructor
@@ -1531,11 +1560,11 @@ pub class Stage[N, M, E]:
     # parent, discards the heap and frees the slot.
     def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
         self.cancel_restarts(index)
-        self.clear(index)
-        self.drop_clocks(index)
         if self.may_restart(index, &exit):
-            fresh = create_heap(self._context._boxes[index].limit)
+            fresh = __actor_admit(self._context._boxes[index].limit, self._context._frame_bytes)
             if fresh >= 0:
+                self.clear(index)
+                self.drop_clocks(index)
                 __actor_heap(op_discard, self._context._boxes[index].heap)
                 self.orphan(index)
                 box = &mut self._context._boxes[index]
@@ -1599,8 +1628,7 @@ pub class Stage[N, M, E]:
                 # would receive this exit.
                 drop(exit)
                 self._context._stats.lost = count_event(self._context._stats.lost)
-                __actor_heap(op_discard, self._context._boxes[index].heap)
-                self.free(index)
+                self.release(index)
                 # Retiring a live actor, once.
                 unchecked:
                     self._live -= 1
@@ -1609,8 +1637,9 @@ pub class Stage[N, M, E]:
         self.retire_final(index, exit)
 
     def retire_final(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
+        self.clear(index)
+        self.drop_clocks(index)
         self.notify(index, exit)
-        __actor_heap(op_discard, self._context._boxes[index].heap)
         self.free(index)
         # Retiring a live actor, once.
         unchecked:
@@ -1716,6 +1745,7 @@ pub class Stage[N, M, E]:
             self.bury(zombie)
 
     def free(self: &mut Stage[N, M, E], index: i64) -> ():
+        __actor_heap(op_discard, self._context._boxes[index].heap)
         zombie = self._context._boxes[index].zombie
         box = &mut self._context._boxes[index]
         match next_generation(box.generation):
@@ -1771,7 +1801,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector) -> Result[
     queued: list[bool] = [False for _ in range(capacity)]?
     spawn_slots: list[i64] = [0 for _ in range(max_spawns)]?
     spawn_tags: list[i64] = [0 for _ in range(max_spawns)]?
-    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0)
+    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0, 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0, []?, []?, -1, []?, 0)
     Ok(Stage[N, M, E](nodes, context, 0))
 
 # A handler's result. `__actor_run` reports a trap through an error type

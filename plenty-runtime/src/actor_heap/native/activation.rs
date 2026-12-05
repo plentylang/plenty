@@ -48,8 +48,8 @@ struct Activation {
     heap: i64,
     status: i64,
     entry: Option<Entry>,
-    storage: *mut u8,
-    storage_size: usize,
+    header_bytes: usize,
+    frame_bytes: usize,
 }
 
 struct Dispatch {
@@ -61,22 +61,19 @@ thread_local! {
     static ACTIVE: Cell<*mut Activation> = const { Cell::new(ptr::null_mut()) };
 }
 
-fn header_bytes() -> usize {
-    let page = PAGE_BYTES.load(Ordering::Relaxed);
-    size_of::<Activation>().next_multiple_of(page)
-}
-
 pub(in crate::actor_heap) fn stack_bounds() -> Option<(usize, usize)> {
     let actor = ACTIVE.with(Cell::get);
     if actor.is_null() {
         return None;
     }
-    let low = actor as usize + header_bytes() + PAGE_BYTES.load(Ordering::Relaxed);
+    // SAFETY: ACTIVE is initialized before dispatch and cleared before retirement.
+    let low =
+        actor as usize + unsafe { (*actor).header_bytes } + PAGE_BYTES.load(Ordering::Relaxed);
     Some((low, low + STACK_BYTES))
 }
 
-fn mapping_bytes() -> usize {
-    header_bytes() + 2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
+fn mapping_bytes(header: usize) -> usize {
+    header + 2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
 }
 
 pub(super) fn reserved(base: *mut libc::c_void) -> i64 {
@@ -84,15 +81,7 @@ pub(super) fn reserved(base: *mut libc::c_void) -> i64 {
         return 0;
     }
     // SAFETY: the owner thread queries only live actor records.
-    unsafe {
-        let actor = base.cast::<Activation>();
-        let extra = if (*actor).storage == inline_storage(actor) {
-            0
-        } else {
-            (*actor).storage_size
-        };
-        (mapping_bytes() + extra.next_multiple_of(PAGE_BYTES.load(Ordering::Relaxed))) as i64
-    }
+    unsafe { mapping_bytes((*base.cast::<Activation>()).header_bytes) as i64 }
 }
 
 fn inline_storage(actor: *mut Activation) -> *mut u8 {
@@ -101,7 +90,10 @@ fn inline_storage(actor: *mut Activation) -> *mut u8 {
         .wrapping_add(size_of::<Activation>().next_multiple_of(16))
 }
 
-pub(super) fn admit(heap: i64) -> bool {
+pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize) -> bool {
+    if !(1..=SLOT_BYTES).contains(&frame_bytes) {
+        return false;
+    }
     let Some(index) = live(heap) else {
         return false;
     };
@@ -113,7 +105,9 @@ pub(super) fn admit(heap: i64) -> bool {
         if !slot.is_null() {
             return true;
         }
-        let bytes = mapping_bytes();
+        let header =
+            (size_of::<Activation>().next_multiple_of(16) + frame_bytes).next_multiple_of(page);
+        let bytes = mapping_bytes(header);
         let base = libc::mmap(
             ptr::null_mut(),
             bytes,
@@ -125,8 +119,8 @@ pub(super) fn admit(heap: i64) -> bool {
         if base == libc::MAP_FAILED {
             return false;
         }
-        let stack = base.byte_add(header_bytes() + page);
-        if libc::mprotect(base, header_bytes(), libc::PROT_READ | libc::PROT_WRITE) != 0
+        let stack = base.byte_add(header + page);
+        if libc::mprotect(base, header, libc::PROT_READ | libc::PROT_WRITE) != 0
             || libc::mprotect(stack, STACK_BYTES, libc::PROT_READ | libc::PROT_WRITE) != 0
         {
             libc::munmap(base, bytes);
@@ -134,8 +128,8 @@ pub(super) fn admit(heap: i64) -> bool {
         }
         let actor = base.cast::<Activation>();
         (*actor).heap = heap;
-        (*actor).storage = inline_storage(actor);
-        (*actor).storage_size = header_bytes() - size_of::<Activation>().next_multiple_of(16);
+        (*actor).header_bytes = header;
+        (*actor).frame_bytes = frame_bytes;
         *slot = actor.cast();
     }
     true
@@ -168,51 +162,19 @@ pub(super) unsafe fn release(base: *mut libc::c_void) {
     // stack. No released record can be entered again.
     unsafe {
         let actor = base.cast::<Activation>();
-        if (*actor).storage != inline_storage(actor) {
-            libc::munmap((*actor).storage.cast(), (*actor).storage_size);
-        }
-        libc::munmap(base, mapping_bytes());
+        libc::munmap(base, mapping_bytes((*actor).header_bytes));
     }
 }
 
-/// Storage for one monomorphized, owned adapter. The caller initializes it
-/// in place before first entry. Inline payload slots can be self-referential.
+/// Return the adapter storage reserved for this concrete stage at admission.
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_frame(heap: i64, size: usize) -> *mut u8 {
     let actor = record(heap);
-    let refused = || {
-        LAST_TRAP.with(|trap| trap.set(TrapKind::Memory as i64));
-        ptr::null_mut()
-    };
-    if actor.is_null() || size == 0 {
-        return refused();
+    // SAFETY: the stage owns the live record throughout the dispatch.
+    if actor.is_null() || unsafe { (*actor).frame_bytes } != size {
+        crate::fail("actor callback layout differs from its admitted frame");
     }
-    // SAFETY: scheduler-side, single owner. A parked frame cannot be resized.
-    unsafe {
-        if size <= (*actor).storage_size {
-            return (*actor).storage;
-        }
-        if (*actor).parked || size > SLOT_BYTES {
-            return refused();
-        }
-        let frame = libc::mmap(
-            ptr::null_mut(),
-            size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        if frame == libc::MAP_FAILED {
-            return refused();
-        }
-        if (*actor).storage != inline_storage(actor) {
-            libc::munmap((*actor).storage.cast(), (*actor).storage_size);
-        }
-        (*actor).storage = frame.cast();
-        (*actor).storage_size = size;
-        frame.cast()
-    }
+    inline_storage(actor)
 }
 
 unsafe fn to_scheduler(actor: *mut Activation) {
@@ -236,7 +198,7 @@ extern "C" fn enter() {
     // existing recovery frame is below the handler on this same stack.
     unsafe {
         let entry = (*actor).entry.unwrap();
-        (*actor).status = plenty_actor_run((*actor).heap, (*actor).storage, entry);
+        (*actor).status = plenty_actor_run((*actor).heap, inline_storage(actor), entry);
         (*actor).parked = false;
         to_scheduler(actor);
         libc::abort();
@@ -266,10 +228,6 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
     // SAFETY: only this thread manipulates the context, in its final mmap
     // location. No borrowed caller frame is saved into the activation's input.
     unsafe {
-        if (*actor).storage.is_null() {
-            LAST_TRAP.with(|trap| trap.set(TrapKind::Memory as i64));
-            return TrapKind::Memory as i64;
-        }
         if !(*actor).parked {
             if libc::getcontext(&raw mut (*actor).context) != 0 {
                 LAST_TRAP.with(|trap| trap.set(TrapKind::Other as i64));
@@ -277,7 +235,7 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
             }
             (*actor).entry = Some(entry);
             (*actor).context.uc_stack.ss_sp = actor
-                .byte_add(header_bytes() + PAGE_BYTES.load(Ordering::Relaxed))
+                .byte_add((*actor).header_bytes + PAGE_BYTES.load(Ordering::Relaxed))
                 .cast();
             (*actor).context.uc_stack.ss_size = STACK_BYTES;
             (*actor).context.uc_stack.ss_flags = 0;

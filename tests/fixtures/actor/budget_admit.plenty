@@ -1,0 +1,32 @@
+from std.actor import Address, Context, Mail, StartError, heaps_live, stack_bytes_reserved, stage
+
+pub class Large:
+    pub data: array[i64, 6000]
+
+    pub def started(self: &mut Large, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.data[0] == 0:
+            return Ok(())
+        before = stack_bytes_reserved()
+        ctx.spawn(1, 65536).unwrap()
+        print("child frame reserved", stack_bytes_reserved() == before.wrapping_mul(2)).unwrap()
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Large, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Large], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut actors = stage[Large, i64, AllocError](2, 1, 1).unwrap()
+    match actors.start(Large(array[i64, 6000].filled(1)), 65536):
+        case Err(StartError.Heaps):
+            print("refused", actors.stats().started, actors.stats().trapped, heaps_live(), stack_bytes_reserved()).unwrap()
+        case _:
+            print("unexpected admission").unwrap()
+    stopped = actors.start(Large(array[i64, 6000].filled(1)), 65536).unwrap()
+    current = actors.start(Large(array[i64, 6000].filled(0)), 65536).unwrap()
+    print("fresh", current.key() != stopped.key(), actors.heap_used(stopped).is_none()).unwrap()
+    actors.shutdown()
+    print("closed", actors.live(), stack_bytes_reserved()).unwrap()

@@ -1122,7 +1122,7 @@ fn actor_http_acknowledgements_retry_a_full_mailbox() {
     let output = support::assert_success(output);
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "pending 1\nacknowledged 16\nretried True\nlost 0\nheaps 0\nheap_bytes 0\n"
+        "pending 1\nacknowledged 16\nretried True\nlost 0\nparked True\npublished 18446744073709551615 1\nforeign increment False\nunchanged 0\nforeign True\nheaps 0\nheap_bytes 0\n"
     );
 }
 
@@ -1158,7 +1158,7 @@ fn actor_http_server_arithmetic_representation_boundaries() {
     for optimize in [false, true] {
         assert_eq!(
             arithmetic_probe(&source, optimize),
-            "1 18446744073709551615 18446744073709551615\n16777215 16777216 16777216 16777216 16777216\n0 448 9223372036854775743 0"
+            "16777215 16777216 16777216 16777216 16777216\n0 448 9223372036854775743 0"
         );
     }
 }

@@ -50,10 +50,10 @@ The trap boundary stays on the actor's stack across turns. Arguments and
 results have stable storage independent of the scheduler's dispatch frame.
 The scheduler uses libc contexts on the heap owner's thread.
 
-Admission reserves a 1 MiB stack with inaccessible guard pages and a control
-record. The adapter uses space in that record or a separate, bounded mapping
-for larger frames. `stack_bytes_reserved()` accounts for those virtual
-reservations. Heap accounting remains separate. Stack overflow is process-fatal.
+Admission sizes the adapter from the concrete turn signature. A single
+reservation holds its argument and result frame, the control record and a
+1 MiB stack with inaccessible guard pages. `stack_bytes_reserved()`
+accounts for that virtual storage. Heap accounting remains separate. Stack overflow is process-fatal.
 
 Deadline expiry or cancellation leaves a suspended activation available for
 another call to `Stage.run`. `Stage.shutdown` instead abandons the activation,

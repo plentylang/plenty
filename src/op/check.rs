@@ -408,6 +408,12 @@ fn step(
                     return Err("invalid scoped thread cleanup".into());
                 }
             }
+            crate::threading::ThreadOp::Admit => {
+                if stack.pop() != Some(Ty::I64) || stack.pop() != Some(Ty::I64) {
+                    return Err("invalid actor admission arguments".into());
+                }
+                stack.push(Ty::I64);
+            }
             crate::threading::ThreadOp::StageAccess(state) => {
                 if stack.pop()
                     != Some(Ty::Ref(

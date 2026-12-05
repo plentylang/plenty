@@ -256,6 +256,12 @@ impl Lowerer<'_, '_> {
             ThreadOp::Dispatch(task, state, retained) => {
                 self.lower_run_in(task, Some((state, *retained)))?
             }
+            ThreadOp::Admit => {
+                let (size, _) = self.pop_typed(Ty::I64)?;
+                let (limit, _) = self.pop_typed(Ty::I64)?;
+                let heap = self.actor_native("plenty_actor_admit", &[limit, size])?;
+                self.stack.push((heap, Ty::I64));
+            }
             ThreadOp::StageAccess(state) => {
                 let input = Ty::Ref(Arc::new(crate::sum::option(state.clone())), true);
                 self.pop_typed(input)?;
@@ -320,16 +326,9 @@ impl Lowerer<'_, '_> {
         let retained = scope.is_some_and(|(_, retained)| retained) && RETAINED_STACKS;
         let storage;
         let ready = self.bcx.create_block();
-        let failed = retained.then(|| self.bcx.create_block());
-        let outcome = self.bcx.create_block();
-        self.bcx.append_block_param(outcome, types::I64);
-        if let Some(failed) = failed {
+        if retained {
             let bytes = self.bcx.ins().iconst(PTR_TY, task.bytes() as i64);
             storage = self.actor_native("plenty_actor_frame", &[heap, bytes])?;
-            let allocated = self.bcx.create_block();
-            self.bcx.ins().brif(storage, allocated, &[], failed, &[]);
-            self.bcx.switch_to_block(allocated);
-            self.bcx.seal_block(allocated);
             let parked = self.actor_native("plenty_actor_parked", &[heap])?;
             let initialize = self.bcx.create_block();
             let resume = self.bcx.create_block();
@@ -374,16 +373,6 @@ impl Lowerer<'_, '_> {
             }
             None => self.actor_native("plenty_actor_run", &[heap, storage, callback])?,
         };
-        self.bcx.ins().jump(outcome, &[status.into()]);
-        if let Some(failed) = failed {
-            self.bcx.switch_to_block(failed);
-            self.bcx.seal_block(failed);
-            let failure = self.bcx.ins().iconst(types::I64, 1);
-            self.bcx.ins().jump(outcome, &[failure.into()]);
-        }
-        self.bcx.switch_to_block(outcome);
-        self.bcx.seal_block(outcome);
-        let status = self.bcx.block_params(outcome)[0];
         let ok = self.bcx.create_block();
         let trapped = self.bcx.create_block();
         let done = self.bcx.create_block();

@@ -126,6 +126,8 @@ admitted construction attempts. `requests` counts completed responses,
 `rejected` counts admission refusals, and `protocol_errors` counts reported
 parse failures. These observation-only counters saturate at `u64.MAX`;
 completion credit, admission and shutdown still progress normally at that limit.
+The stage owns the counters, so forced drain includes events admission already
+counted even if the acceptor is suspended when the deadline expires.
 A selector or setup failure returns `Err` instead of a report.
 
 A connection submits one completion at a time and waits for admission to

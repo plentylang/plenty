@@ -27,6 +27,10 @@ fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
             "parked True True True\npeer 2\ndrop 2\ntimed out\ncancelled\ndrop 3\nreleased 0 0 0\nreused True\ndrop 4\n",
         ),
         (
+            include_str!("fixtures/actor/budget_rebuild.plenty"),
+            "gone 0\ngone 1\ngone 2\ngone 3\nlive 0\n",
+        ),
+        (
             include_str!("fixtures/actor/budget_supervision.plenty"),
             "construct 1\nparent begins\nlocked result 10000\nchild begins\nchild traps 6000\nparent resumes 100042 0\nconstruct 2\nchild stopped\ncounts 1 1 0\n",
         ),
@@ -59,6 +63,62 @@ fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
             );
         }
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_reserves_large_callback_frames_before_admission() {
+    let (dir, executable) = support::build_file(include_str!("fixtures/actor/budget_admit.plenty"));
+    let shim = dir.path().join("admission.c");
+    let library = dir.path().join("admission.so");
+    // Refuse the first large activation reservation only. The 64 GiB heap
+    // arena, ordinary stacks, and subsequent retries remain available.
+    std::fs::write(
+        &shim,
+        r#"
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <errno.h>
+void *mmap(void *p, size_t n, int prot, int flags, int fd, off_t off) {
+    static int refused = 0;
+    size_t normal_stack = 1048576 + 3 * sysconf(_SC_PAGESIZE);
+    if (!refused && prot == PROT_NONE && n > normal_stack && n < 2097152) {
+        refused = 1;
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    return (void *)syscall(SYS_mmap, p, n, prot, flags, fd, off);
+}
+"#,
+    )
+    .unwrap();
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC"])
+        .arg(&shim)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let output = Command::new(executable)
+        .env("LD_PRELOAD", library)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "refused 0 0 0 0\nchild frame reserved True\nfresh True True\nclosed 0 0\n"
+    );
 }
 
 /// Three children of one supervisor: one exhausts its heap, one replies with
@@ -347,6 +407,8 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_turn(0, main)",
         "__actor_bound(0, main)",
         "__actor_access(0)",
+        "__actor_admit(1, 1)",
+        "__actor_frame_bytes(main)",
     ] {
         let name = call.split('(').next().unwrap();
         let error = support::check_file_error(&format!("def main() -> ():\n    x = {call}\n"));

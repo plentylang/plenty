@@ -593,6 +593,24 @@ impl Lower<'_> {
         Ok(Some(task.run_result()))
     }
 
+    pub(super) fn actor_frame_bytes(
+        &mut self,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let [worker] = args else {
+            return Err(at.error("expected an actor turn function"));
+        };
+        let Ty::Callable(sig) = self.value(worker, ops)? else {
+            return Err(at.error("expected an actor turn function"));
+        };
+        ops.push(Op::Drop);
+        let bytes = Task::frame_bytes(&sig.inputs, sig.output.as_ref().unwrap_or(&Ty::Unit));
+        ops.push(Op::PushInt(Value::I64(bytes as i64)));
+        Ok(Some(Ty::I64))
+    }
+
     pub(super) fn actor_access(
         &mut self,
         args: &[Expr],
