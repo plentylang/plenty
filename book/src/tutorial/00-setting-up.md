@@ -1,14 +1,18 @@
 # Setting up
 
-Install Plenty once, then use the `plenty` command throughout this tutorial.
-You do not need Rust, Cargo, or a copy of the compiler's source repository.
+You’ll install Plenty in two steps with the manager.
+
+- Install `plenty-manager`, the tool that downloads and updates the Plenty compiler.
+- Use `plenty-manager` to download and install the stable Plenty compiler.
 
 ## Install with plenty-manager
 
 **Linux x86_64 (glibc 2.28 or later) and Apple Silicon macOS** use the same shell installer.
 
 ```sh
-curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/plentylang/plenty-manager/releases/latest/download/install.sh | sh
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+  https://github.com/plentylang/plenty-manager/releases/latest/download/install.sh \
+  | sh
 ```
 
 On **Windows x64**, download and run [plenty-manager-init.exe](https://github.com/plentylang/plenty-manager/releases/latest/download/plenty-manager-init.exe).
@@ -41,7 +45,23 @@ On macOS, install the Xcode Command Line Tools with `xcode-select --install`.
 On Windows, install the Visual Studio Build Tools with **Desktop development
 with C++** and the Windows SDK, then use an x64 Developer Command Prompt.
 
+Once setup is complete, continue to [Your first program](01-first-program/index.md).
+
+## Optional editor and coding agent setup
+
+Follow the [Neovim setup guide](../design/toolchain/01-building/neovim.md) to
+connect your editor to the Plenty language server. Hover over a variable to see
+its type, or enable [inlay hints](../design/toolchain/01-building/neovim.md#inferred-type-hints)
+to display inferred types such as `: i64` alongside your code.
+
+If you use a coding agent, the `plenty` skill gives it language guidance and
+reference examples. Run `plenty --version` and choose the matching skill release.
+See the [skill installation guide](https://github.com/plentylang/skills#install)
+for the Claude Code plugin or project setup for Codex and other agents.
+
 ## Manual compiler installation
+
+Only do this if the previous setup with `plenty-manager` doesn't work for you.
 
 Use an archive on ARM64 Linux or to install manually on any supported system.
 For a source checkout, [build locally](../development/workflow.md#build-a-complete-local-installation)
@@ -50,8 +70,10 @@ optional engines and their licenses and metadata.
 
 ### Check your system
 
-Linux archives require glibc 2.28 or later. Alpine and other musl systems are
-unsupported. Install your distribution’s [linker packages](../design/toolchain/01-building/installing.md#requirements).
+Linux archives require glibc 2.28 or later, which most glibc-based distributions
+already provide. Debian 10, for example, shipped glibc 2.28 in 2019.
+Alpine and other musl systems are unsupported. Install your distribution’s
+[linker packages](../design/toolchain/01-building/installing.md#requirements).
 On macOS or Windows, follow the README in the
 [experimental archive](../design/toolchain/01-building/installing.md#experimental-macos-and-windows-downloads).
 

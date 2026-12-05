@@ -17,13 +17,8 @@ def main() -> Result[(), IoError]:
 60
 ```
 
-To see inferred types without writing annotations, enable your editor's
-[inlay hints](../../design/toolchain/01-building/neovim.md#inferred-type-hints).
-For example, the Plenty language server can show `: i64` after `price`,
-`quantity`, and `total`. These labels are only displayed in the editor; they
-are not added to your source file. Hover also shows a binding's type.
-
-Bindings are immutable by default:
+Bindings are immutable by default. In the example below we assign a value to
+`score`, but then if we try to assign a new value it complains:
 
 ```plenty-error
 def main() -> ():
@@ -51,8 +46,24 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 
 A mutable binding keeps its original type. `score: i64` states the type
 explicitly; without the annotation, this integer literal also infers `i64`.
+`score += 5` adds to the current score.
 
-`score += 5` adds to the current score. Numeric values also support `-=`, `*=`,
-`/=`, `//=`, and `%=`. Use `//=` for integer division and `/=` for float division;
-`%=` requires integers. These updates require an existing writable destination
-and keep its type. Strings and collections use their explicit operations.
+`score += 5` can overflow if the result is too large to fit in an `i64`.
+Because `score` is mutable, the compiler treats the addition as potentially
+fallible even here. `main` declares `OverflowError[i64]` so it can return that
+error. If you leave it out, the compiler points to the addition.
+
+```plenty-error
+def main() -> Result[(), IoError]:
+    mut score: i64 = 10
+    score += 5
+    print(score)?
+    Ok(())
+```
+
+```error
+arithmetic can fail with OverflowError[i64], which is not included in this function's return type
+```
+
+Numeric values also support `-=`, `*=`, `/=`, `//=`, and `%=`. Use `//=` for
+integer division and `/=` for float division; `%=` requires integers.

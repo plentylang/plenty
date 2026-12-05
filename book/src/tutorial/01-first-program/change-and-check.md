@@ -1,4 +1,4 @@
-# Change and check a program
+# Check a program and compile a binary executable
 
 Change the greeting or calculation, then run the file again. Each run starts
 a fresh process.
@@ -7,7 +7,7 @@ Use `plenty --check hello.plenty` to check syntax and types without
 running the program. A check needs no linker. A run or native compilation needs
 a `cc`-compatible linker driver installed.
 
-To keep an executable:
+To create an executable binary:
 
 ```sh
 plenty --compile hello.plenty -o /tmp/hello-plenty
@@ -22,12 +22,10 @@ plenty --compile hello.plenty --dist dist/hello
 ./dist/hello/hello
 ```
 
-Choose a destination that does not already exist. This greeting needs only the
-executable. Applications reaching optional native engines also get the exact
-libraries and packaged notices they need, without development-machine lookup
-paths. This is not a static or cross-platform build; see
-[application distributions](../../design/toolchain/01-building/distributions.md)
-for engine setup and platform requirements.
+Choose a destination that does not already exist. Applications that require
+optional native engines, such as those used by `std.dataframe` and `std.linalg`,
+also get the exact libraries and packaged notices they need, without
+development-machine lookup paths.
 
 Parse and type errors prevent execution. A runtime error can happen after
 earlier effects, such as printing. Use `--check` when you want feedback

@@ -1,6 +1,7 @@
 # Values, functions, and control flow
 
-Name values, write typed functions, and choose or repeat work:
+Learn how to name values, work with numbers and text, and write functions.
+You’ll also use `if` statements and loops to control how your code runs.
 
 1. [Name values](name-values.md)
 2. [Choose numeric types](numeric-types.md)
@@ -17,4 +18,4 @@ Name values, write typed functions, and choose or repeat work:
 12. [Repeat while a condition holds](while-loops.md)
 13. [Give types descriptive names](type-aliases.md)
 
-Next: [Absence and failure](../03-absence/index.md).
+Skip to: [Absence and failure](../03-absence/index.md).

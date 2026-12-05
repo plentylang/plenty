@@ -21,6 +21,6 @@ Choose an optional path to suit your program.
 - [Concurrency and parallelism](11-concurrency/index.md) for coordinating workers, stopping work, and bounding waits.
 - [C libraries](12-c-libraries/index.md) for foreign calls, resources, and exports. This path is independent of concurrency.
 
-Look up contracts and limits in the [Reference](../design/index.md), or browse
-[supplementary examples](../design/examples/index.md) for collection methods,
-text operations, and advanced file usage.
+Detailed docs are in the [Reference](../design/index.md) which includes the
+[Standard Library](../design/stdlib/index.md), or browse
+[supplementary examples](../design/examples/index.md).

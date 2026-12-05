@@ -18,22 +18,6 @@ I wanted a language that was easy to learn, read, and write, produced fast,
 reliable programs, and shipped enough libraries for most everyday work.
 The name comes from that idea of a programmer’s “land of plenty.”
 
-## Goals
-
-- **Predictable memory use.** The compiler checks ownership and borrowing.
-  Resources have deterministic cleanup without a garbage collector, and
-  allocating operations can report failure without exceptions.
-- **Static interfaces.** Classes and tagged enums have fixed declarations.
-  Generics and protocols let types share behavior without inheritance or
-  dynamic attributes.
-- **Fast builds and execution.** Plenty aims to compile large projects quickly.
-  Cranelift generates native code, with SIMD and parallel operations for
-  workloads that benefit from them.
-- **C interoperability.** Plenty can call C and export code to C. Interface
-  files describe the lifetimes of foreign resources.
-- **Dependency management.** A broad standard library covers common tasks.
-  Packages can declare Git dependencies without a central registry.
-
 ## Getting Started
 
 Start with [Setting up](tutorial/00-setting-up.md), then
@@ -43,9 +27,3 @@ Start with [Setting up](tutorial/00-setting-up.md), then
 
 `cargo test --test integration test_tutorial::` checks tutorial examples
 against their published output or expected diagnostics.
-
-## Build this book
-
-```sh
-mdbook serve book --open
-```

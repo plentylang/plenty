@@ -8,7 +8,7 @@
     - [Setting up](tutorial/00-setting-up.md)
     - [1. Your first program](tutorial/01-first-program/index.md)
         - [Run a program](tutorial/01-first-program/run-a-program.md)
-        - [Change and check a program](tutorial/01-first-program/change-and-check.md)
+        - [Check a program and compile a binary executable](tutorial/01-first-program/change-and-check.md)
     - [2. Values, functions, and control flow](tutorial/02-values/index.md)
         - [Name values](tutorial/02-values/name-values.md)
         - [Choose the width of an integer](tutorial/02-values/numeric-types.md)

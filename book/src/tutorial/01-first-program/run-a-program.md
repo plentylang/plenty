@@ -14,7 +14,7 @@ Hello, Plenty!
 42
 ```
 
-In the directory where you saved the file, run:
+In your shell, in the directory where you saved the file, run:
 
 ```sh
 plenty hello.plenty
@@ -22,11 +22,8 @@ plenty hello.plenty
 
 A run compiles your file to a native executable and then runs it. If your shell
 cannot find `plenty`, follow [Setting up](../00-setting-up.md) first.
-
-Plenty caches compiled code automatically. On supported Linux toolchains,
-unchanged runs also reuse the linked executable, so they do not link again.
-See the [compile cache](../../design/toolchain/02-architecture/cache.md#single-file-executables)
-for invalidation and toolchain limits. The program still runs each time.
+Plenty [caches compiled code](../../design/toolchain/02-architecture/cache.md#single-file-executables)
+automatically so new runs will skip compiling if nothing changed.
 
 On Unix, you can put `#!/usr/bin/env plenty` before the first line, then run:
 
@@ -35,18 +32,18 @@ chmod +x hello.plenty
 ./hello.plenty
 ```
 
-This uses the same automatic caches as `plenty hello.plenty`.
+Execution begins at the `main` function. Indentation controls block scope.
 
-Execution begins at `main`. Indentation groups its statements; use four spaces.
-`print` prints one value followed by a newline. Put executable statements inside
-functions.
+The example at the top of the page with `def main` was a complete runnable
+program as you saw. Most of the code examples in this documentation are like
+that. I recommend copying and running them yourself, and modifying them to
+explore the language in more depth.
 
-Printing can fail. The `?` after each call continues when printing succeeds and
-returns an output error when it fails. `6 * 7` cannot fail: the compiler knows
-both values, so the signature lists no arithmetic error.
-[Calculate with numbers](../02-values/numeric-operations.md) covers arithmetic
-that can overflow. `Ok(())` reports that the program finished successfully. Keep this pattern for printing;
-[Absence and failure](../03-absence/index.md) explains how to handle errors.
+## The `print` statement
 
-Each example is a complete program. Run it in a new file, along with any
-labelled companion modules shown on its page.
+You’ll use `print` often. It’s a quick way to see what values your program is
+working with while you debug it.
+
+Printing can fail. If Plenty can’t write the output, `print` returns an
+`IoError`. The `?` after each call returns that error from `main` if printing
+fails. See [Absence and failure](../03-absence/index.md) for how to handle errors.

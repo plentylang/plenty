@@ -282,11 +282,15 @@ An arithmetic failure returns `Err` immediately; otherwise explicitly return
 `Ok` with the successful value.
 
 ```plenty
-def average(total: u8, count: u8) -> Result[u8, OverflowError[u8] | ZeroDivisionError]:
+def average(total: u8, count: u8) -> Result[
+    u8, OverflowError[u8] | ZeroDivisionError
+]:
     rounded = total + count // 2
     Ok(rounded // count)
 
-def main() -> Result[(), OverflowError[u8] | ZeroDivisionError | IoError]:
+def main() -> Result[
+    (), OverflowError[u8] | ZeroDivisionError | IoError
+]:
     print(average(200, 4)?)?
     print(average(250, 20).is_err())?
     print(average(250, 0).is_err())?
@@ -301,8 +305,8 @@ True
 
 The error type lists what the function's operators can produce:
 `OverflowError[u8]` for `+` on `u8`, and `ZeroDivisionError` for `//`.
-Unsigned `//` cannot overflow, so it adds only `ZeroDivisionError`. `?` passes
-either error to the caller, as with `try_from`. An `OverflowError` holds the
+Unsigned `//` cannot overflow, so it adds only `ZeroDivisionError`. At the call
+site, `average(...)?` passes either error along. An `OverflowError` holds the
 wrapped result in its `wrapped` field: `250 + 10` on a `u8` wraps to 4.
 [Keep several error types](../03-absence/anonymous-sums.md) shows how to
 handle each error instead of passing it on.
@@ -312,6 +316,12 @@ The signature still tells callers which errors they must handle, without
 exception handling or stack unwinding. Calls such as `try_from` keep their
 explicit `Result` handling. See the
 [arithmetic contract rationale](../../design/language/03-types/numbers.md#function-arithmetic-contracts).
+
+Most operations that can fail return a `Result`. Use `?` to get the value
+inside `Ok` or return early from the function with `Err`. **However**, an
+arithmetic operator produces a plain number on success. If it fails, Plenty
+returns `Err` from the enclosing function automatically, so the operator needs
+no `?`.
 
 For local recovery from arithmetic errors, use `checked:`. Its final expression becomes the
 successful value of the block's `Result`; no explicit `Ok` is needed there:
@@ -336,7 +346,11 @@ def main() -> Result[(), IoError]:
 
 Every named function and closure keeps its own declared error contract,
 including when defined inside `checked:`. Calls returning `Result` still
-need explicit handling.
+need explicit handling. The benefit of using `checked:` is that you can clean up
+and simplify your function signature, especially when you know there are clear
+and obvious ways to handle a certain error, such as coercing that failure into a
+different value or choosing a different local branch. Note also that `checked:`
+catches arithmetic errors too.
 
 Use `unchecked:` only where you can show the arithmetic cannot fail. It
 yields an ordinary value, not a `Result`. A failure inside it terminates the
@@ -425,7 +439,9 @@ the resulting value to repeated divisions. A plain integer accepts that divisor
 directly; the compiler omits its zero check.
 
 ```plenty
-def per_group(total: i64, groups: NonZero[i64]) -> Result[i64, OverflowError[i64]]:
+def per_group(total: i64, groups: NonZero[i64]) -> Result[
+    i64, OverflowError[i64]
+]:
     Ok(total // groups)
 
 def main() -> Result[(), IoError | RangeError | OverflowError[i64]]:

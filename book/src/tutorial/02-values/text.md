@@ -29,9 +29,6 @@ counts once; this is not a count of visible grapheme clusters. `byte_len()`
 gives the size of the UTF-8 encoding instead, which is what a file, a buffer,
 or a size limit measures.
 
-Strings are immutable. A `mut` binding allows replacing a string, rather than
-editing its bytes.
-
 Compare strings in Unicode scalar order, inspect ASCII characters, or convert
 a single character to its code point:
 
@@ -65,3 +62,18 @@ STRASSE
 rejects surrogates and values outside Unicode. Both return `Result` and allocate
 nothing. Case conversion and splitting return fallible, independently owned
 results. The ASCII predicates return false for empty or non-ASCII text.
+
+## The `str` type and memory management behaviour
+
+Like Python strings, Plenty strings are immutable and easy to pass around.
+Declaring `mut x: str` lets you rebind `x` to another string. The UTF-8 bytes
+of the original string stay immutable.
+
+Assigning or passing a heap-backed `str` by value shares its bytes through
+reference counting. Both owners can keep using the same text. Tiny strings
+fit inline, and literals use static storage.
+
+Use `&x` (type `&str`) to lend the whole string to a function without adding
+another owner. To read just part of a string, `&x[start:stop]` gives you a
+borrowed slice (`&strview`) without copying the bytes. See
+[Passing, assigning, and copying text](../../design/facilities/01-builtins/text.md#passing-assigning-and-copying-text).
