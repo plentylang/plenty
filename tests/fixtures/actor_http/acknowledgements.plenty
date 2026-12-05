@@ -9,14 +9,27 @@ def ack_count(acceptor: &Acceptor[i64]) -> i64:
 
 pub class AckProbe:
     pending: Option[Acceptor[i64]]
+    counters: AdmissionCounters
     target: Option[Address]
     messages: i64
 
     pub def started(self: &mut AckProbe, context: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        if self.messages == -2:
+            print("foreign increment", context.increment(self.counters.requests)).unwrap()
+            context.stop()
+            return Ok(())
+        if self.messages == -1:
+            listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+            mut acceptor = Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=self.counters, acknowledgements=Nothing, resuming=False)
+            acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Completed), context)?
+            acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Completed), context)?
+            acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Rejected), context)?
+            while True:
+                pass
         match self.target:
             case Some(target):
                 listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
-                self.pending = Some(Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, requests=0u64, rejected=0u64, protocol_errors=0u64, acknowledgements=Some([target].unwrap()), resuming=False))
+                self.pending = Some(Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=self.counters, acknowledgements=Some([target].unwrap()), resuming=False))
                 # No scheduling occurs inside this callback: all 16 slots are
                 # occupied before the actual acceptor tries to acknowledge.
                 for _ in range(16):
@@ -56,13 +69,33 @@ pub class AckProbe:
                 pass
         Ok(())
 
-def main() -> ():
+def ack_retry() -> ():
     mut actors = std.actor.stage[AckProbe, Notice[i64], ServerError](2, 16, 1).unwrap()
-    target = actors.start(AckProbe(Nothing, Nothing, 0), 1048576).unwrap()
-    drop(actors.start(AckProbe(Nothing, Some(target), 0), 1048576).unwrap())
+    counters = admission_counters(&mut actors).unwrap()
+    target = actors.start(AckProbe(Nothing, counters, Nothing, 0), 1048576).unwrap()
+    drop(actors.start(AckProbe(Nothing, counters, Some(target), 0), 1048576).unwrap())
     actors.run(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()
     print("retried", actors.stats().full > 0).unwrap()
     print("lost", actors.stats().lost).unwrap()
+    drop(actors)
+    print("heaps", std.actor.heaps_live()).unwrap()
+    print("heap_bytes", std.actor.heap_bytes_used()).unwrap()
+
+def parked_counters() -> ():
+    mut actors = std.actor.stage[AckProbe, Notice[i64], ServerError](1, 1, 1).unwrap()
+    counters = admission_counters(&mut actors).unwrap()
+    mut overflow = counters
+    overflow.requests = actors.add_counter(u64.MAX - 1u64).unwrap()
+    busy = actors.start(AckProbe(Nothing, overflow, Nothing, -1), 1048576).unwrap()
+    print("parked", actors.node(busy).is_none()).unwrap()
+    actors.shutdown()
+    report = overflow.report(&actors)
+    print("published", report.requests, report.protocol_errors).unwrap()
+    mut other = std.actor.stage[AckProbe, Notice[i64], ServerError](1, 1, 1).unwrap()
+    own = other.add_counter().unwrap()
+    other.start(AckProbe(Nothing, counters, Nothing, -2), 1048576).unwrap()
+    print("unchanged", other.counter_value(own).unwrap()).unwrap()
+    print("foreign", other.counter_value(counters.requests).is_none()).unwrap()
     drop(actors)
     print("heaps", std.actor.heaps_live()).unwrap()
     print("heap_bytes", std.actor.heap_bytes_used()).unwrap()

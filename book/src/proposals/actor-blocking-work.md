@@ -13,8 +13,9 @@ database driver or file operation without stopping unrelated connections.
 The callback submits work, returns to the stage, and later receives a completion
 event. Waiting occupies a worker thread, not the stage thread.
 
-Today [actor callbacks](../design/stdlib/actor.md#actors-and-stages) run to
-completion on one thread. Ordinary thread creation inside a callback traps;
+[Actor callbacks](../design/stdlib/actor.md#actors-and-stages) share one
+thread. A blocked native call prevents peers from reaching their next turn.
+Ordinary thread creation inside a callback traps;
 scoped threads also join before scope exit. Actor nodes cannot retain ordinary
 thread, channel, executor or shared-state handles. Wrapping `spawn` or a future
 in a Plenty class cannot bridge these constraints safely. The existing

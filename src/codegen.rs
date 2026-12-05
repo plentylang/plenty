@@ -68,6 +68,7 @@ use cranelift_object::ObjectModule;
 use crate::cache::{Cache, Lookup, ProgramKey};
 use crate::frontend::Sources;
 use crate::op::ProviderEffects;
+mod actor_budget;
 mod atomic;
 mod bounded_division;
 mod box_release;
@@ -949,8 +950,7 @@ fn object_module(
         out.root_traps(hook);
     }
     runtime.standard_calls = user_fns.values().any(|f| f.standard_library);
-    let threads =
-        threads::declare_adapters(&ops, workers, &mut out.module, &mut runtime.thread_adapters)?;
+    let threads = threads::declare_adapters(&ops, workers, &mut out.module, &mut runtime)?;
     let executors =
         executors::declare_adapters(&ops, workers, &mut out.module, &mut runtime.thread_adapters)?;
     let sorts =
@@ -1337,6 +1337,7 @@ pub(crate) fn level_isa(
 /// them all up-front so each call site is just `module.declare_func_in_func`
 /// plus an `ins().call`.
 struct Runtime {
+    actor_budgets: bool,
     serial_stack_budgets: std::sync::Arc<std::sync::Mutex<HashMap<(FuncId, FuncId), DataId>>>,
     serial_stack_ready: FuncId,
     standard_calls: bool,
@@ -1554,6 +1555,7 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         Ok(module.declare_function(name, Linkage::Import, &sig)?)
     }
     Ok(Runtime {
+        actor_budgets: false,
         serial_stack_budgets: Default::default(),
         serial_stack_ready: helper(
             module,
@@ -2519,6 +2521,9 @@ fn build_user_function_at(
         lower.seal_joins();
         lower.finish_portable_simd();
         bcx.finalize(crate::codegen::FRONTEND);
+    }
+    if runtime.actor_budgets {
+        actor_budget::instrument(&mut func, &mut module)?;
     }
     if !out.define(decl.id, func, module) {
         return build_user_function_at(

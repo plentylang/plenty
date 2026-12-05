@@ -1,0 +1,69 @@
+from std.actor import Address, Context, Mail, Reply, heaps_live, stage
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub enum Job:
+    Run
+    Crash
+    Ask(Address)
+    Payload(list[i64])
+
+def work(count: i64, value: u64) -> u64:
+    if count == 0:
+        return value
+    work(count.wrapping_sub(1), value.wrapping_add(1u64))
+
+pub class Node:
+    pub role: i64
+    pub mode: i64
+    pub child: Option[Address]
+    pub observer: Option[Address]
+    pub rebuilt: bool
+
+    pub def started(self: &mut Node, ctx: &mut Context[Job, AllocError]) -> Result[(), AllocError]:
+        if self.role == 1:
+            child = match self.mode >= 2:
+                case True:
+                    ctx.spawn_isolated(2, 65536).unwrap()
+                case False:
+                    ctx.spawn(2, 65536).unwrap()
+            self.child = Some(child)
+            ctx.restart(child, 1, &seconds(10))
+            ctx.send(ctx.address(), Job.Run).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[Job, AllocError], ctx: &mut Context[Job, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(Job.Run):
+                ctx.send(self.child.unwrap(), Job.Crash).unwrap()
+                self.rebuilt = work(100000, 0u64) == 100000u64
+            case Mail.Message(Job.Crash):
+                ctx.send(self.observer.unwrap(), Job.Ask(ctx.address())).unwrap()
+                return Err(AllocError.CapacityOverflow)
+            case Mail.Message(Job.Ask(child)):
+                ctx.request(child, Job.Payload([1, 2, 3]?), &seconds(60)).unwrap()
+            case Mail.Reply(_, Reply.Gone):
+                print("gone", self.mode).unwrap()
+                ctx.stop()
+            case Mail.Down(_, _, _):
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Job, AllocError]) -> Result[Option[Node], AllocError]:
+        if self.rebuilt:
+            if self.mode == 1 or self.mode == 3:
+                return Err(AllocError.CapacityOverflow)
+            return Ok(Nothing)
+        Ok(Some(Node(tag, self.mode, Nothing, self.observer, False)))
+
+def main() -> ():
+    mut actors = stage[Node, Job, AllocError](3, 3, 1).unwrap()
+    actors.add_timers(1).unwrap()
+    token = CancellationToken().unwrap()
+    for mode in range(4):
+        observer = actors.start(Node(0, mode, Nothing, Nothing, False), 65536).unwrap()
+        actors.start(Node(1, mode, Nothing, Some(observer), False), 65536).unwrap()
+        actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &token).unwrap()
+    print("live", heaps_live()).unwrap()

@@ -119,11 +119,13 @@ unsafe extern "C" fn on_fault(signal: i32, info: *const Info, context: *const c_
         // `guarded`, so its base is the top of the stack that code runs on.
         if fault && sigaltstack(null(), stack.as_mut_ptr()) == 0 {
             let stack = stack.assume_init();
+            let top =
+                crate::actor_heap::stack_bounds().map_or(stack.ss_sp as usize, |(_, high)| high);
             if stack.ss_flags & SS_ONSTACK != 0
                 && exhausted(
                     (*info).si_addr() as usize,
                     signal_context::fault_stack_pointer(context, (*info).si_addr() as usize),
-                    stack.ss_sp as usize,
+                    top,
                     signal_context::instruction_fault(context, (*info).si_addr() as usize),
                 )
             {

@@ -1,0 +1,64 @@
+from std.actor import Address, Context, Mail, heaps_live, stage
+from std.sync import CancellationToken, Mutex
+from std.time import deadline_after, monotonic_now, seconds
+
+def count_down(count: i64, value: u64) -> u64:
+    if count == 0:
+        return value
+    count_down(count.wrapping_sub(1), value.wrapping_add(1u64))
+
+def slow_value() -> Generator[u64]:
+    yield count_down(100000, 42u64)
+
+pub class Runner:
+    pub tag: i64
+    pub child: Option[Address]
+    pub builds: i64
+
+    pub def started(self: &mut Runner, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.tag == 0:
+            child = context.spawn(1, 65536).unwrap()
+            self.child = Some(child)
+            context.restart(child, 1, &seconds(10))
+            context.send(context.address(), 10).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(10):
+                context.send(self.child.unwrap(), 20).unwrap()
+                print("parent begins").unwrap()
+                lock = Mutex(10000)
+                with lock.lock() as held:
+                    print("locked result", count_down(*held, 0u64)).unwrap()
+                for value in slow_value():
+                    print("parent resumes", value, context.address().key()).unwrap()
+                self.builds = 2
+            case Mail.Message(20):
+                print("child begins").unwrap()
+                print("child traps", count_down(6000, 0u64)).unwrap()
+                missing: Option[i64] = Nothing
+                missing.unwrap()
+            case Mail.Message(30):
+                context.stop()
+            case Mail.Down(_, _, _):
+                print("child stopped").unwrap()
+                context.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        print("construct", self.builds).unwrap()
+        if self.builds == 2:
+            context.send(child, 30).unwrap()
+        Ok(Some(Runner(tag, Nothing, 0)))
+
+def main() -> ():
+    mut actors = stage[Runner, i64, AllocError](2, 2, 1).unwrap()
+    actors.start(Runner(0, Nothing, 1), 65536).unwrap()
+    token = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+    actors.run(&deadline, &token).unwrap()
+    stats = actors.stats()
+    print("counts", stats.trapped, stats.restarted, heaps_live()).unwrap()

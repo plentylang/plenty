@@ -1,0 +1,55 @@
+from std.actor import Address, Context, Mail, heaps_live, stack_bytes_reserved, stage
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now
+
+pub class Runner:
+    pub tag: i64
+
+    def __del__(self) -> ():
+        print("drop", self.tag).unwrap()
+
+    pub def started(self: &mut Runner, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.tag == 1:
+            child = context.spawn(7, 65536).unwrap()
+            context.send(child, 42).unwrap()
+            while True:
+                pass
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        print("peer", self.tag).unwrap()
+        context.stop()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        print("spawn hook").unwrap()
+        Ok(Some(Runner(tag)))
+
+def main() -> ():
+    mut actors = stage[Runner, i64, AllocError](4, 2, 1).unwrap()
+    busy = actors.start(Runner(1), 65536).unwrap()
+    peer = actors.start(Runner(2), 65536).unwrap()
+    idle = actors.start(Runner(3), 65536).unwrap()
+    print("parked", actors.node(busy).is_none(), actors.heap_used(busy).is_some(), stack_bytes_reserved() > 0).unwrap()
+    actors.send(peer, 1).unwrap()
+    token = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
+    match actors.run(&deadline, &token):
+        case Err(WaitError.TimedOut):
+            print("timed out").unwrap()
+        case _:
+            print("unexpected run outcome").unwrap()
+    token.cancel()
+    later = deadline_after(&monotonic_now(), &milliseconds(5000)).unwrap()
+    match actors.run(&later, &token):
+        case Err(WaitError.Cancelled):
+            print("cancelled").unwrap()
+        case _:
+            print("unexpected cancellation outcome").unwrap()
+    actors.shutdown()
+    actors.shutdown()
+    print("released", actors.live(), heaps_live(), stack_bytes_reserved()).unwrap()
+    fresh = actors.start(Runner(4), 65536).unwrap()
+    print("reused", fresh.key() != busy.key()).unwrap()
+    actors.shutdown()

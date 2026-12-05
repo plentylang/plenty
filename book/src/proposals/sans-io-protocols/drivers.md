@@ -108,7 +108,8 @@ continuation scheduling so one connection does not fill its own mailbox with
 redundant wakeups. Timer/admission failure is a reported failure, not permission
 to drop a required wake.
 
-Handlers run to completion. The actor driver must not call blocking DNS, HTTP,
+An actor handles one event at a time, even when it yields CPU time to peers.
+The actor driver must not call blocking DNS, HTTP,
 database, entropy acquisition or user callbacks with unspecified blocking
 behavior from its protocol advancement path. Use existing nonblocking facilities
 or an explicitly supported external-service integration; do not assume the

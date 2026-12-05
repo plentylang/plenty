@@ -29,6 +29,10 @@ pub class App:
             response.send_text(200, &text)?
         elif path == "/count":
             response.send_text(200, &f"{self.calls}"?)?
+        elif path == "/spin":
+            print("spinning").unwrap()
+            while True:
+                pass
         elif path == "/trap":
             missing: Option[i64] = Nothing
             missing.unwrap()

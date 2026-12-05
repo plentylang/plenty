@@ -96,7 +96,9 @@ before request `End` abandons the unread body and uses bounded lingering close.
 For reusable ordinary request/response traffic, finish reading the request
 before starting the response.
 
-The server bounds decoder advancement per actor turn. A handler must likewise
-bound its own work; actor heap isolation does not impose a CPU-time budget.
+The server bounds decoder advancement per callback. Actor checkpoints let
+other connections run during a long Plenty loop. This connection receives
+its next event only after the current callback returns. Keep event handlers
+bounded so that reads, writes and timers on the same connection can advance.
 Direct `101` upgrades and the worker server's `Exchange`-based WebSocket/SSE
 adapters are not supported by this interface.

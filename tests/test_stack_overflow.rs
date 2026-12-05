@@ -125,6 +125,25 @@ fn every_thread_reports_exhaustion(
     assert_reported(&output);
 }
 
+/// Retained stacks have their own bounds and one guard below the stack.
+#[cfg(all(
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_guard_reports_overflow_after_resuming() {
+    let source = include_str!("fixtures/actor/budget.plenty");
+    for depth in [DEPTH.to_owned(), wide_depth()] {
+        let source = source
+            .replace("def burn(", &format!("{depth}\ndef burn("))
+            .replace(
+                "value = burn(context.address().key(), count)",
+                "value = depth(count).unwrap()",
+            );
+        assert_reported(&run(&source, None));
+    }
+}
+
 /// A frame wider than a page must still fault inside the stack: it probes each
 /// page, so it cannot step over a worker's one-page guard.
 #[rstest]

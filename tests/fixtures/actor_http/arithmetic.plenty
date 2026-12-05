@@ -5,9 +5,6 @@ def main() -> Result[(), BytesError | IoError | AllocError]:
     mut filled = response(512)?
     filled._output.resize(512, 0u8)?
     print("__test_begin_no_allocations__")?
-    a = diagnostic_next(0u64)
-    b = diagnostic_next(18446744073709551614u64)
-    c = diagnostic_next(u64.MAX)
     d = lingering_after(16777215, 0)
     e = lingering_after(16777215, 1)
     f = lingering_after(16777215, 2)
@@ -21,7 +18,6 @@ def main() -> Result[(), BytesError | IoError | AllocError]:
     # full queue yields zero space rather than a negative public result.
     full = filled.space()
     print("__test_end_no_allocations__")?
-    print(a, b, c)?
     print(d, e, f, g, h)?
     print(empty, room, huge, full)?
     Ok(())

@@ -18,7 +18,7 @@ Both HTTP servers remain supported, with different execution contracts.
 |---|---|---|
 | Ordinary handlers | Sequential `Exchange` operations, shared handler | Complete bounded `Request`, mutable handler per connection |
 | Streaming | Sequential reads and writes on workers | Events, partial writes and explicit resumable state |
-| Scheduling | Bounded worker pool; idle heads wait off workers | One nonblocking stage; callbacks run to completion |
+| Scheduling | Bounded worker pool; idle heads wait off workers | One stage thread shares CPU time between connections at actor checkpoints |
 | Contained failures | Returned errors; runtime traps end the process | Returned errors, handler traps and actor heap exhaustion |
 | Existing helpers | Router, uploads, files, WebSockets and SSE | HTTP framing and response primitives; application dispatch |
 
@@ -126,6 +126,8 @@ admitted construction attempts. `requests` counts completed responses,
 `rejected` counts admission refusals, and `protocol_errors` counts reported
 parse failures. These observation-only counters saturate at `u64.MAX`;
 completion credit, admission and shutdown still progress normally at that limit.
+The stage owns the counters, so forced drain includes events admission already
+counted even if the acceptor is suspended when the deadline expires.
 A selector or setup failure returns `Err` instead of a report.
 
 A connection submits one completion at a time and waits for admission to
@@ -154,8 +156,12 @@ outside the stage to turn process signals into cancellation.
 
 ## Reliability boundary
 
-Callbacks and destructors are not preempted. Blocking I/O or an infinite loop
-can stall the whole stage, including its shutdown checks. Stack overflow and
+A CPU loop in an ordinary Plenty request handler yields to other connections
+at [actor budget checkpoints](actor.md#actors-and-stages). The handler still
+owns its connection until it returns. Blocking I/O, synchronous destructors
+and foreign calls can stall the entire stage, including forced drain. At the
+end of drain, shutdown discards suspended handlers under the same cleanup
+limits as a contained trap. Stack overflow and
 internal runtime panics remain process-fatal. Traps do not roll back external
 effects or run user destructors; foreign-library allocations and process-wide
 locks have the [actor runtime's limits](actor.md#limits).
