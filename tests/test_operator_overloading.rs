@@ -1147,41 +1147,101 @@ fn contextual_hook_candidates_pass_ordinary_argument_checking() {
             "&Result[list[i16], AllocError]",
         ),
     ] {
-        for reverse in [false, true] {
-            let mut source = format!(
-                "{setup}def ordinary(x: {accepted}) -> bool:\n    True\nclass W:\n    count: i64\n"
-            );
-            let mut types = [(accepted, "True", 1), (competing, "False", 2)];
-            if reverse {
-                types.reverse();
-            }
-            for (ty, answer, count) in types {
-                for hook in ["__add__", "__radd__"] {
-                    source +=
-                        &format!("    def {hook}(self, x: {ty}) -> bool:\n        {answer}\n");
-                }
-                source += &format!(
-                    "    def __iadd__(self: &mut W, x: {ty}) -> ():\n        self.count = {count}\n"
-                );
+        expect_hook_forms(setup, "", operand, accepted, competing);
+    }
+}
+
+fn expect_hook_forms(setup: &str, bindings: &str, operand: &str, accepted: &str, competing: &str) {
+    for reverse in [false, true] {
+        let mut source = format!(
+            "{setup}def ordinary(x: {accepted}) -> bool:\n    True\nclass W:\n    count: i64\n"
+        );
+        let mut types = [(accepted, "True", 1), (competing, "False", 2)];
+        if reverse {
+            types.reverse();
+        }
+        for (ty, answer, count) in types {
+            for hook in ["__add__", "__radd__"] {
+                source += &format!("    def {hook}(self, x: {ty}) -> bool:\n        {answer}\n");
             }
             source += &format!(
-                "def main() -> ():\n    mut w = W(0)\n    w += {operand}\n    print(ordinary({operand}), w + {operand}, {operand} + w, w.__add__(x={operand}), w.count).unwrap()\n"
+                "    def __iadd__(self: &mut W, x: {ty}) -> ():\n        self.count = {count}\n"
             );
-            expect(&source, "True True True True 1\n");
         }
+        source += &format!(
+            "def main() -> ():\n    mut w = W(0)\n    {bindings}w += {operand}\n    print(ordinary({operand}), w + {operand}, {operand} + w, w.__add__(x={operand}), w.count).unwrap()\n"
+        );
+        expect(&source, "True True True True 1\n");
     }
 }
 
 #[test]
 fn nested_generic_hook_operands_reuse_inner_selections() {
-    let mut operand = "1".to_owned();
-    for _ in 0..14 {
-        operand = format!("w + ident({operand})");
+    for form in [
+        "ident({e})",
+        "first(({e}, True))",
+        "ident(({e}) if True else 0)",
+    ] {
+        let mut operand = "1".to_owned();
+        for _ in 0..14 {
+            operand = format!("w + {}", form.replace("{e}", &operand));
+        }
+        expect(
+            &format!(
+                r#"
+def ident[T](x: T) -> T:
+    x
+def first[T](pair: (T, bool)) -> T:
+    a, b = pair
+    a
+class W:
+    def __add__(self, x: i64) -> i64:
+        x
+    def __add__(self, x: bool) -> i64:
+        0
+def main() -> ():
+    w = W()
+    print({operand}).unwrap()
+"#
+            ),
+            "1\n",
+        );
     }
-    expect(
-        &format!(
-            "def ident[T](x: T) -> T:\n    x\nclass W:\n    def __add__(self, x: i64) -> i64:\n        x\n    def __add__(self, x: bool) -> i64:\n        0\ndef main() -> ():\n    w = W()\n    print({operand}).unwrap()\n"
-        ),
-        "1\n",
-    );
+}
+
+#[test]
+fn fallible_collection_constructors_select_the_same_hook_as_their_results() {
+    for ty in ["list[i64]", "dict[i64, str]", "set[i64]"] {
+        let constructor = format!("{ty}()");
+        let expected = format!("&Result[{ty}, AllocError]");
+        let competing = format!("&{ty}");
+        expect_hook_forms("", "", &constructor, &expected, &competing);
+        expect_hook_forms(
+            "",
+            &format!("v = {constructor}\n    "),
+            "v",
+            &expected,
+            &competing,
+        );
+    }
+}
+
+#[test]
+fn boxed_hook_arguments_lend_their_content_inline_and_from_a_binding() {
+    for constructor in ["Box(1).unwrap()", "Shared(1).unwrap()"] {
+        expect_hook_forms("", "", constructor, "&i64", "str");
+        expect_hook_forms("", &format!("v = {constructor}\n    "), "v", "&i64", "str");
+    }
+}
+
+#[test]
+fn contextual_arithmetic_must_type_check_at_the_selected_width() {
+    expect_hook_forms("", "", "(100 + 100)", "i16", "i8");
+    expect_hook_forms("", "v: i16 = 100 + 100\n    ", "v", "i16", "i8");
+    let err = support::check_source(
+        "def narrow(x: i8) -> i8:\n    x\ndef main() -> ():\n    print(narrow(100 + 100)).unwrap()",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("OverflowError[i8]"), "{err}");
 }

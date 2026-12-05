@@ -591,7 +591,13 @@ impl Lower<'_> {
                 };
                 self.number(n, true, &e.at, &mut Vec::new()).ok()
             }
-            Expression::Constructor(t, _) => t.resolve(self.aliases).ok().flatten(),
+            // Fallible collection constructors produce a Result. Its error type
+            // can depend on the iterable, so let ordinary lowering infer it.
+            Expression::Constructor(t, _) => t
+                .resolve(self.aliases)
+                .ok()
+                .flatten()
+                .filter(|ty| !matches!(ty, Ty::List(_) | Ty::Set(_) | Ty::Dict(..))),
             Expression::Try(inner) => match self.operator_hint(inner)? {
                 Ty::Enum(t) if t.is_result() || t.is_option() => t.get().variants
                     [usize::from(t.is_option())]
@@ -1082,15 +1088,14 @@ impl Lower<'_> {
         if !self.sigs.contains_key(&method(owner, hook)) {
             return Ok(None);
         }
-        let memo = actual.is_none().then(|| {
-            self.operand_memo
-                .as_ref()
-                .filter(|memo| memo.contains(operand))
-                .cloned()
-                .unwrap_or_else(|| operand_probe::Memo::for_operand(operand))
-        });
-        let inferred = if let Some(memo) = &memo {
-            self.with_operand_probe(memo, |probe| probe.value(operand, &mut Vec::new()).ok())
+        let memo = self
+            .operand_memo
+            .as_ref()
+            .filter(|memo| memo.contains(operand))
+            .cloned()
+            .unwrap_or_else(|| operand_probe::Memo::for_operand(operand));
+        let inferred = if actual.is_none() {
+            self.with_operand_probe(&memo, |probe| probe.value(operand, &mut Vec::new()).ok())
         } else {
             None
         };
@@ -1102,25 +1107,28 @@ impl Lower<'_> {
             };
             let expected = unreferenced(&sig.inputs[1].1);
             let mut score = self.operand_match(operand, natural, expected);
-            if let Some(memo) = &memo {
-                if !self.with_operand_probe(memo, |probe| {
-                    probe
-                        .lower_call_arguments(
-                            std::slice::from_ref(operand),
-                            &sig.inputs[1..],
-                            false,
-                            &mut Vec::new(),
-                        )
-                        .is_ok()
-                }) {
+            // A hint ranks candidates. Even a known standalone type can take
+            // parameter context or lend boxed content. Check each candidate
+            // through the same lowering used to emit its argument.
+            if expected.unresolved_generator() {
+                // Generator frames are specialized by dispatch_class_method.
+                if score != OperandMatch::Exact {
                     continue;
                 }
-                if score == OperandMatch::None {
-                    score = OperandMatch::Context;
-                }
+            } else if !self.with_operand_probe(&memo, |probe| {
+                probe
+                    .lower_call_arguments(
+                        std::slice::from_ref(operand),
+                        &sig.inputs[1..],
+                        false,
+                        &mut Vec::new(),
+                    )
+                    .is_ok()
+            }) {
+                continue;
             }
             if score == OperandMatch::None {
-                continue;
+                score = OperandMatch::Context;
             }
             if score > best {
                 selected = Some(member);

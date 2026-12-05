@@ -7,9 +7,10 @@ type Selection = (usize, String, String, Type);
 
 /// A probe may check the same inner operator under several outer parameter
 /// types. Its hook selection is independent of the outer result context.
-/// Admit only nodes of the live operand reached through eager expressions
-/// in this lexical scope. In particular a comprehension or conditional can
-/// change bindings or type facts, and gets a separate memo for its operators.
+/// Admit only nodes of the live operand reached through expressions
+/// in this lexical scope. In particular a comprehension introduces
+/// bindings and gets a separate memo. Each conditional arm has its own
+/// syntax nodes and inherits the enclosing lexical scope.
 /// Generated or cloned syntax has different addresses and never hits.
 #[derive(Default)]
 pub(super) struct Memo {
@@ -25,8 +26,11 @@ impl Memo {
             memo.nodes.insert(expr as *const Expr as usize);
             match &expr.kind {
                 Expression::Group(e) | Expression::NamedArgument(_, e) => todo.push(e),
-                Expression::Call(_, args) | Expression::GenericCall(_, _, args) => {
-                    todo.extend(args)
+                Expression::Tuple(args)
+                | Expression::Call(_, args)
+                | Expression::GenericCall(_, _, args) => todo.extend(args),
+                Expression::Conditional { condition, yes, no } => {
+                    todo.extend([condition.as_ref(), yes, no])
                 }
                 Expression::Method(base, _, args, _) => {
                     todo.push(base);
