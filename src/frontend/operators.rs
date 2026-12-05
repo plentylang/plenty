@@ -1101,9 +1101,16 @@ impl Lower<'_> {
                 break;
             };
             let expected = unreferenced(&sig.inputs[1].1);
-            let mut score = self.operand_match(operand, natural, expected);
+            let score = match self.operand_match(operand, natural, expected) {
+                // A candidate with no hint can still match through contextual lowering.
+                OperandMatch::None => OperandMatch::Context,
+                rank => rank,
+            };
+            if score < best {
+                continue;
+            }
             // A hint ranks candidates. Even a known standalone type can take
-            // parameter context or lend boxed content. Check each candidate
+            // parameter context or lend boxed content. Check contenders
             // through the same lowering used to emit its argument.
             if expected.unresolved_generator() {
                 // Generator frames are specialized by dispatch_class_method.
@@ -1121,9 +1128,6 @@ impl Lower<'_> {
                     .is_ok()
             }) {
                 continue;
-            }
-            if score == OperandMatch::None {
-                score = OperandMatch::Context;
             }
             if score > best {
                 selected = Some(member);

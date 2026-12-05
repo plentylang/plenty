@@ -7,6 +7,19 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## Type-checking arithmetic operator overloads (issue #1056)
+
+Checking a candidate used to copy the whole function table, even to borrow an
+ordinary local. Candidate checks now share the table until a write, such as a
+generic specialization. Once an operand has a viable match, the compiler
+skips candidates with a strictly lower rank and still checks ties for
+ambiguity.
+
+On the issue reproducer with 500 other functions and 200 class-to-class
+additions, median release-compiler check time fell from 9.86 to 8.02 ms with
+one hook and from 12.43 to 8.15 ms with two. These were 20 interleaved checks
+per version on one x86-64 CPU with the compiler cache disabled.
+
 ## Direct regex span searches (issue #1017)
 
 Complete short ASCII literal sets return matches from the packed filter.
