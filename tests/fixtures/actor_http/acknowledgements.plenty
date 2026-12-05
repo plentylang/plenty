@@ -69,7 +69,7 @@ pub class AckProbe:
                 pass
         Ok(())
 
-def main() -> ():
+def ack_retry() -> ():
     mut actors = std.actor.stage[AckProbe, Notice[i64], ServerError](2, 16, 1).unwrap()
     counters = admission_counters(&mut actors).unwrap()
     target = actors.start(AckProbe(Nothing, counters, Nothing, 0), 1048576).unwrap()
@@ -77,6 +77,13 @@ def main() -> ():
     actors.run(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()
     print("retried", actors.stats().full > 0).unwrap()
     print("lost", actors.stats().lost).unwrap()
+    drop(actors)
+    print("heaps", std.actor.heaps_live()).unwrap()
+    print("heap_bytes", std.actor.heap_bytes_used()).unwrap()
+
+def parked_counters() -> ():
+    mut actors = std.actor.stage[AckProbe, Notice[i64], ServerError](1, 1, 1).unwrap()
+    counters = admission_counters(&mut actors).unwrap()
     mut overflow = counters
     overflow.requests = actors.add_counter(u64.MAX - 1u64).unwrap()
     busy = actors.start(AckProbe(Nothing, overflow, Nothing, -1), 1048576).unwrap()

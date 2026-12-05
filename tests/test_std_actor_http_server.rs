@@ -1108,21 +1108,36 @@ fn actor_http_completed_responses_survive_handler_errors() {
     assert_eq!(counter(&summary, "lost"), 0, "{summary}");
 }
 
-#[test]
-fn actor_http_acknowledgements_retry_a_full_mailbox() {
-    // Compile the unmodified module with a same-module probe so private control
-    // state can be inspected without exposing test hooks in the public API.
+fn acknowledgement_probe(entry: &str) -> String {
+    // Compile the actual module with a same-module probe for its private state.
     let source = format!(
-        "{}\n{}",
+        "{}\n{}\ndef main() -> ():\n    {entry}()\n",
         include_str!("../stdlib/std/actor/http/server.plenty"),
         include_str!("fixtures/actor_http/acknowledgements.plenty"),
     );
     let (_dir, executable) = support::build_file(&source);
     let output = support::output_within(&mut Command::new(executable), b"", WAIT);
-    let output = support::assert_success(output);
+    String::from_utf8(support::assert_success(output).stdout).unwrap()
+}
+
+#[test]
+fn actor_http_acknowledgements_retry_a_full_mailbox() {
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "pending 1\nacknowledged 16\nretried True\nlost 0\nparked True\npublished 18446744073709551615 1\nforeign increment False\nunchanged 0\nforeign True\nheaps 0\nheap_bytes 0\n"
+        acknowledgement_probe("ack_retry"),
+        "pending 1\nacknowledged 16\nretried True\nlost 0\nheaps 0\nheap_bytes 0\n"
+    );
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_reports_acknowledgements_after_suspended_acceptor_shutdown() {
+    assert_eq!(
+        acknowledgement_probe("parked_counters"),
+        "parked True\npublished 18446744073709551615 1\nforeign increment False\nunchanged 0\nforeign True\nheaps 0\nheap_bytes 0\n"
     );
 }
 
