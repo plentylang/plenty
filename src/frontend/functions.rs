@@ -4,6 +4,9 @@
 //! declaration and returned fields are found by that index. Separate
 //! name-keyed tables cost a string hash, a key comparison and a cache miss
 //! per probe once a program outgrows the caches (issues #57 and #426).
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+
 use super::generics::Declared;
 use super::*;
 
@@ -17,8 +20,27 @@ struct Entry {
     declared: Option<Declared>,
 }
 
+/// Operand probes share the enclosing function table until a specialization
+/// or another write requires an isolated copy.
 #[derive(Clone, Default)]
-pub(super) struct Functions {
+pub(super) struct Functions(Rc<FunctionTable>);
+
+impl Deref for Functions {
+    type Target = FunctionTable;
+
+    fn deref(&self) -> &FunctionTable {
+        &self.0
+    }
+}
+
+impl DerefMut for Functions {
+    fn deref_mut(&mut self) -> &mut FunctionTable {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct FunctionTable {
     symbols: HashMap<String, Symbol>,
     entries: Vec<Entry>,
     /// Few functions return borrowed fields, so these stay out of `entries`.
@@ -36,11 +58,11 @@ pub(super) struct Functions {
 
 impl Functions {
     pub(super) fn with_capacity(functions: usize) -> Self {
-        Self {
+        Self(Rc::new(FunctionTable {
             symbols: HashMap::with_capacity_and_hasher(functions, Default::default()),
             entries: Vec::with_capacity(functions),
-            ..Self::default()
-        }
+            ..FunctionTable::default()
+        }))
     }
 
     pub(super) fn symbol(&self, name: &str) -> Option<Symbol> {
@@ -84,12 +106,11 @@ impl Functions {
 
     /// Records `sig` for a function without one; returns whether it had none.
     pub(super) fn register(&mut self, symbol: Symbol, sig: &Arc<FnSig>) -> bool {
-        let entry = &mut self.entries[symbol.0 as usize].sig;
-        let vacant = entry.is_none();
-        if vacant {
-            *entry = Some(Arc::clone(sig));
+        if self.sig(symbol).is_some() {
+            return false;
         }
-        vacant
+        self.entries[symbol.0 as usize].sig = Some(Arc::clone(sig));
+        true
     }
 
     pub(super) fn declared(&self, name: &str) -> Option<&Declared> {
@@ -106,8 +127,9 @@ impl Functions {
     }
 
     pub(super) fn declare(&mut self, symbol: Symbol, declared: Declared) {
-        let entry = &mut self.entries[symbol.0 as usize].declared;
-        self.declared += usize::from(entry.is_none());
+        let table = self.deref_mut();
+        let entry = &mut table.entries[symbol.0 as usize].declared;
+        table.declared += usize::from(entry.is_none());
         *entry = Some(declared);
     }
 
@@ -159,5 +181,25 @@ impl<Q: AsRef<str> + ?Sized> std::ops::Index<&Q> for Functions {
     fn index(&self, name: &Q) -> &Arc<FnSig> {
         self.get(name.as_ref())
             .expect("a function with a registered signature")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_operand_probes_share_the_table_and_writes_are_isolated() {
+        let mut functions = Functions::default();
+        let symbol = functions.intern("existing");
+        let mut probe = functions.clone();
+        assert_eq!(probe.intern("existing"), symbol);
+        assert!(Rc::ptr_eq(&functions.0, &probe.0));
+
+        probe.set_returned_fields(symbol, vec![1]);
+        assert_eq!(probe.returned_fields("existing").unwrap(), &[1]);
+        assert!(functions.returned_fields("existing").is_none());
+        probe.intern("specialization");
+        assert!(functions.symbol("specialization").is_none());
     }
 }

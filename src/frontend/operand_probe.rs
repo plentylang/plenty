@@ -283,6 +283,52 @@ mod tests {
     thread_local! { pub(super) static PROBES: Cell<usize> = const { Cell::new(0) }; }
 
     #[test]
+    fn lower_ranked_overloads_do_not_add_operand_probes() {
+        let probes = |extra: &str| {
+            let source = format!(
+                r#"
+class V:
+    def __add__(self, x: &V) -> bool:
+        True
+    def __add__(self, x: bool) -> bool:
+        False
+{extra}
+def main() -> ():
+    v = V()
+    print(v + v).unwrap()
+"#
+            );
+            PROBES.set(0);
+            compile(&source, &mut Heap::default()).unwrap();
+            PROBES.get()
+        };
+        assert_eq!(
+            probes("    def __add__(self, x: str) -> bool:\n        False"),
+            probes("")
+        );
+    }
+
+    #[test]
+    fn a_lower_ranked_candidate_between_two_exact_matches_preserves_the_tie() {
+        let source = r#"
+class V:
+    def __add__(self, x: i64) -> bool:
+        True
+    def __add__(self, x: bool) -> bool:
+        False
+    def __add__(self, x: &i64) -> bool:
+        True
+def main() -> ():
+    n = 1
+    print(V() + n).unwrap()
+"#;
+        let error = compile(source, &mut Heap::default())
+            .err()
+            .expect("ambiguous call");
+        assert!(error.to_string().contains("ambiguous overload"), "{error}");
+    }
+
+    #[test]
     fn nested_operators_reuse_probes_across_expression_forms() {
         for form in [
             "w + ident(~({e}))",
