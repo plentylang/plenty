@@ -1069,7 +1069,7 @@ impl Lower<'_> {
         if let Some(memo) = &self.operand_memo
             && memo.contains(operand)
         {
-            return memo.selection(operand, owner, hook, actual, resolve);
+            return memo.selection(self.operand_site(operand), owner, hook, actual, resolve);
         }
         resolve()
     }
@@ -1740,6 +1740,18 @@ impl Lower<'_> {
             sig.inputs.clone()
         };
         let loans = self.lower_call_arguments([left, right], &inputs, false, ops)?;
+        // Lowering an inferred receiver can queue a new data specialization.
+        // Register it before recording the call, then obtain the same concrete
+        // generator result that a named method call would return.
+        if !self.sigs.contains_key(&name) {
+            self.sync_data()?;
+        }
+        self.ensure_concrete_output(&name, at)?;
+        let sig = self
+            .sigs
+            .get(&name)
+            .ok_or_else(|| at.error(unknown_function(&name)))?
+            .clone();
         if reverse {
             ops.push(Op::Swap);
         }

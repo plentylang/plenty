@@ -1284,6 +1284,83 @@ def main() -> ():
 }
 
 #[test]
+fn first_generic_receiver_use_emits_the_hook_and_preserves_early_return() {
+    expect(
+        r#"
+def left[T](fail: bool) -> Result[Option[T], IoError]:
+    print("left")?
+    if fail:
+        return Err(IoError.Other)
+    Ok(Nothing)
+class R[T]:
+    value: T
+    def __radd__(self, value: str) -> bool:
+        False
+    def __radd__(self, value: Option[i16]) -> bool:
+        True
+def right[T](v: T) -> R[T]:
+    print("right").unwrap()
+    R[T](v)
+def test(fail: bool) -> Result[bool, IoError]:
+    Ok(left(fail)? + right(0))
+def main() -> ():
+    print(test(True).is_err(), test(False).unwrap()).unwrap()
+"#,
+        "left\nleft\nright\nTrue True\n",
+    );
+}
+
+#[test]
+fn operator_syntax_and_named_calls_return_the_same_concrete_generator() {
+    expect(
+        r#"
+def items(n: i64) -> Generator[i64]:
+    yield n
+class W[T]:
+    value: T
+    def __add__(self, value: bool) -> bool:
+        value
+    def __add__(self, value: i64) -> Generator[i64]:
+        items(value)
+    def __radd__(self, value: i64) -> Generator[i64]:
+        items(value)
+def main() -> ():
+    w = W(True)
+    for x in w + 1:
+        print(x).unwrap()
+    for x in 2 + w:
+        print(x).unwrap()
+    for x in w.__add__(3):
+        print(x).unwrap()
+"#,
+        "1\n2\n3\n",
+    );
+}
+
+#[test]
+fn nested_hook_selection_respects_short_circuit_range_proofs() {
+    let source = r#"
+class W:
+    def __add__(self, value: i8) -> bool:
+        True
+    def __add__(self, value: str) -> bool:
+        False
+class B:
+    def __add__(self, value: bool) -> bool:
+        value
+    def __add__(self, value: i64) -> bool:
+        False
+def check(n: i8) -> bool:
+    B() + (n < 127 and (W() + (n + 1)))
+def main() -> ():
+    print(check(126), check(127)).unwrap()
+"#;
+    expect(source, "True False\n");
+    expect(&source.replace("n < 127 and", "n >= 127 or"), "True True\n");
+    assert!(support::check_source(&source.replace("n < 127 and", "True and")).is_err());
+}
+
+#[test]
 fn inferred_same_newtype_operands_still_forward_before_reflected_hooks() {
     expect(
         r#"

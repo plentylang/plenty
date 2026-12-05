@@ -3,7 +3,15 @@ use super::*;
 
 use std::{cell::RefCell, rc::Rc};
 
-type Selection = (usize, String, String, Type);
+// Looking ahead can visit a short-circuit operand before its guard has
+// narrowed the integer locals used by ordinary argument checking.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct OperandSite {
+    node: usize,
+    narrowed: Vec<(u8, crate::interval::Interval)>,
+}
+
+type Selection = (OperandSite, String, String, Type);
 
 /// A probe may check the same inner operator under several outer parameter
 /// types. Its hook selection is independent of the outer result context.
@@ -15,7 +23,7 @@ type Selection = (usize, String, String, Type);
 pub(super) struct Memo {
     nodes: HashSet<usize>,
     comprehensions: RefCell<HashMap<(usize, Type), Rc<Memo>>>,
-    standalone: RefCell<HashMap<usize, Type>>,
+    standalone: RefCell<HashMap<OperandSite, Type>>,
     selected: RefCell<HashMap<Selection, Option<String>>>,
 }
 
@@ -48,8 +56,6 @@ impl Memo {
                     todo.push(base);
                     todo.extend(args);
                 }
-                // Each branch is visited under the refinements of its own
-                // condition; the two branches never share syntax nodes.
                 Expression::Index(a, b) | Expression::Binary(_, a, b) => {
                     todo.extend([a.as_ref(), b])
                 }
@@ -132,18 +138,13 @@ impl Memo {
 
     pub(super) fn selection(
         &self,
-        operand: &Expr,
+        site: OperandSite,
         owner: &str,
         hook: &str,
         actual: Option<&Ty>,
         resolve: impl FnOnce() -> Result<Option<String>>,
     ) -> Result<Option<String>> {
-        let key = (
-            operand as *const Expr as usize,
-            owner.to_owned(),
-            hook.to_owned(),
-            actual.cloned(),
-        );
+        let key = (site, owner.to_owned(), hook.to_owned(), actual.cloned());
         if let Some(selected) = self.selected.borrow().get(&key) {
             return Ok(selected.clone());
         }
@@ -173,9 +174,22 @@ impl Lower<'_> {
             .unwrap_or_else(|| Memo::for_operand(operand))
     }
 
+    pub(super) fn operand_site(&self, operand: &Expr) -> OperandSite {
+        let mut narrowed: Vec<_> = self
+            .narrowed
+            .iter()
+            .map(|(&slot, &interval)| (slot, interval))
+            .collect();
+        narrowed.sort_unstable_by_key(|&(slot, _)| slot);
+        OperandSite {
+            node: operand as *const Expr as usize,
+            narrowed,
+        }
+    }
+
     pub(super) fn standalone_operand_type(&self, operand: &Expr) -> Type {
         let memo = self.memo_for_operand(operand);
-        let key = operand as *const Expr as usize;
+        let key = self.operand_site(operand);
         if let Some(ty) = memo.standalone.borrow().get(&key) {
             return ty.clone();
         }
