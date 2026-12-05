@@ -20,11 +20,12 @@ pub enum Value {
 /// Source string and byte literals retained for the duration of compilation.
 /// Both kinds share one handle space because both become one read-only data
 /// symbol with the same counted layout.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Heap {
     literals: Vec<Literal>,
 }
 
+#[derive(Clone)]
 enum Literal {
     Text(String),
     Bytes(Box<[u8]>),

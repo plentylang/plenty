@@ -284,6 +284,7 @@ pub(super) fn prepare(
     Ok((engine, signatures))
 }
 
+#[derive(Clone)]
 pub(super) struct Engine {
     /// Entry reporting formats with the application's access, like print in main.
     pub(super) entry_format_at: Option<Token>,
@@ -375,6 +376,7 @@ pub(super) struct Engine {
 }
 
 /// What later calls need from a concrete function after it joined the queue.
+#[derive(Clone)]
 pub(super) struct Declared {
     /// Whether `f.new(...)` builds a generator frame.
     pub(super) yields: bool,
@@ -389,6 +391,7 @@ pub(super) struct Declared {
 }
 
 /// A method of a generic data instance, declared but not queued.
+#[derive(Clone)]
 pub(super) struct UnusedMethod {
     symbol: functions::Symbol,
     function: Arc<Function>,
@@ -543,14 +546,14 @@ impl Engine {
         !unused.is_empty()
     }
 
-    /// Queues the unused instance methods that `compiled[start..]` names.
+    /// Queues the unused instance methods named by the bodies just compiled.
     /// Within one function, the earliest use in source order is reported.
-    pub(super) fn demand_references(&mut self, start: usize) {
+    pub(super) fn demand_references(&mut self) {
         if self.unused_methods.is_empty() {
             return;
         }
         let mut uses = Vec::new();
-        for op in &self.compiled[start..] {
+        for op in &self.compiled {
             let Op::DefineFn(_, f) = op else {
                 continue;
             };
@@ -663,7 +666,7 @@ impl Engine {
 /// Type parameters with their replacements. A declaration has few type
 /// parameters, so a scan beats allocating a hash table per instance and
 /// hashing every name substitution probes (issue #428).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Substitution {
     parameters: Vec<(String, TypeRef)>,
     // Only a resolved projection may use these keys. A qualified module
@@ -1670,85 +1673,6 @@ impl Lower<'_> {
             (actual != expected).then(|| result_disagreement(name, param, actual, expected, at))
         })
     }
-    /// Reuse generic call inference to check an operator candidate without
-    /// specializing or evaluating the operand. Return whether the result
-    /// context supplies a parameter that the arguments alone do not determine.
-    pub(super) fn contextual_call_inputs<'a>(
-        &self,
-        template: &Function,
-        args: &'a [Expr],
-        expected: Expectation,
-        at: &Token,
-    ) -> Option<(Vec<(&'a Expr, Ty)>, bool)> {
-        let context = result_evidence(template, expected.ty, expected.open_error, self.aliases, at);
-        if context.is_empty() {
-            return None;
-        }
-        let bound = calls::bind_arguments(
-            &template.name,
-            &template.inputs,
-            &template.defaults,
-            args,
-            at,
-            false,
-        )
-        .ok()?;
-        let mut inferred = HashMap::default();
-        for &(index, arg) in &bound.bindings {
-            let pattern = &template.inputs[index].1;
-            if let Some(mut ty) = self.operator_hint(arg) {
-                if let Some(mode @ ("&" | "&mut")) = pattern.name.as_deref()
-                    && !matches!(ty, Ty::Ref(..))
-                {
-                    ty = Ty::Ref(Arc::new(ty), mode == "&mut");
-                }
-                // Literal arguments may adapt to the result context. The caller
-                // checks each original expression against its substituted input.
-                let mut from_arg = HashMap::default();
-                if infer(pattern, &ty, template, &mut from_arg, self.aliases, &arg.at).is_ok() {
-                    for (name, value) in from_arg {
-                        if !context.contains_key(&name)
-                            && inferred.get(&name).is_some_and(|prev| prev != &value)
-                        {
-                            return None;
-                        }
-                        inferred.insert(name, value);
-                    }
-                }
-            }
-        }
-        let needs_context = context.keys().any(|name| !inferred.contains_key(name));
-        inferred.extend(context);
-        self.generics
-            .infer_bounds(template, &mut inferred, self.aliases, self.access, at)
-            .ok()?;
-        let actual: Vec<_> = template
-            .type_params
-            .iter()
-            .map(|(name, _)| inferred.remove(name))
-            .collect::<Option<_>>()?;
-        let signature = self.probe_signature(template, &actual, at)?;
-        let output = signature.output.unwrap_or(Ty::Unit);
-        if expected.open_error {
-            let (Ty::Enum(actual), Ty::Enum(context)) = (&output, expected.ty) else {
-                return None;
-            };
-            if !actual.is_result()
-                || actual.get().variants[0].fields != context.get().variants[0].fields
-            {
-                return None;
-            }
-        } else if output != *expected.ty {
-            return None;
-        }
-        let inputs = bound
-            .bindings
-            .into_iter()
-            .map(|(index, arg)| (arg, signature.inputs[index].clone()))
-            .collect();
-        Some((inputs, needs_context))
-    }
-
     /// A call of generic function `name` whose context expects a result of
     /// type `expected`, which supplies the type arguments that its output
     /// determines (issue #873).

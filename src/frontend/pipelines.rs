@@ -59,7 +59,7 @@ fn result_payload(ty: &Ty) -> Option<Ty> {
 /// What pipeline lowering tracks for the function being lowered. Every
 /// function starts with it empty, and only pipeline lowering (plus the
 /// generator bridge and reference bookkeeping) reads or writes it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     /// Plans of the pipelines bound in this function, by binding.
     pub(super) plans: Vec<Pipeline>,

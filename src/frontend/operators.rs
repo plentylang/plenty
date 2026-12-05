@@ -29,31 +29,9 @@ fn numeric_operand_type(op: &str, ty: &Ty) -> bool {
     }
 }
 
-/// Substitute a type witness for a comprehension range binding in the
-/// arithmetic forms that take element context. This tree is only inspected.
-fn bind_numeric_entry(expr: &mut Expr, name: &str, ty: &Ty) -> bool {
-    match &mut expr.kind {
-        Expression::Name(n) if n == name => {
-            expr.kind =
-                Expression::Constructor(Box::new(generics::type_ref(ty, &expr.at)), Vec::new());
-            true
-        }
-        Expression::Group(e) | Expression::Unary(_, e) => bind_numeric_entry(e, name, ty),
-        Expression::Binary(_, a, b) => {
-            bind_numeric_entry(a, name, ty) && bind_numeric_entry(b, name, ty)
-        }
-        _ => {
-            let mut names = Vec::new();
-            generators::free_names(expr, &HashSet::default(), &mut names);
-            !names.iter().any(|n| n == name)
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OperandMatch {
     None,
-    Deferred,
     WidenedContext,
     Context,
     Widen,
@@ -64,7 +42,7 @@ impl OperandMatch {
     /// Widening a constructor also widens its contextual element match.
     fn widened(self) -> Self {
         match self {
-            Self::None | Self::Deferred => self,
+            Self::None => self,
             Self::Context | Self::WidenedContext => Self::WidenedContext,
             Self::Exact | Self::Widen => Self::Widen,
         }
@@ -898,48 +876,17 @@ impl Lower<'_> {
             ("dict", Ty::Dict(k, v)) => (k, Some(v)),
             _ => return None,
         };
-        let entry_rank = |expr: &Expr, ty: &Ty| {
-            let mut used = Vec::new();
-            if !clauses.is_empty() {
-                generators::free_names(expr, &HashSet::default(), &mut used);
-            }
-            let mut scoped = None;
-            let mut rank = OperandMatch::Exact;
-            for clause in clauses.iter().rev() {
-                let names = match clause {
-                    Clause::For(names, _) | Clause::Unpack(names, ..) => names,
-                    Clause::If(_) => continue,
-                };
-                if !names.iter().any(|name| used.contains(name)) {
-                    continue;
-                }
-                // The ordinary iteration checker types a counted range from
-                // its use in the entry. Check both the source and the typed
-                // entry, hiding any same-named local in the enclosing scope.
-                let Clause::For(names, iterable) = clause else {
-                    return OperandMatch::Deferred;
-                };
-                let Expression::Call(name, args) = &ungroup(iterable).kind else {
-                    return OperandMatch::Deferred;
-                };
-                let Some(element) =
-                    collections::comprehension_hint(names, entries, Some(collection))
-                else {
-                    return OperandMatch::Deferred;
-                };
-                if name != "range" || self.names.contains_key(name) {
-                    return OperandMatch::Deferred;
-                }
-                rank = rank.min(self.range_operand_match(args, &element));
-                let entry = scoped.get_or_insert_with(|| expr.clone());
-                if !bind_numeric_entry(entry, &names[0], &element) {
-                    return OperandMatch::Deferred;
-                }
-                used.retain(|name| !names.contains(name));
-            }
-            let expr = scoped.as_ref().unwrap_or(expr);
-            rank.min(self.operand_match(expr, self.operator_hint(expr).as_ref(), ty))
-        };
+        // A comprehension can constrain its element type anywhere in its
+        // iterables, bindings, filters or entry. Check it as one argument.
+        if !clauses.is_empty() {
+            return Some(if widen_error {
+                OperandMatch::WidenedContext
+            } else {
+                OperandMatch::Context
+            });
+        }
+        let entry_rank =
+            |expr: &Expr, ty: &Ty| self.operand_match(expr, self.operator_hint(expr).as_ref(), ty);
         let mut rank = if entries.is_empty() {
             OperandMatch::Context
         } else {
@@ -1016,26 +963,6 @@ impl Lower<'_> {
                     && self.function_value_matches(template, signature, &operand.at) =>
             {
                 return OperandMatch::Context;
-            }
-            Expression::Try(inner)
-                if actual.is_none()
-                    && let Ok(target) = self.propagation_target(operand) =>
-            {
-                let open_error = !target.is_option();
-                let context = if open_error {
-                    crate::sum::result(expected.clone(), target.get().variants[1].fields[0].clone())
-                } else {
-                    crate::sum::option(expected.clone())
-                };
-                if let Some(rank) = self.generic_operand_match(inner, &context, open_error) {
-                    return rank;
-                }
-            }
-            Expression::Call(..)
-                if actual.is_none()
-                    && let Some(rank) = self.generic_operand_match(operand, expected, false) =>
-            {
-                return rank;
             }
             Expression::Conditional { yes, no, .. } => {
                 return self
@@ -1123,54 +1050,6 @@ impl Lower<'_> {
         })
     }
 
-    fn generic_operand_match(
-        &self,
-        operand: &Expr,
-        expected: &Ty,
-        open_error: bool,
-    ) -> Option<OperandMatch> {
-        let Expression::Call(name, args) = &ungroup(operand).kind else {
-            return None;
-        };
-        if self.names.contains_key(name) {
-            return None;
-        }
-        let template = self.generics.templates.get(name)?;
-        let (inputs, needs_context) = self.contextual_call_inputs(
-            template,
-            args,
-            generics::Expectation {
-                ty: expected,
-                open_error,
-            },
-            &operand.at,
-        )?;
-        let mut rank = if needs_context {
-            OperandMatch::Context
-        } else {
-            OperandMatch::Exact
-        };
-        for (arg, input) in inputs {
-            let actual = self.operator_hint(arg);
-            let target = unreferenced(&input);
-            // These are arguments of an ordinary function nested inside the
-            // hook operand. Its normal newtype projections remain available.
-            let projected = !matches!(input, Ty::Ref(_, true))
-                && actual.as_ref().is_some_and(|ty| {
-                    self.aliases
-                        .coerced_field(unreferenced(ty), target)
-                        .is_some()
-                });
-            let score = if projected {
-                OperandMatch::Context
-            } else {
-                self.operand_match(arg, actual.as_ref(), target)
-            };
-            rank = rank.min(score);
-        }
-        Some(rank)
-    }
-
     /// Rank nominal matches before contextual numeric literals and sum widening.
     /// No candidate projects a newtype field. Equal ranks are ambiguous even
     /// if the result context would distinguish the two declarations.
@@ -1181,16 +1060,65 @@ impl Lower<'_> {
         operand: &Expr,
         actual: Option<&Ty>,
     ) -> Result<Option<String>> {
+        let resolve = || self.resolve_hook(owner, hook, operand, actual);
+        if let Some(memo) = &self.operand_memo
+            && memo.contains(operand)
+        {
+            return memo.selection(operand, owner, hook, actual, resolve);
+        }
+        resolve()
+    }
+
+    fn resolve_hook(
+        &self,
+        owner: &str,
+        hook: &str,
+        operand: &Expr,
+        actual: Option<&Ty>,
+    ) -> Result<Option<String>> {
         let mut selected = None;
         let mut best = OperandMatch::None;
         let mut ambiguous = false;
+        if !self.sigs.contains_key(&method(owner, hook)) {
+            return Ok(None);
+        }
+        let memo = actual.is_none().then(|| {
+            self.operand_memo
+                .as_ref()
+                .filter(|memo| memo.contains(operand))
+                .cloned()
+                .unwrap_or_else(|| operand_probe::Memo::for_operand(operand))
+        });
+        let inferred = if let Some(memo) = &memo {
+            self.with_operand_probe(memo, |probe| probe.value(operand, &mut Vec::new()).ok())
+        } else {
+            None
+        };
+        let natural = actual.or(inferred.as_ref());
         for member in members(hook) {
             let symbol = method(owner, &member);
             let Some(sig) = self.sigs.get(&symbol) else {
                 break;
             };
             let expected = unreferenced(&sig.inputs[1].1);
-            let score = self.operand_match(operand, actual, expected);
+            let mut score = self.operand_match(operand, natural, expected);
+            if let Some(memo) = &memo {
+                if !self.with_operand_probe(memo, |probe| {
+                    probe
+                        .lower_call_arguments(
+                            std::slice::from_ref(operand),
+                            &sig.inputs[1..],
+                            false,
+                            &mut Vec::new(),
+                        )
+                        .is_ok()
+                }) {
+                    continue;
+                }
+                if score == OperandMatch::None {
+                    score = OperandMatch::Context;
+                }
+            }
             if score == OperandMatch::None {
                 continue;
             }
@@ -1201,9 +1129,6 @@ impl Lower<'_> {
             } else if score == best {
                 ambiguous = true;
             }
-        }
-        if ambiguous && best == OperandMatch::Deferred {
-            return Ok(None);
         }
         if ambiguous {
             return Err(operand.at.error(format!(
@@ -1763,8 +1688,7 @@ impl Lower<'_> {
         } else {
             sig.inputs.clone()
         };
-        let loans =
-            self.lower_call_arguments(&[left.clone(), right.clone()], &inputs, false, ops)?;
+        let loans = self.lower_call_arguments([left, right], &inputs, false, ops)?;
         if reverse {
             ops.push(Op::Swap);
         }

@@ -3,6 +3,7 @@ use super::*;
 use crate::record::method;
 
 /// What a context's exit operates on.
+#[derive(Clone)]
 pub(super) enum Kind {
     /// `__exit__` or an intrinsic exit receives the manager by `&mut`.
     Manager,
@@ -18,6 +19,7 @@ pub(super) enum Kind {
     Lent(Arc<str>, crate::ownership::Site),
 }
 
+#[derive(Clone)]
 pub(super) struct Context {
     pub slot: u8,
     pub exit: Vec<Op>,

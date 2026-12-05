@@ -64,6 +64,7 @@ mod modules;
 mod mutex;
 mod nonzero;
 mod numeric;
+mod operand_probe;
 mod operators;
 mod patterns;
 mod pipelines;
@@ -1186,6 +1187,7 @@ fn diverged_block(body: &[Stmt], index: usize) -> Result<BlockResult> {
 }
 
 struct Lower<'a> {
+    operand_memo: Option<std::rc::Rc<operand_probe::Memo>>,
     /// Pipeline lowering's state for the current function.
     pipeline: pipelines::State,
     /// Producers joined after a first pass; see [`generators::Rejoin`].
@@ -3446,16 +3448,16 @@ impl Lower<'_> {
         self.lower_call_arguments(args, inputs, self.aliases.data.has_coercions, ops)
     }
 
-    fn lower_call_arguments(
+    fn lower_call_arguments<'e>(
         &mut self,
-        args: &[Expr],
+        args: impl IntoIterator<Item = &'e Expr>,
         inputs: &[(String, Ty)],
         coerce: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Vec<usize>> {
         let mut argument_loans = Vec::new();
         let mut frames = Vec::new();
-        for (arg, (_, expected)) in args.iter().zip(inputs) {
+        for (arg, (_, expected)) in args.into_iter().zip(inputs) {
             let projected = coerce
                 .then(|| self.project_newtype_place(arg, expected))
                 .flatten();
@@ -5597,6 +5599,7 @@ fn lower_body(
             };
             let declared_origin = generics.return_origin_parameter(&f.name, &sig.inputs);
             let mut lower = Lower {
+                operand_memo: None,
                 function_name: f.name.clone(),
                 symbol,
                 bare_self_receiver: f.inputs.first().is_some_and(|(name, ty)| {
@@ -6060,7 +6063,8 @@ fn lower(
                 .filter(|f| generics.is_unused_method(&f.name)),
         );
     }
-    generics.compiled.reserve(generics.pending.len());
+    // Keep completed bodies out of the state needed to check an expression.
+    let mut ops = Vec::with_capacity(generics.pending.len());
     // Every function is visited once here. A pass over the whole program
     // costs cache misses per function once the program outgrows the caches,
     // so the checks below visit only the functions they concern (issue #57).
@@ -6256,9 +6260,9 @@ fn lower(
         if ide::active() && ide::skipped(&f.name) {
             continue;
         }
-        let start = generics.compiled.len();
         let lowered = lower_function(symbol, f, heap, &mut sigs, &mut generics, &aliases, &access);
-        generics.demand_references(start);
+        generics.demand_references();
+        ops.append(&mut generics.compiled);
         if let Err(error) = lowered {
             // An editor check reports the error and goes on to the next
             // function; nothing is being lowered between functions.
@@ -6268,7 +6272,6 @@ fn lower(
             generics.active.clear();
         }
     }
-    let mut ops = std::mem::take(&mut generics.compiled);
     validate_frames(&ops).map_err(|message| at.error(message))?;
     tail_calls::validate(&ops, &generics, &sigs)?;
     crate::threading::check_exports(&ops, &mut exports)?;

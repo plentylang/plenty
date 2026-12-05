@@ -26,7 +26,7 @@ pub(crate) struct TypeAliases {
     pub(super) data: Rc<DataTypes>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct DataTypes {
     pub(super) has_coercions: bool,
     enums: Arc<HashMap<String, enums::EnumDecl>>,
@@ -63,6 +63,7 @@ pub(super) struct DataTypes {
     shapes: RefCell<Option<TypeAliases>>,
 }
 
+#[derive(Clone)]
 struct DefinitionJob {
     name: String,
     actual: Vec<Argument>,
@@ -404,6 +405,22 @@ impl TypeAliases {
         }
         Ok(())
     }
+    /// Existing concrete definitions are immutable during expression lowering.
+    /// New specializations and their pending work belong only to the probe.
+    pub(super) fn for_operand_probe(&self) -> Self {
+        let data = DataTypes {
+            definitions: Arc::default(),
+            shapes: RefCell::default(),
+            ..(*self.data).clone()
+        };
+        debug_assert!(data.pending_types.borrow().is_empty());
+        Self {
+            constant_types: Default::default(),
+            data: Rc::new(data),
+            ..self.clone()
+        }
+    }
+
     /// Runs a signature-shape check with `placeholders` naming arbitrary types.
     ///
     /// Shape checks must not enqueue placeholder data instances in the real

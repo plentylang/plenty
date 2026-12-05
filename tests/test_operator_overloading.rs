@@ -1118,3 +1118,70 @@ def main() -> ():
         "True False\nTrue False True\n",
     );
 }
+
+#[test]
+fn contextual_hook_candidates_pass_ordinary_argument_checking() {
+    for (setup, operand, accepted, competing) in [
+        (
+            "class Factory:\n    def empty[T](self) -> Option[T]:\n        Nothing\n",
+            "Factory().empty()",
+            "Option[i32]",
+            "str",
+        ),
+        (
+            "def ident[T](x: T) -> T:\n    x\ndef empty[A, B](x: A) -> Option[B]:\n    Nothing\n",
+            "empty(ident(2))",
+            "Option[i32]",
+            "str",
+        ),
+        (
+            "def yes(x: i32) -> bool:\n    True\n",
+            "[x for x in range(2) if yes(x)]",
+            "&Result[list[i32], AllocError]",
+            "&Result[list[i16], AllocError]",
+        ),
+        (
+            "class Filter:\n    def __add__(self, x: i32) -> bool:\n        True\n    def __add__(self, x: i16) -> str:\n        return \"no\"\n",
+            "[x for x in range(2) if Filter() + x]",
+            "&Result[list[i32], AllocError]",
+            "&Result[list[i16], AllocError]",
+        ),
+    ] {
+        for reverse in [false, true] {
+            let mut source = format!(
+                "{setup}def ordinary(x: {accepted}) -> bool:\n    True\nclass W:\n    count: i64\n"
+            );
+            let mut types = [(accepted, "True", 1), (competing, "False", 2)];
+            if reverse {
+                types.reverse();
+            }
+            for (ty, answer, count) in types {
+                for hook in ["__add__", "__radd__"] {
+                    source +=
+                        &format!("    def {hook}(self, x: {ty}) -> bool:\n        {answer}\n");
+                }
+                source += &format!(
+                    "    def __iadd__(self: &mut W, x: {ty}) -> ():\n        self.count = {count}\n"
+                );
+            }
+            source += &format!(
+                "def main() -> ():\n    mut w = W(0)\n    w += {operand}\n    print(ordinary({operand}), w + {operand}, {operand} + w, w.__add__(x={operand}), w.count).unwrap()\n"
+            );
+            expect(&source, "True True True True 1\n");
+        }
+    }
+}
+
+#[test]
+fn nested_generic_hook_operands_reuse_inner_selections() {
+    let mut operand = "1".to_owned();
+    for _ in 0..14 {
+        operand = format!("w + ident({operand})");
+    }
+    expect(
+        &format!(
+            "def ident[T](x: T) -> T:\n    x\nclass W:\n    def __add__(self, x: i64) -> i64:\n        x\n    def __add__(self, x: bool) -> i64:\n        0\ndef main() -> ():\n    w = W()\n    print({operand}).unwrap()\n"
+        ),
+        "1\n",
+    );
+}

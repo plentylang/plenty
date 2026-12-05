@@ -270,6 +270,14 @@ impl Drop for Recording {
     }
 }
 
+pub(super) fn without_recording<T>(check: impl FnOnce() -> T) -> T {
+    let _restore = Recording {
+        active: ACTIVE.replace(false),
+        outer: None,
+    };
+    check()
+}
+
 pub(super) fn active() -> bool {
     ACTIVE.get()
 }

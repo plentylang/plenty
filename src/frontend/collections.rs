@@ -25,6 +25,7 @@ const KEY_VIEW_COLLECTION: &str = "collection constructors do not accept borrowe
 /// loop passes the same test, it takes the read over: the read moves before
 /// it, and inner loops that cached the same place share it (issue #943).
 /// Otherwise the read stays where it is.
+#[derive(Clone)]
 pub(super) struct IndexedLists {
     before: usize,
     /// Loans introduced before the loop, excluding its direct length read.
@@ -53,6 +54,7 @@ pub(super) struct IndexedLists {
     reaches: Vec<Reach>,
 }
 
+#[derive(Clone)]
 pub(super) struct RangeStop {
     place: (u8, Vec<usize>),
     slot: u8,
@@ -77,6 +79,7 @@ enum Part {
 
 /// A cached list, or clist row count or column, rooted at binding `source`,
 /// that the finished loop decides on.
+#[derive(Clone)]
 struct Provisional {
     source: u8,
     part: Part,
@@ -98,6 +101,7 @@ struct Provisional {
 
 /// A cache an inner loop kept, with the operations `inner` that loop's
 /// setup holds for it: the read itself, or copies of another cache's slots.
+#[derive(Clone)]
 struct Offer {
     entry: Provisional,
     inner: Vec<Op>,

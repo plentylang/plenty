@@ -1,12 +1,14 @@
 //! Source tail positions survive lowering independently of native eligibility.
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Candidate {
     at: Token,
     callee: String,
     fallback: Rejection,
 }
 
+#[derive(Clone)]
 enum Rejection {
     ContextExit(crate::ownership::Site),
     /// A lent pipeline parameter, written back to its lender after the call.
