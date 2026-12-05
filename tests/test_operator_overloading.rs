@@ -1338,6 +1338,36 @@ def main() -> ():
 }
 
 #[test]
+fn first_nested_use_of_a_generic_hook_sees_its_registered_overloads() {
+    let source = r#"
+def items(n: i64) -> Generator[i64]:
+    yield n
+class W[T]:
+    value: T
+    def __add__(self, value: i64) -> Generator[i64]:
+        items(value)
+    def __add__(self, value: bool) -> bool:
+        value
+class Read:
+    def __add__(self, value: &Generator[i64]) -> i64:
+        5
+    def __add__(self, value: bool) -> i64:
+        6
+def main() -> ():
+    w = W(True)
+    print(Read() + (w + 1), Read() + (w + True)).unwrap()
+"#;
+    expect(source, "5 6\n");
+    expect(
+        &source.replace(
+            "(w + 1), Read() + (w + True)",
+            "w.__add__(True), Read() + w.__add__(1)",
+        ),
+        "6 5\n",
+    );
+}
+
+#[test]
 fn nested_hook_selection_respects_short_circuit_range_proofs() {
     let source = r#"
 class W:

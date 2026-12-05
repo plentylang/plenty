@@ -1065,6 +1065,11 @@ impl Lower<'_> {
         operand: &Expr,
         actual: Option<&Ty>,
     ) -> Result<Option<String>> {
+        // A hint can visit a generic owner before its methods are registered.
+        // Only a lookup against a registered hook is an overload decision.
+        if !self.sigs.contains_key(&method(owner, hook)) {
+            return Ok(None);
+        }
         let resolve = || self.resolve_hook(owner, hook, operand, actual);
         if let Some(memo) = &self.operand_memo
             && memo.contains(operand)
@@ -1084,9 +1089,6 @@ impl Lower<'_> {
         let mut selected = None;
         let mut best = OperandMatch::None;
         let mut ambiguous = false;
-        if !self.sigs.contains_key(&method(owner, hook)) {
-            return Ok(None);
-        }
         let memo = self.memo_for_operand(operand);
         let inferred = actual
             .is_none()

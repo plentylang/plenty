@@ -330,7 +330,7 @@ def main() -> Result[(), IoError | AllocError]:
             let short = count(4);
             let long = count(8);
             assert!(
-                long <= short * 3,
+                short > 0 && long <= short * 3,
                 "{form}: {short} probes at depth 4, {long} at depth 8"
             );
         }
