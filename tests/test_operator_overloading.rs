@@ -1210,6 +1210,101 @@ def main() -> ():
 }
 
 #[test]
+fn fallible_class_constructors_rank_their_result_type() {
+    let setup = "class C:\n    value: i64\n    def __init__(self: &mut C, value: i64) -> Result[(), IoError]:\n        self.value = value\n        Ok(())\n";
+    for (bindings, operand) in [("", "C(1)"), ("v = C(1)\n    ", "v")] {
+        expect_hook_forms(
+            setup,
+            bindings,
+            operand,
+            "&Result[C, IoError]",
+            "&Result[C, IoError | AllocError]",
+        );
+    }
+}
+
+#[test]
+fn inferred_receivers_supply_context_without_reordering_the_operands() {
+    expect(
+        r#"
+def ident[T](x: T) -> T:
+    x
+def empty[T]() -> Option[T]:
+    print("left").unwrap()
+    Nothing
+@copy
+class R[T]:
+    value: T
+    def __radd__(self, value: Option[i16]) -> bool:
+        True
+    def __radd__(self, value: i16) -> bool:
+        False
+def right[T](x: T) -> R[T]:
+    print("right").unwrap()
+    R[T](x)
+def main() -> ():
+    print(empty() + right(0)).unwrap()
+    print((2 + 3) + right(True)).unwrap()
+    r = R(1)
+    print(empty() + ident(r), ident(r).__radd__(empty())).unwrap()
+"#,
+        "left\nright\nTrue\nright\nFalse\nleft\nleft\nTrue True\n",
+    );
+}
+
+#[test]
+fn inferred_receivers_keep_normal_precedence_and_report_reflected_ties() {
+    let source = r#"
+@copy
+class L:
+    def __add__(self, value: &R) -> str:
+        return "normal"
+class R:
+    def __radd__(self, value: &L) -> str:
+        return "reflected"
+    def __radd__(self, value: Option[i16]) -> bool:
+        True
+    def __radd__(self, value: Option[i32]) -> bool:
+        False
+def ident[T](x: T) -> T:
+    x
+def empty[T]() -> Option[T]:
+    Nothing
+def main() -> ():
+    print(ident(L()) + ident(R())).unwrap()
+"#;
+    expect(source, "normal\n");
+    let err = support::check_source(&source.replace("ident(L()) +", "empty() +"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("ambiguous overload") && err.contains("__radd__"),
+        "{err}"
+    );
+}
+
+#[test]
+fn inferred_same_newtype_operands_still_forward_before_reflected_hooks() {
+    expect(
+        r#"
+def ident[T](x: T) -> T:
+    x
+@copy
+@newtype
+class W:
+    value: i64
+    def __radd__(self, x: &W) -> bool:
+        True
+def main() -> ():
+    w = W(2)
+    unchecked:
+        print(w + w, ident(w) + w, w + ident(w), ident(w) + ident(w)).unwrap()
+"#,
+        "W(value=4) W(value=4) W(value=4) W(value=4)\n",
+    );
+}
+
+#[test]
 fn fallible_collection_constructors_select_the_same_hook_as_their_results() {
     for ty in ["list[i64]", "dict[i64, str]", "set[i64]"] {
         let constructor = format!("{ty}()");

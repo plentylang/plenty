@@ -8,42 +8,122 @@ type Selection = (usize, String, String, Type);
 /// A probe may check the same inner operator under several outer parameter
 /// types. Its hook selection is independent of the outer result context.
 /// Admit only nodes of the live operand reached through expressions
-/// in this lexical scope. In particular a comprehension introduces
-/// bindings and gets a separate memo. Each conditional arm has its own
-/// syntax nodes and inherits the enclosing lexical scope.
+/// in this lexical scope. A comprehension gets a child memo per expected
+/// type, since that type can change the types of its loop bindings.
 /// Generated or cloned syntax has different addresses and never hits.
 #[derive(Default)]
 pub(super) struct Memo {
     nodes: HashSet<usize>,
+    comprehensions: RefCell<HashMap<(usize, Type), Rc<Memo>>>,
+    standalone: RefCell<HashMap<usize, Type>>,
     selected: RefCell<HashMap<Selection, Option<String>>>,
 }
 
 impl Memo {
     pub(super) fn for_operand(root: &Expr) -> Rc<Self> {
+        Self::for_nodes(vec![root])
+    }
+
+    fn for_nodes(mut todo: Vec<&Expr>) -> Rc<Self> {
         let mut memo = Self::default();
-        let mut todo = vec![root];
         while let Some(expr) = todo.pop() {
             memo.nodes.insert(expr as *const Expr as usize);
             match &expr.kind {
-                Expression::Group(e) | Expression::NamedArgument(_, e) => todo.push(e),
+                Expression::Group(e)
+                | Expression::Try(e)
+                | Expression::ClassReady(_, e)
+                | Expression::Member(e, ..)
+                | Expression::NamedArgument(_, e)
+                | Expression::Unary(_, e) => todo.push(e),
                 Expression::Tuple(args)
+                | Expression::Constructor(_, args)
                 | Expression::Call(_, args)
                 | Expression::GenericCall(_, _, args) => todo.extend(args),
                 Expression::Conditional { condition, yes, no } => {
                     todo.extend([condition.as_ref(), yes, no])
                 }
-                Expression::Method(base, _, args, _) => {
+                Expression::Invoke(base, args)
+                | Expression::Method(base, _, args, _)
+                | Expression::GenericMethod(base, _, _, args, _) => {
                     todo.push(base);
                     todo.extend(args);
                 }
-                Expression::Binary(op, a, b) if !matches!(op.as_str(), "and" | "or") => {
-                    todo.push(a);
-                    todo.push(b);
+                // Each branch is visited under the refinements of its own
+                // condition; the two branches never share syntax nodes.
+                Expression::Index(a, b) | Expression::Binary(_, a, b) => {
+                    todo.extend([a.as_ref(), b])
                 }
-                _ => {}
+                Expression::Slice(base, bounds) => {
+                    todo.push(base);
+                    todo.extend(bounds.iter());
+                }
+                Expression::Collection {
+                    entries, clauses, ..
+                } => {
+                    // Comprehension bindings can depend on the candidate type.
+                    if clauses.is_empty() {
+                        for (key, value) in entries {
+                            todo.push(key);
+                            todo.extend(value);
+                        }
+                    }
+                }
+                Expression::Format(format) => todo.extend(format.operands()),
+                Expression::Match(subject, _) => todo.push(subject),
+                // Separate bodies, unresolved syntax, and leaves.
+                Expression::Anonymous(_)
+                | Expression::Checked(..)
+                | Expression::Block(_)
+                | Expression::Ambiguous { .. }
+                | Expression::GenericValue(..)
+                | Expression::ClassNew(_)
+                | Expression::Type(_)
+                | Expression::Number(_)
+                | Expression::Decimal(_)
+                | Expression::Text(_)
+                | Expression::Bytes(_)
+                | Expression::Bool(_)
+                | Expression::Unit
+                | Expression::Name(_) => {}
             }
         }
         Rc::new(memo)
+    }
+
+    pub(super) fn comprehension(&self, expr: &Expr, expected: &Type) -> Option<Rc<Self>> {
+        let Expression::Collection {
+            entries, clauses, ..
+        } = &expr.kind
+        else {
+            return None;
+        };
+        if clauses.is_empty() || !self.contains(expr) {
+            return None;
+        }
+        let key = (expr as *const Expr as usize, expected.clone());
+        Some(
+            self.comprehensions
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| {
+                    let mut nodes = Vec::new();
+                    for clause in clauses {
+                        match clause {
+                            Clause::For(_, e) | Clause::If(e) => nodes.push(e),
+                            Clause::Unpack(_, targets, e) => {
+                                nodes.push(e);
+                                nodes.extend(targets);
+                            }
+                        }
+                    }
+                    for (key, value) in entries {
+                        nodes.push(key);
+                        nodes.extend(value);
+                    }
+                    Self::for_nodes(nodes)
+                })
+                .clone(),
+        )
     }
 
     pub(super) fn contains(&self, operand: &Expr) -> bool {
@@ -74,6 +154,36 @@ impl Memo {
 }
 
 impl Lower<'_> {
+    pub(super) fn with_operand_memo<R>(
+        &mut self,
+        memo: Rc<Memo>,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.operand_memo.replace(memo);
+        let result = check(self);
+        self.operand_memo = previous;
+        result
+    }
+
+    pub(super) fn memo_for_operand(&self, operand: &Expr) -> Rc<Memo> {
+        self.operand_memo
+            .as_ref()
+            .filter(|memo| memo.contains(operand))
+            .cloned()
+            .unwrap_or_else(|| Memo::for_operand(operand))
+    }
+
+    pub(super) fn standalone_operand_type(&self, operand: &Expr) -> Type {
+        let memo = self.memo_for_operand(operand);
+        let key = operand as *const Expr as usize;
+        if let Some(ty) = memo.standalone.borrow().get(&key) {
+            return ty.clone();
+        }
+        let ty = self.with_operand_probe(&memo, |probe| probe.value(operand, &mut Vec::new()).ok());
+        memo.standalone.borrow_mut().insert(key, ty.clone());
+        ty
+    }
+
     /// Contextual operands must pass the same lowering as the real argument.
     /// Isolate the discarded operations, loans, specializations and IDE events.
     pub(super) fn with_operand_probe<R>(
@@ -81,6 +191,8 @@ impl Lower<'_> {
         memo: &Rc<Memo>,
         check: impl FnOnce(&mut Lower) -> R,
     ) -> R {
+        #[cfg(test)]
+        tests::PROBES.update(|n| n + 1);
         let aliases = self.aliases.for_operand_probe();
         let mut probe = Lower {
             operand_memo: Some(Rc::clone(memo)),
@@ -146,5 +258,67 @@ impl Lower<'_> {
             forwarded: self.forwarded.clone(),
         };
         ide::without_recording(|| check(&mut probe))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! { pub(super) static PROBES: Cell<usize> = const { Cell::new(0) }; }
+
+    #[test]
+    fn nested_operators_reuse_probes_across_expression_forms() {
+        for form in [
+            "w + ident(~({e}))",
+            "w + ident(ok({e})?)",
+            "w + ident([{e}].unwrap()[0])",
+            "ident({e}) + ident(W())",
+            "w + ident(True and ({e}))",
+            "w + ident([{e} for i in range(1)].unwrap()[0])",
+        ] {
+            let count = |depth| {
+                let mut expression = if form.contains("True and") {
+                    "True"
+                } else {
+                    "1"
+                }
+                .to_owned();
+                for _ in 0..depth {
+                    expression = form.replace("{e}", &expression);
+                }
+                let source = format!(
+                    r#"
+def ident[T](x: T) -> T:
+    x
+def ok(x: i64) -> Result[i64, AllocError]:
+    Ok(x)
+class W:
+    def __add__(self, x: i64) -> i64:
+        x
+    def __add__(self, x: bool) -> bool:
+        x
+    def __radd__(self, x: i64) -> i64:
+        x
+    def __radd__(self, x: bool) -> i64:
+        0
+def main() -> Result[(), IoError | AllocError]:
+    w = W()
+    print({expression})?
+    Ok(())
+"#
+                );
+                PROBES.set(0);
+                compile(&source, &mut Heap::default()).unwrap();
+                PROBES.get()
+            };
+            let short = count(4);
+            let long = count(8);
+            assert!(
+                long <= short * 3,
+                "{form}: {short} probes at depth 4, {long} at depth 8"
+            );
+        }
     }
 }

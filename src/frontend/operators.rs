@@ -273,10 +273,10 @@ impl Lower<'_> {
         let mut spine = Vec::new();
         let mut node = e;
         let (mut a, mut loans) = loop {
-            let Expression::Binary(op, left, right) = &node.kind else {
+            let Expression::Binary(_, left, _) = &node.kind else {
                 unreachable!("logical chains are binary nodes")
             };
-            if let Some(result) = self.overloaded_binary(op, left, right, &node.at, ops)? {
+            if let Some(result) = self.overloaded_binary(node, ops)? {
                 if spine.is_empty() {
                     return Ok(result);
                 }
@@ -591,13 +591,12 @@ impl Lower<'_> {
                 };
                 self.number(n, true, &e.at, &mut Vec::new()).ok()
             }
-            // Fallible collection constructors produce a Result. Its error type
-            // can depend on the iterable, so let ordinary lowering infer it.
+            // Use the constructor's return type, including initializer errors.
             Expression::Constructor(t, _) => t
                 .resolve(self.aliases)
                 .ok()
                 .flatten()
-                .filter(|ty| !matches!(ty, Ty::List(_) | Ty::Set(_) | Ty::Dict(..))),
+                .and_then(|ty| self.constructor_output_hint(ty)),
             Expression::Try(inner) => match self.operator_hint(inner)? {
                 Ty::Enum(t) if t.is_result() || t.is_option() => t.get().variants
                     [usize::from(t.is_option())]
@@ -1088,17 +1087,11 @@ impl Lower<'_> {
         if !self.sigs.contains_key(&method(owner, hook)) {
             return Ok(None);
         }
-        let memo = self
-            .operand_memo
-            .as_ref()
-            .filter(|memo| memo.contains(operand))
-            .cloned()
-            .unwrap_or_else(|| operand_probe::Memo::for_operand(operand));
-        let inferred = if actual.is_none() {
-            self.with_operand_probe(&memo, |probe| probe.value(operand, &mut Vec::new()).ok())
-        } else {
-            None
-        };
+        let memo = self.memo_for_operand(operand);
+        let inferred = actual
+            .is_none()
+            .then(|| self.standalone_operand_type(operand))
+            .flatten();
         let natural = actual.or(inferred.as_ref());
         for member in members(hook) {
             let symbol = method(owner, &member);
@@ -1250,7 +1243,60 @@ impl Lower<'_> {
         }
     }
 
+    fn select_binary_hook(
+        &mut self,
+        owner: &str,
+        hook: &str,
+        operand: &Expr,
+        other: Option<&Ty>,
+        at: &Token,
+    ) -> Result<Option<(String, Arc<FnSig>)>> {
+        self.sync_data()?;
+        if !self.sigs.contains_key(&method(owner, hook)) {
+            return Ok(None);
+        }
+        let member = if !self.sigs.contains_key(&method(owner, &format!("{hook}$1")))
+            && !self.may_be_operator_data(operand)
+        {
+            hook.to_owned()
+        } else if let Some(member) = self.matching_hook(owner, hook, operand, other)? {
+            member
+        } else {
+            return Ok(None);
+        };
+        modules::check_member(self.access, owner, &member, at)?;
+        let name = method(owner, &member);
+        let sig = self.sigs[&name].clone();
+        Ok(Some((name, sig)))
+    }
+
     pub(super) fn overloaded_binary(
+        &mut self,
+        expr: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Type>> {
+        let Expression::Binary(op, left, right) = &expr.kind else {
+            unreachable!("operator dispatch requires a binary expression");
+        };
+        // Nested candidate checks and final lowering see the same source nodes.
+        // A scope boundary or synthesized expression starts its own cache.
+        let needs_memo = binary(op).is_some_and(|(normal, reflected, _)| {
+            let hooks = &self.aliases.data.operator_hooks;
+            hooks.contains(normal) || hooks.contains(reflected)
+        }) && self
+            .operand_memo
+            .as_ref()
+            .is_none_or(|memo| !memo.contains(expr));
+        if needs_memo {
+            self.with_operand_memo(operand_probe::Memo::for_operand(expr), |lower| {
+                lower.dispatch_binary(op, left, right, &expr.at, ops)
+            })
+        } else {
+            self.dispatch_binary(op, left, right, &expr.at, ops)
+        }
+    }
+
+    fn dispatch_binary(
         &mut self,
         op: &str,
         left: &Expr,
@@ -1279,55 +1325,53 @@ impl Lower<'_> {
         }
         let a = self.operator_hint(left);
         let b = self.operator_hint(right);
-        if let Some((normal, reflected, _)) = hooks
-            && [a.as_ref(), b.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|ty| classes::method_owner(ty).is_some())
-        {
-            self.sync_data()?;
-            for (receiver, other, operand, hook, reverse) in [
-                (&a, &b, right, normal, false),
-                (&b, &a, left, reflected, true),
+        if let Some((normal, reflected, _)) = hooks {
+            for (receiver, hint, operand, other, hook, reverse) in [
+                (left, &a, right, b.as_ref(), normal, false),
+                (right, &b, left, a.as_ref(), reflected, true),
             ] {
-                let Some(owner) = receiver.as_ref().and_then(classes::method_owner) else {
-                    continue;
-                };
-                if reverse
-                    && a == b
-                    && receiver
-                        .as_ref()
-                        .and_then(|ty| self.forwarding(ty))
-                        .is_some()
-                {
+                if !self.aliases.data.operator_hooks.contains(hook) {
                     continue;
                 }
-                // A sole hook with no competing implementation uses ordinary
-                // argument lowering. An inferred type is only a hint: the
-                // hook can supply the numeric or generic result context.
-                let member = if self.sigs.contains_key(&method(owner, hook))
-                    && !self.sigs.contains_key(&method(owner, &format!("{hook}$1")))
-                    && !self.may_be_operator_data(operand)
-                {
-                    Some(hook.to_owned())
-                } else {
-                    self.matching_hook(owner, hook, operand, other.as_ref())?
-                };
-                if let Some(member) = member {
-                    // When the inferred left type can have its own hook, resolve
-                    // it first. A contextual builtin operand has no competing hook.
-                    if reverse
-                        && a.is_none()
-                        && self.may_be_operator_data(left)
-                        && classes::inherent_receiver(unreferenced(
-                            &self.sigs[&method(owner, &member)].inputs[1].1,
-                        ))
-                    {
-                        break;
+                let receiver_type = hint.clone().or_else(|| {
+                    if self.may_be_operator_data(receiver) {
+                        self.standalone_operand_type(receiver)
+                    } else {
+                        None
                     }
-                    modules::check_member(self.access, owner, &member, at)?;
+                });
+                let Some(ty) = receiver_type.as_ref().map(unreferenced) else {
+                    continue;
+                };
+                if !classes::inherent_receiver(ty) {
+                    continue;
+                }
+                let Some(owner) = classes::method_owner(ty) else {
+                    continue;
+                };
+                if reverse && self.forwarding(ty).is_some() {
+                    let actual = other
+                        .cloned()
+                        .or_else(|| self.standalone_operand_type(operand));
+                    if actual.as_ref().map(unreferenced) == Some(ty) {
+                        continue;
+                    }
+                }
+                // A newly inferred generic receiver can introduce its concrete
+                // methods inside the probe. Real argument lowering installs the
+                // specialization when it evaluates that receiver in source order.
+                let selected = if hint.is_none() && self.aliases.data.lookup(owner).is_none() {
+                    let memo = self.memo_for_operand(receiver);
+                    self.with_operand_probe(&memo, |probe| {
+                        probe.value(receiver, &mut Vec::new())?;
+                        probe.select_binary_hook(owner, hook, operand, other, at)
+                    })?
+                } else {
+                    self.select_binary_hook(owner, hook, operand, other, at)?
+                };
+                if let Some((name, sig)) = selected {
                     return self
-                        .emit_operator_binary(method(owner, &member), reverse, left, right, at, ops)
+                        .emit_operator_binary((name, sig), reverse, left, right, at, ops)
                         .map(Some);
                 }
             }
@@ -1659,14 +1703,13 @@ impl Lower<'_> {
 
     fn emit_operator_binary(
         &mut self,
-        name: String,
+        (name, sig): (String, Arc<FnSig>),
         reverse: bool,
         left: &Expr,
         right: &Expr,
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        let sig = self.sigs[&name].clone();
         if sig.inputs.iter().any(|(_, ty)| ty.unresolved_generator()) {
             let (left, l) = self.hold_operator_operand(left, ops)?;
             let (right, r) = self.hold_operator_operand(right, ops)?;

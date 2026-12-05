@@ -46,6 +46,11 @@ compiler prefers an exact type to widening into a sum or adapting an
 unsuffixed number literal. For example, `3` selects an `i64` overload if
 available. If the alternatives are `i16` and `i32` and both accept the
 literal, write `3i16` or `3i32`. Equally good matches are a compile error.
+An inline constructor has the same type as its result in a local binding.
+For example, if `C(1)` returns `Result[C, IoError]`, a hook taking that
+exact result takes precedence over one accepting a wider error sum.
+A reflected hook can supply the left operand’s parameter type even when
+the right operand is itself an inferred generic call.
 The declared return type and declaration order never break a tie.
 [`@coerce`](../03-types/classes.md#newtype-argument-coercion) does not project
 the operand of a hook, including when you call the hook by name.

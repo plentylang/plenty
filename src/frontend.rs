@@ -2326,7 +2326,7 @@ impl Lower<'_> {
                 return Err(e.at.error(STR_REPETITION));
             }
         }
-        if let Some(result) = self.overloaded_binary(op, left, right, &e.at, ops)? {
+        if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
         }
         if op == "*"

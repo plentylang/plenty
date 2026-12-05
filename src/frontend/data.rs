@@ -29,6 +29,7 @@ pub(crate) struct TypeAliases {
 #[derive(Clone, Default)]
 pub(super) struct DataTypes {
     pub(super) has_coercions: bool,
+    pub(super) operator_hooks: Arc<HashSet<String>>,
     enums: Arc<HashMap<String, enums::EnumDecl>>,
     classes: Arc<HashMap<String, classes::ClassDecl>>,
     instances: RefCell<HashMap<(String, Vec<Argument>), Ty>>,
@@ -456,6 +457,7 @@ impl TypeAliases {
                 enums: self.data.enums.clone(),
                 classes: self.data.classes.clone(),
                 has_coercions: self.data.has_coercions,
+                operator_hooks: self.data.operator_hooks.clone(),
                 instances: self.data.instances.clone(),
                 named: self.data.named.clone(),
                 arguments: self.data.arguments.clone(),
@@ -498,6 +500,15 @@ impl TypeAliases {
             enums: Arc::new(enum_declarations),
             classes: Arc::new(class_declarations),
             has_coercions: classes.iter().any(|c| c.coerce),
+            operator_hooks: Arc::new(
+                classes
+                    .iter()
+                    .flat_map(|c| &c.methods)
+                    .chain(enums.iter().flat_map(|e| &e.methods))
+                    .filter(|f| operators::overloadable(&f.name))
+                    .map(|f| f.name.clone())
+                    .collect(),
+            ),
             ..DataTypes::default()
         };
         data.deferred.set(true);

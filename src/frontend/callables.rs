@@ -329,6 +329,17 @@ impl Lower<'_> {
         Ok(signature.output.clone())
     }
 
+    pub(super) fn constructor_output_hint(&self, ty: Ty) -> Type {
+        match &ty {
+            Ty::Class(class) if ty.quantity_storage().is_none() => {
+                self.direct_output_hint(&crate::record::method(&class.name, "new"))
+            }
+            // The iterable can change the error type of these constructors.
+            Ty::List(_) | Ty::Set(_) | Ty::Dict(..) => None,
+            _ => Some(ty),
+        }
+    }
+
     /// Read already-known signatures without evaluating or specializing expressions.
     pub(super) fn expression_type_hint(&self, e: &Expr) -> Type {
         match &ungroup(e).kind {
@@ -347,8 +358,10 @@ impl Lower<'_> {
                 if let Some(local) = self.names.get(name) {
                     output(&local.ty)
                 } else {
-                    self.direct_output_hint(name)
-                        .or_else(|| lookup_type(name, self.aliases).flatten())
+                    self.direct_output_hint(name).or_else(|| {
+                        let ty = lookup_type(name, self.aliases).flatten()?;
+                        self.constructor_output_hint(ty)
+                    })
                 }
             }
             Expression::Invoke(callee, _) => output(&self.expression_type_hint(callee)?),

@@ -1784,7 +1784,7 @@ impl Lower<'_> {
         let Expression::Binary(op, left, right) = &e.kind else {
             unreachable!("hinted_arithmetic lowers binary nodes")
         };
-        if let Some(result) = self.overloaded_binary(op, left, right, &e.at, ops)? {
+        if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
         }
         self.numeric_binary(op, left, right, ty, &e.at, ops)
@@ -2046,6 +2046,17 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        if let Some(memo) = self
+            .operand_memo
+            .as_ref()
+            .and_then(|memo| memo.comprehension(e, &expected))
+        {
+            return self.with_operand_memo(memo, |lower| lower.lower_display(e, expected, ops));
+        }
+        self.lower_display(e, expected, ops)
+    }
+
+    fn lower_display(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<Ty> {
         use crate::sum::EnumOp;
         let Expression::Collection {
             kind,
