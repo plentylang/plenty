@@ -7,6 +7,7 @@ use super::*;
 use crate::numeric::Checked;
 
 /// The nearest lexical arithmetic mode and its failure boundary.
+#[derive(Clone)]
 pub(super) struct Scope {
     /// The first local the block declares; a failure drops it and every
     /// later local.

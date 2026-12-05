@@ -27,7 +27,7 @@ impl Lower<'_> {
             kind: Expression::Constructor(Box::new(generics::type_ref(ty, &at)), vec![value]),
         }
     }
-    pub(super) fn bounded_literal(&mut self, e: &Expr, ty: &Ty, ops: &mut Vec<Op>) -> Result<Type> {
+    pub(super) fn bounded_constant(&self, e: &Expr, ty: &Ty) -> Result<Constant> {
         let (element, lo, hi) = self.aliases.bounded(ty).unwrap();
         let value = consts::generic_value(e, &element, self.aliases)?;
         if value.value < lo.value || value.value > hi.value {
@@ -35,6 +35,10 @@ impl Lower<'_> {
                 "literal {value} is outside `{ty}`'s inclusive bounds {lo}..{hi}"
             )));
         }
+        Ok(value)
+    }
+    pub(super) fn bounded_literal(&mut self, e: &Expr, ty: &Ty, ops: &mut Vec<Op>) -> Result<Type> {
+        let value = self.bounded_constant(e, ty)?;
         self.expr(&self.bounded_construct(ty, value.expression(&e.at)), ops)
     }
     pub(super) fn bounded_try_from(

@@ -12,7 +12,7 @@ const MAX_FRAMES: usize = 65_536;
 /// producers. The first pass records the joined type at the position of the
 /// value that must hold it and lowers the function again, so that value is
 /// built with the joined type from the start (issue #872).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Rejoin {
     /// Joined types from earlier passes, by the position of the value.
     hints: HashMap<Position, Ty>,
@@ -1061,7 +1061,7 @@ impl Lower<'_> {
     }
 }
 
-fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String>) {
+pub(super) fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String>) {
     let mut name = |name: &String| {
         if !bound.contains(name) {
             names.push(name.clone());

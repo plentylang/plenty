@@ -151,6 +151,7 @@ impl Parser {
                         owner.args = type_params.iter().map(|(n, _)| type_ref(&at, n)).collect();
                     }
                 }
+                operators::name_overload(&mut f, &methods);
                 let member = f.name.clone();
                 methods.push(f);
                 member
@@ -484,6 +485,7 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
         if let Some(at) = &class.zero_test {
             nonzero::validate_class(&class, &Ty::Class(ty.clone()), aliases, at)?;
         }
+        operators::validate_overloads(&class.methods, aliases)?;
         let mut methods = class.methods;
         if !methods.iter().any(|m| m.name == "__init__") {
             let mut inputs = vec![(
@@ -1533,6 +1535,9 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if operators::overloadable(name) {
+            return self.named_operator_hook(base, owner, name, types, args, ops);
+        }
         self.dispatch_class_method(
             base,
             owner,
@@ -1561,7 +1566,7 @@ impl Lower<'_> {
             ));
         }
         let callee = method(owner, name);
-        super::ide::method_call(&base.at, name, &callee);
+        super::ide::method_call(&base.at, operators::source_hook(name), &callee);
         self.sync_data()?;
         if name == "format"
             && let Some(ty) = self.place_type(base).map(unbox)

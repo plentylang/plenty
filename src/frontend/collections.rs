@@ -25,6 +25,7 @@ const KEY_VIEW_COLLECTION: &str = "collection constructors do not accept borrowe
 /// loop passes the same test, it takes the read over: the read moves before
 /// it, and inner loops that cached the same place share it (issue #943).
 /// Otherwise the read stays where it is.
+#[derive(Clone)]
 pub(super) struct IndexedLists {
     before: usize,
     /// Loans introduced before the loop, excluding its direct length read.
@@ -53,6 +54,7 @@ pub(super) struct IndexedLists {
     reaches: Vec<Reach>,
 }
 
+#[derive(Clone)]
 pub(super) struct RangeStop {
     place: (u8, Vec<usize>),
     slot: u8,
@@ -77,6 +79,7 @@ enum Part {
 
 /// A cached list, or clist row count or column, rooted at binding `source`,
 /// that the finished loop decides on.
+#[derive(Clone)]
 struct Provisional {
     source: u8,
     part: Part,
@@ -98,6 +101,7 @@ struct Provisional {
 
 /// A cache an inner loop kept, with the operations `inner` that loop's
 /// setup holds for it: the read itself, or copies of another cache's slots.
+#[derive(Clone)]
 struct Offer {
     entry: Provisional,
     inner: Vec<Op>,
@@ -1634,7 +1638,7 @@ impl Lower<'_> {
     /// the sum itself. Outlined from `expr_expected`, which every operand of a
     /// nested call recurses through (issue #849).
     #[inline(never)]
-    fn anonymous_member_hint(
+    pub(super) fn anonymous_member_hint(
         &self,
         e: &Expr,
         sum: &crate::nominal::Nominal<crate::sum::EnumType>,
@@ -1780,7 +1784,7 @@ impl Lower<'_> {
         let Expression::Binary(op, left, right) = &e.kind else {
             unreachable!("hinted_arithmetic lowers binary nodes")
         };
-        if let Some(result) = self.overloaded_binary(op, left, right, &e.at, ops)? {
+        if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
         }
         self.numeric_binary(op, left, right, ty, &e.at, ops)
@@ -2042,6 +2046,17 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        if let Some(memo) = self
+            .operand_memo
+            .as_ref()
+            .and_then(|memo| memo.comprehension(e, &expected))
+        {
+            return self.with_operand_memo(memo, |lower| lower.lower_display(e, expected, ops));
+        }
+        self.lower_display(e, expected, ops)
+    }
+
+    fn lower_display(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<Ty> {
         use crate::sum::EnumOp;
         let Expression::Collection {
             kind,
@@ -2690,15 +2705,8 @@ impl Lower<'_> {
             }
             _ => None,
         };
-        let range_element = range_args.map(|args| {
-            hint.unwrap_or_else(|| {
-                args.iter()
-                    .take(2)
-                    .find_map(|e| self.numeric_hint(e))
-                    .filter(Ty::is_int)
-                    .unwrap_or(Ty::I64)
-            })
-        });
+        let range_element =
+            range_args.map(|args| hint.unwrap_or_else(|| self.range_element_type(args)));
         // A direct `range(...)` call needs no range value.
         let counted = range_args
             .zip(range_element.clone())
@@ -6189,6 +6197,14 @@ impl Lower<'_> {
         Ok(Some(crate::sum::allocation_result()))
     }
 
+    pub(super) fn range_element_type(&self, args: &[Expr]) -> Ty {
+        args.iter()
+            .take(2)
+            .find_map(|e| self.numeric_hint(e))
+            .filter(Ty::is_int)
+            .unwrap_or(Ty::I64)
+    }
+
     pub(super) fn range(
         &mut self,
         args: &[Expr],
@@ -6652,16 +6668,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         if name == "range" {
-            return self.range(
-                args,
-                args.iter()
-                    .take(2)
-                    .find_map(|e| self.numeric_hint(e))
-                    .filter(Ty::is_int)
-                    .unwrap_or(Ty::I64),
-                at,
-                ops,
-            );
+            return self.range(args, self.range_element_type(args), at, ops);
         }
         if args.len() != 1 {
             return Err(at.error(format!("{name} requires one iterable; empty collections need a type annotation or typed constructor")));
@@ -7006,7 +7013,11 @@ impl Lower<'_> {
     }
 }
 
-fn comprehension_hint(names: &[String], entries: &[(Expr, Option<Expr>)], ty: Option<&Ty>) -> Type {
+pub(super) fn comprehension_hint(
+    names: &[String],
+    entries: &[(Expr, Option<Expr>)],
+    ty: Option<&Ty>,
+) -> Type {
     fn uses(e: &Expr, name: &str) -> bool {
         match &ungroup(e).kind {
             Expression::Name(n) => n == name,

@@ -5,7 +5,7 @@ use super::*;
 /// recyclable. Their physical types never change. Between sibling statements
 /// or arms an idle suffix is outside `locals`, so even an intervening checked
 /// block's cleanup watermark precedes any slot it reuses.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ObservationSlots {
     held: HashSet<u8>,
     idle: HashSet<u8>,
@@ -213,6 +213,7 @@ fn literal_index(collection: &Ty, index: &Expr) -> Option<usize> {
 }
 
 /// A value-producing suite being lowered: see [`Lower::branch_value`].
+#[derive(Clone)]
 pub(super) struct BranchJoin {
     /// The id of the loan the value takes.
     join: usize,
@@ -265,7 +266,7 @@ const RETURNED_FRAME_ORIGIN: &str =
     "a returned generator may borrow only through the function's reference parameters";
 
 /// A holder of the possible source loans for a value.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Holder {
     /// The loans of every borrowing assignment lowered so far.
     pub(super) assigned: Vec<usize>,

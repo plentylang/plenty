@@ -18,7 +18,7 @@
 //! never lowered only keeps a template, never releases one early.
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Retention {
     /// Tracked templates by name. Empty when nothing can be released.
     ids: HashMap<Arc<str>, u32>,
@@ -27,6 +27,7 @@ pub(super) struct Retention {
     held: HashMap<functions::Symbol, Box<[u32]>>,
 }
 
+#[derive(Clone)]
 struct Tracked {
     name: Arc<str>,
     /// Bodies naming this template that may still be lowered or instantiated.

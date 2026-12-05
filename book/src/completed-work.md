@@ -7,6 +7,7 @@ The [completed proposals archive](https://github.com/plentylang/completed-propos
 
 - [Paragraph editing in the local docs preview](development/documentation-deployment.md#edit-paragraphs-with-codex).
 - [Newtype argument coercion](completed-work/language-and-tooling.md#newtype-argument-coercion).
+- [Operator hook overloads](completed-work/language-and-tooling.md#operator-hook-overloads).
 - [Values from resource scopes](completed-work/language-and-tooling.md#values-from-resource-scopes).
 - [ANSI terminal styling](completed-work/libraries.md#ansi-terminal-styling).
 - [Frequency counters](completed-work/libraries.md#frequency-counters).

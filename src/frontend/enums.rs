@@ -77,6 +77,7 @@ impl Parser {
                         f.name
                     )));
                 }
+                operators::name_overload(&mut f, &methods);
                 if !declared.insert(f.name.clone()) {
                     return Err(f.at.error(format!("duplicate enum member `{}`", f.name)));
                 }
@@ -191,6 +192,7 @@ pub(super) fn expand(enums: Vec<EnumDecl>, aliases: &TypeAliases) -> Result<Vec<
         let Some(Some(ty @ Ty::Enum(_))) = lookup_type(&declaration.name, aliases) else {
             unreachable!()
         };
+        operators::validate_overloads(&declaration.methods, aliases)?;
         for mut function in declaration.methods {
             operators::validate(&function, aliases)?;
             serial::validate_hook(&function, &declaration.name, aliases)?;

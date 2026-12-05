@@ -11,13 +11,13 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(super) struct Symbol(u32);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entry {
     sig: Option<Arc<FnSig>>,
     declared: Option<Declared>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Functions {
     symbols: HashMap<String, Symbol>,
     entries: Vec<Entry>,

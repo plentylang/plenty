@@ -31,12 +31,29 @@ receiver's. The result is an owned value of any supported return type, including
 type parameters, parameter defaults, or yield. Generic classes and ordinary
 generic functions can use operators after specialization.
 
-For `a + b`, the compiler selects `a.__add__` if declared; otherwise it selects
-`b.__radd__` if declared. A selected hook's signature must match: a type error
-does not cause fallback. There is no dynamic `NotImplemented` protocol, subtype
-priority, or implicit conversion. A reflected method is allowed for operands
-of the same type when the left method is absent. Ordinary member visibility
-applies: exported APIs need `pub` hooks.
+A class or enum may declare several implementations of the same binary,
+reflected, or in-place hook. Each takes a different operand type. Ordinary
+methods, unary hooks and lifecycle hooks each have a single declaration.
+
+For `a + b`, the compiler looks for a matching `a.__add__`, then a matching
+`b.__radd__`. If neither matches, two values of the same newtype can use
+[newtype forwarding](#newtype-forwarding). For a newtype, reflected hooks
+handle mixed operand types. A matching private hook is subject to ordinary
+visibility checks. Export each hook that callers in other modules may use.
+
+A hook matches the operand's type, with the usual shared borrowing. The
+compiler prefers an exact type to widening into a sum or adapting an
+unsuffixed number literal. For example, `3` selects an `i64` overload if
+available. If the alternatives are `i16` and `i32` and both accept the
+literal, write `3i16` or `3i32`. Equally good matches are a compile error.
+An inline constructor has the same type as its result in a local binding.
+For example, if `C(1)` returns `Result[C, IoError]`, a hook taking that
+exact result takes precedence over one accepting a wider error sum.
+A reflected hook can supply the left operand’s parameter type even when
+the right operand is itself an inferred generic call.
+The declared return type and declaration order never break a tie.
+[`@coerce`](../03-types/classes.md#newtype-argument-coercion) does not project
+the operand of a hook, including when you call the hook by name.
 
 Both operands are evaluated exactly once, left to right, even for a reflected
 call. Shared operands stay borrowed through the call. Temporary owners survive
@@ -107,10 +124,9 @@ operand and choose the result type in its signature. For `3 + Metres(2)`,
 define `__radd__` on `Metres`. These rules also apply when the class opts into
 [argument coercion](../03-types/classes.md#newtype-argument-coercion).
 
-An explicit `__add__` replaces forwarding for `+`, so an `__add__` that takes
-`i64` also takes precedence for `Metres(2) + Metres(3)`, which then fails the
-operand type check. Other operators still forward. Reflected hooks on newtypes
-apply only to mixed operand types.
+A mixed `__add__` taking `i64` lets `Metres(2) + 3` use the declared result
+type. `Metres(2) + Metres(3)` still forwards to produce `Metres(5)`.
+A second `__add__` taking `&Metres` can override that case independently.
 
 Each operand is evaluated once, left to right, and borrowed as a hook operand
 would be; forwarding never moves or copies the wrapper. Overflow errors,

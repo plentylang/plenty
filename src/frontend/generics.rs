@@ -284,6 +284,7 @@ pub(super) fn prepare(
     Ok((engine, signatures))
 }
 
+#[derive(Clone)]
 pub(super) struct Engine {
     /// Entry reporting formats with the application's access, like print in main.
     pub(super) entry_format_at: Option<Token>,
@@ -375,6 +376,7 @@ pub(super) struct Engine {
 }
 
 /// What later calls need from a concrete function after it joined the queue.
+#[derive(Clone)]
 pub(super) struct Declared {
     /// Whether `f.new(...)` builds a generator frame.
     pub(super) yields: bool,
@@ -389,6 +391,7 @@ pub(super) struct Declared {
 }
 
 /// A method of a generic data instance, declared but not queued.
+#[derive(Clone)]
 pub(super) struct UnusedMethod {
     symbol: functions::Symbol,
     function: Arc<Function>,
@@ -543,14 +546,14 @@ impl Engine {
         !unused.is_empty()
     }
 
-    /// Queues the unused instance methods that `compiled[start..]` names.
+    /// Queues the unused instance methods named by the bodies just compiled.
     /// Within one function, the earliest use in source order is reported.
-    pub(super) fn demand_references(&mut self, start: usize) {
+    pub(super) fn demand_references(&mut self) {
         if self.unused_methods.is_empty() {
             return;
         }
         let mut uses = Vec::new();
-        for op in &self.compiled[start..] {
+        for op in &self.compiled {
             let Op::DefineFn(_, f) = op else {
                 continue;
             };
@@ -663,7 +666,7 @@ impl Engine {
 /// Type parameters with their replacements. A declaration has few type
 /// parameters, so a scan beats allocating a hash table per instance and
 /// hashing every name substitution probes (issue #428).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Substitution {
     parameters: Vec<(String, TypeRef)>,
     // Only a resolved projection may use these keys. A qualified module
@@ -984,6 +987,11 @@ fn hinted_parameter(
         return Ok(None);
     }
     concrete.resolve(aliases)
+}
+
+struct InstanceBounds {
+    demanded: Vec<String>,
+    sum_bounds: Vec<(Ty, String)>,
 }
 
 /// Adds the expected result's evidence to the arguments' (issue #873). Both
@@ -1396,6 +1404,87 @@ fn infer_callable_bounds(
 }
 
 impl Lower<'_> {
+    pub(super) fn function_value_arguments(
+        &self,
+        template: &Function,
+        signature: &crate::op::CallableSig,
+        at: &Token,
+    ) -> Result<Vec<Argument>> {
+        if template.inputs.len() != signature.inputs.len() {
+            return Err(at.error("generic function arity does not match the expected Callable"));
+        }
+        let mut inferred = HashMap::default();
+        for ((_, pattern), actual) in template.inputs.iter().zip(&signature.inputs) {
+            infer(pattern, actual, template, &mut inferred, self.aliases, at)?;
+        }
+        infer(
+            &template.output,
+            signature.output.as_ref().unwrap_or(&Ty::Unit),
+            template,
+            &mut inferred,
+            self.aliases,
+            at,
+        )?;
+
+        self.generics
+            .infer_bounds(template, &mut inferred, self.aliases, self.access, at)?;
+        template.type_params.iter().map(|(param, _)| {
+            inferred.remove(param).ok_or_else(|| at.error(format!("cannot infer type parameter `{param}` for `{}` from the expected Callable; supply explicit type arguments", template.name)))
+        }).collect()
+    }
+
+    pub(super) fn function_value_matches(
+        &self,
+        template: &Function,
+        signature: &crate::op::CallableSig,
+        at: &Token,
+    ) -> bool {
+        let Ok(actual) = self.function_value_arguments(template, signature, at) else {
+            return false;
+        };
+        self.probe_signature(template, &actual, at).as_ref() == Some(signature)
+    }
+
+    /// Resolve a candidate with the same bounds and associated-type substitutions
+    /// used by specialization, without creating an instance or evaluating arguments.
+    fn probe_signature(
+        &self,
+        template: &Function,
+        actual: &[Argument],
+        at: &Token,
+    ) -> Option<crate::op::CallableSig> {
+        let mut replacements = template
+            .type_params
+            .iter()
+            .map(|(n, _)| n.clone())
+            .zip(actual.iter().map(|ty| ty.reference(at)))
+            .collect();
+        self.generics
+            .check_instance_bounds(
+                template,
+                actual,
+                &mut replacements,
+                self.aliases,
+                self.access,
+                at,
+            )
+            .ok()?;
+        let resolve = |pattern: &TypeRef| {
+            let mut ty = pattern.clone();
+            substitute(&mut ty, &replacements).ok()?;
+            ty.resolve(self.aliases).ok()
+        };
+        let inputs = template
+            .inputs
+            .iter()
+            .map(|(_, ty)| Some(resolve(ty)?.unwrap_or(Ty::Unit)))
+            .collect::<Option<_>>()?;
+        Some(crate::op::CallableSig {
+            inputs,
+            output: resolve(&template.output)?,
+        })
+    }
+
     pub(super) fn infer_function_value(
         &mut self,
         name: &str,
@@ -1404,27 +1493,8 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         let template = self.generics.templates[name].clone();
-        if template.inputs.len() != signature.inputs.len() {
-            return Err(at.error("generic function arity does not match the expected Callable"));
-        }
-        let mut inferred = HashMap::default();
-        for ((_, pattern), actual) in template.inputs.iter().zip(&signature.inputs) {
-            infer(pattern, actual, &template, &mut inferred, self.aliases, at)?;
-        }
-        infer(
-            &template.output,
-            signature.output.as_ref().unwrap_or(&Ty::Unit),
-            &template,
-            &mut inferred,
-            self.aliases,
-            at,
-        )?;
         self.sync_data()?;
-        self.generics
-            .infer_bounds(&template, &mut inferred, self.aliases, self.access, at)?;
-        let actual = template.type_params.iter().map(|(param, _)| {
-            inferred.remove(param).ok_or_else(|| at.error(format!("cannot infer type parameter `{param}` for `{name}` from the expected Callable; supply explicit type arguments")))
-        }).collect::<Result<_>>()?;
+        let actual = self.function_value_arguments(&template, signature, at)?;
         let symbol = self.specialize(name, actual, at)?;
         if template.inputs.iter().any(|(_, t)| contains_projection(t))
             || contains_projection(&template.output)
@@ -2290,10 +2360,55 @@ impl Engine {
                     );
                 }
                 for requirement in &protocol.methods {
-                    modules::check_member_at(access, owner, &requirement.name, &bound.at, at)?;
+                    let member = if protocols::overloaded(&self.methods, owner, &requirement.name) {
+                        let known: Substitution = inferred
+                            .iter()
+                            .map(|(n, arg)| (n.clone(), arg.reference(at)))
+                            .collect();
+                        let mut application = bound.clone();
+                        substitute(&mut application, &known)?;
+                        let mut scope =
+                            protocols::operand_scope(protocol, &actual, &application, aliases);
+                        if !protocol.associated.is_empty() {
+                            // Projection can itself depend on an ordinary type argument.
+                            // Let other requirements supply it and revisit on the next pass.
+                            let Ok(members) = protocols::project(
+                                protocol,
+                                &actual,
+                                &self.methods,
+                                &self.templates,
+                                aliases,
+                                access,
+                                &application,
+                                at,
+                            ) else {
+                                continue;
+                            };
+                            for (member, ty) in protocol.associated.iter().zip(members) {
+                                scope.insert(member.name.clone(), Some(ty));
+                            }
+                        }
+                        let Some(operand) = requirement
+                            .inputs
+                            .get(1)
+                            .and_then(|(_, ty)| ty.resolve(&scope).ok().flatten())
+                        else {
+                            continue;
+                        };
+                        protocols::implementation(
+                            &self.methods,
+                            owner,
+                            &requirement.name,
+                            || Some(operand),
+                            at,
+                        )?
+                    } else {
+                        requirement.name.as_str().into()
+                    };
+                    modules::check_member_at(access, owner, &member, &bound.at, at)?;
                     let (inputs, output) = self
                         .methods
-                        .get(&crate::record::method(owner, &requirement.name))
+                        .get(&crate::record::method(owner, &member))
                         .ok_or_else(|| {
                             at.error(format!(
                                 "{actual} does not satisfy {}: missing method `{}`",
@@ -2416,40 +2531,59 @@ impl Engine {
         at: &Token,
     ) -> Result<Vec<(usize, Vec<Ty>)>> {
         let mut evidence = Vec::new();
-        for (index, ((parameter, bound), argument)) in
-            template.type_params.iter().zip(actual).enumerate()
-        {
-            let Some(bound) = bound else { continue };
-            let Some(protocol) = bound
-                .name
-                .as_ref()
-                .and_then(|name| self.protocols.get(name))
-            else {
-                continue;
-            };
-            let Some(ty) = argument
-                .as_type()
-                .filter(|_| !protocol.associated.is_empty())
-            else {
-                continue;
-            };
-            let members = protocols::project(
-                protocol,
-                ty,
-                &self.methods,
-                &self.templates,
-                aliases,
-                access,
-                &bound.at,
-                at,
-            )?;
-            for (member, ty) in protocol.associated.iter().zip(&members) {
-                replacements
-                    .projections
-                    .push((format!("{parameter}.{}", member.name), type_ref(ty, at)));
+        let mut pending: Vec<_> = template
+            .type_params
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, bound))| {
+                let protocol = self.protocols.get(bound.as_ref()?.name.as_ref()?)?;
+                (!protocol.associated.is_empty() && actual[index].as_type().is_some())
+                    .then_some((index, protocol))
+            })
+            .collect();
+        loop {
+            let count = pending.len();
+            let mut deferred = Vec::new();
+            let mut last_error = None;
+            for (index, protocol) in pending {
+                let (parameter, bound) = &template.type_params[index];
+                let ty = actual[index].as_type().unwrap();
+                let mut application = bound.as_ref().unwrap().clone();
+                substitute(&mut application, replacements)?;
+                let members = match protocols::project(
+                    protocol,
+                    ty,
+                    &self.methods,
+                    &self.templates,
+                    aliases,
+                    access,
+                    &application,
+                    at,
+                ) {
+                    Ok(members) => members,
+                    Err(error) if contains_projection(&application) => {
+                        deferred.push((index, protocol));
+                        last_error = Some(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for (member, ty) in protocol.associated.iter().zip(&members) {
+                    replacements
+                        .projections
+                        .push((format!("{parameter}.{}", member.name), type_ref(ty, at)));
+                }
+                evidence.push((index, members));
             }
-            evidence.push((index, members));
+            if deferred.is_empty() {
+                break;
+            }
+            if deferred.len() == count {
+                return Err(last_error.unwrap());
+            }
+            pending = deferred;
         }
+        evidence.sort_unstable_by_key(|(index, _)| *index);
         Ok(evidence)
     }
 
@@ -2506,6 +2640,129 @@ impl Engine {
             )));
         }
         Ok(depth)
+    }
+
+    fn check_instance_bounds(
+        &self,
+        template: &Function,
+        actual: &[Argument],
+        replacements: &mut Substitution,
+        aliases: &TypeAliases,
+        access: &modules::AccessMap,
+        at: &Token,
+    ) -> Result<InstanceBounds> {
+        let mut demanded = Vec::new();
+        let mut sum_bounds = Vec::new();
+        let evidence =
+            self.projection_replacements(template, actual, replacements, aliases, access, at)?;
+        let mut evidence = evidence.into_iter().peekable();
+        for (index, ((parameter, bound), argument)) in
+            template.type_params.iter().zip(actual).enumerate()
+        {
+            let Some(ty) = argument.as_type() else {
+                continue;
+            };
+            if dimensions::is_dimension(ty) && !bound.as_ref().is_some_and(dimensions::bound) {
+                return Err(
+                    at.error("dimension arguments require a parameter constrained by Dimension")
+                );
+            }
+            if ty.dictionary_view() {
+                return Err(at.error("dictionary key views are local-only and cannot be user-function type arguments; materialise keys_snapshot() or to_set()"));
+            }
+            let borrowed_callable =
+                matches!(ty, Ty::Closure(_)) && bound.as_ref().is_some_and(callable_bound);
+            if ty.contains_reference() && !ty.is_view_class() && !borrowed_callable {
+                return Err(at.error(
+                    "reference type arguments are not supported; borrow T in the signature",
+                ));
+            }
+            if let Some(bound) = bound {
+                if let Some(satisfies) = builtin_bound(bound) {
+                    if !satisfies(ty, aliases) {
+                        return Err(at.error(unsatisfied_builtin(bound, ty)));
+                    }
+                } else if callable_bound(bound) {
+                    check_callable_bound(bound, ty, replacements, aliases, at)?;
+                } else {
+                    let mut application = bound.clone();
+                    substitute(&mut application, replacements)?;
+                    let declaration = &self.protocols[bound.name.as_ref().unwrap()];
+                    let arguments: Vec<_> = protocols::positional_arguments(&application)
+                        .cloned()
+                        .collect();
+                    let mut protocol =
+                        protocols::instantiate(declaration, &arguments, aliases, at)?;
+                    if evidence.peek().is_some_and(|(i, _)| *i == index) {
+                        let (_, members) = evidence.next().unwrap();
+                        for argument in &application.args {
+                            let Some(member) = argument.associated_binding() else {
+                                continue;
+                            };
+                            let member_index = protocol
+                                .associated
+                                .iter()
+                                .position(|m| m.name == member)
+                                .unwrap();
+                            let actual = &members[member_index];
+                            let expected = argument.resolve(aliases)?.unwrap_or(Ty::Unit);
+                            if actual != &expected {
+                                let rhs = bound
+                                    .args
+                                    .iter()
+                                    .find(|arg| arg.associated_binding() == Some(member))
+                                    .unwrap();
+                                let rhs = if rhs.projection() {
+                                    format!("`{}` = {expected}", rhs.name.as_deref().unwrap())
+                                } else {
+                                    expected.to_string()
+                                };
+                                return Err(at.error(format!(
+                                    "associated type equality for `{parameter}.{member}` requires {rhs}, but `{parameter}.{member}` is {actual}"
+                                )));
+                            }
+                        }
+                        protocols::bind_associated(&mut protocol, &members)?;
+                    }
+                    protocols::check(
+                        &protocol,
+                        ty,
+                        &self.methods,
+                        &self.templates,
+                        aliases,
+                        access,
+                        &self.standard_sources,
+                        &bound.at,
+                        at,
+                    )?;
+                    if matches!(ty, Ty::Enum(sum) if sum.anonymous())
+                        && !protocols::reporting(&protocol, &self.standard_sources)
+                    {
+                        sum_bounds.push((ty.clone(), protocol.name.clone()));
+                    }
+                    // Satisfying a bound uses the methods it requires, whether
+                    // or not this instance's body calls them.
+                    if let Some(owner) = classes::method_owner(ty) {
+                        for req in &protocol.methods {
+                            let member = protocols::required_member(
+                                &self.methods,
+                                owner,
+                                ty,
+                                req,
+                                aliases,
+                                at,
+                                &protocol,
+                            )?;
+                            demanded.push(crate::record::method(owner, &member));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(InstanceBounds {
+            demanded,
+            sum_bounds,
+        })
     }
 
     pub(super) fn instantiate(
@@ -2605,108 +2862,10 @@ impl Engine {
             None => error,
         })?;
         let template = generated.as_ref().unwrap_or(template);
-        let mut demanded = Vec::new();
-        let mut sum_bounds = Vec::new();
-        let evidence =
-            self.projection_replacements(template, actual, &mut replacements, aliases, access, at)?;
-        let mut evidence = evidence.into_iter().peekable();
-        for (index, ((parameter, bound), argument)) in
-            template.type_params.iter().zip(actual).enumerate()
-        {
-            let Some(ty) = argument.as_type() else {
-                continue;
-            };
-            if dimensions::is_dimension(ty) && !bound.as_ref().is_some_and(dimensions::bound) {
-                return Err(
-                    at.error("dimension arguments require a parameter constrained by Dimension")
-                );
-            }
-            if ty.dictionary_view() {
-                return Err(at.error("dictionary key views are local-only and cannot be user-function type arguments; materialise keys_snapshot() or to_set()"));
-            }
-            let borrowed_callable =
-                matches!(ty, Ty::Closure(_)) && bound.as_ref().is_some_and(callable_bound);
-            if ty.contains_reference() && !ty.is_view_class() && !borrowed_callable {
-                return Err(at.error(
-                    "reference type arguments are not supported; borrow T in the signature",
-                ));
-            }
-            if let Some(bound) = bound {
-                if let Some(satisfies) = builtin_bound(bound) {
-                    if !satisfies(ty, aliases) {
-                        return Err(at.error(unsatisfied_builtin(bound, ty)));
-                    }
-                } else if callable_bound(bound) {
-                    check_callable_bound(bound, ty, &replacements, aliases, at)?;
-                } else {
-                    let mut application = bound.clone();
-                    substitute(&mut application, &replacements)?;
-                    let declaration = &self.protocols[bound.name.as_ref().unwrap()];
-                    let arguments: Vec<_> = protocols::positional_arguments(&application)
-                        .cloned()
-                        .collect();
-                    let mut protocol =
-                        protocols::instantiate(declaration, &arguments, aliases, at)?;
-                    if evidence.peek().is_some_and(|(i, _)| *i == index) {
-                        let (_, members) = evidence.next().unwrap();
-                        for argument in &application.args {
-                            let Some(member) = argument.associated_binding() else {
-                                continue;
-                            };
-                            let member_index = protocol
-                                .associated
-                                .iter()
-                                .position(|m| m.name == member)
-                                .unwrap();
-                            let actual = &members[member_index];
-                            let expected = argument.resolve(aliases)?.unwrap_or(Ty::Unit);
-                            if actual != &expected {
-                                let rhs = bound
-                                    .args
-                                    .iter()
-                                    .find(|arg| arg.associated_binding() == Some(member))
-                                    .unwrap();
-                                let rhs = if rhs.projection() {
-                                    format!("`{}` = {expected}", rhs.name.as_deref().unwrap())
-                                } else {
-                                    expected.to_string()
-                                };
-                                return Err(at.error(format!(
-                                    "associated type equality for `{parameter}.{member}` requires {rhs}, but `{parameter}.{member}` is {actual}"
-                                )));
-                            }
-                        }
-                        protocols::bind_associated(&mut protocol, &members)?;
-                    }
-                    protocols::check(
-                        &protocol,
-                        ty,
-                        &self.methods,
-                        &self.templates,
-                        aliases,
-                        access,
-                        &self.standard_sources,
-                        &bound.at,
-                        at,
-                    )?;
-                    if matches!(ty, Ty::Enum(sum) if sum.anonymous())
-                        && !protocols::reporting(&protocol, &self.standard_sources)
-                    {
-                        sum_bounds.push((ty.clone(), protocol.name.clone()));
-                    }
-                    // Satisfying a bound uses the methods it requires, whether
-                    // or not this instance's body calls them.
-                    if let Some(owner) = classes::method_owner(ty) {
-                        demanded.extend(
-                            protocol
-                                .methods
-                                .iter()
-                                .map(|requirement| crate::record::method(owner, &requirement.name)),
-                        );
-                    }
-                }
-            }
-        }
+        let InstanceBounds {
+            demanded,
+            sum_bounds,
+        } = self.check_instance_bounds(template, actual, &mut replacements, aliases, access, at)?;
         // Depth bounds chains of new instances and the per-template count
         // bounds branching; neither counts unrelated templates, which only
         // the total resource budget does. Cache hits above consume no limit,

@@ -463,6 +463,7 @@ and [borrowed matching](../language/05-ownership/06-borrowed-matching.md).
 
 Classes and enums can define [arithmetic hooks](../language/04-expressions/operators.md)
 such as `__add__(self, other: &T) -> T`, `__rmul__`, and `__neg__`.
+Binary, reflected, and in-place hooks can overload on the other operand’s type.
 Operators borrow their operands and dispatch statically. Fallible hooks return
 `Result`: write `(a + b)?`. In-place hooks such as
 `__iadd__(self: &mut T, other: &T) -> ()` mutate an existing destination;

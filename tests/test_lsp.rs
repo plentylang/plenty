@@ -2944,3 +2944,35 @@ fn a_parameter_rename_covers_methods_initializers_and_closures() {
     );
     client.exit();
 }
+
+#[test]
+fn named_operator_arguments_reference_the_selected_overload_parameter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = "class V:\n    def __add__(self, value: i32) -> i32:\n        value\n    def __add__(self, value: bool) -> bool:\n        value\ndef main() -> ():\n    v = V()\n    print(v.__add__(value=2i32)).unwrap()\n    print(v.__add__(value=True)).unwrap()\n";
+    app_package(&root, &[("src/main.plenty", source)]);
+    let main = root.join("src/main.plenty");
+    let mut client = Client::start(&dir.path().join("cache"));
+    for (decl, call) in [(1usize, 7usize), (3, 8)] {
+        let expected = [decl, decl + 1, call].map(|line| {
+            (
+                line as u64,
+                source.lines().nth(line).unwrap().find("value").unwrap() as u64,
+            )
+        });
+        for (line, character) in [expected[0], expected[2]] {
+            let found = positions(
+                &root,
+                &references(&mut client, &main, line as u32, character as u32, true),
+            );
+            assert_eq!(
+                found
+                    .into_iter()
+                    .map(|(_, l, c)| (l, c))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+    client.exit();
+}

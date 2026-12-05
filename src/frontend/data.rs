@@ -26,9 +26,10 @@ pub(crate) struct TypeAliases {
     pub(super) data: Rc<DataTypes>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct DataTypes {
     pub(super) has_coercions: bool,
+    pub(super) operator_hooks: Arc<HashSet<String>>,
     enums: Arc<HashMap<String, enums::EnumDecl>>,
     classes: Arc<HashMap<String, classes::ClassDecl>>,
     instances: RefCell<HashMap<(String, Vec<Argument>), Ty>>,
@@ -63,6 +64,7 @@ pub(super) struct DataTypes {
     shapes: RefCell<Option<TypeAliases>>,
 }
 
+#[derive(Clone)]
 struct DefinitionJob {
     name: String,
     actual: Vec<Argument>,
@@ -404,6 +406,22 @@ impl TypeAliases {
         }
         Ok(())
     }
+    /// Existing concrete definitions are immutable during expression lowering.
+    /// New specializations and their pending work belong only to the probe.
+    pub(super) fn for_operand_probe(&self) -> Self {
+        let data = DataTypes {
+            definitions: Arc::default(),
+            shapes: RefCell::default(),
+            ..(*self.data).clone()
+        };
+        debug_assert!(data.pending_types.borrow().is_empty());
+        Self {
+            constant_types: Default::default(),
+            data: Rc::new(data),
+            ..self.clone()
+        }
+    }
+
     /// Runs a signature-shape check with `placeholders` naming arbitrary types.
     ///
     /// Shape checks must not enqueue placeholder data instances in the real
@@ -439,6 +457,7 @@ impl TypeAliases {
                 enums: self.data.enums.clone(),
                 classes: self.data.classes.clone(),
                 has_coercions: self.data.has_coercions,
+                operator_hooks: self.data.operator_hooks.clone(),
                 instances: self.data.instances.clone(),
                 named: self.data.named.clone(),
                 arguments: self.data.arguments.clone(),
@@ -481,6 +500,15 @@ impl TypeAliases {
             enums: Arc::new(enum_declarations),
             classes: Arc::new(class_declarations),
             has_coercions: classes.iter().any(|c| c.coerce),
+            operator_hooks: Arc::new(
+                classes
+                    .iter()
+                    .flat_map(|c| &c.methods)
+                    .chain(enums.iter().flat_map(|e| &e.methods))
+                    .filter(|f| operators::overloadable(&f.name))
+                    .map(|f| f.name.clone())
+                    .collect(),
+            ),
             ..DataTypes::default()
         };
         data.deferred.set(true);
