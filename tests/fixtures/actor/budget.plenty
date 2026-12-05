@@ -1,0 +1,42 @@
+from std.actor import Address, Context, Mail, heaps_live, stage
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+def burn(seed: u64, count: i64) -> u64:
+    mut value = seed
+    for _ in range(count):
+        value = value.wrapping_mul(3u64).wrapping_add(1u64)
+    value
+
+pub class Runner:
+    pub tag: i64
+
+    pub def started(self: &mut Runner, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(count):
+                print("begin", self.tag).unwrap()
+                # A stop requested before a yield takes effect on handler return.
+                context.stop()
+                value = burn(context.address().key(), count)
+                print("end", self.tag, value, context.address().key()).unwrap()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut actors = stage[Runner, i64, AllocError](2, 2, 1).unwrap()
+    first = actors.start(Runner(1), 65536).unwrap()
+    second = actors.start(Runner(2), 65536).unwrap()
+    actors.send(first, 200000).unwrap()
+    actors.send(first, 9).unwrap()
+    actors.send(second, 1).unwrap()
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+    actors.run(&deadline, &cancel).unwrap()
+    print("live", heaps_live()).unwrap()

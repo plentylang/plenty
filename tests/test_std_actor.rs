@@ -10,6 +10,57 @@ use std::time::Duration;
 /// One acceptor and one actor per connection; see the example's header.
 const ECHO_SERVER: &str = include_str!("../examples/actor_echo.plenty");
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
+    for (source, expected) in [
+        (
+            include_str!("fixtures/actor/budget.plenty"),
+            "begin 1\nbegin 2\nend 2 4 1\nend 1 13332162496501747840 0\nlive 0\n",
+        ),
+        (
+            include_str!("fixtures/actor/budget_shutdown.plenty"),
+            "parked True True True\npeer 2\ndrop 2\ntimed out\ncancelled\ndrop 3\nreleased 0 0 0\nreused True\ndrop 4\n",
+        ),
+        (
+            include_str!("fixtures/actor/budget_supervision.plenty"),
+            "construct 1\nparent begins\nlocked result 10000\nchild begins\nchild traps 6000\nparent resumes 100042 0\nconstruct 2\nchild stopped\ncounts 1 1 0\n",
+        ),
+    ] {
+        for optimize in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = support::write_main(dir.path(), source);
+            let executable = dir.path().join("budget");
+            plenty::compile_file_to_executable_with_options(
+                &input,
+                &executable,
+                None,
+                &plenty::CompileOptions {
+                    optimize,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let output =
+                support::output_within(&mut Command::new(executable), &[], Duration::from_secs(10));
+            assert!(
+                output.status.success(),
+                "optimize={optimize}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "optimize={optimize}"
+            );
+        }
+    }
+}
+
 /// Three children of one supervisor: one exhausts its heap, one replies with
 /// text built in its own heap and stops, one traps. Then mailbox overflow and
 /// sends to a stopped actor.
@@ -293,6 +344,9 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_heap(0, 0)",
         "__actor_forget(5)",
         "__actor_run(0, main)",
+        "__actor_turn(0, main)",
+        "__actor_bound(0, main)",
+        "__actor_access(0)",
     ] {
         let name = call.split('(').next().unwrap();
         let error = support::check_file_error(&format!("def main() -> ():\n    x = {call}\n"));
@@ -991,7 +1045,7 @@ fn bounded_ring_and_timer_arithmetic_at_representation_limits() {
         .split("    def accepts(")
         .next()
         .unwrap()
-        .replace("Context[M, E]", "HeapProbe");
+        .replace("StageState[M, E]", "HeapProbe");
     let order_up = actor
         .split("    def order_up(")
         .nth(1)
@@ -999,7 +1053,7 @@ fn bounded_ring_and_timer_arithmetic_at_representation_limits() {
         .split("    def order_down(")
         .next()
         .unwrap()
-        .replace("Context[M, E]", "HeapProbe");
+        .replace("StageState[M, E]", "HeapProbe");
     let timer_error = actor
         .split("@copy\npub enum TimerError:\n")
         .nth(1)
@@ -1131,16 +1185,16 @@ class ProbeMailbox[M, E]:
     down_tail: i64
 class Stats:
     lost: i64
-class Context[M, E]:
+class StageState[M, E]:
     _boxes: list[ProbeMailbox[M, E]]
     _free: list[i64]
     _stats: Stats
     def rebase_mail({method}
     def push({push}
-    def enqueue(self: &mut Context[M, E], index: i64) -> ():
+    def enqueue(self: &mut StageState[M, E], index: i64) -> ():
         pass
 class Stage[N, M, E]:
-    _context: Context[M, E]
+    _context: StageState[M, E]
     def clear({clear}
     def unlink_down({unlink}
     def bury({bury}
@@ -1150,7 +1204,7 @@ def child(fence: u64, next: i64, heap: i64, id: i64) -> ProbeMailbox[i64, i64]:
 def main() -> Result[(), IoError]:
     # Four linked Down records: past, equal, future, and MAX.
     # The fourth has an exhausted slot; the fifth belongs to another parent.
-    mut stage = Stage[i64, i64, i64](Context[i64, i64]([
+    mut stage = Stage[i64, i64, i64](StageState[i64, i64]([
         ProbeMailbox[i64, i64](18446744073709551612u64, u64.MAX, 1, 0u64, -1,
             [Some(Mail[i64, i64].Message(1)), Some(Mail[i64, i64].Message(2)), Some(Mail[i64, i64].Message(3)), Nothing].unwrap(), 0, 3, 0, Nothing, 0, False, 4),
         child(7u64, 2, -1, 1),
@@ -1173,7 +1227,7 @@ def main() -> Result[(), IoError]:
     stage.clear(0)
     drop(replace(stage._context._boxes[5].exit, Nothing))
     # Cross MAX-1 -> MAX and then rebase on the following enqueue.
-    mut edge = Context[i64, i64]([ProbeMailbox[i64, i64](18446744073709551614u64, 18446744073709551614u64, -1, 0u64, -1,
+    mut edge = StageState[i64, i64]([ProbeMailbox[i64, i64](18446744073709551614u64, 18446744073709551614u64, -1, 0u64, -1,
         [Nothing, Nothing].unwrap(), 0, 0, 0, Nothing, 0, False, -1)].unwrap(), [].unwrap(), Stats(0))
     edge.push(0, Some(Mail[i64, i64].Message(1)))
     edge.push(0, Some(Mail[i64, i64].Message(2)))
@@ -1226,16 +1280,16 @@ class ProbeMailbox[M, E]:
     zombie: bool
     down_next: i64
     items: list[Option[Mail[M, E]]]
-class Context[M, E]:
+class StageState[M, E]:
     _boxes: list[ProbeMailbox[M, E]]
     _free: list[i64]
 class Stage[N, M, E]:
-    _context: Context[M, E]
+    _context: StageState[M, E]
     def free({free}
     def bury({bury}
 def next_generation({generation}
 def main() -> Result[(), IoError]:
-    mut stage = Stage[i64, i64, i64](Context[i64, i64]([
+    mut stage = Stage[i64, i64, i64](StageState[i64, i64]([
         ProbeMailbox[i64, i64](4294967294u32, 0, False, False, -1, [] .unwrap()),
         ProbeMailbox[i64, i64](u32.MAX, 0, False, True, 7, [] .unwrap()),
         ProbeMailbox[i64, i64](u32.MAX, 0, False, False, -1, [] .unwrap())].unwrap(), [] .unwrap()))
@@ -1311,25 +1365,25 @@ fn exhausted_clock_generation_unlinks_without_reentering_free_list() {
     noticed: bool
 class ProbeMailbox:
     clocks_head: i64
-class Context[M, E]:
+class StageState[M, E]:
     _clocks: list[ProbeClock]
     _boxes: list[ProbeMailbox]
     _clock_free: i64
     removed: bool
     target_unlinked: bool
     notice_unlinked: bool
-    def order_remove(self: &mut Context[M, E], record: i64) -> ():
+    def order_remove(self: &mut StageState[M, E], record: i64) -> ():
         self._clocks[record].position = -1
         self.removed = True
-    def unlink_target(self: &mut Context[M, E], record: i64) -> ():
+    def unlink_target(self: &mut StageState[M, E], record: i64) -> ():
         self.target_unlinked = True
-    def unlink_notice(self: &mut Context[M, E], record: i64) -> ():
+    def unlink_notice(self: &mut StageState[M, E], record: i64) -> ():
         self._clocks[record].noticed = False
         self.notice_unlinked = True
     def free_clock({free_clock}
 def next_generation({generation}
 def main() -> Result[(), IoError]:
-    mut context = Context[i64, i64]([
+    mut context = StageState[i64, i64]([
         ProbeClock(u32.MAX, 0, -1, 1, 0, True),
         ProbeClock(4294967294u32, 0, 0, -1, -1, False)].unwrap(),
         [ProbeMailbox(0)].unwrap(), -1, False, False, False)

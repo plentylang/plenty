@@ -61,6 +61,8 @@ pub(super) fn blocks(op: &Op) -> bool {
             ThreadOp::Join(_) | ThreadOp::Finish(..) => true,
             ThreadOp::Start(..)
             | ThreadOp::Run(_)
+            | ThreadOp::Dispatch(..)
+            | ThreadOp::StageAccess(_)
             | ThreadOp::Forget(_)
             | ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)

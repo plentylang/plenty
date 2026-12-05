@@ -172,6 +172,9 @@ fn discover() -> Option<Bounds> {
 }
 
 fn bounds() -> Option<Bounds> {
+    if let Some((low, high)) = crate::actor_heap::stack_bounds() {
+        return Some(Bounds { low, high });
+    }
     #[cfg(unix)]
     {
         BOUNDS.with(|cached| match cached.get() {

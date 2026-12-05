@@ -249,6 +249,18 @@ impl Symbols {
         Ok(FuncId::from_u32(FIRST_REQUEST + number))
     }
 
+    /// Guard entry/exit and the generator-next trampoline do not invoke
+    /// code while holding shared native state. The latter resumes only the
+    /// current generator (see `Lowerer::lower_next`).
+    pub(super) fn actor_safe_native_call(&self, func: &ir::Function, callee: ir::FuncRef) -> bool {
+        let ir::ExternalName::User(name) = func.dfg.ext_funcs[callee].name else {
+            return false;
+        };
+        let name = &func.params.user_named_funcs()[name];
+        name.namespace == REQUESTED
+            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
+    }
+
     /// Import the native library function `name`.
     pub(super) fn declare_foreign(&mut self, name: &str, signature: &ir::Signature) -> FuncId {
         let number = self.request(Request::Foreign(name.to_string(), signature.clone()));

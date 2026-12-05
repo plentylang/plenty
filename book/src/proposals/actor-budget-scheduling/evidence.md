@@ -1,16 +1,16 @@
 # Actor stack-switching probe evidence
 
 Companion to [Actor budgets and retained stacks](../actor-budget-scheduling.md).
-Status: **Test-only native probe; compiler insertion and stage integration are
-not implemented.** Source: `experiments/actor-stacks/probe.rs`, included inside
-the runtime's actor heap module only in x86-64 GNU/Linux test builds.
+This page records the original test-only experiment. The
+[stage contract](../../design/stdlib/actor.md#actors-and-stages) describes the
+subsequent compiler and runtime implementation. The probe lives in
+`experiments/actor-stacks/probe.rs` and runs only in x86-64 GNU/Linux tests.
 
 ## What executes
 
 Two callbacks run on separate fixed 64 KiB stacks, with an inaccessible page
 at each end. A small round-robin harness alternates them whenever an explicit
-checkpoint exhausts a budget of 17. Checkpoints model intended compiler output;
-no compiler pass inserts them. Each callback enters the actual
+checkpoint exhausts a budget of 17. The probe calls its checkpoints explicitly. Each callback enters the actual
 `plenty_actor_run`, so its production recovery record lives on its own stack.
 The probe uses the real routing allocator, heap limits and unwrap trap helper.
 
@@ -72,12 +72,10 @@ explicit `rustfmt` check of the included probe. Three networking tests initially
 failed under sandbox restrictions; the runtime suite passed when rerun with
 local networking available. Documentation validation passed source links,
 151 script tests (3 skipped), and the complete site using mdBook 0.5.4
-(1,444 default and 722 development HTML pages). No compiler integration suite
-was run: production code generation and executable Plenty examples are unchanged.
+(1,444 default and 722 development HTML pages). These results cover the probe build that preceded compiler integration.
 
 No stack admission fault injection, guard-page overflow, real socket workload,
 platform register conformance, signal delivery, blocked-native-call latency or
 complete sanitizer coverage is established. The stackful runtime uses glibc
 contexts, so it does not benchmark the cost of a future minimal register switch.
-Only a compiler prototype can validate coverage of optimized loops, recursion,
-tail calls, callbacks, generators and cached objects.
+Compiler and stage coverage are separate from these native probe results.

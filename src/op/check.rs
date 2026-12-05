@@ -408,11 +408,28 @@ fn step(
                     return Err("invalid scoped thread cleanup".into());
                 }
             }
-            crate::threading::ThreadOp::Run(task) => {
+            crate::threading::ThreadOp::StageAccess(state) => {
+                if stack.pop()
+                    != Some(Ty::Ref(
+                        std::sync::Arc::new(crate::sum::option(state.clone())),
+                        true,
+                    ))
+                {
+                    return Err("invalid stage access witness".into());
+                }
+                stack.push(Ty::Ref(std::sync::Arc::new(state.clone()), true));
+            }
+            crate::threading::ThreadOp::Run(task)
+            | crate::threading::ThreadOp::Dispatch(task, ..) => {
                 for ty in task.inputs.iter().rev() {
                     if stack.pop().as_ref() != Some(ty) {
                         return Err("invalid __actor_run argument".into());
                     }
+                }
+                if let crate::threading::ThreadOp::Dispatch(_, state, _) = operation
+                    && stack.pop().as_ref() != Some(state)
+                {
+                    return Err("invalid actor dispatch state".into());
                 }
                 if stack.pop() != Some(Ty::I64) {
                     return Err("invalid __actor_run heap".into());

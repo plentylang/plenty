@@ -17,6 +17,14 @@ impl Lowerer<'_, '_> {
         }
         values.reverse();
         let value = values[0];
+        // An actor may keep this lock across nested Plenty calls. Defer
+        // suspension until unlock, including the atomic acquisition itself.
+        let guard = self.runtime.actor_budgets;
+        if guard && matches!(operation, MutexOp::Lock(_) | MutexOp::LockNow(_)) {
+            let id = self.actor_guard("plenty_actor_native_enter")?;
+            let enter = self.module.declare_func_in_func(id, self.bcx.func);
+            self.bcx.ins().call(enter, &[]);
+        }
         let result = match operation {
             MutexOp::Exclusive(_) => value,
             MutexOp::IntoInner(class) => {
@@ -87,8 +95,25 @@ impl Lowerer<'_, '_> {
                 self.bcx.inst_results(call)[0]
             }
         };
+        if guard && matches!(operation, MutexOp::Unlock(_) | MutexOp::LockNow(_)) {
+            let leave = self.actor_guard("plenty_actor_native_leave")?;
+            if matches!(operation, MutexOp::LockNow(_)) {
+                let failed = self.bcx.ins().icmp_imm_s(IntCC::Equal, result, 0);
+                self.call_if(failed, leave, &[]);
+            } else {
+                let leave = self.module.declare_func_in_func(leave, self.bcx.func);
+                self.bcx.ins().call(leave, &[]);
+            }
+        }
         self.stack.push((result, output));
         Ok(())
+    }
+
+    fn actor_guard(&mut self, name: &str) -> Result<FuncId> {
+        let mut sig = self.module.make_signature();
+        sig.call_conv = crate::target::native_call_conv();
+        let id = self.module.declare_function(name, Linkage::Import, &sig)?;
+        Ok(id)
     }
 
     /// The inline compare-exchange from 0 to 1; returns the state it found.

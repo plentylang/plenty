@@ -1146,7 +1146,9 @@ def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], c
                     case _:
                         pass
             case Nothing:
-                return Err(ServerError.AdmissionStopped)
+                # A budgeted acceptor can still own its node on a suspended stack.
+                if actors.heap_used(root).is_none():
+                    return Err(ServerError.AdmissionStopped)
         if stopping and drain_until.is_none():
             drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
         if done:

@@ -837,13 +837,14 @@ the original comparison and adds a controlled before/after HTTP measurement. A
 after both fixes records 270,000 successful requests, 9,000 verified handshakes,
 current idle RSS and 400 contained traps with stable after-batch resources.
 
-A test-only [budget and retained-stack investigation](../proposals/actor-budget-scheduling.md)
-exercises the production heap router and trap boundary on two guarded stacks.
-Explicit checkpoints demonstrate peer progress, retained nested local borrows,
-trap recovery after resumption and cooperative cancellation with cleanup. It
-adds no production scheduling behavior; compiler insertion and the stage's
-shared-context ownership remain unimplemented. See the
-[probe evidence and limits](../proposals/actor-budget-scheduling/evidence.md).
+[Actor budget checkpoints](../proposals/actor-budget-scheduling.md) let
+ordinary Plenty handlers yield inside nested calls and loops. Each admitted
+actor has a guarded stack, and each handler owns its node and context while
+suspended. Mail waits for the active handler to return. A deadline or
+cancellation can return control to the caller, which can run the stage again
+or discard suspended handlers under the [stage shutdown contract](../design/stdlib/actor.md#actors-and-stages).
+The [native probe](../proposals/actor-budget-scheduling/evidence.md) records
+the experiment that preceded compiler and stage integration.
 
 Remaining stages stay **B85** in the [backlog](../backlog.md).
 

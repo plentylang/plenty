@@ -230,6 +230,26 @@ fn counter(summary: &str, name: &str) -> i64 {
         .unwrap()
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_serves_peers_and_drains_a_spinning_connection() {
+    let server = Server::start(SIMPLE, &[]);
+    let mut busy = server.connect();
+    busy.get_mut()
+        .write_all(b"GET /spin HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(server.lines.recv_timeout(WAIT).unwrap(), "spinning");
+    assert_eq!(server.ask("/count").body, b"1");
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "heaps"), 0);
+    assert_eq!(counter(&summary, "trapped"), 0);
+}
+
 #[test]
 fn actor_http_pipeline_head_chunked_trailers_and_continue() {
     let server = Server::start(SIMPLE, &[]);

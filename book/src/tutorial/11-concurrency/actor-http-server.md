@@ -88,7 +88,8 @@ and resume when output becomes writable.
 
 Use the [worker server](http-server.md) when sequential handlers and its
 routing/application helpers suit the service. Use the actor server when
-connection isolation justifies an event-driven application model. Neither
-choice turns an infinite loop, stack overflow or foreign-library failure
-into a safely recoverable request; consult the
-[reliability boundary](../../design/stdlib/actor-http-server.md#reliability-boundary).
+connection isolation justifies an event-driven application model. A long
+Plenty loop in an actor handler yields CPU time to other connections. That
+connection can handle its next event only after the loop returns. Blocking
+foreign calls can stall the entire stage, and stack overflow ends the process.
+See the [reliability boundary](../../design/stdlib/actor-http-server.md#reliability-boundary).

@@ -756,6 +756,9 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__test_fault"
                 | fstrings::REPR_IF_FORMATTABLE
                 | "__actor_heap"
+                | "__actor_turn"
+                | "__actor_bound"
+                | "__actor_access"
                 | "__actor_run"
                 | "__actor_forget"
                 | "__report_write"
@@ -2897,8 +2900,14 @@ impl Lower<'_> {
                     "spawn is a scoped operation; use with spawn(worker, arguments...)? as task:",
                 ));
             }
-            if matches!(name.as_str(), "__actor_run" | "__actor_forget")
-                && !self.names.contains_key(name)
+            if matches!(
+                name.as_str(),
+                "__actor_run"
+                    | "__actor_forget"
+                    | "__actor_turn"
+                    | "__actor_bound"
+                    | "__actor_access"
+            ) && !self.names.contains_key(name)
                 && !self.sigs.contains_key(name)
             {
                 // Raw heap entry and release; std.actor wraps them.
@@ -2911,10 +2920,10 @@ impl Lower<'_> {
                         .at
                         .error(format!("`{name}` is reserved for the standard library")));
                 }
-                return (if name == "__actor_run" {
-                    self.actor_run(args, &e.at, ops)
-                } else {
-                    self.actor_forget(args, &e.at, ops)
+                return (match name.as_str() {
+                    "__actor_forget" => self.actor_forget(args, &e.at, ops),
+                    "__actor_access" => self.actor_access(args, &e.at, ops),
+                    _ => self.actor_run(name, args, &e.at, ops),
                 })
                 .map(Some);
             }

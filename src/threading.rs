@@ -65,6 +65,11 @@ pub enum ThreadOp {
     /// current. Pops the heap id below the inputs and pushes
     /// `Result[output, Trapped]`.
     Run(Arc<Task>),
+    /// Lend the stage state only until this dispatch returns. A retained
+    /// turn moves owned arguments into stable activation storage.
+    Dispatch(Arc<Task>, Ty, bool),
+    /// Acquire the stage for one synchronous std.actor context operation.
+    StageAccess(Ty),
     /// std.actor: pop an owned value without releasing it; its actor heap is
     /// discarded as a whole.
     Forget(Ty),
@@ -181,8 +186,12 @@ fn check_with_exports(
         );
         actor |= matches!(
             op,
-            Op::Thread(ThreadOp::Run(_) | ThreadOp::Forget(_))
-                | Op::Collection(crate::collection::CollectionOp::ActorHeap)
+            Op::Thread(
+                ThreadOp::Run(_)
+                    | ThreadOp::Dispatch(..)
+                    | ThreadOp::StageAccess(_)
+                    | ThreadOp::Forget(_)
+            ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );
         if let Op::DefineFn(name, function) = op {
             definitions.push((name.as_str(), function.as_ref()));
@@ -953,7 +962,9 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
             }
         }
         Op::ClosureNew(t) | Op::ClosureCall(t) => require(&t.name),
-        Op::Thread(ThreadOp::Start(task, _, _) | ThreadOp::Run(task)) => {
+        Op::Thread(
+            ThreadOp::Start(task, _, _) | ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..),
+        ) => {
             require(&task.worker);
             if let Some(closure) = &task.closure {
                 require(&closure.name);

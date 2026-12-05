@@ -115,27 +115,36 @@ first byte is `X` traps, and only that connection closes.
 
 ## Actors and stages
 
-`Stage.node(address)` borrows a live node shared between calls to `run`.
-Use it to read counters or copy an owned snapshot outside the actor's heap.
-It returns `Nothing` after the actor stops or traps, including when another
-actor has reused its slot. End the borrow before running the stage, sending
-mail, stopping an actor or dropping the stage; the ordinary borrowing rules
-prevent those operations while the node is borrowed. The accessor does not
-switch heaps or run actor code.
+A stage runs one actor at a time. On x86-64 and AArch64 GNU/Linux, a
+`started` or `receive` handler can yield inside an ordinary Plenty loop or
+nested call. The compiler inserts checkpoints at function entries and loop
+cycles. The current quantum is 1024 checkpoints. When it runs out, the
+scheduler gives the other runnable actors a turn. Stack locals, the current
+message and the actor's identity survive until the handler resumes. New mail,
+including `Mail.Stop`, waits for the current handler to finish.
 
-`run` checks its deadline between scheduling rounds even when mail remains
-queued. It does not preempt a running handler: a blocking call or an infinite
-loop still prevents the stage from making progress.
+`Stage.start` runs the first turn of the root's `started` handler before it
+returns. Between calls to `run`, use `Stage.node(address)` to read an idle
+node's counters or copy an owned snapshot. It returns `Nothing` while a handler
+is suspended, while a node awaits construction, or after the address stops
+identifying a live actor. `Stage.heap_used(address)` still returns `Some` for
+a suspended actor. End a node borrow before running or mutating the stage.
 
-`Stage.shutdown()` immediately stops every live actor, releases queued mail,
-timers and tracked handles, and discards their heaps. It does not deliver
-`Stop` or `Down` callbacks or restart actors, and does not need mailbox space
-or timer capacity. Node destructors run under containment.
-It is idempotent; the empty stage can start new actors afterward, with its
-statistics retained and old addresses invalidated. Dropping a stage calls
-`shutdown` automatically, including on early returns after cancellation or
-errors. Application-level draining belongs before this final cleanup. Like
-other actor code, a destructor that blocks or loops is not preempted.
+`Stage.run` checks its deadline and cancellation between rounds. A timeout or
+cancellation can return control while a handler is inside a loop. A later
+`run` resumes it. A checkpoint counts work approximately. Blocking native
+calls, callbacks invoked from protected native operations, synchronous
+destructors and spawn hooks can still delay all actors and deadline checks.
+
+`Stage.shutdown()` releases queued mail, timers, tracked handles, pending
+spawns and restarts. It runs idle node destructors under containment. For a
+suspended handler it abandons the activation and discards its stack and heap
+under the [contained-trap cleanup rules](#traps), skipping the node and local
+destructors. Shutdown needs no mailbox or timer capacity and runs no `Stop`,
+`Down` or restart callbacks. Repeated shutdown is safe. Starting actors again
+preserves the stage's statistics and gives the new actors fresh addresses.
+Dropping a stage calls `shutdown` automatically. Drain application work before
+this final cleanup when graceful completion matters.
 
 A `Stage[N, M, E]` runs actors of one node type `N`, message type `M` and error
 type `E`. `N` is a public class or enum with three public methods:
@@ -170,6 +179,9 @@ and the child's apart:
 ```text
 error: an actor node cannot hold `str` (in `Node`): its `spawn` hook reads the node while the child's heap is current; keep text in `Bytes` and pass shared state in messages
 ```
+
+The hook runs synchronously. A supervised child that needs rebuilding while
+its parent is suspended waits for the parent's handler to finish.
 
 The hook builds the child's node from copies of what it reads, and creates
 values the child owns, such as an accepted socket, inside the hook. A hook
@@ -228,6 +240,7 @@ continue to follow the configured restart policy.
 | `Context.unwatch(&handle)` | `Result[(), WaitError]`: stops delivering it |
 | `supported()` | Whether this target has actor heaps |
 | `heaps_live()`, `heap_bytes_used()`, `heap_bytes_committed()` | Process totals over all actor heaps |
+| `stack_bytes_reserved()` | Process-wide virtual bytes reserved for actor stacks, guard pages, control records and callback storage |
 | `max_heap_limit` | 64 MiB, the largest heap limit; `Stage.start`, `Context.spawn` and `Context.spawn_isolated` trap above it |
 | `max_spawns` | 16 spawn requests per handler |
 | `max_capacity` | 1,048,576, the largest stage `capacity`; `stage` returns `StageError.Allocation(CapacityOverflow)` for a negative capacity or one above it |
@@ -246,14 +259,15 @@ continue to follow the configured restart policy.
 | `TrapKind` | `Memory`, `Index`, `Arithmetic`, `Unwrap`, `Other`; see [Traps](#traps) |
 | `Undelivered[M]` | `Full(M)`: the mailbox is full or the receiver's heap cannot hold the copy. `Gone(M)`: the receiver has stopped |
 | `StageError` | `Allocation(AllocError)` (slot tables, or a capacity that is negative or over `max_capacity`: `CapacityOverflow`), `Wait(WaitError)` (the readiness selector) |
-| `StartError` | `Unsupported`, `Capacity` (no free slot, or `max_spawns` reached), `Heaps` (1024 heaps live or the reservation failed), `Mailbox` (its allocation failed) |
+| `StartError` | `Unsupported`, `Capacity` (no free slot, or `max_spawns` reached), `Heaps` (1024 heaps live or a heap or stack reservation failed), `Mailbox` (its allocation failed) |
 | `Stats` | `started`, `stopped`, `failed`, `trapped`, `restarted`, `delivered`, `full` (refused sends, and readiness deferred by a full mailbox), `gone` (sends and readiness for stopped actors), `lost` (`Down` for a parent that had stopped) |
 
 ### Delivery
 
-Each round delivers one mail to every actor that was runnable when the round
-began, then waits on the stage's `std.ready` selector without blocking if any
-actor is still runnable. Readiness is level-triggered: an actor has at most one
+Each round visits the actors that were runnable when the round began. A visit
+resumes a suspended handler, starts a new actor, or delivers one item of mail.
+Suspended handlers stay runnable even with an empty mailbox. After a round the
+stage polls its `std.ready` selector without blocking while work remains. Readiness is level-triggered: an actor has at most one
 `Mail.Ready` queued per handle, and readiness that finds a full mailbox is
 reported again on a later wait. Due timers and ended requests wait outside the mailbox and
 alternate with mailbox deliveries, so they never need mailbox room and neither
@@ -535,11 +549,18 @@ return `Allocation` when it does not fit; see
 `heap_bytes_committed()` the pages made writable; discarding a heap returns
 both. At most 1024 heaps are live per process.
 
-The stage's own tables, every mailbox, and `Context` live outside all actor
-heaps and hold no pointer into one, so discarding a heap cannot leave a
-dangling pointer in them. The root node passed to `Stage.start` was built
-outside its heap: whatever it already owns stays outside and leaks if the
-actor traps. Build large state in `started` instead.
+Admission also reserves a fixed 1 MiB stack per actor, with a guard page at
+either end and space for control records. Larger callback argument and result
+frames can require a separate mapping. Stack reservation can fail with
+`StartError.Heaps`. `stack_bytes_reserved()` measures these virtual mappings
+separately from the actor heap limit. Physical memory use depends on the
+pages touched. Discarding an actor releases its mappings.
+
+Each handler has its own `Context`. It borrows shared stage tables only while
+performing an operation such as sending mail or registering a timer. The root
+node passed to `Stage.start` was built outside its heap. Any storage it
+already owns stays outside and can leak if the actor traps or a suspended
+handler is abandoned. Build large state in `started` instead.
 
 ## Traps
 
@@ -586,7 +607,6 @@ actor heaps and are neither limited nor freed by a trap.
 - Restart is one-for-one: a child's restart does not stop or restart its
   siblings, and the parent is not stopped when the restart limit is reached.
 - Files beyond 4096 per process are not tracked and stay open after a trap.
-- Handlers are not preempted: a handler that loops forever stalls the stage.
 - A stage holds at most `max_capacity` (1,048,576) actors, since a watch key
   holds a 20-bit slot.
 
@@ -595,4 +615,4 @@ actor heaps and are neither limited nor freed by a trap.
 - Parents receiving their children's exits follow Erlang/OTP
   [supervisors](https://www.erlang.org/doc/apps/stdlib/supervisor.html); no
   Erlang code is used.
-- Uses the Rust [`libc`](https://github.com/rust-lang/libc) crate for the Linux page-size query used by actor heaps (MIT OR Apache-2.0).
+- Uses the Rust [`libc`](https://github.com/rust-lang/libc) crate for Linux memory mapping and GNU/Linux stack switching (MIT OR Apache-2.0).

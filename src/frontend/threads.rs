@@ -508,6 +508,7 @@ impl Lower<'_> {
 impl Lower<'_> {
     pub(super) fn actor_run(
         &mut self,
+        operation: &str,
         args: &[Expr],
         at: &Token,
         ops: &mut Vec<Op>,
@@ -523,6 +524,18 @@ impl Lower<'_> {
         if self.names.contains_key(function) {
             return Err(worker.at.error("__actor_run requires a named function"));
         }
+        let (state, args) = if operation == "__actor_run" {
+            (None, args)
+        } else {
+            let Some((state, args)) = args.split_first() else {
+                return Err(at.error("actor dispatch requires exclusive stage state"));
+            };
+            let state = self.value(state, ops)?;
+            if !matches!(state, Ty::Ref(_, true)) {
+                return Err(at.error("actor dispatch requires exclusive stage state"));
+            }
+            (Some(state), args)
+        };
         let begin = ops.len();
         let output = self
             .call_named(function, args, &worker.at, ops)?
@@ -539,6 +552,9 @@ impl Lower<'_> {
             .iter()
             .map(|(_, t)| t.clone())
             .collect();
+        if operation == "__actor_turn" && inputs.iter().any(|ty| !ty.heap_storable()) {
+            return Err(at.error("retained actor turn arguments must be owned"));
+        }
         // A shared borrow is the parent's node lent to a spawn hook, which
         // runs with the child's heap current.
         for input in &inputs {
@@ -553,8 +569,11 @@ impl Lower<'_> {
         }
         let task = Arc::new(Task {
             adapter: format!(
-                "__plenty_actor_run_{}_{}_{}",
-                self.function_name, at.line, at.column
+                "__plenty{}_{}_{}_{}",
+                &operation[1..],
+                self.function_name,
+                at.line,
+                at.column
             ),
             worker: symbol,
             closure: None,
@@ -566,9 +585,33 @@ impl Lower<'_> {
         }
         // Loan uses that followed the call now follow the run.
         let trailing: Vec<_> = ops.drain(index..).collect();
-        ops.push(Op::Thread(ThreadOp::Run(task.clone())));
+        ops.push(Op::Thread(match state {
+            Some(state) => ThreadOp::Dispatch(task.clone(), state, operation == "__actor_turn"),
+            None => ThreadOp::Run(task.clone()),
+        }));
         ops.extend(trailing);
         Ok(Some(task.run_result()))
+    }
+
+    pub(super) fn actor_access(
+        &mut self,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let [witness] = args else {
+            return Err(at.error("expected a stage state witness"));
+        };
+        let ty = self.value(witness, ops)?;
+        if let Ty::Ref(inner, true) = &ty
+            && let Ty::Enum(option) = &**inner
+            && option.is_option()
+        {
+            let state = option.get().variants[1].fields[0].clone();
+            ops.push(Op::Thread(ThreadOp::StageAccess(state.clone())));
+            return Ok(Some(Ty::Ref(Arc::new(state), true)));
+        }
+        Err(at.error("expected a mutable optional stage state witness"))
     }
 
     pub(super) fn actor_forget(

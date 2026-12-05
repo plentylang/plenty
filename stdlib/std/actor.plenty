@@ -17,6 +17,10 @@ const op_live: i64 = 5
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
+const op_admit_stack: i64 = 9
+const op_parked: i64 = 10
+const op_end_access: i64 = 11
+const op_stack_reserved: i64 = 12
 # `op_switch` argument and result naming the process allocator.
 const system: i64 = -1
 # `op_create` result on targets without actor heaps.
@@ -240,6 +244,11 @@ pub def heap_bytes_used() -> i64:
 pub def heap_bytes_committed() -> i64:
     __actor_heap(op_committed_total, 0)
 
+# Virtual bytes currently reserved for actor stacks, guards, control records
+# and adapter frames. Pages become resident when touched.
+pub def stack_bytes_reserved() -> i64:
+    __actor_heap(op_stack_reserved, 0)
+
 # A slot's mailbox and bookkeeping. Allocated outside every actor heap.
 class Mailbox[M, E]:
     generation: u32
@@ -290,6 +299,14 @@ class Mailbox[M, E]:
     mail_written: u64
     mail_read: u64
     down_after: u64
+    saved_spawns: i64
+    spawn_next: i64
+    saved_stop: bool
+    # Failed children waiting to borrow this actor for their restart hook.
+    restart_head: i64
+    restart_tail: i64
+    restart_next: i64
+    restart_exit: Option[Exit[E]]
 
 # A timer or a pending request. Records live outside every actor heap, are
 # allocated by `Stage.add_timers`, and are linked by index, so handlers use
@@ -317,12 +334,151 @@ class Clock:
     # A request whose receiver stopped: `Reply.Gone` instead of `TimedOut`.
     gone: bool
 
+def create_heap(limit: i64) -> i64:
+    heap = __actor_heap(op_create, limit)
+    if heap >= 0 and __actor_heap(op_admit_stack, heap) == 0:
+        __actor_heap(op_discard, heap)
+        return -3
+    heap
+
 def clock_now() -> u64:
     monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
 
-# Lent to every handler. Its fields live outside every actor heap and hold
-# no actor's pointers, so a handler cannot leave one behind in it.
+# A handler owns its context capability for the duration of its activation.
+# The type witness ties each short stage loan to this mailbox and error type.
 pub class Context[M, E]:
+    _identity: Address
+    _heap: i64
+    _witness: Option[StageState[M, E]]
+
+    # The running actor's address.
+    pub def address(self) -> Address:
+        self._identity
+
+    # Stops the running actor after this handler returns.
+    pub def stop(self: &mut Context[M, E]) -> ():
+        state = __actor_access(&mut self._witness)
+        state.stop()
+        __actor_heap(op_end_access, 0)
+        return
+
+    # Bytes used by the running actor's heap.
+    pub def heap_used(self) -> i64:
+        __actor_heap(op_used, self._heap)
+
+    # Copies `message` into the receiver's heap and queues it. The original
+    # is dropped on success and returned on failure.
+    pub def send(self: &mut Context[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
+        state = __actor_access(&mut self._witness)
+        result = state.send(to, message)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Asks the actor at `to` to stop. False when it has stopped or its
+    # mailbox is full.
+    pub def stop_actor(self: &mut Context[M, E], to: Address) -> bool:
+        state = __actor_access(&mut self._witness)
+        result = state.stop_actor(to)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Reserves a child slot, a heap of `limit` bytes and a mailbox. After the
+    # handler returns, the stage calls the parent's `spawn(tag, child,
+    # context)` with the child's heap current to build the child; the hook
+    # borrows the parent shared. The parent receives `Down` when the child
+    # stops.
+    pub def spawn(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
+        state = __actor_access(&mut self._witness)
+        result = state.spawn(tag, limit)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Construction belongs to the child: a hook error, trap or Nothing
+    # produces Down without ending the parent. Failed reconstruction ends
+    # that child rather than recursively retrying its constructor.
+    pub def spawn_isolated(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
+        state = __actor_access(&mut self._witness)
+        result = state.spawn_isolated(tag, limit)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Restarts `child`, a child of the running actor, when it fails or traps:
+    # its heap is discarded, a new one of the same limit is reserved, and this
+    # actor's `spawn` hook builds it again with the same tag. The address
+    # stays. At most `limit` restarts happen per `window`, counted from the
+    # first in the window; past that, or when the hook returns `Nothing`, the
+    # child stops and this actor receives `Down`. A `limit` of 0 turns
+    # restarting off. False when `child` is not a live child of this actor.
+    pub def restart(self: &mut Context[M, E], child: Address, limit: i64, window: &Duration) -> bool:
+        state = __actor_access(&mut self._witness)
+        result = state.restart(child, limit, window)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Delivers `Mail.Timer` once, after `delay`.
+    pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
+        state = __actor_access(&mut self._witness)
+        result = state.after(delay, tag)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Delivers `Mail.Timer` every `period`, starting one period from now. A
+    # tick that is still undelivered when the next falls due absorbs it.
+    pub def every(self: &mut Context[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
+        state = __actor_access(&mut self._witness)
+        result = state.every(period, tag)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Stops one of the running actor's timers. No `Mail.Timer` for it is
+    # delivered afterwards. False when it has already ended.
+    pub def cancel(self: &mut Context[M, E], timer: Timer) -> bool:
+        state = __actor_access(&mut self._witness)
+        result = state.cancel(timer)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Copies `message` into the receiver's heap and queues it as
+    # `Mail.Request`. Exactly one `Mail.Reply` for the returned request
+    # follows: the receiver's answer, `TimedOut` after `timeout`, or `Gone`
+    # when the receiver stops first. The request holds a timer record until
+    # then.
+    pub def request(self: &mut Context[M, E], to: Address, message: M, timeout: &Duration) -> Result[Request, RequestError[M]]:
+        state = __actor_access(&mut self._witness)
+        result = state.request(to, message, timeout)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Answers a request this actor received: copies `message` into the
+    # requester's heap and queues it as `Mail.Reply(request, Answer)`. `Gone`
+    # when the requester stopped, the request timed out or was answered, or
+    # it was not sent to this actor.
+    pub def reply(self: &mut Context[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
+        state = __actor_access(&mut self._witness)
+        result = state.reply(request, message)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Delivers the handle's readiness for `interest` to the running actor as
+    # `Mail.Ready(watch, readiness)`. Watching a watched handle changes its
+    # interest and returns the same `Watch`. Registering allocates nothing.
+    pub def watch[H: Watchable](self: &mut Context[M, E], handle: &H, interest: Interest) -> Result[Watch, WaitError]:
+        state = __actor_access(&mut self._witness)
+        result = state.watch(handle, interest)
+        __actor_heap(op_end_access, 0)
+        result
+
+    # Stops delivering the handle's readiness. A handle that is not watched
+    # is not an error; readiness already queued is still delivered. Closing
+    # a handle also stops it.
+    pub def unwatch[H: Watchable](self: &mut Context[M, E], handle: &H) -> Result[(), WaitError]:
+        state = __actor_access(&mut self._witness)
+        result = state.unwatch(handle)
+        __actor_heap(op_end_access, 0)
+        result
+
+# Scheduler-owned state, lent for one synchronous context operation.
+class StageState[M, E]:
     _boxes: list[Mailbox[M, E]]
     _free: list[i64]
     _runnable: list[i64]
@@ -346,21 +502,13 @@ pub class Context[M, E]:
     _order: list[i64]
     _order_count: i64
 
-    # The running actor's address.
-    pub def address(self) -> Address:
-        Address(self._self)
-
     # Stops the running actor after this handler returns.
-    pub def stop(self: &mut Context[M, E]) -> ():
+    def stop(self: &mut StageState[M, E]) -> ():
         self._stopping = True
-
-    # Bytes used by the running actor's heap.
-    pub def heap_used(self) -> i64:
-        __actor_heap(op_used, self._boxes[slot_of(self._self)].heap)
 
     # Copies `message` into the receiver's heap and queues it. The original
     # is dropped on success and returned on failure.
-    pub def send(self: &mut Context[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
+    def send(self: &mut StageState[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
         index = slot_of(to._key)
         if not self.accepts(to._key):
             self._stats.gone = count_event(self._stats.gone)
@@ -379,7 +527,7 @@ pub class Context[M, E]:
 
     # Asks the actor at `to` to stop. False when it has stopped or its
     # mailbox is full.
-    pub def stop_actor(self: &mut Context[M, E], to: Address) -> bool:
+    def stop_actor(self: &mut StageState[M, E], to: Address) -> bool:
         index = slot_of(to._key)
         if not self.accepts(to._key):
             return False
@@ -393,7 +541,7 @@ pub class Context[M, E]:
     # context)` with the child's heap current to build the child; the hook
     # borrows the parent shared. The parent receives `Down` when the child
     # stops.
-    pub def spawn(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
+    def spawn(self: &mut StageState[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Context.spawn: limit is above max_heap_limit")
         if self._building or self._spawn_count == max_spawns:
@@ -416,7 +564,7 @@ pub class Context[M, E]:
     # Construction belongs to the child: a hook error, trap or Nothing
     # produces Down without ending the parent. Failed reconstruction ends
     # that child rather than recursively retrying its constructor.
-    pub def spawn_isolated(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
+    def spawn_isolated(self: &mut StageState[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Context.spawn_isolated: limit is above max_heap_limit")
         child = self.spawn(tag, limit)?
@@ -430,7 +578,7 @@ pub class Context[M, E]:
     # first in the window; past that, or when the hook returns `Nothing`, the
     # child stops and this actor receives `Down`. A `limit` of 0 turns
     # restarting off. False when `child` is not a live child of this actor.
-    pub def restart(self: &mut Context[M, E], child: Address, limit: i64, window: &Duration) -> bool:
+    def restart(self: &mut StageState[M, E], child: Address, limit: i64, window: &Duration) -> bool:
         if limit < 0 or not self.accepts(child._key):
             return False
         box = &mut self._boxes[slot_of(child._key)]
@@ -442,19 +590,19 @@ pub class Context[M, E]:
         True
 
     # Delivers `Mail.Timer` once, after `delay`.
-    pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
+    def after(self: &mut StageState[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
         self.start_timer(delay.as_nanoseconds(), 0u64, tag)
 
     # Delivers `Mail.Timer` every `period`, starting one period from now. A
     # tick that is still undelivered when the next falls due absorbs it.
-    pub def every(self: &mut Context[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
+    def every(self: &mut StageState[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
         if period.is_zero():
             return Err(TimerError.Range)
         self.start_timer(period.as_nanoseconds(), period.as_nanoseconds(), tag)
 
     # Stops one of the running actor's timers. No `Mail.Timer` for it is
     # delivered afterwards. False when it has already ended.
-    pub def cancel(self: &mut Context[M, E], timer: Timer) -> bool:
+    def cancel(self: &mut StageState[M, E], timer: Timer) -> bool:
         record = self.clock(timer._key)
         if record < 0 or self._clocks[record].request or self._clocks[record].owner != slot_of(self._self):
             return False
@@ -466,7 +614,7 @@ pub class Context[M, E]:
     # follows: the receiver's answer, `TimedOut` after `timeout`, or `Gone`
     # when the receiver stops first. The request holds a timer record until
     # then.
-    pub def request(self: &mut Context[M, E], to: Address, message: M, timeout: &Duration) -> Result[Request, RequestError[M]]:
+    def request(self: &mut StageState[M, E], to: Address, message: M, timeout: &Duration) -> Result[Request, RequestError[M]]:
         index = slot_of(to._key)
         if not self.accepts(to._key):
             self._stats.gone = count_event(self._stats.gone)
@@ -499,7 +647,7 @@ pub class Context[M, E]:
     # requester's heap and queues it as `Mail.Reply(request, Answer)`. `Gone`
     # when the requester stopped, the request timed out or was answered, or
     # it was not sent to this actor.
-    pub def reply(self: &mut Context[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
+    def reply(self: &mut StageState[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
         record = self.clock(request._key)
         if record < 0 or not self._clocks[record].request or self._clocks[record].target != slot_of(self._self):
             self._stats.gone = count_event(self._stats.gone)
@@ -521,7 +669,7 @@ pub class Context[M, E]:
     # Delivers the handle's readiness for `interest` to the running actor as
     # `Mail.Ready(watch, readiness)`. Watching a watched handle changes its
     # interest and returns the same `Watch`. Registering allocates nothing.
-    pub def watch[H: Watchable](self: &mut Context[M, E], handle: &H, interest: Interest) -> Result[Watch, WaitError]:
+    def watch[H: Watchable](self: &mut StageState[M, E], handle: &H, interest: Interest) -> Result[Watch, WaitError]:
         file = handle.descriptor()
         mut number = 0
         match __ready_number(file):
@@ -536,7 +684,7 @@ pub class Context[M, E]:
     # Stops delivering the handle's readiness. A handle that is not watched
     # is not an error; readiness already queued is still delivered. Closing
     # a handle also stops it.
-    pub def unwatch[H: Watchable](self: &mut Context[M, E], handle: &H) -> Result[(), WaitError]:
+    def unwatch[H: Watchable](self: &mut StageState[M, E], handle: &H) -> Result[(), WaitError]:
         self._selector.unwatch(handle.descriptor())
 
     # Whether readiness of the handle with `key` is already queued for slot
@@ -567,7 +715,7 @@ pub class Context[M, E]:
         __actor_heap(op_switch, previous)
         copied
 
-    def start_timer(self: &mut Context[M, E], delay: u64, period: u64, tag: i64) -> Result[Timer, TimerError]:
+    def start_timer(self: &mut StageState[M, E], delay: u64, period: u64, tag: i64) -> Result[Timer, TimerError]:
         if self._clock_free < 0:
             return Err(TimerError.Capacity)
         due = timer_due(clock_now(), delay)?
@@ -575,7 +723,7 @@ pub class Context[M, E]:
         Ok(Timer(address(record, self._clocks[record].generation)._key, tag))
 
     # Takes a free record for the running actor and schedules it.
-    def take_clock(self: &mut Context[M, E], due: u64, period: u64, tag: i64) -> i64:
+    def take_clock(self: &mut StageState[M, E], due: u64, period: u64, tag: i64) -> i64:
         record = self._clock_free
         self._clock_free = self._clocks[record].owner_next
         owner = slot_of(self._self)
@@ -611,7 +759,7 @@ pub class Context[M, E]:
         record
 
     # Unlinks a record from everything that refers to it and frees it.
-    def free_clock(self: &mut Context[M, E], record: i64) -> ():
+    def free_clock(self: &mut StageState[M, E], record: i64) -> ():
         if self._clocks[record].position >= 0:
             self.order_remove(record)
         self.unlink_target(record)
@@ -638,7 +786,7 @@ pub class Context[M, E]:
                 clock.owner = -2
 
     # Removes a request from its receiver's list of pending requests.
-    def unlink_target(self: &mut Context[M, E], record: i64) -> ():
+    def unlink_target(self: &mut StageState[M, E], record: i64) -> ():
         target = self._clocks[record].target
         if target < 0:
             return
@@ -653,7 +801,7 @@ pub class Context[M, E]:
         self._clocks[record].target = -1
 
     # Queues a due record for its owner, outside the mailbox.
-    def link_notice(self: &mut Context[M, E], record: i64) -> ():
+    def link_notice(self: &mut StageState[M, E], record: i64) -> ():
         owner = self._clocks[record].owner
         self._clocks[record].noticed = True
         self._clocks[record].notice_next = -1
@@ -665,7 +813,7 @@ pub class Context[M, E]:
         self._boxes[owner].notice_tail = record
         self.enqueue(owner)
 
-    def unlink_notice(self: &mut Context[M, E], record: i64) -> ():
+    def unlink_notice(self: &mut StageState[M, E], record: i64) -> ():
         owner = self._clocks[record].owner
         self._clocks[record].noticed = False
         mut previous = -1
@@ -685,7 +833,7 @@ pub class Context[M, E]:
 
     # Moves due records to their owners' notices; repeating timers are
     # scheduled again, skipping ticks that already passed.
-    def fire(self: &mut Context[M, E], now: u64) -> ():
+    def fire(self: &mut StageState[M, E], now: u64) -> ():
         while self._order_count > 0 and self._clocks[self._order[0]].due <= now:
             record = self._order[0]
             self.order_remove(record)
@@ -700,7 +848,7 @@ pub class Context[M, E]:
                     self._clocks[record].due = repeat_due(self._clocks[record].due, period, now)
                     self.order_insert(record)
 
-    def order_insert(self: &mut Context[M, E], record: i64) -> ():
+    def order_insert(self: &mut StageState[M, E], record: i64) -> ():
         at = self._order_count
         self._order[at] = record
         self._clocks[record].position = at
@@ -709,7 +857,7 @@ pub class Context[M, E]:
             self._order_count += 1
         self.order_up(at)
 
-    def order_remove(self: &mut Context[M, E], record: i64) -> ():
+    def order_remove(self: &mut StageState[M, E], record: i64) -> ():
         at = self._clocks[record].position
         # Removing a scheduled record implies a nonempty heap.
         last = unchecked:
@@ -726,7 +874,7 @@ pub class Context[M, E]:
     def order_due(self, at: i64) -> u64:
         self._clocks[self._order[at]].due
 
-    def order_swap(self: &mut Context[M, E], a: i64, b: i64) -> ():
+    def order_swap(self: &mut StageState[M, E], a: i64, b: i64) -> ():
         first = self._order[a]
         second = self._order[b]
         self._order[a] = second
@@ -734,7 +882,7 @@ pub class Context[M, E]:
         self._clocks[second].position = a
         self._clocks[first].position = b
 
-    def order_up(self: &mut Context[M, E], start: i64) -> ():
+    def order_up(self: &mut StageState[M, E], start: i64) -> ():
         mut at = start
         while at > 0:
             # 0 < at < _order_count; division is by positive two.
@@ -745,7 +893,7 @@ pub class Context[M, E]:
             self.order_swap(at, parent)
             at = parent
 
-    def order_down(self: &mut Context[M, E], start: i64) -> ():
+    def order_down(self: &mut StageState[M, E], start: i64) -> ():
         mut at = start
         while True:
             # Leaves have no children. Test before doubling so even an
@@ -775,7 +923,7 @@ pub class Context[M, E]:
         box.heap >= 0 and box.generation == generation_of(key)
 
     # Queues `mail` for slot `index`, which has room.
-    def push(self: &mut Context[M, E], index: i64, mail: Option[Mail[M, E]]) -> ():
+    def push(self: &mut StageState[M, E], index: i64, mail: Option[Mail[M, E]]) -> ():
         if self._boxes[index].mail_written == u64.MAX:
             self.rebase_mail(index)
         size = len(self._boxes[index].items)
@@ -793,7 +941,7 @@ pub class Context[M, E]:
     # Rebase every fence owned by this mailbox, with no callbacks or
     # allocations. Ready fences stay ready; future fences retain their exact
     # remaining prefix distance. clear drains this list before slot reuse.
-    def rebase_mail(self: &mut Context[M, E], index: i64) -> ():
+    def rebase_mail(self: &mut StageState[M, E], index: i64) -> ():
         base = self._boxes[index].mail_read
         # written >= read, and their difference is the queued count.
         unchecked:
@@ -805,7 +953,7 @@ pub class Context[M, E]:
             self._boxes[child].down_after = rebase_fence(fence, base)
             child = self._boxes[child].down_next
 
-    def enqueue(self: &mut Context[M, E], index: i64) -> ():
+    def enqueue(self: &mut StageState[M, E], index: i64) -> ():
         if self._queued[index] or self._boxes[index].pending:
             return
         self._queued[index] = True
@@ -817,10 +965,10 @@ pub class Context[M, E]:
 
     # Takes a free slot with a new heap and mailbox. Runs with System current.
     # The public callers have checked `limit` against 1..max_heap_limit.
-    def reserve(self: &mut Context[M, E], limit: i64) -> Result[i64, StartError]:
+    def reserve(self: &mut StageState[M, E], limit: i64) -> Result[i64, StartError]:
         if len(self._free) == 0:
             return Err(StartError.Capacity)
-        heap = __actor_heap(op_create, limit)
+        heap = create_heap(limit)
         if heap == unsupported:
             return Err(StartError.Unsupported)
         if heap < 0:
@@ -854,6 +1002,8 @@ pub class Context[M, E]:
                 box.mail_written = 0u64
                 box.mail_read = 0u64
                 box.down_after = 0u64
+                box.saved_spawns = -1
+                box.saved_stop = False
                 Ok(index)
             case Err(_):
                 __actor_heap(op_discard, heap)
@@ -870,7 +1020,7 @@ pub class Context[M, E]:
 # shares or changes state through a shared borrow; see actor.md.
 pub class Stage[N, M, E]:
     _nodes: list[Option[N]]
-    _context: Context[M, E]
+    _context: StageState[M, E]
     _live: i64
 
     def __del__(self) -> ():
@@ -880,12 +1030,20 @@ pub class Stage[N, M, E]:
     # needed, and no receive callback or restart hook runs. Destructors run
     # under containment before each heap is discarded.
     pub def shutdown(self: &mut Stage[N, M, E]) -> ():
+        # Reserved spawns have no node or live count yet. Deferred exits
+        # can own values on their parent's heap, so drop them before heaps.
+        for index in range(len(self._context._boxes)):
+            if self._context._boxes[index].saved_spawns >= 0:
+                self.restore_turn(index)
+                self.release_spawns(0, self._context._spawn_count)
+            self.cancel_restarts(index)
         for index in range(len(self._context._boxes)):
             self._context._boxes[index].has_parent = False
             self._context._boxes[index].restart_limit = 0
         for index in range(len(self._context._boxes)):
             if self._context._boxes[index].heap >= 0:
-                self.finish(index)
+                if __actor_heap(op_parked, self._context._boxes[index].heap) == 0:
+                    self.finish(index)
                 self._context._stats.stopped = count_event(self._context._stats.stopped)
                 self.retire(index, Exit[E].Stopped)
         self._context._run_head = 0
@@ -1021,7 +1179,7 @@ pub class Stage[N, M, E]:
                     self._context.push(index, Some(Mail[M, E].Ready(Watch(key), Readiness(event.readiness.readable, event.readiness.writable, event.readiness.hangup, event.readiness.error))))
         Ok(())
 
-    # Delivers one message to each actor that was runnable at the start.
+    # Gives one turn to each actor that was runnable at the start.
     def round(self: &mut Stage[N, M, E]) -> ():
         for _ in range(self._context._run_count):
             index = self._context._runnable[self._context._run_head]
@@ -1033,6 +1191,12 @@ pub class Stage[N, M, E]:
             self.deliver(index)
 
     def deliver(self: &mut Stage[N, M, E], index: i64) -> ():
+        if self._context._boxes[index].pending:
+            return
+        if __actor_heap(op_parked, self._context._boxes[index].heap) == 1:
+            self.restore_turn(index)
+            self.turn(index, Nothing)
+            return
         down = self._context._boxes[index].down_head
         down_ready = down >= 0 and self._context._boxes[index].mail_read >= self._context._boxes[down].down_after
         box = &mut self._context._boxes[index]
@@ -1078,8 +1242,7 @@ pub class Stage[N, M, E]:
         self._context._stats.delivered = count_event(self._context._stats.delivered)
         match mail:
             case Some(next):
-                outcome = __actor_run(heap, run_receive, &mut self._nodes[index], next, &mut self._context)
-                self.settle(index, outcome_of(outcome))
+                self.turn(index, Some(next))
             case Nothing:
                 pass
 
@@ -1099,11 +1262,9 @@ pub class Stage[N, M, E]:
             self._context.free_clock(record)
         elif clock.period == 0u64:
             self._context.free_clock(record)
-        heap = self._context._boxes[index].heap
         self.prepare(index)
         self._context._stats.delivered = count_event(self._context._stats.delivered)
-        outcome = __actor_run(heap, run_receive, &mut self._nodes[index], mail, &mut self._context)
-        self.settle(index, outcome_of(outcome))
+        self.turn(index, Some(mail))
 
     # Delivers the oldest child exit and frees the child's slot.
     def deliver_down(self: &mut Stage[N, M, E], index: i64) -> ():
@@ -1112,13 +1273,11 @@ pub class Stage[N, M, E]:
         child = Address(self._context._boxes[zombie].down_key)
         tag = self._context._boxes[zombie].tag
         self.bury(zombie)
-        heap = self._context._boxes[index].heap
         self.prepare(index)
         self._context._stats.delivered = count_event(self._context._stats.delivered)
         match exit:
             case Some(value):
-                outcome = __actor_run(heap, run_receive, &mut self._nodes[index], Mail[M, E].Down(child, tag, value), &mut self._context)
-                self.settle(index, outcome_of(outcome))
+                self.turn(index, Some(Mail[M, E].Down(child, tag, value)))
             case Nothing:
                 pass
 
@@ -1143,10 +1302,60 @@ pub class Stage[N, M, E]:
         self._context._spawn_count = 0
 
     def begin(self: &mut Stage[N, M, E], index: i64) -> ():
-        heap = self._context._boxes[index].heap
         self.prepare(index)
-        outcome = __actor_run(heap, run_started, &mut self._nodes[index], &mut self._context)
-        self.settle(index, outcome_of(outcome))
+        self.turn(index, Nothing)
+
+    def save_turn(self: &mut Stage[N, M, E], index: i64) -> ():
+        mut head = -1
+        mut count = self._context._spawn_count
+        while count > 0:
+            unchecked:
+                count -= 1
+            child = self._context._spawn_slots[count]
+            self._context._boxes[child].spawn_next = head
+            head = child
+        self._context._boxes[index].saved_spawns = head
+        self._context._boxes[index].saved_stop = self._context._stopping
+        self._context.enqueue(index)
+
+    def restore_turn(self: &mut Stage[N, M, E], index: i64) -> ():
+        self.prepare(index)
+        self._context._stopping = self._context._boxes[index].saved_stop
+        mut child = self._context._boxes[index].saved_spawns
+        self._context._boxes[index].saved_spawns = -1
+        while child >= 0:
+            count = self._context._spawn_count
+            self._context._spawn_slots[count] = child
+            self._context._spawn_tags[count] = self._context._boxes[child].tag
+            unchecked:
+                self._context._spawn_count += 1
+            child = self._context._boxes[child].spawn_next
+
+    def turn(self: &mut Stage[N, M, E], index: i64, mail: Option[Mail[M, E]]) -> ():
+        heap = self._context._boxes[index].heap
+        identity = Address(self._context._self)
+        node = replace(self._nodes[index], Nothing)
+        result = __actor_turn(heap, run_turn, &mut self._context, node, mail, identity, heap)
+        if __actor_heap(op_parked, heap) == 1:
+            self.save_turn(index)
+            return
+        match result:
+            case Ok((returned, outcome)):
+                self._nodes[index] = returned
+                match outcome:
+                    case Ok(_):
+                        self.settle(index, Outcome[E].Done)
+                    case Err(error):
+                        self.settle(index, Outcome[E].Failed(error))
+            case Err(_):
+                self.settle(index, Outcome[E].Trapped(last_trap()))
+        while self._context._boxes[index].restart_head >= 0:
+            child = self.take_restart(index)
+            match replace(self._context._boxes[child].restart_exit, Nothing):
+                case Some(exit):
+                    self.rebuild(index, child, exit)
+                case Nothing:
+                    pass
 
     # Applies a handler's outcome: its spawn requests, then its stop or exit.
     def settle(self: &mut Stage[N, M, E], index: i64, outcome: Outcome[E]) -> ():
@@ -1229,7 +1438,7 @@ pub class Stage[N, M, E]:
         running = self._context._self
         self._context._self = child_address._key
         self._context._building = True
-        outcome = __actor_run(heap, run_spawn, &self._nodes[parent], tag, child_address, &mut self._context)
+        outcome = __actor_bound(heap, run_spawn, &mut self._context, &self._nodes[parent], tag, child_address, Context[M, E](child_address, heap, Nothing))
         self._context._building = False
         self._context._self = running
         self._context._boxes[child].pending = False
@@ -1321,10 +1530,11 @@ pub class Stage[N, M, E]:
     # Frees queued mail and timers, then restarts the actor or tells the
     # parent, discards the heap and frees the slot.
     def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
+        self.cancel_restarts(index)
         self.clear(index)
         self.drop_clocks(index)
         if self.may_restart(index, &exit):
-            fresh = __actor_heap(op_create, self._context._boxes[index].limit)
+            fresh = create_heap(self._context._boxes[index].limit)
             if fresh >= 0:
                 __actor_heap(op_discard, self._context._boxes[index].heap)
                 self.orphan(index)
@@ -1335,36 +1545,70 @@ pub class Stage[N, M, E]:
                 box.stopping = False
                 box.turn = False
                 parent = slot_of(box.parent)
-                tag = box.tag
-                outcome = self.hook(parent, index, tag)
-                match &outcome:
-                    case Outcome.Done:
-                        if self._nodes[index].is_some():
-                            self._context._stats.restarted = count_event(self._context._stats.restarted)
-                            drop(exit)
-                            return
-                        if self._context._boxes[index].isolated_spawn:
-                            drop(exit)
-                            self._context._stats.stopped = count_event(self._context._stats.stopped)
-                            self.retire(index, Exit[E].Stopped)
-                            return
-                    case _:
-                        if self._context._boxes[index].isolated_spawn:
-                            drop(exit)
-                            self._context._boxes[index].restart_limit = 0
-                            self.end(index, outcome)
-                            return
-                        # The hook's error or trap ends the parent, which
-                        # would receive this exit.
-                        drop(exit)
-                        self._context._stats.lost = count_event(self._context._stats.lost)
-                        __actor_heap(op_discard, self._context._boxes[index].heap)
-                        self.free(index)
-                        # Retiring a live actor, once.
-                        unchecked:
-                            self._live -= 1
-                        self.end(parent, outcome)
-                        return
+                if __actor_heap(op_parked, self._context._boxes[parent].heap) == 1:
+                    self._context._boxes[index].restart_exit = Some(exit)
+                    self._context._boxes[index].restart_next = -1
+                    tail = self._context._boxes[parent].restart_tail
+                    if tail < 0:
+                        self._context._boxes[parent].restart_head = index
+                    else:
+                        self._context._boxes[tail].restart_next = index
+                    self._context._boxes[parent].restart_tail = index
+                    return
+                self.rebuild(parent, index, exit)
+                return
+        self.retire_final(index, exit)
+
+    def take_restart(self: &mut Stage[N, M, E], parent: i64) -> i64:
+        child = self._context._boxes[parent].restart_head
+        next = self._context._boxes[child].restart_next
+        self._context._boxes[parent].restart_head = next
+        if next < 0:
+            self._context._boxes[parent].restart_tail = -1
+        child
+
+    def cancel_restarts(self: &mut Stage[N, M, E], parent: i64) -> ():
+        while self._context._boxes[parent].restart_head >= 0:
+            child = self.take_restart(parent)
+            drop(replace(self._context._boxes[child].restart_exit, Nothing))
+            self._context._boxes[child].has_parent = False
+            self._context._stats.stopped = count_event(self._context._stats.stopped)
+            self.retire(child, Exit[E].Stopped)
+
+    def rebuild(self: &mut Stage[N, M, E], parent: i64, index: i64, exit: Exit[E]) -> ():
+        tag = self._context._boxes[index].tag
+        outcome = self.hook(parent, index, tag)
+        match &outcome:
+            case Outcome.Done:
+                if self._nodes[index].is_some():
+                    self._context._stats.restarted = count_event(self._context._stats.restarted)
+                    drop(exit)
+                    return
+                if self._context._boxes[index].isolated_spawn:
+                    drop(exit)
+                    self._context._stats.stopped = count_event(self._context._stats.stopped)
+                    self.retire(index, Exit[E].Stopped)
+                    return
+            case _:
+                if self._context._boxes[index].isolated_spawn:
+                    drop(exit)
+                    self._context._boxes[index].restart_limit = 0
+                    self.end(index, outcome)
+                    return
+                # The hook's error or trap ends the parent, which
+                # would receive this exit.
+                drop(exit)
+                self._context._stats.lost = count_event(self._context._stats.lost)
+                __actor_heap(op_discard, self._context._boxes[index].heap)
+                self.free(index)
+                # Retiring a live actor, once.
+                unchecked:
+                    self._live -= 1
+                self.end(parent, outcome)
+                return
+        self.retire_final(index, exit)
+
+    def retire_final(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
         self.notify(index, exit)
         __actor_heap(op_discard, self._context._boxes[index].heap)
         self.free(index)
@@ -1518,7 +1762,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector) -> Result[
     nodes: list[Option[N]] = [Nothing for _ in range(capacity)]?
     mut boxes: list[Mailbox[M, E]] = []?
     for _ in range(capacity):
-        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64))?
+        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, -1, -1, -1, Nothing))?
     # Popped from the end, so slot 0 is used first.
     # stage validated 0 <= capacity <= max_capacity; index < capacity.
     free: list[i64] = unchecked:
@@ -1527,7 +1771,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector) -> Result[
     queued: list[bool] = [False for _ in range(capacity)]?
     spawn_slots: list[i64] = [0 for _ in range(max_spawns)]?
     spawn_tags: list[i64] = [0 for _ in range(max_spawns)]?
-    context = Context[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0)
+    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0)
     Ok(Stage[N, M, E](nodes, context, 0))
 
 # A handler's result. `__actor_run` reports a trap through an error type
@@ -1548,27 +1792,29 @@ def outcome_of[E, T](result: Result[Result[(), E], T]) -> Outcome[E]:
             Outcome[E].Trapped(last_trap())
 
 # The functions `__actor_run` calls with the actor's heap current.
-def run_started[N, M, E](slot: &mut Option[N], context: &mut Context[M, E]) -> Result[(), E]:
-    match slot:
-        case Some(node):
-            node.started(context)
+def run_turn[N, M, E](node: Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64) -> (Option[N], Result[(), E]):
+    mut slot = node
+    mut context = Context[M, E](identity, heap, Nothing)
+    mut outcome: Result[(), E] = Ok(())
+    match &mut slot:
+        case Some(current):
+            match mail:
+                case Some(message):
+                    outcome = current.receive(message, &mut context)
+                case Nothing:
+                    outcome = current.started(&mut context)
         case Nothing:
-            Ok(())
-
-def run_receive[N, M, E](slot: &mut Option[N], mail: Mail[M, E], context: &mut Context[M, E]) -> Result[(), E]:
-    match slot:
-        case Some(node):
-            node.receive(mail, context)
-        case Nothing:
-            Ok(())
+            pass
+    (slot, outcome)
 
 # The hook borrows the parent's node shared: it runs with the child's heap
-# current, and `__actor_run` checks that N cannot reach another heap's
+# current, and the compiler checks that N cannot reach another heap's
 # storage through that borrow.
-def run_spawn[N, M, E](slot: &Option[N], tag: i64, child: Address, context: &mut Context[M, E]) -> Result[Option[N], E]:
+def run_spawn[N, M, E](slot: &Option[N], tag: i64, child: Address, capability: Context[M, E]) -> Result[Option[N], E]:
+    mut context = capability
     match slot:
         case Some(node):
-            node.spawn(tag, child, context)
+            node.spawn(tag, child, &mut context)
         case Nothing:
             Ok(Nothing)
 

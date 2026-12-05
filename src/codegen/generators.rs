@@ -186,6 +186,9 @@ pub(super) fn build_generator(
         b.seal_all_blocks();
         b.finalize(crate::codegen::FRONTEND);
     }
+    if runtime.actor_budgets {
+        super::actor_budget::instrument(&mut func, &mut module)?;
+    }
     out.define(resume_id, func, module);
     Ok(())
 }

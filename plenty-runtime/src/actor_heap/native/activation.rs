@@ -1,0 +1,335 @@
+// One immovable stack per admitted actor. Only the heap-owner thread can
+// switch or retire it. No Rust borrow of either execution record spans a
+// switch. The compiler adapter's input/output frame also lives until return.
+use super::*;
+use std::mem::{MaybeUninit, size_of};
+use std::ptr;
+
+type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
+const STACK_BYTES: usize = 1024 * 1024;
+const QUANTUM: u32 = 1024;
+pub(super) const YIELDED: i64 = -1;
+
+#[derive(Clone, Copy)]
+struct ThreadState {
+    heap: usize,
+    recovery: *mut Resume,
+    caller: *const crate::Site,
+    queue: crate::memory::SavedQueue,
+    trap: i64,
+}
+
+impl ThreadState {
+    fn save() -> Self {
+        Self {
+            heap: CURRENT.with(Cell::get),
+            recovery: RECOVERY.with(Cell::get),
+            caller: crate::CALLER.with(Cell::get),
+            queue: crate::memory::save_queue(),
+            trap: LAST_TRAP.with(Cell::get),
+        }
+    }
+
+    fn restore(self) {
+        CURRENT.with(|value| value.set(self.heap));
+        RECOVERY.with(|value| value.set(self.recovery));
+        crate::CALLER.with(|value| value.set(self.caller));
+        crate::memory::restore_queue(self.queue);
+        LAST_TRAP.with(|value| value.set(self.trap));
+    }
+}
+
+struct Activation {
+    context: libc::ucontext_t,
+    state: MaybeUninit<ThreadState>,
+    scheduler: *mut Dispatch,
+    remaining: u32,
+    parked: bool,
+    heap: i64,
+    status: i64,
+    entry: Option<Entry>,
+    storage: *mut u8,
+    storage_size: usize,
+}
+
+struct Dispatch {
+    context: MaybeUninit<libc::ucontext_t>,
+    state: ThreadState,
+}
+
+thread_local! {
+    static ACTIVE: Cell<*mut Activation> = const { Cell::new(ptr::null_mut()) };
+}
+
+fn header_bytes() -> usize {
+    let page = PAGE_BYTES.load(Ordering::Relaxed);
+    size_of::<Activation>().next_multiple_of(page)
+}
+
+pub(in crate::actor_heap) fn stack_bounds() -> Option<(usize, usize)> {
+    let actor = ACTIVE.with(Cell::get);
+    if actor.is_null() {
+        return None;
+    }
+    let low = actor as usize + header_bytes() + PAGE_BYTES.load(Ordering::Relaxed);
+    Some((low, low + STACK_BYTES))
+}
+
+fn mapping_bytes() -> usize {
+    header_bytes() + 2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
+}
+
+pub(super) fn reserved(base: *mut libc::c_void) -> i64 {
+    if base.is_null() {
+        return 0;
+    }
+    // SAFETY: the owner thread queries only live actor records.
+    unsafe {
+        let actor = base.cast::<Activation>();
+        let extra = if (*actor).storage == inline_storage(actor) {
+            0
+        } else {
+            (*actor).storage_size
+        };
+        (mapping_bytes() + extra.next_multiple_of(PAGE_BYTES.load(Ordering::Relaxed))) as i64
+    }
+}
+
+fn inline_storage(actor: *mut Activation) -> *mut u8 {
+    actor
+        .cast::<u8>()
+        .wrapping_add(size_of::<Activation>().next_multiple_of(16))
+}
+
+pub(super) fn admit(heap: i64) -> bool {
+    let Some(index) = live(heap) else {
+        return false;
+    };
+    let page = PAGE_BYTES.load(Ordering::Relaxed);
+    // SAFETY: freshly mapped, zero-filled pages. The two guards retain
+    // PROT_NONE for the mapping's lifetime. Publish only after all steps pass.
+    unsafe {
+        let slot = &mut (*table()).heaps[index].activation;
+        if !slot.is_null() {
+            return true;
+        }
+        let bytes = mapping_bytes();
+        let base = libc::mmap(
+            ptr::null_mut(),
+            bytes,
+            libc::PROT_NONE,
+            libc::MAP_ANONYMOUS | libc::MAP_PRIVATE,
+            -1,
+            0,
+        );
+        if base == libc::MAP_FAILED {
+            return false;
+        }
+        let stack = base.byte_add(header_bytes() + page);
+        if libc::mprotect(base, header_bytes(), libc::PROT_READ | libc::PROT_WRITE) != 0
+            || libc::mprotect(stack, STACK_BYTES, libc::PROT_READ | libc::PROT_WRITE) != 0
+        {
+            libc::munmap(base, bytes);
+            return false;
+        }
+        let actor = base.cast::<Activation>();
+        (*actor).heap = heap;
+        (*actor).storage = inline_storage(actor);
+        (*actor).storage_size = header_bytes() - size_of::<Activation>().next_multiple_of(16);
+        *slot = actor.cast();
+    }
+    true
+}
+
+fn record(heap: i64) -> *mut Activation {
+    check_owner();
+    let Some(index) = live(heap) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the owner thread alone admits and discards records.
+    unsafe { (*table()).heaps[index].activation.cast() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_parked(heap: i64) -> i64 {
+    i64::from(parked(heap))
+}
+
+pub(super) fn parked(heap: i64) -> bool {
+    let actor = record(heap);
+    !actor.is_null() && unsafe { (*actor).parked }
+}
+
+pub(super) unsafe fn release(base: *mut libc::c_void) {
+    if base.is_null() {
+        return;
+    }
+    // SAFETY: caller removed the record from its live heap on the scheduler
+    // stack. No released record can be entered again.
+    unsafe {
+        let actor = base.cast::<Activation>();
+        if (*actor).storage != inline_storage(actor) {
+            libc::munmap((*actor).storage.cast(), (*actor).storage_size);
+        }
+        libc::munmap(base, mapping_bytes());
+    }
+}
+
+/// Storage for one monomorphized, owned adapter. The caller initializes it
+/// in place before first entry. Inline payload slots can be self-referential.
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_frame(heap: i64, size: usize) -> *mut u8 {
+    let actor = record(heap);
+    let refused = || {
+        LAST_TRAP.with(|trap| trap.set(TrapKind::Memory as i64));
+        ptr::null_mut()
+    };
+    if actor.is_null() || size == 0 {
+        return refused();
+    }
+    // SAFETY: scheduler-side, single owner. A parked frame cannot be resized.
+    unsafe {
+        if size <= (*actor).storage_size {
+            return (*actor).storage;
+        }
+        if (*actor).parked || size > SLOT_BYTES {
+            return refused();
+        }
+        let frame = libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if frame == libc::MAP_FAILED {
+            return refused();
+        }
+        if (*actor).storage != inline_storage(actor) {
+            libc::munmap((*actor).storage.cast(), (*actor).storage_size);
+        }
+        (*actor).storage = frame.cast();
+        (*actor).storage_size = size;
+        frame.cast()
+    }
+}
+
+unsafe fn to_scheduler(actor: *mut Activation) {
+    // SAFETY: this dispatch stays on the scheduler stack until swapcontext
+    // returns there. A subsequent turn installs its own dispatch record.
+    unsafe {
+        let scheduler = (*actor).scheduler;
+        (*actor).scheduler = ptr::null_mut();
+        (*actor).state.write(ThreadState::save());
+        (*scheduler).state.restore();
+        ACTIVE.with(|active| active.set(ptr::null_mut()));
+        if libc::swapcontext(&raw mut (*actor).context, (*scheduler).context.as_ptr()) != 0 {
+            libc::abort();
+        }
+    }
+}
+
+extern "C" fn enter() {
+    let actor = ACTIVE.with(Cell::get);
+    // SAFETY: step initialized and pinned all three adapter arguments. The
+    // existing recovery frame is below the handler on this same stack.
+    unsafe {
+        let entry = (*actor).entry.unwrap();
+        (*actor).status = plenty_actor_run((*actor).heap, (*actor).storage, entry);
+        (*actor).parked = false;
+        to_scheduler(actor);
+        libc::abort();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn plenty_actor_turn(
+    heap: i64,
+    _storage: *mut u8,
+    entry: Entry,
+    state: usize,
+    tag: usize,
+) -> i64 {
+    dispatch(state, tag, || unsafe { step(heap, entry) })
+}
+
+unsafe fn step(heap: i64, entry: Entry) -> i64 {
+    let actor = record(heap);
+    if actor.is_null() || running() {
+        crate::fail("invalid actor dispatch");
+    }
+    let mut scheduler = Dispatch {
+        context: MaybeUninit::uninit(),
+        state: ThreadState::save(),
+    };
+    // SAFETY: only this thread manipulates the context, in its final mmap
+    // location. No borrowed caller frame is saved into the activation's input.
+    unsafe {
+        if (*actor).storage.is_null() {
+            LAST_TRAP.with(|trap| trap.set(TrapKind::Memory as i64));
+            return TrapKind::Memory as i64;
+        }
+        if !(*actor).parked {
+            if libc::getcontext(&raw mut (*actor).context) != 0 {
+                LAST_TRAP.with(|trap| trap.set(TrapKind::Other as i64));
+                return TrapKind::Other as i64;
+            }
+            (*actor).entry = Some(entry);
+            (*actor).context.uc_stack.ss_sp = actor
+                .byte_add(header_bytes() + PAGE_BYTES.load(Ordering::Relaxed))
+                .cast();
+            (*actor).context.uc_stack.ss_size = STACK_BYTES;
+            (*actor).context.uc_stack.ss_flags = 0;
+            (*actor).context.uc_link = ptr::null_mut();
+            libc::makecontext(&raw mut (*actor).context, enter, 0);
+        } else {
+            if !(*actor)
+                .entry
+                .is_some_and(|expected| std::ptr::fn_addr_eq(expected, entry))
+            {
+                crate::fail("actor resumed with a different adapter");
+            }
+            (*actor).state.assume_init_read().restore();
+        }
+        (*actor).remaining = QUANTUM;
+        (*actor).scheduler = &raw mut scheduler;
+        ACTIVE.with(|active| active.set(actor));
+        if libc::swapcontext(scheduler.context.as_mut_ptr(), &raw const (*actor).context) != 0 {
+            libc::abort();
+        }
+        let status = (*actor).status;
+        if status > 0 {
+            LAST_TRAP.with(|trap| trap.set(status));
+        }
+        status
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_checkpoint() {
+    let actor = ACTIVE.with(Cell::get);
+    if actor.is_null() {
+        return;
+    }
+    // SAFETY: only the currently running stack charges its quantum.
+    unsafe {
+        if (*actor).remaining > 1 {
+            (*actor).remaining -= 1;
+            return;
+        }
+        if STAGE.with(|slot| slot.get().borrowed)
+            || NATIVE_DEPTH.with(Cell::get) != 0
+            || !ARENA.with(Cell::get).is_null()
+            || !ARENA_RESUME.with(Cell::get).is_null()
+            || crate::memory::dropping()
+            || crate::allocator::callback_active()
+            || CURRENT.with(Cell::get) != (*actor).heap as usize + 1
+        {
+            return;
+        }
+        (*actor).parked = true;
+        (*actor).status = YIELDED;
+        to_scheduler(actor);
+    }
+}

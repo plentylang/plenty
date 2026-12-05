@@ -3,28 +3,38 @@ use super::*;
 use crate::threading::{Task, ThreadOp};
 use cranelift_codegen::ir::{MemFlagsData, StackSlotData, StackSlotKind};
 
+const RETAINED_STACKS: bool = cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+));
+
 /// Declare one adapter per scoped task's entry, in name order.
 pub(super) fn declare_adapters(
     ops: &[Op],
     workers: usize,
     module: &mut ObjectModule,
-    adapters: &mut HashMap<String, FuncId>,
+    runtime: &mut Runtime,
 ) -> Result<Vec<(Arc<Task>, FuncId)>> {
     // An adapter's name identifies its task, so any one start of it will do.
     let tasks: std::collections::BTreeMap<_, _> =
         crate::threading::find(ops, workers, |op| match op {
             Op::Thread(ThreadOp::Start(task, _, _) | ThreadOp::Run(task)) => {
-                Some((task.adapter.clone(), task.clone()))
+                Some((task.adapter.clone(), (task.clone(), false)))
+            }
+            Op::Thread(ThreadOp::Dispatch(task, _, retained)) => {
+                Some((task.adapter.clone(), (task.clone(), *retained)))
             }
             _ => None,
         })
         .into_iter()
         .collect();
     let mut declared = Vec::new();
-    for (name, task) in tasks {
+    for (name, (task, retained)) in tasks {
+        runtime.actor_budgets |= retained && RETAINED_STACKS;
         let id =
             module.declare_function(&name, Linkage::Local, &signature(module.make_signature()))?;
-        adapters.insert(name, id);
+        runtime.thread_adapters.insert(name, id);
         declared.push((task, id));
     }
     Ok(declared)
@@ -133,6 +143,9 @@ pub(super) fn build_adapter(
         lower.seal_trap_blocks();
         lower.seal_joins();
         bcx.finalize(crate::codegen::FRONTEND);
+        if runtime.actor_budgets {
+            super::actor_budget::instrument(&mut func, &mut module)?;
+        }
         out.define(id, func, module);
     }
     Ok(())
@@ -239,7 +252,19 @@ impl Lowerer<'_, '_> {
                 let zero = self.bcx.ins().iconst(PTR_TY, 0);
                 self.write_local(*slot, zero);
             }
-            ThreadOp::Run(task) => self.lower_run_in(task)?,
+            ThreadOp::Run(task) => self.lower_run_in(task, None)?,
+            ThreadOp::Dispatch(task, state, retained) => {
+                self.lower_run_in(task, Some((state, *retained)))?
+            }
+            ThreadOp::StageAccess(state) => {
+                let input = Ty::Ref(Arc::new(crate::sum::option(state.clone())), true);
+                self.pop_typed(input)?;
+                let tag = self.stage_tag(state);
+                let pointer = self.actor_native("plenty_actor_access", &[tag])?;
+                let reference = self.bcx.ins().uextend(types::I128, pointer);
+                self.stack
+                    .push((reference, Ty::Ref(Arc::new(state.clone()), true)));
+            }
             ThreadOp::Forget(ty) => {
                 self.pop_typed(ty.clone())?;
             }
@@ -248,24 +273,83 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    fn stage_tag(&mut self, state: &Ty) -> cranelift_codegen::ir::Value {
+        let data = self.module.metadata(state);
+        let tag = self.module.declare_data_in_func(data, self.bcx.func);
+        self.bcx.ins().symbol_value(PTR_TY, tag)
+    }
+
+    fn actor_native(
+        &mut self,
+        name: &str,
+        args: &[cranelift_codegen::ir::Value],
+    ) -> Result<cranelift_codegen::ir::Value> {
+        let mut sig = self.module.make_signature();
+        sig.call_conv = crate::target::native_call_conv();
+        sig.params
+            .extend(args.iter().map(|_| AbiParam::new(PTR_TY)));
+        sig.returns.push(AbiParam::new(PTR_TY));
+        let id = self.module.declare_function(name, Linkage::Import, &sig)?;
+        let callee = self.module.declare_func_in_func(id, self.bcx.func);
+        let call = self.bcx.ins().call(callee, args);
+        Ok(self.bcx.inst_results(call)[0])
+    }
+
     /// std's `__actor_run`: calls the worker through its adapter under
     /// `plenty_actor_run`, with the actor heap current. On a trap the runtime
     /// returns nonzero and the result slot was never written, so only the
     /// success path reads it.
-    fn lower_run_in(&mut self, task: &Task) -> Result<()> {
+    fn lower_run_in(&mut self, task: &Task, scope: Option<(&Ty, bool)>) -> Result<()> {
         let split = self
             .stack
             .len()
             .checked_sub(task.inputs.len())
             .ok_or("__actor_run argument underflow")?;
         let arguments: Vec<_> = self.stack.drain(split..).collect();
+        let binding = if let Some((ty, _)) = scope {
+            let Ty::Ref(inner, true) = ty else {
+                return Err("invalid stage loan".into());
+            };
+            let (reference, _) = self.pop_typed(ty.clone())?;
+            let address = self.bcx.ins().ireduce(PTR_TY, reference);
+            Some((address, self.stage_tag(inner)))
+        } else {
+            None
+        };
         let (heap, _) = self.pop_typed(Ty::I64)?;
-        let memory = self.bcx.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            task.bytes() as u32,
-            4,
-        ));
-        let storage = self.bcx.ins().stack_addr(PTR_TY, memory, 0);
+        let retained = scope.is_some_and(|(_, retained)| retained) && RETAINED_STACKS;
+        let storage;
+        let ready = self.bcx.create_block();
+        let failed = retained.then(|| self.bcx.create_block());
+        let outcome = self.bcx.create_block();
+        self.bcx.append_block_param(outcome, types::I64);
+        if let Some(failed) = failed {
+            let bytes = self.bcx.ins().iconst(PTR_TY, task.bytes() as i64);
+            storage = self.actor_native("plenty_actor_frame", &[heap, bytes])?;
+            let allocated = self.bcx.create_block();
+            self.bcx.ins().brif(storage, allocated, &[], failed, &[]);
+            self.bcx.switch_to_block(allocated);
+            self.bcx.seal_block(allocated);
+            let parked = self.actor_native("plenty_actor_parked", &[heap])?;
+            let initialize = self.bcx.create_block();
+            let resume = self.bcx.create_block();
+            self.bcx.ins().brif(parked, resume, &[], initialize, &[]);
+            self.bcx.switch_to_block(resume);
+            self.bcx.seal_block(resume);
+            for (value, ty) in arguments.iter().rev() {
+                self.release(*value, ty);
+            }
+            self.bcx.ins().jump(ready, &[]);
+            self.bcx.switch_to_block(initialize);
+            self.bcx.seal_block(initialize);
+        } else {
+            let memory = self.bcx.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                task.bytes() as u32,
+                4,
+            ));
+            storage = self.bcx.ins().stack_addr(PTR_TY, memory, 0);
+        }
         for (i, (value, ty)) in arguments.iter().enumerate() {
             let dest = self
                 .bcx
@@ -273,23 +357,33 @@ impl Lowerer<'_, '_> {
                 .iadd_imm_s(storage, task.argument_offset(i) as i64);
             self.store_slot(dest, *value, ty);
         }
+        self.bcx.ins().jump(ready, &[]);
+        self.bcx.switch_to_block(ready);
+        self.bcx.seal_block(ready);
         let id = self.runtime.thread_adapters[&task.adapter];
         let callback = self.module.declare_func_in_func(id, self.bcx.func);
         let callback = self.bcx.ins().func_addr(PTR_TY, callback);
-        let mut signature = self.module.make_signature();
-        signature.call_conv = crate::target::native_call_conv();
-        signature.params.extend([
-            AbiParam::new(types::I64),
-            AbiParam::new(PTR_TY),
-            AbiParam::new(PTR_TY),
-        ]);
-        signature.returns.push(AbiParam::new(types::I64));
-        let run = self
-            .module
-            .declare_function("plenty_actor_run", Linkage::Import, &signature)?;
-        let run = self.module.declare_func_in_func(run, self.bcx.func);
-        let call = self.bcx.ins().call(run, &[heap, storage, callback]);
-        let status = self.bcx.inst_results(call)[0];
+        let status = match binding {
+            Some((address, tag)) => {
+                let name = if retained {
+                    "plenty_actor_turn"
+                } else {
+                    "plenty_actor_bound"
+                };
+                self.actor_native(name, &[heap, storage, callback, address, tag])?
+            }
+            None => self.actor_native("plenty_actor_run", &[heap, storage, callback])?,
+        };
+        self.bcx.ins().jump(outcome, &[status.into()]);
+        if let Some(failed) = failed {
+            self.bcx.switch_to_block(failed);
+            self.bcx.seal_block(failed);
+            let failure = self.bcx.ins().iconst(types::I64, 1);
+            self.bcx.ins().jump(outcome, &[failure.into()]);
+        }
+        self.bcx.switch_to_block(outcome);
+        self.bcx.seal_block(outcome);
+        let status = self.bcx.block_params(outcome)[0];
         let ok = self.bcx.create_block();
         let trapped = self.bcx.create_block();
         let done = self.bcx.create_block();

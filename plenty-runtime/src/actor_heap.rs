@@ -53,6 +53,10 @@ const SWITCH: i64 = 6;
 const PREPARE: i64 = 7;
 /// The kind of the last trap `plenty_actor_run` contained on this thread.
 const TRAP_KIND: i64 = 8;
+const ADMIT_STACK: i64 = 9;
+const PARKED: i64 = 10;
+const END_ACCESS: i64 = 11;
+const STACK_RESERVED: i64 = 12;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
 /// `std.actor.TrapKind` lists the variants in this order from 1.
@@ -150,6 +154,8 @@ mod native {
     }
 
     struct Heap {
+        #[cfg(target_env = "gnu")]
+        activation: *mut libc::c_void,
         live: bool,
         limit: usize,
         /// Offset of the first never-used byte; never exceeds `limit`.
@@ -163,6 +169,8 @@ mod native {
     }
 
     const EMPTY_HEAP: Heap = Heap {
+        #[cfg(target_env = "gnu")]
+        activation: std::ptr::null_mut(),
         live: false,
         limit: 0,
         bump: 0,
@@ -1004,6 +1012,7 @@ mod native {
         if !RECOVERY.with(Cell::get).is_null() {
             crate::fail("std.actor: a handler cannot run another handler");
         }
+        let depth = NATIVE_DEPTH.with(Cell::get);
         let caller = crate::CALLER.with(Cell::get);
         let queue = crate::memory::save_queue();
         let mut resume = Resume([0; RESUME_WORDS]);
@@ -1021,6 +1030,7 @@ mod native {
             ARENA_RESUME.with(|slot| slot.set(std::ptr::null_mut()));
             // Thread-local runtime state the abandoned frames may have changed.
             crate::CALLER.with(|current| current.set(caller));
+            NATIVE_DEPTH.with(|slot| slot.set(depth));
             crate::memory::restore_queue(queue);
             LAST_TRAP.with(|last| last.set(status as i64));
         }
@@ -1123,6 +1133,8 @@ mod native {
                 }
             }
             let heap = &mut (*table()).heaps[index];
+            #[cfg(target_env = "gnu")]
+            activation::release(heap.activation);
             if heap.committed > 0 {
                 madvise(slot(index), heap.committed, MADV_DONTNEED);
                 mprotect(slot(index), heap.committed, PROT_NONE);
@@ -1147,7 +1159,7 @@ mod native {
             // Queries before initialization need no owner and must not read
             // TABLE while another thread may be publishing its first heap.
             match op {
-                USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT => return 0,
+                USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | STACK_RESERVED => return 0,
                 USED | DISCARD => return -1,
                 SWITCH if argument < 0 => return -1,
                 _ => {}
@@ -1158,6 +1170,21 @@ mod native {
         let heaps = || unsafe { &(*table()).heaps };
         match op {
             CREATE => create(argument),
+            #[cfg(target_env = "gnu")]
+            STACK_RESERVED => heaps()
+                .iter()
+                .map(|heap| activation::reserved(heap.activation))
+                .sum(),
+            #[cfg(not(target_env = "gnu"))]
+            STACK_RESERVED => 0,
+            #[cfg(target_env = "gnu")]
+            ADMIT_STACK => i64::from(activation::admit(argument)),
+            #[cfg(target_env = "gnu")]
+            PARKED => i64::from(activation::parked(argument)),
+            #[cfg(not(target_env = "gnu"))]
+            ADMIT_STACK => 1,
+            #[cfg(not(target_env = "gnu"))]
+            PARKED => 0,
             PREPARE => prepare(),
             DISCARD => discard(argument),
             USED => live(argument).map_or(-1, |index| heaps()[index].used as i64),
@@ -1227,6 +1254,9 @@ mod native {
             assert!(!claim_owner(&owner, winner + 1));
         }
     }
+
+    #[cfg(target_env = "gnu")]
+    pub(super) mod activation;
 
     // Isolated scheduling experiment; never linked into compiled programs.
     #[cfg(all(test, target_arch = "x86_64", target_env = "gnu"))]
@@ -1471,16 +1501,124 @@ mod native {
     pub(super) fn operate(op: i64, _argument: i64) -> i64 {
         match op {
             CREATE | PREPARE => UNSUPPORTED,
-            USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND => 0,
+            USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND | STACK_RESERVED => 0,
+            PARKED | ADMIT_STACK => 0,
             DISCARD | USED | SWITCH => -1,
             _ => -1,
         }
     }
 }
 
+pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        native::activation::stack_bounds()
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        None
+    }
+}
+
+type ActorEntry = unsafe extern "C" fn(*mut u8) -> *mut u8;
+
+#[derive(Clone, Copy, Default)]
+struct StageLoan {
+    state: usize,
+    tag: usize,
+    borrowed: bool,
+}
+thread_local! {
+    static STAGE: std::cell::Cell<StageLoan> = const { std::cell::Cell::new(StageLoan { state: 0, tag: 0, borrowed: false }) };
+    static NATIVE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn dispatch(state: usize, tag: usize, body: impl FnOnce() -> i64) -> i64 {
+    let old = STAGE.with(|slot| {
+        slot.replace(StageLoan {
+            state,
+            tag,
+            borrowed: false,
+        })
+    });
+    let depth = NATIVE_DEPTH.with(|depth| depth.replace(0));
+    let status = body();
+    NATIVE_DEPTH.with(|slot| slot.set(depth));
+    STAGE.with(|slot| slot.set(old));
+    status
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_access(tag: usize) -> usize {
+    STAGE.with(|slot| {
+        let mut loan = slot.get();
+        if loan.tag != tag || loan.state == 0 || loan.borrowed {
+            crate::fail("invalid or reentrant actor context operation");
+        }
+        loan.borrowed = true;
+        slot.set(loan);
+        loan.state
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_native_enter() {
+    NATIVE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_native_leave() {
+    NATIVE_DEPTH.with(|depth| depth.set(depth.get() - 1));
+}
+
+/// Lend the stage only during this synchronous hook.
+///
+/// # Safety
+/// The type tag identifies the borrowed stage state. The compiler's adapter
+/// and storage share a layout and remain live until the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn plenty_actor_bound(
+    heap: i64,
+    storage: *mut u8,
+    entry: ActorEntry,
+    state: usize,
+    tag: usize,
+) -> i64 {
+    dispatch(state, tag, || unsafe {
+        native::plenty_actor_run(heap, storage, entry)
+    })
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_checkpoint() {}
+
 /// Heap operations for `std.actor`; see the constants above.
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_heap(op: i64, argument: i64) -> i64 {
+    if op == END_ACCESS {
+        STAGE.with(|slot| {
+            let mut loan = slot.get();
+            if !loan.borrowed {
+                crate::fail("actor context loan already ended");
+            }
+            loan.borrowed = false;
+            slot.set(loan);
+        });
+        return 0;
+    }
     native::operate(op, argument)
 }
 

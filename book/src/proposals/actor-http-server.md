@@ -37,8 +37,9 @@ actors. A stop signal must not bypass the drain phase. Refusals preserve the
 existing bounded lingering-close policy where possible.
 
 The first supported implementation uses one stage/thread and the existing
-1024-live-heap process ceiling. Handlers run to completion and cannot safely
-perform blocking operations or unbounded CPU work. Stack overflow and internal
+1024-live-heap process ceiling. [Actor checkpoints](actor-budget-scheduling.md)
+share CPU time between connections during ordinary Plenty handlers. Blocking
+native operations can still stall the stage. Stack overflow and internal
 runtime panics remain process-fatal; actor containment is not a sandbox. Shared
 foreign state and TLS configuration ownership need explicit repeated-failure
 checks. HTTP/2, HTTP/3 and multi-thread stages are separate scope.
