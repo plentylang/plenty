@@ -1026,3 +1026,95 @@ def main() -> ():
         "True True False True\n",
     );
 }
+
+#[test]
+fn operator_candidates_preserve_ordinary_argument_context() {
+    for (ty, expr) in [
+        ("NonZero[i64]", "3"),
+        ("Bounded[i64, 0, 9]", "3"),
+        ("&range[i32]", "range(3)"),
+        ("&Result[list[i32], AllocError]", "[1 for x in range(1)]"),
+        ("&Result[list[i32], AllocError]", "[x for x in range(1)]"),
+        ("Option[i64]", "make(W(1))"),
+        ("Callable[[i64], i64]", "identity"),
+        ("Option[i64]", "empty()?"),
+    ] {
+        for overloaded in [false, true] {
+            let mut source = String::from(
+                "@newtype\n@coerce\nclass W:\n    n: i64\ndef make[T](v: i64) -> Option[T]:\n    Nothing\ndef empty[T]() -> Result[Option[T], IoError]:\n    Ok(Nothing)\ndef identity[T](x: T) -> T:\n    x\nclass V:\n",
+            );
+            for (name, receiver, output, body) in [
+                ("__add__", "self", "bool", "True"),
+                ("__radd__", "self", "bool", "True"),
+                ("__iadd__", "self: &mut V", "()", "pass"),
+            ] {
+                source +=
+                    &format!("    def {name}({receiver}, x: {ty}) -> {output}:\n        {body}\n");
+                if overloaded {
+                    source += &format!(
+                        "    def {name}({receiver}, x: str) -> {output}:\n        {body}\n"
+                    );
+                }
+            }
+            source += &format!(
+                "def main() -> Result[(), IoError | AllocError]:\n    mut v = V()\n    v += {expr}\n    print(v + {expr}, v.__add__({expr}), {expr} + v)?\n    Ok(())\n"
+            );
+            expect(&source, "True True True\n");
+        }
+    }
+}
+
+#[test]
+fn inline_float_arithmetic_has_the_same_rank_as_a_local() {
+    expect(
+        r#"
+class V:
+    def __add__(self, x: f32) -> bool:
+        False
+    def __add__(self, x: f64) -> bool:
+        True
+v = V()
+n = 1.5 + 1
+print(v + n, v + (1.5 + 1), v + (1.5 / 2)).unwrap()
+"#,
+        "True True True\n",
+    );
+}
+
+#[test]
+fn fixed_width_hint_scales_to_a_chain_of_unsuffixed_operands() {
+    let mask = " & 7".repeat(32);
+    expect(
+        &format!("def mask(x: i8) -> i8:\n    x{mask}\nprint(mask(3)).unwrap()\n"),
+        "3\n",
+    );
+}
+
+#[test]
+fn candidate_context_checks_constraints_and_the_entire_comprehension() {
+    expect(
+        r#"
+class Domain:
+    def __add__(self, x: NonZero[i64]) -> bool:
+        False
+    def __add__(self, x: Bounded[i64, 0, 0]) -> bool:
+        True
+class Ranges:
+    def __add__(self, value: &range[i32]) -> bool:
+        True
+    def __add__(self, value: &range[i64]) -> bool:
+        False
+class Width:
+    def __add__(self, xs: &Result[list[i8], AllocError]) -> bool:
+        False
+    def __add__(self, xs: &Result[list[i16], AllocError]) -> bool:
+        True
+def main() -> ():
+    x = "outside"
+    print(Ranges() + range(3i32), Ranges() + range(3)).unwrap()
+    unchecked:
+        print(Domain() + 0, Domain() + 1, Width() + [x + 300 for x in range(2)]).unwrap()
+"#,
+        "True False\nTrue False True\n",
+    );
+}

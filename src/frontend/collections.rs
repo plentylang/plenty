@@ -2690,15 +2690,8 @@ impl Lower<'_> {
             }
             _ => None,
         };
-        let range_element = range_args.map(|args| {
-            hint.unwrap_or_else(|| {
-                args.iter()
-                    .take(2)
-                    .find_map(|e| self.numeric_hint(e))
-                    .filter(Ty::is_int)
-                    .unwrap_or(Ty::I64)
-            })
-        });
+        let range_element =
+            range_args.map(|args| hint.unwrap_or_else(|| self.range_element_type(args)));
         // A direct `range(...)` call needs no range value.
         let counted = range_args
             .zip(range_element.clone())
@@ -6189,6 +6182,14 @@ impl Lower<'_> {
         Ok(Some(crate::sum::allocation_result()))
     }
 
+    pub(super) fn range_element_type(&self, args: &[Expr]) -> Ty {
+        args.iter()
+            .take(2)
+            .find_map(|e| self.numeric_hint(e))
+            .filter(Ty::is_int)
+            .unwrap_or(Ty::I64)
+    }
+
     pub(super) fn range(
         &mut self,
         args: &[Expr],
@@ -6652,16 +6653,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         if name == "range" {
-            return self.range(
-                args,
-                args.iter()
-                    .take(2)
-                    .find_map(|e| self.numeric_hint(e))
-                    .filter(Ty::is_int)
-                    .unwrap_or(Ty::I64),
-                at,
-                ops,
-            );
+            return self.range(args, self.range_element_type(args), at, ops);
         }
         if args.len() != 1 {
             return Err(at.error(format!("{name} requires one iterable; empty collections need a type annotation or typed constructor")));
@@ -7006,7 +6998,11 @@ impl Lower<'_> {
     }
 }
 
-fn comprehension_hint(names: &[String], entries: &[(Expr, Option<Expr>)], ty: Option<&Ty>) -> Type {
+pub(super) fn comprehension_hint(
+    names: &[String],
+    entries: &[(Expr, Option<Expr>)],
+    ty: Option<&Ty>,
+) -> Type {
     fn uses(e: &Expr, name: &str) -> bool {
         match &ungroup(e).kind {
             Expression::Name(n) => n == name,

@@ -1401,6 +1401,87 @@ fn infer_callable_bounds(
 }
 
 impl Lower<'_> {
+    pub(super) fn function_value_arguments(
+        &self,
+        template: &Function,
+        signature: &crate::op::CallableSig,
+        at: &Token,
+    ) -> Result<Vec<Argument>> {
+        if template.inputs.len() != signature.inputs.len() {
+            return Err(at.error("generic function arity does not match the expected Callable"));
+        }
+        let mut inferred = HashMap::default();
+        for ((_, pattern), actual) in template.inputs.iter().zip(&signature.inputs) {
+            infer(pattern, actual, template, &mut inferred, self.aliases, at)?;
+        }
+        infer(
+            &template.output,
+            signature.output.as_ref().unwrap_or(&Ty::Unit),
+            template,
+            &mut inferred,
+            self.aliases,
+            at,
+        )?;
+
+        self.generics
+            .infer_bounds(template, &mut inferred, self.aliases, self.access, at)?;
+        template.type_params.iter().map(|(param, _)| {
+            inferred.remove(param).ok_or_else(|| at.error(format!("cannot infer type parameter `{param}` for `{}` from the expected Callable; supply explicit type arguments", template.name)))
+        }).collect()
+    }
+
+    pub(super) fn function_value_matches(
+        &self,
+        template: &Function,
+        signature: &crate::op::CallableSig,
+        at: &Token,
+    ) -> bool {
+        let Ok(actual) = self.function_value_arguments(template, signature, at) else {
+            return false;
+        };
+        self.probe_signature(template, &actual, at).as_ref() == Some(signature)
+    }
+
+    /// Resolve a candidate with the same bounds and associated-type substitutions
+    /// used by specialization, without creating an instance or evaluating arguments.
+    fn probe_signature(
+        &self,
+        template: &Function,
+        actual: &[Argument],
+        at: &Token,
+    ) -> Option<crate::op::CallableSig> {
+        let mut replacements = template
+            .type_params
+            .iter()
+            .map(|(n, _)| n.clone())
+            .zip(actual.iter().map(|ty| ty.reference(at)))
+            .collect();
+        self.generics
+            .check_instance_bounds(
+                template,
+                actual,
+                &mut replacements,
+                self.aliases,
+                self.access,
+                at,
+            )
+            .ok()?;
+        let resolve = |pattern: &TypeRef| {
+            let mut ty = pattern.clone();
+            substitute(&mut ty, &replacements).ok()?;
+            ty.resolve(self.aliases).ok()
+        };
+        let inputs = template
+            .inputs
+            .iter()
+            .map(|(_, ty)| Some(resolve(ty)?.unwrap_or(Ty::Unit)))
+            .collect::<Option<_>>()?;
+        Some(crate::op::CallableSig {
+            inputs,
+            output: resolve(&template.output)?,
+        })
+    }
+
     pub(super) fn infer_function_value(
         &mut self,
         name: &str,
@@ -1409,27 +1490,8 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         let template = self.generics.templates[name].clone();
-        if template.inputs.len() != signature.inputs.len() {
-            return Err(at.error("generic function arity does not match the expected Callable"));
-        }
-        let mut inferred = HashMap::default();
-        for ((_, pattern), actual) in template.inputs.iter().zip(&signature.inputs) {
-            infer(pattern, actual, &template, &mut inferred, self.aliases, at)?;
-        }
-        infer(
-            &template.output,
-            signature.output.as_ref().unwrap_or(&Ty::Unit),
-            &template,
-            &mut inferred,
-            self.aliases,
-            at,
-        )?;
         self.sync_data()?;
-        self.generics
-            .infer_bounds(&template, &mut inferred, self.aliases, self.access, at)?;
-        let actual = template.type_params.iter().map(|(param, _)| {
-            inferred.remove(param).ok_or_else(|| at.error(format!("cannot infer type parameter `{param}` for `{name}` from the expected Callable; supply explicit type arguments")))
-        }).collect::<Result<_>>()?;
+        let actual = self.function_value_arguments(&template, signature, at)?;
         let symbol = self.specialize(name, actual, at)?;
         if template.inputs.iter().any(|(_, t)| contains_projection(t))
             || contains_projection(&template.output)
@@ -1615,10 +1677,10 @@ impl Lower<'_> {
         &self,
         template: &Function,
         args: &'a [Expr],
-        expected: &Ty,
+        expected: Expectation,
         at: &Token,
     ) -> Option<(Vec<(&'a Expr, Ty)>, bool)> {
-        let context = result_evidence(template, expected, false, self.aliases, at);
+        let context = result_evidence(template, expected.ty, expected.open_error, self.aliases, at);
         if context.is_empty() {
             return None;
         }
@@ -1665,35 +1727,25 @@ impl Lower<'_> {
             .iter()
             .map(|(name, _)| inferred.remove(name))
             .collect::<Option<_>>()?;
-        let mut replacements = template
-            .type_params
-            .iter()
-            .map(|(n, _)| n.clone())
-            .zip(actual.iter().map(|ty| ty.reference(at)))
-            .collect();
-        self.generics
-            .check_instance_bounds(
-                template,
-                &actual,
-                &mut replacements,
-                self.aliases,
-                self.access,
-                at,
-            )
-            .ok()?;
-        let resolve = |ty: &TypeRef| {
-            let mut ty = ty.clone();
-            substitute(&mut ty, &replacements).ok()?;
-            Some(ty.resolve(self.aliases).ok()?.unwrap_or(Ty::Unit))
-        };
-        if resolve(&template.output)? != *expected {
+        let signature = self.probe_signature(template, &actual, at)?;
+        let output = signature.output.unwrap_or(Ty::Unit);
+        if expected.open_error {
+            let (Ty::Enum(actual), Ty::Enum(context)) = (&output, expected.ty) else {
+                return None;
+            };
+            if !actual.is_result()
+                || actual.get().variants[0].fields != context.get().variants[0].fields
+            {
+                return None;
+            }
+        } else if output != *expected.ty {
             return None;
         }
         let inputs = bound
             .bindings
             .into_iter()
-            .map(|(index, arg)| Some((arg, resolve(&template.inputs[index].1)?)))
-            .collect::<Option<_>>()?;
+            .map(|(index, arg)| (arg, signature.inputs[index].clone()))
+            .collect();
         Some((inputs, needs_context))
     }
 

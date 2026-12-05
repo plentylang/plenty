@@ -1061,7 +1061,7 @@ impl Lower<'_> {
     }
 }
 
-fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String>) {
+pub(super) fn free_names(expression: &Expr, bound: &HashSet<String>, names: &mut Vec<String>) {
     let mut name = |name: &String| {
         if !bound.contains(name) {
             names.push(name.clone());

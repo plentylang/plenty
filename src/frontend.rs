@@ -1440,10 +1440,7 @@ impl Lower<'_> {
                     "+" | "-" | "*" | "/" | "//" | "%" | "&" | "|" | "^" | "<<" | ">>"
                 ) =>
             {
-                if let Some(output) = self.operator_output_hint(op, a, b) {
-                    return output.filter(Ty::is_numeric);
-                }
-                self.numeric_hint(a).or_else(|| self.numeric_hint(b))
+                self.binary_evidence(op, a, b).1
             }
             _ => None,
         }

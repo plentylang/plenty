@@ -29,9 +29,31 @@ fn numeric_operand_type(op: &str, ty: &Ty) -> bool {
     }
 }
 
+/// Substitute a type witness for a comprehension range binding in the
+/// arithmetic forms that take element context. This tree is only inspected.
+fn bind_numeric_entry(expr: &mut Expr, name: &str, ty: &Ty) -> bool {
+    match &mut expr.kind {
+        Expression::Name(n) if n == name => {
+            expr.kind =
+                Expression::Constructor(Box::new(generics::type_ref(ty, &expr.at)), Vec::new());
+            true
+        }
+        Expression::Group(e) | Expression::Unary(_, e) => bind_numeric_entry(e, name, ty),
+        Expression::Binary(_, a, b) => {
+            bind_numeric_entry(a, name, ty) && bind_numeric_entry(b, name, ty)
+        }
+        _ => {
+            let mut names = Vec::new();
+            generators::free_names(expr, &HashSet::default(), &mut names);
+            !names.iter().any(|n| n == name)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OperandMatch {
     None,
+    Deferred,
     WidenedContext,
     Context,
     Widen,
@@ -42,7 +64,7 @@ impl OperandMatch {
     /// Widening a constructor also widens its contextual element match.
     fn widened(self) -> Self {
         match self {
-            Self::None => Self::None,
+            Self::None | Self::Deferred => self,
             Self::Context | Self::WidenedContext => Self::WidenedContext,
             Self::Exact | Self::Widen => Self::Widen,
         }
@@ -569,6 +591,14 @@ impl Lower<'_> {
             {
                 Some(Ty::I64)
             }
+            Expression::Call(name, args)
+                if name == "range"
+                    && !self.names.contains_key(name)
+                    && !self.sigs.contains_key(name)
+                    && !self.generics.templates.contains_key(name) =>
+            {
+                Some(Ty::Range(Arc::new(self.range_element_type(args))))
+            }
             Expression::Text(_) => Some(Ty::Str),
             Expression::Bytes(_) => Some(Ty::ByteStr),
             Expression::Bool(_) => Some(Ty::Bool),
@@ -585,9 +615,11 @@ impl Lower<'_> {
             }
             Expression::Constructor(t, _) => t.resolve(self.aliases).ok().flatten(),
             Expression::Try(inner) => match self.operator_hint(inner)? {
-                Ty::Enum(t) if t.is_result() || t.is_option() => {
-                    t.get().variants[0].fields.first().cloned()
-                }
+                Ty::Enum(t) if t.is_result() || t.is_option() => t.get().variants
+                    [usize::from(t.is_option())]
+                .fields
+                .first()
+                .cloned(),
                 _ => None,
             },
             Expression::Method(base, name, args, _) => {
@@ -624,30 +656,7 @@ impl Lower<'_> {
             // Always `bool` when legal; not recursing keeps hints for long
             // chains constant-time and shallow (issue #841).
             Expression::Binary(op, ..) if op == "and" || op == "or" => Some(Ty::Bool),
-            Expression::Binary(op, left, right) => {
-                let a = self.operator_hint(left)?;
-                let b = self.operator_hint(right)?;
-                if let Some(output) = self.operator_output_hint_for_types(op, left, right, &a, &b) {
-                    return output;
-                }
-                if is_comparison(op) || matches!(op.as_str(), "in" | "not in") {
-                    Some(Ty::Bool)
-                } else if a == Ty::Str && b == Ty::Str && op == "+" {
-                    Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
-                } else if a.is_numeric() && b.is_numeric() {
-                    // A fixed-width operand supplies the type of an unsuffixed
-                    // literal on either side, just as in numeric lowering.
-                    let ty = if a == b {
-                        a
-                    } else {
-                        self.numeric_hint(left)
-                            .or_else(|| self.numeric_hint(right))?
-                    };
-                    numeric_operand_type(op, &ty).then_some(ty)
-                } else {
-                    None
-                }
-            }
+            Expression::Binary(op, left, right) => self.binary_evidence(op, left, right).0,
             _ => self
                 .expression_type_hint(e)
                 .or_else(|| self.numeric_builtin_hint(e))
@@ -656,6 +665,60 @@ impl Lower<'_> {
                     other => other,
                 }),
         }
+    }
+
+    /// Compute the standalone result and the fixed numeric evidence together.
+    /// Unsuffixed literals have a standalone type but can take context from
+    /// either operand. Visit a nested arithmetic expression only once.
+    pub(super) fn binary_evidence(&self, op: &str, left: &Expr, right: &Expr) -> (Type, Type) {
+        let evidence = |expr: &Expr| {
+            if let Expression::Binary(op, a, b) = &ungroup(expr).kind
+                && binary(op).is_some()
+            {
+                return self.binary_evidence(op, a, b);
+            }
+            let natural = self.operator_hint(expr);
+            let fixed = natural
+                .as_ref()
+                .filter(|ty| ty.is_numeric())
+                .and_then(|_| self.numeric_hint(expr));
+            (natural, fixed)
+        };
+        let (a, fixed_a) = evidence(left);
+        let (b, fixed_b) = evidence(right);
+        let incompatible = fixed_a
+            .as_ref()
+            .zip(fixed_b.as_ref())
+            .is_some_and(|(a, b)| a != b);
+        let fixed = fixed_a.or(fixed_b);
+        let (Some(a), Some(b)) = (a, b) else {
+            return (None, fixed);
+        };
+        if let Some(output) = self.operator_output_hint_for_types(op, left, right, &a, &b) {
+            let fixed = output.clone().filter(Ty::is_numeric);
+            return (output, fixed);
+        }
+        let natural = if is_comparison(op) || matches!(op, "in" | "not in") {
+            Some(Ty::Bool)
+        } else if a == Ty::Str && b == Ty::Str && op == "+" {
+            Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
+        } else if a.is_numeric() && b.is_numeric() {
+            let ty = fixed.as_ref().unwrap_or(&a);
+            let fits = |expr: &Expr, natural: &Ty| {
+                natural == ty
+                    || !nonzero::literal(expr)
+                    || self.operand_match(expr, Some(natural), ty) != OperandMatch::None
+            };
+            (!incompatible
+                && numeric_operand_type(op, ty)
+                && (ty.is_float() || (!a.is_float() && !b.is_float()))
+                && fits(left, &a)
+                && fits(right, &b))
+            .then(|| ty.clone())
+        } else {
+            None
+        };
+        (natural, fixed)
     }
 
     fn operator_symbol(&mut self, ty: &Ty, hook: &str, at: &Token) -> Result<Option<String>> {
@@ -759,11 +822,13 @@ impl Lower<'_> {
         };
         if let Some(label) = label
             && let Some(sig) = self.sigs.get(&method(owner, &member))
-            && sig.inputs[1].0 != *label
         {
-            return Err(arg
-                .at
-                .error(format!("unknown named argument `{label}` for `{name}`")));
+            if sig.inputs[1].0 != *label {
+                return Err(arg
+                    .at
+                    .error(format!("unknown named argument `{label}` for `{name}`")));
+            }
+            super::ide::named_argument(&arg.at, label, &method(owner, &member), 1);
         }
         self.dispatch_class_method(
             base,
@@ -833,20 +898,57 @@ impl Lower<'_> {
             ("dict", Ty::Dict(k, v)) => (k, Some(v)),
             _ => return None,
         };
-        if !clauses.is_empty() {
-            // Comprehension variables are only in scope during lowering.
-            return None;
-        }
+        let entry_rank = |expr: &Expr, ty: &Ty| {
+            let mut used = Vec::new();
+            if !clauses.is_empty() {
+                generators::free_names(expr, &HashSet::default(), &mut used);
+            }
+            let mut scoped = None;
+            let mut rank = OperandMatch::Exact;
+            for clause in clauses.iter().rev() {
+                let names = match clause {
+                    Clause::For(names, _) | Clause::Unpack(names, ..) => names,
+                    Clause::If(_) => continue,
+                };
+                if !names.iter().any(|name| used.contains(name)) {
+                    continue;
+                }
+                // The ordinary iteration checker types a counted range from
+                // its use in the entry. Check both the source and the typed
+                // entry, hiding any same-named local in the enclosing scope.
+                let Clause::For(names, iterable) = clause else {
+                    return OperandMatch::Deferred;
+                };
+                let Expression::Call(name, args) = &ungroup(iterable).kind else {
+                    return OperandMatch::Deferred;
+                };
+                let Some(element) =
+                    collections::comprehension_hint(names, entries, Some(collection))
+                else {
+                    return OperandMatch::Deferred;
+                };
+                if name != "range" || self.names.contains_key(name) {
+                    return OperandMatch::Deferred;
+                }
+                rank = rank.min(self.range_operand_match(args, &element));
+                let entry = scoped.get_or_insert_with(|| expr.clone());
+                if !bind_numeric_entry(entry, &names[0], &element) {
+                    return OperandMatch::Deferred;
+                }
+                used.retain(|name| !names.contains(name));
+            }
+            let expr = scoped.as_ref().unwrap_or(expr);
+            rank.min(self.operand_match(expr, self.operator_hint(expr).as_ref(), ty))
+        };
         let mut rank = if entries.is_empty() {
             OperandMatch::Context
         } else {
             OperandMatch::Exact
         };
         for (entry, field) in entries {
-            rank = rank.min(self.operand_match(entry, self.operator_hint(entry).as_ref(), key));
+            rank = rank.min(entry_rank(entry, key));
             if let (Some(field), Some(value)) = (field, value) {
-                rank =
-                    rank.min(self.operand_match(field, self.operator_hint(field).as_ref(), value));
+                rank = rank.min(entry_rank(field, value));
             }
         }
         Some(if widen_error {
@@ -900,24 +1002,39 @@ impl Lower<'_> {
                 return left.min(right);
             }
             Expression::Call(name, args)
-                if actual.is_none()
+                if name == "range"
                     && !self.names.contains_key(name)
-                    && let Some(template) = self.generics.templates.get(name)
-                    && let Some((inputs, needs_context)) =
-                        self.contextual_call_inputs(template, args, expected, &operand.at) =>
+                    && let Ty::Range(element) = expected
+                    && (1..=3).contains(&args.len()) =>
             {
-                let mut rank = if needs_context {
-                    OperandMatch::Context
+                return self.range_operand_match(args, element);
+            }
+            Expression::Name(name)
+                if !self.names.contains_key(name)
+                    && let Ty::Callable(signature) = expected
+                    && let Some(template) = self.generics.templates.get(name)
+                    && self.function_value_matches(template, signature, &operand.at) =>
+            {
+                return OperandMatch::Context;
+            }
+            Expression::Try(inner)
+                if actual.is_none()
+                    && let Ok(target) = self.propagation_target(operand) =>
+            {
+                let open_error = !target.is_option();
+                let context = if open_error {
+                    crate::sum::result(expected.clone(), target.get().variants[1].fields[0].clone())
                 } else {
-                    OperandMatch::Exact
+                    crate::sum::option(expected.clone())
                 };
-                for (arg, input) in inputs {
-                    rank = rank.min(self.operand_match(
-                        arg,
-                        self.operator_hint(arg).as_ref(),
-                        unreferenced(&input),
-                    ));
+                if let Some(rank) = self.generic_operand_match(inner, &context, open_error) {
+                    return rank;
                 }
+            }
+            Expression::Call(..)
+                if actual.is_none()
+                    && let Some(rank) = self.generic_operand_match(operand, expected, false) =>
+            {
                 return rank;
             }
             Expression::Conditional { yes, no, .. } => {
@@ -959,6 +1076,18 @@ impl Lower<'_> {
             },
             _ => None,
         };
+        if nonzero::literal(operand)
+            && self.aliases.bounded(expected).is_some()
+            && self.bounded_constant(operand, expected).is_ok()
+        {
+            return OperandMatch::Context;
+        }
+        if literal.is_some_and(|(n, _)| !numeric_suffix(n))
+            && expected.integer_domain().is_some()
+            && self.domain_constant(operand, expected).is_ok()
+        {
+            return OperandMatch::Context;
+        }
         match actual.map(unreferenced) {
             Some(ty)
                 if expected.unresolved_generator()
@@ -980,6 +1109,66 @@ impl Lower<'_> {
             }
             _ => OperandMatch::None,
         }
+    }
+
+    fn range_operand_match(&self, args: &[Expr], element: &Ty) -> OperandMatch {
+        let natural = self.range_element_type(args);
+        let rank = if natural == *element {
+            OperandMatch::Exact
+        } else {
+            OperandMatch::Context
+        };
+        args.iter().take(2).fold(rank, |rank, arg| {
+            rank.min(self.operand_match(arg, self.operator_hint(arg).as_ref(), element))
+        })
+    }
+
+    fn generic_operand_match(
+        &self,
+        operand: &Expr,
+        expected: &Ty,
+        open_error: bool,
+    ) -> Option<OperandMatch> {
+        let Expression::Call(name, args) = &ungroup(operand).kind else {
+            return None;
+        };
+        if self.names.contains_key(name) {
+            return None;
+        }
+        let template = self.generics.templates.get(name)?;
+        let (inputs, needs_context) = self.contextual_call_inputs(
+            template,
+            args,
+            generics::Expectation {
+                ty: expected,
+                open_error,
+            },
+            &operand.at,
+        )?;
+        let mut rank = if needs_context {
+            OperandMatch::Context
+        } else {
+            OperandMatch::Exact
+        };
+        for (arg, input) in inputs {
+            let actual = self.operator_hint(arg);
+            let target = unreferenced(&input);
+            // These are arguments of an ordinary function nested inside the
+            // hook operand. Its normal newtype projections remain available.
+            let projected = !matches!(input, Ty::Ref(_, true))
+                && actual.as_ref().is_some_and(|ty| {
+                    self.aliases
+                        .coerced_field(unreferenced(ty), target)
+                        .is_some()
+                });
+            let score = if projected {
+                OperandMatch::Context
+            } else {
+                self.operand_match(arg, actual.as_ref(), target)
+            };
+            rank = rank.min(score);
+        }
+        Some(rank)
     }
 
     /// Rank nominal matches before contextual numeric literals and sum widening.
@@ -1012,6 +1201,9 @@ impl Lower<'_> {
             } else if score == best {
                 ambiguous = true;
             }
+        }
+        if ambiguous && best == OperandMatch::Deferred {
+            return Ok(None);
         }
         if ambiguous {
             return Err(operand.at.error(format!(
@@ -1177,9 +1369,6 @@ impl Lower<'_> {
                 {
                     continue;
                 }
-                if reverse && a.is_none() && self.may_be_operator_data(left) {
-                    break;
-                }
                 // A sole hook with no competing implementation uses ordinary
                 // argument lowering. An inferred type is only a hint: the
                 // hook can supply the numeric or generic result context.
@@ -1192,6 +1381,17 @@ impl Lower<'_> {
                     self.matching_hook(owner, hook, operand, other.as_ref())?
                 };
                 if let Some(member) = member {
+                    // When the inferred left type can have its own hook, resolve
+                    // it first. A contextual builtin operand has no competing hook.
+                    if reverse
+                        && a.is_none()
+                        && self.may_be_operator_data(left)
+                        && classes::inherent_receiver(unreferenced(
+                            &self.sigs[&method(owner, &member)].inputs[1].1,
+                        ))
+                    {
+                        break;
+                    }
                     modules::check_member(self.access, owner, &member, at)?;
                     return self
                         .emit_operator_binary(method(owner, &member), reverse, left, right, at, ops)
