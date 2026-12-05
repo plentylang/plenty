@@ -1495,9 +1495,15 @@ pub class Stage[N, M, E]:
             self.release(self._context._spawn_slots[position])
 
     # Drain this incarnation while its heap is still live, then free the slot.
-    def release(self: &mut Stage[N, M, E], index: i64) -> ():
+    def release(self: &mut Stage[N, M, E], index: i64, exit: Option[Exit[E]] = Nothing) -> ():
         self.clear(index)
         self.drop_clocks(index)
+        match exit:
+            case Some(reason):
+                self.notify(index, reason)
+            case Nothing:
+                pass
+        __actor_heap(op_discard, self._context._boxes[index].heap)
         self.free(index)
 
     # Drops a stopped node with its heap current, so a trap in a destructor
@@ -1637,10 +1643,7 @@ pub class Stage[N, M, E]:
         self.retire_final(index, exit)
 
     def retire_final(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
-        self.clear(index)
-        self.drop_clocks(index)
-        self.notify(index, exit)
-        self.free(index)
+        self.release(index, Some(exit))
         # Retiring a live actor, once.
         unchecked:
             self._live -= 1
@@ -1745,7 +1748,6 @@ pub class Stage[N, M, E]:
             self.bury(zombie)
 
     def free(self: &mut Stage[N, M, E], index: i64) -> ():
-        __actor_heap(op_discard, self._context._boxes[index].heap)
         zombie = self._context._boxes[index].zombie
         box = &mut self._context._boxes[index]
         match next_generation(box.generation):
