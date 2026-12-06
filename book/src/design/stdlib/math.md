@@ -103,10 +103,11 @@ individually. Numeric types retain `f64.PI`, `f64.E`, `f64.TAU`, `f64.INF`, and
 | `abs_float[T: FloatType](x: T) -> T` | Floating magnitude; clears the sign of zero |
 | `min[T](a: T, b: T) -> T`, `max[T](a: T, b: T) -> T` | Compare two owned comparable values; equal values retain the first |
 | `min_all[T](items: &list[T]) -> Option[T]`, `max_all[T](items: &list[T]) -> Option[T]` | Copy the first extremum; `Nothing` for an empty list; elements must be copyable and comparable |
-| `sum[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]`, `prod[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]` | Sequential integer fold; first overflow returns its wrapped payload; empty lists return `Ok(start)` |
-| `sum_float[T: FloatType](items: &list[T], start: T) -> T`, `prod_float[T: FloatType](items: &list[T], start: T) -> T` | Sequential IEEE floating fold; empty lists return the explicit start |
-| `sum_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]`, `prod_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]` | Borrowed list, set, range, or dictionary-key integer fold |
-| `sum_iter_float[I, T: FloatType](items: &I, start: T) -> T`, `prod_iter_float[I, T: FloatType](items: &I, start: T) -> T` | Borrowed floating fold; elements must match the start type |
+| [`sum(items)`, `sum(items, start)`](#summing-an-iterable) | Add items in order, preserving their numeric or newtype width and type |
+| `prod[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]` | Sequential integer product, with the first overflow's wrapped payload or `Ok(start)` for an empty list |
+| `prod_float[T: FloatType](items: &list[T], start: T) -> T` | Sequential IEEE floating product, returning the explicit start for an empty list |
+| `prod_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]` | Borrowed list, set, range, or dictionary-key integer product |
+| `prod_iter_float[I, T: FloatType](items: &I, start: T) -> T` | Borrowed floating product with elements matching the start type |
 | `divmod[T: IntType](a: T, b: T) -> Result[(T, T), MathError]` | Same-type integer floor quotient and remainder; zero divisor is `Domain`, signed minimum divided by `-1` is `Overflow` |
 
 Integer combinatorics report `Overflow` when the result cannot fit `u64`.
@@ -115,17 +116,14 @@ take two unsigned inputs; convert signed magnitudes explicitly. Generic helpers
 specialize against operations in their bodies, with normal language errors for
 unsupported types. They allocate nothing. Integer helpers return ordinary
 public `Result` values even when called inside `unchecked:`; caller modes
-do not change a callee's contract. `sum_float` uses sequential IEEE 754
-addition, with no compensated summation guarantee; any NaN element makes the
-sum NaN, and overflow may produce infinity. The separate float names avoid
-requiring impossible integer error handling from float callers.
+do not change a callee's contract.
 
 Combinatorics and `divmod` handle local arithmetic results and preserve their
 established `MathError` contract. The infallible unsigned `gcd` remainder and
 `isqrt` loop use explicit `unchecked:` regions with bounds documented in
 source. These are proven-bounded operations, not wrapping arithmetic.
 
-Collection helpers borrow their inputs and preserve them. For `f32` and `f64`,
+The list extrema borrow their inputs and preserve them. For `f32` and `f64`,
 `min`, `max`, `min_all`, and `max_all` follow IEEE 754-2019 `minimum` and
 `maximum`: `-0.0` orders below `0.0`, so `min(0.0, -0.0)` is `-0.0` and
 `max(-0.0, 0.0)` is `0.0`, and any NaN input makes the result NaN (`Some(NaN)`
@@ -138,13 +136,48 @@ operators: `-0.0` precedes `0.0` and NaN components are equal and follow every
 number. The result therefore does not depend on argument order and agrees with
 `sorted(xs)[0]` or `[-1]`; `min((0.0,), (-0.0,))` is `(-0.0,)`. A NaN component
 does not propagate as a scalar NaN does. Dictionary
-folds visit keys in insertion order; set order is unspecified. The fold start is
-always explicit and determines the result type. Generators and custom iterator
-protocols are not borrowed iterables; strings have nonnumeric elements.
+folds visit keys in insertion order. Sets have unspecified iteration order.
+The product helpers require an explicit start.
+
+## Summing an iterable
+
+`math.sum(items)` adds the items in iteration order from zero.
+`math.sum(items, start)` starts with the supplied value before adding the
+first item. Empty inputs return the start, inside `Ok` for integer addition.
+The item type determines the accumulator type, including the expected type
+of the start. A direct call can spell out the item type, as in
+`math.sum[u8](items)`, for any supported iterable of that type. As a function
+value, `total = math.sum[f64]` takes a borrowed `list[f64]` and an explicit
+`f64` start, as in `total(&samples, 0.0)`.
+
+| Item | Result |
+|---|---|
+| Fixed-width integer `T` | `Result[T, OverflowError[T]]`. The first overflowing addition stops iteration and reports its wrapped value, even inside `unchecked:`. |
+| `f32` or `f64` | The same float type, using sequential IEEE addition at that precision. NaN propagates and overflow can give infinity. |
+| Eligible newtype `W` with integer field `T` | `Result[W, OverflowError[T]]` |
+| Eligible newtype `W` with floating field | `W` |
+
+An eligible [newtype](../language/04-expressions/operators.md#newtype-forwarding)
+has both `@newtype` and `@coerce`, wraps one of the primitive numbers above
+directly, and uses forwarded addition between two values of its own type.
+Its start has the same newtype. Omitting the start constructs a wrapped zero
+and requires access to the constructor. Callers outside a module with a
+private constructor can pass an existing wrapper as the start. Use
+`fold` or `try_fold` for user-defined addition. For a refined integer, a
+pipeline can map each item to its underlying integer with `.get()` before
+summing. See [`std.units`](units.md#functions) for quantity sums.
+
+The reduction uses the [serial iteration rules](../language/09-iteration/01-iterables.md).
+Borrow a collection to keep it. Pass a generator or user iterator by value
+to consume it or lend it with `&mut` to advance it in place. The reduction
+reads through borrowed items, including newtypes without `@copy`, and
+allocates no intermediate collection. A serial pipeline's
+[`.sum()` and `.sum(start)` terminals](../language/09-iteration/06-pipelines.md#terminals)
+use the same arithmetic.
 
 ## Runtime boundary and current limits
 
-Only numeric methods and constants are compiler/runtime primitives. Platform
+The compiler implements iterable `sum` with the serial pipeline reduction. Platform
 transcendentals, cancellation-sensitive `expm1`/`log1p`, and IEEE sign operations
 need accurate scalar operations that ordinary arithmetic cannot substitute for.
 The existing numeric-method boundary exposes these to `f32`, `f64`, and generic
@@ -159,8 +192,7 @@ It is not the complete Python math API. Missing operations include `hypot`,
 `fma`, special functions, and newer pi-scaled trigonometry. Accurate summation
 and bit-level float decomposition need separate contracts and tests; simple
 arithmetic substitutes must not imply Python's numerical guarantees.
-Arbitrary constant expressions and custom iterator protocols remain language
-design questions. `%` remains integer-only; use `fmod` or
+`%` remains integer-only; use `fmod` or
 `divmod_float` for floats. Powers use `.pow()` or `math.pow`; `**` is rejected
 with a diagnostic naming `.pow()`. Remaining scheduling belongs in the
 [backlog](../../backlog.md).

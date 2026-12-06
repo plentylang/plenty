@@ -1,7 +1,7 @@
 # Use the standard math library
 
 The compiler includes `std.math`. Import it like any other module; no companion
-source file or download is needed. Its floating-point API accepts `f64`.
+source file or download is needed. Its trigonometric and logarithmic functions accept `f64`.
 For money and other exact decimal amounts, use [`std.decimal`](decimal-amounts.md).
 
 ```plenty
@@ -18,7 +18,7 @@ def main() -> Result[(), AllocError | IoError | math.MathError | OverflowError[i
     print(pi == half_turn)?
     print(math.sqrt(-1.0) == Result[f64, math.MathError].Err(math.MathError.Domain))?
     values = [2, 3, 4]?
-    print(math.sum(&values, 0)?)?
+    print(math.sum(&values)?)?
     print(math.prod(&values, 1)?)?
     match math.min_all(&values):
         case Some(value):
@@ -36,7 +36,9 @@ def main() -> Result[(), AllocError | IoError | math.MathError | OverflowError[i
     print(quotient)?
     print(remainder)?
     interval = range(1, 5)
-    print(math.sum_iter(&interval, 0)?)?
+    print(math.sum(interval, 10)?)?
+    weights = [0.25, 0.5]?
+    print(math.sum(&weights))?
     Ok(())
 ```
 
@@ -55,15 +57,16 @@ True
 4
 -3
 2
-10
+20
+0.75
 ```
 
 `?` propagates mathematical errors just like I/O errors. Match on a result when
 you want to recover from `math.MathError.Domain` or `math.MathError.Overflow`.
 Integer combinatorics return `u64`, reporting overflow instead of wrapping.
-Integer `sum`, `sum_iter`, and `prod` return `OverflowError[T]`, where `T` is
-the integer type; their calls need `?` too. Floating-point variants such as
-`sum_float` keep IEEE behavior.
+Integer `sum` and `prod` can return `OverflowError[T]`, where `T` is the
+integer type. The example uses `?` to propagate it. Summing floats gives a
+float directly.
 `floor`, `ceil`, `trunc`, and `round` return checked `i64` results. `round`
 chooses the even integer at halfway values. `divmod` returns an integer floor
 quotient and remainder with the divisor's sign; use `divmod_float` for floats.
@@ -73,9 +76,10 @@ Division by zero is a recoverable `Domain` error.
 They retain the first value on ties. Floats follow the IEEE 754 standard's
 `minimum` and `maximum`: `-0.0` counts as less than `0.0`, and any NaN makes the
 result `Some(NaN)`, regardless of its position. The two-value `min` and `max`
-follow the same rule. `sum_iter` and `prod_iter` also borrow
-ranges, sets, and dictionary keys; their explicit start supplies the numeric
-type and the result for an empty input. The original collections remain usable.
+follow the same rule. Use `math.sum` on any iterable of supported numbers. Borrowing
+`&values` lets the example reuse the list for its product and extrema.
+The optional start contributes even for empty input. Here it adds
+`10` to the total of the integers from `1` through `4`.
 
 `isclose` takes both tolerances explicitly. Module constants are `math.pi`,
 `math.e`, `math.tau`, `math.inf`, and `math.nan`, all `f64`. Import one as a

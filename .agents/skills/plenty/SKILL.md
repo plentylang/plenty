@@ -144,9 +144,12 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   small, justified `unchecked:` suite for deliberate termination. `unchecked:`
   asserts arithmetic preconditions: violations trap, never wrap. Functions and
   closures keep independent declared contracts; a caller's suite never changes
-  them. Indexing and collection methods keep their contracts. Integer `std.math.abs`/`sum`/`prod` return `Result`; the `*_float`
-  helpers stay infallible, and float arithmetic keeps IEEE behavior. Serial
-  pipeline integer `.sum()` also returns a public `Result`. For fallible
+  them. Indexing and collection methods keep their contracts. Use
+  `math.sum(&xs)?` for integers and `math.sum(&xs)` for floats. Its optional
+  start has the item type. Serial pipeline `.sum()` and `.sum(start)` share
+  its arithmetic, including wrapper-preserving addition for coercible
+  numeric newtypes with forwarded `+`. Integer `abs` and `prod` also return
+  `Result`; `abs_float` and `prod_float` return floats. For fallible
   accumulation callbacks use `try_fold`, as in [arithmetic and callbacks](references/errors.md#arithmetic-and-callbacks).
 - Types are explicit on every parameter and result. `i64` and `f64`, not `int`
   and `float`. No implicit numeric widening; cast with `f64(n)`.

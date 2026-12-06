@@ -693,7 +693,7 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 | `"a" + b` | `("a" + b)?`, or an f-string with `?` |
 | `x ** n` | `x.pow(n)` |
 | `range(a, b, step)` with a computed step | `range(a, b, NonZero.try_from(step)?)`; a literal step converts |
-| `abs(x)`, `min`, `max`, `sum(xs)` | Integer `std.math.abs(x)?`, `min`, `max`, `sum(&xs, 0)?`; float `abs_float` / `sum_float` |
+| `abs(x)`, `min`, `max`, `sum(xs)` | Import `std.math`. Use `abs(x)?` or `abs_float(x)`, `min`, `max`, and `sum(&xs)?` for integer items or `sum(&xs)` for floats |
 | `if items:` | `if len(items) > 0:` |
 | `a < b < c` | `a < b and b < c` |
 | `xs[1:3]`, `s[1:3]` | `xs[1:3]?`, `s[1:3]?`: a slice allocates a copy; `&xs[1:3]` borrows a list view, and `&s[1:3]` a `&strview`, in place |

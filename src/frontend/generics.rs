@@ -1417,14 +1417,16 @@ impl Lower<'_> {
         for ((_, pattern), actual) in template.inputs.iter().zip(&signature.inputs) {
             infer(pattern, actual, template, &mut inferred, self.aliases, at)?;
         }
-        infer(
-            &template.output,
-            signature.output.as_ref().unwrap_or(&Ty::Unit),
-            template,
-            &mut inferred,
-            self.aliases,
-            at,
-        )?;
+        if template.name != pipelines::MATH_SUM {
+            infer(
+                &template.output,
+                signature.output.as_ref().unwrap_or(&Ty::Unit),
+                template,
+                &mut inferred,
+                self.aliases,
+                at,
+            )?;
+        }
 
         self.generics
             .infer_bounds(template, &mut inferred, self.aliases, self.access, at)?;
@@ -1481,7 +1483,11 @@ impl Lower<'_> {
             .collect::<Option<_>>()?;
         Some(crate::op::CallableSig {
             inputs,
-            output: resolve(&template.output)?,
+            output: if template.name == pipelines::MATH_SUM {
+                Some(pipelines::sum_output(actual.first()?.as_type()?, self.aliases, at).ok()?)
+            } else {
+                resolve(&template.output)?
+            },
         })
     }
 
@@ -1555,11 +1561,20 @@ impl Lower<'_> {
                 crate::collection::key_sort_output(true, Some(&sum.get().variants[1].fields[0]))
             })
             .flatten();
+        let output = if name == pipelines::MATH_SUM {
+            Some(pipelines::sum_output(
+                actual[0].as_type().expect("item type"),
+                self.aliases,
+                at,
+            )?)
+        } else {
+            sort_output
+        };
         let (symbol, function) =
             self.generics
                 .instantiate(name, actual, at, self.aliases, self.access, self.symbol)?;
         if let Some(mut new) = function {
-            if let Some(output) = sort_output {
+            if let Some(output) = output {
                 new.function.output = type_ref(&output, at);
             }
             let symbol_id = self.sigs.intern(&new.function.name);
@@ -1782,6 +1797,9 @@ impl Lower<'_> {
     ) -> Result<Type> {
         if self.names.contains_key(name) {
             return Err(at.error(format!("binding `{name}` is not callable")));
+        }
+        if name == pipelines::MATH_SUM {
+            return self.math_sum(types, args, at, ops).map(Some);
         }
         if let Some(types) = types {
             let template = self
@@ -2606,6 +2624,10 @@ impl Engine {
         let template = self.templates.get(name)?;
         if types.len() != template.type_params.len() {
             return None;
+        }
+        if name == pipelines::MATH_SUM {
+            let item = types[0].resolve(aliases).ok()??;
+            return pipelines::sum_output(&item, aliases, at).ok();
         }
         let mut replacements = template
             .type_params

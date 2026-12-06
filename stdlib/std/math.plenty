@@ -348,18 +348,13 @@ pub def max_all[T](items: &list[T]) -> Option[T]:
             best = *item
     Some(best)
 
-pub def sum[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]:
-    sum_iter(items, start)
+# Direct calls use the source's serial iteration plan. This declaration also
+# supplies the seeded list function value; the compiler specializes its result.
+pub def sum[T](items: &list[T], start: T) -> Result[T, OverflowError[T]]:
+    iter(items).sum(start)
 
 pub def prod[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]:
     prod_iter(items, start)
-
-# I specializes to any supported borrowed iterable with integer elements T.
-pub def sum_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]:
-    mut total = start
-    for item in items:
-        total += *item
-    Ok(total)
 
 pub def prod_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]:
     mut total = start
@@ -367,17 +362,8 @@ pub def prod_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError
         total *= *item
     Ok(total)
 
-pub def sum_float[T: FloatType](items: &list[T], start: T) -> T:
-    sum_iter_float(items, start)
-
 pub def prod_float[T: FloatType](items: &list[T], start: T) -> T:
     prod_iter_float(items, start)
-
-pub def sum_iter_float[I, T: FloatType](items: &I, start: T) -> T:
-    mut total = start
-    for item in items:
-        total += *item
-    total
 
 pub def prod_iter_float[I, T: FloatType](items: &I, start: T) -> T:
     mut total = start

@@ -376,9 +376,13 @@ callbacks keep their function boundary; use `try_fold` for a callback returning
 `Result[A, E]`. An infallible callback must handle arithmetic locally or
 contain an explicit, justified `unchecked:` suite.
 
-Integer `sum()` returns `Result[T, OverflowError[T]]`, including inside
-`unchecked:`, and stops at the first overflow. Floating `sum()` returns an
-ordinary float using sequential IEEE addition, including infinity on overflow.
+Serial `sum()` starts at zero. `sum(start)` starts with the supplied value of
+the item type. Integer addition stops at the first overflow and returns
+`Result[T, OverflowError[T]]`, including inside `unchecked:`. Floating
+addition returns the item type and follows sequential IEEE arithmetic.
+Coercible numeric newtypes with forwarded addition preserve their wrapper.
+The [iterable sum reference](../../stdlib/math.md#summing-an-iterable) covers
+their start and constructor visibility rules.
 
 `filter_value(value)` evaluates `value` once, at construction, and compares
 each item with `item == value` in the loop; the item passes through unchanged.
@@ -438,7 +442,7 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `fold(initial, f)` | Left fold with callback `(A, Item) -> A` |
 | `reduce(f)` | Left fold without an initial value; `Option[Item]`, empty is `Nothing` |
 | `count()` | Checked `i64` item count |
-| `sum()` | Integer `Result[T, OverflowError[T]]` (`Ok(0)` when empty); floating `T` (`0.0` when empty) |
+| `sum()`, `sum(start)` | Sum from zero or the supplied start. Integer addition returns a `Result`; float addition returns a value. Eligible newtypes preserve the wrapper. |
 | `min()` / `max()` | Least / greatest numeric or `str` item in `Option[Item]`; empty is `Nothing`; ties keep the first |
 | `any(f)` / `all(f)` | Short-circuit shared-reference predicates; empty is false / true |
 | `any()` / `all()` | Short-circuit over `bool` or `&bool` items; empty is false / true |

@@ -35,7 +35,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     print(maybe(-1))?
     print(str.repr(propagate(-1))?)?
     print(str.repr(propagate(7))?)?
-    print(math.sum_iter(&saved, 0)?)?
+    print(math.sum(&saved, 0)?)?
     Ok(())
 "#,
         "[2, 3, 4, 5]\n[20, 21, 22, 23]\nOption[range].Some(range(3, 7, 1))\nOption[range].Nothing\nResult[range, range].Err(range(10, 14, 1))\nResult[range, range].Ok(range(7, 11, 1))\n14\n",

@@ -51,7 +51,8 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 ```
 
 These terminals read borrowed numbers by value.
-`sum()` gives zero for no items. Integer overflow returns `OverflowError[i64]`,
+`sum()` gives zero for no items. To include an opening balance, pass it as
+the start, as in `iter(&rolls).sum(10)?`. Integer overflow returns `OverflowError[i64]`,
 handled with `?` here; floating-point sums retain IEEE behavior.
 `min()` and `max()` return an `Option`, `Nothing` for no items. They
 accept numbers and `str` and keep the first of equal items. The

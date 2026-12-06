@@ -2379,8 +2379,8 @@ fn sum_min_and_max_reject_unsupported_items() {
             "found &list[i64]",
         ),
         (
-            "print(iter(range(3)).sum(1)).unwrap()",
-            "sum takes no arguments",
+            "print(iter(range(3)).sum(1, 2)).unwrap()",
+            "sum takes at most one start",
         ),
     ] {
         let error = support::check_source(source).unwrap_err().to_string();
