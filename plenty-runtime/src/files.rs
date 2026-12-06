@@ -612,6 +612,19 @@ pub(crate) unsafe fn socket_write_now(pointer: *mut File, data: &[u8]) -> Result
     if data.is_empty() {
         return Ok(0);
     }
+    #[cfg(target_os = "macos")]
+    {
+        // XNU's sosendcheck can wait for buffer space despite MSG_DONTWAIT.
+        // std.net opens its TCP sockets with O_NONBLOCK. Reject a blocking
+        // descriptor here without changing the mode shared by its aliases.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if flags & libc::O_NONBLOCK == 0 {
+            return Err(Kind::InvalidInput.into());
+        }
+    }
     // SAFETY: fd stays open and the input view is valid for this send.
     let count = unsafe {
         libc::send(
@@ -894,9 +907,9 @@ mod tests {
                 done.send(()).ok();
                 assert!(result.as_ref().is_err_and(would_block));
             });
-            // Fill the socket, then turn blocking mode back on underneath the
-            // Plenty handle. The per-call send must still return WouldBlock.
+            // A normal std.net socket accepts writes until its buffer fills.
             mode.set_nonblocking(true).unwrap();
+            assert_eq!(socket_write_now(&mut owner, b"x").unwrap(), 1);
             let block = [0u8; 8192];
             loop {
                 match socket_write_now(&mut owner, &block) {
@@ -906,24 +919,33 @@ mod tests {
                 }
             }
             mode.set_nonblocking(false).unwrap();
+            // Backstop the blocking-descriptor probe even if closing the
+            // peer fails to wake the send on this kernel.
+            mode.set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let (done, guard) = mpsc::channel();
             std::thread::scope(|scope| {
-                let peer = &mut peer;
                 scope.spawn(move || {
-                    if guard.recv_timeout(Duration::from_secs(2)).is_err() {
-                        // Closing the peer also unblocks a broken send.
-                        peer.shutdown(std::net::Shutdown::Both).unwrap();
-                    }
+                    let result = guard.recv_timeout(Duration::from_secs(2));
+                    drop(peer);
+                    result.expect("send waited for the peer to close");
                 });
                 let result = socket_write_now(&mut owner, &block);
                 done.send(()).ok();
+                #[cfg(target_os = "linux")]
                 assert!(result.as_ref().is_err_and(would_block));
+                #[cfg(target_os = "macos")]
+                assert!(matches!(result, Err(Error::Kind(Kind::InvalidInput))));
             });
-            peer.shutdown(std::net::Shutdown::Both).unwrap();
-            assert!(socket_write_now(&mut owner, b"a").is_err());
+            mode.set_nonblocking(true).unwrap();
+            assert!(matches!(
+                socket_write_now(&mut owner, b"a"),
+                Err(Error::System(_))
+            ));
             // A regular descriptor must fail without consuming the byte.
             let (pipe, mut writer) = std::io::pipe().unwrap();
             writer.write_all(b"p").unwrap();
+            drop(writer);
             owner.file = Some(std::fs::File::from(OwnedFd::from(pipe)));
             assert!(socket_read_now(&mut owner, &mut byte).is_err());
             assert!(socket_write_now(&mut owner, b"a").is_err());
