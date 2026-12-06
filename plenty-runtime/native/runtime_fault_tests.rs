@@ -7,6 +7,15 @@
 #[repr(C)]
 struct Site;
 
+// The POSIX fault handler checks for an active actor stack. This harness
+// runs on ordinary thread stacks.
+#[cfg(unix)]
+mod actor_heap {
+    pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
+        None
+    }
+}
+
 // Trap-table tests compare helper addresses without invoking a diagnostic.
 // Keep those symbols local to the harness; production uses src/io.rs.
 mod io {
