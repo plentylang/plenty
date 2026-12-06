@@ -65,6 +65,21 @@ impl Server {
         server
     }
 
+    fn wait_for_state(&self, minimum: u64) -> i64 {
+        let until = Instant::now() + WAIT;
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let reply = self.ask("/state");
+            let state: u64 = std::str::from_utf8(&reply.body).unwrap().parse().unwrap();
+            if state >= minimum {
+                return attempts;
+            }
+            assert!(Instant::now() < until, "stage remained in state {state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn errors(&self) -> String {
         std::fs::read_to_string(&self.stderr).unwrap()
     }
@@ -242,7 +257,7 @@ fn actor_http_serves_peers_and_drains_a_spinning_connection() {
     busy.get_mut()
         .write_all(b"GET /spin HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
-    assert_eq!(server.lines.recv_timeout(WAIT).unwrap(), "spinning");
+    server.wait_for_state(1);
     assert_eq!(server.ask("/count").body, b"1");
     assert_eq!(server.ask("/stop").body, b"stopping");
     let summary = server.finish();
@@ -548,30 +563,14 @@ fn actor_http_stalled_reader_expires_while_other_clients_progress() {
         .get_mut()
         .write_all(b"GET /blocked HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
-    assert_eq!(
-        server.lines.recv_timeout(WAIT).unwrap_or_else(|error| {
-            panic!(
-                "blocked response did not start: {error}: {}",
-                server.errors()
-            )
-        }),
-        "blocked started"
-    );
+    let started_queries = server.wait_for_state(1);
     assert_eq!(server.ask("/health").body, b"healthy");
     // Keep all response bytes unread until this connection actor is dropped.
     // A fixed sleep races server scheduling: starting to read too soon frees
     // its socket window and lets the entire response complete (issue #651).
     // Disable the overall response timeout so only the write-stall deadline
     // can retire the still-producing handler. WAIT only bounds this test.
-    assert_eq!(
-        server.lines.recv_timeout(WAIT).unwrap_or_else(|error| {
-            panic!(
-                "write deadline did not retire stalled actor: {error}: {}",
-                server.errors()
-            )
-        }),
-        "blocked stopped"
-    );
+    let stopped_queries = server.wait_for_state(2);
     let mut partial = Vec::new();
     match blocked.read_to_end(&mut partial) {
         Ok(_) => (),
@@ -585,7 +584,11 @@ fn actor_http_stalled_reader_expires_while_other_clients_progress() {
     );
     drop(blocked);
     let summary = server.finish();
-    assert_eq!(counter(&summary, "requests"), 1, "{summary}");
+    assert_eq!(
+        counter(&summary, "requests"),
+        1 + started_queries + stopped_queries,
+        "{summary}"
+    );
     assert_eq!(counter(&summary, "failed"), 0, "{summary}");
     assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
 }

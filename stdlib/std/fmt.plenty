@@ -1,5 +1,5 @@
 from std.bytes import Bytes, BytesError, with_capacity
-from std.io import Writer, StreamError, Cursor, cursor, Stderr, stderr, classify
+from std.io import Writer, StreamError, Cursor, cursor, Stderr, stderr
 
 @copy
 pub enum FormatError:
@@ -200,21 +200,20 @@ pub class Formatter[W]:
             # stderr text does not construct a byte buffer or encode a second copy.
             if self._destination == Destination.Stderr:
                 mut at = 0
+                bytes = value.as_bytes()
                 while at < count:
-                    match __report_write(value, at):
+                    match self.writer.write(&bytes[at:]):
                         case Ok(moved):
                             if moved == 0:
                                 self._failed = True
                                 return Err(FormatError.Output(StreamError.WriteZero))
                             at += moved
                             self._written += moved
-                        case Err(error):
-                            match classify(error):
-                                case StreamError.Interrupted:
-                                    pass
-                                case _ as failure:
-                                    self._failed = True
-                                    return Err(FormatError.Output(failure))
+                        case Err(StreamError.Interrupted):
+                            pass
+                        case Err(failure):
+                            self._failed = True
+                            return Err(FormatError.Output(failure))
                 return Ok(())
             self.ensure_scratch(count if self._destination == Destination.Collected else 4)?
             mut offset = 0

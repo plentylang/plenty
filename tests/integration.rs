@@ -16,6 +16,9 @@
 #[path = "support/shared.rs"]
 mod test_support;
 
+#[path = "test_actor_effects.rs"]
+mod test_actor_effects;
+
 #[path = "test_allocator_probes.rs"]
 mod test_allocator_probes;
 #[path = "test_std_alloc.rs"]

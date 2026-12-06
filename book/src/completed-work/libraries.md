@@ -851,6 +851,11 @@ The HTTP server exposes the same setting for its internal stage (issue #1060).
 The [native probe](../proposals/actor-budget-scheduling/evidence.md) records
 the experiment that preceded compiler and stage integration.
 
+The compiler rejects synchronous waits reached from [actor callbacks](../design/stdlib/actor.md#blocking-effects),
+including calls through Plenty dependencies and foreign calls declared
+`@may_block`. Socket actors use one-attempt operations and readiness
+notifications. Opaque native code relies on the binding author's declaration.
+
 Remaining stages stay **B85** in the [backlog](../backlog.md).
 
 ## Standard-library argument and error contracts

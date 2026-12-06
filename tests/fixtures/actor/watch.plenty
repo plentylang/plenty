@@ -1,3 +1,4 @@
+import observations
 # One actor watches two sockets with `Context.watch`. Both peers have sent a
 # byte before the stage runs, so both are ready in the same wait. Each
 # `Mail.Ready` names its socket, and level-triggered readiness of one socket
@@ -25,7 +26,7 @@ pub class Pair:
         # Watching again changes the interest and keeps the key.
         again = context.watch(&self.first, Interest.Read)?
         two = context.watch(&self.second, Interest.Read)?
-        print("same", one.key() == again.key(), one.key() == two.key())?
+        observations.record(f"same {one.key() == again.key()} {one.key() == two.key()}".unwrap())
         self.one = again.key()
         self.two = two.key()
         Ok(())
@@ -45,18 +46,28 @@ pub class Pair:
                     outcome = self.second.read_now(&mut buffer, 0, 8)
                 match outcome:
                     case Ok(count):
-                        print("ready", name, count)?
+                        # The peer sent exactly one byte and stays connected.
+                        # Retrying on the same readiness must return WouldBlock.
+                        retry = if watch.key() == self.one:
+                            self.first.read_now(&mut buffer, 0, 8)
+                        else:
+                            self.second.read_now(&mut buffer, 0, 8)
+                        match retry:
+                            case Err(NetError.WouldBlock):
+                                observations.record(f"ready {name} {count} then WouldBlock".unwrap())
+                            case _:
+                                observations.record("unexpected retry")
                         self.read += 1
                         if self.read == 2:
                             context.unwatch(&self.first)?
                             context.unwatch(&self.second)?
                             context.send(context.address(), 0).unwrap()
                     case Err(NetError.WouldBlock):
-                        print("stale", name)?
+                        observations.record(f"stale {name}".unwrap())
                     case Err(error):
                         return Err(error)
             case Mail.Message(_):
-                print("done")?
+                observations.record("done")
                 context.stop()
             case _:
                 pass
@@ -80,5 +91,6 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError | NetErro
     actors.start(Pair(first, second, 0u64, 0u64, 0), 65536).unwrap()
     actors.run(&deadline, &cancel)?
     stats = actors.stats()
+    observations.flush()
     print(stats.delivered, stats.failed, heaps_live())?
     Ok(())

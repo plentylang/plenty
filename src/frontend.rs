@@ -6147,6 +6147,7 @@ fn lower(
                 symbol: symbol.clone(),
                 signature: sigs[&f.name].clone(),
                 documentation: f.doc.clone(),
+                may_block: false,
                 thread_safe: f.export_thread_safe,
                 host_context: false,
                 exact,

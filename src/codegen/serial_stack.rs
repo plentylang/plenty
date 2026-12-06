@@ -1062,6 +1062,7 @@ mod tests {
                         descriptor: None,
                     })),
                     arguments: vec![],
+                    may_block: false,
                     thread_safe: true,
                     host_callback: false,
                 },

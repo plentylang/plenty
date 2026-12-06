@@ -7,7 +7,10 @@ states which deployment checks have passed.
 
 Start with a complete, bounded request handler. This endpoint counts requests
 on one connection. The ordinary HTTP client runs on a separate native thread;
-blocking client operations must not run inside an actor callback.
+the compiler rejects blocking client operations reached from the actor's
+handler or factory. This also applies when a dependency makes the call.
+For a socket on the actor stage, use the [actor networking API](../../design/stdlib/actor-net.md#reading)
+to resume on readiness.
 
 ```plenty
 import std.actor.http.server
@@ -95,6 +98,6 @@ Use the [worker server](http-server.md) when sequential handlers and its
 routing/application helpers suit the service. Use the actor server when
 connection isolation justifies an event-driven application model. A long
 Plenty loop in an actor handler yields CPU time to other connections. That
-connection can handle its next event only after the loop returns. Blocking
-foreign calls can stall the entire stage, and stack overflow ends the process.
+connection can handle its next event only after the loop returns. An unmarked foreign
+call that waits can stall the entire stage, and stack overflow ends the process.
 See the [reliability boundary](../../design/stdlib/actor-http-server.md#reliability-boundary).

@@ -1,3 +1,4 @@
+import observations
 # Real-socket server harness. Tests replace constants before compilation.
 import std.actor.http.server
 import std.bytes

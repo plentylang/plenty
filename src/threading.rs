@@ -1,4 +1,5 @@
 //! Closed-world worker eligibility and the compiler-owned scoped task contract.
+pub(crate) mod actor_effects;
 use crate::foreign::Threads;
 use crate::hash::{HashMap, HashSet};
 use crate::op::{CompiledFn, Op, Ty};
@@ -114,6 +115,12 @@ pub(crate) fn check_exports(
     ops: &[Op],
     exports: &mut [crate::exports::Export],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !exports.is_empty() {
+        let graph = actor_effects::Graph::new(ops);
+        for export in exports.iter_mut() {
+            export.may_block = graph.failure(&export.function).is_some();
+        }
+    }
     if exports.iter().any(|export| export.thread_safe) {
         let input = WorkerCheckInput::new(ops, CheckBoundary::OpenModule);
         check_with_exports(&input, exports, true)?;
@@ -179,6 +186,7 @@ fn check_with_exports(
     let mut providers = Vec::new();
     let mut retained_allocator = false;
     let mut actor = false;
+    let mut actor_callbacks = Vec::new();
     walk(ops, &mut |op| {
         retained_allocator |= matches!(op, Op::Collection(crate::collection::CollectionOp::ListSortBy(sort)) if sort.selected_workspace);
         retained_allocator |= matches!(
@@ -195,6 +203,9 @@ fn check_with_exports(
                     | ThreadOp::Forget(_)
             ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );
+        if let Op::Thread(ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..)) = op {
+            actor_callbacks.push(task.worker.as_str());
+        }
         if let Op::DefineFn(name, function) = op {
             definitions.push((name.as_str(), function.as_ref()));
         }
@@ -255,6 +266,16 @@ fn check_with_exports(
     // tracked, even apparently unrelated actor use must be excluded.
     if retained_allocator && actor {
         return Err("retained allocator use cannot be combined with actor execution, abandonment or heap operations in the same program; initial allocator integration excludes actor interoperability".into());
+    }
+    if !actor_callbacks.is_empty() {
+        let graph = actor_effects::Graph::new(ops);
+        actor_callbacks.sort_unstable();
+        actor_callbacks.dedup();
+        for root in actor_callbacks {
+            if let Some(error) = graph.failure(root) {
+                return Err(error.into());
+            }
+        }
     }
     // Only certification roots need a table of every function.
     if roots.is_empty() {
@@ -904,13 +925,22 @@ pub fn walk_sited<'a>(
     ops: &'a [Op],
     visit: &mut impl FnMut(&'a Op, Option<crate::ownership::Site>),
 ) {
+    walk_sited_prefixes(ops, &mut |op, _, site| visit(op, site));
+}
+
+/// The prefix stays inside one straight-line sequence, so evidence about an
+/// operand cannot cross a branch, loop boundary or nested definition.
+fn walk_sited_prefixes<'a>(
+    ops: &'a [Op],
+    visit: &mut impl FnMut(&'a Op, &'a [Op], Option<crate::ownership::Site>),
+) {
     let mut pending = vec![(ops, None)];
     while let Some((ops, mut site)) = pending.pop() {
-        for op in ops {
+        for (i, op) in ops.iter().enumerate() {
             if let Op::Site(at) = op {
                 site = Some(*at);
             }
-            visit(op, site);
+            visit(op, &ops[..i], site);
             match op {
                 Op::Assumed(inner) | Op::Proved(inner, _) => {
                     pending.push((std::slice::from_ref(inner), site))

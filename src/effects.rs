@@ -6,6 +6,9 @@
 //! system, so a new primitive cannot compile until it states its effect.
 //! Imports grant nothing: a standard-library helper is certified by the same
 //! walk as user code. See book/src/design/facilities/03-concurrency/effects.md.
+mod actor;
+pub(crate) use actor::actor_blocking;
+
 use crate::collection::CollectionOp;
 use crate::filesystem::FsOp;
 use crate::process::ProcessOp;

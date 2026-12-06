@@ -1,3 +1,4 @@
+import observations
 from std.actor import Address, Context, Mail, heaps_live, stage
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -17,11 +18,11 @@ pub class Runner:
     pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
         match mail:
             case Mail.Message(count):
-                print("begin", self.tag).unwrap()
+                observations.record(f"begin {self.tag}".unwrap())
                 # A stop requested before a yield takes effect on handler return.
                 context.stop()
                 value = burn(context.address().key(), count)
-                print("end", self.tag, value, context.address().key()).unwrap()
+                observations.record(f"end {self.tag} {value} {context.address().key()}".unwrap())
             case _:
                 pass
         Ok(())
@@ -39,4 +40,5 @@ def main() -> ():
     cancel = CancellationToken().unwrap()
     deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
     actors.run(&deadline, &cancel).unwrap()
+    observations.flush()
     print("live", heaps_live()).unwrap()

@@ -35,6 +35,7 @@ pub(super) enum Annotation {
     Coerce,
     NoEquality,
     Redacted,
+    MayBlock,
     ThreadSafe,
     HostCallback,
     ThreadMovable,
@@ -52,6 +53,7 @@ impl Annotation {
             "newtype" => Some(Self::Newtype),
             "no_equality" => Some(Self::NoEquality),
             "redacted" => Some(Self::Redacted),
+            "may_block" => Some(Self::MayBlock),
             "thread_safe" => Some(Self::ThreadSafe),
             "host_callback" => Some(Self::HostCallback),
             "thread_movable" => Some(Self::ThreadMovable),
@@ -69,6 +71,7 @@ impl Annotation {
             Self::Newtype => "newtype",
             Self::NoEquality => "no_equality",
             Self::Redacted => "redacted",
+            Self::MayBlock => "may_block",
             Self::ThreadSafe => "thread_safe",
             Self::HostCallback => "host_callback",
             Self::ThreadMovable => "thread_movable",
@@ -83,6 +86,7 @@ impl Annotation {
             Self::Arithmetic => "standard-library class methods",
             Self::ZeroTest => "standard-library class declarations",
             Self::ThreadSafe => "`extern def` and `export def` declarations",
+            Self::MayBlock => "`extern def` declarations",
             Self::HostCallback => "indirect `extern def` declarations",
             Self::ThreadMovable | Self::ThreadShareable => "`opaque` declarations",
         }
@@ -105,7 +109,7 @@ impl Parser {
             }
             let Some(annotation) = Annotation::named(spelling) else {
                 return Err(name.error(format!(
-                    "unknown annotation `@{spelling}`; the annotations are `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`"
+                    "unknown annotation `@{spelling}`; the annotations are `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`, `@may_block`, `@thread_safe`, `@host_callback`, `@thread_movable`, `@thread_shareable` and `@serial`"
                 )));
             };
             if self.peek().kind != Kind::Newline {

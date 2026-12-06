@@ -1,3 +1,4 @@
+import observations
 from std.actor import Address, Context, Exit, Mail, Undelivered, heap_bytes_committed, heap_bytes_used, heaps_live, StageError, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
@@ -29,12 +30,12 @@ pub class Node:
     pub def receive(self: &mut Node, mail: Mail[Note, AllocError], context: &mut Context[Note, AllocError]) -> Result[(), AllocError]:
         match mail:
             case Mail.Message(Note.Text(text)):
-                print(self.tag, "got", text).unwrap()
+                observations.record(f"{self.tag} got {text}".unwrap())
                 if self.tag == 9:
                     context.stop()
             case Mail.Message(Note.Grow(count)):
                 values: list[i64] = [0 for _ in range(count)]?
-                print("grew", len(values)).unwrap()
+                observations.record(f"grew {len(values)}".unwrap())
             case Mail.Message(Note.Reply(to)):
                 text = f"reply from {self.tag}".unwrap()
                 context.send(to, Note.Text(text)).unwrap()
@@ -43,7 +44,7 @@ pub class Node:
                 missing: Option[i64] = Nothing
                 missing.unwrap()
             case Mail.Down(child, tag, exit):
-                print("down", child.key() & 4294967295u64, tag, exit).unwrap()
+                observations.record(f"down {child.key() & 4294967295u64} {tag} {exit}".unwrap())
                 # Only the three children created in started can exit.
                 unchecked:
                     self.downs += 1
@@ -72,6 +73,7 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     mut tree = stage[Node, Note, AllocError](8, 4, 8)?
     root = tree.start(Node(0, 0), small_heap()).unwrap()
     tree.run(&deadline, &cancel)?
+    observations.flush()
     print(tree.stats(), heaps_live(), heap_bytes_used(), heap_bytes_committed())?
     describe(tree.send(root, Note.Text("late")))?
 
@@ -80,6 +82,7 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     describe(sink.send(only, Note.Text("first")))?
     describe(sink.send(only, Note.Text("second")))?
     sink.run(&deadline, &cancel)?
+    observations.flush()
     describe(sink.send(only, Note.Text("third")))?
     print(sink.stats(), heaps_live(), heap_bytes_used())?
     Ok(())

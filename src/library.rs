@@ -34,6 +34,7 @@ fn runtime_interface(
         name,
         &program.exports,
         &crate::foreign::exported_objects(&program.ops),
+        &program.ops,
     )?;
     interface.validate_imports(&program.imported_symbols)?;
     let source = interface.runtime_source(&program.exports)?;
@@ -163,6 +164,7 @@ pub fn compile_file_to_library(
         &options.name,
         &program.exports,
         &crate::foreign::exported_objects(&program.ops),
+        &program.ops,
         options.unloadable,
     )?;
     interface.validate_imports(&program.imported_symbols)?;

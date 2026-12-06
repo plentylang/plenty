@@ -423,6 +423,7 @@ impl Lower<'_> {
                     crate::foreign::Intrinsic::Allocator { opcode, descriptor },
                 )),
                 arguments: vec![crate::foreign::Argument::Direct; inputs.len()],
+                may_block: false,
                 thread_safe: true,
                 host_callback: false,
             },

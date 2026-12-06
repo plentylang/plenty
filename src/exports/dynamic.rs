@@ -89,7 +89,12 @@ pub(super) fn generate(interface: &Interface, exports: &[Export]) -> Result<Stri
     for handle in &interface.handles {
         let name = &handle.name;
         let pointer = &handle.pointer;
-        source.push_str(&format!("\nopaque {pointer}\nextern def _destroy_{name}(address: _FunctionAddress, value: {pointer}) -> () = address\npub class {name}:\n    _origin: _FunctionAddress\n    _destroy: _FunctionAddress\n    _handle: {pointer}\n    def __del__(self: &mut {name}) -> ():\n        _destroy_{name}(self._destroy, self._handle)\n\n"));
+        let marker = if handle.drop_may_block {
+            "@may_block\n"
+        } else {
+            ""
+        };
+        source.push_str(&format!("\nopaque {pointer}\n{marker}extern def _destroy_{name}(address: _FunctionAddress, value: {pointer}) -> () = address\npub class {name}:\n    _origin: _FunctionAddress\n    _destroy: _FunctionAddress\n    _handle: {pointer}\n    def __del__(self: &mut {name}) -> ():\n        _destroy_{name}(self._destroy, self._handle)\n\n"));
     }
     source.push_str(&interface.errors);
     for method in &methods {

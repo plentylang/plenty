@@ -1,3 +1,4 @@
+import observations
 # Outbound std.actor.net: a lookup, a connect to a closed port, then a
 # connect to `open_port`, where it sends a request and prints the reply.
 # The tests replace both ports.
@@ -33,19 +34,19 @@ pub class Client:
             case Step.Looking(resolving):
                 match resolving.handle(&mail, context)?:
                     case Some(addresses):
-                        print("resolved", len(addresses) > 0, addresses[0].port)?
+                        observations.record(f"resolved {len(addresses) > 0} {addresses[0].port}".unwrap())
                         self.step = Step.Refusing(dial(&loopback_v4(closed_port), &seconds(10), context)?)
                     case Nothing:
                         pass
             case Step.Refusing(attempt):
                 match attempt.handle(&mail, context):
                     case Ok(Some(_)):
-                        print("connected to a closed port")?
+                        observations.record("connected to a closed port")
                         context.stop()
                     case Ok(Nothing):
                         pass
                     case Err(error):
-                        print("closed port", error)?
+                        observations.record(f"closed port {error}".unwrap())
                         self.step = Step.Dialing(dial(&loopback_v4(open_port), &seconds(10), context)?)
             case Step.Dialing(attempt):
                 match attempt.handle(&mail, context)?:
@@ -60,7 +61,7 @@ pub class Client:
             case Step.Talking(talk):
                 events = talk.handle(&mail, context)?
                 if talk.available() > 0:
-                    print("reply", talk.input().to_text_range(talk.input_start(), talk.input_stop())?)?
+                    observations.record(f"reply {talk.input().to_text_range(talk.input_start(), talk.input_stop())?}".unwrap())
                     talk.consume(talk.available(), context)?
                 if events.ended:
                     talk.close(context)?
@@ -77,5 +78,6 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     actors.add_timers(4)?
     actors.start(Client(Step.Done), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(30)).unwrap(), &CancellationToken()?)?
+    observations.flush()
     print(actors.stats(), heaps_live())?
     Ok(())

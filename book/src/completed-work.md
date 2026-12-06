@@ -5,6 +5,7 @@ Delivery history and retired backlog entries live here, separate from the
 
 The [completed proposals archive](https://github.com/plentylang/completed-proposals/blob/main/index.md) holds the design rationale for shipped features and the outcomes of concluded investigations.
 
+- [Checking blocking calls from actor handlers](completed-work/libraries.md#b85-actors).
 - [Paragraph editing in the local docs preview](development/documentation-deployment.md#edit-paragraphs-with-codex).
 - [Newtype argument coercion](completed-work/language-and-tooling.md#newtype-argument-coercion).
 - [Operator hook overloads](completed-work/language-and-tooling.md#operator-hook-overloads).

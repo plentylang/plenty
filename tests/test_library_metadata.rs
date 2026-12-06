@@ -319,3 +319,30 @@ fn rejects_other_architecture_even_when_contract_matches() {
         .to_string();
     assert!(error.contains("little-endian ELF object"), "{error}");
 }
+
+#[test]
+fn exported_handle_destructor_keeps_its_inferred_blocking_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("handle.plenty");
+    let archive = dir.path().join("handle.a");
+    for (destructor, blocks) in [("pass", false), ("sleep(&seconds(0))", true)] {
+        std::fs::write(&source, format!(
+            "from std.time import seconds, sleep\nclass Owner:\n    value: i64\n    def __del__(self) -> ():\n        {destructor}\nexport def create() -> Result[Owner, AllocError] = \"handle_create\":\n    Ok(Owner(7))\ndef field(owner: &Owner) -> i64:\n    owner.value\nexport def view(owner: &Owner) -> i64 = \"handle_view\":\n    field(owner)\n"
+        )).unwrap();
+        let options = LibraryOptions::new("handle", LibraryKind::Static);
+        let artifacts = plenty::compile_file_to_library(&source, &archive, None, &options).unwrap();
+        let fixed = std::fs::read_to_string(artifacts.interface).unwrap();
+        let dynamic = plenty::runtime_interface_source(&source, None, "handle").unwrap();
+        assert!(
+            !fixed.contains("@may_block\nextern def _plenty_c_view("),
+            "{fixed}"
+        );
+        for (contract, name) in [(fixed, "_plenty_drop_Owner"), (dynamic, "_destroy_Owner")] {
+            assert_eq!(
+                contract.contains(&format!("@may_block\nextern def {name}(")),
+                blocks,
+                "{contract}"
+            );
+        }
+    }
+}

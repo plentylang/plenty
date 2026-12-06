@@ -1,3 +1,4 @@
+import observations
 from std.actor import Address, Context, Exit, Mail, Reply, Request, TimerError, heaps_live, StageError, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
@@ -44,12 +45,12 @@ pub enum Node:
                 context.after(&milliseconds(30), 1).unwrap()
                 context.every(&milliseconds(5), 2).unwrap()
                 gone = context.after(&milliseconds(1), 3).unwrap()
-                print("cancelled", context.cancel(gone), context.cancel(gone))?
+                observations.record(f"cancelled {context.cancel(gone)} {context.cancel(gone)}".unwrap())
                 server = context.spawn(1, 65536).unwrap()
                 slow = context.spawn(2, 65536).unwrap()
                 quitter = context.spawn(3, 65536).unwrap()
                 phoenix = context.spawn(4, 65536).unwrap()
-                print("restart", context.restart(phoenix, 2, &seconds(10)), context.restart(context.address(), 1, &seconds(1)))?
+                observations.record(f"restart {context.restart(phoenix, 2, &seconds(10))} {context.restart(context.address(), 1, &seconds(1))}".unwrap())
                 lead.server = server.key()
                 lead.slow = slow.key()
                 lead.quitter = quitter.key()
@@ -61,14 +62,14 @@ pub enum Node:
             case Node.Alone:
                 match context.after(&milliseconds(1), 0):
                     case Err(TimerError.Capacity):
-                        print("no timer")?
+                        observations.record("no timer")
                     case _:
-                        print("unexpected timer")?
+                        observations.record("unexpected timer")
                 match context.every(&nanoseconds(0u64), 0):
                     case Err(TimerError.Range):
-                        print("zero period")?
+                        observations.record("zero period")
                     case _:
-                        print("unexpected period")?
+                        observations.record("unexpected period")
                 context.stop()
             case Node.Rising(lead):
                 context.send(*lead, Job.Up).unwrap()
@@ -83,12 +84,12 @@ pub enum Node:
                     case Mail.Timer(timer):
                         if timer.tag() == 2:
                             lead.ticks += 1
-                            print("tick", lead.ticks)?
+                            observations.record(f"tick {lead.ticks}".unwrap())
                             if lead.ticks == 3:
                                 context.cancel(timer)
                                 lead.events += 1
                         else:
-                            print("timer", timer.tag())?
+                            observations.record(f"timer {timer.tag()}".unwrap())
                             lead.events += 1
                     case Mail.Reply(request, reply):
                         key = request.key()
@@ -99,17 +100,17 @@ pub enum Node:
                             name = "waited"
                         match reply:
                             case Reply.Answer(Job.Answer(value)):
-                                print(name, "answer", value)?
+                                observations.record(f"{name} answer {value}".unwrap())
                             case Reply.TimedOut:
-                                print(name, "timed out")?
+                                observations.record(f"{name} timed out".unwrap())
                             case Reply.Gone:
-                                print(name, "gone")?
+                                observations.record(f"{name} gone".unwrap())
                             case _:
-                                print(name, "unexpected")?
+                                observations.record(f"{name} unexpected".unwrap())
                         lead.events += 1
                     case Mail.Message(Job.Up):
                         lead.ups += 1
-                        print("up", lead.ups)?
+                        observations.record(f"up {lead.ups}".unwrap())
                         context.send(lead.rising.unwrap(), Job.Boom).unwrap()
                     case Mail.Down(child, _, exit):
                         key = child.key()
@@ -120,7 +121,7 @@ pub enum Node:
                             name = "slow"
                         elif key == lead.phoenix:
                             name = "phoenix"
-                        print("down", name, exit)?
+                        observations.record(f"down {name} {exit}".unwrap())
                         lead.events += 1
                     case _:
                         pass
@@ -131,7 +132,7 @@ pub enum Node:
                 match mail:
                     case Mail.Request(request, Job.Square(value)):
                         context.reply(request, Job.Answer(value * value)).unwrap()
-                        print("again", context.reply(request, Job.Answer(0)).is_err())?
+                        observations.record(f"again {context.reply(request, Job.Answer(0)).is_err()}".unwrap())
                         context.stop()
                     case _:
                         pass
@@ -142,7 +143,7 @@ pub enum Node:
                         context.after(&milliseconds(50), 0).unwrap()
                     case Mail.Timer(_):
                         late = context.reply(slow.pending.unwrap(), Job.Answer(1))
-                        print("late reply refused", late.is_err())?
+                        observations.record(f"late reply refused {late.is_err()}".unwrap())
                         context.stop()
                     case _:
                         pass
@@ -181,9 +182,11 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     actors.add_timers(8)?
     actors.start(Node.Leading(Lead(Nothing, 0u64, 0u64, 0u64, 0u64, Nothing, 0u64, 0u64, 0u64, 0, 0, 0)), 65536).unwrap()
     actors.run(&deadline, &cancel)?
+    observations.flush()
     print(actors.stats(), heaps_live())?
 
     mut bare = stage[Node, Job, Fault](1, 1, 1)?
     bare.start(Node.Alone, 65536).unwrap()
     bare.run(&deadline, &cancel)?
+    observations.flush()
     Ok(())

@@ -807,6 +807,7 @@ impl Parser {
                         }
                     },
                     arguments: adapters,
+                    may_block: false,
                     thread_safe: false,
                     host_callback: false,
                 }),

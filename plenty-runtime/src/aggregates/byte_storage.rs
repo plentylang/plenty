@@ -343,6 +343,15 @@ pub(super) unsafe fn call(
             }
             182 => result(from_slice(strings::bytes(&(a as *const strings::Text)))),
             183 => to_text(view_bytes(a)),
+            425 => {
+                let bytes = target(a);
+                let within = range(b, c, bytes.len());
+                text_io::result(crate::files::socket_read_now(
+                    d as *mut _,
+                    &mut bytes[within],
+                ))
+            }
+            426 => text_io::result(crate::files::socket_write_now(b as *mut _, view_bytes(a))),
             188 => {
                 let bytes = target(a);
                 let within = range(b, c, bytes.len());

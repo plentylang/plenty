@@ -547,6 +547,97 @@ pub(crate) unsafe fn seek(pointer: *mut File, cookie: u64) -> Result<u128, Error
     Ok(0)
 }
 
+/// Receive once from a live, exclusively borrowed socket. MSG_DONTWAIT
+/// applies to this operation even if the native descriptor is blocking.
+/// An ordinary file fails with ENOTSOCK before the kernel attempts a read.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+pub(crate) unsafe fn socket_read_now(pointer: *mut File, data: &mut [u8]) -> Result<u128, Error> {
+    let fd = unsafe { descriptor(pointer)? };
+    if data.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: fd stays open and data borrows the entire writable range.
+    let count = unsafe { libc::recv(fd, data.as_mut_ptr().cast(), data.len(), libc::MSG_DONTWAIT) };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(count as u128)
+}
+
+/// Send once without waiting for space or raising SIGPIPE on a closed peer.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+pub(crate) unsafe fn socket_write_now(pointer: *mut File, data: &[u8]) -> Result<u128, Error> {
+    let fd = unsafe { descriptor(pointer)? };
+    if data.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: fd stays open and the input view is valid for this send.
+    let count = unsafe {
+        libc::send(
+            fd,
+            data.as_ptr().cast(),
+            data.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(count as u128)
+}
+
+// Only the private resolver pipe and sockets opened in nonblocking mode
+// enter NetworkFile. A regular file cannot reach either operation.
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) unsafe fn socket_read_now(pointer: *mut File, data: &mut [u8]) -> Result<u128, Error> {
+    let owner = unsafe { &mut *pointer };
+    let network = owner.network.as_mut().ok_or(if owner.file.is_some() {
+        Kind::InvalidInput
+    } else {
+        Kind::Closed
+    })?;
+    if data.is_empty() {
+        return Ok(0);
+    }
+    Ok(network.read_now(data)? as u128)
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) unsafe fn socket_write_now(pointer: *mut File, data: &[u8]) -> Result<u128, Error> {
+    let owner = unsafe { &mut *pointer };
+    let network = owner.network.as_mut().ok_or(if owner.file.is_some() {
+        Kind::InvalidInput
+    } else {
+        Kind::Closed
+    })?;
+    if data.is_empty() {
+        return Ok(0);
+    }
+    Ok(network.write(data)? as u128)
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    target_pointer_width = "64"
+)))]
+pub(crate) unsafe fn socket_read_now(_: *mut File, _: &mut [u8]) -> Result<u128, Error> {
+    Err(Kind::Unsupported.into())
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    target_pointer_width = "64"
+)))]
+pub(crate) unsafe fn socket_write_now(_: *mut File, _: &[u8]) -> Result<u128, Error> {
+    Err(Kind::Unsupported.into())
+}
+
 /// One native read; a short count is success and zero is end of input. An
 /// interrupted call surfaces as its OS error so `std.io` owns the retry policy.
 pub(crate) unsafe fn read_bytes(pointer: *mut File, target: &mut [u8]) -> Result<u128, Error> {
@@ -715,6 +806,92 @@ mod tests {
             assert!(closed(pointer));
             assert_eq!(close(pointer).unwrap(), 0);
             memory::plenty_release(pointer.cast());
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn socket_attempts_do_not_wait_after_stale_readiness_or_a_full_send_buffer() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (reader, mut peer) = UnixStream::pair().unwrap();
+        let mode = reader.try_clone().unwrap();
+        let mut owner = File {
+            header: Header::new(destroy),
+            ty: &TYPE,
+            file: Some(std::fs::File::from(OwnedFd::from(reader))),
+            writable: true,
+            readable: true,
+            skip_lf: false,
+            pipe: true,
+        };
+        let would_block =
+            |e: &Error| matches!(e, Error::System(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        peer.write_all(b"a").unwrap();
+        let mut byte = [0];
+        // SAFETY: this test owns the live File and both transfer buffers.
+        unsafe {
+            assert_ne!(wait_ready(&owner, 1, 0).unwrap() & 1, 0);
+            assert_eq!(socket_read_now(&mut owner, &mut byte).unwrap(), 1);
+            assert_eq!(&byte, b"a");
+            assert_eq!(socket_read_now(&mut owner, &mut []).unwrap(), 0);
+            assert_eq!(socket_write_now(&mut owner, &[]).unwrap(), 0);
+            // Ensure a broken implementation gets a byte instead of hanging
+            // the suite. A genuine one-attempt receive returns WouldBlock.
+            let (done, guard) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let peer = &mut peer;
+                scope.spawn(move || {
+                    if guard.recv_timeout(Duration::from_secs(2)).is_err() {
+                        peer.write_all(b"b").unwrap();
+                    }
+                });
+                let result = socket_read_now(&mut owner, &mut byte);
+                done.send(()).ok();
+                assert!(result.as_ref().is_err_and(would_block));
+            });
+            // Fill the socket, then turn blocking mode back on underneath the
+            // Plenty handle. The per-call send must still return WouldBlock.
+            mode.set_nonblocking(true).unwrap();
+            let block = [0u8; 8192];
+            loop {
+                match socket_write_now(&mut owner, &block) {
+                    Ok(n) => assert_ne!(n, 0),
+                    Err(e) if would_block(&e) => break,
+                    result => panic!("unexpected send result: {result:?}"),
+                }
+            }
+            mode.set_nonblocking(false).unwrap();
+            let (done, guard) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let peer = &mut peer;
+                scope.spawn(move || {
+                    if guard.recv_timeout(Duration::from_secs(2)).is_err() {
+                        // Closing the peer also unblocks a broken send.
+                        peer.shutdown(std::net::Shutdown::Both).unwrap();
+                    }
+                });
+                let result = socket_write_now(&mut owner, &block);
+                done.send(()).ok();
+                assert!(result.as_ref().is_err_and(would_block));
+            });
+            peer.shutdown(std::net::Shutdown::Both).unwrap();
+            assert!(socket_write_now(&mut owner, b"a").is_err());
+            // A regular descriptor must fail without consuming the byte.
+            let (pipe, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(b"p").unwrap();
+            owner.file = Some(std::fs::File::from(OwnedFd::from(pipe)));
+            assert!(socket_read_now(&mut owner, &mut byte).is_err());
+            assert!(socket_write_now(&mut owner, b"a").is_err());
+            owner.file.as_ref().unwrap().read_exact(&mut byte).unwrap();
+            assert_eq!(&byte, b"p");
         }
     }
 

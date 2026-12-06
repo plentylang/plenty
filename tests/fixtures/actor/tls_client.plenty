@@ -1,3 +1,4 @@
+import observations
 # TLS clients on std.actor.tls whose settings the tests replace. The root
 # starts `clients` actors that each dial `port`, send `payload` bytes in
 # writes of at most `chunk`, check the echo and close. In `mode` 1 the
@@ -57,13 +58,13 @@ pub class Root:
     pub used: i64
 
     def report(self: &Root) -> ():
-        print("matched", self.matched).unwrap()
-        print("mismatched", self.mismatched).unwrap()
-        print("truncated", self.truncated).unwrap()
-        print("untrusted", self.untrusted).unwrap()
-        print("wrong_host", self.wrong_host).unwrap()
-        print("cut", self.cut).unwrap()
-        print("other", self.other).unwrap()
+        observations.record(f"matched {self.matched}".unwrap())
+        observations.record(f"mismatched {self.mismatched}".unwrap())
+        observations.record(f"truncated {self.truncated}".unwrap())
+        observations.record(f"untrusted {self.untrusted}".unwrap())
+        observations.record(f"wrong_host {self.wrong_host}".unwrap())
+        observations.record(f"cut {self.cut}".unwrap())
+        observations.record(f"other {self.other}".unwrap())
 
 pub class Client:
     pub parent: Address
@@ -206,5 +207,6 @@ def main() -> Result[(), OverflowError[i64] | AllocError | IoError | StageError 
     root = Root(config, Nothing, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     actors.start(Node.Starting(root), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(60)).unwrap(), &CancellationToken()?)?
+    observations.flush()
     print(actors.stats(), heaps_live(), heap_bytes_used())?
     Ok(())

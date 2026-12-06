@@ -1,3 +1,4 @@
+import observations
 from std.actor import Address, Context, Mail, heaps_live, stack_bytes_reserved, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
@@ -7,7 +8,7 @@ pub class Runner:
     pub tag: i64
 
     def __del__(self) -> ():
-        print("drop", self.tag).unwrap()
+        observations.record(f"drop {self.tag}".unwrap())
 
     pub def started(self: &mut Runner, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
         if self.tag == 1:
@@ -18,12 +19,12 @@ pub class Runner:
         Ok(())
 
     pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        print("peer", self.tag).unwrap()
+        observations.record(f"peer {self.tag}".unwrap())
         context.stop()
         Ok(())
 
     pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
-        print("spawn hook").unwrap()
+        observations.record("spawn hook")
         Ok(Some(Runner(tag)))
 
 def main() -> ():
@@ -35,7 +36,9 @@ def main() -> ():
     actors.send(peer, 1).unwrap()
     token = CancellationToken().unwrap()
     deadline = deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
-    match actors.run(&deadline, &token):
+    ran = actors.run(&deadline, &token)
+    observations.flush()
+    match ran:
         case Err(WaitError.TimedOut):
             print("timed out").unwrap()
         case _:
@@ -49,7 +52,9 @@ def main() -> ():
             print("unexpected cancellation outcome").unwrap()
     actors.shutdown()
     actors.shutdown()
+    observations.flush()
     print("released", actors.live(), heaps_live(), stack_bytes_reserved()).unwrap()
     fresh = actors.start(Runner(4), 65536).unwrap()
     print("reused", fresh.key() != busy.key()).unwrap()
     actors.shutdown()
+    observations.flush()

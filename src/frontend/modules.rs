@@ -771,6 +771,7 @@ impl Items<'_, '_> {
         for (at, annotation) in &annotations {
             let applies = declaration.is_some_and(|token| match annotation {
                 annotations::Annotation::Arithmetic => false,
+                annotations::Annotation::MayBlock => token.is("extern"),
                 annotations::Annotation::ThreadSafe => token.is("extern") || token.is("export"),
                 annotations::Annotation::HostCallback => token.is("extern"),
                 annotations::Annotation::ThreadMovable
@@ -828,6 +829,9 @@ impl Items<'_, '_> {
                 self.parser.expect("def")?;
                 self.parser.pos -= 1;
                 let mut f = self.parser.function_header(None, true, false, false)?;
+                f.foreign.as_mut().expect("an extern declaration").may_block = annotations
+                    .iter()
+                    .any(|(_, a)| *a == annotations::Annotation::MayBlock);
                 if let Some((at, _)) = annotations
                     .iter()
                     .find(|(_, a)| *a == annotations::Annotation::HostCallback)

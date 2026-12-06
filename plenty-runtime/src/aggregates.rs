@@ -3542,7 +3542,7 @@ operation_entries! {
 // `std.bytes` storage and single-call byte transport.
 operation_entries! {
     142 143 144 145 146 147 148 149 170 171 172 173 174 175 176 177 178 179 180 181
-    182 183 188 189 190 191 230 231 232 233 234 235 236 237 238 239 248 280 281 282
+    182 183 188 189 190 191 425 426 230 231 232 233 234 235 236 237 238 239 248 280 281 282
     283 284
 }
 // `std.fs` paths and descriptors, file seeking and file readiness.
@@ -3778,7 +3778,7 @@ pub(crate) unsafe fn operation(
             out.write(clist::call(op, operands, &*descriptor, site));
             return;
         }
-        if matches!(op, 170..=183 | 188..=191 | 230..=239 | 248 | 280..=284) {
+        if matches!(op, 170..=183 | 188..=191 | 425..=426 | 230..=239 | 248 | 280..=284) {
             let operands = read_operands::<5>(op, args);
             out.write(byte_storage::call(op, operands, descriptor, site));
             return;

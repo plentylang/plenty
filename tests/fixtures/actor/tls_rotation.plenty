@@ -1,11 +1,20 @@
+import observations
 # Repeated fresh configuration lifecycles. A child borrows its parent's
 # immutable configs while constructing sessions in its own heap.
 from std.actor import Address, Context, Exit, Mail, TrapKind, heap_bytes_used, heaps_live, stage
 import std.bytes
-from std.bytes import Bytes
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds, milliseconds
 from std.tls import ClientCertificates, ClientConfig, ServerConfig, Session, TlsVersion, CipherSuite, client_builder, client_session, roots_from_pem, server_builder, server_session
+
+const ca_crl_pem: str = include_str("certs/ca.crl.pem")
+const ca_pem: str = include_str("certs/ca.pem")
+const client_ca_crl_pem: str = include_str("certs/client-ca.crl.pem")
+const client_ca_pem: str = include_str("certs/client-ca.pem")
+const client_key: str = include_str("certs/client.key")
+const client_pem: str = include_str("certs/client.pem")
+const leaf_key: str = include_str("certs/leaf.key")
+const leaf_pem: str = include_str("certs/leaf.pem")
 
 const iterations: i64 = 100
 const child_heap: i64 = 262144
@@ -16,19 +25,19 @@ def positive(value: i64) -> Positive[i64]:
     Positive.try_from(value).unwrap()
 
 def configs(trap: bool = False) -> (ServerConfig, ClientConfig):
-    chain = read_text("FIXTURES/leaf.pem").unwrap()
-    key = read_text("FIXTURES/leaf.key").unwrap()
-    roots = roots_from_pem(&read_text("FIXTURES/ca.pem").unwrap()).unwrap()
+    chain = leaf_pem
+    key = leaf_key
+    roots = roots_from_pem(&ca_pem).unwrap()
     mut server = server_builder(&chain, &key).unwrap()
-    client_roots = roots_from_pem(&read_text("FIXTURES/client-ca.pem").unwrap()).unwrap()
+    client_roots = roots_from_pem(&client_ca_pem).unwrap()
     server.verify_clients(&client_roots, ClientCertificates.Required)
-    server.revocation_list(&read_text("FIXTURES/client-ca.crl.pem").unwrap()).unwrap()
+    server.revocation_list(&client_ca_crl_pem).unwrap()
     server.application_protocol("test-protocol").unwrap()
     server.minimum_version(TlsVersion.Tls13)
     server.cipher_suite(CipherSuite.Tls13Aes128GcmSha256)
     mut client = client_builder(&roots).unwrap()
-    client.certificate(&read_text("FIXTURES/client.pem").unwrap(), &read_text("FIXTURES/client.key").unwrap()).unwrap()
-    client.revocation_list(&read_text("FIXTURES/ca.crl.pem").unwrap()).unwrap()
+    client.certificate(&client_pem, &client_key).unwrap()
+    client.revocation_list(&ca_crl_pem).unwrap()
     client.application_protocol("test-protocol").unwrap()
     client.minimum_version(TlsVersion.Tls13)
     client.cipher_suite(CipherSuite.Tls13Aes128GcmSha256)
@@ -50,12 +59,12 @@ def handshake(server: &mut Session, client: &mut Session) -> ():
         if not server.handshaking() and not client.handshaking():
             break
     if server.handshaking() or client.handshaking():
-        print("unfinished handshake").unwrap()
+        observations.record("unfinished handshake")
     print_details = server.application_protocol().unwrap() == Some("test-protocol") and client.application_protocol().unwrap() == Some("test-protocol")
     if not print_details or server.version() != Some(TlsVersion.Tls13) or server.cipher_suite() != Some(CipherSuite.Tls13Aes128GcmSha256):
-        print("wrong settings").unwrap()
+        observations.record("wrong settings")
     if server.peer_certificate().unwrap().is_none() or client.peer_certificate().unwrap().is_none():
-        print("missing peer certificate").unwrap()
+        observations.record("missing peer certificate")
 
 pub enum Node:
     Empty
@@ -93,7 +102,7 @@ pub enum Node:
                 match self:
                     case Node.Child(server, client):
                         if heaps_live() != 1:
-                            print("parent still live", heaps_live())?
+                            observations.record(f"parent still live {heaps_live()}".unwrap())
                         handshake(server, client)
                         context.stop()
                     case _:
@@ -110,7 +119,7 @@ pub enum Node:
                                 case Exit.Trapped(TrapKind.Memory):
                                     pass
                                 case _:
-                                    print("wrong exit", exit)?
+                                    observations.record(f"wrong exit {exit}".unwrap())
                             *attempts = 1
                             drop(context.spawn_isolated(1, 262144).unwrap())
                         else:
@@ -146,6 +155,8 @@ def main() -> ():
         actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &token).unwrap()
         assert_clean = actors.stats().stopped == (3 if mode == 5 else (2 if mode == 1 or mode == 2 else 1)) and actors.stats().trapped == (0 if mode == 1 or mode == 5 else 1) and heaps_live() == 0 and heap_bytes_used() == 0
         if not assert_clean:
+            observations.flush()
             print("unclean", actors.stats(), heaps_live(), heap_bytes_used()).unwrap()
             return
+    observations.flush()
     print("clean", iterations).unwrap()

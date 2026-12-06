@@ -1,5 +1,6 @@
+import observations
 from std.actor import Address, Context, Mail, heaps_live, stage
-from std.sync import CancellationToken, Mutex
+from std.sync import CancellationToken, LockError, Mutex
 from std.time import deadline_after, monotonic_now, seconds
 
 def count_down(count: i64, value: u64) -> u64:
@@ -9,6 +10,12 @@ def count_down(count: i64, value: u64) -> u64:
 
 def slow_value() -> Generator[u64]:
     yield count_down(100000, 42u64)
+
+def locked_count() -> Result[(), LockError]:
+    lock = Mutex(10000)
+    with lock.lock_now()? as held:
+        observations.record(f"locked result {count_down(*held, 0u64)}".unwrap())
+    Ok(())
 
 pub class Runner:
     pub tag: i64
@@ -27,29 +34,27 @@ pub class Runner:
         match mail:
             case Mail.Message(10):
                 context.send(self.child.unwrap(), 20).unwrap()
-                print("parent begins").unwrap()
-                lock = Mutex(10000)
-                with lock.lock() as held:
-                    print("locked result", count_down(*held, 0u64)).unwrap()
+                observations.record("parent begins")
+                locked_count().unwrap()
                 for value in slow_value():
-                    print("parent resumes", value, context.address().key()).unwrap()
+                    observations.record(f"parent resumes {value} {context.address().key()}".unwrap())
                 self.builds = 2
             case Mail.Message(20):
-                print("child begins").unwrap()
-                print("child traps", count_down(6000, 0u64)).unwrap()
+                observations.record("child begins")
+                observations.record(f"child traps {count_down(6000, 0u64)}".unwrap())
                 missing: Option[i64] = Nothing
                 missing.unwrap()
             case Mail.Message(30):
                 context.stop()
             case Mail.Down(_, _, _):
-                print("child stopped").unwrap()
+                observations.record("child stopped")
                 context.stop()
             case _:
                 pass
         Ok(())
 
     pub def spawn(self, tag: i64, child: Address, context: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
-        print("construct", self.builds).unwrap()
+        observations.record(f"construct {self.builds}".unwrap())
         if self.builds == 2:
             context.send(child, 30).unwrap()
         Ok(Some(Runner(tag, Nothing, 0)))
@@ -61,4 +66,5 @@ def main() -> ():
     deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
     actors.run(&deadline, &token).unwrap()
     stats = actors.stats()
+    observations.flush()
     print("counts", stats.trapped, stats.restarted, heaps_live()).unwrap()
