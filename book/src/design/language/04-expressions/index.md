@@ -50,7 +50,9 @@ Blocks and expressions nest to at most 64 levels in total. A function body is
 level 1. A suite is one level below the statement that owns it, and so are that
 statement's expressions. An operand, argument, index, or element is one level
 below the expression that holds it, and parentheses add a level around what
-they enclose.
+they enclose. A [pattern-binding loop](loops.md#looping-while-a-pattern-matches)
+counts like a `while` containing a `match`. Both the matched expression and
+the loop body are two levels below the loop statement.
 
 Operators group to the left, so `a + b + c` is `(a + b) + c`: every binary
 operator, call, member access, index, or `?` in a chain puts everything before

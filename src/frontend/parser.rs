@@ -1207,7 +1207,8 @@ impl Parser {
         if self.peek().is("while") {
             let at = self.take();
             let (condition, body) = if self.has_while_pattern() {
-                self.while_pattern(&at)?
+                // The body sits inside both the loop and the pattern match.
+                self.nested(|parser| parser.while_pattern(&at))?
             } else {
                 (self.expr(0)?, self.suite()?)
             };

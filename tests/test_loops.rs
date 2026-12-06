@@ -167,6 +167,10 @@ fn run(source: &str) -> std::process::Output {
     "item: i64 | str = 5\nwhile number: i64 = item:\n    print(number).unwrap()\n    break",
     "5\n"
 )]
+#[case(
+    "def f(x: bool) -> i64:\n    while True | False = x:\n        return 7\nprint(f(False)).unwrap()",
+    "7\n"
+)]
 fn native_loops(#[case] source: &str, #[case] expected: &str) {
     let output = run(source);
     assert!(

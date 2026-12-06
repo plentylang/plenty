@@ -210,6 +210,10 @@ fn whiles(depth: usize) -> String {
     blocks(depth, 1, |i| format!("{i}while r < 1:\n"))
 }
 
+fn pattern_loops(depth: usize) -> String {
+    blocks(depth, 1, |i| format!("{i}while 0 = r:\n"))
+}
+
 fn fors(depth: usize) -> String {
     blocks(depth, 1, |i| format!("{i}for _ in range(1):\n"))
 }
@@ -386,6 +390,7 @@ fn compile_and_run(source: &str) -> (bool, String, String) {
 #[case::ifs(ifs, 62, "1\n", "66:258")]
 #[case::elses(elses, 62, "1\n", "190:258")]
 #[case::whiles(whiles, 62, "1\n", "66:261")]
+#[case::pattern_loops(pattern_loops, 31, "1\n", "35:139")]
 #[case::fors(fors, 62, "1\n", "66:268")]
 #[case::matches(matches, 62, "1\n", "252:508")]
 #[case::sums(sums, 62, "69\n", "2:259")]
@@ -478,6 +483,7 @@ const WORKER_STACK: usize = 2 << 20;
 #[case::ifs("ifs", ifs, 62, "1\n")]
 #[case::elses("elses", elses, 62, "1\n")]
 #[case::whiles("whiles", whiles, 62, "1\n")]
+#[case::pattern_loops("pattern_loops", pattern_loops, 31, "1\n")]
 #[case::fors("fors", fors, 62, "1\n")]
 #[case::matches("matches", matches, 62, "1\n")]
 #[case::sums("sums", sums, 62, "69\n")]

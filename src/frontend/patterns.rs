@@ -2130,6 +2130,11 @@ impl Lower<'_> {
         let hinted = joined.is_some();
         let mut continuing = Vec::new();
         for (arm, case) in cases.iter().enumerate() {
+            // The synthetic exit is the last arm. An exhaustive pattern never
+            // reaches it, even when several leaves dispatch to the same body.
+            if case.implicit_loop_exit && leaves[arm] == 0 {
+                break;
+            }
             self.names = saved.clone();
             let case_start = self.locals.len();
             let mut body = Vec::new();
