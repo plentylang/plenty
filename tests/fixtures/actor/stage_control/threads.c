@@ -2,6 +2,7 @@
 // The real scoped-thread trampoline retains its normal storage and return ABI.
 #define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -10,7 +11,7 @@ extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[11];
+static struct launch { thread_entry entry; void *input; } launches[12];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
@@ -62,4 +63,20 @@ int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
         control_overlap();
     }
     return result;
+}
+
+static _Thread_local int fail_wake;
+
+void control_fail_wake(void) {
+    fail_wake = 1;
+}
+
+extern int __real_eventfd(unsigned, int);
+int __wrap_eventfd(unsigned initial, int flags) {
+    if (fail_wake) {
+        fail_wake = 0;
+        errno = EMFILE;
+        return -1;
+    }
+    return __real_eventfd(initial, flags);
 }

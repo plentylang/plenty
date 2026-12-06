@@ -305,7 +305,7 @@ def main() -> ():
                     optimize,
                     link_args: vec![
                         object.as_os_str().into(),
-                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap".into(),
+                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=eventfd".into(),
                     ],
                     ..Default::default()
                 },
@@ -315,7 +315,7 @@ def main() -> ():
             assert!(output.status.success(), "{output:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\n"
+                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\nTrue 0\n"
             );
         }
     }

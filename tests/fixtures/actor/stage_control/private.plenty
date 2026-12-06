@@ -273,3 +273,27 @@ pub def qualification_exit[N](sync: Callable[[], ()]) -> ():
         pinned = heaps_live()
         __actor_heap(op_delivery_end, 0)
         print(key >= 0, pinned, home.join(), heaps_live()).unwrap()
+
+# Refuse the new home worker's eventfd after it has installed its local root.
+# The same worker and stage can immediately admit the next generation.
+def retry_worker[N](control: ParallelControl[N, str, AllocError], first: N, second: N, fail_wake: Callable[[], ()]) -> bool:
+    mut home = PinnedWorker[N, str, AllocError](0, control.worker_operations().unwrap(), {}.unwrap(), selector(1).unwrap())
+    failed = control.reserve().unwrap()
+    old = failed.place.actor
+    fail_wake()
+    if home.admit(failed, first, 65536, 1, 256).is_ok() or len(home.roots) != 0 or heaps_live() != 0:
+        return False
+    retry = control.reserve().unwrap()
+    if retry.place.actor.key() == old.key():
+        return False
+    home.admit(retry, second, 65536, 1, 256).unwrap()
+    match home.shared.send(old, "stale"):
+        case Err(Undelivered.Gone(_)):
+            return True
+        case _:
+            return False
+
+pub def qualification_wake_failure[N](first: N, second: N, fail_wake: Callable[[], ()]) -> ():
+    control = parallel_control[N, str, AllocError](1, 1).unwrap()
+    with spawn(retry_worker, control, first, second, fail_wake).unwrap() as worker:
+        print(worker.join(), heaps_live()).unwrap()

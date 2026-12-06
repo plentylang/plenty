@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure
 
 pub class Runner:
     calls: StageCounter
@@ -97,3 +97,4 @@ def main() -> ():
     qualification_text[TextNode](hooks.overlap, hooks.arm, 73)
     qualification_fair[Busy](busy)
     qualification_exit[TextNode](hooks.overlap)
+    qualification_wake_failure[TextNode](TextNode(0), TextNode(1), hooks.fail_wake)

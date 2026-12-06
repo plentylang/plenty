@@ -2,3 +2,5 @@
 pub extern def overlap() -> () = "control_overlap"
 @thread_safe
 pub extern def arm() -> () = "control_arm"
+@thread_safe
+pub extern def fail_wake() -> () = "control_fail_wake"
