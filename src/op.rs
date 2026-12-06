@@ -676,6 +676,26 @@ impl Ty {
             success => success.carried_reference(),
         }
     }
+    /// The same borrow descriptor with shared access, preserving every
+    /// Option/Result tag and the error payload. Mutability has no ABI effect.
+    pub fn shared_reborrow(&self) -> Option<Ty> {
+        match self {
+            Self::Ref(inner, true) => Some(Self::Ref(inner.clone(), false)),
+            Self::View(inner, true) => Some(Self::View(inner.clone(), false)),
+            Self::Enum(t) if t.is_option() => Some(crate::sum::option(
+                t.get().variants[1].fields[0].shared_reborrow()?,
+            )),
+            Self::Enum(t) if t.is_result() => {
+                let variants = &t.get().variants;
+                Some(crate::sum::result(
+                    variants[0].fields[0].shared_reborrow()?,
+                    variants[1].fields[0].clone(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a value of this type holds a loan: a reference, view, or an
     /// `Option`/`Result` carrying one.
     pub fn carries_loan(&self) -> bool {

@@ -170,6 +170,14 @@ pub(super) struct Pipeline {
     resume: Vec<Op>,
 }
 
+impl Pipeline {
+    fn fields(&self) -> &[Local] {
+        self.pair
+            .as_ref()
+            .map_or(std::slice::from_ref(&self.item), |pair| pair.as_slice())
+    }
+}
+
 impl Lower<'_> {
     /// The origin of the plan `value` binds: a pipeline local's own origin,
     /// so `p = q` names where `q` was built.
@@ -410,10 +418,10 @@ impl Lower<'_> {
                     if matches!(method.as_str(), "map" | "filter" | "take_while") {
                         let callback = self.pipeline_callback(argument, ops)?;
                         plan.owned &= !self.callback_borrows(&callback);
-                        let items = self.pipeline_arguments(&plan, method != "map", &e.at);
-                        let output =
-                            self.pipeline_call(&callback, &items, &mut plan.iteration.body)?;
                         if method == "map" {
+                            let items = self.pipeline_arguments(&plan, &e.at);
+                            let output =
+                                self.pipeline_call(&callback, &items, &mut plan.iteration.body)?;
                             let ty = output
                                 .ok_or_else(|| e.at.error("map callbacks must return a value"))?;
                             if ty
@@ -447,7 +455,8 @@ impl Lower<'_> {
                             self.pipeline_split_pair(&mut plan, &e.at)?;
                         } else {
                             plan.iteration.exact_len = None;
-                            self.same(output, Some(Ty::Bool), &argument.at)?;
+                            let predicate = self.pipeline_predicate(&plan, &callback, &e.at)?;
+                            plan.iteration.body.extend(predicate);
                             // A rejected item is released and the source
                             // advanced, so a resumed pipeline continues after
                             // it. `take_while` then sets its end flag and stops.
@@ -700,43 +709,88 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn pipeline_arguments(&mut self, plan: &Pipeline, predicate: bool, at: &Token) -> Vec<Expr> {
-        let fields = plan
-            .pair
-            .as_ref()
-            .map_or_else(|| vec![plan.item.clone()], |p| p.to_vec());
-        fields
-            .into_iter()
-            .map(|field| {
-                let name = format!("<pipeline value {}>", field.slot);
-                let borrowed = matches!(field.ty, Ty::Ref(..));
-                let mutable_reference = matches!(field.ty, Ty::Ref(_, true));
-                self.bind(name.clone(), field);
-                let value = Expr {
-                    at: at.clone(),
-                    kind: Expression::Name(name),
-                };
-                if predicate && mutable_reference {
-                    Expr {
-                        at: at.clone(),
-                        kind: Expression::Unary(
-                            "&".into(),
-                            Box::new(Expr {
-                                at: at.clone(),
-                                kind: Expression::Unary("*".into(), Box::new(value)),
-                            }),
-                        ),
+    fn pipeline_value_argument(&mut self, field: &Local, at: &Token) -> Expr {
+        let name = format!("<pipeline value {}>", field.slot);
+        self.bind(name.clone(), field.clone());
+        Expr {
+            at: at.clone(),
+            kind: Expression::Name(name),
+        }
+    }
+
+    fn pipeline_arguments(&mut self, plan: &Pipeline, at: &Token) -> Vec<Expr> {
+        plan.fields()
+            .iter()
+            .map(|field| self.pipeline_value_argument(field, at))
+            .collect()
+    }
+
+    /// Predicates borrow each item until the call returns. An optional
+    /// reference already carries that borrow: a reference to its holder is
+    /// not a valid parameter type. Keep the original capability for consumers.
+    fn pipeline_predicate(
+        &mut self,
+        plan: &Pipeline,
+        callback: &Callback,
+        at: &Token,
+    ) -> Result<Vec<Op>> {
+        let mut ops = Vec::new();
+        let mut args = Vec::new();
+        let mut temporaries = Vec::new();
+        for field in plan.fields() {
+            let value = self.pipeline_value_argument(field, at);
+            let held = matches!(field.ty, Ty::Enum(_)) && field.ty.carried_reference().is_some();
+            let argument = if held {
+                if field.ty.affine() {
+                    return Err(at.error(format!("a predicate cannot borrow the move-only holder {}; consume it with map or a loop", field.ty)));
+                }
+                if field.ty.carries_mutable_loan() {
+                    let ty = field.ty.shared_reborrow().ok_or_else(|| at.error(format!(
+                        "a predicate cannot share the borrow in {}; consume it with map or a loop", field.ty
+                    )))?;
+                    let slot = self.slot(ty.clone(), at)?;
+                    let parent = self.reference_origin(&value, &ops)?;
+                    let loan =
+                        self.new_loan(self.loans[parent].root, false, Some(parent), &mut ops);
+                    ops.extend([
+                        Op::LoadLocal(field.slot),
+                        Op::Reborrow(ty.clone()),
+                        Op::StoreLocal(slot),
+                    ]);
+                    self.reference_locals.insert(slot, loan);
+                    if ty.managed() {
+                        temporaries.push(slot);
                     }
-                } else if predicate && !borrowed {
-                    Expr {
-                        at: at.clone(),
-                        kind: Expression::Unary("&".into(), Box::new(value)),
-                    }
+                    self.pipeline_value_argument(
+                        &Local {
+                            slot,
+                            ty,
+                            mutable: false,
+                        },
+                        at,
+                    )
                 } else {
                     value
                 }
-            })
-            .collect()
+            } else if matches!(field.ty, Ty::Ref(_, false)) {
+                value
+            } else {
+                let place = if matches!(field.ty, Ty::Ref(_, true)) {
+                    read_through(value)
+                } else {
+                    value
+                };
+                Expr {
+                    at: at.clone(),
+                    kind: Expression::Unary("&".into(), Box::new(place)),
+                }
+            };
+            args.push(argument);
+        }
+        let output = self.pipeline_call(callback, &args, &mut ops)?;
+        self.same(output, Some(Ty::Bool), callback.at())?;
+        ops.extend(temporaries.into_iter().map(Op::DropLocal));
+        Ok(ops)
     }
 
     /// A zip arm must produce one *accepted* item before the other arm advances.
@@ -804,6 +858,12 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<u8> {
+        if plan.item.ty.contains_reference() && !references::carriable(&plan.item.ty) {
+            return Err(at.error(format!(
+                "zip_longest cannot wrap {} in an Option; map to an owned item first",
+                plan.item.ty
+            )));
+        }
         let pending = self.pipeline_pull_option(plan, at)?;
         let ended = self.slot(Ty::Bool, at)?;
         ops.extend([Op::PushBool(false), Op::StoreLocal(ended)]);
@@ -1371,7 +1431,7 @@ impl Lower<'_> {
         outer.owned &= !self.callback_borrows(&callback);
         let active = self.slot(Ty::Bool, at)?;
         ops.extend([Op::PushBool(false), Op::StoreLocal(active)]);
-        let items = self.pipeline_arguments(&outer, false, at);
+        let items = self.pipeline_arguments(&outer, at);
         let not_a_source = || {
             argument.at.error(
                 "flat_map callbacks must return an owned list, set, dict, str, bytes, range, or generator",
@@ -1963,7 +2023,7 @@ impl Lower<'_> {
         let start = self.locals.len();
         let saved = self.names.clone();
         let plan = self.pipeline_source(base, ops)?;
-        let items = self.pipeline_arguments(&plan, false, &base.at);
+        let items = self.pipeline_arguments(&plan, &base.at);
         let mut body = plan.iteration.body.clone();
         let output = match (name, args) {
             ("fold", [initial, callback]) => {
@@ -2124,9 +2184,7 @@ impl Lower<'_> {
             }
             ("any" | "all" | "find", [callback]) => {
                 let callback = self.pipeline_callback(callback, ops)?;
-                let predicate_items = self.pipeline_arguments(&plan, true, &base.at);
-                let actual = self.pipeline_call(&callback, &predicate_items, &mut body)?;
-                self.same(actual, Some(Ty::Bool), callback.at())?;
+                body.extend(self.pipeline_predicate(&plan, &callback, &base.at)?);
                 if name == "find" {
                     let copied = copied_item(&plan);
                     if copied.is_none()
@@ -2314,7 +2372,7 @@ impl Lower<'_> {
             )));
         }
         let [item] = self
-            .pipeline_arguments(&plan, false, &base.at)
+            .pipeline_arguments(&plan, &base.at)
             .try_into()
             .unwrap_or_else(|_| unreachable!());
         let value = if matches!(plan.item.ty, Ty::Ref(..)) {

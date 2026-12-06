@@ -303,8 +303,10 @@ impl Lower<'_> {
                     mutable: false,
                 },
             );
-            if let Ty::Ref(_, mutable) = ty {
-                let loan = self.new_loan(slot, *mutable, None, ops);
+            if references::lends(ty) {
+                // Call arguments keep the caller's loans live through the body.
+                // A forwarded parameter borrows from its local callback slot.
+                let loan = self.new_loan(slot, ty.carries_mutable_loan(), None, ops);
                 self.reference_locals.insert(slot, loan);
             }
         }

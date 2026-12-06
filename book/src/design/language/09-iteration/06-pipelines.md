@@ -406,7 +406,7 @@ Free `enumerate(source[, start])`, `zip(left, right)`, and
 `dictionary.items()` are iteration sources. Wrap them in `iter(...)` to start
 a chain; for example, `iter(dictionary.items()).filter(keep).count()`.
 A pair item spreads into two callback parameters: `map` and `for_each` receive
-the components themselves; predicates receive shared references to both.
+the components themselves. Predicates borrow each component for the call.
 `fold` and `try_fold` take `(accumulator, left, right)`, and `reduce` takes
 `(accumulator_pair, left, right)`. The accumulator is always one value, even
 when it is a tuple. Only the item's top level spreads. Owned nested pairs are
@@ -424,7 +424,13 @@ input paired with an infinite one keeps yielding until the consumer stops.
 For item types `A` and `B`, the pair components have types `Option[A]` and
 `Option[B]`. Borrowed items keep their references inside the options. Use
 two loop bindings to consume those options locally, or map to owned values
-before storing a pair. The adapter needs no intermediate collection. See
+before storing a pair. Each item must be a valid payload for `Some`.
+
+For an owned item `T`, a predicate takes `&Option[T]`. For an item of type
+`&T` or `&mut T`, it takes `Option[&T]`. After a filter accepts the row, the
+consumer gets the original option, including its write access for `&mut T`.
+A move-only option carrying a loan can be consumed with `map` or a loop.
+The adapter needs no intermediate collection. See
 [pairing lists of different lengths](../../../tutorial/05-iteration/pipeline-sources.md#pair-lists-of-different-lengths).
 
 `chain(other)` accepts any pipeline source, including another pipeline. Both

@@ -163,7 +163,7 @@ impl Lower<'_> {
             )));
         }
         let [item] = self
-            .pipeline_arguments(&plan, false, at)
+            .pipeline_arguments(&plan, at)
             .try_into()
             .unwrap_or_else(|_| unreachable!("single sum item"));
         let field = storage(&ty, self.aliases).ok_or_else(|| {
