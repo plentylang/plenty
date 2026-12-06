@@ -1,0 +1,47 @@
+import std.test
+import std.bytes
+import std.tls
+from std.tls import ClientConfig, Session
+
+# Exchange complete TLS flights in memory. An iteration bound makes a stalled
+# handshake or stalled record feed a test failure on the worker.
+def flight(source: &mut Session, target: &mut Session) -> bool:
+    mut buffer = std.bytes.with_capacity(16384).unwrap()
+    buffer.resize(16384, 0u8).unwrap()
+    for _ in range(32):
+        if not source.wants_write():
+            return True
+        size = source.take(&mut buffer, 0, 16384).unwrap()
+        if size == 0:
+            return False
+        if target.feed(&buffer[:size]).unwrap() != size:
+            return False
+    False
+
+def verify(accepted: Session, roots: &ClientConfig) -> bool:
+    mut server = accepted
+    mut client = std.tls.client_session(roots, "localhost").unwrap()
+    for _ in range(16):
+        if not client.handshaking() and not server.handshaking():
+            break
+        if not flight(&mut client, &mut server) or not flight(&mut server, &mut client):
+            return False
+    if client.handshaking() or server.handshaking():
+        return False
+    if client.write(b"x").unwrap() != 1 or not flight(&mut client, &mut server):
+        return False
+    mut plain = std.bytes.with_capacity(1).unwrap()
+    plain.resize(1, 0u8).unwrap()
+    server.read(&mut plain, 0, 1).unwrap() == Some(1) and plain[0] == 120u8
+
+def main() -> ():
+    ca = read_text("tests/fixtures/tls/ca.pem").unwrap()
+    cert = read_text("tests/fixtures/tls/leaf.pem").unwrap()
+    key = read_text("tests/fixtures/tls/leaf.key").unwrap()
+    client = std.tls.client_config(&std.tls.roots_from_pem(&ca).unwrap()).unwrap()
+    server = std.tls.server_config(&cert, &key).unwrap()
+    session = std.tls.server_session(&server).unwrap()
+    drop(server)
+    with spawn(verify, session, &client).unwrap() as worker:
+        std.test.check(worker.join(), "verified handshake and application byte").unwrap()
+    print("worker verified TLS handshake and application byte").unwrap()

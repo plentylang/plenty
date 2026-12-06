@@ -1,0 +1,64 @@
+import std.bytes
+import std.test
+from std.actor import Address, Context, Exit, Mail, TrapKind, StageCounter, stage
+from std.net import TcpListener, TcpStream, connect, listen, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, seconds, monotonic_now
+
+pub enum Node:
+    Listener(TcpListener, StageCounter)
+    Child(TcpStream)
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Listener(_, _):
+                drop(ctx.spawn_isolated(0, 65536).unwrap())
+            case Node.Child(_):
+                absent: Option[i64] = Nothing
+                drop(absent.unwrap())
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        match self:
+            case Node.Listener(socket, _):
+                stream = socket.accept_now().unwrap()
+                if tag == 0:
+                    absent: Option[i64] = Nothing
+                    drop(absent.unwrap())
+                Ok(Some(Node.Child(stream)))
+            case Node.Child(_):
+                Ok(Nothing)
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Down(_, tag, Exit.Trapped(TrapKind.Unwrap)):
+                match self:
+                    case Node.Listener(_, counter):
+                        ctx.increment(*counter)
+                    case _:
+                        pass
+                if tag == 0:
+                    drop(ctx.spawn_isolated(1, 65536).unwrap())
+                else:
+                    ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+def main() -> ():
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    listener = listen(&loopback_v4(0u16), 2).unwrap()
+    address = listener.local_address().unwrap()
+    mut first = connect(&address, &deadline, &cancel).unwrap()
+    mut second = connect(&address, &deadline, &cancel).unwrap()
+    mut stage_value = stage[Node, i64, AllocError](3, 2, 1).unwrap()
+    downs = stage_value.add_counter().unwrap()
+    stage_value.start(Node.Listener(listener, downs), 65536).unwrap()
+    stage_value.run(&deadline, &cancel).unwrap()
+    std.test.check(stage_value.counter_value(downs) == Some(2u64), "both contained exits").unwrap()
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    std.test.check(first.read_before(&mut byte, 0, 1, &deadline, &cancel).unwrap() == 0, "hook abort closed stream").unwrap()
+    std.test.check(second.read_before(&mut byte, 0, 1, &deadline, &cancel).unwrap() == 0, "child trap closed stream").unwrap()
+    print("two isolated traps, two Down notifications, two peer EOFs").unwrap()
