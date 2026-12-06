@@ -764,6 +764,7 @@
     - [An HTTP server on supervised actors](proposals/actor-http-server.md)
     - [Actor budgets and retained stacks](proposals/actor-budget-scheduling.md)
         - [Actor stack-switching probe evidence](proposals/actor-budget-scheduling/evidence.md)
+    - [Checking blocking operations in actor callbacks](proposals/actor-blocking-effects.md)
     - [Blocking work for actors](proposals/actor-blocking-work.md)
         - [Ownership, cancellation and failure](proposals/actor-blocking-work/ownership.md)
         - [Runtime integration and qualification](proposals/actor-blocking-work/runtime.md)
