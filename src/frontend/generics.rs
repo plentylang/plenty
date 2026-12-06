@@ -1853,6 +1853,7 @@ impl Lower<'_> {
         // lender's own loans stay live across the call (issue #874).
         let mut hidden = (Vec::new(), Vec::new());
         let mut lent_loans = Vec::new();
+        let mut frames = Vec::new();
         let mut lent = false;
         for (index, (arg, (_, pattern))) in args.iter().zip(&template.inputs).enumerate() {
             if let Some(declared) = lent_pattern(pattern)
@@ -1990,6 +1991,8 @@ impl Lower<'_> {
                 } else if references::item_lender(&ty) {
                     // Possibly the origin of a returned reference (issue #921).
                     loans.extend(self.item_lender_argument(arg, &ty, ops)?);
+                } else if ty.lends_frame() {
+                    frames.extend(self.frame_argument(arg, ops));
                 }
                 ty
             };
@@ -2090,7 +2093,12 @@ impl Lower<'_> {
         self.record_direct_call(&callee, at, &loans, ops);
         self.passes(start, &sig.inputs, sig.outputs.first(), ops);
         self.push_call(Op::Call(callee.clone()), &sig.inputs, &loans, at, ops)?;
+        // A generic generator can keep the borrowed inputs of a generator
+        // parameter, just as a concrete generator consumer can.
+        let arguments_end = loans.len();
+        loans.extend(frames);
         self.call_reference_result(&callee, &sig, &loans, at, ops)?;
+        lent_loans.extend(loans.drain(arguments_end..));
         Self::end_reads(loans, ops);
         ops.extend(lent_loans.into_iter().map(Op::UseLoan));
         Ok(sig.outputs.first().cloned())

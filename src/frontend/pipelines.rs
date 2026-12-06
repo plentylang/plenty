@@ -246,6 +246,9 @@ impl Lower<'_> {
                 self.is_generator_source(yes) && self.is_generator_source(no)
             }
             Expression::Method(base, name, args, _) => {
+                if matches!(name.as_str(), "merge" | "merge_unordered") && self.has_par(base) {
+                    return true;
+                }
                 if name == "generator" && self.is_pipeline(base) {
                     return true;
                 }

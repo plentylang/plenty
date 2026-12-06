@@ -655,6 +655,9 @@ components. Collect owned pairs into an expected `dict[K, V]` with `collect()`. 
 second source of the same item type; `flat_map(f)` emits the items of the owned
 source `f` returns for each item. `filter_value(v)` keeps items equal to `v`
 (`True` by default) without a callback; borrowed items accept `v` or `&v`.
+After `.par(&pool).map(f)`, use `.merge()` for an input-ordered stream or
+`.merge_unordered()` for ready batches. Both yield fallible items to the
+serial consumer. See [streaming worker results](../language/09-iteration/06-pipelines.md#streaming-worker-results).
 
 ```plenty
 def add_square(total: i64, value: i64) -> Result[i64, OverflowError[i64]]:

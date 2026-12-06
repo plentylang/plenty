@@ -1,9 +1,10 @@
 # Run a pipeline on a pool
 
-`.par(&pool)` runs the rest of a [pipeline](../05-iteration/parallel-pipelines.md) on a
-pool's workers. Steps after it must be `map`, `filter` or `filter_value`, and the pipeline must
-end in a terminal that combines the chunks: `collect`, `try_collect`, `count`,
-`any`, `all`, `sum`, `min`, `max` or `reduce`.
+`.par(&pool)` runs a [pipeline](../05-iteration/parallel-pipelines.md)'s `map`,
+`filter` and `filter_value` steps on pool workers. Finish with `collect`,
+`try_collect`, `count`, `any`, `all`, `sum`, `min`, `max` or `reduce` to combine
+chunks, or [merge their results](../05-iteration/parallel-pipelines.md#write-results-as-they-arrive)
+to continue iteration on the calling thread.
 
 ```plenty
 def score(n: i64) -> i64:
