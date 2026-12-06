@@ -1206,8 +1206,11 @@ impl Parser {
         }
         if self.peek().is("while") {
             let at = self.take();
-            let condition = self.expr(0)?;
-            let body = self.suite()?;
+            let (condition, body) = if self.peek().is("case") {
+                self.while_case(&at)?
+            } else {
+                (self.expr(0)?, self.suite()?)
+            };
             if self.peek().is("else") {
                 return Err(self.peek().error("loop else is not supported"));
             }

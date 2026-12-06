@@ -12,12 +12,8 @@ def main() -> Result[(), AllocError | IoError]:
     queue.append((0, 1))?
     queue.appendleft((-1, 0))?
     print(len(queue))?
-    while not queue.is_empty():
-        match queue.popleft():
-            case Some(value):
-                print(value)?
-            case Nothing:
-                break
+    while case Some(value) = queue.popleft():
+        print(value)?
     print(queue.pop())?
     Ok(())
 ```
@@ -28,6 +24,10 @@ def main() -> Result[(), AllocError | IoError]:
 (0, 1)
 Option[tuple[i64, i64]].Nothing
 ```
+
+Each test removes one item from the front. `Some(value)` makes that item
+available inside the loop, and `Nothing` ends it. The body can append more
+items to visit. See [looping while a pattern matches](../../design/language/04-expressions/loops.md#looping-while-a-pattern-matches).
 
 `len(queue)` borrows the queue and calls its shared `len` method, so the
 queue remains available for removal. The same spelling works for built-in

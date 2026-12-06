@@ -188,8 +188,7 @@ pub def valid(tree: &Trie) -> Result[bool, AllocError]:
     mut work = [0]?
     seen[0] = True
     mut count = 0
-    while len(work) > 0:
-        id = work.pop().unwrap()
+    while case Some(id) = work.pop():
         if tree.nodes[id].next_free != -1:
             return Ok(False)
         if tree.nodes[id].word.is_some():

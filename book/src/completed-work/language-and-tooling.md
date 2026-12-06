@@ -1635,6 +1635,10 @@ Outstanding conveniences stay **B14/B71** in the [backlog](../backlog.md).
 
 ## B16: Values and syntax
 
+[`while case pattern = expression:`](../design/language/04-expressions/loops.md#looping-while-a-pattern-matches)
+binds a matching value for one iteration and exits on a mismatch. A queue
+consumer can pop and process an item in the same test.
+
 Unit `()` is an ordinary value type (issue #870): it binds, passes as a
 direct or generic parameter, instantiates user generic data, classes,
 protocols, closures and function values, and is stored in fields, tuples,

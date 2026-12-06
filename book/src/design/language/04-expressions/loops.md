@@ -14,6 +14,32 @@ Declarations inside a loop body do not establish values outside it. Assignments
 to existing mutable locals persist. A loop may run zero times and cannot alone
 prove that an initializer sets every field.
 
+## Looping while a pattern matches
+
+`while case pattern = expression:` evaluates the expression once before each
+iteration. If the value matches, the body runs with the pattern's bindings in
+scope. A mismatch ends the loop, including on the first test. `continue`
+returns to the test and evaluates the expression again. The pattern uses the
+same binding and ownership rules as a [match arm](matching.md).
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    mut pending = ["root"]?
+    while case Some(node) = pending.pop():
+        print(node)?
+        if node == "root":
+            pending.append("leaf")?
+    Ok(())
+```
+
+```output
+root
+leaf
+```
+
+Here `pop()` transfers ownership of each item, so the body can append to
+`pending`. When the final call returns `Nothing`, the body is skipped.
+
 ## Loops that never finish
 
 A `while` loop diverges when both hold:

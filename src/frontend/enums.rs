@@ -35,6 +35,7 @@ impl EnumDecl {
 }
 #[derive(Clone)]
 pub(super) struct Case {
+    pub(super) implicit_loop_exit: bool,
     pub(super) at: Token,
     pub(super) pattern: patterns::Pat,
     pub(super) body: Vec<Stmt>,
@@ -159,6 +160,44 @@ impl Parser {
         })
     }
 
+    /// Reuse match's ownership and cleanup rules on each trip through the loop.
+    pub(super) fn while_case(&mut self, at: &Token) -> Result<(Expr, Vec<Stmt>)> {
+        let case = self.take();
+        let pattern = self.pattern(0)?;
+        self.expect("=")?;
+        let value = self.expr(0)?;
+        let cases = vec![
+            Case {
+                at: case.clone(),
+                pattern,
+                body: self.suite()?,
+                implicit_loop_exit: false,
+            },
+            Case {
+                at: at.clone(),
+                pattern: patterns::Pat {
+                    at: at.clone(),
+                    kind: patterns::PatKind::Wildcard,
+                },
+                body: vec![Stmt {
+                    at: at.clone(),
+                    kind: Statement::Break,
+                }],
+                implicit_loop_exit: true,
+            },
+        ];
+        Ok((
+            Expr {
+                at: at.clone(),
+                kind: Expression::Bool(true),
+            },
+            vec![Stmt {
+                at: case,
+                kind: Statement::Match { value, cases },
+            }],
+        ))
+    }
+
     /// `match value:` and its cases, as a statement or as a statement's value.
     pub(super) fn match_block(&mut self) -> Result<(Token, Expr, Vec<Case>)> {
         let at = self.take();
@@ -174,7 +213,12 @@ impl Parser {
                 return Err(self.peek().error("case guards are not supported; match the member and test its payload inside the arm"));
             }
             let body = self.suite()?;
-            cases.push(Case { at, pattern, body });
+            cases.push(Case {
+                at,
+                pattern,
+                body,
+                implicit_loop_exit: false,
+            });
         }
         self.kind(Kind::Dedent, "the end of the match cases")?;
         if cases.is_empty() {

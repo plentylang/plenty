@@ -2041,6 +2041,9 @@ impl Lower<'_> {
                 }
                 continue;
             }
+            if case.implicit_loop_exit {
+                continue;
+            }
             let duplicate = span.len() == 1
                 && rows[span.start].plain_variant().is_some_and(|tag| {
                     rows[..span.start]

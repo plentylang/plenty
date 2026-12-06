@@ -1658,6 +1658,7 @@ impl Lower<'_> {
             Some(error) => {
                 let (payload, failure) = ("$forwarded_ok", "$forwarded_err");
                 let case = |variant: &str, binding: &str, body: Expr| enums::Case {
+                    implicit_loop_exit: false,
                     at: at.clone(),
                     pattern: patterns::Pat {
                         at: at.clone(),
