@@ -160,6 +160,7 @@ pub class Family:
 
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[Family], list[i64]]:
         hooks.constructor_thread()
+        ctx.stop()
         words = copy(&self.data).unwrap()
         if child.key() != ctx.address().key() or ctx.heap_used() <= 0:
             return Err([0].unwrap())

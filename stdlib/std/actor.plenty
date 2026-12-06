@@ -1002,6 +1002,9 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
     result = __actor_bound(heap, run_spawn, &mut pending.root.operations, operations, &parent.node, tag, actor, ctx)
     match result:
         case Ok(Ok(Some(node))):
+            # Context.stop in a synchronous construction hook has no effect
+            # on the child's first turn.
+            pending.root.operations.stopping = False
             pending.root.node = Some(node)
             if publish_child(pending):
                 return ChildBuild[N, M, E].Published
