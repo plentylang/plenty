@@ -3,6 +3,44 @@ mod support;
 use rstest::rstest;
 
 #[test]
+fn insert_reports_first_discovery_for_hash_and_finite_sets() {
+    native(
+        r#"
+enum Light:
+    Red
+    Green
+mut names = set[str]().unwrap()
+name = ("neigh" + "bor").unwrap()
+print(names.insert(name).unwrap(), names.insert("neighbor").unwrap(), name).unwrap()
+names.add("other").unwrap()
+print(names.insert("other").unwrap(), len(names)).unwrap()
+mut lights = set[Light]().unwrap()
+print(lights.insert(Light.Red).unwrap(), lights.insert(Light.Green).unwrap(), lights.insert(Light.Red).unwrap()).unwrap()
+"#,
+        "True False neighbor\nFalse 2\nTrue True False",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn insert_duplicate_needs_no_growth_and_failed_growth_keeps_the_set() {
+    native(
+        r#"
+mut seen = set[str]().unwrap()
+print("__test_fail_allocations_after_0__").unwrap()
+failed = seen.insert("absent").is_err()
+print("__test_restore_allocations__").unwrap()
+seen.add("present").unwrap()
+print("__test_fail_allocations_after_0__").unwrap()
+duplicate = seen.insert("present").unwrap()
+print("__test_restore_allocations__").unwrap()
+print(failed, duplicate, len(seen), "absent" in seen).unwrap()
+"#,
+        "True False 1 False",
+    );
+}
+
+#[test]
 fn difference_update_borrows_inputs_and_preserves_storage() {
     native(
         r#"

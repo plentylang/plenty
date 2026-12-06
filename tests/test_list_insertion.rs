@@ -196,7 +196,7 @@ def main() -> Result[(), AllocError | IoError]:
 )]
 #[case(
     "mut items = {1}.unwrap()\nitems.insert(0, 0).unwrap()",
-    "unsupported method `insert`"
+    "insert requires 1 argument"
 )]
 #[case(
     "mut items = [1].unwrap()\nloan = &items\nitems.insert(0, 0).unwrap()\nprint(loan).unwrap()",

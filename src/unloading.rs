@@ -274,6 +274,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | Clist(_)
         | TryReserve(_)
         | TryInsert(_)
+        | SetTryInsert(_)
         | ListTryInsert(_)
         | TryExtend(_)
         | DictTryUpdate(_)

@@ -33,4 +33,22 @@ Use `set[str]()?` for a typed empty set, or provide an annotation as above.
 A display such as `{"Ada", "Grace"}?` builds a set directly. `{}` is an
 empty dictionary. Sets have no promised iteration order.
 
+When work should happen only on the first visit, use `insert`. Here two
+paths lead to the same light, so the search schedules it once:
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    mut visited = set[str]()?
+    mut pending = list[str]()?
+    for light in ["porch", "hall", "porch"]?:
+        if visited.insert(light)?:
+            pending.append(light)?
+    print(pending)?
+    Ok(())
+```
+
+```output
+["porch", "hall"]
+```
+
 Dictionary and set equality compare contents independently of order.

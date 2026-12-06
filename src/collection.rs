@@ -310,6 +310,7 @@ pub enum CollectionOp {
     /// Exclusive list, index, owned element -> Result[(), AllocError]. An
     /// index outside `-len..=len` traps (issue #798).
     ListTryInsert(Ty),
+    SetTryInsert(Ty),
     TryExtend(Ty),     // exclusive list + consumed list -> Result[(), AllocError]
     DictTryUpdate(Ty), // exclusive dictionary + consumed dictionary
     SetTryUpdate(Ty),  // exclusive set + consumed set
@@ -1044,6 +1045,10 @@ impl CollectionOp {
                 }
                 (args, crate::sum::allocation_result())
             }
+            SetTryInsert(t) => (
+                vec![t.clone(), t.element().expect("set member")],
+                crate::sum::result(Ty::Bool, crate::sum::alloc_error()),
+            ),
             ListTryInsert(t) => (
                 vec![t.clone(), Ty::I64, t.element().expect("list element")],
                 crate::sum::allocation_result(),
@@ -1307,6 +1312,7 @@ impl CollectionOp {
         matches!(
             self,
             Self::TryReserve(_)
+                | Self::SetTryInsert(_)
                 | Self::TryInsert(_)
                 | Self::ListTryInsert(_)
                 | Self::TryExtend(_)
@@ -1491,6 +1497,7 @@ impl CollectionOp {
             Self::TryNew(_) => 32,
             Self::TryReserve(_) => 28,
             Self::TryInsert(_) => 29,
+            Self::SetTryInsert(_) => opcode::SET_INSERT,
             Self::ListTryInsert(_) => opcode::LIST_INSERT,
             Self::TryExtend(_) => 59,
             Self::DictTryUpdate(_) => 60,

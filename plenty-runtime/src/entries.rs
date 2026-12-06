@@ -809,24 +809,26 @@ impl Entries {
         self.data.len += self.stride;
     }
 
+    /// Insert into finite-domain storage, returning whether the occupied bit changed.
+    pub unsafe fn insert_bit(&mut self, key: u128) -> Option<bool> {
+        let words: &mut [u64] = match &mut self.order {
+            RowOrder::Bits64(word) => std::slice::from_mut(word),
+            RowOrder::Bits128(words) => words,
+            RowOrder::Bits256(words) => words,
+            _ => return None,
+        };
+        let index = unsafe { enum_bits::index(self.key, key) };
+        let word = &mut words[index / 64];
+        let mask = 1 << (index % 64);
+        let new = *word & mask == 0;
+        *word |= mask;
+        Some(new)
+    }
+
     /// Reservation belongs to the surrounding transactional operation.
     pub unsafe fn push(&mut self, entry: Entry) {
-        match &mut self.order {
-            RowOrder::Bits64(word) => {
-                *word |= 1 << unsafe { enum_bits::index(self.key, entry.key) };
-                return;
-            }
-            RowOrder::Bits128(words) => {
-                let index = unsafe { enum_bits::index(self.key, entry.key) };
-                words[index / 64] |= 1 << (index % 64);
-                return;
-            }
-            RowOrder::Bits256(words) => {
-                let index = unsafe { enum_bits::index(self.key, entry.key) };
-                words[index / 64] |= 1 << (index % 64);
-                return;
-            }
-            _ => {}
+        if unsafe { self.insert_bit(entry.key) }.is_some() {
+            return;
         }
         if self.order.is_none() && self.value.is_none() {
             let key = self.key;
