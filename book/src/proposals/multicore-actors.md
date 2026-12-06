@@ -14,6 +14,8 @@ Three recent changes determine the design:
 
 Copies address data ownership at the message boundary. Other boundaries need explicit rules. A spawn hook **borrows the parent while allocating in the child's heap**. Stage observation currently lends a reference to an idle node. A timer, reply, watch and actor exit can all race on different CPUs. The [runtime design](multicore-actors/runtime.md) specifies how these operations take effect.
 
+The [two implementation spikes](multicore-actors/evidence.md) narrow the first prototype. A failed send must revalidate the destination even when its copy reports an allocation error. For HTTP, try transferring the provisional child heap once at the existing spawn-hook boundary: an ordinary worker accepted ownership of both an accepted socket and, in a separate probe, an initialized server TLS session. The actor-specific test still has to demonstrate safe retirement on the destination worker.
+
 ## Public interface and compatibility
 
 Add an opt-in constructor and a distinct owning type in `std.actor`. Proposed spelling:

@@ -773,6 +773,7 @@
     - [Checking blocking operations in actor callbacks](proposals/actor-blocking-effects.md)
     - [Multicore actors](proposals/multicore-actors.md)
         - [Worker ownership and delivery](proposals/multicore-actors/runtime.md)
+        - [Delivery and child construction experiments](proposals/multicore-actors/evidence.md)
         - [Multicore actor qualification](proposals/multicore-actors/qualification.md)
     - [Blocking work for actors](proposals/actor-blocking-work.md)
         - [Ownership, cancellation and failure](proposals/actor-blocking-work/ownership.md)
