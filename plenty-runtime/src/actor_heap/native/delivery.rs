@@ -36,6 +36,7 @@ unsafe fn release(index: usize, pointer: *mut u8, layout: Layout) {
 
 pub(super) struct Lifetime {
     wake_fd: i32,
+    handed_off: bool,
     generation: i64,
     pub(super) open: bool,
     pub(super) pins: usize,
@@ -48,6 +49,7 @@ impl Lifetime {
             // Read only with a pin, after publish installs the descriptor.
             // Keep the process-wide heap slot table in zero-filled BSS.
             wake_fd: 0,
+            handed_off: false,
             generation: 0,
             open: false,
             pins: 0,
@@ -103,11 +105,43 @@ pub(super) fn publish(heap: i64) -> i64 {
         return -1;
     };
     life.wake_fd = fd;
+    life.handed_off = false;
     life.generation += 1;
     life.open = true;
     slot.shared
         .store(std::ptr::from_ref(&ALLOCATOR).cast_mut(), Ordering::Relaxed);
     life.generation * MAX_HEAPS as i64 + heap
+}
+
+#[cfg(target_env = "gnu")]
+pub(in crate::actor_heap) fn handoff(key: i64, worker: i64, wake: i64, selector: i64) -> i64 {
+    if key < MAX_HEAPS as i64
+        || worker <= 0
+        || !WORKER.with(Cell::get)
+        || !allocator_registration_allowed()
+        || active()
+    {
+        return -1;
+    }
+    let (Ok(fd), Ok(selector)) = (i32::try_from(wake), i32::try_from(selector)) else {
+        return -1;
+    };
+    let index = (key % MAX_HEAPS as i64) as usize;
+    if fd < 0 || selector < 0 || !owns(index) {
+        return -1;
+    }
+    let slot = &SLOTS[index];
+    let mut life = slot.delivery.lock().unwrap();
+    if !life.open || life.handed_off || life.generation != key / MAX_HEAPS as i64 {
+        return -1;
+    }
+    if !activation::bind_home(index as i64, selector) {
+        return -1;
+    }
+    life.handed_off = true;
+    life.wake_fd = fd;
+    slot.owner.store(worker as usize, Ordering::Release);
+    0
 }
 
 pub(super) fn begin(key: i64) -> i64 {
@@ -253,26 +287,90 @@ mod tests {
         unreachable!()
     }
 
-    #[test]
-    fn retired_copy_rolls_back_after_contained_trap() {
+    fn in_probe_process() -> bool {
         // The global router fixes the serial controller for the process.
-        // Isolate this lifecycle from unrelated runtime unit tests.
         const CHILD: &str = "PLENTY_PINNED_DELIVERY_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--nocapture",
-                    "--exact",
-                    std::thread::current().name().unwrap(),
-                ])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
+        if std::env::var_os(CHILD).is_some() {
+            unsafe { libc::alarm(20) };
+            return true;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--nocapture",
+                "--exact",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        false
+    }
+
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn last_construction_pin_wakes_the_new_owner_after_the_constructor_exits() {
+        if !in_probe_process() {
             return;
         }
-        // A broken barrier must fail the child within a bounded time.
-        unsafe { libc::alarm(20) };
+        assert_eq!(prepare(), 0);
+        let (offer, offered) = std::sync::mpsc::channel();
+        let (assign, assigned) = std::sync::mpsc::channel();
+        let (endpoint, registered) = std::sync::mpsc::channel();
+        let (deliver, delivered) = std::sync::mpsc::channel();
+        let (retire, retiring) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let constructor = scope.spawn(move || {
+                WORKER.with(|worker| worker.set(true));
+                let heap = create(8192);
+                assert!(activation::admit(heap, 128, 64, -1, 0));
+                let key = publish(heap);
+                offer.send(key).unwrap();
+                let (home, fd, selector) = assigned.recv().unwrap();
+                assert_eq!(handoff(key + MAX_HEAPS as i64, home, fd, selector), -1);
+                assert_eq!(handoff(key, home, fd, selector), 0);
+                assert_eq!(discard(heap), -1);
+            });
+            let home = scope.spawn(move || {
+                WORKER.with(|worker| worker.set(true));
+                let fd = i64::from(worker::wake_fd().unwrap());
+                use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+                // SAFETY: epoll_create1 returns a fresh descriptor on success.
+                let ready = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+                assert!(ready >= 0);
+                let selector = unsafe { OwnedFd::from_raw_fd(ready) };
+                endpoint
+                    .send((token() as i64, fd, i64::from(selector.as_raw_fd())))
+                    .unwrap();
+                let key = delivered.recv().unwrap();
+                let heap = key % MAX_HEAPS as i64;
+                assert_eq!(
+                    handoff(key, token() as i64, fd, i64::from(selector.as_raw_fd())),
+                    -1
+                );
+                assert_eq!(worker::retire(heap), PINNED);
+                retire.send(()).unwrap();
+                assert_eq!(worker::wait(), 0);
+                assert_eq!(worker::reap(), 0);
+                assert!(live(heap).is_none());
+            });
+            let key = offered.recv().unwrap();
+            assert_eq!(begin(key), 0);
+            assign.send(registered.recv().unwrap()).unwrap();
+            constructor.join().unwrap(); // its eventfd is now closed
+            deliver.send(key).unwrap();
+            retiring.recv().unwrap();
+            end();
+            home.join().unwrap();
+        });
+        assert_eq!(operate(LIVE_COUNT, 0), 0);
+    }
+
+    #[test]
+    fn retired_copy_rolls_back_after_contained_trap() {
+        if !in_probe_process() {
+            return;
+        }
         let old = create(4096);
         let race = Race {
             key: publish(old),

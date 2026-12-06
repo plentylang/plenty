@@ -65,6 +65,7 @@ pub(crate) fn blocks(op: &Op) -> bool {
             | ThreadOp::StageAccess(..)
             | ThreadOp::EndStageAccess
             | ThreadOp::Admit
+            | ThreadOp::Handoff
             | ThreadOp::Forget(_)
             | ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)

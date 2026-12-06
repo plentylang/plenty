@@ -551,6 +551,7 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_operation(0)",
         "__actor_parallel_check(main)",
         "__actor_admit(1, 1, 1)",
+        "__actor_handoff(1, 1, 1, 1)",
         "__actor_frame_bytes(main)",
     ] {
         let name = call.split('(').next().unwrap();

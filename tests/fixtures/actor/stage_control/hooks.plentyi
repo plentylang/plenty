@@ -8,3 +8,9 @@ pub extern def fail_wake() -> () = "control_fail_wake"
 pub extern def fail_wait() -> () = "control_fail_wait"
 @thread_safe
 pub extern def arm_slice() -> () = "control_arm_slice"
+@thread_safe
+pub extern def constructor_thread() -> () = "control_constructor_thread"
+@thread_safe
+pub extern def child_drop(rollback: bool) -> () = "control_child_drop"
+@thread_safe
+pub extern def child_drops() -> i64 = "control_child_drops"

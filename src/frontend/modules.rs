@@ -66,7 +66,8 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         concat!(
             include_str!("../../stdlib/std/actor.plenty"),
             include_str!("../../tests/fixtures/actor/stage_control/private.plenty"),
-            include_str!("../../tests/fixtures/actor/stage_control/run_barrier.plenty")
+            include_str!("../../tests/fixtures/actor/stage_control/run_barrier.plenty"),
+            include_str!("../../tests/fixtures/actor/stage_control/child_handoff.plenty")
         ),
     ),
     #[cfg(not(test))]

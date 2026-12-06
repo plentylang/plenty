@@ -13,7 +13,7 @@
 //!   heap in one call, closing the files it still owned.
 //!
 //! A process-wide reservation holds 1,024 slots. Each live slot belongs to
-//! one thread until discard. The serial stage claims one controller thread;
+//! one execution owner at a time. The serial stage claims one controller thread;
 //! private scheduler workers may claim other slots after initialization.
 //! An owner can publish a heap for structural message copies. A producer
 //! pins that incarnation while it allocates or rolls back unpublished blocks.
@@ -71,6 +71,7 @@ const WORKER_RETIRE: i64 = 21;
 const WORKER_REAP: i64 = 22;
 const WORKER_FD: i64 = 23;
 const WORKER_SIGNAL: i64 = 24;
+const WORKER_TOKEN: i64 = 25;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -1131,6 +1132,9 @@ mod native {
         unsafe { plenty_actor_resume(resume, kind as u64) }
     }
 
+    #[cfg(target_env = "gnu")]
+    pub(super) use delivery::handoff;
+
     fn live(heap: i64) -> Option<usize> {
         let index = usize::try_from(heap).ok().filter(|&i| i < MAX_HEAPS)?;
         owns(index).then_some(index)
@@ -1355,6 +1359,8 @@ mod native {
             DELIVERY_BEGIN => delivery::begin(argument),
             DELIVERY_ROUTE => delivery::route(),
             DELIVERY_UNRESERVE => delivery::unreserve(argument),
+            WORKER_TOKEN if WORKER.with(Cell::get) => i64::try_from(token()).unwrap_or(-1),
+            WORKER_TOKEN => -1,
             WORKER_FD => worker::wake_fd().map_or_else(|code| -i64::from(code), i64::from),
             WORKER_SIGNAL => {
                 worker::signal(argument as i32);
@@ -1874,6 +1880,25 @@ pub extern "C" fn plenty_actor_admit_with_selector(
         return native::RESERVE_FAILED;
     }
     heap
+}
+
+/// The private scheduler holds the destination registration and directory locks
+/// through this call and node publication. The destination alone may then
+/// enter or retire the heap, including when a producer still holds a copy pin.
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_handoff(_key: i64, _worker: i64, _wake: i64, _selector: i64) -> i64 {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    return native::handoff(_key, _worker, _wake, _selector);
+    #[cfg(not(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    UNSUPPORTED
 }
 
 /// Heap operations for `std.actor`; see the constants above.

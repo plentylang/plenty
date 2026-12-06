@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -128,6 +128,53 @@ pub class Observed:
 def observed(peer: Address, sender: bool, calls: StageCounter) -> Observed:
     Observed(peer, sender, calls)
 
+pub class Family:
+    calls: StageCounter
+    data: list[i64]
+    child: bool
+    rollback: bool
+
+    def __del__(self) -> ():
+        if self.child:
+            hooks.child_drop(self.rollback)
+
+    pub def started(self: &mut Family, ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        if self.child:
+            if self.data[0] != 42 or ctx.heap_used() <= 0:
+                return Err([0].unwrap())
+            drop(ctx.increment(self.calls))
+        else:
+            self.data = [42].unwrap()
+            for i in range(32):
+                self.data.append(i).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Family, mail: Mail[i64, list[i64]], ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        match mail:
+            case Mail.Message(43):
+                drop(ctx.increment(self.calls))
+                ctx.stop()
+            case _:
+                return Err([0].unwrap())
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[Family], list[i64]]:
+        hooks.constructor_thread()
+        words = copy(&self.data).unwrap()
+        if child.key() != ctx.address().key() or ctx.heap_used() <= 0:
+            return Err([0].unwrap())
+        if tag == 1:
+            return Ok(Nothing)
+        if tag == 2:
+            return Err(words)
+        if tag == 3:
+            missing: Option[i64] = Nothing
+            drop(missing.unwrap())
+        Ok(Some(Family(self.calls, words, True, tag == 5)))
+
+def family(calls: StageCounter) -> Family:
+    Family(calls, [].unwrap(), False, False)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -138,3 +185,4 @@ def main() -> ():
     qualification_observation[Observed](observed, hooks.overlap)
     qualification_checkpoint_pause[Busy](paused_busy, hooks.overlap)
     qualification_last_retirement[Busy](busy, hooks.overlap)
+    qualification_construction[Family](family, hooks.overlap, hooks.arm, hooks.child_drops)

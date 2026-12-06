@@ -256,6 +256,15 @@ impl Lowerer<'_, '_> {
             ThreadOp::Dispatch(task, bindings, retained) => {
                 self.lower_run_in(task, Some((&bindings.worker, &bindings.stage, *retained)))?
             }
+            ThreadOp::Handoff => {
+                let (selector, _) = self.pop_typed(Ty::I64)?;
+                let (wake, _) = self.pop_typed(Ty::I64)?;
+                let (worker, _) = self.pop_typed(Ty::I64)?;
+                let (key, _) = self.pop_typed(Ty::I64)?;
+                let status =
+                    self.actor_native("plenty_actor_handoff", &[key, worker, wake, selector])?;
+                self.stack.push((status, Ty::I64));
+            }
             ThreadOp::Admit => {
                 let (key, _) = self.pop_typed(Ty::I64)?;
                 let (selector, _) = self.pop_typed(Ty::I64)?;

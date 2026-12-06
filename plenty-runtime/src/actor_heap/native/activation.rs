@@ -162,6 +162,20 @@ pub extern "C" fn plenty_actor_parked(heap: i64) -> i64 {
     i64::from(parked(heap))
 }
 
+pub(super) fn bind_home(heap: i64, selector: i32) -> bool {
+    let actor = record(heap);
+    // SAFETY: record returns only this worker's activation. A completed
+    // first turn retains its entry too. Hook-time selector groups cannot move.
+    let Some(actor) = (unsafe { actor.as_mut() }) else {
+        return false;
+    };
+    if actor.selector != -1 || actor.entry.is_some() || actor.watches.is_some() {
+        return false;
+    }
+    actor.selector = selector;
+    true
+}
+
 pub(super) fn parked(heap: i64) -> bool {
     let actor = record(heap);
     !actor.is_null() && unsafe { (*actor).parked }

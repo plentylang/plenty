@@ -5,13 +5,14 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[20];
+static struct launch { thread_entry entry; void *input; } launches[32];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
@@ -93,4 +94,19 @@ int __wrap_eventfd(unsigned initial, int flags) {
         return -1;
     }
     return __real_eventfd(initial, flags);
+}
+
+static _Thread_local int constructing_worker;
+static _Atomic unsigned child_drops;
+void control_constructor_thread(void) {
+    constructing_worker = 1;
+}
+
+void control_child_drop(uint8_t rollback) {
+    assert(constructing_worker == !!rollback);
+    atomic_fetch_add(&child_drops, 1);
+}
+
+int64_t control_child_drops(void) {
+    return atomic_exchange(&child_drops, 0);
 }

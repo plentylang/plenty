@@ -1,0 +1,86 @@
+
+# A controller supplies the two reservations. Force delivery into the child's
+# only mailbox slot before its parent is allowed to enter the synchronous hook.
+def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: RootReservation[N, i64, list[i64]], shared: ParallelOperations[i64], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], node: N, mode: i64, sync: Callable[[], ()]) -> bool:
+    key = lease.place.actor.key()
+    mut parent = PinnedWorker[N, i64, list[i64]](0, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    parent.admit(lease, node, 65536, 1, 2 if mode == 0 else 65536).unwrap()
+    (_, turn) = parent.step().unwrap()
+    mut incarnation = -1
+    with parent.shared.directory.lock() as slots:
+        incarnation = slots.key(parent.roots.get_ref(&key).unwrap().lease.place.actor)
+    # This activation has already entered or parked on its owner.
+    pinned = __actor_handoff(incarnation, __actor_heap(op_worker_token, 0), __actor_heap(op_worker_fd, 0), __ready_number(parent.selector.descriptor()).unwrap()) < 0
+    sync()
+    mut provisional = open_child(&transfers, child, 65536, 1, 65536).unwrap()
+    heap = provisional.root.heap
+    sync()
+    sync()
+    mut completed = turn == PinnedOutcome.Complete
+    if mode == 0:
+        if turn != PinnedOutcome.Suspended:
+            return False
+        match build_child(provisional, parent.roots.get_ref(&key).unwrap(), mode, &mut parent.shared):
+            case ChildBuild.Deferred(again):
+                provisional = again
+            case _:
+                return False
+        while not completed:
+            (_, next) = parent.step().unwrap()
+            completed = next == PinnedOutcome.Complete
+        sync()  # Home has observed an empty runnable queue.
+    outcome = build_child(provisional, parent.roots.get_ref(&key).unwrap(), mode, &mut parent.shared)
+    correct = match outcome:
+        case ChildBuild.Published:
+            mode != 5 and __actor_heap(op_used, heap) == -1
+        case ChildBuild.Withdrawn:
+            mode == 5 and __actor_heap(op_used, heap) == -1
+        case ChildBuild.Ended(Exit.Stopped):
+            mode == 1
+        case ChildBuild.Ended(Exit.Failed(reason)):
+            mode == 2 and reason[0] == 42
+        case ChildBuild.Ended(Exit.Trapped(TrapKind.Unwrap)):
+            mode == 3
+        case _:
+            False
+    sync()
+    correct and completed and pinned
+
+def construction_home[N](shared: ParallelOperations[i64], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], address: Address, mode: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> bool:
+    mut home = PinnedWorker[N, i64, list[i64]](1, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    registered = home.register_children(transfers)
+    sync()
+    sync()
+    sent = home.shared.send(address, 43).is_ok()
+    full = match home.shared.send(address, 44):
+        case Err(Undelivered.Full(44)):
+            True
+        case _:
+            False
+    mut quiet = False
+    with home.shared.directory.lock() as slots:
+        quiet = slots.take(1).is_none()
+    if mode == 5:
+        drop(home)
+        sync()
+        sync()
+        return registered and sent and full and quiet
+    sync()
+    if mode == 0:
+        arm()  # Stop between the empty check and poll until publication.
+        (_, first) = home.step().unwrap()
+        (_, last) = home.step().unwrap()
+        return registered and sent and full and quiet and first == PinnedOutcome.Complete and last == PinnedOutcome.Stopped
+    sync()
+    registered and sent and full and quiet
+
+pub def qualification_construction[N](make: Callable[[StageCounter], N], sync: Callable[[], ()], arm: Callable[[], ()], drops: Callable[[], i64]) -> ():
+    for mode in range(6):
+        mut control = parallel_control[N, i64, list[i64]](2, 2).unwrap()
+        calls = control.counters.add(0u64).unwrap()
+        lease = control.reserve().unwrap()
+        child = control.reserve().unwrap()
+        address = child.place.actor
+        with spawn(construction_parent, lease, child, control.worker_operations().unwrap(), control.children.share(), make(calls), mode, sync).unwrap() as a, spawn(construction_home, control.worker_operations().unwrap(), control.children.share(), address, mode, sync, arm).unwrap() as b:
+            print(a.join(), b.join()).unwrap()
+        print(control.counters.read(calls).unwrap(), heaps_live(), control.reserve().is_ok() and drops() == (1 if mode == 0 or mode >= 4 else 0)).unwrap()

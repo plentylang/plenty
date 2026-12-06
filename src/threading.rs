@@ -85,6 +85,8 @@ pub enum ThreadOp {
     EndStageAccess,
     /// Reserve an actor heap together with its concrete callback storage.
     Admit,
+    /// Publish an unentered activation to its registered home worker.
+    Handoff,
     /// std.actor: pop an owned value without releasing it; its actor heap is
     /// discarded as a whole.
     Forget(Ty),
@@ -214,6 +216,7 @@ fn check_with_exports(
                     | ThreadOp::StageAccess(..)
                     | ThreadOp::ParallelActor(_)
                     | ThreadOp::Admit
+                    | ThreadOp::Handoff
                     | ThreadOp::Forget(_)
             ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );

@@ -26,6 +26,7 @@ const op_worker_retire: i64 = 21
 const op_worker_reap: i64 = 22
 const op_worker_fd: i64 = 23
 const op_worker_signal: i64 = 24
+const op_worker_token: i64 = 25
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -617,6 +618,7 @@ class RemoteInbox[M]:
 # A running actor owns its turn until completion decides whether to requeue.
 @copy
 enum DispatchState:
+    Constructing
     Idle
     Queued
     Running
@@ -827,7 +829,7 @@ class RootReservation[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
     place: Placement
 
-    def open(self, worker: i64, heap: i64, capacity: NonNegative[i64]) -> Result[bool, AllocError]:
+    def open(self, worker: i64, heap: i64, capacity: NonNegative[i64], constructing: bool = False) -> Result[bool, AllocError]:
         items: list[Option[M]] = [Nothing for _ in range(capacity.get())]?
         index = slot_of(self.place.actor._key)
         with self.directory.lock() as slots:
@@ -838,7 +840,10 @@ class RootReservation[N, M, E]:
                 slots.placements.slots[index].published = False
                 return Ok(False)
             slots.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0))
-            drop(slots.ready.enqueue(worker, index))
+            if constructing:
+                slots.ready.links[index].state = DispatchState.Constructing
+            else:
+                drop(slots.ready.enqueue(worker, index))
         Ok(True)
 
     def pop(self) -> Option[M]:
@@ -929,6 +934,116 @@ class PinnedRoot[N, M, E]:
     def __del__(self: &mut PinnedRoot[N, M, E]) -> ():
         drop(self.close())
 
+def prepare_pinned[N, M, E](lease: RootReservation[N, M, E], node: Option[N], limit: i64, budget: i64, fd: i64) -> Result[PinnedRoot[N, M, E], StartError]:
+    key = lease.place.actor.key()
+    cells = match list[u64]():
+        case Ok(values):
+            values
+        case Err(_):
+            return Err(StartError.Mailbox)
+    local = WorkerOperations(StageCounters(0, cells), False)
+    heap = __actor_admit(limit, __actor_frame_bytes(run_turn[N, M, E]), budget, fd, i64((u64(generation_of(key)) << 20u64) | u64(slot_of(key))))
+    if heap < 0:
+        return Err(StartError.Heaps)
+    return Ok(PinnedRoot[N, M, E](lease, heap, node, True, local))
+
+@copy
+class ChildHome:
+    token: i64
+    wake: i64
+    selector: i64
+
+@copy
+enum ChildEndpoint:
+    Unregistered
+    Active(ChildHome)
+    Closed
+
+# One preallocated slot per stage address. Only the registered home can
+# remove a published node. Constructors retain rollback until publication.
+class ChildTransfers[N, M, E]:
+    homes: list[ChildEndpoint]
+    nodes: list[Option[PinnedRoot[N, M, E]]]
+
+class PendingChild[N, M, E]:
+    root: PinnedRoot[N, M, E]
+    transfers: Shared[Mutex[ChildTransfers[N, M, E]]]
+
+enum ChildBuild[N, M, E]:
+    Deferred(PendingChild[N, M, E])
+    Published
+    Withdrawn
+    Ended(Exit[E])
+
+# Taking the provisional child by value makes the hook and publication one
+# attempt. A parked parent keeps its node in its saved activation.
+def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M, E], tag: i64, operations: &mut ParallelOperations[M]) -> ChildBuild[N, M, E]:
+    if parent.fresh or parent.node.is_none():
+        return ChildBuild[N, M, E].Deferred(child)
+    mut pending = child
+    actor = pending.root.lease.place.actor
+    heap = pending.root.heap
+    ctx = Context[M, E](actor, heap, Nothing, Nothing, True)
+    result = __actor_bound(heap, run_spawn, &mut pending.root.operations, operations, &parent.node, tag, actor, ctx)
+    match result:
+        case Ok(Ok(Some(node))):
+            pending.root.node = Some(node)
+            if publish_child(pending):
+                return ChildBuild[N, M, E].Published
+            return ChildBuild[N, M, E].Withdrawn
+        case Ok(Ok(Nothing)):
+            return ChildBuild[N, M, E].Ended(Exit[E].Stopped)
+        case Ok(Err(reason)):
+            # The provisional heap is retired before this result escapes.
+            match copy_for_actor(&reason):
+                case Ok(owned):
+                    return ChildBuild[N, M, E].Ended(Exit[E].Failed(owned))
+                case Err(_):
+                    return ChildBuild[N, M, E].Ended(Exit[E].Trapped(TrapKind.Memory))
+        case Err(_):
+            return ChildBuild[N, M, E].Ended(Exit[E].Trapped(last_trap()))
+
+def open_child[N, M, E](transfers: &Shared[Mutex[ChildTransfers[N, M, E]]], lease: RootReservation[N, M, E], limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[PendingChild[N, M, E], StartError]:
+    home = lease.place.worker
+    with transfers.lock() as routes:
+        match routes.homes[home]:
+            case ChildEndpoint.Active(_):
+                pass
+            case _:
+                return Err(StartError.Heaps)
+    # Bind the selector only while publication holds its owner's registration.
+    root = prepare_pinned[N, M, E](lease, Nothing, limit, budget, -1)?
+    match root.lease.open(home, root.heap, capacity, True):
+        case Ok(True):
+            return Ok(PendingChild[N, M, E](root, transfers.share()))
+        case Err(_):
+            return Err(StartError.Mailbox)
+        case Ok(False):
+            return Err(StartError.Heaps)
+
+def publish_child[N, M, E](child: PendingChild[N, M, E]) -> bool:
+    if child.root.node.is_none():
+        return False
+    place = child.root.lease.place
+    index = slot_of(place.actor.key())
+    directory = child.root.lease.directory.share()
+    with child.transfers.lock() as routes:
+        match routes.homes[place.worker]:
+            case ChildEndpoint.Active(home):
+                if routes.nodes[index].is_some():
+                    return False
+                with directory.lock() as slots:
+                    key = slots.key(place.actor)
+                    if slots.ready.links[index].state != DispatchState.Constructing or __actor_handoff(key, home.token, home.wake, home.selector) != 0:
+                        return False
+                    routes.nodes[index] = Some(child.root)
+                    slots.ready.links[index].state = DispatchState.Idle
+                    drop(slots.ready.enqueue(place.worker, index))
+                    __actor_heap(op_worker_signal, home.wake)
+                    return True
+            case _:
+                return False
+
 # Only the home thread owns this table and enters a node. Directory tickets
 # identify roots by their full public address; admission precedes dispatch.
 class PinnedWorker[N, M, E]:
@@ -936,20 +1051,49 @@ class PinnedWorker[N, M, E]:
     shared: ParallelOperations[M]
     roots: dict[u64, PinnedRoot[N, M, E]]
     selector: Selector
+    children: Option[Shared[Mutex[ChildTransfers[N, M, E]]]]
+
+    def register_children(self: &mut PinnedWorker[N, M, E], transfers: Shared[Mutex[ChildTransfers[N, M, E]]]) -> bool:
+        token = __actor_heap(op_worker_token, 0)
+        wake = __actor_heap(op_worker_fd, 0)
+        if token < 0 or wake < 0 or self.children.is_some():
+            return False
+        with transfers.lock() as routes:
+            match routes.homes[self.home]:
+                case ChildEndpoint.Unregistered:
+                    routes.homes[self.home] = ChildEndpoint.Active(ChildHome(token, wake, __ready_number(self.selector.descriptor()).unwrap()))
+                case _:
+                    return False
+        self.children = Some(transfers)
+        True
+
+    def __del__(self: &mut PinnedWorker[N, M, E]) -> ():
+        match &self.children:
+            case Some(routes):
+                mut count = 0
+                with routes.lock() as state:
+                    # Workers live for the stage lifetime. Keep a tombstone
+                    # while draining and after exit to reject stale producers.
+                    state.homes[self.home] = ChildEndpoint.Closed
+                    count = len(state.nodes)
+                for index in range(count):
+                    mut old: Option[PinnedRoot[N, M, E]] = Nothing
+                    with routes.lock() as state:
+                        match &state.nodes[index]:
+                            case Some(root):
+                                if root.lease.place.worker == self.home:
+                                    old = replace(state.nodes[index], Nothing)
+                            case Nothing:
+                                pass
+                    drop(old)
+            case Nothing:
+                pass
 
     def admit(self: &mut PinnedWorker[N, M, E], lease: RootReservation[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[(), StartError]:
         key = lease.place.actor.key()
         fd = __ready_number(self.selector.descriptor()).unwrap()
-        cells = match list[u64]():
-            case Ok(values):
-                values
-            case Err(_):
-                return Err(StartError.Mailbox)
-        local = WorkerOperations(StageCounters(0, cells), False)
-        heap = __actor_admit(limit, __actor_frame_bytes(run_turn[N, M, E]), budget, fd, i64((u64(generation_of(key)) << 20u64) | u64(slot_of(key))))
-        if heap < 0:
-            return Err(StartError.Heaps)
-        root = PinnedRoot[N, M, E](lease, heap, Some(node), True, local)
+        root = prepare_pinned(lease, Some(node), limit, budget, fd)?
+        heap = root.heap
         if self.roots.insert(key, root).is_err():
             return Err(StartError.Mailbox)
         # Install all worker-local state before making the address deliverable.
@@ -966,12 +1110,29 @@ class PinnedWorker[N, M, E]:
 
     def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
         if len(self.roots) == 0:
-            return Nothing
+            with self.shared.directory.lock() as slots:
+                if slots.placements.loads[self.home] == 0:
+                    return Nothing
         ticket = self.shared.next_turn(self.home)?
         Some((ticket.actor, self.dispatch(ticket)))
 
     def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket) -> PinnedOutcome:
         key = ticket.actor.key()
+        if self.children.is_some() and key not in self.roots:
+            index = slot_of(key)
+            match &self.children:
+                case Some(routes):
+                    mut taken: Option[PinnedRoot[N, M, E]] = Nothing
+                    with routes.lock() as state:
+                        taken = replace(state.nodes[index], Nothing)
+                    mut child = taken.unwrap()
+                    outcome = child.turn(&mut self.shared, ticket)
+                    if outcome == PinnedOutcome.Complete or outcome == PinnedOutcome.Suspended:
+                        with routes.lock() as state:
+                            state.nodes[index] = Some(child)
+                    return outcome
+                case Nothing:
+                    pass
         root = self.roots.get_mut(&key).unwrap()
         outcome = root.turn(&mut self.shared, ticket)
         if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
@@ -1041,6 +1202,7 @@ class ParallelControl[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
     counters: AtomicCounters
     ports: list[RunPort]
+    children: Shared[Mutex[ChildTransfers[N, M, E]]]
 
     # Always collect all owners, including when a peer could not start.
     # This wait runs outside the directory lock and ignores caller cancellation.
@@ -1110,7 +1272,8 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
     barrier = RunBarrier(False, 0, Ok(()), [-1 for _ in range(workers)]?)
     shared = Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?, queues, barrier)))?
     ports = [run_port()? for _ in range(workers)]?
-    Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports))
+    children = Shared(Mutex(ChildTransfers[N, M, E]([ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?)))?
+    Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports, children))
 
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.

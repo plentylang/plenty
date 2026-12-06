@@ -356,6 +356,12 @@ fn check_thread(
                 return Err("invalid scoped thread cleanup".into());
             }
         }
+        ThreadOp::Handoff => {
+            if !(0..4).all(|_| stack.pop() == Some(Ty::I64)) {
+                return Err("invalid actor handoff arguments".into());
+            }
+            stack.push(Ty::I64);
+        }
         ThreadOp::Admit => {
             if !(0..5).all(|_| stack.pop() == Some(Ty::I64)) {
                 return Err("invalid actor admission arguments".into());

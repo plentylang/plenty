@@ -100,6 +100,7 @@ pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
             ThreadOp::Run(_)
             | ThreadOp::Dispatch(..)
             | ThreadOp::Admit
+            | ThreadOp::Handoff
             | ThreadOp::Forget(_)
             | ThreadOp::ParallelActor(_),
         ) => {
@@ -318,7 +319,9 @@ def main() -> ():
                 concat!(
                     "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n",
                     "0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\nTrue 0\n",
-                    "True 0\nTrue True True True 1 1\nTrue True True\nTrue 2 0\nTrue True True 1024 0\nTrue True True 0\n"
+                    "True 0\nTrue True True True 1 1\nTrue True True\nTrue 2 0\nTrue True True 1024 0\nTrue True True 0\n",
+                    "True True\n2 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
+                    "True True\n0 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n"
                 )
             );
         }

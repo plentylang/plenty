@@ -762,6 +762,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_bound"
                 | "__actor_frame_bytes"
                 | "__actor_admit"
+                | "__actor_handoff"
                 | "__actor_operation"
                 | "__actor_parallel_check"
                 | "__actor_run"
@@ -2911,6 +2912,7 @@ impl Lower<'_> {
                     | "__actor_bound"
                     | "__actor_frame_bytes"
                     | "__actor_admit"
+                    | "__actor_handoff"
                     | "__actor_operation"
                     | "__actor_parallel_check"
             ) && !self.names.contains_key(name)
@@ -2929,6 +2931,17 @@ impl Lower<'_> {
                 return (match name.as_str() {
                     "__actor_forget" => self.actor_forget(args, &e.at, ops),
                     "__actor_frame_bytes" => self.actor_frame_bytes(args, &e.at, ops),
+                    "__actor_handoff" => {
+                        let [incarnation, worker, wake, selector] = args.as_slice() else {
+                            return Err(e.at.error("expected a heap incarnation, worker token, wake descriptor and selector"));
+                        };
+                        for arg in [incarnation, worker, wake, selector] {
+                            let ty = self.value(arg, ops)?;
+                            self.same(Some(ty), Some(Ty::I64), &arg.at)?;
+                        }
+                        ops.push(Op::Thread(ThreadOp::Handoff));
+                        Ok(Some(Ty::I64))
+                    }
                     "__actor_admit" => {
                         let [limit, size, budget, selector, key] = args.as_slice() else {
                             return Err(e.at.error(
