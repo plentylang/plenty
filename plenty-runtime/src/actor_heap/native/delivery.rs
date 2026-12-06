@@ -61,7 +61,9 @@ impl Lifetime {
 struct Transfer {
     index: usize,
     previous: usize,
-    reserved: bool,
+    // Exit notifications use a child slot, so only ordinary mail takes a credit.
+    mailbox_credit: bool,
+    pending: bool,
     published: bool,
     // Copy/cleanup never invokes user hooks. All dynamic leaves belong to
     // this transaction; record only live blocks, with their original layout.
@@ -145,6 +147,10 @@ pub(in crate::actor_heap) fn handoff(key: i64, worker: i64, wake: i64, selector:
 }
 
 pub(super) fn begin(key: i64) -> i64 {
+    pin(key, true)
+}
+
+pub(super) fn pin(key: i64, mailbox_credit: bool) -> i64 {
     if key < MAX_HEAPS as i64 || active() || !routed().is_null() || crate::memory::dropping() {
         return -1;
     }
@@ -154,7 +160,7 @@ pub(super) fn begin(key: i64) -> i64 {
         return -1;
     }
     let earlier = life.reserved;
-    life.reserved += 1;
+    life.reserved += usize::from(mailbox_credit);
     life.pins += 1;
     drop(life);
     let previous = CURRENT.with(Cell::get);
@@ -162,7 +168,8 @@ pub(super) fn begin(key: i64) -> i64 {
         slot.replace(Some(Transfer {
             index,
             previous,
-            reserved: true,
+            mailbox_credit,
+            pending: true,
             published: false,
             blocks: HashMap::default(),
         }))
@@ -184,12 +191,12 @@ pub(super) fn route() -> i64 {
 pub(super) fn unreserve(publication: i64) -> i64 {
     TRANSFER.with_borrow_mut(|state| {
         let Some(transfer) = state else { return -1 };
-        if !transfer.reserved {
+        if !transfer.pending {
             return -1;
         }
         let mut life = SLOTS[transfer.index].delivery.lock().unwrap();
-        life.reserved -= 1;
-        transfer.reserved = false;
+        life.reserved -= usize::from(transfer.mailbox_credit);
+        transfer.pending = false;
         transfer.published = publication != 0;
         if publication == 2 {
             worker::signal(life.wake_fd);
@@ -249,7 +256,7 @@ pub(super) fn end() -> i64 {
         }
     }
     let mut life = SLOTS[transfer.index].delivery.lock().unwrap();
-    life.reserved -= usize::from(transfer.reserved);
+    life.reserved -= usize::from(transfer.pending && transfer.mailbox_credit);
     life.pins -= 1;
     if !life.open && life.pins == 0 {
         worker::signal(life.wake_fd);

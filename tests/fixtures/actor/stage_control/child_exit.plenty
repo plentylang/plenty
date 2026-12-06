@@ -1,0 +1,103 @@
+# The child worker pauses after copying the exit, before publication. A send
+# after the parent has reached the fence must wait behind that notification.
+def exit_parent[N](lease: RootReservation[N, i64, list[i64]], child: RootReservation[N, i64, list[i64]], sibling: Option[RootReservation[N, i64, list[i64]]], shared: ParallelOperations[i64, list[i64]], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], node: N, mode: i64, sync: Callable[[], ()]) -> bool:
+    address = lease.place.actor
+    child_address = child.place.actor
+    mut worker = PinnedWorker[N, i64, list[i64]](0, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    if not worker.register_children(transfers.share()):
+        return False
+    worker.admit(lease, node, 8192, 1, 65536).unwrap()
+    (_, start) = worker.step().unwrap()
+    sync()
+    provisional = open_child(&transfers, child, 65536, 1, 65536).unwrap()
+    parent = worker.roots.get_ref(&address._key).unwrap()
+    with worker.shared.directory.lock() as slots:
+        match &mut slots.inboxes[slot_of(address.key())]:
+            case Some(box):
+                box.read = u64.MAX
+            case Nothing:
+                pass
+    match build_child(provisional, parent, mode, &mut worker.shared):
+        case ChildBuild.Published:
+            pass
+        case _:
+            return False
+    sync()
+    sync()
+    if mode == 4:
+        # Reopen the same public address on a fresh physical heap and reuse
+        # the child slot before allowing the old copy to publish.
+        root = worker.roots.get_mut(&address._key).unwrap()
+        old = root.heap
+        clean = root.finish(Nothing, Exit[list[i64]].Stopped)
+        fresh = __actor_heap(op_create, 8192)
+        opened = root.lease.open(0, fresh, 1).unwrap()
+        mut reserved: Option[Placement] = Nothing
+        with root.lease.directory.lock() as slots:
+            reserved = slots.placements.reserve()
+        reused = RootReservation[N, i64, list[i64]](root.lease.directory.share(), reserved.unwrap())
+        sync()
+        sync()
+        __actor_heap(op_worker_reap, 0)
+        quiet = root.lease.pop().is_none() and __actor_heap(op_used, fresh) == 0
+        root.lease.close()
+        freed = __actor_heap(op_discard, fresh) == 0
+        return clean and opened and old != fresh and __actor_heap(op_used, old) == -1 and slot_of(reused.place.actor.key()) == slot_of(child_address.key()) and reused.place.actor.key() != child_address.key() and quiet and freed
+    (_, first) = worker.step().unwrap()
+    match sibling:
+        case Some(lease2):
+            # Finish another child on this worker while the first exit still
+            # holds the same fence. The second payload becomes ready first.
+            pending = open_child(&transfers, lease2, 65536, 1, 65536).unwrap()
+            match build_child(pending, worker.roots.get_ref(&address._key).unwrap(), 5, &mut worker.shared):
+                case ChildBuild.Published:
+                    pass
+                case _:
+                    return False
+            (_, stopped) = worker.step().unwrap()
+            if stopped != PinnedOutcome.Stopped:
+                return False
+        case Nothing:
+            pass
+    sent = worker.shared.send(address, 19).is_ok()
+    mut fenced = False
+    with worker.shared.directory.lock() as slots:
+        fenced = slots.placements.available == 0 and slots.take(0).is_none()
+    sync()
+    (_, down) = worker.step().unwrap()
+    if mode == 0:
+        (_, second) = worker.step().unwrap()
+        if second != PinnedOutcome.Complete:
+            return False
+    mut released = False
+    with worker.shared.directory.lock() as slots:
+        released = slots.placements.available == 1
+    (_, final) = worker.step().unwrap()
+    start == PinnedOutcome.Complete and first == PinnedOutcome.Complete and sent and fenced and released and down == PinnedOutcome.Complete and final == PinnedOutcome.Stopped
+
+def exit_home[N](shared: ParallelOperations[i64, list[i64]], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], mode: i64, sync: Callable[[], ()]) -> bool:
+    mut home = PinnedWorker[N, i64, list[i64]](1, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    registered = home.register_children(transfers)
+    sync()
+    sync()
+    (_, outcome) = home.step().unwrap()
+    if mode == 4:
+        sync()
+    registered and outcome == (PinnedOutcome.Stopped if mode == 0 else PinnedOutcome.Failed)
+
+pub def qualification_child_exits[N](make: Callable[[Address, Address, i64], N], sync: Callable[[], ()]) -> ():
+    for mode in range(5):
+        control = parallel_control[N, i64, list[i64]](3 if mode == 0 else 2, 2).unwrap()
+        lease = control.reserve().unwrap()
+        if mode == 0:
+            with control.directory.lock() as slots:
+                dir = &mut slots.placements
+                dir.slots[dir.free[dir.available.wrapping_sub(1)]].generation = u32.MAX
+        child = control.reserve().unwrap()
+        mut sibling: Option[RootReservation[N, i64, list[i64]]] = Nothing
+        if mode == 0:
+            sibling = Some(control.reserve().unwrap())
+        node = make(lease.place.actor, child.place.actor, mode)
+        with spawn(exit_parent, lease, child, sibling, control.worker_operations().unwrap(), control.children.share(), node, mode, sync).unwrap() as a, spawn(exit_home, control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as b:
+            print(a.join(), b.join()).unwrap()
+        print(heaps_live(), control.reserve().is_ok()).unwrap()

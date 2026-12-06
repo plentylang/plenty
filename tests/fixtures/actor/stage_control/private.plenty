@@ -4,7 +4,7 @@
 pub def qualification_only[N, M, E]() -> ():
     qualify_parallel[N, M, E]()
 
-def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M], node: N, worker: i64) -> i64:
+def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M, E], node: N, worker: i64) -> i64:
     mut home = PinnedWorker[N, M, E](worker, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
     home.admit(lease, node, 65536, 2, 256).unwrap()
     mut resumed = False
@@ -92,7 +92,7 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     sync()
     __actor_heap(op_delivery_end, 0)
-    local = ParallelOperations[list[list[i64]]](lease.directory.share(), AtomicCounters(0, [].unwrap()))
+    local = ParallelOperations[list[list[i64]], AllocError](lease.directory.share(), AtomicCounters(0, [].unwrap()))
     ticket = local.next_turn(lease.place.worker).unwrap()
     with lease.directory.lock() as slots:
         slots.finish(old_ticket, False, True)
@@ -108,10 +108,10 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
         if slots.take(lease.place.worker).is_some():
             return 16
     match lease.pop():
-        case Some(rows):
+        case Some(Mail.Message(rows)):
             if rows[0][0] != 73:
                 return 6
-        case Nothing:
+        case _:
             return 7
     if __actor_heap(op_used, new_heap) != 0:
         return 8
@@ -136,15 +136,15 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     for expected in [11, 12].unwrap():
         match lease.pop():
-            case Some(rows):
+            case Some(Mail.Message(rows)):
                 if rows[0][0] != expected:
                     return 12
-            case Nothing:
+            case _:
                 return 13
     lease.close()
     __actor_heap(op_discard, hot)
 
-def race_sender(mail: ParallelOperations[list[list[i64]]], address: Address, leaves: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> i64:
+def race_sender(mail: ParallelOperations[list[list[i64]], AllocError], address: Address, leaves: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> i64:
     message = [[i for i in range(32)].unwrap() for _ in range(leaves)].unwrap()
     sync()
     arm()
@@ -182,7 +182,7 @@ pub def qualification_restart_race[N](sync: Callable[[], ()], arm: Callable[[], 
             print(home.join(), sender.join(), heaps_live()).unwrap()
 
 # Read dynamic text only after its sender's heap has been discarded.
-def text_receiver[N](lease: RootReservation[N, str, AllocError], shared: ParallelOperations[str], sync: Callable[[], ()], arm: Callable[[], ()]) -> i64:
+def text_receiver[N](lease: RootReservation[N, str, AllocError], shared: ParallelOperations[str, AllocError], sync: Callable[[], ()], arm: Callable[[], ()]) -> i64:
     heap = __actor_heap(op_create, 8192)
     if not lease.open(lease.place.worker, heap, 1).unwrap():
         return 1
@@ -197,10 +197,10 @@ def text_receiver[N](lease: RootReservation[N, str, AllocError], shared: Paralle
     if __actor_heap(op_used, heap) == 0:
         return 2
     match lease.pop():
-        case Some(text):
+        case Some(Mail.Message(text)):
             if text != "message from heap 73":
                 return 3
-        case Nothing:
+        case _:
             return 4
     lease.close()
     if __actor_heap(op_used, heap) != 0:
@@ -225,7 +225,7 @@ pub def qualification_text[N](sync: Callable[[], ()], arm: Callable[[], ()], suf
 
 
 # Both CPU-bound roots must get a checkpoint slice before either gets two.
-def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N, i64, AllocError], shared: ParallelOperations[i64], left: N, right: N) -> bool:
+def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N, i64, AllocError], shared: ParallelOperations[i64, AllocError], left: N, right: N) -> bool:
     mut home = PinnedWorker[N, i64, AllocError](0, shared, {}.unwrap(), selector(2).unwrap(), Nothing)
     first = a.place.actor.key()
     second = b.place.actor.key()

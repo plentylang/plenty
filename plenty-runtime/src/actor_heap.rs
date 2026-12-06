@@ -72,6 +72,7 @@ const WORKER_REAP: i64 = 22;
 const WORKER_FD: i64 = 23;
 const WORKER_SIGNAL: i64 = 24;
 const WORKER_TOKEN: i64 = 25;
+const DELIVERY_PIN_EXIT: i64 = 26;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -1357,6 +1358,7 @@ mod native {
         match op {
             DELIVERY_KEY => delivery::publish(argument),
             DELIVERY_BEGIN => delivery::begin(argument),
+            DELIVERY_PIN_EXIT => delivery::pin(argument, false),
             DELIVERY_ROUTE => delivery::route(),
             DELIVERY_UNRESERVE => delivery::unreserve(argument),
             WORKER_TOKEN if WORKER.with(Cell::get) => i64::try_from(token()).unwrap_or(-1),

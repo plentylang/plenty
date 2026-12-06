@@ -1,16 +1,16 @@
 
 # Appended to std.actor by the generated worker qualification tests.
-def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64], node: N, driver: RunDriver, budget: i64) -> ():
+def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64, AllocError], node: N, driver: RunDriver, budget: i64) -> ():
     mut home = PinnedWorker[N, i64, AllocError](lease.place.worker, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
     home.admit(lease, node, 65536, 1, budget).unwrap()
     home.serve(driver)
 
-def run_retiring(state: &ParallelDirectory[i64]) -> bool:
+def run_retiring(state: &ParallelDirectory[i64, AllocError]) -> bool:
     state.placements.loads[0] == 0 and state.barrier.sleepers[0] >= 0
 
 # The sender pauses halfway through its copy. Keep its own heap pinned while it
 # completes its final turn, so pause also has to wait on physical retirement.
-def cancel_copy(directory: Shared[Mutex[ParallelDirectory[i64]]], sender: Address, cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
+def cancel_copy(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], sender: Address, cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
     sync()
     with directory.lock() as slots:
         if slots.begin(sender) < 0:
@@ -91,7 +91,7 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
 
 # Pause immediately after an actual checkpoint has returned to the scheduler.
 # The same activation must resume from the middle of its loop in a later run.
-def cancel_slice(directory: Shared[Mutex[ParallelDirectory[i64]]], cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[(), LockError]:
+def cancel_slice(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[(), LockError]:
     sync()
     cancel.cancel()
     never = deadline_at(&instant_at(u64.MAX))
@@ -125,7 +125,7 @@ pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], syn
 
 # A run remains cancellable after its final logical actor exits if the home
 # still owes physical retirement. The controller cannot report success early.
-def cancel_last_retirement(directory: Shared[Mutex[ParallelDirectory[i64]]], source: Address, cancel: CancellationToken, fresh: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
+def cancel_last_retirement(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], source: Address, cancel: CancellationToken, fresh: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
     with cancel.cancel_on_exit():
         with directory.lock() as slots:
             if slots.begin(source) < 0:

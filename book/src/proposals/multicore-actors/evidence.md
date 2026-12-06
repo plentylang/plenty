@@ -44,7 +44,15 @@ The parent worker calls the ordinary spawn hook with the child heap current. A d
 
 The generated `stage_control/child_handoff.plenty` fixture forces early mail into a one-entry ring on two OS threads. A successful hook calls `Context.stop`; the child still starts and processes its queued mail, as the [spawn hook contract](../../design/stdlib/actor.md#the-spawn-hook) requires. The fixture also covers a parked parent, `Nothing`, a heap-backed error, a contained trap and worker exit on either side of publication. The home observes an empty queue before either a successful handoff or a declined hook. In both cases its wake survives the interval before entering the kernel wait. A destructor checks its thread and the test counts its calls. The native last-pin regression keeps a delivery pin across the transfer, exits the constructor thread, then releases the pin while the home is waiting to reclaim the heap.
 
-The fixture supplies both reservations directly. Wiring handler spawn requests into this path, delivering fenced `Down` notifications and rebuilding supervised children remain under [B85](../../backlog.md). The transferable node types still exclude socket and TLS owners.
+The fixture supplies both reservations directly. Wiring handler spawn requests and supervised rebuilding into this path remains under [B85](../../backlog.md). The transferable node types still exclude socket and TLS owners.
+
+## Child exits across workers
+
+A constructed child keeps its parent's address, physical incarnation and spawn tag. When a child handler stops, fails or traps, its worker closes the child's mailbox and records the parent's current mailbox position under the directory mutex. The child's address slot holds the notification until the parent takes it or closes its own mailbox. A full ring can still accept an exit. A failed handler's error is copied into the pinned parent heap outside the mutex. If the copy cannot fit, the notification carries `Trapped(Memory)`. Parent retirement during the copy discards the result and releases the pin.
+
+The parent may deliver earlier ordinary mail while the copy runs. Once it reaches the recorded position it waits for the exit payload. Later ordinary mail and later exits stay behind it, even if a later copy finishes first. Fences use equality against a wrapping read position. Every outstanding fence lies within one bounded mailbox of that reader, and the reader cannot pass the first fence. This also handles two exits recorded at the same position.
+
+The generated `stage_control/child_exit.plenty` regression fills a one-entry mailbox with the child's final send and pauses the worker just before publishing its exit. The parent consumes that message and accepts a newer one. A sibling finishes at the same fence while the first exit is paused. The parent observes both exits in retirement order before the newer message. The fixture starts the read position at `u64.MAX`, exhausts one child address generation, and checks reclamation after normal stop, a heap-backed error, a trap, a refused error copy and parent retirement during publication.
 
 ## Native heap ownership and trap recovery
 

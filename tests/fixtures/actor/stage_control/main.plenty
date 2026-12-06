@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -176,6 +176,77 @@ pub class Family:
 def family(calls: StageCounter) -> Family:
     Family(calls, [].unwrap(), False, False)
 
+pub class ExitFamily:
+    parent: Address
+    child: Address
+    mode: i64
+    seen: i64
+
+    pub def started(self: &mut ExitFamily, ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        if ctx.address().key() == self.parent.key():
+            return Ok(())
+        if self.mode == 5:
+            ctx.stop()
+            return Ok(())
+        ctx.send(self.parent, 17).unwrap()
+        hooks.arm()
+        if self.mode == 0:
+            ctx.stop()
+            return Ok(())
+        if self.mode == 2:
+            missing: Option[i64] = Nothing
+            drop(missing.unwrap())
+        if self.mode == 3:
+            return Err([i for i in range(4096)].unwrap())
+        Err([73].unwrap())
+
+    pub def receive(self: &mut ExitFamily, mail: Mail[i64, list[i64]], ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        match mail:
+            case Mail.Message(17):
+                if not (self.seen == 0):
+                    return Err([0].unwrap())
+            case Mail.Down(child, tag, exit):
+                if tag == 5:
+                    match exit:
+                        case Exit.Stopped:
+                            if self.mode == 0 and self.seen == 2 and child.key() != self.child.key():
+                                self.seen = 3
+                                return Ok(())
+                        case _:
+                            pass
+                    return Err([0].unwrap())
+                if not (self.seen == 1 and child.key() == self.child.key() and tag == self.mode):
+                    return Err([0].unwrap())
+                match exit:
+                    case Exit.Stopped:
+                        if not (tag == 0):
+                            return Err([0].unwrap())
+                    case Exit.Trapped(TrapKind.Unwrap):
+                        if not (tag == 2):
+                            return Err([0].unwrap())
+                    case Exit.Trapped(TrapKind.Memory):
+                        if not (tag == 3):
+                            return Err([0].unwrap())
+                    case Exit.Failed(reason):
+                        if not (tag == 1 and reason[0] == 73 and ctx.heap_used() > 0):
+                            return Err([0].unwrap())
+                    case _:
+                        return Err([0].unwrap())
+            case Mail.Message(19):
+                if self.seen != (3 if self.mode == 0 else 2):
+                    return Err([0].unwrap())
+                ctx.stop()
+            case _:
+                return Err([0].unwrap())
+        self.seen = self.seen.wrapping_add(1)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[ExitFamily], list[i64]]:
+        Ok(Some(ExitFamily(self.parent, child, tag, 0)))
+
+def exit_family(parent: Address, child: Address, mode: i64) -> ExitFamily:
+    ExitFamily(parent, child, mode, 0)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -187,3 +258,4 @@ def main() -> ():
     qualification_checkpoint_pause[Busy](paused_busy, hooks.overlap)
     qualification_last_retirement[Busy](busy, hooks.overlap)
     qualification_construction[Family](family, hooks.overlap, hooks.arm, hooks.child_drops)
+    qualification_child_exits[ExitFamily](exit_family, hooks.overlap)
