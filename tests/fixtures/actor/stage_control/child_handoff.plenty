@@ -28,6 +28,7 @@ def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: Roo
         while not completed:
             (_, next) = parent.step().unwrap()
             completed = next == PinnedOutcome.Complete
+    if mode <= 1:
         sync()  # Home has observed an empty runnable queue.
     outcome = build_child(provisional, parent.roots.get_ref(&key).unwrap(), mode, &mut parent.shared)
     correct = match outcome:
@@ -66,8 +67,11 @@ def construction_home[N](shared: ParallelOperations[i64], transfers: Shared[Mute
         sync()
         return registered and sent and full and quiet
     sync()
-    if mode == 0:
-        arm()  # Stop between the empty check and poll until publication.
+    if mode <= 1:
+        arm()  # Pause before poll until publication or withdrawal.
+        if mode == 1:
+            empty = home.step().is_none()
+            return registered and sent and full and quiet and empty
         (_, first) = home.step().unwrap()
         (_, last) = home.step().unwrap()
         return registered and sent and full and quiet and first == PinnedOutcome.Complete and last == PinnedOutcome.Stopped

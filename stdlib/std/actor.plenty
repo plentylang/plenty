@@ -691,6 +691,11 @@ class RunBarrier:
             self.result = result
             self.wake_sleepers()
 
+    def arm(self: &mut RunBarrier, worker: i64) -> i64:
+        fd = __actor_heap(op_worker_fd, 0)
+        self.sleepers[worker] = fd
+        fd
+
     def wake_sleepers(self) -> ():
         for fd in &self.sleepers:
             if *fd >= 0:
@@ -821,8 +826,12 @@ class ParallelOperations[M]:
                     case Some(ticket):
                         return Some(ticket)
                     case Nothing:
-                        pass
-            if __actor_heap(op_worker_wait, 0) < 0:
+                        if slots.placements.loads[worker] == 0 or slots.barrier.arm(worker) < 0:
+                            return Nothing
+            status = __actor_heap(op_worker_wait, 0)
+            with self.directory.lock() as slots:
+                slots.barrier.sleepers[worker] = -1
+            if status < 0:
                 return Nothing
 
 class RootReservation[N, M, E]:
@@ -873,10 +882,16 @@ class RootReservation[N, M, E]:
     def __del__(self) -> ():
         self.close()
         with self.directory.lock() as slots:
-            if slots.placements.retire(self.place) and slots.placements.occupied == 0 and slots.barrier.running:
-                # The last logical exit starts the drain. A deadline or error
-                # can still win until all owners finish physical retirement.
-                slots.barrier.wake_sleepers()
+            if slots.placements.retire(self.place):
+                if slots.placements.occupied == 0 and slots.barrier.running:
+                    # The last logical exit starts the physical drain.
+                    slots.barrier.wake_sleepers()
+                elif slots.placements.loads[self.place.worker] == 0:
+                    # A declined construction can remove a home's last
+                    # reservation without ever publishing a runnable ticket.
+                    fd = slots.barrier.sleepers[self.place.worker]
+                    if fd >= 0:
+                        __actor_heap(op_worker_signal, fd)
 
 def run_paused[M](state: &ParallelDirectory[M]) -> bool:
     not state.barrier.running
@@ -1109,10 +1124,6 @@ class PinnedWorker[N, M, E]:
                 return Err(StartError.Mailbox)
 
     def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
-        if len(self.roots) == 0:
-            with self.shared.directory.lock() as slots:
-                if slots.placements.loads[self.home] == 0:
-                    return Nothing
         ticket = self.shared.next_turn(self.home)?
         Some((ticket.actor, self.dispatch(ticket)))
 
@@ -1161,11 +1172,10 @@ class PinnedWorker[N, M, E]:
                         slots.barrier.running = False
                     return
                 if turn.is_none():
-                    fd = __actor_heap(op_worker_fd, 0)
+                    fd = slots.barrier.arm(self.home)
                     if fd < 0:
                         slots.barrier.wait_failed(fd)
                         continue
-                    slots.barrier.sleepers[self.home] = fd
             match turn:
                 case Some(ticket):
                     drop(self.dispatch(ticket))
