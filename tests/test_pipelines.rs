@@ -588,6 +588,71 @@ def main() -> ():
 }
 
 #[test]
+fn zip_longest_with_fill_yields_values_and_evaluates_the_fill_once() {
+    output(
+        r#"
+def default_text() -> str:
+    print("fill").unwrap()
+    "pad".concat("ding").unwrap()
+
+def main() -> ():
+    xs = ["first", "second", "third"].unwrap()
+    ys = ["right"].unwrap()
+    rows = iter(&ys).zip_longest(xs, fill=default_text())
+    print("built").unwrap()
+    mut g = rows.generator()
+    for a, b in &mut g:
+        print(a, b).unwrap()
+    print(next(g).is_none()).unwrap()
+    mut values: list[u8] = [1, 2, 3].unwrap()
+    rest: list[u8] = [7].unwrap()
+    for a, b in iter(&mut values).zip_longest(&rest, 99):
+        print(a, b).unwrap()
+    empty: list[str] = [].unwrap()
+    print(iter(&empty).zip_longest(&empty, default_text()).count()).unwrap()
+    items: list[Option[i64]] = [Nothing].unwrap()
+    other: list[Option[i64]] = [Some(1), Some(2)].unwrap()
+    for a, b in iter(items).zip_longest(other, fill=Some(0)):
+        print(a.is_none(), b.unwrap()).unwrap()
+"#,
+        "fill\nbuilt\nright first\npadding second\npadding third\nTrue\n1 7\n2 99\n3 99\nfill\n0\nTrue 1\nFalse 2\n",
+    );
+}
+
+#[test]
+fn zip_longest_checks_the_shared_fill_type_and_arguments() {
+    for (source, expected) in [
+        (
+            "drop(iter(range(1)).zip_longest(range(2), fill=True).count())",
+            "expected i64",
+        ),
+        (
+            "drop(iter(range(1)).zip_longest([True].unwrap(), 0).count())",
+            "matching item types",
+        ),
+        (
+            "drop(iter(range(1)).zip_longest(range(2), missing=0).count())",
+            "no parameter named `missing`",
+        ),
+        (
+            "drop(iter(range(1)).zip_longest(range(2), 0, 0).count())",
+            "an optional fill value",
+        ),
+        (
+            "mut xs = [1, 2].unwrap()\nmut rows = iter(&xs).zip_longest(range(4), fill=0).generator()\nxs.append(3).unwrap()\nprint(next(rows)).unwrap()",
+            "cannot modify or exclusively borrow `xs`",
+        ),
+        (
+            "xs = [[1].unwrap()].unwrap()\nys = [[2].unwrap()].unwrap()\ndrop(iter(xs).zip_longest(ys, [0].unwrap()).count())",
+            "implicitly copyable fill",
+        ),
+    ] {
+        let error = support::check_source(source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}
+
+#[test]
 fn zip_longest_polls_left_first_and_fuses_each_source() {
     output(
         r#"

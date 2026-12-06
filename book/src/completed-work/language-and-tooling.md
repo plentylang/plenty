@@ -1980,7 +1980,7 @@ Only the remaining extensions are **B75** in the [backlog](../backlog.md).
 ### Pairing unequal iterators
 
 The serial [`zip_longest` adapter](../tutorial/05-iteration/pipeline-sources.md#pair-lists-of-different-lengths)
-preserves every accepted item from either input. Each pair contains two options, so callers can distinguish missing items from reported values.
+preserves every accepted item from either input. Callers can supply a fill value once for all missing items, or omit it to distinguish missing items from reported values with two options.
 
 ## B84: Copy classes
 
