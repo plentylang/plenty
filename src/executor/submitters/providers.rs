@@ -149,6 +149,7 @@ impl Callbacks {
                         C::ListSortBy(sort) => sort.selected_workspace,
                         C::TryReserve(t)
                         | C::TryInsert(t)
+                        | C::SetTryInsert(t)
                         | C::SetTryUpdate(t)
                         | C::DictTryUpdate(t)
                         | C::DictGetOrInsert(t)

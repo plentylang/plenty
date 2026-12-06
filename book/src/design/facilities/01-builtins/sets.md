@@ -7,8 +7,19 @@ When the key type supports automatic equality, a key view and a set compare
 with `==` and `!=` in either operand order.
 
 Sets accept the [supported collection key types](collections.md).
-Iteration order is unspecified. `add` and `reserve` follow
-the [recoverable growth contract](construction-copy.md).
+Iteration order is unspecified.
+
+## Inserting a member
+
+`set.insert(value: T) -> Result[bool, AllocError]` returns `Ok(True)` when
+it adds a new member. If an equal member is already present, the set keeps
+the original, drops the incoming value and returns `Ok(False)` without growing.
+Use `set.add(value: T) -> Result[(), AllocError]` when you only need the
+member to be present.
+
+Both operations require exclusive access and consume the incoming value.
+If growth fails, the set keeps its existing members and drops the incoming
+value. See [reservation and insertion](construction-copy.md#reservation-and-insertion).
 
 ## Removal and update
 

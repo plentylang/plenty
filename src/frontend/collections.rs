@@ -6147,7 +6147,7 @@ impl Lower<'_> {
         })?;
         let inputs = match (&ty, name) {
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _), "reserve") => vec![Ty::I64],
-            (Ty::List(t), "append") | (Ty::Set(t), "add") => vec![(**t).clone()],
+            (Ty::List(t), "append") | (Ty::Set(t), "add" | "insert") => vec![(**t).clone()],
             (Ty::List(_), "extend") => vec![ty.clone()],
             (Ty::Dict(..) | Ty::Set(_), "update") => vec![ty.clone()],
             (Ty::Dict(k, v), "insert") => vec![(**k).clone(), (**v).clone()],
@@ -6180,7 +6180,7 @@ impl Lower<'_> {
         for slot in slots {
             ops.push(Op::MoveLocal(slot));
         }
-        ops.push(Op::Collection(if name == "reserve" {
+        let operation = if name == "reserve" {
             CollectionOp::TryReserve(ty)
         } else if name == "extend" {
             CollectionOp::TryExtend(ty)
@@ -6190,11 +6190,15 @@ impl Lower<'_> {
             } else {
                 CollectionOp::DictTryUpdate(ty)
             }
+        } else if name == "insert" && matches!(ty, Ty::Set(_)) {
+            CollectionOp::SetTryInsert(ty)
         } else {
             CollectionOp::TryInsert(ty)
-        }));
+        };
+        let result = operation.signature().1;
+        ops.push(Op::Collection(operation));
         ops.push(Op::UseLoan(loan));
-        Ok(Some(crate::sum::allocation_result()))
+        Ok(Some(result))
     }
 
     pub(super) fn range_element_type(&self, args: &[Expr]) -> Ty {

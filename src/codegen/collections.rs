@@ -1432,6 +1432,7 @@ impl Lowerer<'_, '_> {
             operation,
             CollectionOp::DictLazyFinish(_)
                 | CollectionOp::TryInsert(_)
+                | CollectionOp::SetTryInsert(_)
                 | CollectionOp::ListTryInsert(_)
                 | CollectionOp::DictGetOrInsert(_)
                 | CollectionOp::DictGetOrInsertBytes(_)

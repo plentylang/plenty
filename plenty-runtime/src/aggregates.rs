@@ -1556,13 +1556,13 @@ impl Collection {
                     release(value, ty);
                 }
             }
-            stored
+            stored.map(|_| ())
         }
     }
     /// Store owned operands, as generated code passes them: a copyable
     /// operand's count, whether its read moved or copied it, becomes the
     /// table's (issue #762). A failed insertion drops both operands once.
-    unsafe fn try_adopt(&mut self, key: u128, value: u128) -> Result<(), AllocError> {
+    unsafe fn try_adopt(&mut self, key: u128, value: u128) -> Result<bool, AllocError> {
         unsafe {
             let stored = self.try_store(key, value);
             if stored.is_err() {
@@ -1590,11 +1590,10 @@ impl Collection {
         }
     }
     /// Insert owned operands without adjusting their ownership.
-    unsafe fn try_store(&mut self, key: u128, value: u128) -> Result<(), AllocError> {
+    unsafe fn try_store(&mut self, key: u128, value: u128) -> Result<bool, AllocError> {
         unsafe {
-            if self.entries.bits().is_some() {
-                self.entries.push(Entry { key, value: 0 });
-                return Ok(());
+            if let Some(new) = self.entries.insert_bit(key) {
+                return Ok(new);
             }
             let slot = self.locate(key);
             if let Some(i) = slot.found {
@@ -1603,9 +1602,9 @@ impl Collection {
                 }
                 release(key, self.ty().key());
                 self.entries.set(i, true, value);
-                return Ok(());
+                return Ok(false);
             }
-            self.try_add(key, value, slot).map(|_| ())
+            self.try_add(key, value, slot).map(|_| true)
         }
     }
     /// `dict.get_or_insert`: the row of `key` and whether it was present. A
@@ -3531,6 +3530,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
+    689
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -4772,6 +4772,10 @@ pub(crate) unsafe fn collection_at(
                 release(a, &*descriptor);
                 0
             }
+            SET_INSERT => {
+                let c = &mut *(a as *mut Collection);
+                fallible(c.try_adopt(b, 0).map(u128::from))
+            }
             28 | 29 => {
                 let c = &mut *(a as *mut Collection);
                 let result = if op == 28 {
@@ -4781,7 +4785,7 @@ pub(crate) unsafe fn collection_at(
                         c.try_reserve(b as usize)
                     }
                 } else {
-                    c.try_adopt(b, value)
+                    c.try_adopt(b, value).map(|_| ())
                 };
                 match result {
                     Ok(()) => wrap(0, 0),

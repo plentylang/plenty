@@ -55,6 +55,10 @@ These exclusive methods return `Result[(), AllocError]`:
 | Set | `add(value: T)` | Insert if absent |
 | Dictionary | `insert(key: K, value: V)` | Insert or replace without changing existing key order |
 
+For a set, [`insert(value: T)`](sets.md#inserting-a-member) follows the same
+growth rules and returns `Result[bool, AllocError]` indicating whether it
+added a member.
+
 `dictionary.get_or_insert(key: K, default: V)` follows the same growth and
 failure rules but returns `Result[&mut V, AllocError]`: a present key keeps its
 entry and drops both arguments. `get_or_insert_bytes(source: &[u8], default: V)`

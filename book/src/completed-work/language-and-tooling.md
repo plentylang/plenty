@@ -22,6 +22,12 @@ follow the caller's ownership and lifetime rules.
 
 Classes and enums can select [arithmetic hooks](../design/language/04-expressions/operators.md#signatures-and-resolution) by operand type. A mixed hook can coexist with same-newtype forwarding.
 
+## Reporting new set members
+
+[`set.insert(value)?`](../design/facilities/01-builtins/sets.md#inserting-a-member)
+returns whether it added a new member, so a traversal can schedule each value
+on its first visit. `set.add(value)?` still yields `()`.
+
 ## Values from resource scopes
 
 Issue #1047 lets a [`with` suite](../design/language/08-errors/03-resource-scopes.md)
