@@ -53,11 +53,18 @@ impl Lower<'_> {
             [(1, seed), (0, source)] => (*source, Some(*seed), true),
             _ => unreachable!("items is required and start is optional"),
         };
+        if seed_first || explicit.is_some() {
+            let memo = self.memo_for_operand(source);
+            return self.with_operand_memo(memo, |lower| {
+                lower.serial_sum(source, seed, explicit, seed_first, at, ops)
+            });
+        }
         self.serial_sum(source, seed, explicit, seed_first, at, ops)
     }
 
-    /// Explicit item arguments give a list display its element context, as
-    /// they do for a borrowed-list function parameter.
+    /// The original list signature supplies context to rvalues such as
+    /// `empty[T]() -> list[T]` and conditionals containing list displays.
+    /// Places and other iterables keep their ordinary iteration and loans.
     fn sum_source(
         &mut self,
         source: &Expr,
@@ -70,10 +77,23 @@ impl Lower<'_> {
             }
             _ => (source, None),
         };
-        let Some(item) = explicit.filter(|_| list_display(value).is_some()) else {
+        let Some(item) = explicit else {
             return self.pipeline_source(source, ops);
         };
         let list = Ty::List(Arc::new(item.clone()));
+        if list_display(value).is_none() {
+            if self.place_type(value).is_some()
+                || self.is_pipeline(value)
+                || self.expression_type_hint(value).is_some()
+            {
+                return self.pipeline_source(source, ops);
+            }
+            // Only choose the list context when it actually fits. A generic
+            // call can equally well produce a set, generator or user iterator.
+            if !self.produces_expected(value, &list) {
+                return self.pipeline_source(source, ops);
+            }
+        }
         let actual = self.expr_expected(value, Some(list.clone()), ops)?;
         self.same(actual, Some(list.clone()), &value.at)?;
         let slot = self.slot(list.clone(), &value.at)?;
@@ -117,14 +137,12 @@ impl Lower<'_> {
             let ty = if let Some(ty) = &explicit {
                 ty.clone()
             } else {
-                self.with_operand_probe(&self.memo_for_operand(source), |probe| {
-                    Ok::<_, Box<dyn Error>>(
-                        probe
-                            .pipeline_source(source, &mut Vec::new())?
-                            .item
-                            .ty
-                            .referent_or_self(),
-                    )
+                self.inferred_iteration_item(source, |probe| {
+                    Ok(probe
+                        .pipeline_source(source, &mut Vec::new())?
+                        .item
+                        .ty
+                        .referent_or_self())
                 })?
             };
             let slot = self.slot(ty.clone(), at)?;

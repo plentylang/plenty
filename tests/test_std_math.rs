@@ -746,6 +746,99 @@ def main() -> Result[(), IoError | AllocError | OverflowError[i64] | OverflowErr
 }
 
 #[test]
+fn serial_sum_inferred_results_dispatch_operators_at_the_call_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+from std.math import sum as total
+
+@newtype
+@coerce
+class Measure[T]:
+    value: T
+
+def seed(value: f32) -> Measure[f32]:
+    print(value).unwrap()
+    Measure(value)
+
+def main() -> ():
+    xs = [Measure(2.0f32)].unwrap()
+    both = total(&xs, seed(1.0f32)) + total(&xs, seed(3.0f32))
+    print(both.value, (-total(&xs)).value, (-iter(&xs).sum()).value).unwrap()
+    floats = [1.5f32].unwrap()
+    plain: f32 = total(&floats) + 1.0
+    print(plain).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"1.0\n3.0\n8.0 -2.0 -2.0\n2.5\n");
+}
+
+#[test]
+fn serial_sum_explicit_item_context_reaches_list_producers() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+import std.math as math
+
+def empty[T]() -> list[T]:
+    print("empty").unwrap()
+    [].unwrap()
+
+def singleton[T: KeyType](value: T) -> set[T]:
+    {value}.unwrap()
+
+def main() -> ():
+    print(math.sum[u8](&empty(), 4).unwrap()).unwrap()
+    print(math.sum[u8](&([1].unwrap() if True else [2].unwrap())).unwrap()).unwrap()
+    print(math.sum[u8](singleton(3u8)).unwrap()).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"empty\n4\n1\n3\n");
+}
+
+#[test]
+fn serial_sum_seed_first_infers_generic_newtype_from_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+import std.math as math
+
+@newtype
+@coerce
+class W[T]:
+    value: T
+
+def ones[T](one: T) -> Generator[W[T]]:
+    yield W(one)
+
+@newtype
+@coerce
+class Tagged[Tag]:
+    value: f32
+
+def tagged[T](tag: T) -> Generator[Tagged[list[W[T]]]]:
+    yield Tagged[list[W[T]]](1.0f32)
+
+def seed[T]() -> Tagged[list[W[T]]]:
+    Tagged[list[W[T]]](2.0f32)
+
+def main() -> ():
+    a = math.sum(start=W(2), items=ones(1u8)).unwrap()
+    b = math.sum(start=W(2.0), items=ones(1.0f32))
+    c = math.sum(start=seed(), items=tagged(1u16))
+    print(a.value, b.value, c.value).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"3 3.0 3.0\n");
+}
+
+#[test]
 fn serial_sum_requires_access_to_create_default_zero() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
