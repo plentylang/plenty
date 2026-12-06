@@ -237,7 +237,7 @@ fn counter(summary: &str, name: &str) -> i64 {
 ))]
 #[test]
 fn actor_http_serves_peers_and_drains_a_spinning_connection() {
-    let server = Server::start(SIMPLE, &[("checkpoint_budget", "64")]);
+    let server = Server::start(SIMPLE, &[("short_actor_turns", "True")]);
     let mut busy = server.connect();
     busy.get_mut()
         .write_all(b"GET /spin HTTP/1.1\r\nHost: x\r\n\r\n")
