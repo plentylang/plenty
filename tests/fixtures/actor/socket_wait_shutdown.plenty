@@ -5,6 +5,7 @@ import std.fs
 import std.path
 from std.actor import Address, Context, Mail, heaps_live, stage_with_budget
 from std.net import bind_udp, loopback_v4
+from std.ready import Interest
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
 
@@ -20,6 +21,7 @@ pub class Idle:
 
     pub def started(self: &mut Idle, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
         mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+        ctx.watch(&socket, Interest.Write).unwrap()
         token = CancellationToken()?
         deadline = deadline_after(&monotonic_now(), &seconds(60)).unwrap()
         mut data = std.bytes.with_capacity(1)?

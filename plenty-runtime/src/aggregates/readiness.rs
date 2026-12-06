@@ -41,22 +41,7 @@ mod native {
     const EEXIST: i32 = 17;
     const ENOENT: i32 = 2;
 
-    /// The kernel packs this structure on x86_64 only.
-    #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
-    #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
-    #[derive(Clone, Copy)]
-    struct EpollEvent {
-        events: u32,
-        data: u64,
-    }
-
-    const _: () = {
-        assert!(size_of::<EpollEvent>() == size_of::<libc::epoll_event>());
-        assert!(align_of::<EpollEvent>() == align_of::<libc::epoll_event>());
-        assert!(
-            std::mem::offset_of!(EpollEvent, data) == std::mem::offset_of!(libc::epoll_event, u64)
-        );
-    };
+    use libc::epoll_event as EpollEvent;
 
     unsafe extern "C" {
         fn epoll_create1(flags: i32) -> i32;
@@ -116,7 +101,7 @@ mod native {
     fn control(selector: i32, target: i32, key: u64, bits: u8) -> Result<u128, Error> {
         let mut event = EpollEvent {
             events: 0,
-            data: key,
+            u64: key,
         };
         if bits == 0 {
             // SAFETY: live descriptors; the event is ignored for removal.
@@ -151,7 +136,8 @@ mod native {
         timeout: u64,
         token: u128,
     ) -> Result<u128, Error> {
-        let capacity = (out.len() / EVENT_SIZE).min(BATCH);
+        let slots = out.as_chunks_mut::<EVENT_SIZE>().0;
+        let capacity = slots.len().min(BATCH);
         if capacity == 0 {
             return Err(Kind::InvalidInput.into());
         }
@@ -159,26 +145,71 @@ mod native {
         if unsafe { poll(selector, POLLIN, timeout, token)? } & POLLIN == 0 {
             return Ok(0);
         }
-        let mut events = [EpollEvent { events: 0, data: 0 }; BATCH];
+        let mut events = [EpollEvent { events: 0, u64: 0 }; BATCH];
         // SAFETY: room for `capacity` events; a zero timeout does not block.
         let count =
             checked(unsafe { epoll_wait(selector, events.as_mut_ptr(), capacity as i32, 0) })?;
-        for (event, slot) in events[..count as usize]
-            .iter()
-            .zip(out.as_chunks_mut::<EVENT_SIZE>().0)
-        {
-            let (flags, key) = (event.events, event.data);
-            let mut bits = 0u8;
-            for (flag, bit) in [(EPOLLIN, 1), (EPOLLOUT, 2), (EPOLLHUP, 4), (EPOLLERR, 8)] {
-                if flags & flag != 0 {
-                    bits |= bit;
+        decode(
+            &mut slots[..capacity],
+            &events[..count as usize],
+            |key, scratch| {
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                ))]
+                {
+                    crate::actor_heap::expand_event(selector, key, scratch)
                 }
+                #[cfg(not(all(
+                    target_env = "gnu",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )))]
+                {
+                    let _ = (key, scratch);
+                    None
+                }
+            },
+        )
+    }
+
+    fn decode(
+        slots: &mut [[u8; EVENT_SIZE]],
+        events: &[EpollEvent],
+        mut expand: impl FnMut(u64, &mut [EpollEvent]) -> Option<Result<usize, Error>>,
+    ) -> Result<u128, Error> {
+        let mut scratch = [EpollEvent { events: 0, u64: 0 }; BATCH];
+        let mut written = 0;
+        for (index, event) in events.iter().enumerate() {
+            // Reserve a slot for each remaining outer event, including private
+            // wakes. One busy group cannot exceed the stage's batch limit.
+            let room = slots.len() - written - (events.len() - index - 1);
+            let batch = match expand(event.u64, &mut scratch[..room]) {
+                None => std::slice::from_ref(event),
+                Some(Ok(count)) => &scratch[..count],
+                // An earlier group may already be muted. Deliver its decoded
+                // events now. The failing level registration remains pollable.
+                Some(Err(_)) if written != 0 => break,
+                Some(Err(error)) => return Err(error),
+            };
+            for ready in batch {
+                encode(ready, &mut slots[written]);
+                written += 1;
             }
-            slot[..8].copy_from_slice(&key.to_le_bytes());
-            slot[8] = bits;
-            slot[9..].fill(0);
         }
-        Ok(count as u128)
+        Ok(written as u128)
+    }
+
+    fn encode(event: &EpollEvent, slot: &mut [u8]) {
+        let (flags, key) = (event.events, event.u64);
+        let mut bits = 0u8;
+        for (flag, bit) in [(EPOLLIN, 1), (EPOLLOUT, 2), (EPOLLHUP, 4), (EPOLLERR, 8)] {
+            if flags & flag != 0 {
+                bits |= bit;
+            }
+        }
+        slot[..8].copy_from_slice(&key.to_le_bytes());
+        slot[8] = bits;
+        slot[9..].fill(0);
     }
 
     // Inlined so each operation's entry symbol keeps only its own arm.
@@ -196,7 +227,24 @@ mod native {
             match op {
                 419 => wait(a, b as u8, c as u64, d),
                 420 => open(descriptor.variants[0].fields[0]),
-                421 => control(file(a)?, file(b)?, c as u64, d as u8),
+                421 => {
+                    let selector = file(a)?;
+                    let target = file(b)?;
+                    let change = |fd, bits| control(fd, target, c as u64, bits);
+                    #[cfg(all(
+                        target_env = "gnu",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    ))]
+                    if let Some(result) = crate::actor_heap::actor_watch(
+                        selector,
+                        &(*(b as *const crate::files::File)).actor_watch_owner,
+                        d as u8,
+                        change,
+                    ) {
+                        return result;
+                    }
+                    change(selector, d as u8)
+                }
                 422 => {
                     let selector = file(b)?;
                     let out = (*(a as *mut Storage)).as_mut_slice();
@@ -205,6 +253,43 @@ mod native {
                 423 => Ok(file(a)? as u128),
                 _ => crate::fail("invalid readiness operation"),
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_later_group_error_preserves_the_decoded_prefix() {
+            let outer = [
+                EpollEvent {
+                    events: EPOLLIN,
+                    u64: 3,
+                },
+                EpollEvent {
+                    events: EPOLLIN,
+                    u64: 4,
+                },
+            ];
+            let mut slots = [[0; EVENT_SIZE]; 3];
+            let expand = |key, buf: &mut [EpollEvent]| {
+                if key == 4 {
+                    return Some(Err(
+                        std::io::Error::from(std::io::ErrorKind::Interrupted).into()
+                    ));
+                }
+                assert_eq!(buf.len(), 2);
+                buf[0] = EpollEvent {
+                    events: EPOLLOUT,
+                    u64: 7,
+                };
+                Some(Ok(1))
+            };
+            assert!(matches!(decode(&mut slots, &outer, expand), Ok(1)));
+            assert_eq!(u64::from_le_bytes(slots[0][..8].try_into().unwrap()), 7);
+            assert_eq!(slots[0][8], 2);
+            assert!(decode(&mut slots, &outer[1..], expand).is_err());
         }
     }
 }

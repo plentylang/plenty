@@ -160,9 +160,11 @@ mailbox. Mail, including timers and `Stop`, waits for the handler to finish.
 If the actor needs to process other mail while I/O is pending, use
 `Context.watch` with `read_now`, `write_now` or `accept_now`, or let
 [actor connections](actor-net.md#reading) manage the readiness messages.
-Explicit watches stay level-triggered while the handler is parked. Unwatch an
-always-writable socket before a long unrelated read, or its readiness can
-repeatedly wake the stage while its `Mail.Ready` is still queued.
+A writable watch can stay registered while the handler waits for a read.
+The stage collects a batch of readiness for the parked actor, queues what
+fits, and lets the stage sleep. The private wake enables that actor’s watches
+again. Queued mail keeps its place, and handles that are still ready can
+produce another `Mail.Ready` as mailbox space becomes available.
 
 Spawn hooks, destructors and calls made while holding a mutex or running a
 protected native callback cannot suspend. A socket operation that would
@@ -373,8 +375,11 @@ the one the mail carries, so an actor watching several handles compares
 its interest and returns the same `Watch`. `Context.unwatch(&handle)` stops
 delivery, and so does closing the handle.
 
-The key is built from the handle's descriptor number and the actor's slot, so
-watching allocates nothing. A closed handle's number can be reused by a later
+On retained-stack targets, the first watch for an actor opens one kernel
+selector. All its watches share that descriptor until it stops or restarts.
+Registration uses the existing stage event buffer and allocates no Plenty heap
+memory. The key includes the handle's descriptor number and the
+actor's slot. A closed handle's number can be reused by a later
 handle, which then has the same key; readiness already queued for the closed
 one can reach the new one, and its nonblocking calls return `WouldBlock`.
 

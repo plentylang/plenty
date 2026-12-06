@@ -4,6 +4,19 @@ use crate::memory::{self, Header};
 use crate::text_io::{self, Error, Kind, OpenMode};
 use std::io::{Read, Seek, SeekFrom, Write};
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+type ActorWatchOwner = std::cell::Cell<u64>;
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+type ActorWatchOwner = ();
+
 #[repr(C)]
 pub(crate) struct File {
     header: Header,
@@ -11,6 +24,9 @@ pub(crate) struct File {
     file: Option<std::fs::File>,
     #[cfg(all(windows, target_pointer_width = "64"))]
     pub(crate) network: Option<crate::aggregates::net::windows::NetworkFile>,
+    // Only the actor owner thread reads or writes this hint. The descriptor
+    // remains owned by this File and ordinary selectors ignore the hint.
+    pub(crate) actor_watch_owner: ActorWatchOwner,
     writable: bool,
     readable: bool,
     skip_lf: bool,
@@ -91,6 +107,7 @@ pub(crate) fn open_bytes(path: &[u8], mode: &str, ty: &'static Type) -> Result<u
                     network: None,
                     writable,
                     readable,
+                    actor_watch_owner: ActorWatchOwner::default(),
                     skip_lf: false,
                     pipe: false,
                 });
@@ -150,6 +167,7 @@ pub(crate) fn adopt_network(
             network: Some(network),
             writable,
             readable: true,
+            actor_watch_owner: ActorWatchOwner::default(),
             skip_lf: false,
             pipe: false,
         })
@@ -208,6 +226,7 @@ pub(crate) fn prepare(
             network: None,
             writable: !readable,
             readable,
+            actor_watch_owner: ActorWatchOwner::default(),
             skip_lf: false,
             pipe: !readable,
         });
@@ -814,6 +833,7 @@ mod tests {
                 network: None,
                 writable: false,
                 readable: true,
+                actor_watch_owner: ActorWatchOwner::default(),
                 skip_lf: false,
                 pipe: false,
             });
@@ -845,6 +865,7 @@ mod tests {
             file: Some(std::fs::File::from(OwnedFd::from(reader))),
             writable: true,
             readable: true,
+            actor_watch_owner: ActorWatchOwner::default(),
             skip_lf: false,
             pipe: true,
         };
@@ -922,6 +943,7 @@ mod tests {
             file: Some(std::fs::File::from(std::os::fd::OwnedFd::from(reader))),
             writable: false,
             readable: true,
+            actor_watch_owner: ActorWatchOwner::default(),
             skip_lf: false,
             pipe: true,
         };

@@ -60,6 +60,14 @@ fn socket_waits_resume_through_helpers_and_release_suspended_state() {
             "parked True\ncancelled run True\nreply 97\nreply 1\nreply 2\nreply 3\nlive 0\n",
         ),
         (
+            include_str!("fixtures/actor/borrowed_watch.plenty"),
+            "ready 0 1\nready 0 0\n",
+        ),
+        (
+            include_str!("fixtures/actor/parked_watch.plenty"),
+            "parked True 1 True\npeer True\nordered True\nparked True 0 True\nordered True\nsame batch True\n",
+        ),
+        (
             include_str!("fixtures/actor/socket_backpressure.plenty"),
             "writer suspended True\nstopped 2 failures 0 0 heaps 0\n",
         ),

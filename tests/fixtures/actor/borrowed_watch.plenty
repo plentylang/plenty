@@ -1,0 +1,65 @@
+# A spawn hook borrows the parent's listener. Updating or removing its
+# stage registration from the child must take effect before the next poll.
+from std.actor import Address, Context, Mail, StageCounter, stage_with_budget
+from std.net import TcpListener, connect, listen, loopback_v4
+from std.ready import Interest
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+pub class Observer:
+    listener: Option[TcpListener]
+    remove: bool
+    parent_ready: StageCounter
+    child_ready: StageCounter
+
+    pub def started(self: &mut Observer, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match &self.listener:
+            case Some(socket):
+                ctx.watch(socket, Interest.Read).unwrap()
+                ctx.spawn(0, 65536).unwrap()
+            case Nothing:
+                if self.remove:
+                    ctx.after(&milliseconds(10), 0).unwrap()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Observer], AllocError]:
+        match &self.listener:
+            case Some(socket):
+                if self.remove:
+                    ctx.unwatch(socket).unwrap()
+                else:
+                    ctx.watch(socket, Interest.Read).unwrap()
+            case Nothing:
+                pass
+        Ok(Some(Observer(Nothing, self.remove, self.parent_ready, self.child_ready)))
+
+    pub def receive(self: &mut Observer, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Ready(_, _):
+                if self.listener.is_none():
+                    ctx.increment(self.child_ready)
+                else:
+                    ctx.increment(self.parent_ready)
+                ctx.stop()
+            case Mail.Timer(_):
+                ctx.stop()
+            case Mail.Down(_, _, _):
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+def main() -> ():
+    token = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    mut actors = stage_with_budget[Observer, i64, AllocError](2, 2, 2, 1000000).unwrap()
+    actors.add_timers(1).unwrap()
+    for remove in [False, True].unwrap():
+        listener = listen(&loopback_v4(0u16), 1).unwrap()
+        peer = connect(&listener.local_address().unwrap(), &deadline, &token).unwrap()
+        parent_ready = actors.add_counter().unwrap()
+        child_ready = actors.add_counter().unwrap()
+        actors.start(Observer(Some(listener), remove, parent_ready, child_ready), 131072).unwrap()
+        actors.run(&deadline, &token).unwrap()
+        print("ready", actors.counter_value(parent_ready).unwrap(), actors.counter_value(child_ready).unwrap()).unwrap()
+        drop(peer)

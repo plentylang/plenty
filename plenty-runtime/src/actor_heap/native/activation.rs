@@ -2,8 +2,11 @@
 // switch or retire it. No Rust borrow of either execution record spans a
 // switch. The compiler adapter's input/output frame also lives until return.
 use super::*;
+use std::os::fd::OwnedFd;
+mod watches;
 use std::mem::{MaybeUninit, size_of};
 use std::ptr;
+pub(crate) use watches::{actor_watch, expand_event};
 
 type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
 const STACK_BYTES: usize = 1024 * 1024;
@@ -44,6 +47,9 @@ struct Activation {
     scheduler: *mut Dispatch,
     selector: i32,
     key: u64,
+    watches: Option<OwnedFd>,
+    watches_quiet: bool,
+    wake_delivered: bool,
     wait: Option<super::socket_wait::SocketWait>,
     budget: i64,
     remaining: i64,
@@ -142,6 +148,7 @@ pub(in crate::actor_heap) fn admit(
         (*actor).budget = budget;
         (*actor).selector = selector;
         (*actor).key = key;
+        (&raw mut (*actor).watches).write(None);
         (&raw mut (*actor).wait).write(None);
         *slot = actor.cast();
     }
@@ -176,6 +183,7 @@ pub(super) unsafe fn release(base: *mut libc::c_void) {
     unsafe {
         let actor = base.cast::<Activation>();
         ptr::drop_in_place(&raw mut (*actor).wait);
+        ptr::drop_in_place(&raw mut (*actor).watches);
         libc::munmap(base, mapping_bytes((*actor).header_bytes));
     }
 }
@@ -328,9 +336,10 @@ pub(in crate::actor_heap) fn park_io(
     // The activation owns the registration even when shutdown abandons the
     // stack and its locals. No borrow of scheduler state survives the switch.
     unsafe {
+        (*actor).wake_delivered = false;
         (*actor).wait = Some(super::socket_wait::SocketWait::arm(
             (*actor).selector,
-            (*actor).key,
+            watches::routing_key(&*actor),
             fd,
             flags,
             cancel,
