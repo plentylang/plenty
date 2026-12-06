@@ -342,19 +342,10 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let actual = self.expr_expected(base, None, ops)?;
-        if let Some(actual) = &actual {
-            let receiver = classes::unbox(actual.clone());
-            if classes::inherent_receiver(&receiver) && crate::sum::job_free(&receiver).is_none() {
-                self.unbox_to(actual.clone(), &receiver, ops);
-                return self.temporary_class_method(
-                    base,
-                    "drop_job",
-                    None,
-                    args,
-                    (receiver, vec![]),
-                    ops,
-                );
-            }
+        if let Some(actual) = &actual
+            && let Some(result) = self.computed_inherent_method(base, "drop_job", args, actual, ops)
+        {
+            return result;
         }
         if !args.is_empty() {
             return Err(base.at.error("drop_job takes no arguments"));

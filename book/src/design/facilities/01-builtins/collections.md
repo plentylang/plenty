@@ -96,9 +96,13 @@ reference from `get_mut`.
 ## Shared mutation rules
 
 Mutation requires a named `mut` binding, mutable class field, or exclusive
-reference. Arguments and indices evaluate before the target is exclusively
-borrowed, so `items.append(len(items))` is valid. Active conflicting loans
-still reject mutation; temporary mutation receivers are unsupported.
+reference. For a named collection, arguments and indices evaluate before the
+target is exclusively borrowed, so `items.append(len(items))` is valid.
+When a call supplies the `&mut` receiver, its loan is already active while
+the method arguments run. For example, an argument to
+`groups.get_or_insert(key, []?)?.append(value)?` may use an independent
+value, but reading `groups` there would conflict with its exclusive loan.
+An owned temporary collection cannot serve as a mutating receiver.
 
 ## Copying and borrowed lookup
 

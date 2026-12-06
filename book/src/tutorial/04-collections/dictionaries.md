@@ -83,9 +83,27 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 {"red": 2, "blue": 1}
 ```
 
-The default is built before the lookup, even when the key is present. A
-default like `0` costs nothing; one that allocates, such as `[]?`, allocates on
-every call. Once you can [pass functions as values](../10-functions/named-callbacks.md),
+When the stored value is a collection, call a method directly on the
+reference. Here each key holds the set of lights connected to it:
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    mut connected: dict[str, set[str]] = {}?
+    leader = "6"
+    for other in ["9", "8"]?:
+        connected.get_or_insert(leader, set[str]()?)?.add(other)?
+    print(connected == {"6": {"8", "9"}?}?)?
+    Ok(())
+```
+
+```output
+True
+```
+
+The first `?` in `set[str]()?` handles allocating the empty set. This cost is
+paid even for a light already in the dictionary. The `?` after
+`get_or_insert(...)` yields the stored set's exclusive reference, and the
+last `?` handles growing that set. Once you can [pass functions as values](../10-functions/named-callbacks.md),
 use `get_or_insert_with(key, factory)` to construct a default only when the
 key is missing. It also accepts fallible factories; see
 [lazy dictionary defaults](../../design/facilities/01-builtins/dictionaries.md#lookup-and-removal).

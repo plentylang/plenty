@@ -64,19 +64,10 @@ impl Lower<'_> {
             None
         };
         let actual = self.expr_hinted(base, hint, ops)?;
-        if let Some(actual) = &actual {
-            let receiver = classes::unbox(actual.clone());
-            if classes::inherent_receiver(&receiver) {
-                self.unbox_to(actual.clone(), &receiver, ops);
-                return self.temporary_class_method(
-                    base,
-                    name,
-                    None,
-                    args,
-                    (receiver, vec![]),
-                    ops,
-                );
-            }
+        if let Some(actual) = &actual
+            && let Some(result) = self.computed_inherent_method(base, name, args, actual, ops)
+        {
+            return result;
         }
         let Some(Ty::Enum(sum)) = actual else {
             return Err(base

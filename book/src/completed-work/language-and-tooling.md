@@ -1078,6 +1078,11 @@ retain their syntax colours; other themes are unchanged.
 
 ## B11: Borrowing
 
+A [returned exclusive reference](../design/language/05-ownership/04-returned-references.md)
+can receive a mutating method call directly. This lets a dictionary of
+collections update an entry with `get_or_insert(...)?.add(value)?`, with the
+dictionary loan active through the call.
+
 Issue #945 step 2 adds [single-origin view classes](../design/language/05-ownership/view-classes.md):
 fixed direct borrowed fields, shared copies or one exclusive field, generic
 calls, one standard success wrapper and scoped worker inputs. Method results

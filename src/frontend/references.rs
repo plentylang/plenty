@@ -2020,7 +2020,7 @@ impl Lower<'_> {
         Ok((Ty::Ref(Arc::new(ty), mutable), id))
     }
 
-    fn is_function_place(&self, e: &Expr) -> bool {
+    pub(super) fn is_function_place(&self, e: &Expr) -> bool {
         match &ungroup(e).kind {
             Expression::Name(name) => {
                 !self.names.contains_key(name)
@@ -2109,14 +2109,14 @@ impl Lower<'_> {
         &mut self,
         e: &Expr,
         expected: Type,
-        unbox_owned: bool,
+        method_receiver: bool,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
         if self.is_pipeline(e) && !self.is_dictionary_projection(e) {
             return Err(e.at.error("iterator pipelines cannot be passed as values; consume them with a loop or terminal"));
         }
-        let mut result = self.observe_inner(e, expected, ops)?;
-        if unbox_owned
+        let mut result = self.observe_inner(e, expected, method_receiver, ops)?;
+        if method_receiver
             && result.1.is_empty()
             && matches!(result.0, Ty::Box(_))
             && !matches!(
@@ -2135,7 +2135,7 @@ impl Lower<'_> {
         // can instead produce an owned collection, which still needs holding.
         // Method dispatch separately distinguishes consumed temporary receivers
         // (for example affine values_snapshot) from borrowed collections.
-        let collection_owner = !unbox_owned
+        let collection_owner = !method_receiver
             && matches!(&result.0, Ty::List(value) | Ty::Dict(_, value) if value.affine());
         // A computed owner may hold the last share of selected text several
         // fields deep. Places and projections observe existing storage; for
@@ -2182,6 +2182,7 @@ impl Lower<'_> {
         &mut self,
         e: &Expr,
         expected: Type,
+        method_receiver: bool,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
         if self.text_bytes_receiver(e).is_some() {
@@ -2189,7 +2190,7 @@ impl Lower<'_> {
             return Ok((view, vec![loan]));
         }
         match &e.kind {
-            Expression::Group(inner) => self.observe_inner(inner, expected, ops),
+            Expression::Group(inner) => self.observe_inner(inner, expected, method_receiver, ops),
             Expression::Unary(op, inner)
                 if (op == "&" || op == "&mut")
                     && matches!(ungroup(inner).kind, Expression::Slice(..)) =>
@@ -2226,7 +2227,9 @@ impl Lower<'_> {
             _ => {
                 let ty = self.expr_expected(e, expected, ops)?;
                 let ty = self.stored(ty, ops);
-                if matches!(ty, Ty::KeyView(_) | Ty::DictView(..) | Ty::View(..)) {
+                if matches!(ty, Ty::KeyView(_) | Ty::DictView(..) | Ty::View(..))
+                    || method_receiver && matches!(ty, Ty::Ref(_, true))
+                {
                     let loan = self.reference_origin(e, ops)?;
                     Ok((ty, vec![loan]))
                 } else if let Ty::Ref(inner, _) = ty {
@@ -2309,7 +2312,7 @@ impl Lower<'_> {
                 at: e.at.clone(),
                 kind: Expression::Index(Box::new(shared::content(base)), index.clone()),
             };
-            return self.observe_inner(&element, expected, ops);
+            return self.observe_inner(&element, expected, false, ops);
         }
         // Arrays and tuples use element references rather than heap collection
         // reads. Literal list indices also keep disjoint element loans.

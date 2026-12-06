@@ -97,8 +97,7 @@ def empty_group() -> Result[list[str], AllocError]:
 def main() -> Result[(), AllocError | DictInitError[AllocError] | IoError]:
     mut groups: dict[i64, list[str]] = {}?
     for word in ["red", "blue", "cat"]?:
-        group = groups.get_or_insert_with(len(word), empty_group)?
-        group.append(word)?
+        groups.get_or_insert_with(len(word), empty_group)?.append(word)?
     print(groups)?
     Ok(())
 ```

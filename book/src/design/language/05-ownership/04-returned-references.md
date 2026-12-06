@@ -110,6 +110,13 @@ referent. The call runs first, as in `r = f(&mut xs); *r = value`, so its loan
 is live through the right-hand side: `*f(&mut xs) = xs[1]` is a conflicting
 borrow. Read the value into a local first.
 
+A returned `&mut T` can also receive a mutating method call directly. The
+receiver expression runs once, before the method arguments, and its origin
+stays exclusively borrowed through the call. For instance, a
+[dictionary entry](../../facilities/01-builtins/dictionaries.md#lookup-and-removal)
+that holds a set can receive `add` immediately after `get_or_insert(...)?`
+unwraps the entry reference.
+
 ```plenty
 def head(xs: &mut [i64]) -> &mut i64:
     &mut xs[0]

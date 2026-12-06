@@ -4317,19 +4317,10 @@ impl Lower<'_> {
         if actual.as_ref().is_some_and(Ty::dictionary_view) {
             return Err(base.at.error("keys() returns a borrowed KeyView, not a Result; use keys_snapshot(), into_keys(), or to_set() for owned results"));
         }
-        if let Some(actual) = &actual {
-            let receiver = classes::unbox(actual.clone());
-            if classes::inherent_receiver(&receiver) {
-                self.unbox_to(actual.clone(), &receiver, ops);
-                return self.temporary_class_method(
-                    base,
-                    "unwrap",
-                    None,
-                    args,
-                    (receiver, vec![]),
-                    ops,
-                );
-            }
+        if let Some(actual) = &actual
+            && let Some(result) = self.computed_inherent_method(base, "unwrap", args, actual, ops)
+        {
+            return result;
         }
         if !args.is_empty() {
             return Err(base.at.error("unwrap takes no arguments"));
@@ -4398,12 +4389,10 @@ impl Lower<'_> {
         };
         let start = self.locals.len();
         let ty = self.expr_hinted(base, payload_hint.map(crate::sum::option), ops)?;
-        if let Some(actual) = &ty {
-            let class = classes::unbox(actual.clone());
-            if classes::inherent_receiver(&class) {
-                self.unbox_to(actual.clone(), &class, ops);
-                return self.temporary_class_method(base, name, None, args, (class, vec![]), ops);
-            }
+        if let Some(actual) = &ty
+            && let Some(result) = self.computed_inherent_method(base, name, args, actual, ops)
+        {
+            return result;
         }
         let [argument] = args else {
             return Err(base.at.error(format!("{name} requires one argument")));
@@ -4568,6 +4557,9 @@ impl Lower<'_> {
         } else {
             self.observe_method_receiver(base, ops)?
         };
+        if matches!(ty, Ty::Ref(_, true)) {
+            return self.returned_receiver_method(base, name, None, args, ty, ops);
+        }
         self.observed_method(base, name, args, ty, loans, ops)
     }
 
@@ -4990,6 +4982,11 @@ impl Lower<'_> {
         if matches!(name, "reserve" | "append" | "add" | "insert") {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
+                if matches!(observed.0, Ty::Ref(_, true)) {
+                    return self
+                        .returned_receiver_method(base, name, None, args, observed.0, ops)
+                        .map(Some);
+                }
                 if classes::inherent_receiver(&observed.0) {
                     return self
                         .temporary_class_method(base, name, None, args, observed, ops)
@@ -5008,12 +5005,8 @@ impl Lower<'_> {
         }
         if matches!(name, "into_values" | "into_keys") {
             let ty = self.value(base, ops)?;
-            let class = classes::unbox(ty.clone());
-            if classes::inherent_receiver(&class) {
-                self.unbox_to(ty, &class, ops);
-                return self
-                    .temporary_class_method(base, name, None, args, (class, vec![]), ops)
-                    .map(Some);
+            if let Some(result) = self.computed_inherent_method(base, name, args, &ty, ops) {
+                return result.map(Some);
             }
             if !args.is_empty() {
                 return Err(base.at.error(format!("{name} takes no arguments")));
@@ -5096,7 +5089,20 @@ impl Lower<'_> {
                     .as_ref()
                     .is_some_and(classes::inherent_receiver)
         {
-            let (reference, loan) = self.shared_argument(base, None, ops)?;
+            let (reference, loan) = if self.place_type(base).is_none()
+                && !self.is_function_place(base)
+            {
+                let actual = self.value(base, ops)?;
+                if matches!(&actual, Ty::Ref(inner, true) if classes::inherent_receiver(&classes::unbox((**inner).clone())))
+                {
+                    return self
+                        .returned_receiver_method(base, name, None, args, actual, ops)
+                        .map(Some);
+                }
+                self.lend_argument_value(base, actual, ops)?
+            } else {
+                self.shared_argument(base, None, ops)?
+            };
             let reference = self.unbox_reference(reference, ops);
             let Ty::Ref(owner, _) = reference else {
                 return Err(base.at.error(format!("{name} requires a dictionary")));

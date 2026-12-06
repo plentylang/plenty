@@ -2,6 +2,64 @@ mod support;
 use std::process::Command;
 
 #[test]
+fn returned_mutable_method_receivers_keep_the_original_storage_and_loan() {
+    run_views(
+        r#"
+def rows(table: &mut dict[str, set[str]]) -> Result[(), AllocError]:
+    table.get_or_insert("a", set[str]()?)?.add("b")?
+    Ok(())
+class Counter:
+    value: i64
+    def set(self: &mut Counter, n: i64) -> ():
+        self.value = n
+def counter(c: &mut Counter) -> &mut Counter:
+    print("receiver").unwrap()
+    c
+def number() -> i64:
+    print("argument").unwrap()
+    8
+mut graph = dict[str, set[str]]().unwrap()
+rows(&mut graph).unwrap()
+print("b" in graph["a"]).unwrap()
+mut c = Counter(0)
+counter(&mut c).set(number())
+print(c.value).unwrap()
+"#,
+        "True\nreceiver\nargument\n8\n",
+    );
+    run_views(
+        r#"
+class Cell:
+    value: i64
+    def keys(self: &mut Cell, n: i64) -> ():
+        self.value = n
+    def unwrap(self: &mut Cell) -> &mut i64:
+        &mut self.value
+    def assign[T](self: &mut Cell, unused: T, n: i64) -> ():
+        self.value = n
+def lend(c: &mut Cell) -> &mut Cell:
+    c
+mut c = Cell(0)
+lend(&mut c).keys(4)
+r = lend(&mut c).unwrap()
+*r = 5
+print(c.value).unwrap()
+lend(&mut c).assign[str]("hello", 9)
+print(c.value).unwrap()
+"#,
+        "5\n9\n",
+    );
+    reject_views(
+        "def items(xs: &list[i64]) -> &list[i64]:\n    xs\nxs = [1].unwrap()\nitems(&xs).append(2).unwrap()",
+        "mutation requires",
+    );
+    reject_views(
+        "def items(xs: &mut list[i64]) -> &mut list[i64]:\n    xs\nmut xs = [1].unwrap()\nitems(&mut xs).append(xs[0]).unwrap()",
+        "conflicting borrow",
+    );
+}
+
+#[test]
 fn indexed_borrows_keep_the_projection_origin_not_the_index_origin() {
     for (parameters, expression) in [
         ("xs: &[i64], other: &[i64]", "&other[index(xs)]"),
