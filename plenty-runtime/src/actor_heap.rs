@@ -1887,6 +1887,8 @@ pub extern "C" fn plenty_actor_admit_with_selector(
 /// The private scheduler holds the destination registration and directory locks
 /// through this call and node publication. The destination alone may then
 /// enter or retire the heap, including when a producer still holds a copy pin.
+/// A selector of -1 transfers an unstarted replacement to its constructor.
+/// The subsequent home transfer binds its selector before the first turn.
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_handoff(_key: i64, _worker: i64, _wake: i64, _selector: i64) -> i64 {
     #[cfg(all(

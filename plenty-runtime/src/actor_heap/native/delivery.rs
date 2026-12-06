@@ -34,9 +34,18 @@ unsafe fn release(index: usize, pointer: *mut u8, layout: Layout) {
     unsafe { give_block(index, pointer, layout) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handoff {
+    Fresh,
+    #[cfg(target_env = "gnu")]
+    Constructor,
+    #[cfg(target_env = "gnu")]
+    Home,
+}
+
 pub(super) struct Lifetime {
     wake_fd: i32,
-    handed_off: bool,
+    handoff: Handoff,
     generation: i64,
     pub(super) open: bool,
     pub(super) pins: usize,
@@ -49,7 +58,7 @@ impl Lifetime {
             // Read only with a pin, after publish installs the descriptor.
             // Keep the process-wide heap slot table in zero-filled BSS.
             wake_fd: 0,
-            handed_off: false,
+            handoff: Handoff::Fresh,
             generation: 0,
             open: false,
             pins: 0,
@@ -107,7 +116,7 @@ pub(super) fn publish(heap: i64) -> i64 {
         return -1;
     };
     life.wake_fd = fd;
-    life.handed_off = false;
+    life.handoff = Handoff::Fresh;
     life.generation += 1;
     life.open = true;
     slot.shared
@@ -129,18 +138,27 @@ pub(in crate::actor_heap) fn handoff(key: i64, worker: i64, wake: i64, selector:
         return -1;
     };
     let index = (key % MAX_HEAPS as i64) as usize;
-    if fd < 0 || selector < 0 || !owns(index) {
+    if fd < 0 || selector < -1 || !owns(index) {
         return -1;
     }
     let slot = &SLOTS[index];
     let mut life = slot.delivery.lock().unwrap();
-    if !life.open || life.handed_off || life.generation != key / MAX_HEAPS as i64 {
+    if !life.open || life.handoff == Handoff::Home || life.generation != key / MAX_HEAPS as i64 {
         return -1;
     }
-    if !activation::bind_home(index as i64, selector) {
+    // A replacement may first travel to the parent for construction. Its
+    // activation stays unbound until the ordinary final home handoff.
+    let constructor = selector == -1;
+    if (constructor && life.handoff != Handoff::Fresh)
+        || !activation::bind_home(index as i64, selector)
+    {
         return -1;
     }
-    life.handed_off = true;
+    life.handoff = if constructor {
+        Handoff::Constructor
+    } else {
+        Handoff::Home
+    };
     life.wake_fd = fd;
     slot.owner.store(worker as usize, Ordering::Release);
     0
@@ -334,6 +352,9 @@ mod tests {
                 let key = publish(heap);
                 offer.send(key).unwrap();
                 let (home, fd, selector) = assigned.recv().unwrap();
+                let local = i64::from(worker::wake_fd().unwrap());
+                assert_eq!(handoff(key, token() as i64, local, -1), 0);
+                assert_eq!(handoff(key, token() as i64, local, -1), -1);
                 assert_eq!(handoff(key + MAX_HEAPS as i64, home, fd, selector), -1);
                 assert_eq!(handoff(key, home, fd, selector), 0);
                 assert_eq!(discard(heap), -1);

@@ -416,7 +416,8 @@ pub class Context[M, E]:
                 __trap("std.actor: child heap limit is above max_heap_limit")
             mut witness: Option[ParallelOperations[M, E]] = Nothing
             isolated = False
-            return __actor_operation(&mut witness, "request_child", tag, limit, isolated)
+            actor = self._identity
+            return __actor_operation(&mut witness, "request_child", actor, tag, limit, isolated)
         __actor_operation(&mut self._witness, "spawn", tag, limit)
 
     # Construction belongs to the child: a hook error, trap or Nothing
@@ -428,7 +429,8 @@ pub class Context[M, E]:
                 __trap("std.actor: child heap limit is above max_heap_limit")
             mut witness: Option[ParallelOperations[M, E]] = Nothing
             isolated = True
-            return __actor_operation(&mut witness, "request_child", tag, limit, isolated)
+            actor = self._identity
+            return __actor_operation(&mut witness, "request_child", actor, tag, limit, isolated)
         __actor_operation(&mut self._witness, "spawn_isolated", tag, limit)
 
     # Restarts `child`, a child of the running actor, when it fails or traps:
@@ -439,6 +441,11 @@ pub class Context[M, E]:
     # child stops and this actor receives `Down`. A `limit` of 0 turns
     # restarting off. False when `child` is not a live child of this actor.
     pub def restart(self: &mut Context[M, E], child: Address, limit: i64, window: &Duration) -> bool:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            nanos = window.as_nanoseconds()
+            actor = self._identity
+            return __actor_operation(&mut witness, "supervise", actor, child, limit, nanos)
         __actor_operation(&mut self._witness, "restart", child, limit, window)
 
     # Delivers `Mail.Timer` once, after `delay`.
@@ -633,6 +640,35 @@ class RemoteInbox[M]:
     read: u64
     down_head: i64
     down_tail: i64
+    supervision: Option[Supervision]
+    rebuild_head: i64
+    rebuild_tail: i64
+
+@copy
+class Supervision:
+    parent: ParentLink
+    heap_limit: i64
+    isolated: bool
+    limit: i64
+    window: u64
+    start: u64
+    count: i64
+
+    def permits(self, now: u64) -> bool:
+        self.limit > 0 and (self.count < self.limit or now.wrapping_sub(self.start) >= self.window)
+
+    def consume(self: &mut Supervision, now: u64) -> ():
+        if self.count == 0 or now.wrapping_sub(self.start) >= self.window:
+            self.start = now
+            self.count = 0
+        # The caller checked permits under the directory mutex.
+        unchecked:
+            self.count += 1
+
+class Rebuild[E]:
+    request: SpawnRequest
+    following: i64
+    original: Option[Exit[E]]
 
 @copy
 enum InboxItem:
@@ -746,6 +782,7 @@ class ParallelDirectory[M, E]:
     ready: WorkerQueues
     barrier: RunBarrier
     homes: list[ChildEndpoint]
+    rebuilds: list[Option[Rebuild[E]]]
 
     def install(self: &mut ParallelDirectory[M, E], place: Placement, worker: i64, heap: i64, items: list[Option[M]], constructing: bool) -> bool:
         index = slot_of(place.actor._key)
@@ -755,7 +792,7 @@ class ParallelDirectory[M, E]:
         if key < 0:
             self.placements.slots[index].published = False
             return False
-        self.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0, 0u64, -1, -1))
+        self.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -774,10 +811,99 @@ class ParallelDirectory[M, E]:
                     pass
         InboxItem.Message if box.count != 0 else InboxItem.Empty
 
+    def rebuild_ready(self, box: &RemoteInbox[M]) -> bool:
+        if box.rebuild_head >= 0:
+            match &self.rebuilds[box.rebuild_head]:
+                case Some(record):
+                    return record.original.is_some()
+                case Nothing:
+                    pass
+        False
+
+    def queue_rebuild(self: &mut ParallelDirectory[M, E], link: ParentLink, request: SpawnRequest) -> ():
+        index = slot_of(request.place.actor.key())
+        self.rebuilds[index] = Some(Rebuild[E](request, -1, Nothing))
+        match &mut self.inboxes[slot_of(link.turn.actor.key())]:
+            case Some(box):
+                if box.rebuild_tail < 0:
+                    box.rebuild_head = index
+                else:
+                    match &mut self.rebuilds[box.rebuild_tail]:
+                        case Some(previous):
+                            previous.following = index
+                        case Nothing:
+                            pass
+                box.rebuild_tail = index
+            case Nothing:
+                pass
+
+    # Commit the incarnation swap and transfer construction ownership together.
+    # Return the old inbox for draining on its owner, plus the parent copy pin.
+    def replace_for_rebuild(self: &mut ParallelDirectory[M, E], request: SpawnRequest, replacement: RemoteInbox[M], link: ParentLink) -> (Option[RemoteInbox[M]], bool):
+        index = slot_of(request.place.actor.key())
+        parent = link.turn
+        if replacement.key < 0 or self.key(parent.actor) != parent.incarnation:
+            return (Nothing, False)
+        # Re-read the parent's latest policy after physical admission.
+        now = clock_now()
+        mut policy = match &self.inboxes[index]:
+            case Some(previous):
+                previous.supervision.unwrap()
+            case Nothing:
+                return (Nothing, False)
+        home = self.placements.slots[slot_of(parent.actor.key())].worker
+        endpoint = match self.homes[home]:
+            case ChildEndpoint.Active(endpoint):
+                endpoint
+            case _:
+                return (Nothing, False)
+        if not policy.permits(now) or __actor_handoff(replacement.key, endpoint.token, endpoint.wake, -1) < 0:
+            return (Nothing, False)
+        policy.consume(now)
+        mut inbox = replacement
+        inbox.supervision = Some(policy)
+        old = replace(self.inboxes[index], Some(inbox))
+        self.ready.remove(request.place.worker, index)
+        self.ready.links[index].state = DispatchState.Constructing
+        pinned = __actor_heap(op_delivery_pin_exit, parent.incarnation) >= 0
+        self.queue_rebuild(link, request)
+        if not pinned:
+            # The replacement is already owned by the parent worker. Losing
+            # the error copy must not strand that heap or its constructor.
+            match &mut self.rebuilds[index]:
+                case Some(record):
+                    record.original = Some(Exit[E].Trapped(TrapKind.Memory))
+                case Nothing:
+                    pass
+            if self.wake_ready(slot_of(parent.actor.key())):
+                __actor_heap(op_worker_signal, endpoint.wake)
+        (old, pinned)
+
+    def take_rebuild(self: &mut ParallelDirectory[M, E], actor: Address) -> Option[Rebuild[E]]:
+        index = slot_of(actor.key())
+        mut head = -1
+        match &self.inboxes[index]:
+            case Some(box):
+                if self.rebuild_ready(box):
+                    head = box.rebuild_head
+            case Nothing:
+                pass
+        if head < 0:
+            return Nothing
+        record = replace(self.rebuilds[head], Nothing).unwrap()
+        match &mut self.inboxes[index]:
+            case Some(box):
+                box.rebuild_head = record.following
+                if record.following < 0:
+                    box.rebuild_tail = -1
+            case Nothing:
+                pass
+        Some(record)
+
     def wake_ready(self: &mut ParallelDirectory[M, E], index: i64) -> bool:
         match &self.inboxes[index]:
             case Some(box):
-                if self.next_item(box) != InboxItem.Empty:
+                if self.rebuild_ready(box) or self.next_item(box) != InboxItem.Empty:
                     return self.ready.enqueue(self.placements.slots[index].worker, index)
             case Nothing:
                 pass
@@ -847,7 +973,7 @@ class ParallelDirectory[M, E]:
         self.ready.links[index].state = DispatchState.Idle
         match &self.inboxes[index]:
             case Some(box):
-                if resume or self.next_item(box) != InboxItem.Empty:
+                if resume or self.rebuild_ready(box) or self.next_item(box) != InboxItem.Empty:
                     drop(self.ready.enqueue(self.placements.slots[index].worker, index))
             case Nothing:
                 pass
@@ -911,14 +1037,14 @@ class ParallelOperations[M, E]:
     settings: Option[SpawnSettings]
     requests: Option[list[SpawnRequest]]
 
-    def request_child(self: &mut ParallelOperations[M, E], tag: i64, limit: Positive[i64] __max(67108864), isolated: bool) -> Result[Address, StartError]:
+    def request_child(self: &mut ParallelOperations[M, E], parent: Address, tag: i64, limit: Positive[i64] __max(67108864), isolated: bool) -> Result[Address, StartError]:
         settings = self.settings.ok_or(StartError.Capacity)?
         previous = __actor_heap(op_switch, system)
-        result = self.reserve_child(tag, limit.get(), isolated, settings)
+        result = self.reserve_child(parent, tag, limit.get(), isolated, settings)
         __actor_heap(op_switch, previous)
         result
 
-    def reserve_child(self: &mut ParallelOperations[M, E], tag: i64, limit: i64, isolated: bool, settings: SpawnSettings) -> Result[Address, StartError]:
+    def reserve_child(self: &mut ParallelOperations[M, E], parent: Address, tag: i64, limit: i64, isolated: bool, settings: SpawnSettings) -> Result[Address, StartError]:
         if self.requests.is_none():
             match list[SpawnRequest].with_capacity(max_spawns):
                 case Ok(requests):
@@ -935,7 +1061,7 @@ class ParallelOperations[M, E]:
         with self.directory.lock() as slots:
             reserved = slots.placements.reserve()
         place = reserved.ok_or(StartError.Capacity)?
-        match self.admit_child(place, tag, isolated, limit, settings):
+        match self.admit_child(place, parent, tag, isolated, limit, settings):
             case Ok(request):
                 match &mut self.requests:
                     case Some(batch):
@@ -949,7 +1075,7 @@ class ParallelOperations[M, E]:
                     slots.retire(place, False)
                 return Err(reason)
 
-    def admit_child(self, place: Placement, tag: i64, isolated: bool, limit: i64, settings: SpawnSettings) -> Result[SpawnRequest, StartError]:
+    def admit_child(self, place: Placement, parent: Address, tag: i64, isolated: bool, limit: i64, settings: SpawnSettings) -> Result[SpawnRequest, StartError]:
         cells = list[u64]().map_error(def(_: AllocError) -> StartError: StartError.Mailbox)?
         storage: Result[list[Option[M]], AllocError] = [Nothing for _ in range(settings.mailbox.get())]
         items = storage.map_error(def(_: AllocError) -> StartError: StartError.Mailbox)?
@@ -960,11 +1086,37 @@ class ParallelOperations[M, E]:
             match slots.homes[place.worker]:
                 case ChildEndpoint.Active(_):
                     if slots.install(place, place.worker, heap, items, True):
+                        link = ParentLink(TurnTicket(parent, slots.key(parent)), tag)
+                        match &mut slots.inboxes[slot_of(place.actor.key())]:
+                            case Some(box):
+                                box.supervision = Some(Supervision(link, limit, isolated, 0, 0u64, 0u64, 0))
+                            case Nothing:
+                                pass
                         return Ok(SpawnRequest(place, heap, WorkerOperations(StageCounters(0, cells), False), tag, isolated))
                 case _:
                     pass
         __actor_heap(op_worker_retire, heap)
         Err(StartError.Heaps)
+
+    def supervise(self, parent: Address, child: Address, limit: i64, window: u64) -> bool:
+        with self.directory.lock() as slots:
+            if limit < 0 or slots.key(child) < 0:
+                return False
+            owner = slots.key(parent)
+            match &mut slots.inboxes[slot_of(child.key())]:
+                case Some(box):
+                    match &mut box.supervision:
+                        case Some(policy):
+                            if policy.parent.turn.actor.key() == parent.key() and policy.parent.turn.incarnation == owner:
+                                policy.limit = limit
+                                policy.window = window
+                                policy.count = 0
+                                return True
+                        case Nothing:
+                            pass
+                case Nothing:
+                    pass
+        False
 
     def increment(self: &mut ParallelOperations[M, E], key: StageCounter) -> bool:
         self.counters.increment(key)
@@ -1075,7 +1227,7 @@ class RootReservation[N, M, E]:
     def close(self) -> ():
         self.end(Nothing, Exit[E].Stopped)
 
-    def end(self, parent: Option[ParentLink], reason: Exit[E]) -> ():
+    def end(self, parent: Option[ParentLink], reason: Exit[E], adopted: bool = False) -> ():
         index = slot_of(self.place.actor.key())
         mut old: Option[RemoteInbox[M]] = Nothing
         mut publish = False
@@ -1091,9 +1243,32 @@ class RootReservation[N, M, E]:
                 case Nothing:
                     pass
         if publish:
-            self.publish_exit(parent.unwrap(), &reason)
+            if adopted:
+                self.publish_reason(parent.unwrap(), reason, False)
+            else:
+                self.publish_exit(parent.unwrap(), &reason)
+        self.drain(old)
+
+    def drain(self, old: Option[RemoteInbox[M]]) -> ():
         match old:
             case Some(box):
+                mut rebuild = box.rebuild_head
+                while rebuild >= 0:
+                    mut record: Option[Rebuild[E]] = Nothing
+                    with self.directory.lock() as slots:
+                        record = replace(slots.rebuilds[rebuild], Nothing)
+                    pending = record.unwrap()
+                    rebuild = pending.following
+                    request = pending.request
+                    # This unstarted incarnation only owns ordinary mail.
+                    mut inbox: Option[RemoteInbox[M]] = Nothing
+                    with self.directory.lock() as slots:
+                        index = slot_of(request.place.actor.key())
+                        inbox = replace(slots.inboxes[index], Nothing)
+                        slots.ready.remove(request.place.worker, index)
+                        slots.retire(request.place, False)
+                    drop(inbox)
+                    __actor_heap(op_worker_retire, request.heap)
                 mut next = box.down_head
                 while next >= 0:
                     # Drop the potentially large payload outside the mutex.
@@ -1105,30 +1280,28 @@ class RootReservation[N, M, E]:
                 pass
 
     def publish_exit(self, link: ParentLink, reason: &Exit[E]) -> ():
-        __actor_heap(op_delivery_route, 0)
-        value = match reason:
-            case Exit.Failed(error):
-                match copy_for_actor(error):
-                    case Ok(owned):
-                        Exit[E].Failed(owned)
-                    case Err(_):
-                        Exit[E].Trapped(TrapKind.Memory)
-            case Exit.Trapped(kind):
-                Exit[E].Trapped(*kind)
-            case Exit.Stopped:
-                Exit[E].Stopped
+        self.publish_reason(link, copy_exit(reason), False)
+
+    def publish_reason(self, link: ParentLink, value: Exit[E], rebuilding: bool) -> ():
         mut copied = Unpublished[Exit[E]](Some(value))
-        __actor_heap(op_delivery_restore, 0)
         # Parent cleanup can release and recycle this child slot mid-copy.
         with self.directory.lock() as slots:
             live = slots.key(link.turn.actor) == link.turn.incarnation
             mut wake = False
             if live:
-                match &mut slots.exits[slot_of(self.place.actor.key())]:
-                    case Some(exit):
-                        exit.reason = replace(copied.value, Nothing)
-                    case Nothing:
-                        pass
+                child = slot_of(self.place.actor.key())
+                if rebuilding:
+                    match &mut slots.rebuilds[child]:
+                        case Some(pending):
+                            pending.original = replace(copied.value, Nothing)
+                        case Nothing:
+                            pass
+                else:
+                    match &mut slots.exits[child]:
+                        case Some(exit):
+                            exit.reason = replace(copied.value, Nothing)
+                        case Nothing:
+                            pass
                 wake = slots.wake_ready(slot_of(link.turn.actor.key()))
             __actor_heap(op_delivery_unreserve, 2 if wake else (1 if live else 0))
         drop(copied)
@@ -1138,6 +1311,22 @@ class RootReservation[N, M, E]:
         self.close()
         with self.directory.lock() as slots:
             slots.retire(self.place, False)
+
+def copy_exit[E](reason: &Exit[E]) -> Exit[E]:
+    __actor_heap(op_delivery_route, 0)
+    value = match reason:
+        case Exit.Failed(error):
+            match copy_for_actor(error):
+                case Ok(owned):
+                    Exit[E].Failed(owned)
+                case Err(_):
+                    Exit[E].Trapped(TrapKind.Memory)
+        case Exit.Trapped(kind):
+            Exit[E].Trapped(*kind)
+        case Exit.Stopped:
+            Exit[E].Stopped
+    __actor_heap(op_delivery_restore, 0)
+    value
 
 def run_paused[M, E](state: &ParallelDirectory[M, E]) -> bool:
     not state.barrier.running
@@ -1164,6 +1353,31 @@ class PinnedRoot[N, M, E]:
     def turn(self: &mut PinnedRoot[N, M, E], shared: &mut ParallelOperations[M, E], ticket: TurnTicket, transfers: &Option[Shared[Mutex[ChildTransfers[N, M, E]]]]) -> PinnedOutcome:
         mut mail: Option[Mail[M, E]] = Nothing
         if not self.fresh and __actor_heap(op_parked, self.heap) == 0:
+            mut pending: Option[Rebuild[E]] = Nothing
+            with shared.directory.lock() as slots:
+                pending = slots.take_rebuild(ticket.actor)
+            match pending:
+                case Some(record):
+                    tag = record.request.tag
+                    isolated = record.request.isolated
+                    root = self.child_root(record.request)
+                    routes = match transfers:
+                        case Some(routes):
+                            routes.share()
+                        case Nothing:
+                            __trap("missing child transfer table")
+                    provisional = PendingChild[N, M, E](root, routes)
+                    match build_child(provisional, self, tag, shared, isolated, record.original):
+                        case ChildBuild.Ended(exit):
+                            drop(self.finish(self.parent, exit, True))
+                            return PinnedOutcome.Failed
+                        case _:
+                            pass
+                    with shared.directory.lock() as slots:
+                        slots.finish(ticket, False, False)
+                    return PinnedOutcome.Complete
+                case Nothing:
+                    pass
             mail = Some(self.lease.pop().unwrap())
         self.fresh = False
         if transfers.is_some():
@@ -1179,14 +1393,14 @@ class PinnedRoot[N, M, E]:
                     self.node = returned
                     match outcome:
                         case Err(error):
-                            drop(self.finish(self.parent, Exit[E].Failed(error)))
+                            drop(self.finish(self.parent, Exit[E].Failed(error), True))
                             return PinnedOutcome.Failed
                         case Ok(_):
                             match transfers:
                                 case Some(routes):
                                     match self.build_requests(shared, routes):
                                         case Some(exit):
-                                            drop(self.finish(self.parent, exit))
+                                            drop(self.finish(self.parent, exit, True))
                                             return PinnedOutcome.Failed
                                         case Nothing:
                                             pass
@@ -1196,7 +1410,7 @@ class PinnedRoot[N, M, E]:
                                 clean = self.finish(self.parent, Exit[E].Stopped)
                                 return PinnedOutcome.Stopped if clean else PinnedOutcome.Failed
                 case Err(_):
-                    drop(self.finish(self.parent, Exit[E].Trapped(last_trap())))
+                    drop(self.finish(self.parent, Exit[E].Trapped(last_trap()), True))
                     return PinnedOutcome.Failed
         waiting = parked and __actor_heap(op_io_waiting, self.heap) == 1
         with shared.directory.lock() as slots:
@@ -1236,7 +1450,7 @@ class PinnedRoot[N, M, E]:
         lease = RootReservation[N, M, E](self.lease.directory.share(), request.place)
         PinnedRoot[N, M, E](lease, request.heap, Nothing, True, request.local, Nothing, self.settings, Nothing)
 
-    def finish(self: &mut PinnedRoot[N, M, E], parent: Option[ParentLink], reason: Exit[E]) -> bool:
+    def finish(self: &mut PinnedRoot[N, M, E], parent: Option[ParentLink], reason: Exit[E], supervise: bool = False, adopted: bool = False) -> bool:
         if self.heap < 0:
             return True
         match replace(self.requests, Nothing):
@@ -1251,10 +1465,57 @@ class PinnedRoot[N, M, E]:
         mut clean = True
         if self.node.is_some():
             clean = __actor_run(self.heap, run_drop, replace(self.node, Nothing)).is_ok()
-        self.lease.end(parent, reason)
+        if supervise and self.try_rebuild(&reason):
+            # The replacement now owns the public placement. The old lease
+            # must never close its inbox, including when its destructor runs.
+            drop(reason)
+            self.lease.place = Placement(self.lease.place.actor, -1)
+        else:
+            self.lease.end(parent, reason, adopted)
         __actor_heap(op_worker_retire, self.heap)
         self.heap = -1
         clean
+
+    def try_rebuild(self, reason: &Exit[E]) -> bool:
+        place = self.lease.place
+        index = slot_of(place.actor.key())
+        mut selected: Option[Supervision] = Nothing
+        with self.lease.directory.lock() as slots:
+            match &slots.inboxes[index]:
+                case Some(box):
+                    selected = box.supervision
+                case Nothing:
+                    pass
+            match selected:
+                case Some(policy):
+                    if not policy.permits(clock_now()) or slots.key(policy.parent.turn.actor) != policy.parent.turn.incarnation:
+                        return False
+                case Nothing:
+                    return False
+        policy = selected.unwrap()
+        cells = list[u64]()
+        if cells.is_err():
+            return False
+        storage: Result[list[Option[M]], AllocError] = [Nothing for _ in range(self.settings.mailbox.get())]
+        if storage.is_err():
+            return False
+        fresh = admit_frame(place.actor, policy.heap_limit, self.settings.frame, self.settings.budget, -1)
+        if fresh < 0:
+            return False
+        key = __actor_heap(op_delivery_key, fresh)
+        request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
+        box = RemoteInbox[M](key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1)
+        mut old: Option[RemoteInbox[M]] = Nothing
+        mut pinned = False
+        with self.lease.directory.lock() as slots:
+            (old, pinned) = slots.replace_for_rebuild(request, box, policy.parent)
+        if old.is_none():
+            __actor_heap(op_worker_retire, fresh)
+            return False
+        if pinned:
+            self.lease.publish_reason(policy.parent, copy_exit(reason), True)
+        self.lease.drain(old)
+        True
 
     def __del__(self: &mut PinnedRoot[N, M, E]) -> ():
         drop(self.finish(Nothing, Exit[E].Stopped))
@@ -1302,7 +1563,7 @@ enum ChildBuild[N, M, E]:
 
 # Taking the provisional child by value makes the hook and publication one
 # attempt. A parked parent keeps its node in its saved activation.
-def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M, E], tag: i64, operations: &mut ParallelOperations[M, E], isolated: bool = False) -> ChildBuild[N, M, E]:
+def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M, E], tag: i64, operations: &mut ParallelOperations[M, E], isolated: bool = False, original: Option[Exit[E]] = Nothing) -> ChildBuild[N, M, E]:
     if parent.fresh or parent.node.is_none():
         return ChildBuild[N, M, E].Deferred(child)
     mut pending = child
@@ -1326,7 +1587,12 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
             if isolated:
                 drop(pending.root.finish(link, Exit[E].Stopped))
                 return ChildBuild[N, M, E].Notified
-            return ChildBuild[N, M, E].Ended(Exit[E].Stopped)
+            match original:
+                case Some(exit):
+                    drop(pending.root.finish(link, exit, False, True))
+                    return ChildBuild[N, M, E].Notified
+                case Nothing:
+                    return ChildBuild[N, M, E].Ended(Exit[E].Stopped)
         case Ok(Err(reason)):
             if isolated:
                 drop(pending.root.finish(link, Exit[E].Failed(reason)))
@@ -1611,7 +1877,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
     directory = ActorDirectory(slots, free, capacity, 0, [0 for _ in range(workers)]?, 0)
     queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
     barrier = RunBarrier(False, 0, Ok(()), [-1 for _ in range(workers)]?)
-    shared = Shared(Mutex(ParallelDirectory[M, E](directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?)))?
+    shared = Shared(Mutex(ParallelDirectory[M, E](directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?)))?
     ports = [run_port()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports, children))

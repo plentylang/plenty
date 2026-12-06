@@ -11,8 +11,14 @@ def spawning_worker[N](home: i64, root: Option[RootReservation[N, i64, list[i64]
     worker.serve(driver)
 
 pub def qualification_handler_spawn[N](make: Callable[[StageCounter, StageCounter, i64], N]) -> ():
-    for mode in range(8):
-        mut control = parallel_control[N, i64, list[i64]](6 if mode == 0 else 20, 2).unwrap()
+    qualify_spawns(make, 8, False)
+
+pub def qualification_rebuild[N](make: Callable[[StageCounter, StageCounter, i64], N]) -> ():
+    qualify_spawns(make, 9, True)
+
+def qualify_spawns[N](make: Callable[[StageCounter, StageCounter, i64], N], cases: i64, rebuild: bool) -> ():
+    for mode in range(cases):
+        mut control = parallel_control[N, i64, list[i64]](2 if rebuild else (6 if mode == 0 else 20), 2).unwrap()
         hooks = control.counters.add(0u64).unwrap()
         exits = control.counters.add(0u64).unwrap()
         lease = control.reserve().unwrap()
@@ -56,5 +62,79 @@ pub def qualification_spawn_slices[N](make: Callable[[StageCounter, StageCounter
         exits = control.counters.add(0u64).unwrap()
         with spawn(spawn_slices, control.reserve().unwrap(), control.reserve().unwrap(), make(hooks, exits, 8), make(hooks, exits, 8), control.worker_operations().unwrap(), control.children.share(), mode == 1).unwrap() as task:
             ok = task.join()
+            with control.directory.lock() as slots:
+                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()
+
+# Keep the old physical heap pinned while the child home replaces it. The
+# parent is stopped at a checkpoint after telling that child to fail.
+def rebuild_parent[N](lease: RootReservation[N, i64, list[i64]], node: N, operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], mode: i64, sync: Callable[[], ()]) -> bool:
+    parent = lease.place.actor
+    child = address(1, 0u32)
+    mut worker = PinnedWorker[N, i64, list[i64]](0, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
+    worker.register_children(routes)
+    worker.admit(lease, node, 65536, 1, 1).unwrap()
+    sync()
+    while worker.step().unwrap()[1] == PinnedOutcome.Suspended:
+        pass
+    sync()
+    mut old = -1
+    while old < 0:
+        outcome = worker.step().unwrap()[1]
+        with worker.shared.directory.lock() as slots:
+            match &slots.inboxes[1]:
+                case Some(box):
+                    if outcome == PinnedOutcome.Suspended and box.count == 1:
+                        old = box.key
+                case Nothing:
+                    pass
+    pinned = __actor_heap(op_delivery_pin_exit, old) >= 0
+    sync()
+    sync()
+    mut replaced = False
+    with worker.shared.directory.lock() as slots:
+        current = slots.key(child)
+        match &slots.inboxes[slot_of(parent.key())]:
+            case Some(box):
+                replaced = current >= 0 and current != old and slots.rebuild_ready(box) == (mode != 11) and slots.placements.occupied == 2
+            case Nothing:
+                pass
+    __actor_heap(op_delivery_end, 0)
+    accepted = worker.shared.send(child, 111).is_ok()
+    if mode == 11:
+        # The child's exit copy is still pinned on this parent's heap.
+        drop(worker)
+        sync()
+        return pinned and replaced and accepted
+    sync()
+    if mode == 9:
+        while worker.step().is_some():
+            pass
+    pinned and replaced and accepted
+
+def rebuild_home[N](operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], mode: i64, sync: Callable[[], ()]) -> bool:
+    mut worker = PinnedWorker[N, i64, list[i64]](1, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
+    worker.register_children(routes)
+    sync()
+    sync()
+    while worker.step().unwrap()[1] == PinnedOutcome.Suspended:
+        pass
+    sync()
+    mut outcome = PinnedOutcome.Suspended
+    while outcome == PinnedOutcome.Suspended:
+        outcome = worker.step().unwrap()[1]
+    if mode != 11:
+        sync()
+        sync()
+    while worker.step().is_some():
+        pass
+    outcome == PinnedOutcome.Failed
+
+pub def qualification_parked_rebuild[N](make: Callable[[StageCounter, StageCounter, i64], N], sync: Callable[[], ()]) -> ():
+    for mode in range(9, 12):
+        mut control = parallel_control[N, i64, list[i64]](2, 2).unwrap()
+        hooks = control.counters.add(0u64).unwrap()
+        exits = control.counters.add(0u64).unwrap()
+        with spawn(rebuild_parent, control.reserve().unwrap(), make(hooks, exits, mode), control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as a, spawn(rebuild_home, control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as b:
+            ok = a.join() and b.join()
             with control.directory.lock() as slots:
                 print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()

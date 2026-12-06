@@ -1,5 +1,6 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
+from std.time import seconds
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -399,6 +400,88 @@ pub class Spawner:
 def spawner(hooks: StageCounter, exits: StageCounter, mode: i64) -> Spawner:
     Spawner(0, mode, hooks, exits, 0)
 
+pub class Service:
+    role: i64
+    mode: i64
+    hooks: StageCounter
+    exits: StageCounter
+    parent: Option[Address]
+    child: Option[Address]
+    starts: i64
+
+    pub def started(self: &mut Service, ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        if self.role == 1:
+            if ctx.restart(ctx.address(), 1, &seconds(60)):
+                return Err([0].unwrap())
+            if self.mode >= 9 and self.starts == 9:
+                return Ok(())
+            ctx.send(self.parent.unwrap(), 10).unwrap()
+            return Ok(())
+        self.parent = Some(ctx.address())
+        child = if self.mode == 2 or self.mode == 3:
+            ctx.spawn_isolated(37, 32768).unwrap()
+        else:
+            ctx.spawn(37, 32768).unwrap()
+        self.child = Some(child)
+        if ctx.restart(child, -1, &seconds(60)) or not ctx.restart(child, 2, &seconds(0 if self.mode == 7 else 60)):
+            return Err([0].unwrap())
+        Ok(())
+
+    pub def receive(self: &mut Service, mail: Mail[i64, list[i64]], ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        match mail:
+            case Mail.Message(10):
+                self.starts = self.starts.wrapping_add(1)
+                if self.mode == 8 and not ctx.restart(self.child.unwrap(), 0, &seconds(60)):
+                    return Err([0].unwrap())
+                ctx.send(self.child.unwrap(), self.starts).unwrap()
+                if self.mode >= 9:
+                    for _ in range(64):
+                        self.starts = self.starts.wrapping_add(1)
+                    self.starts = 9
+            case Mail.Message(n):
+                if self.role != 1 or n == 99:
+                    return Err([0].unwrap())
+                if (self.mode == 9 and n == 111 and self.starts == 9) or self.mode == 5 or (self.mode == 7 and n == 4):
+                    ctx.stop()
+                    return Ok(())
+                ctx.send(ctx.address(), 99).unwrap()
+                if self.mode == 11:
+                    hooks.arm()
+                if self.mode == 6:
+                    hooks.fail_child_admission()
+                if self.mode == 0 and n < 3:
+                    missing: Option[i64] = Nothing
+                    drop(missing.unwrap())
+                return Err([73].unwrap())
+            case Mail.Down(child, tag, exit):
+                valid = match exit:
+                    case Exit.Failed(reason):
+                        reason[0] == (82 if self.mode == 2 else 73)
+                    case Exit.Stopped:
+                        self.mode == 3 or self.mode == 5 or self.mode == 7 or self.mode == 9
+                    case _:
+                        False
+                if valid and tag == 37 and child.key() == self.child.unwrap().key() and not ctx.restart(child, 1, &seconds(1)):
+                    drop(ctx.increment(self.exits))
+                ctx.stop()
+            case _:
+                return Err([0].unwrap())
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[Service], list[i64]]:
+        if tag != 37 or child.key() != self.child.unwrap().key() or ctx.address().key() != child.key():
+            return Err([0].unwrap())
+        drop(ctx.increment(self.hooks))
+        if self.starts > 0:
+            if self.mode == 1 or self.mode == 3:
+                return Ok(Nothing)
+            if self.mode == 2 or self.mode == 4:
+                return Err([82].unwrap())
+        Ok(Some(Service(1, self.mode, self.hooks, self.exits, self.parent, Nothing, self.starts)))
+
+def service(hooks: StageCounter, exits: StageCounter, mode: i64) -> Service:
+    Service(0, mode, hooks, exits, Nothing, Nothing, 0)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -413,3 +496,5 @@ def main() -> ():
     qualification_child_exits[ExitFamily](exit_family, hooks.overlap)
     qualification_handler_spawn[Spawner](spawner)
     qualification_spawn_slices[Spawner](spawner)
+    qualification_rebuild[Service](service)
+    qualification_parked_rebuild[Service](service, hooks.overlap)
