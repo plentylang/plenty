@@ -1603,14 +1603,18 @@ pub extern "C" fn plenty_actor_checkpoint() {}
 
 /// Admit all storage before the stage publishes an actor address.
 #[unsafe(no_mangle)]
-pub extern "C" fn plenty_actor_admit(limit: i64, _frame_bytes: usize) -> i64 {
+pub extern "C" fn plenty_actor_admit_with_budget(
+    limit: i64,
+    _frame_bytes: usize,
+    _budget: i64,
+) -> i64 {
     let heap = native::operate(CREATE, limit);
     #[cfg(all(
         target_os = "linux",
         target_env = "gnu",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    if heap >= 0 && !native::activation::admit(heap, _frame_bytes) {
+    if heap >= 0 && !native::activation::admit(heap, _frame_bytes, _budget) {
         native::operate(DISCARD, heap);
         return native::RESERVE_FAILED;
     }

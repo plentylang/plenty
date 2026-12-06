@@ -7,7 +7,6 @@ use std::ptr;
 
 type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
 const STACK_BYTES: usize = 1024 * 1024;
-const QUANTUM: u32 = 1024;
 pub(super) const YIELDED: i64 = -1;
 
 #[derive(Clone, Copy)]
@@ -43,7 +42,8 @@ struct Activation {
     context: libc::ucontext_t,
     state: MaybeUninit<ThreadState>,
     scheduler: *mut Dispatch,
-    remaining: u32,
+    budget: i64,
+    remaining: i64,
     parked: bool,
     heap: i64,
     status: i64,
@@ -90,8 +90,8 @@ fn inline_storage(actor: *mut Activation) -> *mut u8 {
         .wrapping_add(size_of::<Activation>().next_multiple_of(16))
 }
 
-pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize) -> bool {
-    if !(1..=SLOT_BYTES).contains(&frame_bytes) {
+pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize, budget: i64) -> bool {
+    if budget <= 0 || !(1..=SLOT_BYTES).contains(&frame_bytes) {
         return false;
     }
     let Some(index) = live(heap) else {
@@ -130,6 +130,7 @@ pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize) -> bool {
         (*actor).heap = heap;
         (*actor).header_bytes = header;
         (*actor).frame_bytes = frame_bytes;
+        (*actor).budget = budget;
         *slot = actor.cast();
     }
     true
@@ -250,7 +251,7 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
             }
             (*actor).state.assume_init_read().restore();
         }
-        (*actor).remaining = QUANTUM;
+        (*actor).remaining = (*actor).budget;
         (*actor).scheduler = &raw mut scheduler;
         ACTIVE.with(|active| active.set(actor));
         if libc::swapcontext(scheduler.context.as_mut_ptr(), &raw const (*actor).context) != 0 {

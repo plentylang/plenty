@@ -72,6 +72,24 @@ pub class Config:
     pub handshake_timeout: Duration
     pub drain_timeout: Duration
     pub max_requests: Positive[i64]
+    pub checkpoint_budget: Positive[i64]
+
+    pub def __init__(self, capacity: i64, heap_limit: i64, input_buffer: i64, output_buffer: i64, pending_output: i64, limits: Limits, idle_timeout: Duration, head_timeout: Duration, body_timeout: Duration, write_timeout: Duration, response_timeout: Duration, handshake_timeout: Duration, drain_timeout: Duration, max_requests: Positive[i64]) -> ():
+        self.capacity = capacity
+        self.heap_limit = heap_limit
+        self.input_buffer = input_buffer
+        self.output_buffer = output_buffer
+        self.pending_output = pending_output
+        self.limits = limits
+        self.idle_timeout = idle_timeout
+        self.head_timeout = head_timeout
+        self.body_timeout = body_timeout
+        self.write_timeout = write_timeout
+        self.response_timeout = response_timeout
+        self.handshake_timeout = handshake_timeout
+        self.drain_timeout = drain_timeout
+        self.max_requests = max_requests
+        self.checkpoint_budget = std.actor.default_checkpoint_budget
 
 pub class Report:
     pub actors: Stats
@@ -1102,7 +1120,7 @@ def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], c
     sizes = unchecked:
         (config.capacity + 1, 5 * config.capacity + 8)
     slots, timers = sizes
-    mut actors = std.actor.stage[Node[F, H], Notice[M], ServerError](slots, 16, 64)?
+    mut actors = std.actor.stage_with_budget[Node[F, H], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget)?
     actors.add_timers(timers)?
     counters = admission_counters(&mut actors)?
     acceptor = Acceptor(factory=factory, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, acknowledgements=Nothing, resuming=False)

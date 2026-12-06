@@ -846,6 +846,8 @@ or discard suspended handlers under the [stage shutdown contract](../design/stdl
 Admission reserves the full callback frame before publishing the actor. A
 declined deferred restart resolves incoming requests, and stage-owned counters
 preserve HTTP completion counts through forced drain (issues #1057–#1059).
+Stages now accept a positive runtime checkpoint budget with a default of 1,024.
+The HTTP server exposes the same setting for its internal stage (issue #1060).
 The [native probe](../proposals/actor-budget-scheduling/evidence.md) records
 the experiment that preceded compiler and stage integration.
 
