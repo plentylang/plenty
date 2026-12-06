@@ -1,0 +1,56 @@
+# Exercise the shipped actor copy path. The message has an outer list and
+# independently allocated inner lists, so a failed copy can own a prefix.
+import std.test
+from std.actor import Address, Context, Mail, Undelivered, heap_bytes_committed, heap_bytes_used, heaps_live, stage
+
+type Message = list[list[i64]]
+
+pub class Sink:
+    pub tag: i64
+
+    pub def started(self: &mut Sink, ctx: &mut Context[Message, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut Sink, mail: Mail[Message, AllocError], ctx: &mut Context[Message, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Message, AllocError]) -> Result[Option[Sink], AllocError]:
+        Ok(Nothing)
+
+def packet(count: i64, width: i64) -> Result[Message, AllocError]:
+    mut parts = list[list[i64]].with_capacity(count)?
+    for _ in range(count):
+        parts.append([i for i in range(width)]?)?
+    Ok(parts)
+
+def main() -> Result[(), AllocError | IoError | std.test.TestError]:
+    mut actors = stage[Sink, Message, AllocError](2, 1, 1).unwrap()
+    tried = actors.start(Sink(0), 8192).unwrap()
+    fresh = actors.start(Sink(1), 8192).unwrap()
+    baseline = actors.heap_used(tried).unwrap()
+    committed_before = heap_bytes_committed()
+    oversized = packet(40, 32)?
+    expected = copy(&oversized)?
+    match actors.send(tried, oversized):
+        case Err(Undelivered.Full(original)):
+            std.test.check(original == expected, "returned source contents")?
+        case _:
+            std.test.check(False, "expected receiver refusal")?
+    committed_after = heap_bytes_committed()
+    after = actors.heap_used(tried).unwrap()
+    std.test.check(after == baseline, "partial copy released every live block")?
+    # Both targets have empty mailboxes and the same limit and live bytes.
+    std.test.check(actors.heap_used(fresh).unwrap() == baseline, "matching controls")?
+    std.test.check(actors.send(fresh, packet(1, 256)?).is_ok(), "fresh receiver admission")?
+    match actors.send(tried, packet(1, 256)?):
+        case Err(Undelivered.Full(original)):
+            std.test.check(len(original[0]) == 256, "larger size class returned")?
+        case _:
+            std.test.check(False, "expected size-class fragmentation")?
+    std.test.check(actors.send(tried, packet(10, 32)?).is_ok(), "freed size classes reusable")?
+    actors.shutdown()
+    std.test.check(heaps_live() == 0 and heap_bytes_used() == 0 and heap_bytes_committed() == 0, "teardown")?
+    print("committed bytes before/after failed copy", committed_before, committed_after)?
+    print("live bytes before/after failed copy", baseline, after)?
+    print("fresh: large accepted; after rollback: large refused, ten 32-element lists accepted")?
+    Ok(())
