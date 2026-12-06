@@ -395,6 +395,21 @@ fn skipped_polls_preserve_retained_item_loans() {
 }
 
 #[test]
+fn zip_longest_keeps_the_poll_loan_in_the_optional_item() {
+    let source = format!("{CURSOR}\nxs = [2, 4].unwrap()\nmut c = Cursor(&xs, 0)\n");
+    run(
+        &format!("{source}for x, y in iter(&mut c).zip_longest(range(3)):\n    print(x).unwrap()"),
+        "Option[&i64].Some(2)\nOption[&i64].Some(4)\nOption[&i64].Nothing\n",
+    );
+    reject(
+        &format!(
+            "{source}mut saved: Option[&i64] = Nothing\nfor x, y in iter(&mut c).zip_longest(range(3)):\n    print(saved).unwrap()\n    saved = x\nprint(saved).unwrap()"
+        ),
+        "borrow",
+    );
+}
+
+#[test]
 fn chain_supports_owned_and_borrowed_items_from_user_iterators() {
     run(
         &format!(

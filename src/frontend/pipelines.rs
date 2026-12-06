@@ -321,6 +321,7 @@ impl Lower<'_> {
                         | "filter_value"
                         | "enumerate"
                         | "zip"
+                        | "zip_longest"
                         | "chain"
                         | "flat_map"
                 ) && (self.is_pipeline(base) || self.is_generator_source(base))
@@ -394,7 +395,7 @@ impl Lower<'_> {
                     ));
                 }
                 plan.depth += 1;
-                if matches!(method.as_str(), "enumerate" | "zip") {
+                if matches!(method.as_str(), "enumerate" | "zip" | "zip_longest") {
                     plan = self.pipeline_pair_adapter(plan, method, args, &e.at, ops)?;
                 } else if method == "chain" {
                     plan = self.pipeline_chain(plan, args, &e.at, ops)?;
@@ -742,12 +743,24 @@ impl Lower<'_> {
     /// Adapter continues belong to this pull loop, not to the outer zip loop.
     /// Pair-valued arms must be packed before calling this helper.
     fn pipeline_pull(&mut self, plan: &mut Pipeline, at: &Token) -> Result<()> {
+        let pending = self.pipeline_pull_option(plan, at)?;
+        let Ty::Enum(sum) = pending.ty else {
+            unreachable!()
+        };
+        plan.iteration.body = vec![
+            Op::MoveLocal(pending.slot),
+            Op::Enum(crate::sum::EnumOp::Take(sum, 1, 0)),
+            Op::StoreLocal(plan.item.slot),
+        ];
+        self.reissue_generator_item(plan);
+        Ok(())
+    }
+
+    /// The condition pulls through any rejected items and leaves the accepted
+    /// value in an Option. Even a skipped pull initializes that slot to Nothing.
+    fn pipeline_pull_option(&mut self, plan: &mut Pipeline, at: &Token) -> Result<Local> {
         plan.split = None;
         let ready = self.slot(Ty::Bool, at)?;
-        // The pending slot is initialized even on exhaustion. Extract the item
-        // only in the outer body's successful path, just like generator next().
-        // This internal option may carry a reference protected by the source's
-        // loan; it never becomes a user-visible stored reference.
         let option = crate::sum::option(plan.item.ty.clone());
         let Ty::Enum(sum) = &option else {
             unreachable!()
@@ -776,13 +789,42 @@ impl Lower<'_> {
         ]);
         plan.iteration.condition = condition;
         plan.iteration.absent.extend(absent);
-        plan.iteration.body = vec![
-            Op::MoveLocal(pending),
-            Op::Enum(crate::sum::EnumOp::Take(sum.clone(), 1, 0)),
-            Op::StoreLocal(plan.item.slot),
+        Ok(Local {
+            slot: pending,
+            ty: option,
+            mutable: false,
+        })
+    }
+
+    /// An exhausted zip_longest arm can be skipped for many more rows. Its
+    /// cursor only steps on rows for which it actually produced an item.
+    fn zip_longest_arm(
+        &mut self,
+        plan: &mut Pipeline,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<u8> {
+        let pending = self.pipeline_pull_option(plan, at)?;
+        let ended = self.slot(Ty::Bool, at)?;
+        ops.extend([Op::PushBool(false), Op::StoreLocal(ended)]);
+        guard_end(plan, ended);
+        plan.iteration
+            .condition
+            .extend([Op::Not, Op::StoreLocal(ended)]);
+        plan.iteration.step = vec![
+            Op::LoadLocal(ended),
+            branch(vec![], std::mem::take(&mut plan.iteration.step)),
         ];
+        if pending.ty.managed() {
+            plan.iteration.step.push(Op::DropLocal(pending.slot));
+        }
         self.reissue_generator_item(plan);
-        Ok(())
+        if let Some(&loan) = self.reference_locals.get(&plan.item.slot) {
+            self.reference_locals.insert(pending.slot, loan);
+        }
+        plan.iteration.target = pending.slot;
+        plan.item = pending;
+        Ok(ended)
     }
 
     /// In a generator body a generator's reference item takes its loan in
@@ -937,12 +979,11 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Pipeline> {
-        if (method == "enumerate" && args.len() > 1) || (method == "zip" && args.len() != 1) {
-            return Err(at.error(if method == "zip" {
-                "zip requires one other iterable"
-            } else {
-                "enumerate takes an optional i64 start"
-            }));
+        if method == "enumerate" && args.len() > 1 {
+            return Err(at.error("enumerate takes an optional i64 start"));
+        }
+        if method != "enumerate" && args.len() != 1 {
+            return Err(at.error(format!("{method} requires one other iterable")));
         }
         self.pipeline_pack_pair(&mut left, at)?;
         let fields = if method == "enumerate"
@@ -1000,8 +1041,19 @@ impl Lower<'_> {
         } else {
             let mut right = self.pipeline_source(&args[0], ops)?;
             self.pipeline_pack_pair(&mut right, at)?;
-            let columns = self.pipeline_column_zip(&mut left, &mut right, at, ops)?;
-            if !columns {
+            if method == "zip_longest" {
+                let left_ended = self.zip_longest_arm(&mut left, at, ops)?;
+                let right_ended = self.zip_longest_arm(&mut right, at, ops)?;
+                left.iteration.condition.extend(right.iteration.condition);
+                left.iteration.condition.extend([
+                    Op::LoadLocal(left_ended),
+                    branch(
+                        vec![Op::LoadLocal(right_ended), Op::Not],
+                        vec![Op::PushBool(true)],
+                    ),
+                ]);
+                left.iteration.absent.extend(right.iteration.absent);
+            } else if !self.pipeline_column_zip(&mut left, &mut right, at, ops)? {
                 self.pipeline_pull(&mut left, at)?;
                 self.pipeline_pull(&mut right, at)?;
                 // The left item pulled when the right side ends is dropped. The
@@ -2392,8 +2444,7 @@ impl Lower<'_> {
     }
 }
 
-/// Stop before pulling once `ended` is set. Only `next(p)` can leave the flag
-/// set before a consumer starts; `pipeline` folds the check away otherwise.
+/// Stop before pulling once `ended` is set, initializing any pending slots.
 fn guard_end(plan: &mut Pipeline, ended: u8) {
     let mut absent = plan.iteration.absent.clone();
     absent.push(Op::PushBool(false));
