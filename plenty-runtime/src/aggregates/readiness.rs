@@ -41,22 +41,7 @@ mod native {
     const EEXIST: i32 = 17;
     const ENOENT: i32 = 2;
 
-    /// The kernel packs this structure on x86_64 only.
-    #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
-    #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
-    #[derive(Clone, Copy)]
-    struct EpollEvent {
-        events: u32,
-        data: u64,
-    }
-
-    const _: () = {
-        assert!(size_of::<EpollEvent>() == size_of::<libc::epoll_event>());
-        assert!(align_of::<EpollEvent>() == align_of::<libc::epoll_event>());
-        assert!(
-            std::mem::offset_of!(EpollEvent, data) == std::mem::offset_of!(libc::epoll_event, u64)
-        );
-    };
+    use libc::epoll_event as EpollEvent;
 
     unsafe extern "C" {
         fn epoll_create1(flags: i32) -> i32;
@@ -116,7 +101,7 @@ mod native {
     fn control(selector: i32, target: i32, key: u64, bits: u8) -> Result<u128, Error> {
         let mut event = EpollEvent {
             events: 0,
-            data: key,
+            u64: key,
         };
         if bits == 0 {
             // SAFETY: live descriptors; the event is ignored for removal.
@@ -159,26 +144,50 @@ mod native {
         if unsafe { poll(selector, POLLIN, timeout, token)? } & POLLIN == 0 {
             return Ok(0);
         }
-        let mut events = [EpollEvent { events: 0, data: 0 }; BATCH];
+        let mut events = [EpollEvent { events: 0, u64: 0 }; BATCH];
         // SAFETY: room for `capacity` events; a zero timeout does not block.
         let count =
             checked(unsafe { epoll_wait(selector, events.as_mut_ptr(), capacity as i32, 0) })?;
-        for (event, slot) in events[..count as usize]
-            .iter()
-            .zip(out.as_chunks_mut::<EVENT_SIZE>().0)
-        {
-            let (flags, key) = (event.events, event.data);
-            let mut bits = 0u8;
-            for (flag, bit) in [(EPOLLIN, 1), (EPOLLOUT, 2), (EPOLLHUP, 4), (EPOLLERR, 8)] {
-                if flags & flag != 0 {
-                    bits |= bit;
+        let count = count as usize;
+        let mut written = 0;
+        for (index, event) in events[..count].iter().enumerate() {
+            #[cfg(all(
+                target_env = "gnu",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            {
+                // Leave room for each remaining outer event, including private
+                // wakes. A busy group cannot exceed the selector's batch size.
+                let room = capacity - written - (count - index - 1);
+                let mut nested = [EpollEvent { events: 0, u64: 0 }; BATCH];
+                if let Some(result) =
+                    crate::actor_heap::expand_event(selector, event.u64, &mut nested[..room])
+                {
+                    for inner in &nested[..result?] {
+                        encode(inner, &mut out[written * EVENT_SIZE..][..EVENT_SIZE]);
+                        written += 1;
+                    }
+                    continue;
                 }
             }
-            slot[..8].copy_from_slice(&key.to_le_bytes());
-            slot[8] = bits;
-            slot[9..].fill(0);
+            let _ = index;
+            encode(event, &mut out[written * EVENT_SIZE..][..EVENT_SIZE]);
+            written += 1;
         }
-        Ok(count as u128)
+        Ok(written as u128)
+    }
+
+    fn encode(event: &EpollEvent, slot: &mut [u8]) {
+        let (flags, key) = (event.events, event.u64);
+        let mut bits = 0u8;
+        for (flag, bit) in [(EPOLLIN, 1), (EPOLLOUT, 2), (EPOLLHUP, 4), (EPOLLERR, 8)] {
+            if flags & flag != 0 {
+                bits |= bit;
+            }
+        }
+        slot[..8].copy_from_slice(&key.to_le_bytes());
+        slot[8] = bits;
+        slot[9..].fill(0);
     }
 
     // Inlined so each operation's entry symbol keeps only its own arm.
@@ -196,7 +205,24 @@ mod native {
             match op {
                 419 => wait(a, b as u8, c as u64, d),
                 420 => open(descriptor.variants[0].fields[0]),
-                421 => control(file(a)?, file(b)?, c as u64, d as u8),
+                421 => {
+                    let selector = file(a)?;
+                    let target = file(b)?;
+                    let change = |fd, bits| control(fd, target, c as u64, bits);
+                    #[cfg(all(
+                        target_env = "gnu",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    ))]
+                    if let Some(result) = crate::actor_heap::actor_watch(
+                        selector,
+                        &(*(b as *const crate::files::File)).actor_watch_owner,
+                        d as u8,
+                        change,
+                    ) {
+                        return result;
+                    }
+                    change(selector, d as u8)
+                }
                 422 => {
                     let selector = file(b)?;
                     let out = (*(a as *mut Storage)).as_mut_slice();

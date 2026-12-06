@@ -1,0 +1,81 @@
+# A private read parks the actor while its public write watch stays ready.
+# Exercise a refused Ready and an already queued Ready, then keep the watch
+# through another delivery to prove it is still level-triggered.
+import std.bytes
+from std.actor import Address, Context, Mail, stage_with_budget
+from std.net import TcpStream, connect, listen, loopback_v4
+from std.ready import Interest, WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+# Sleeping in ppoll voluntarily yields this thread. Count yields rather than
+# imposing a CPU-time threshold on the machine running the test.
+def voluntary_switches() -> u64:
+    status = read_text("/proc/thread-self/status").unwrap()
+    for line in status.split("\n").unwrap():
+        fields = line.split().unwrap()
+        if len(fields) == 2 and fields[0] == "voluntary_ctxt_switches:":
+            return u64.parse(&fields[1]).unwrap()
+    return 0u64
+
+pub class Reader:
+    stream: TcpStream
+    watches: i64
+
+    pub def started(self: &mut Reader, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        ctx.watch(&self.stream, Interest.Write).unwrap()
+        mut buffer = std.bytes.with_capacity(1)?
+        buffer.resize(1, 0u8)?
+        self.stream.read(&mut buffer, 0, 1).unwrap()
+        self.stream.write(b"r").unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Reader, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(_):
+                self.stream.write(b"m").unwrap()
+            case Mail.Ready(_, readiness):
+                if readiness.writable:
+                    self.stream.write(b"w").unwrap()
+                    self.watches = self.watches.wrapping_add(1)
+                    if self.watches == 2:
+                        ctx.unwatch(&self.stream).unwrap()
+                        ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Reader], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    token = CancellationToken().unwrap()
+    long = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    listener = listen(&loopback_v4(0u16), 1).unwrap()
+    address = listener.local_address().unwrap()
+    mut actors = stage_with_budget[Reader, i64, AllocError](1, 1, 1, 1000000).unwrap()
+    for full in [True, False].unwrap():
+        mut peer = connect(&address, &long, &token).unwrap()
+        socket = listener.accept(&long, &token).unwrap()
+        before = actors.stats().full
+        id = actors.start(Reader(socket, 0), 131072).unwrap()
+        if full:
+            actors.send(id, 1).unwrap()
+        short = deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
+        switches = voluntary_switches()
+        match actors.run(&short, &token):
+            case Err(WaitError.TimedOut):
+                print("parked", actors.node(id).is_none(), actors.stats().full.wrapping_sub(before), voluntary_switches() > switches).unwrap()
+            case _:
+                return
+        peer.write(b"x").unwrap()
+        actors.run(&long, &token).unwrap()
+        mut buffer = std.bytes.with_capacity(1).unwrap()
+        buffer.resize(1, 0u8).unwrap()
+        count = if full:
+            4
+        else:
+            3
+        for _ in range(count):
+            peer.read(&mut buffer, 0, 1).unwrap()
+            print(buffer[0]).unwrap()

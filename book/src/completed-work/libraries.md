@@ -859,7 +859,10 @@ including calls through Plenty dependencies and foreign calls declared
 `started` and `receive` inside a shared helper. The stage can run peers until
 readiness, cancellation or a deadline wakes the call. TCP, UDP and DNS keep
 their ordinary result types. Single-attempt operations and readiness messages
-remain available when the same actor must continue receiving other mail.
+remain available when the same actor must continue receiving other mail. A
+parked reader can keep an explicit write watch without repeatedly waking
+the stage. Its watches resume level-triggered delivery on the private wake
+(issue #1063).
 
 Remaining stages stay **B85** in the [backlog](../backlog.md).
 
