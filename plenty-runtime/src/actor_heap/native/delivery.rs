@@ -45,7 +45,9 @@ pub(super) struct Lifetime {
 impl Lifetime {
     pub(super) const fn new() -> Self {
         Self {
-            wake_fd: -1,
+            // Read only with a pin, after publish installs the descriptor.
+            // Keep the process-wide heap slot table in zero-filled BSS.
+            wake_fd: 0,
             generation: 0,
             open: false,
             pins: 0,
