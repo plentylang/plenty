@@ -22,7 +22,7 @@ pub(super) fn declare_adapters(
             Op::Thread(ThreadOp::Start(task, _, _) | ThreadOp::Run(task)) => {
                 Some((task.adapter.clone(), (task.clone(), false)))
             }
-            Op::Thread(ThreadOp::Dispatch(task, _, _, retained)) => {
+            Op::Thread(ThreadOp::Dispatch(task, _, retained)) => {
                 Some((task.adapter.clone(), (task.clone(), *retained)))
             }
             _ => None,
@@ -253,8 +253,8 @@ impl Lowerer<'_, '_> {
                 self.write_local(*slot, zero);
             }
             ThreadOp::Run(task) => self.lower_run_in(task, None)?,
-            ThreadOp::Dispatch(task, local, stage, retained) => {
-                self.lower_run_in(task, Some((local, stage, *retained)))?
+            ThreadOp::Dispatch(task, bindings, retained) => {
+                self.lower_run_in(task, Some((&bindings.worker, &bindings.stage, *retained)))?
             }
             ThreadOp::Admit => {
                 let (key, _) = self.pop_typed(Ty::I64)?;

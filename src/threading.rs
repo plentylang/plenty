@@ -57,6 +57,14 @@ pub struct AllocatorProvider {
     pub release: String,
 }
 
+/// The two independently tagged loans installed for a dispatch. Keep them out
+/// of the instruction itself: every compiler operation shares its enum size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorBindings {
+    pub worker: Ty,
+    pub stage: Ty,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThreadOp {
     /// Start with a job-free error when the direct call uses `drop_job()`.
@@ -69,7 +77,7 @@ pub enum ThreadOp {
     Run(Arc<Task>),
     /// Lend the stage state only until this dispatch returns. A retained
     /// turn moves owned arguments into stable activation storage.
-    Dispatch(Arc<Task>, Ty, Ty, bool),
+    Dispatch(Arc<Task>, Arc<ActorBindings>, bool),
     /// Acquire the stage for one synchronous std.actor context operation.
     StageAccess(Ty, String),
     /// Compile-time roots for the private parallel stage. Emits no machine code.

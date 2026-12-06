@@ -432,8 +432,8 @@ fn step(
                         return Err("invalid __actor_run argument".into());
                     }
                 }
-                if let crate::threading::ThreadOp::Dispatch(_, local, stage, _) = operation {
-                    for binding in [stage, local] {
+                if let crate::threading::ThreadOp::Dispatch(_, bindings, _) = operation {
+                    for binding in [&bindings.stage, &bindings.worker] {
                         if stack.pop().as_ref() != Some(binding) {
                             return Err("invalid actor dispatch state".into());
                         }

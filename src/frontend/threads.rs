@@ -583,7 +583,11 @@ impl Lower<'_> {
         // Loan uses that followed the call now follow the run.
         let trailing: Vec<_> = ops.drain(index..).collect();
         ops.push(Op::Thread(match state {
-            Some((local, stage)) => ThreadOp::Dispatch(task.clone(), local, stage, retained),
+            Some((worker, stage)) => ThreadOp::Dispatch(
+                task.clone(),
+                Arc::new(crate::threading::ActorBindings { worker, stage }),
+                retained,
+            ),
             None => ThreadOp::Run(task.clone()),
         }));
         ops.extend(trailing);
