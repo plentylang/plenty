@@ -130,7 +130,8 @@ Robin
 While an item is live, the source cannot be mutated, and two `&mut` items
 from one pipeline cannot be live together. An item whose type holds a
 reference inside other data, such as an `enumerate` pair `(i64, &T)`, is
-rejected; `map` it to a reference or an owned value first.
+rejected. Map the pair to an owned value before calling `next`, or unpack it
+in a `for` loop to use the borrowed component directly.
 
 ## Lending a pipeline
 
@@ -649,9 +650,12 @@ Empty input and singleton chunks invoke no local combining callback; a single
 surviving item invokes no callback at all. Inline closures and indirect
 Callable reducers remain unsupported; a named generic function is accepted.
 
-**Errors and order.** Every terminal reports `PoolMapError.Shutdown` for a
-closed pool and `PoolMapError.Allocation` when chunk storage or job submission
-cannot allocate. Callbacks may run in any order and on any worker. Every
+**Errors and order.** A failed job submission on a closed pool returns
+`ParallelError.Shutdown` from `try_collect` and `PoolMapError.Shutdown` from
+the other terminals. Allocation failures when splitting the source, submitting
+jobs, or assembling the final output use the corresponding `Allocation` variant.
+An allocation failure while collecting a `try_collect` worker's own output
+travels as `ParallelError.Worker` with the allocation error. Callbacks may run in any order and on any worker. Every
 submitted chunk finishes before the terminal returns, on success, on a callback
 error and after a failed submission; this is what lets chunks read the source's
 rows without owning them. Integer sum overflow is checked only after that

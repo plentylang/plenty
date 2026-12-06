@@ -40,7 +40,8 @@ def main() -> Result[(), AllocError | IoError | PoolError | PoolMapError]:
 [95.0, 91.0]
 ```
 
-The pool has two workers and room for four queued jobs. The first filter guarantees that `average` has at least one sample.
+The pool has two workers and room for four queued jobs. The first filter
+guarantees that `average` has at least one sample.
 The second compares the resulting number. Workers borrow the batches
 and may finish in any order. Collecting before printing keeps the
 averages in input order.
@@ -84,18 +85,29 @@ def parse_batch(pool: &ThreadPoolExecutor, lines: list[str]) -> Result[list[i64]
 def main() -> Result[(), PoolError | AllocError | IoError | ParallelError[ParseError | AllocError]]:
     with ThreadPoolExecutor(2, 4)? as pool:
         print(parse_batch(&pool, ["18", "0", "24"]?)?)?
+        bad = ["12", "broken", "9223372036854775808", "24"]?
+        match parse_batch(&pool, bad):
+            case Ok(values):
+                print(values)?
+            case Err(ParallelError.Worker(ParseError.Invalid)):
+                print("invalid reading")?
+            case Err(error):
+                return Err(error)
     Ok(())
 ```
 
 ```output
 [18, 0, 24]
+invalid reading
 ```
 
-If several lines fail, the error from the earliest input position wins.
-A parse failure arrives as `ParallelError.Worker` carrying the cause. The
+The default split for this pool makes two chunks of two lines. One contains
+`"broken"`, the
+other a number outside the `i64` range. The earlier input's error wins,
+so the caller receives `ParallelError.Worker(ParseError.Invalid)`. This
+example handles that known bad batch and propagates other failures. The
 terminal waits for accepted jobs before returning, so later inputs may
-already have been processed. Here `?` propagates the whole error, including
-pool failures.
+already have been processed.
 
 For choosing chunk counts and understanding numeric reductions, see
 [Run a pipeline on a pool](../11-concurrency/parallel-pipelines.md).

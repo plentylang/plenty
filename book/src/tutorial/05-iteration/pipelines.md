@@ -51,7 +51,11 @@ A pipeline is single-use. Here `iter(seconds)` also consumes the list.
 Use `iter(&seconds)` to keep it available. A borrowed list yields references,
 so its map would take `&i64` and read the value with `*seconds`.
 
-See [counting, sums, and other terminal examples](pipeline-terminals.md)
-and the [reference table of all terminals and their return types](../../design/language/09-iteration/06-pipelines.md#terminals).
-When a callback can fail, see [Handle errors in a pipeline](pipeline-errors.md).
-To distribute independent items across workers, see [Process a pipeline in parallel](parallel-pipelines.md).
+See the [reference table of all terminals and their return types](../../design/language/09-iteration/06-pipelines.md#terminals).
+For runnable examples, choose the task you need.
+
+- <span id="add-up-and-find-extremes"></span><span id="test-boolean-items"></span>[Count, sum, or test pipeline items](pipeline-terminals.md).
+- [Handle errors in a pipeline](pipeline-errors.md).
+- <span id="pair-join-and-collect"></span>[Number and combine inputs](pipeline-sources.md).
+- <span id="take-one-item-then-continue"></span><span id="lend-a-pipeline-to-a-function"></span>[Advance or lend a pipeline and resume it](pipeline-progress.md).
+- [Process a pipeline in parallel](parallel-pipelines.md).
