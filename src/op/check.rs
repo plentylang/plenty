@@ -505,13 +505,16 @@ fn step(
                 Some(Ty::DictView(owner, _)) => Some(Ty::Ref(owner, false)),
                 source => source,
             };
-            let ((Some(Ty::Ref(source, writable)), Ty::Ref(inner, mutable))
-            | (Some(Ty::View(source, writable)), Ty::View(inner, mutable))) = (source, target)
-            else {
-                return Err("invalid reborrow".into());
-            };
-            if source != *inner || (*mutable && !writable) {
-                return Err("invalid reborrow permissions".into());
+            match (source, target) {
+                (Some(Ty::Ref(source, writable)), Ty::Ref(inner, mutable))
+                | (Some(Ty::View(source, writable)), Ty::View(inner, mutable)) => {
+                    if source != *inner || (*mutable && !writable) {
+                        return Err("invalid reborrow permissions".into());
+                    }
+                }
+                (Some(source @ Ty::Enum(_)), Ty::Enum(_))
+                    if source.shared_reborrow().as_ref() == Some(target) => {}
+                _ => return Err("invalid reborrow".into()),
             }
             stack.push(target.clone());
         }

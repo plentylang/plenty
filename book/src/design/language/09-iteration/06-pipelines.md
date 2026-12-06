@@ -344,6 +344,7 @@ stream does not need to cross a function boundary.
 | `filter_value(value=True)` | Retain items equal to `value`, compared with `==`; no callback |
 | `enumerate(start=0)` | Emit the checked `i64` index and item; count accepted items at this point in the chain |
 | `zip(right)` | Pull one accepted item from each input, left first; stop when either ends and stay stopped |
+| `zip_longest(right)` | Pair accepted items until both inputs end, wrapping each present item in `Some` and each missing item in `Nothing` |
 | `chain(other)` | Emit every item of this pipeline, then every item of `other` |
 | `flat_map(f)` | Call `(Item) -> source` once per item; emit each item of the returned source |
 
@@ -405,7 +406,7 @@ Free `enumerate(source[, start])`, `zip(left, right)`, and
 `dictionary.items()` are iteration sources. Wrap them in `iter(...)` to start
 a chain; for example, `iter(dictionary.items()).filter(keep).count()`.
 A pair item spreads into two callback parameters: `map` and `for_each` receive
-the components themselves; predicates receive shared references to both.
+the components themselves. Predicates borrow each component for the call.
 `fold` and `try_fold` take `(accumulator, left, right)`, and `reduce` takes
 `(accumulator_pair, left, right)`. The accumulator is always one value, even
 when it is a tuple. Only the item's top level spreads. Owned nested pairs are
@@ -416,6 +417,21 @@ arm ends, a left item may already have been consumed; that unmatched item is
 dropped. Ending a consumer drops both arms and their pending items. Enumeration
 permits a final index of `i64.MAX`, trapping only if another item is available.
 There is a 64-adapter/type-depth limit, alongside expression nesting limits.
+
+`zip_longest(right)` pulls left first, then right. Each side stops advancing
+after its first exhausted pull. Two empty inputs yield zero pairs. A finite
+input paired with an infinite one keeps yielding until the consumer stops.
+For item types `A` and `B`, the pair components have types `Option[A]` and
+`Option[B]`. Borrowed items keep their references inside the options. Use
+two loop bindings to consume those options locally, or map to owned values
+before storing a pair. Each item must be a valid payload for `Some`.
+
+For an owned item `T`, a predicate takes `&Option[T]`. For an item of type
+`&T` or `&mut T`, it takes `Option[&T]`. After a filter accepts the row, the
+consumer gets the original option, including its write access for `&mut T`.
+A move-only option carrying a loan can be consumed with `map` or a loop.
+The adapter needs no intermediate collection. See
+[pairing lists of different lengths](../../../tutorial/05-iteration/pipeline-sources.md#pair-lists-of-different-lengths).
 
 `chain(other)` accepts any pipeline source, including another pipeline. Both
 sides must yield exactly the same item type, pair shape included. The second
@@ -545,7 +561,7 @@ query. Keep an explicit application/user count when supplied; see
 | Return to serial iteration | [`merge()` and `merge_unordered()`](#streaming-worker-results) |
 
 `enumerate` must come before `par`. Other steps (`take`, `skip`, `take_while`,
-`zip`, `chain`, `flat_map`) are rejected after `par`, as are
+`zip`, `zip_longest`, `chain`, `flat_map`) are rejected after `par`, as are
 steps before it other than `enumerate`. Generators, other range types, and
 lists reached through `&mut` are rejected. A parallel pipeline
 must end in a terminal or a merge. The parallel portion cannot be stored, looped over with `for`, converted
@@ -736,7 +752,7 @@ generator frame.
 Source expressions, callbacks, and destructors retain their own costs. A
 generator source still pays its normal resume cost. Collecting reserves once
 for a known-length range or list pipeline containing only `map`, `take`,
-`skip`, `enumerate`, or `chain` of two known-length sides; a filter, `filter_value`, zip,
+`skip`, `enumerate`, or `chain` of two known-length sides; a filter, `filter_value`, `zip`, `zip_longest`,
 `flat_map`, or unknown-length source grows as it goes.
 A terminal over a `chain` runs one loop per side, so it tests no flag per
 item; when `zip` or `flat_map` follows the `chain`, and in `for` loops,

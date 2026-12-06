@@ -395,6 +395,110 @@ fn skipped_polls_preserve_retained_item_loans() {
 }
 
 #[test]
+fn zip_longest_keeps_the_poll_loan_in_the_optional_item() {
+    let source = format!("{CURSOR}\nxs = [2, 4].unwrap()\nmut c = Cursor(&xs, 0)\n");
+    run(
+        &format!("{source}for x, y in iter(&mut c).zip_longest(range(3)):\n    print(x).unwrap()"),
+        "Option[&i64].Some(2)\nOption[&i64].Some(4)\nOption[&i64].Nothing\n",
+    );
+    reject(
+        &format!(
+            "{source}mut saved: Option[&i64] = Nothing\nfor x, y in iter(&mut c).zip_longest(range(3)):\n    print(saved).unwrap()\n    saved = x\nprint(saved).unwrap()"
+        ),
+        "borrow",
+    );
+}
+
+#[test]
+fn zip_longest_predicates_share_optional_references_and_preserve_filtered_items() {
+    run(
+        r#"
+def keep(x: Option[&i64], y: &Option[i64]) -> bool:
+    match x:
+        case Some(v):
+            *v % 2 == 0
+        case Nothing:
+            False
+
+def probe(x: Option[&i64], y: &Option[i64]) -> bool:
+    x.is_some()
+
+def main() -> ():
+    mut xs = [1, 2, 4].unwrap()
+    for x, y in iter(&mut xs).zip_longest(range(2)).filter(keep):
+        *x.unwrap() = 9
+    print(xs).unwrap()
+    print(iter(&xs).zip_longest(range(4)).all(probe)).unwrap()
+    print(iter(&mut xs).zip_longest(range(3)).any(def(x: Option[&i64], y: &Option[i64]) -> bool: probe(x, y))).unwrap()
+"#,
+        "[1, 9, 9]\nFalse\nTrue\n",
+    );
+    reject(
+        r#"
+def write(x: Option[&mut i64], y: &Option[i64]) -> bool:
+    *x.unwrap() = 0
+    True
+mut xs = [1].unwrap()
+drop(iter(&mut xs).zip_longest(range(1)).any(write))
+"#,
+        "expected Option[&mut i64], got Option[&i64]",
+    );
+}
+
+#[test]
+fn zip_longest_predicates_preserve_nested_result_tags_and_managed_errors() {
+    run(
+        r#"
+class Stream:
+    value: i64
+    step: i64
+    def next(self: &mut Stream) -> Option[Result[&mut i64, str]]:
+        if self.step == 0:
+            self.step = 1
+            return Some(Err("gap"))
+        if self.step == 1:
+            self.step = 2
+            return Some(Ok(&mut self.value))
+        Nothing
+
+def keep(entry: Option[Result[&i64, str]], n: &Option[i64]) -> bool:
+    match entry:
+        case Some(result):
+            match result:
+                case Err(e):
+                    print(e).unwrap()
+                    False
+                case Ok(v):
+                    *v == 3
+        case Nothing:
+            False
+
+def main() -> ():
+    mut s = Stream(3, 0)
+    for entry, n in iter(&mut s).zip_longest(range(3)).filter(keep):
+        *entry.unwrap().unwrap() = 7
+    print(s.value).unwrap()
+"#,
+        "gap\n7\n",
+    );
+}
+
+#[test]
+fn zip_longest_checks_that_items_can_be_wrapped_in_some() {
+    reject(
+        r#"
+def once(x: &i64) -> Generator[i64]:
+    yield *x
+def main() -> ():
+    xs = [4].unwrap()
+    for x, y in iter(&xs).map(once).zip_longest(range(2)):
+        print(x.is_some()).unwrap()
+"#,
+        "zip_longest cannot wrap Generator",
+    );
+}
+
+#[test]
 fn chain_supports_owned_and_borrowed_items_from_user_iterators() {
     run(
         &format!(

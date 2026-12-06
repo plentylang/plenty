@@ -1977,6 +1977,11 @@ fallible callbacks, and parallel terminals with executable examples.
 [Streaming worker results](../design/language/09-iteration/06-pipelines.md#streaming-worker-results) adds ordered and ready-batch merges with bounded in-flight work, serial adapters, and fallible iteration.
 Only the remaining extensions are **B75** in the [backlog](../backlog.md).
 
+### Pairing unequal iterators
+
+The serial [`zip_longest` adapter](../tutorial/05-iteration/pipeline-sources.md#pair-lists-of-different-lengths)
+preserves every accepted item from either input. Each pair contains two options, so callers can distinguish missing items from reported values.
+
 ## B84: Copy classes
 
 Nongeneric `@copy` classes copy on ordinary use when every field copies and no

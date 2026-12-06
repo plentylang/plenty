@@ -7064,6 +7064,7 @@ const ITERATOR_METHODS: &[&str] = &[
     "take_while",
     "enumerate",
     "zip",
+    "zip_longest",
     "chain",
     "flat_map",
     "collect",

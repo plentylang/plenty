@@ -649,9 +649,10 @@ owned captures into one resumable frame that can be passed or returned. A
 source borrowed through a `&T` or view parameter makes a frame that keeps that
 argument borrowed until its last use. See
 [local iterator pipelines](../language/09-iteration/06-pipelines.md).
-`enumerate` and `zip` produce pair items: mapping takes two parameters,
+`enumerate`, `zip`, and `zip_longest` produce pair items. Mapping takes two parameters,
 predicates borrow both, and folds take the accumulator followed by the pair's
-components. Collect owned pairs into an expected `dict[K, V]` with `collect()`. `a.chain(b)` continues with a
+components. `zip_longest` keeps the longer input’s remaining items and yields
+`Nothing` for the exhausted side. Collect owned pairs into an expected `dict[K, V]` with `collect()`. `a.chain(b)` continues with a
 second source of the same item type; `flat_map(f)` emits the items of the owned
 source `f` returns for each item. `filter_value(v)` keeps items equal to `v`
 (`True` by default) without a callback; borrowed items accept `v` or `&v`.

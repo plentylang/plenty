@@ -563,6 +563,93 @@ print("clean").unwrap()
 }
 
 #[test]
+fn zip_longest_pads_both_directions_and_preserves_item_types() {
+    output(
+        r#"
+def row(n: Option[i64], label: Option[str]) -> (i64, str):
+    (n.unwrap_or(-1), label.unwrap_or("missing"))
+def main() -> ():
+    for a, b in iter(range(3)).zip_longest(["a", "b"].unwrap()).map(row):
+        print(a, b).unwrap()
+    mut rows = iter(range(1)).zip_longest(["x", "y", "z"].unwrap()).map(row)
+    print(next(rows).unwrap()).unwrap()
+    for a, b in rows:
+        print(a, b).unwrap()
+    print(iter(range(0)).zip_longest(range(0)).count()).unwrap()
+    print(iter(range(0)).zip_longest(range(2)).count()).unwrap()
+    print(iter(range(2)).zip_longest(range(0)).count()).unwrap()
+    print(iter(range(2)).zip_longest(range(2)).count()).unwrap()
+    items: list[Option[i64]] = [Nothing].unwrap()
+    for a, b in iter(items).zip_longest(range(2)):
+        print(a.is_some(), b.is_some()).unwrap()
+"#,
+        "0 a\n1 b\n2 missing\n(0, \"x\")\n-1 y\n-1 z\n0\n2\n2\n2\nTrue True\nFalse True\n",
+    );
+}
+
+#[test]
+fn zip_longest_polls_left_first_and_fuses_each_source() {
+    output(
+        r#"
+class Counter:
+    name: str
+    n: i64
+    stop: i64
+    def next(self: &mut Counter) -> Option[i64]:
+        n = self.n
+        self.n = checked_add(n, 1).unwrap()
+        print(self.name, n).unwrap()
+        Nothing if n == self.stop else Some(n)
+def checked_add(a: i64, b: i64) -> Result[i64, OverflowError[i64]]:
+    Ok(a + b)
+def even(x: &i64) -> bool:
+    *x % 2 == 0
+def main() -> ():
+    left = iter(Counter("L", 0, 3)).filter(even)
+    right = iter(Counter("R", 0, 1))
+    mut rows = left.zip_longest(right).generator()
+    for a, b in &mut rows:
+        print(a.unwrap_or(-1), b.unwrap_or(-1)).unwrap()
+    print(next(rows).is_none()).unwrap()
+    print(iter(Counter("unused", 0, 0)).zip_longest(range(5)).take(0).count()).unwrap()
+    mut empty = iter(Counter("A", 0, 0)).zip_longest(Counter("B", 0, 0))
+    print(next(empty).is_none(), next(empty).is_none()).unwrap()
+"#,
+        "L 0\nR 0\n0 0\nL 1\nL 2\nR 1\n2 -1\nL 3\nTrue\n0\nA 0\nB 0\nTrue True\n",
+    );
+}
+
+#[test]
+fn zip_longest_preserves_optional_borrows_and_drops_partial_owners() {
+    output(
+        r#"
+class Guard:
+    n: i64
+    def __del__(self) -> ():
+        print("drop", self.n).unwrap()
+def guards() -> Generator[Guard]:
+    yield Guard(1)
+    yield Guard(2)
+    yield Guard(3)
+def main() -> ():
+    mut values = [5, 6].unwrap()
+    labels = ["first"].unwrap()
+    for value, label in iter(&mut values).zip_longest(&labels):
+        match value:
+            case Some(n):
+                *n = 9
+            case Nothing:
+                pass
+        print(label.is_some()).unwrap()
+    print(values).unwrap()
+    for value, n in guards().zip_longest(range(0)).take(2):
+        print(value.unwrap().n, n.is_none()).unwrap()
+"#,
+        "True\nFalse\n[9, 9]\n1 True\ndrop 1\n2 True\ndrop 2\n",
+    );
+}
+
+#[test]
 fn zipped_pipelines_pull_each_accepted_item_left_first() {
     output(
         r#"

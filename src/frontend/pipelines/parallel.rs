@@ -161,7 +161,7 @@ impl Lower<'_> {
                     "enumerate must come before .par: chunk offsets are fixed when the source is split",
                 ));
             }
-            "take" | "skip" | "take_while" | "zip" | "chain" | "flat_map" => {
+            "take" | "skip" | "take_while" | "zip" | "zip_longest" | "chain" | "flat_map" => {
                 return Err(at.error(format!(
                     "{name} cannot follow .par: only map, filter, and filter_value run in parallel"
                 )));

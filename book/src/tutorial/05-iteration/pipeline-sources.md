@@ -69,30 +69,21 @@ Cal Blue
 
 ### Pair lists of different lengths
 
-Suppose two counters report daily totals and one has fewer entries. `zip`
-pairs totals only for days that both counters reported. To include every day, loop over
-indices up to the longer length. `get(day).unwrap_or(0)` supplies zero for a
-missing entry on either side.
+Suppose two counters report daily totals and one has fewer entries.
+`zip_longest` keeps every day. Each side yields `Some(total)` when the counter
+has a reading and `Nothing` when it runs out. Here the report uses zero for
+a missing reading.
 
 ```plenty
-from std.math import max
-
 def main() -> Result[(), AllocError | IoError]:
     east = [3, 5, 7]?
     west = [2, 4]?
-    for east_total, west_total in iter(&east).zip(&west):
-        print(*east_total, *west_total)?
-
-    print("All days:")?
-    for day in range(max(len(east), len(west))):
-        print(east.get(day).unwrap_or(0), west.get(day).unwrap_or(0))?
+    for east_total, west_total in iter(east).zip_longest(west):
+        print(east_total.unwrap_or(0), west_total.unwrap_or(0))?
     Ok(())
 ```
 
 ```output
-3 2
-5 4
-All days:
 3 2
 5 4
 7 0
