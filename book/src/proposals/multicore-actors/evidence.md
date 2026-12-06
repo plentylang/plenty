@@ -1,0 +1,37 @@
+# Delivery and child construction experiments
+
+These experiments address two design decisions for [multicore actors](../multicore-actors.md): how long to keep a retiring receiver's heap alive, and what an HTTP acceptor should pass to a connection worker. The Plenty controls use the compiler and runtime sources at `726a4f1f6` on x86-64 GNU/Linux. The concurrent experiments use explicit OS threads. A parallel Plenty stage remains to be implemented.
+
+## Delivery during restart or memory pressure
+
+The delivery experiment pauses a sender after it has copied one of two leaves. Another thread replaces the receiver under the same public address and reserves the replacement mailbox. On resume, the old sender can either finish copying or encounter an allocation refusal. In both schedules it returns `Gone` with the original leaves and leaves the replacement reservation intact. Rolling back the copied bytes takes the old heap’s live charge to zero. A separate lifetime pin still prevents reclamation until the sender releases it. With receiver growth in place of restart, the second leaf fails, the caller gets `Full`, and the receiver keeps its own allocation. The two native tests passed in 100 repetitions. Removing the incarnation check or letting an old abort clear the new reservation each made the restart test fail.
+
+The native harness models a one-entry mailbox and a two-leaf copy with a byte counter, ordinary Rust-owned buffers and synchronized heap identity. It exercises interleavings on two threads. It does not execute Plenty's allocator or trap recovery on two threads.
+
+The serial Plenty control exercises the real destination allocator. Two empty actor heaps each have an 8,192-byte limit. A send containing 40 lists of 32 integers fails; the returned value compares equal to the original and the receiver's live-byte count returns to zero. Over the same operation the runtime's committed-byte counter rises from 0 to 8,192 (pages made writable). A message containing one list of 256 integers then fits the fresh receiver and is refused by the receiver that handled the failed copy. Ten lists of 32 integers still fit that receiver. Its freed blocks are reusable within their size classes; the heap's bump pointer has advanced. Equal live-byte counts alone cannot predict whether a later message fits.
+
+**Design decision.** Key both publication and rollback to the reserved incarnation. Keep mailbox capacity, live bytes and permission to reclaim a physical heap as separate conditions. If a replacement opens before rollback finishes, budget both physical heaps against the existing process limit. The [delivery protocol](runtime.md#delivery-while-another-handler-runs) specifies when to return `Gone` or `Full`. Actual cross-thread allocation, publication ordering on ARM, and cleanup when a native actor trap abandons a stack still require integration tests.
+
+To reproduce, use the commands in `experiments/actor-delivery/README.md` at commit `c66532a0e` (local PR #1586). The control and protocol model are independent executables.
+
+## HTTP child construction and worker handoff
+
+The HTTP acceptor's spawn hook accepts the stream and makes a TLS session from its borrowed configuration while the child's heap is current. The child's `started` already installs the connection watch, runs the user factory and builds the HTTP buffers. No existing HTTP connection watch has to migrate. Three public-API probes, each compiled and run 20 times, separate the ownership questions:
+
+| Execution path | Observation |
+|---|---|
+| Accepted TCP stream moved to an ordinary worker | The worker registered the stream on its own selector, received its read event, echoed one byte, unregistered and closed. The peer received the byte and EOF. |
+| Server TLS session created on the system heap, moved to an ordinary worker | The creating thread dropped the server configuration before handoff. The worker completed a certificate-verified localhost handshake using in-memory TLS records and decrypted one application byte. |
+| Isolated spawn on the shipped serial actor stage | A hook accepted a stream and trapped before returning a node. Another hook returned a child with the second stream and that child trapped in `started`. The parent received both tagged `Down(Trapped(Unwrap))` notifications and both peers observed EOF without explicit child closes. |
+
+The TLS worker probe followed the system-heap path. In an actor, the runtime reconstructs private settings from the admitted configuration recipe. As a separate serial control, the existing `tests/fixtures/actor/tls_rotation.plenty` parent-retirement case (mode 5) completed 100 lifecycles with the child finishing the handshake after the parent heap was discarded; it reported `clean 100`. Neither control transfers that actor-private graph between threads.
+
+**Design decision.** First test handing off the provisional heap containing the socket, native session and node produced by the existing hook. The parent lends its configuration only while constructing the session. Keep the listener watch on the parent and install the connection watch in the child's first turn on its assigned worker. Publish ownership once; trap or cancellation before publication leaves cleanup with the constructor, and retirement after publication belongs to the home worker. Keep the existing isolated-construction outcome in both cases. Generic user fields, actor-owned native cleanup and configuration rotation still need certification. If an actor-private TLS graph cannot transfer intact, pass independently owned configuration data for that generation and build the session on the home worker.
+
+For the fallback, separate the construction input type from the node type. A whole-node movability check sees every variant and field even if the session or user handler is absent during handoff. Carry the owned unwatched stream, eligible factory data, HTTP config and a snapshot of the native TLS recipe. Preserve certificate selection order, private key material, client-auth and trust settings, revocation lists, ALPN and version/cipher policy. The home worker can reconstruct private settings from that snapshot without retaining a reference into the acceptor. This alternative needs its own fallible copy, key-lifetime and containment review.
+
+To reproduce the three standalone controls, use `experiments/actor-handoff/README.md` at commit `bbfa958b9` (local PR #1587). The two socket controls need local loopback access. EOF demonstrates closure to the peer. The integration test must also instrument the owning worker and check exactly one close even when the OS reuses a descriptor number.
+
+## Serial supervision controls
+
+Two existing generated-Plenty fixtures fix the lifecycle expectations across these boundaries. `tests/fixtures/actor/budget_rebuild.plenty` delivered `Reply.Gone` in all four combinations of ordinary/isolated spawn and declined/failed rebuilding, then reported zero live heaps. In `budget_supervision.plenty`, the child trapped, its parked parent resumed before the replacement was constructed, and the final counts were one trap, one restart and zero live heaps. These controls passed on the same compiler used for the spikes. Keep both when exercising retirement and child construction on different workers.
