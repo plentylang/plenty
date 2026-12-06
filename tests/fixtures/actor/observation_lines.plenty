@@ -30,4 +30,6 @@ def main() -> ():
     while actors.live() > 0 and not until.expired(&monotonic_now()):
         drop(actors.run(&deadline_after(&monotonic_now(), &milliseconds(1)).unwrap(), &cancel))
         observations.flush()
+    # Non-suspending targets can finish every started handler before run.
+    observations.flush()
     print(actors.stats().stopped, actors.stats().trapped).unwrap()

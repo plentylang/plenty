@@ -121,6 +121,16 @@ code, including specialized helpers, callbacks and synchronous cleanup. A
 diagnostic gives the call path to the blocking operation. A helper used only
 by synchronous callers can still perform blocking I/O.
 
+For an indirect call whose target is unknown, the checker considers the
+functions whose addresses are taken with the same signature in the program.
+The diagnostic labels a candidate from this set as a `possible target`.
+This can include a function selected only by an unrelated caller.
+
+The checker also considers cleanup of owned arguments, locals and temporary
+values. A helper that moves an owner intact into its result can therefore
+be rejected if the owner's destructor waits. Borrowing an owner or
+forwarding a reference leaves the referent alive.
+
 For socket input, call `TcpStream.read_now` once. On `WouldBlock`, register
 read interest, return, and retry when `Mail.Ready` arrives. The socket may
 still return `WouldBlock` after a notification. [Actor connections](actor-net.md#reading)

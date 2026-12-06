@@ -7,6 +7,10 @@ effect. Standard modules have no exemption: a `std` helper is certified by
 the same walk as user code. A foreign call is rejected unless its
 declaration is [`@thread_safe`](../04-interop/trusted-declarations.md#worker-threads).
 
+[Actor blocking effects](../../stdlib/actor.md#blocking-effects) check whether
+a call can wait on the stage thread. For example, a worker may sleep, while
+an actor handler that calls sleep is rejected.
+
 | Effect | Operations | On a worker |
 |---|---|---|
 | Compute | Text, collections, bytes, hashing, compression, Unicode | Allowed |

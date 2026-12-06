@@ -28,8 +28,14 @@ lacking that symbol fails linking or symbol resolution. The guard allocates
 nothing; C headers declare it for optional C-side checking.
 
 Signatures, export thread certification, borrowing, cleanup/adaptation rules,
-namespace, and target affect the
-fingerprint. Parameter spelling, docstrings, private layout, and bodies do not.
+namespace, target and inferred blocking effects affect the fingerprint.
+Both static and runtime-loaded Plenty interfaces carry
+[`@may_block`](trusted-declarations.md#actor-callbacks) on foreign entry
+points inferred to wait, including release of an owned handle whose
+destructor may block. Adding a wait in an export’s private helper can
+therefore change the fingerprint even when the export’s signature stays the
+same. Parameter spelling, docstrings and implementation changes that preserve
+the generated contract leave its fingerprint unchanged.
 Matching is conservative: adding an export changes the fingerprint. This is not
 a general stable Plenty binary ABI or a promise of compatibility between
 compiler/runtime builds when combining static runtimes.
