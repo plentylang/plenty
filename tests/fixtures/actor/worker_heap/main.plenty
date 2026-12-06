@@ -1,0 +1,72 @@
+import probe
+import std.bytes
+from std.actor import Address, Context, Mail, heaps_live, heap_bytes_used, heap_bytes_committed, stack_bytes_reserved, stage_with_budget, supported
+from std.ready import Interest, selector
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Runner:
+    role: i64
+
+    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        handle = selector(1).unwrap()
+        fd = i64(ctx.watch(&handle, Interest.Read).unwrap().key() >> 32u64)
+        if self.role == 1:
+            probe.armed(self.role, fd)
+            # The other two activations are now parked. This allocation
+            # fits either surviving heap and traps in the 8 KiB heap.
+            drop(std.bytes.with_capacity(32768).unwrap())
+            return Err(AllocError.CapacityOverflow)
+        mut bytes = std.bytes.with_capacity(32768)?
+        bytes.push(u8(self.role.wrapping_add(17)))?
+        probe.armed(self.role, fd)
+        mut checksum = 0u64
+        for i in range(4096):
+            checksum = checksum.wrapping_add(u64(i))
+        if checksum != 8386560u64 or bytes[0] != u8(self.role.wrapping_add(17)) or not probe.open_fd(fd):
+            return Err(AllocError.CapacityOverflow)
+        ctx.unwatch(&handle).unwrap()
+        if ctx.heap_used() < 32768:
+            return Err(AllocError.CapacityOverflow)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self: &Runner, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+export def run_stage(role: i64) -> i64 = "probe_stage":
+    mut actors = stage_with_budget[Runner, i64, AllocError](1, 1, 1, 256).unwrap()
+    mut limit = 131072
+    if role == 1:
+        limit = 8192
+    id = actors.start(Runner(role), Positive.try_from(limit).unwrap()).unwrap()
+    if role == 1:
+        if actors.stats().trapped != 1 or actors.heap_used(id).is_some():
+            return 1
+        probe.retired()
+    else:
+        if actors.node(id).is_some() or actors.heap_used(id).unwrap() < 32768:
+            return 2
+        if heaps_live() != 3 or heap_bytes_used() < 65536 or heap_bytes_committed() < 65536:
+            return 3
+        if stack_bytes_reserved() < 3 * 1048576:
+            return 4
+        probe.parked()
+        actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &CancellationToken().unwrap()).unwrap()
+        probe.finished()
+        if actors.stats().stopped != 1 or actors.stats().failed != 0 or actors.stats().trapped != 0:
+            return 5
+    i64(actors.live())
+
+def main() -> ():
+    if not supported():
+        print("actor reservation failed").unwrap()
+        return
+    for _ in range(2):
+        probe.launch()
+        result = run_stage(0)
+        probe.join()
+        print("serial", result, "remaining", heaps_live(), heap_bytes_used(), heap_bytes_committed(), stack_bytes_reserved()).unwrap()

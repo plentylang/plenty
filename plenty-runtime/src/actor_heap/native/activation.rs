@@ -85,14 +85,6 @@ fn mapping_bytes(header: usize) -> usize {
     header + 2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
 }
 
-pub(super) fn reserved(base: *mut libc::c_void) -> i64 {
-    if base.is_null() {
-        return 0;
-    }
-    // SAFETY: the owner thread queries only live actor records.
-    unsafe { mapping_bytes((*base.cast::<Activation>()).header_bytes) as i64 }
-}
-
 fn inline_storage(actor: *mut Activation) -> *mut u8 {
     actor
         .cast::<u8>()
@@ -116,7 +108,7 @@ pub(in crate::actor_heap) fn admit(
     // SAFETY: freshly mapped, zero-filled pages. The two guards retain
     // PROT_NONE for the mapping's lifetime. Publish only after all steps pass.
     unsafe {
-        let slot = &mut (*table()).heaps[index].activation;
+        let slot = &mut (*SLOTS[index].heap.get()).activation;
         if !slot.is_null() {
             return true;
         }
@@ -151,6 +143,7 @@ pub(in crate::actor_heap) fn admit(
         (&raw mut (*actor).watches).write(None);
         (&raw mut (*actor).wait).write(None);
         *slot = actor.cast();
+        SLOTS[index].stack_bytes.store(bytes, Ordering::Relaxed);
     }
     true
 }
@@ -161,7 +154,7 @@ fn record(heap: i64) -> *mut Activation {
         return ptr::null_mut();
     };
     // SAFETY: the owner thread alone admits and discards records.
-    unsafe { (*table()).heaps[index].activation.cast() }
+    unsafe { (*SLOTS[index].heap.get()).activation.cast() }
 }
 
 #[unsafe(no_mangle)]

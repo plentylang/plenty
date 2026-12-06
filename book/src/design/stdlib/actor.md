@@ -676,9 +676,11 @@ actor heaps and are neither limited nor freed by a trap.
 
 ## Limits
 
-- One thread. Heaps belong to the thread that created the first one, and
-  heap operations from another thread fail. Starting a thread in a handler
-  traps the actor, since the thread could outlive the heap holding its task.
+- Public stages run on the thread that creates the first actor heap. Heap
+  operations from other application threads fail. Starting a thread in a
+  handler traps the actor, since the thread could outlive the heap holding
+  its task. The [native ownership probe](../../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery)
+  exercises a private runtime entry for dedicated workers.
 - An actor node cannot hold `str`; use `Bytes`, which also accepts text.
 - Copying a message copies owned values. Where `copy` would share storage
   instead, a `str` is duplicated and any other shared value stops the program

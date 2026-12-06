@@ -16,6 +16,53 @@ const ECHO_SERVER: &str = include_str!("../examples/actor_echo.plenty");
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
+fn worker_heaps_contain_a_trap_while_two_guarded_stacks_are_parked() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actor/worker_heap");
+    let object = dir.path().join("probe.o");
+    support::assert_success(
+        Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-c"])
+            .arg(fixture.join("probe.c"))
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .unwrap(),
+    );
+    for optimize in [false, true] {
+        let executable = dir.path().join("probe");
+        plenty::compile_file_to_executable_with_options(
+            &fixture.join("main.plenty"),
+            &executable,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                executable_exports: Some("probe".into()),
+                link_args: vec![object.as_os_str().into(), "-Wl,--wrap=close".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output =
+            support::output_within(&mut Command::new(executable), &[], Duration::from_secs(10));
+        assert!(output.status.success(), "optimize={optimize}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"serial 0 remaining 0 0 0 0\nserial 0 remaining 0 0 0 0\n"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("unwrap on Err"), "{stderr}");
+        assert_eq!(stderr.matches("contained in an actor").count(), 2);
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
 fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
     for (source, expected) in [
         (

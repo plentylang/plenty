@@ -111,11 +111,14 @@ pub(crate) fn expand_event(
     out: &mut [libc::epoll_event],
 ) -> Option<Result<usize, Error>> {
     let tag = key & (GROUP | PRIVATE);
-    if (tag != GROUP && tag != PRIVATE) || !owning() {
+    if tag != GROUP && tag != PRIVATE {
         return None;
     }
     let heap = (key & (MAX_HEAPS as u64 - 1)) as i64;
-    // SAFETY: owning() established that this is the scheduler's thread.
+    if !owns(heap as usize) {
+        return None;
+    }
+    // SAFETY: this scheduler owns the live physical slot.
     let actor = unsafe { record(heap).as_mut() }?;
     if actor.selector != selector || (key ^ tag) != routing_key(actor) {
         return None;

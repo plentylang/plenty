@@ -1,0 +1,8 @@
+# Test hooks for forcing overlap on the three scheduler threads.
+pub extern def launch() -> () = "probe_launch"
+pub extern def join() -> () = "probe_join"
+pub extern def armed(role: i64, fd: i64) -> () = "probe_armed"
+pub extern def parked() -> () = "probe_parked"
+pub extern def finished() -> () = "probe_finished"
+pub extern def retired() -> () = "probe_retired"
+pub extern def open_fd(fd: i64) -> bool = "probe_open"

@@ -12,11 +12,11 @@
 //!   frames are abandoned without destructors; `std.actor` then discards its
 //!   heap in one call, closing the files it still owned.
 //!
-//! The heap table belongs to one thread: heaps are created, run and discarded
-//! on the thread that made the first heap, and heap operations from any other
-//! thread fail. Other threads only ever allocate from System, because their
-//! `CURRENT` is zero. A block in the range freed by another thread is left in
-//! place, and reallocating one copies it to System.
+//! A process-wide reservation holds 1,024 slots. Each live slot belongs to
+//! one thread until discard. The serial stage claims one controller thread;
+//! private scheduler workers may claim other slots after initialization.
+//! Free lists, activations and recovery frames stay with the owner. A foreign
+//! free leaves the block for discard; foreign reallocation copies to System.
 //!
 //! Programs that never create a heap pay one load of `BASE` per allocation and
 //! one compare per free; `BASE` stays null and every call goes to System.
@@ -158,7 +158,6 @@ mod native {
     struct Heap {
         #[cfg(target_env = "gnu")]
         activation: *mut libc::c_void,
-        live: bool,
         limit: usize,
         /// Offset of the first never-used byte; never exceeds `limit`.
         bump: usize,
@@ -173,7 +172,6 @@ mod native {
     const EMPTY_HEAP: Heap = Heap {
         #[cfg(target_env = "gnu")]
         activation: std::ptr::null_mut(),
-        live: false,
         limit: 0,
         bump: 0,
         committed: 0,
@@ -198,21 +196,36 @@ mod native {
         }
     }
 
-    struct Table {
-        heaps: [Heap; MAX_HEAPS],
-        descriptors: [DescriptorOwner; MAX_DESCRIPTORS],
+    struct HeapSlot {
+        owner: AtomicUsize,
+        heap: UnsafeCell<Heap>,
+        // Process-wide observations must never borrow another thread's heap.
+        used: AtomicUsize,
+        committed: AtomicUsize,
+        stack_bytes: AtomicUsize,
     }
 
-    struct Shared(UnsafeCell<Table>);
-    // SAFETY: see the module comment; only the owning thread reaches the
-    // table. Other threads route to System because their CURRENT is zero, and
-    // a pointer inside the range can only have been allocated by the owner.
-    unsafe impl Sync for Shared {}
+    // SAFETY: only the thread holding the nonzero owner token accesses heap.
+    // Release on final discard pairs with acquisition by the next claimant.
+    unsafe impl Sync for HeapSlot {}
 
-    static TABLE: Shared = Shared(UnsafeCell::new(Table {
-        heaps: [EMPTY_HEAP; MAX_HEAPS],
-        descriptors: [DescriptorOwner::Empty; MAX_DESCRIPTORS],
-    }));
+    static SLOTS: [HeapSlot; MAX_HEAPS] = [const {
+        HeapSlot {
+            owner: AtomicUsize::new(0),
+            heap: UnsafeCell::new(EMPTY_HEAP),
+            used: AtomicUsize::new(0),
+            committed: AtomicUsize::new(0),
+            stack_bytes: AtomicUsize::new(0),
+        }
+    }; MAX_HEAPS];
+
+    // SAFETY: the registry mutex serializes changes. Only the heap owner may
+    // dereference a registered pointer, before it releases the physical slot.
+    unsafe impl Send for DescriptorOwner {}
+
+    static DESCRIPTORS: std::sync::Mutex<[DescriptorOwner; MAX_DESCRIPTORS]> =
+        std::sync::Mutex::new([DescriptorOwner::Empty; MAX_DESCRIPTORS]);
+
     /// Start of the reserved range, or null before the first heap exists.
     static BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
     /// The owning thread's `TOKEN`, set with `BASE`.
@@ -224,6 +237,8 @@ mod native {
         /// One plus the index of the heap that receives this thread's
         /// allocations, or zero for System.
         static CURRENT: Cell<usize> = const { Cell::new(0) };
+        /// A dedicated native scheduler worker entered after serial initialization.
+        static WORKER: Cell<bool> = const { Cell::new(false) };
         /// The register save area of the running `plenty_actor_run`, or null.
         static RECOVERY: Cell<*mut Resume> = const { Cell::new(std::ptr::null_mut()) };
         /// This thread's unique nonzero token, or 0 before its first use.
@@ -235,15 +250,46 @@ mod native {
     fn token() -> usize {
         TOKEN.with(|token| {
             if token.get() == 0 {
-                token.set(TOKENS.fetch_add(1, Ordering::Relaxed) + 1);
+                let previous = TOKENS
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .unwrap_or_else(|_| std::process::abort());
+                token.set(previous + 1);
             }
             token.get()
         })
     }
 
-    /// Whether this thread owns the heap table.
-    fn owning() -> bool {
-        OWNER.load(Ordering::Acquire) == token()
+    fn owns(index: usize) -> bool {
+        SLOTS[index].owner.load(Ordering::Acquire) == token()
+    }
+
+    /// Private scheduler entry. Returns -1 if the thread cannot enter.
+    ///
+    /// # Safety
+    /// The caller starts a dedicated thread after the controller prepares the
+    /// reservation. Its callback and input must be safe to run on this thread
+    /// concurrently with other actors. It must retire its heaps before return.
+    #[cfg(all(plenty_runtime_embedded, target_env = "gnu"))]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn plenty_actor_worker_scope(
+        entry: unsafe extern "C" fn(i64) -> i64,
+        input: i64,
+    ) -> i64 {
+        if BASE.load(Ordering::Acquire).is_null()
+            || OWNER.load(Ordering::Acquire) == token()
+            || WORKER.with(Cell::get)
+            || !allocator_registration_allowed()
+        {
+            return -1;
+        }
+        WORKER.with(|worker| worker.set(true));
+        // SAFETY: the native scheduler supplies the callback on its own OS thread.
+        let result = unsafe { entry(input) };
+        if (0..MAX_HEAPS).any(owns) {
+            crate::fail("actor worker returned with live heaps");
+        }
+        WORKER.with(|worker| worker.set(false));
+        result
     }
 
     fn claim_owner(owner: &AtomicUsize, claimant: usize) -> bool {
@@ -257,15 +303,11 @@ mod native {
         }
     }
 
-    /// Claim ownership before any shared table access, including initialization.
+    /// Only the serial controller initializes the reservation. Dedicated workers enter after publication.
     fn check_owner() {
-        if !claim_owner(&OWNER, token()) {
+        if !WORKER.with(Cell::get) && !claim_owner(&OWNER, token()) {
             crate::fail("std.actor: actor heaps belong to the thread that created the first one");
         }
-    }
-
-    fn table() -> *mut Table {
-        TABLE.0.get()
     }
 
     /// The heap whose slot contains `pointer`.
@@ -363,10 +405,6 @@ mod native {
         /// # Safety
         /// `pointer` came from `take(_, layout)` on this heap and is live.
         unsafe fn give(&mut self, pointer: *mut u8, layout: Layout) {
-            if !self.live {
-                // A discarded heap has no writable pages; its blocks are gone.
-                return;
-            }
             let Some((size, class)) = class_of(layout) else {
                 return;
             };
@@ -382,14 +420,25 @@ mod native {
     pub(super) unsafe fn heap_alloc(index: usize, layout: Layout) -> *mut u8 {
         // SAFETY: the owning thread has exclusive access to its heap entries,
         // and the slot is reserved for this heap.
-        unsafe { (*table()).heaps[index].take(slot(index), layout) }
+        let heap = unsafe { &mut *SLOTS[index].heap.get() };
+        let committed = heap.committed;
+        let pointer = unsafe { heap.take(slot(index), layout) };
+        if heap.committed != committed {
+            SLOTS[index]
+                .committed
+                .store(heap.committed, Ordering::Relaxed);
+        }
+        SLOTS[index].used.store(heap.used, Ordering::Relaxed);
+        pointer
     }
 
     /// # Safety
     /// `pointer` came from `heap_alloc(index, layout)` and is still live.
     pub(super) unsafe fn heap_free(index: usize, pointer: *mut u8, layout: Layout) {
         // SAFETY: as for `heap_alloc`.
-        unsafe { (*table()).heaps[index].give(pointer, layout) }
+        let heap = unsafe { &mut *SLOTS[index].heap.get() };
+        unsafe { heap.give(pointer, layout) };
+        SLOTS[index].used.store(heap.used, Ordering::Relaxed);
     }
 
     /// System allocations, with small layouts served by the size-class pool
@@ -555,7 +604,7 @@ mod native {
             }
             match owner(pointer) {
                 // SAFETY: the owner made this block with this layout.
-                Some(index) if owning() => unsafe { heap_free(index, pointer, layout) },
+                Some(index) if owns(index) => unsafe { heap_free(index, pointer, layout) },
                 // Another thread must not touch the free lists; the block is
                 // reclaimed when its heap is discarded.
                 Some(_) => {}
@@ -593,7 +642,7 @@ mod native {
             let Ok(new) = Layout::from_size_align(size, old.align()) else {
                 return std::ptr::null_mut();
             };
-            if !owning() {
+            if !owns(index) {
                 // As in `dealloc`: copy out to System and leave the block.
                 // SAFETY: `new` has a nonzero size and a valid alignment.
                 let moved = unsafe { system::alloc(new) };
@@ -682,7 +731,6 @@ mod native {
             unsafe {
                 block.write(Block {
                     heap: Heap {
-                        live: true,
                         limit: size,
                         // The block is writable throughout, so `take` never
                         // calls mprotect.
@@ -847,11 +895,13 @@ mod native {
     /// Owners outside the actor heap run their own destructors. Within a heap
     /// the bounded cleanup table closes live descriptors on contained discard.
     fn track_descriptor(resource: DescriptorOwner) -> bool {
-        if owner(resource.pointer()).is_none() {
+        let Some(index) = owner(resource.pointer()) else {
             return true;
+        };
+        if !owns(index) {
+            crate::fail("cannot register a descriptor in another worker's heap");
         }
-        check_owner();
-        let descriptors = unsafe { &mut (*table()).descriptors };
+        let mut descriptors = DESCRIPTORS.lock().unwrap();
         let Some(slot) = descriptors
             .iter_mut()
             .find(|entry| matches!(entry, DescriptorOwner::Empty))
@@ -863,11 +913,13 @@ mod native {
     }
 
     fn untrack_descriptor(pointer: *mut u8) {
-        if owner(pointer).is_none() {
+        let Some(index) = owner(pointer) else {
             return;
+        };
+        if !owns(index) {
+            crate::fail("cannot unregister a descriptor in another worker's heap");
         }
-        check_owner();
-        let descriptors = unsafe { &mut (*table()).descriptors };
+        let mut descriptors = DESCRIPTORS.lock().unwrap();
         if let Some(slot) = descriptors
             .iter_mut()
             .find(|entry| entry.pointer() == pointer)
@@ -1029,8 +1081,7 @@ mod native {
 
     fn live(heap: i64) -> Option<usize> {
         let index = usize::try_from(heap).ok().filter(|&i| i < MAX_HEAPS)?;
-        // SAFETY: owning thread; see the module comment.
-        unsafe { (*table()).heaps[index].live }.then_some(index)
+        owns(index).then_some(index)
     }
 
     /// Runs a compiled `__actor_run` adapter with `heap` current. Returns 0
@@ -1138,16 +1189,18 @@ mod native {
         if prepared != 0 {
             return prepared;
         }
-        // SAFETY: owning thread; see the module comment.
-        let heaps = unsafe { &mut (*table()).heaps };
-        let Some(index) = heaps.iter().position(|heap| !heap.live) else {
+        let claimant = token();
+        let Some(index) = SLOTS.iter().position(|slot| {
+            slot.owner.load(Ordering::Relaxed) == 0
+                && slot
+                    .owner
+                    .compare_exchange(0, claimant, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+        }) else {
             return TABLE_FULL;
         };
-        heaps[index] = Heap {
-            live: true,
-            limit,
-            ..EMPTY_HEAP
-        };
+        // SAFETY: discard resets the heap before releasing its slot.
+        unsafe { (*SLOTS[index].heap.get()).limit = limit };
         index as i64
     }
 
@@ -1164,7 +1217,7 @@ mod native {
         let mut closed = 0;
         // SAFETY: owning thread; tracked owners in this slot are still mapped.
         unsafe {
-            for entry in (*table()).descriptors.iter_mut() {
+            for entry in DESCRIPTORS.lock().unwrap().iter_mut() {
                 if !matches!(entry, DescriptorOwner::Empty) && owner(entry.pointer()) == Some(index)
                 {
                     closed += i64::from(match *entry {
@@ -1175,7 +1228,7 @@ mod native {
                     *entry = DescriptorOwner::Empty;
                 }
             }
-            let heap = &mut (*table()).heaps[index];
+            let heap = &mut *SLOTS[index].heap.get();
             #[cfg(target_env = "gnu")]
             activation::release(heap.activation);
             if heap.committed > 0 {
@@ -1184,6 +1237,10 @@ mod native {
             }
             *heap = EMPTY_HEAP;
         }
+        SLOTS[index].used.store(0, Ordering::Relaxed);
+        SLOTS[index].committed.store(0, Ordering::Relaxed);
+        SLOTS[index].stack_bytes.store(0, Ordering::Relaxed);
+        SLOTS[index].owner.store(0, Ordering::Release);
         closed
     }
 
@@ -1200,7 +1257,7 @@ mod native {
         }
         if BASE.load(Ordering::Acquire).is_null() {
             // Queries before initialization need no owner and must not read
-            // TABLE while another thread may be publishing its first heap.
+            // slot metadata while initialization is in progress.
             match op {
                 USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | STACK_RESERVED => return 0,
                 USED | DISCARD => return -1,
@@ -1209,17 +1266,15 @@ mod native {
             }
         }
         check_owner();
-        // SAFETY (each table read): owning thread, checked above.
-        let heaps = || unsafe { &(*table()).heaps };
+        let sum = |counter: fn(&HeapSlot) -> &AtomicUsize| -> i64 {
+            SLOTS
+                .iter()
+                .map(|slot| counter(slot).load(Ordering::Relaxed) as i64)
+                .sum()
+        };
         match op {
             CREATE => create(argument),
-            #[cfg(target_env = "gnu")]
-            STACK_RESERVED => heaps()
-                .iter()
-                .map(|heap| activation::reserved(heap.activation))
-                .sum(),
-            #[cfg(not(target_env = "gnu"))]
-            STACK_RESERVED => 0,
+            STACK_RESERVED => sum(|slot| &slot.stack_bytes),
             #[cfg(target_env = "gnu")]
             PARKED => i64::from(activation::parked(argument)),
             #[cfg(target_env = "gnu")]
@@ -1228,14 +1283,15 @@ mod native {
             PARKED | IO_WAITING => 0,
             PREPARE => prepare(),
             DISCARD => discard(argument),
-            USED => live(argument).map_or(-1, |index| heaps()[index].used as i64),
-            USED_TOTAL => heaps()
+            USED => {
+                live(argument).map_or(-1, |index| SLOTS[index].used.load(Ordering::Relaxed) as i64)
+            }
+            USED_TOTAL => sum(|slot| &slot.used),
+            COMMITTED_TOTAL => sum(|slot| &slot.committed),
+            LIVE_COUNT => SLOTS
                 .iter()
-                .filter(|heap| heap.live)
-                .map(|heap| heap.used as i64)
-                .sum(),
-            COMMITTED_TOTAL => heaps().iter().map(|heap| heap.committed as i64).sum(),
-            LIVE_COUNT => heaps().iter().filter(|heap| heap.live).count() as i64,
+                .filter(|slot| slot.owner.load(Ordering::Acquire) != 0)
+                .count() as i64,
             TRAP_KIND => LAST_TRAP.with(Cell::get),
             SWITCH => {
                 let next = if argument < 0 {

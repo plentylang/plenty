@@ -872,7 +872,7 @@ parked reader can keep an explicit write watch without repeatedly waking
 the stage. Its watches resume level-triggered delivery on the private wake
 (issue #1063).
 
-The [multicore actor proposal](../proposals/multicore-actors.md) specifies how the delivered checkpoint, blocking-effect and socket-wait contracts would carry over to pinned worker threads. [Delivery and construction experiments](../proposals/multicore-actors/evidence.md) test the proposed boundaries. Parallel stage implementation remains under **B85** in the [backlog](../backlog.md).
+The [multicore actor proposal](../proposals/multicore-actors.md) specifies how the delivered checkpoint, blocking-effect and socket-wait contracts would carry over to pinned worker threads. [Delivery and construction experiments](../proposals/multicore-actors/evidence.md) test the proposed boundaries. The [native ownership regression](../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery) runs two dedicated workers alongside an ordinary serial stage through allocation refusal, trap cleanup and budget resumption. Shared stage control and cross-worker delivery remain under **B85** in the [backlog](../backlog.md).
 
 ## Standard-library argument and error contracts
 
