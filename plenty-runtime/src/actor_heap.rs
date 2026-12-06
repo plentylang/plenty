@@ -311,7 +311,7 @@ mod native {
         // SAFETY: the native scheduler supplies the callback on its own OS thread.
         let result = crate::stack_overflow::guarded(|| unsafe { entry(input) });
         while worker::reap() > 0 {
-            if worker::wait() != 0 {
+            if worker::wait(None) != 0 {
                 crate::fail("actor worker retirement wait failed");
             }
         }
@@ -1368,7 +1368,7 @@ mod native {
                 worker::signal(argument as i32);
                 0
             }
-            WORKER_WAIT => worker::wait(),
+            WORKER_WAIT => worker::wait((argument != 0).then_some(argument as u64)),
             WORKER_REAP => worker::reap(),
             WORKER_RETIRE => worker::retire(argument),
             DELIVERY_RESTORE => delivery::restore(),

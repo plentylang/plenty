@@ -1,6 +1,6 @@
 import hooks
-from std.time import seconds
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
+from std.time import seconds, milliseconds
+from std.actor import Address, Context, Request, Reply, qualification_earlier_request, qualification_request_rebuild, qualification_request_races, qualification_requests, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -482,6 +482,103 @@ pub class Service:
 def service(hooks: StageCounter, exits: StageCounter, mode: i64) -> Service:
     Service(0, mode, hooks, exits, Nothing, Nothing, 0)
 
+pub class Dialog:
+    peer: Address
+    owner: bool
+    mode: i64
+    checks: StageCounter
+    pending: Option[Request]
+
+    pub def started(self: &mut Dialog, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.owner:
+            self.pending = Some(ctx.request(self.peer, 41, &milliseconds(0 if self.mode == 2 else (10 if self.mode == 3 else 2000))).unwrap())
+            if self.mode == 2:
+                hooks.arm_slice()
+        Ok(())
+
+    pub def receive(self: &mut Dialog, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Request(request, value):
+                if self.mode == 0:
+                    ctx.reply(request, value.wrapping_add(1)).unwrap()
+                    match ctx.reply(request, 73):
+                        case Err(Undelivered.Gone(73)):
+                            drop(ctx.increment(self.checks))
+                        case _:
+                            pass
+                elif self.mode == 1:
+                    ctx.stop()
+            case Mail.Reply(request, outcome):
+                if self.pending.unwrap().key() == request.key():
+                    valid = match outcome:
+                        case Reply.Answer(42):
+                            self.mode == 0
+                        case Reply.Gone:
+                            self.mode == 1
+                        case Reply.TimedOut:
+                            self.mode >= 2
+                        case _:
+                            False
+                    if valid:
+                        drop(ctx.increment(self.checks))
+                if self.mode != 1:
+                    ctx.send(self.peer, 0).unwrap()
+                ctx.stop()
+            case Mail.Message(0):
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Dialog], AllocError]:
+        Ok(Nothing)
+
+def dialog(peer: Address, owner: bool, mode: i64, checks: StageCounter) -> Dialog:
+    Dialog(peer, owner, mode, checks, Nothing)
+
+pub class RequestFamily:
+    checks: StageCounter
+    child: Option[Address]
+    handle: Option[Request]
+
+    pub def started(self: &mut RequestFamily, ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        if self.child.is_none():
+            child = ctx.spawn(19, 32768).unwrap()
+            self.child = Some(child)
+            if not ctx.restart(child, 1, &seconds(60)):
+                return Err([0].unwrap())
+            self.handle = Some(ctx.request(child, 41, &seconds(5)).unwrap())
+        Ok(())
+
+    pub def receive(self: &mut RequestFamily, mail: Mail[i64, list[i64]], ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        match mail:
+            case Mail.Request(_, 41):
+                return Err([41].unwrap())
+            case Mail.Reply(r, Reply.Gone):
+                if r.key() == self.handle.unwrap().key():
+                    drop(ctx.increment(self.checks))
+                ctx.send(self.child.unwrap(), 42).unwrap()
+            case Mail.Message(42):
+                match ctx.reply(self.handle.unwrap(), 43):
+                    case Err(Undelivered.Gone(43)):
+                        drop(ctx.increment(self.checks))
+                    case _:
+                        pass
+                ctx.stop()
+            case Mail.Down(child, 19, Exit.Stopped):
+                if child == self.child.unwrap():
+                    drop(ctx.increment(self.checks))
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[RequestFamily], list[i64]]:
+        Ok(Some(RequestFamily(self.checks, Some(child), self.handle)))
+
+def request_family(checks: StageCounter) -> RequestFamily:
+    RequestFamily(checks, Nothing, Nothing)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -498,3 +595,7 @@ def main() -> ():
     qualification_spawn_slices[Spawner](spawner)
     qualification_rebuild[Service](service)
     qualification_parked_rebuild[Service](service, hooks.overlap)
+    qualification_requests[Dialog](dialog, hooks.overlap)
+    qualification_request_races[Runner](hooks.overlap, hooks.arm)
+    qualification_request_rebuild[RequestFamily](request_family)
+    qualification_earlier_request[Dialog](hooks.overlap, hooks.arm)

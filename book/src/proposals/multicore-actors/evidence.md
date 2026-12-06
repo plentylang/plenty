@@ -64,6 +64,16 @@ The fresh activation travels to the parent worker with its selector unbound. The
 
 The generated stage-control regression checks fixed-window exhaustion and renewal, disabling a live policy, stop, failure, trap, allocation refusal, both construction modes, and delivery to the same address. Three two-worker schedules hold the old heap pinned and the parent parked across replacement. The parent sends into the fresh mailbox before the hook runs, then resumes or exits. One schedule retires the parent while the child's exit copy is still pinned. Each schedule checks reclaimed stage slots and zero live heaps.
 
+## Requests across workers
+
+A private stage can reserve a bounded number of request records when it creates its directory. A handler claims a record and a mailbox slot before copying its request into the receiver heap. Publication rechecks both physical incarnations. An unsuccessful admission returns the original message and restores both reservations.
+
+An accepted request keeps its original monotonic deadline on the requester's home worker. That worker checks due records between turns and waits on its eventfd until the earliest deadline. Publishing an earlier deadline wakes an armed worker. Pausing an epoch preserves the deadline. The directory mutex orders answer publication, timeout and receiver retirement, including supervised replacement. A full requester mailbox or a failed answer copy returns the original answer and leaves the request pending. Timeout and receiver loss use the existing record for delivery and alternate with ordinary mail. Retiring the requester releases its records.
+
+The generated stage-control tests exercise two workers exchanging requests through their handler contexts, an interrupted run resumed with a pending deadline, and a supervised child rebuilt at its original address. A separate schedule holds an answer after copying while a timeout or replacement wins, reuses the same record, and checks that the late answer returns its original value. The fixtures also check mailbox credit, allocation refusal, full-mailbox notices and physical heap reclamation.
+
+The directory keeps a sorted deadline list per worker. Finding the earliest deadline takes constant time, insertion walks that worker's pending requests, and retirement scans the configured record table. These costs remain to be measured with the proposed HTTP workloads.
+
 ## Child exits across workers
 
 A constructed child keeps its parent's address, physical incarnation and spawn tag. When a child handler stops, fails or traps, its worker closes the child's mailbox and records the parent's current mailbox position under the directory mutex. The child's address slot holds the notification until the parent takes it or closes its own mailbox. A full ring can still accept an exit. A failed handler's error is copied into the pinned parent heap outside the mutex. If the copy cannot fit, the notification carries `Trapped(Memory)`. Parent retirement during the copy discards the result and releases the pin.

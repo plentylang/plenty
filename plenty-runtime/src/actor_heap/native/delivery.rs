@@ -378,7 +378,7 @@ mod tests {
                 );
                 assert_eq!(worker::retire(heap), PINNED);
                 retire.send(()).unwrap();
-                assert_eq!(worker::wait(), 0);
+                assert_eq!(worker::wait(None), 0);
                 assert_eq!(worker::reap(), 0);
                 assert!(live(heap).is_none());
             });
@@ -439,7 +439,7 @@ mod tests {
             sender.join().unwrap();
             assert_eq!(operate(USED, old), 128);
             assert_eq!(unsafe { survivor.read() }, 37);
-            assert_eq!(worker::wait(), 0);
+            assert_eq!(worker::wait(None), 0);
             assert_eq!(worker::reap(), 0);
             assert!(live(old).is_none());
             assert_eq!(worker::retire(fresh), PINNED);

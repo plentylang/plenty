@@ -1,0 +1,249 @@
+
+# Drive actual Context calls on two homes. Mode 2 interrupts an epoch on its
+# scheduler boundary with an already due request. Mode 3 uses a timed wait.
+pub def qualification_requests[N](make: Callable[[Address, bool, i64, StageCounter], N], sync: Callable[[], ()]) -> ():
+    for mode in range(4):
+        mut control = parallel_control[N, i64, AllocError](2, 2, 1).unwrap()
+        checks = control.counters.add(0u64).unwrap()
+        left = control.reserve().unwrap()
+        right = control.reserve().unwrap()
+        owner = left.place.actor
+        peer = right.place.actor
+        a = replace(control.ports[0].driver, Nothing).unwrap()
+        b = replace(control.ports[1].driver, Nothing).unwrap()
+        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(peer, True, mode, checks), a, 65536).unwrap() as requester, spawn(observation_worker, right, control.worker_operations().unwrap(), make(owner, False, mode, checks), b, 65536).unwrap() as receiver:
+            deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
+            cancel = CancellationToken().unwrap()
+            mut paused = False
+            if mode == 2:
+                fresh = CancellationToken().unwrap()
+                with spawn(cancel_slice, control.directory.share(), cancel.share(), fresh.share(), sync).unwrap() as helper:
+                    paused = match control.run(&deadline, &cancel):
+                        case Err(WaitError.Cancelled):
+                            True
+                        case _:
+                            False
+                    helper.join().unwrap()
+                with control.directory.lock() as slots:
+                    record = &slots.clocks.records[0]
+                    paused = paused and record.state == RequestState.Pending and record.due <= clock_now()
+            result = control.run(&deadline, &CancellationToken().unwrap())
+            with control.directory.lock() as slots:
+                print(result.is_ok(), paused, control.counters.read(checks).unwrap(), slots.clocks.free, heaps_live()).unwrap()
+            drop(control)
+            requester.join()
+            receiver.join()
+
+def held_request(ops: ParallelOperations[list[list[i64]], AllocError], owner: Address, peer: Address, arm: Callable[[], ()]) -> bool:
+    arm()
+    match ops.request(owner, peer, [[39].unwrap()].unwrap(), u64.MAX):
+        case Err(RequestError.Gone(original)):
+            return original[0][0] == 39
+        case _:
+            return False
+
+def held_answer(ops: ParallelOperations[list[list[i64]], AllocError], peer: Address, request: Request, arm: Callable[[], ()]) -> bool:
+    arm()
+    match ops.reply(peer, request, [[73].unwrap()].unwrap()):
+        case Err(Undelivered.Gone(original)):
+            return original[0][0] == 73
+        case _:
+            return False
+
+# Pause after the answer was copied, then time out, replace the receiver, or
+# replace the requester. Reuse the sole request record before letting it commit.
+def request_race[N](control: ParallelControl[N, list[list[i64]], AllocError], mode: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> bool:
+    owner = control.reserve().unwrap()
+    peer = control.reserve().unwrap()
+    source = owner.place.actor
+    dest = peer.place.actor
+    mut left = __actor_heap(op_create, 8192)
+    mut right = __actor_heap(op_create, 8192)
+    if not owner.open(owner.place.worker, left, 1).unwrap() or not peer.open(peer.place.worker, right, 1).unwrap():
+        return False
+    ops = control.worker_operations().unwrap()
+    if mode != 0:
+        with spawn(held_request, control.worker_operations().unwrap(), source, dest, arm).unwrap() as sender:
+            sync()
+            if mode == 1:
+                peer.close()
+                pinned = __actor_heap(op_worker_retire, right)
+                right = __actor_heap(op_create, 8192)
+                peer.open(peer.place.worker, right, 1).unwrap()
+                if pinned != -5:
+                    __trap("request must pin its receiver")
+            else:
+                owner.close()
+                __actor_heap(op_worker_retire, left)
+                left = __actor_heap(op_create, 8192)
+                owner.open(owner.place.worker, left, 1).unwrap()
+            sync()
+            if not sender.join() or peer.pop().is_some() or owner.pop().is_some() or __actor_heap(op_worker_reap, 0) != 0:
+                return False
+    big = [[i for i in range(4096)].unwrap()].unwrap()
+    match ops.request(source, dest, big, 0u64):
+        case Err(RequestError.Full(original)):
+            if original[0][4095] != 4095 or __actor_heap(op_used, right) != 0:
+                return False
+        case _:
+            return False
+    first = ops.request(source, dest, [[41].unwrap()].unwrap(), 0u64).unwrap()
+    if generation_of(first.key()) != 0u32:
+        return False
+    match ops.request(source, dest, [[99].unwrap()].unwrap(), 0u64):
+        case Err(RequestError.Capacity(original)):
+            if original[0][0] != 99:
+                return False
+        case _:
+            return False
+    drop(peer.pop().unwrap())
+    ops.send(source, [[0].unwrap()].unwrap()).unwrap()
+    match ops.reply(dest, first, [[42].unwrap()].unwrap()):
+        case Err(Undelivered.Full(original)):
+            if original[0][0] != 42:
+                return False
+        case _:
+            return False
+    drop(owner.pop().unwrap())
+    match ops.reply(source, first, [[72].unwrap()].unwrap()):
+        case Err(Undelivered.Gone(original)):
+            if original[0][0] != 72:
+                return False
+        case _:
+            return False
+    large_answer = [[i for i in range(4096)].unwrap()].unwrap()
+    match ops.reply(dest, first, large_answer):
+        case Err(Undelivered.Full(original)):
+            if original[0][4095] != 4095 or __actor_heap(op_used, left) != 0:
+                return False
+        case _:
+            return False
+    with spawn(held_answer, control.worker_operations().unwrap(), dest, first, arm).unwrap() as sender:
+        sync()
+        mut valid = True
+        if mode == 0:
+            with control.directory.lock() as slots:
+                slots.expire(owner.place.worker)
+        elif mode == 1:
+            peer.close()
+            __actor_heap(op_worker_retire, right)
+            right = __actor_heap(op_create, 8192)
+            valid = peer.open(peer.place.worker, right, 1).unwrap()
+        else:
+            owner.close()
+            valid = __actor_heap(op_worker_retire, left) == -5
+            left = __actor_heap(op_create, 8192)
+            valid = owner.open(owner.place.worker, left, 1).unwrap() and valid
+        match owner.pop():
+            case Some(Mail.Reply(r, Reply.TimedOut)):
+                valid = valid and mode == 0 and r.key() == first.key()
+            case Some(Mail.Reply(r, Reply.Gone)):
+                valid = valid and mode == 1 and r.key() == first.key()
+            case Nothing:
+                valid = valid and mode == 2
+            case _:
+                valid = False
+        second = ops.request(source, dest, [[44].unwrap()].unwrap(), u64.MAX).unwrap()
+        sync()
+        valid = sender.join() and valid and second.key() != first.key() and owner.pop().is_none()
+        drop(peer.pop().unwrap())
+        ops.reply(dest, second, [[45].unwrap()].unwrap()).unwrap()
+        match owner.pop():
+            case Some(Mail.Reply(r, Reply.Answer(value))):
+                valid = valid and r.key() == second.key() and value[0][0] == 45
+            case _:
+                valid = False
+        # Both endpoints have a full mailbox. Neither terminal notice takes
+        # a mailbox slot. Exercise permanent retirement of the last generation.
+        with control.directory.lock() as slots:
+            slots.clocks.records[0].generation = u32.MAX
+        third = ops.request(source, dest, [[55].unwrap()].unwrap(), 0u64).unwrap()
+        ops.send(source, [[56].unwrap()].unwrap()).unwrap()
+        if mode == 0:
+            with control.directory.lock() as slots:
+                slots.expire(owner.place.worker)
+        peer.close()
+        mut noticed = False
+        mut ordinary = False
+        for _ in range(2):
+            match owner.pop():
+                case Some(Mail.Reply(r, Reply.Gone)):
+                    noticed = mode != 0 and r.key() == third.key()
+                case Some(Mail.Reply(r, Reply.TimedOut)):
+                    noticed = mode == 0 and r.key() == third.key()
+                case Some(Mail.Message(value)):
+                    ordinary = value[0][0] == 56
+                case _:
+                    valid = False
+        with control.directory.lock() as slots:
+            valid = valid and slots.clocks.free == -1
+        owner.close()
+        drop(__actor_heap(op_worker_retire, left))
+        drop(__actor_heap(op_worker_retire, right))
+        return valid and noticed and ordinary and __actor_heap(op_worker_reap, 0) == 0
+
+pub def qualification_request_races[N](sync: Callable[[], ()], arm: Callable[[], ()]) -> ():
+    for mode in range(3):
+        control = parallel_control[N, list[list[i64]], AllocError](2, 2, 1).unwrap()
+        with spawn(request_race, control, mode, sync, arm).unwrap() as test:
+            print(test.join(), heaps_live()).unwrap()
+
+pub def qualification_request_rebuild[N](make: Callable[[StageCounter], N]) -> ():
+    mut control = parallel_control[N, i64, list[i64]](2, 2, 1).unwrap()
+    checks = control.counters.add(0u64).unwrap()
+    lease = control.reserve().unwrap()
+    a = replace(control.ports[0].driver, Nothing).unwrap()
+    b = replace(control.ports[1].driver, Nothing).unwrap()
+    empty: Option[RootReservation[N, i64, list[i64]]] = Nothing
+    no_node: Option[N] = Nothing
+    with spawn(spawning_worker, 0, Some(lease), Some(make(checks)), control.worker_operations().unwrap(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations().unwrap(), control.children.share(), b).unwrap() as right:
+        deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
+        ok = control.run(&deadline, &CancellationToken().unwrap()).is_ok()
+        print(ok, control.counters.read(checks).unwrap(), heaps_live()).unwrap()
+        drop(control)
+        left.join()
+        right.join()
+
+# A constructor on a different worker can advance this home's first deadline.
+# It publishes after the home computed its wait and before the actual poll.
+def waiting_requester[N](lease: RootReservation[N, i64, AllocError], ops: ParallelOperations[i64, AllocError], sync: Callable[[], ()], arm: Callable[[], ()]) -> bool:
+    heap = __actor_heap(op_create, 8192)
+    if not lease.open(lease.place.worker, heap, 1).unwrap():
+        return False
+    with ops.directory.lock() as slots:
+        ticket = slots.take(lease.place.worker).unwrap()
+        slots.finish(ticket, False, False)
+    sync()
+    sync()
+    arm()
+    ticket = ops.next_turn(lease.place.worker).unwrap()
+    mut valid = ticket.actor == lease.place.actor
+    match lease.pop():
+        case Some(Mail.Reply(_, Reply.TimedOut)):
+            pass
+        case _:
+            valid = False
+    lease.close()
+    drop(__actor_heap(op_worker_retire, heap))
+    valid
+
+pub def qualification_earlier_request[N](sync: Callable[[], ()], arm: Callable[[], ()]) -> ():
+    control = parallel_control[N, i64, AllocError](2, 2, 2).unwrap()
+    owner = control.reserve().unwrap()
+    peer = control.reserve().unwrap()
+    source = owner.place.actor
+    heap = __actor_heap(op_create, 8192)
+    peer.open(peer.place.worker, heap, 2).unwrap()
+    ops = control.worker_operations().unwrap()
+    with spawn(waiting_requester, owner, control.worker_operations().unwrap(), sync, arm).unwrap() as waiting:
+        sync()
+        first = ops.request(source, peer.place.actor, 1, u64.MAX).unwrap()
+        sync()
+        sync()
+        second = ops.request(source, peer.place.actor, 2, 0u64).unwrap()
+        sync()
+        valid = waiting.join() and first.key() != second.key()
+        peer.close()
+        drop(__actor_heap(op_worker_retire, heap))
+        with control.directory.lock() as slots:
+            print(valid, slots.clocks.earliest[0], heaps_live()).unwrap()

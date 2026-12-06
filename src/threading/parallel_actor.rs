@@ -87,10 +87,10 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "request_child" | "supervise") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
-                    (Ty::Class(c), "send" | "spawn" | "spawn_isolated" | "restart") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    (Ty::Class(c), "send" | "spawn" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
@@ -329,7 +329,8 @@ def main() -> ():
                     "True 20 0 1 0\nTrue 20 0 1 0\nTrue 20 2 1 0\nTrue 20 16 1 0\nTrue 4 0 0 0\nTrue 4 2 2 0\n",
                     "True 2 3 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 0 0\n",
                     "True 2 1 1 0\nTrue 2 1 1 0\nTrue 2 4 1 0\nTrue 2 1 1 0\n",
-                    "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n"
+                    "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n",
+                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\n"
                 )
             );
         }

@@ -47,7 +47,7 @@ pub(super) fn signal(fd: RawFd) {
     }
 }
 
-pub(super) fn wait() -> i64 {
+pub(super) fn wait(deadline: Option<u64>) -> i64 {
     let fd = match wake_fd() {
         Ok(fd) => fd,
         Err(code) => return -i64::from(code),
@@ -58,8 +58,16 @@ pub(super) fn wait() -> i64 {
         revents: 0,
     };
     loop {
+        // Recompute after EINTR or a capped wait using std.time's origin.
+        let timeout = deadline.map_or(-1, |due| {
+            let remaining = due.saturating_sub(crate::time::monotonic());
+            i32::try_from(remaining.div_ceil(1_000_000)).unwrap_or(i32::MAX)
+        });
         // SAFETY: one live pollfd and one initialized eight-byte buffer.
-        let ready = unsafe { libc::poll(&raw mut watch, 1, -1) };
+        let ready = unsafe { libc::poll(&raw mut watch, 1, timeout) };
+        if ready == 0 {
+            return 0; // Scheduler rechecks expiration, including capped waits.
+        }
         if ready > 0 {
             let mut count = 0u64;
             if unsafe { libc::read(fd, (&raw mut count).cast(), 8) } == 8 {
