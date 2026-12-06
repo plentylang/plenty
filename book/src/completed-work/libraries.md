@@ -6,6 +6,14 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Summing numeric iterables
+
+[`std.math.sum`](../design/stdlib/math.md#summing-an-iterable) and the serial
+pipeline terminal accept an optional start and add in source order. Integer
+sums report the first overflow and floating sums retain IEEE behavior.
+Coercible newtypes with forwarded addition preserve their nominal type.
+The one math function replaces `sum_iter`, `sum_float` and `sum_iter_float`.
+
 ## ANSI terminal styling
 
 [`std.cli.ansi`](../design/stdlib/cli-ansi.md) adds chainable colors and

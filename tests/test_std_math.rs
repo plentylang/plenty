@@ -158,15 +158,15 @@ fn collection_extrema_and_borrowed_iterable_folds() {
     print(math.min_all(&zeros).unwrap())?
     print(math.max_all(&zeros).unwrap())?
     interval = range(1, 5)
-    print(math.sum_iter(&interval, 0)?)?
+    print(math.sum(&interval, 0)?)?
     print(math.prod_iter(&interval, 1)?)?
     unique = {2, 3, 4}?
-    print(math.sum_iter(&unique, 0)?)?
+    print(math.sum(&unique, 0)?)?
     print(math.prod_iter(&unique, 1)?)?
     mapping = {2: 'a', 3: 'b'}?
-    print(math.sum_iter(&mapping, 0)?)?
+    print(math.sum(&mapping, 0)?)?
     print(math.prod_iter(&mapping, 1)?)?
-    print(math.sum_iter(&values, 0i16)?)?
+    print(math.sum(&values, 0i16)?)?
     print(math.prod_iter(&empty, 7)?)?
     print(len(values))?
     print(len(unique))?
@@ -300,7 +300,7 @@ fn generic_helpers_preserve_magnitudes_ties_nan_and_empty_start_values() {
     print(math.isnan(math.min(f64.NAN, 1.0)))?
     print(math.isnan(math.max(1.0, f64.NAN)))?
     empty: list[f64] = []?
-    print(math.sum_float(&empty, 2.5))?
+    print(math.sum(&empty, 2.5))?
     print(math.prod_float(&empty, 2.5))?
 "#),
         "5\n1.0\n-0.0\nTrue\nTrue\n2.5\n2.5\n"
@@ -453,7 +453,7 @@ fn math_algorithms_and_error_construction_allocate_nothing() {
     lowest = math.min_all(&values).unwrap()
     highest = math.max_all(&values).unwrap()
     interval = range(1, 5)
-    folded = math.sum_iter(&interval, 0)?
+    folded = math.sum(&interval, 0)?
     product = math.prod_iter(&interval, 1)?
     constant = math.pi
     print('__test_restore_allocations__')?
@@ -657,4 +657,303 @@ fn relocated_compiler_imports_bundled_std_without_repository_or_rust_tools() {
     let output = Command::new(dir.path().join("program")).output().unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, b"9.0\n");
+}
+
+#[test]
+fn serial_sum_infers_items_preserves_wrappers_and_advances_iterators() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+from std.math import sum as total
+
+@newtype
+@coerce
+class Measure[T]:
+    value: T
+
+@newtype
+@coerce
+class Count:
+    n: i64
+    def __add__(self, other: i64) -> i64:
+        other
+
+class Cursor:
+    position: i64
+    def next(self: &mut Cursor) -> Option[i8]:
+        if self.position >= 2:
+            return Nothing
+        unchecked:
+            self.position += 1
+        if self.position == 1:
+            return Some(i8.MAX)
+        if self.position == 2:
+            return Some(1i8)
+        Nothing
+
+def first() -> i8:
+    print("seed").unwrap()
+    1i8
+
+def items() -> list[i8]:
+    print("items").unwrap()
+    [2i8, 3i8].unwrap()
+
+def prices() -> Generator[f32]:
+    yield 1.5f32
+    yield 2.0f32
+
+def main() -> Result[(), IoError | AllocError | OverflowError[i64] | OverflowError[i8]]:
+    ns = [Count(2), Count(5)]?
+    flat: Count = total(&ns)?
+    print(flat.n, iter(&ns).sum(Count(10))?.n, ns[0].n)?
+    empty: list[Measure[f32]] = []?
+    print(total(&empty).value, total(&empty, Measure(-0.0f32)).value)?
+    xs = [Measure(1.25f32), Measure(0.5f32)]?
+    a: Measure[f32] = iter(&xs).sum()
+    print(a.value, total(xs, Measure(1.0f32)).value)?
+    counters = [Measure(i8.MAX), Measure(1i8)]?
+    match total(&counters):
+        case Err(e):
+            wrapped: i8 = e.wrapped
+            print(wrapped)?
+        case Ok(_):
+            print("unexpected")?
+    mut cursor = Cursor(0)
+    print(total(&mut cursor).is_err(), cursor.position)?
+    print(total(prices()), total[i8](items())?)?
+    print(total(start=first(), items=items())?)?
+    print(total(items=items(), start=first())?)?
+    integer_sum = total[i8]
+    float_sum: Callable[[&list[f32], f32], f32] = total
+    wrapper_sum = total[Count]
+    print(integer_sum(&[2i8]?, 1i8)?, float_sum(&[1.5f32]?, 2.0f32), wrapper_sum(&ns, Count(3))?.n)?
+    print(total[u8](&[1, 2]?, 0).unwrap())?
+    values = [1i8, -1i8]?
+    print(total(&values, i8.MAX).is_err())?
+    print(iter(&values).sum(start=10)?)?
+    floats = [1e20f32, -1e20f32]?
+    print(total(&floats, 1.0f32), total(&floats) == 0.0f32)?
+    Ok(())
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "7 17 2\n0.0 -0.0\n1.75 2.75\n-128\nTrue 2\nitems\n3.5 5\nseed\nitems\n6\nitems\nseed\n6\n3 3.5 10\n3\nTrue\n10\n0.0 True\n"
+    );
+}
+
+#[test]
+fn serial_sum_inferred_results_dispatch_operators_at_the_call_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+from std.math import sum as total
+
+@newtype
+@coerce
+class Measure[T]:
+    value: T
+
+def seed(value: f32) -> Measure[f32]:
+    print(value).unwrap()
+    Measure(value)
+
+def main() -> ():
+    xs = [Measure(2.0f32)].unwrap()
+    both = total(&xs, seed(1.0f32)) + total(&xs, seed(3.0f32))
+    print(both.value, (-total(&xs)).value, (-iter(&xs).sum()).value).unwrap()
+    floats = [1.5f32].unwrap()
+    plain: f32 = total(&floats) + 1.0
+    print(plain).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"1.0\n3.0\n8.0 -2.0 -2.0\n2.5\n");
+}
+
+#[test]
+fn serial_sum_explicit_item_context_reaches_list_producers() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+import std.math as math
+
+def empty[T]() -> list[T]:
+    print("empty").unwrap()
+    [].unwrap()
+
+def singleton[T: KeyType](value: T) -> set[T]:
+    {value}.unwrap()
+
+def main() -> ():
+    print(math.sum[u8](&empty(), 4).unwrap()).unwrap()
+    print(math.sum[u8](&([1].unwrap() if True else [2].unwrap())).unwrap()).unwrap()
+    print(math.sum[u8](singleton(3u8)).unwrap()).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"empty\n4\n1\n3\n");
+}
+
+#[test]
+fn serial_sum_seed_first_infers_generic_newtype_from_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+import std.math as math
+
+@newtype
+@coerce
+class W[T]:
+    value: T
+
+def ones[T](one: T) -> Generator[W[T]]:
+    yield W(one)
+
+@newtype
+@coerce
+class Tagged[Tag]:
+    value: f32
+
+def tagged[T](tag: T) -> Generator[Tagged[list[W[T]]]]:
+    yield Tagged[list[W[T]]](1.0f32)
+
+def seed[T]() -> Tagged[list[W[T]]]:
+    Tagged[list[W[T]]](2.0f32)
+
+def main() -> ():
+    a = math.sum(start=W(2), items=ones(1u8)).unwrap()
+    b = math.sum(start=W(2.0), items=ones(1.0f32))
+    c = math.sum(start=seed(), items=tagged(1u16))
+    print(a.value, b.value, c.value).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"3 3.0 3.0\n");
+}
+
+#[test]
+fn serial_sum_requires_access_to_create_default_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("counts.plenty"),
+        r#"
+@newtype
+@coerce
+pub class Count:
+    n: u8
+
+pub def count(n: u8) -> Count:
+    Count(n)
+
+pub def value(c: &Count) -> u8:
+    c.n
+"#,
+    )
+    .unwrap();
+    let prelude = "import counts\nimport std.math as math\ndef main() -> ():\n    xs = [counts.count(4u8)].unwrap()\n";
+    for call in ["math.sum(&xs)", "iter(&xs).sum()"] {
+        let path = dir.path().join("main.plenty");
+        std::fs::write(
+            &path,
+            format!("{prelude}    print({call}.unwrap()).unwrap()\n"),
+        )
+        .unwrap();
+        let err = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(err.contains("supply a counts.Count start"), "{err}");
+    }
+    let exe = support::compile_file(
+        dir.path(),
+        &format!(
+            "{prelude}    a = math.sum(&xs, counts.count(3u8)).unwrap()\n    b = iter(&xs).sum(counts.count(2u8)).unwrap()\n    print(counts.value(&a), counts.value(&b)).unwrap()\n"
+        ),
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(output.stdout, b"7 6\n");
+}
+
+#[test]
+fn serial_sum_rejects_custom_addition_and_unsupported_domains() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    let prelude = r#"
+import std.math as math
+dimension Length("m")
+@coerce
+@newtype
+class Special:
+    n: i64
+    def __add__(self, other: &Special) -> Special:
+        Special(100)
+@newtype
+class Nominal:
+    n: i64
+@coerce
+@newtype
+class Nested:
+    value: Special
+def main() -> ():
+"#;
+    for (ty, message) in [
+        ("Special", "use fold or try_fold"),
+        ("Nominal", "sum requires numeric items"),
+        ("Nested", "sum requires numeric items"),
+        ("NonZero[i64]", "sum requires numeric items"),
+        ("Positive[i64]", "sum requires numeric items"),
+        ("NonNegative[i64]", "sum requires numeric items"),
+        ("Bounded[u8, 0, 100]", "sum requires numeric items"),
+        ("Quantity[f64, Length]", "sum requires numeric items"),
+    ] {
+        for call in ["math.sum(&xs)", "iter(&xs).sum()"] {
+            std::fs::write(
+                &path,
+                format!("{prelude}    xs: list[{ty}] = [].unwrap()\n    print({call}).unwrap()\n"),
+            )
+            .unwrap();
+            let err = plenty::check_file(&path, None).unwrap_err().to_string();
+            assert!(err.contains(message), "{ty}, {call}: {err}");
+        }
+    }
+    let prelude = "import std.math as math\n@newtype\n@coerce\nclass W:\n    n: i64\ndef main() -> ():\n    xs = [W(1)].unwrap()\n";
+    for call in ["math.sum(&xs, 1)", "iter(&xs).sum(1)"] {
+        std::fs::write(&path, format!("{prelude}    print({call}).unwrap()\n")).unwrap();
+        let err = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(err.contains("expected W, got i64"), "{call}: {err}");
+    }
+}
+
+#[test]
+fn serial_sum_drops_affine_wrappers_once_on_success_and_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = support::compile_file(
+        dir.path(),
+        r#"
+import std.math as math
+
+@coerce
+@newtype
+class W:
+    value: i8
+    def __del__(self) -> ():
+        print(self.value).unwrap()
+
+def main() -> ():
+    xs = [W(1i8), W(2i8)].unwrap()
+    got = math.sum(&xs, W(10i8)).unwrap()
+    print("got", got.value).unwrap()
+    bad = [W(120i8), W(10i8)].unwrap()
+    print(math.sum(bad).is_err()).unwrap()
+"#,
+    );
+    let output = support::assert_success(Command::new(exe).output().unwrap());
+    assert_eq!(
+        output.stdout,
+        b"10\n11\ngot 13\n0\n120\n10\n120\nTrue\n13\n1\n2\n"
+    );
 }

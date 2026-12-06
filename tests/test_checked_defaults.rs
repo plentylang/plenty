@@ -310,10 +310,10 @@ def main() -> Result[(), AllocError | IoError]:
         case Err(error):
             print(error.wrapped)?
     finite = [1.0f32, 2.0f32]?
-    print(math.sum_float(&finite, 0.0f32), iter(&finite).sum())?
+    print(math.sum(&finite, 0.0f32), iter(&finite).sum())?
     print(math.abs_float(-0.0f32), math.prod_float(&finite, 1.0f32))?
     big = [1.7e308, 1.7e308]?
-    print(math.sum_float(&big, 0.0), iter(&big).sum())?
+    print(math.sum(&big, 0.0), iter(&big).sum())?
     empty: list[i64] = []?
     print(iter(&empty).sum().unwrap(), math.sum(&empty, 9).unwrap())?
     print(len(values), len(product))?

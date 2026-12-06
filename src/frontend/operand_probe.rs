@@ -13,6 +13,55 @@ pub(super) struct OperandSite {
 
 type Selection = (OperandSite, String, String, Type);
 
+/// A generic item first encountered in a probe also needs its application
+/// in the caller's type table for contextual constructor and result inference.
+struct ItemContext {
+    ty: Ty,
+    applications: Vec<TypeRef>,
+}
+
+impl ItemContext {
+    fn new(ty: Ty, aliases: &TypeAliases, at: &Token) -> Self {
+        fn collect(mut reference: TypeRef, aliases: &TypeAliases, applications: &mut Vec<TypeRef>) {
+            let nominal = reference
+                .concrete
+                .as_deref()
+                .and_then(|ty| aliases.data.arguments(ty));
+            if let Some((name, args)) = nominal {
+                reference.name = Some(name);
+                reference.args = args
+                    .iter()
+                    .map(|arg| arg.reference(&reference.at))
+                    .collect();
+                for arg in &reference.args {
+                    collect(arg.clone(), aliases, applications);
+                }
+                applications.push(reference);
+            } else {
+                for arg in reference.args {
+                    collect(arg, aliases, applications);
+                }
+            }
+        }
+        let mut applications = Vec::new();
+        collect(generics::type_ref(&ty, at), aliases, &mut applications);
+        Self { ty, applications }
+    }
+
+    fn resolve(&self, aliases: &TypeAliases) -> Result<Ty> {
+        // Children precede their parents. Instances are interned by the
+        // live table, including numeric newtypes with phantom arguments.
+        let mut ty = self.ty.clone();
+        for application in &self.applications {
+            let instance = aliases.instantiate(application)?;
+            if self.ty == instance {
+                ty = instance;
+            }
+        }
+        Ok(ty)
+    }
+}
+
 /// A probe may check the same inner operator under several outer parameter
 /// types. Its hook selection is independent of the outer result context.
 /// Admit only nodes of the live operand reached through expressions
@@ -24,6 +73,8 @@ pub(super) struct Memo {
     nodes: HashSet<usize>,
     comprehensions: RefCell<HashMap<(usize, Type), Rc<Memo>>>,
     standalone: RefCell<HashMap<OperandSite, Type>>,
+    expected: RefCell<HashMap<(OperandSite, Ty), bool>>,
+    iteration_items: RefCell<HashMap<OperandSite, Rc<ItemContext>>>,
     selected: RefCell<HashMap<Selection, Option<String>>>,
 }
 
@@ -198,6 +249,47 @@ impl Lower<'_> {
         ty
     }
 
+    /// Whether this operand produces exactly the expected type in that context.
+    /// A nested explicit sum can appear in both a source probe and real lowering.
+    pub(super) fn produces_expected(&self, operand: &Expr, expected: &Ty) -> bool {
+        let memo = self.memo_for_operand(operand);
+        let key = (self.operand_site(operand), expected.clone());
+        if let Some(result) = memo.expected.borrow().get(&key) {
+            return *result;
+        }
+        let fits = self.with_operand_probe(&memo, |probe| {
+            probe
+                .expr_expected(operand, Some(expected.clone()), &mut Vec::new())
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(expected)
+        });
+        memo.expected.borrow_mut().insert(key, fits);
+        fits
+    }
+
+    /// Discover a source's item without emitting its effects before a named
+    /// start. Share the result across nested probes and real lowering.
+    pub(super) fn inferred_iteration_item(
+        &self,
+        source: &Expr,
+        item: impl FnOnce(&mut Lower) -> Result<Ty>,
+    ) -> Result<Ty> {
+        let memo = self.memo_for_operand(source);
+        let key = self.operand_site(source);
+        if let Some(context) = memo.iteration_items.borrow().get(&key) {
+            return context.resolve(self.aliases);
+        }
+        let context = self.with_operand_probe(&memo, |probe| {
+            let ty = item(probe)?;
+            Ok::<_, Box<dyn Error>>(Rc::new(ItemContext::new(ty, probe.aliases, &source.at)))
+        })?;
+        let ty = context.resolve(self.aliases)?;
+        memo.iteration_items.borrow_mut().insert(key, context);
+        Ok(ty)
+    }
+
     /// Contextual operands must pass the same lowering as the real argument.
     /// Isolate the discarded operations, loans, specializations and IDE events.
     pub(super) fn with_operand_probe<R>(
@@ -326,6 +418,36 @@ def main() -> ():
             .err()
             .expect("ambiguous call");
         assert!(error.to_string().contains("ambiguous overload"), "{error}");
+    }
+
+    #[test]
+    fn nested_sums_reuse_source_probes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.plenty");
+        for call in [
+            "math.sum[u8](one({x}))",
+            "math.sum(start=0, items=one({x}))",
+        ] {
+            let count = |depth| {
+                let mut expression = "1u8".to_owned();
+                for _ in 0..depth {
+                    expression = call.replace("{x}", &expression) + ".unwrap()";
+                }
+                std::fs::write(&path, format!(
+                    "import std.math as math\ndef one[T](x: T) -> list[T]:\n    [x].unwrap()\ndef main() -> ():\n    print({expression}).unwrap()\n"
+                )).unwrap();
+                PROBES.set(0);
+                crate::check_file(&path, None).unwrap();
+                PROBES.get()
+            };
+            let baseline = count(0);
+            let short = count(4) - baseline;
+            let long = count(8) - baseline;
+            assert!(
+                short > 0 && long <= 3 * short,
+                "{call}: {short} and {long} probes"
+            );
+        }
     }
 
     #[test]

@@ -7,10 +7,12 @@ mod generator_bridge;
 mod lending;
 pub(super) mod parallel;
 mod splice;
+mod sum;
 pub(super) use lending::{
     Lent, LentParameter, declared as lent_declared, identity as lent_identity,
 };
 pub(super) use splice::Callback;
+pub(super) use sum::{MATH_SUM, sum_output};
 
 /// `*e`: reads a borrowed item as its value.
 fn read_through(e: Expr) -> Expr {
@@ -1883,8 +1885,28 @@ impl Lower<'_> {
         if matches!(name, "collect" | "try_collect") {
             return self.pipeline_collect(base, name, args, None, ops).map(Some);
         }
-        if matches!(name, "sum" | "min" | "max") {
-            return self.pipeline_arithmetic(base, name, args, ops).map(Some);
+        if name == "sum" {
+            let seed = match args {
+                [] => None,
+                [arg] => match &arg.kind {
+                    Expression::NamedArgument(name, value) if name == "start" => {
+                        Some(value.as_ref())
+                    }
+                    Expression::NamedArgument(name, _) => {
+                        return Err(arg
+                            .at
+                            .error(format!("unknown named argument `{name}` for sum")));
+                    }
+                    _ => Some(arg),
+                },
+                _ => return Err(base.at.error("sum takes at most one start")),
+            };
+            return self
+                .serial_sum(base, seed, None, false, &base.at, ops)
+                .map(Some);
+        }
+        if matches!(name, "min" | "max") {
+            return self.pipeline_extremum(base, name, args, ops).map(Some);
         }
         let start = self.locals.len();
         let saved = self.names.clone();
@@ -2212,11 +2234,11 @@ impl Lower<'_> {
         Ok((Ty::Bool, slot))
     }
 
-    /// `sum`, `min` and `max`. A borrowed item is read through its reference,
+    /// `min` and `max`. A borrowed item is read through its reference,
     /// as `*item`, so the result is a value like the `std.math` reductions.
     /// `min`/`max` share `extremum_replaces` with `std.math`, so they agree
     /// with `min_all`/`max_all`.
-    fn pipeline_arithmetic(
+    fn pipeline_extremum(
         &mut self,
         base: &Expr,
         name: &str,
@@ -2233,19 +2255,9 @@ impl Lower<'_> {
             Ty::Ref(inner, _) if plan.pair.is_none() => (**inner).clone(),
             ty => ty.clone(),
         };
-        let accepted = if name == "sum" {
-            ty.is_numeric()
-        } else {
-            ty.is_numeric() || ty == Ty::Str
-        };
-        if plan.pair.is_some() || !accepted {
-            let required = if name == "sum" {
-                "numeric items"
-            } else {
-                "numeric or str items"
-            };
+        if plan.pair.is_some() || !(ty.is_numeric() || ty == Ty::Str) {
             return Err(base.at.error(format!(
-                "{name} requires {required}, found {}; map the items first or use fold",
+                "{name} requires numeric or str items, found {}; map the items first or use fold",
                 type_name(Some(plan.item.ty.clone()))
             )));
         }
@@ -2277,105 +2289,61 @@ impl Lower<'_> {
                 kind: Expression::Name(name),
             }
         };
-        let output = if name == "sum" {
-            let body_start = ops.len();
-            // A terminal owns its arithmetic contract, independently of the
-            // caller's lexical mode. Source/callback construction stays outside.
-            if ty.is_int() {
-                self.checked.push(checked::Scope {
-                    start: self.locals.len(),
-                    function: false,
-                    arithmetic: true,
-                    failures: Vec::new(),
-                    casts: false,
-                });
-            }
-            let total = self.slot(ty.clone(), &base.at)?;
-            ops.extend([zero(&ty), Op::StoreLocal(total)]);
-            let sum = Expr {
-                at: base.at.clone(),
-                kind: Expression::Binary(
-                    "+".into(),
-                    Box::new(named(self, total, "sum")),
-                    Box::new(value),
-                ),
-            };
-            let actual = self.expr(&sum, &mut body)?;
-            self.same(actual, Some(ty.clone()), &base.at)?;
-            body.push(Op::StoreLocal(total));
-            body.extend(plan.iteration.step.clone());
-            pipeline_loop(plan.iteration.condition.clone(), plan.split, body, ops);
-            ops.push(Op::LoadLocal(total));
-            if ty.is_int() {
-                let scope = self.checked.pop().expect("sum arithmetic boundary");
-                let result = crate::sum::result(ty.clone(), crate::sum::anonymous(scope.failures));
-                let body = ops.drain(body_start..).collect();
-                ops.push(Op::CheckedBlock {
-                    body,
-                    result: result.clone(),
-                });
-                result
-            } else {
-                ty.clone()
-            }
-        } else {
-            // `best` is meaningful only once `seen` is set.
-            let seen = self.slot(Ty::Bool, &base.at)?;
-            let best = self.slot(ty.clone(), &base.at)?;
-            let current = self.slot(ty.clone(), &base.at)?;
-            ops.extend([
-                Op::PushBool(false),
-                Op::StoreLocal(seen),
-                Op::EmptyLocal(best),
-                Op::EmptyLocal(current),
-            ]);
-            let actual = self.expr(&value, &mut body)?;
-            self.same(actual, Some(ty.clone()), &base.at)?;
-            body.push(Op::StoreLocal(current));
-            let candidate = named(self, current, "candidate");
-            let held = named(self, best, "best");
-            let better = super::numeric::extremum_replaces(name == "min", &ty, candidate, held);
-            let mut choose = Vec::new();
-            let actual = self.expr(&better, &mut choose)?;
-            self.same(actual, Some(Ty::Bool), &base.at)?;
-            choose.push(branch(
-                vec![Op::LoadLocal(current), Op::StoreLocal(best)],
-                vec![],
-            ));
-            body.extend([
-                Op::LoadLocal(seen),
-                branch(
-                    choose,
-                    vec![
-                        Op::PushBool(true),
-                        Op::StoreLocal(seen),
-                        Op::LoadLocal(current),
-                        Op::StoreLocal(best),
-                    ],
-                ),
-            ]);
-            body.extend(plan.iteration.step.clone());
-            pipeline_loop(plan.iteration.condition.clone(), plan.split, body, ops);
-            let option = crate::sum::option(ty.clone());
-            let Ty::Enum(sum) = &option else {
-                unreachable!()
-            };
-            ops.extend([
-                Op::LoadLocal(seen),
-                branch(
-                    vec![
-                        Op::LoadLocal(best),
-                        Op::Enum(crate::sum::EnumOp::New(sum.clone(), 1)),
-                    ],
-                    vec![Op::Enum(crate::sum::EnumOp::New(sum.clone(), 0))],
-                ),
-            ]);
-            option
+        // `best` is meaningful only once `seen` is set.
+        let seen = self.slot(Ty::Bool, &base.at)?;
+        let best = self.slot(ty.clone(), &base.at)?;
+        let current = self.slot(ty.clone(), &base.at)?;
+        ops.extend([
+            Op::PushBool(false),
+            Op::StoreLocal(seen),
+            Op::EmptyLocal(best),
+            Op::EmptyLocal(current),
+        ]);
+        let actual = self.expr(&value, &mut body)?;
+        self.same(actual, Some(ty.clone()), &base.at)?;
+        body.push(Op::StoreLocal(current));
+        let candidate = named(self, current, "candidate");
+        let held = named(self, best, "best");
+        let better = super::numeric::extremum_replaces(name == "min", &ty, candidate, held);
+        let mut choose = Vec::new();
+        let actual = self.expr(&better, &mut choose)?;
+        self.same(actual, Some(Ty::Bool), &base.at)?;
+        choose.push(branch(
+            vec![Op::LoadLocal(current), Op::StoreLocal(best)],
+            vec![],
+        ));
+        body.extend([
+            Op::LoadLocal(seen),
+            branch(
+                choose,
+                vec![
+                    Op::PushBool(true),
+                    Op::StoreLocal(seen),
+                    Op::LoadLocal(current),
+                    Op::StoreLocal(best),
+                ],
+            ),
+        ]);
+        body.extend(plan.iteration.step.clone());
+        pipeline_loop(plan.iteration.condition.clone(), plan.split, body, ops);
+        let option = crate::sum::option(ty.clone());
+        let Ty::Enum(sum) = &option else {
+            unreachable!()
         };
+        ops.extend([
+            Op::LoadLocal(seen),
+            branch(
+                vec![
+                    Op::LoadLocal(best),
+                    Op::Enum(crate::sum::EnumOp::New(sum.clone(), 1)),
+                ],
+                vec![Op::Enum(crate::sum::EnumOp::New(sum.clone(), 0))],
+            ),
+        ]);
         self.finish_pipeline(&plan, ops);
         self.cleanup(start, ops);
         self.names = saved;
-        Ok(output)
+        Ok(option)
     }
 
     pub(super) fn pipeline_collect(

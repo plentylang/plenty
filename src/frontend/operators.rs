@@ -1786,7 +1786,10 @@ impl Lower<'_> {
         }
         // Option and Result have no user-defined operator hooks, even when
         // their generic payload needs the other operand's parameter context.
+        // The list function value for math.sum declares Result, but the
+        // direct call computes its output and can return a floating newtype.
         if let Expression::Call(name, _) = &ungroup(e).kind
+            && name != pipelines::MATH_SUM
             && !self.names.contains_key(name)
             && let Some(template) = self.generics.templates.get(name)
             && matches!(template.output.name.as_deref(), Some("Option" | "Result"))

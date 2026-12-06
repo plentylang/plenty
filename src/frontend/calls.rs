@@ -31,7 +31,7 @@ pub(super) struct BoundArguments<'a> {
 pub(super) fn bind_arguments<'a>(
     name: &str,
     inputs: &[(String, TypeRef)],
-    defaults: &[Option<Expr>],
+    optional: impl Fn(usize) -> bool,
     args: &'a [Expr],
     at: &Token,
     method: bool,
@@ -76,7 +76,7 @@ pub(super) fn bind_arguments<'a>(
         bindings.push((index, value));
     }
     for (index, (parameter, _)) in inputs.iter().enumerate() {
-        if !supplied[index] && defaults.get(index).and_then(Option::as_ref).is_none() {
+        if !supplied[index] && !optional(index) {
             return Err(at.error(format!("missing argument `{parameter}` for `{name}`")));
         }
     }
@@ -277,6 +277,10 @@ impl Lower<'_> {
         method: bool,
     ) -> Result<Option<(String, Vec<Expr>)>> {
         self.check_call_ceilings(name, args)?;
+        // A sum binds its arguments directly against its source's iteration plan.
+        if name == pipelines::MATH_SUM {
+            return Ok(None);
+        }
         if name == "__plenty_class_std.alloc.Allocator.split_text" {
             // An omitted view is not an empty view. Bind the one-source form
             // to its own typed body; normal call lowering checks both loans.
@@ -352,7 +356,14 @@ impl Lower<'_> {
         {
             return Err(at.error("method defaults cannot be omitted in a protocol-constrained function; pass all arguments required by the protocol"));
         }
-        let bound = bind_arguments(name, &inputs, defaults, args, at, method)?;
+        let bound = bind_arguments(
+            name,
+            &inputs,
+            |i| defaults.get(i).is_some_and(Option::is_some),
+            args,
+            at,
+            method,
+        )?;
         let mut positions = Vec::with_capacity(args.len());
         let mut values = Vec::with_capacity(args.len());
         for (arg, (index, value)) in args.iter().zip(bound.bindings) {

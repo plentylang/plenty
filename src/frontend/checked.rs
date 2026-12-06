@@ -413,7 +413,7 @@ impl Lower<'_> {
 
 /// `ZeroDivisionError`, or `OverflowError[T]` or `ShiftCountError[T]`
 /// for `operand` `T`.
-fn arithmetic_error(
+pub(super) fn arithmetic_error(
     aliases: &TypeAliases,
     name: &str,
     operand: Option<&Ty>,
