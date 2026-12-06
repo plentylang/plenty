@@ -3,9 +3,9 @@
 # actor's parent receives the exit. Messages are copied into the receiver's
 # heap and mailboxes are bounded. See book/src/design/stdlib/actor.md.
 from std.atomic import Atomic, Ordering
-from std.io import classify
+from std.io import StreamError, classify
 from std.ready import Interest, Readiness, Selector, WaitError, Watchable, selector
-from std.sync import CancellationToken, Mutex
+from std.sync import CancellationToken, LockError, Mutex
 from std.time import Deadline, Duration, deadline_at, instant_at, monotonic_now
 
 # Operations of the runtime's `plenty_actor_heap`.
@@ -24,6 +24,8 @@ const op_delivery_unreserve: i64 = 19
 const op_worker_wait: i64 = 20
 const op_worker_retire: i64 = 21
 const op_worker_reap: i64 = 22
+const op_worker_fd: i64 = 23
+const op_worker_signal: i64 = 24
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -543,6 +545,8 @@ class ActorDirectory:
     slots: list[DirectorySlot]
     free: list[i64]
     available: i64
+    # Includes unpublished reservations, excludes permanently exhausted slots.
+    occupied: i64
     loads: list[i64]
     cursor: i64
 
@@ -559,6 +563,7 @@ class ActorDirectory:
         # One free slot is consumed. Each load is bounded by the stage capacity.
         unchecked:
             self.available -= 1
+            self.occupied += 1
             self.loads[home] += 1
         index = self.free[self.available]
         self.slots[index].worker = home
@@ -589,6 +594,7 @@ class ActorDirectory:
         slot.published = False
         unchecked:
             self.loads[place.worker] -= 1
+            self.occupied -= 1
         match next_generation(slot.generation):
             case Some(next):
                 slot.generation = next
@@ -661,10 +667,34 @@ class TurnTicket:
     actor: Address
     incarnation: i64
 
+# Only the controlling thread opens an epoch. All configured home workers
+# acknowledge it once before the controller may open another one.
+class RunBarrier:
+    running: bool
+    result: Result[(), WaitError]
+    # Borrowed eventfds, valid only across an owner's armed wait. Publishing,
+    # signalling and withdrawing the descriptor all hold the directory lock.
+    sleepers: list[i64]
+
+    def wait_failed(self: &mut RunBarrier, status: i64) -> ():
+        # The native wait returns a negated OS error number.
+        unchecked:
+            code = i32(-status)
+            self.pause(Err(WaitError.Stream(classify(IoError.System(code)))))
+
+    def pause(self: &mut RunBarrier, result: Result[(), WaitError]) -> ():
+        if self.running:
+            self.running = False
+            self.result = result
+            for fd in &self.sleepers:
+                if *fd >= 0:
+                    __actor_heap(op_worker_signal, *fd)
+
 class ParallelDirectory[M]:
     placements: ActorDirectory
     inboxes: list[Option[RemoteInbox[M]]]
     ready: WorkerQueues
+    barrier: RunBarrier
 
     def take(self: &mut ParallelDirectory[M], worker: i64) -> Option[TurnTicket]:
         index = self.ready.homes[worker].first
@@ -834,7 +864,11 @@ class RootReservation[N, M, E]:
     def __del__(self) -> ():
         self.close()
         with self.directory.lock() as slots:
-            drop(slots.placements.retire(self.place))
+            if slots.placements.retire(self.place) and slots.placements.occupied == 0:
+                slots.barrier.pause(Ok(()))
+
+def run_paused[M](state: &ParallelDirectory[M]) -> bool:
+    not state.barrier.running
 
 # The worker keeps one of these records for each admitted root. A dispatch
 # consumes at most one mailbox entry or resumes one saved activation.
@@ -928,16 +962,118 @@ class PinnedWorker[N, M, E]:
         if len(self.roots) == 0:
             return Nothing
         ticket = self.shared.next_turn(self.home)?
+        Some((ticket.actor, self.dispatch(ticket)))
+
+    def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket) -> PinnedOutcome:
         key = ticket.actor.key()
         root = self.roots.get_mut(&key).unwrap()
         outcome = root.turn(&mut self.shared, ticket)
         if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
             drop(self.roots.pop(&key))
-        Some((ticket.actor, outcome))
+        outcome
+
+    # A worker enters this loop on its own scheduler stack after admitting its
+    # roots. Even a worker with no roots participates in every run.
+    def serve(self: &mut PinnedWorker[N, M, E], driver: RunDriver) -> ():
+        # The first acknowledgement publishes completed admission. Every later
+        # one follows an epoch and all of this owner's physical retirements.
+        while driver.ack.send_nowait(()).is_ok() and driver.epochs.recv().is_ok():
+            self.drive_epoch()
+
+    def drive_epoch(self: &mut PinnedWorker[N, M, E]) -> ():
+        while True:
+            pending = __actor_heap(op_worker_reap, 0)
+            mut turn: Option[TurnTicket] = Nothing
+            with self.shared.directory.lock() as slots:
+                if slots.barrier.running:
+                    turn = slots.take(self.home)
+                elif pending == 0:
+                    return
+                if turn.is_none():
+                    fd = __actor_heap(op_worker_fd, 0)
+                    if fd < 0:
+                        slots.barrier.wait_failed(fd)
+                        continue
+                    slots.barrier.sleepers[self.home] = fd
+            match turn:
+                case Some(ticket):
+                    drop(self.dispatch(ticket))
+                case Nothing:
+                    status = __actor_heap(op_worker_wait, 0)
+                    with self.shared.directory.lock() as slots:
+                        slots.barrier.sleepers[self.home] = -1
+                        if status < 0:
+                            slots.barrier.wait_failed(status)
+
+# The worker keeps the receiving end of its run permits and the sending end
+# of its acknowledgements. Disconnecting either end releases its peer.
+class RunDriver:
+    epochs: Receiver[()]
+    ack: Sender[()]
+
+class RunPort:
+    release: Sender[()]
+    acks: Receiver[()]
+    driver: Option[RunDriver]
+    ready: bool
+
+    def wait_ready(self: &mut RunPort) -> bool:
+        if not self.ready and self.driver.is_none():
+            self.ready = self.acks.recv().is_ok()
+        self.ready
+
+def run_port() -> Result[RunPort, AllocError]:
+    release, epochs = channel[()](1)?
+    ack, acks = channel[()](1)?
+    Ok(RunPort(release, acks, Some(RunDriver(epochs, ack)), False))
 
 class ParallelControl[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
     counters: AtomicCounters
+
+    ports: list[RunPort]
+
+    # Always collect all owners, including when a peer could not start.
+    # This wait runs outside the directory lock and ignores caller cancellation.
+    def collect(self: &mut ParallelControl[N, M, E]) -> bool:
+        mut ready = True
+        for port in &mut self.ports:
+            if not port.wait_ready():
+                ready = False
+        ready
+
+    def run(self: &mut ParallelControl[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
+        if not self.collect():
+            return Err(WaitError.Stream(StreamError.UnexpectedEof))
+        with self.directory.lock() as slots:
+            if slots.placements.occupied == 0:
+                return Ok(())
+            if cancel.is_cancelled():
+                return Err(WaitError.Cancelled)
+            if deadline.expired(&monotonic_now()):
+                return Err(WaitError.TimedOut)
+            slots.barrier.result = Ok(())
+            slots.barrier.running = True
+            for port in &mut self.ports:
+                if port.release.send_nowait(()).is_err():
+                    slots.barrier.pause(Err(WaitError.Stream(StreamError.UnexpectedEof)))
+                    break
+                port.ready = False
+        match self.wait_for_pause(deadline, cancel):
+            case Err(reason):
+                with self.directory.lock() as slots:
+                    slots.barrier.pause(Err(WaitError.Cancelled if reason == LockError.Cancelled else WaitError.TimedOut))
+            case Ok(_):
+                pass
+        collected = self.collect()
+        with self.directory.lock() as slots:
+            if not collected and slots.barrier.result.is_ok():
+                return Err(WaitError.Stream(StreamError.UnexpectedEof))
+            return slots.barrier.result
+
+    def wait_for_pause(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LockError]:
+        with self.directory.lock_when(run_paused, deadline, cancel)? as slots:
+            return Ok(())
 
     def reserve(self) -> Result[RootReservation[N, M, E], StartError]:
         mut place: Option[Placement] = Nothing
@@ -958,9 +1094,12 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
     slots = [DirectorySlot(0u32, -1, False) for _ in range(capacity)]?
     free = unchecked:
         [capacity - 1 - index for index in range(capacity)]?
-    directory = ActorDirectory(slots, free, capacity, [0 for _ in range(workers)]?, 0)
+    directory = ActorDirectory(slots, free, capacity, 0, [0 for _ in range(workers)]?, 0)
     queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
-    Ok(ParallelControl[N, M, E](Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?, queues)))?, AtomicCounters(0, []?)))
+    barrier = RunBarrier(False, Ok(()), [-1 for _ in range(workers)]?)
+    shared = Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?, queues, barrier)))?
+    ports = [run_port()? for _ in range(workers)]?
+    Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports))
 
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.

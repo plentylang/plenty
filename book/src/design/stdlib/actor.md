@@ -680,7 +680,7 @@ actor heaps and are neither limited nor freed by a trap.
   operations from other application threads fail. Starting a thread in a
   handler traps the actor, since the thread could outlive the heap holding
   its task. The [native ownership probe](../../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery)
-  exercises a private runtime entry for dedicated workers. The [stage control regression](../../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) exercises two root callbacks on that entry with separate stop flags and a shared stage counter. The [private root dispatcher](../../proposals/multicore-actors/evidence.md#scheduling-pinned-roots) runs checkpoint slices and ordinary mail on each root’s assigned worker.
+  exercises a private runtime entry for dedicated workers. The [stage control regression](../../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) exercises two root callbacks on that entry with separate stop flags and a shared stage counter. The [private root dispatcher](../../proposals/multicore-actors/evidence.md#scheduling-pinned-roots) runs checkpoint slices and ordinary mail on each root’s assigned worker. Its [private run barrier](../../proposals/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) waits for every worker to finish its current slice and reclaim deferred heaps before the controller can observe the stage.
 - An actor node cannot hold `str`; use `Bytes`, which also accepts text.
 - Copying a message copies owned values. Where `copy` would share storage
   instead, a `str` is duplicated and any other shared value stops the program

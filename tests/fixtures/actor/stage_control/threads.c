@@ -11,7 +11,7 @@ extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[12];
+static struct launch { thread_entry entry; void *input; } launches[18];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
@@ -48,16 +48,30 @@ void control_arm(void) {
     armed = 1;
 }
 
+void control_arm_slice(void) {
+    armed = 2;
+}
+
+static _Thread_local int fail_wait;
+void control_fail_wait(void) {
+    fail_wait = 1;
+}
+
 extern int64_t __real_plenty_actor_heap(int64_t, int64_t);
 
 int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
-    if (armed && op == 20) { // empty queue observed; no kernel wait yet
+    if (fail_wait && op == 20) {
+        fail_wait = 0;
+        return -EIO;
+    }
+    // Between the empty check and poll, or on the scheduler after a checkpoint.
+    if ((armed == 1 && op == 20) || (armed == 2 && op == 22)) {
         armed = 0;
         control_overlap();
         control_overlap();
     }
     int64_t result = __real_plenty_actor_heap(op, value);
-    if (armed && op == 17) { // copy finished; commit has not acquired the directory
+    if (armed == 1 && op == 17) { // copy finished; commit has not acquired the directory
         armed = 0;
         control_overlap();
         control_overlap();

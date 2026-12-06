@@ -69,6 +69,8 @@ const DELIVERY_UNRESERVE: i64 = 19;
 const WORKER_WAIT: i64 = 20;
 const WORKER_RETIRE: i64 = 21;
 const WORKER_REAP: i64 = 22;
+const WORKER_FD: i64 = 23;
+const WORKER_SIGNAL: i64 = 24;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -1353,6 +1355,11 @@ mod native {
             DELIVERY_BEGIN => delivery::begin(argument),
             DELIVERY_ROUTE => delivery::route(),
             DELIVERY_UNRESERVE => delivery::unreserve(argument),
+            WORKER_FD => worker::wake_fd().map_or_else(|code| -i64::from(code), i64::from),
+            WORKER_SIGNAL => {
+                worker::signal(argument as i32);
+                0
+            }
             WORKER_WAIT => worker::wait(),
             WORKER_REAP => worker::reap(),
             WORKER_RETIRE => worker::retire(argument),

@@ -22,7 +22,7 @@ def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: Para
 
 # Exercise failures without relying on OS scheduling or billions of reuses.
 def directory_transitions() -> bool:
-    directory = ActorDirectory([DirectorySlot(u32.MAX, -1, False), DirectorySlot(0u32, -1, False), DirectorySlot(0u32, -1, False)].unwrap(), [2, 1, 0].unwrap(), 3, [0, 0].unwrap(), 0)
+    directory = ActorDirectory([DirectorySlot(u32.MAX, -1, False), DirectorySlot(0u32, -1, False), DirectorySlot(0u32, -1, False)].unwrap(), [2, 1, 0].unwrap(), 3, 0, [0, 0].unwrap(), 0)
     mut slots = directory
     a = slots.reserve().unwrap()
     b = slots.reserve().unwrap()
@@ -36,7 +36,9 @@ def directory_transitions() -> bool:
     if not slots.retire(b):
         return False
     d = slots.reserve().unwrap()
-    d.worker == 1 and not slots.publish(b, 1) and not slots.retire(b) and slots.publish(d, 1)
+    if d.worker != 1 or slots.publish(b, 1) or slots.retire(b) or not slots.publish(d, 1):
+        return False
+    slots.retire(c) and slots.retire(d) and slots.occupied == 0 and slots.available == 2
 
 pub def qualification_pair[N, M, E](make: Callable[[StageCounter, StageCounter, StageCounter, Address, Address], N]) -> ():
     if not supported() or not directory_transitions():

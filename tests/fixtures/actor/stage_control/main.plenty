@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause
 
 pub class Runner:
     calls: StageCounter
@@ -75,8 +75,11 @@ pub class TextNode:
 
 pub class Busy:
     calls: StageCounter
+    pause: bool
 
     pub def started(self: &mut Busy, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.pause:
+            hooks.arm_slice()
         for _ in range(1024):
             drop(ctx.increment(self.calls))
         ctx.stop()
@@ -89,7 +92,41 @@ pub class Busy:
         Ok(Nothing)
 
 def busy(calls: StageCounter) -> Busy:
-    Busy(calls)
+    Busy(calls, False)
+
+def paused_busy(calls: StageCounter) -> Busy:
+    Busy(calls, True)
+
+pub class Observed:
+    peer: Address
+    sender: bool
+    calls: StageCounter
+
+    pub def started(self: &mut Observed, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.sender:
+            hooks.arm()
+            if ctx.send(self.peer, 73).is_err():
+                return Err(AllocError.CapacityOverflow)
+            drop(ctx.increment(self.calls))
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Observed, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(73):
+                drop(ctx.increment(self.calls))
+                hooks.fail_wait()
+            case Mail.Message(74):
+                ctx.stop()
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Observed], AllocError]:
+        Ok(Nothing)
+
+def observed(peer: Address, sender: bool, calls: StageCounter) -> Observed:
+    Observed(peer, sender, calls)
 
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
@@ -98,3 +135,5 @@ def main() -> ():
     qualification_fair[Busy](busy)
     qualification_exit[TextNode](hooks.overlap)
     qualification_wake_failure[TextNode](TextNode(0), TextNode(1), hooks.fail_wake)
+    qualification_observation[Observed](observed, hooks.overlap)
+    qualification_checkpoint_pause[Busy](paused_busy, hooks.overlap)

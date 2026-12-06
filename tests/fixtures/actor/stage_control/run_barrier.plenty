@@ -1,0 +1,123 @@
+
+# Appended to std.actor by the generated worker qualification tests.
+def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64], node: N, driver: RunDriver, budget: i64) -> ():
+    mut home = PinnedWorker[N, i64, AllocError](lease.place.worker, operations, {}.unwrap(), selector(1).unwrap())
+    home.admit(lease, node, 65536, 1, budget).unwrap()
+    home.serve(driver)
+
+def run_retiring(state: &ParallelDirectory[i64]) -> bool:
+    state.placements.loads[0] == 0 and state.barrier.sleepers[0] >= 0
+
+# The sender pauses halfway through its copy. Keep its own heap pinned while it
+# completes its final turn, so pause also has to wait on physical retirement.
+def cancel_copy(directory: Shared[Mutex[ParallelDirectory[i64]]], sender: Address, cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
+    sync()
+    with directory.lock() as slots:
+        if slots.begin(sender) < 0:
+            cancel.cancel()
+            return Ok(False)
+    cancel.cancel()
+    never = deadline_at(&instant_at(u64.MAX))
+    with directory.lock_when(run_paused, &never, &private_token)? as slots:
+        if slots.key(sender) < 0:
+            return Ok(False)
+    sync()
+    with directory.lock_when(run_retiring, &never, &private_token)? as slots:
+        pass
+    still_pinned = heaps_live() == 2
+    __actor_heap(op_delivery_end, 0)
+    Ok(still_pinned)
+
+pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter], N], sync: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, i64, AllocError](2, 2).unwrap()
+    calls = control.counters.add(0u64).unwrap()
+    sender = control.reserve().unwrap()
+    receiver = control.reserve().unwrap()
+    source = sender.place.actor
+    dest = receiver.place.actor
+    cancel = CancellationToken().unwrap()
+    fresh = CancellationToken().unwrap()
+    never = deadline_at(&instant_at(u64.MAX))
+    first = control.worker_operations().unwrap()
+    second = control.worker_operations().unwrap()
+    left = replace(control.ports[0].driver, Nothing).unwrap()
+    # The first owner is ready while the second driver is still held by the
+    # controller. A retry must retain the first acknowledgement.
+    with spawn(observation_worker, sender, first, make(dest, True, calls), left, 65536).unwrap() as a:
+        incomplete = match control.run(&never, &fresh):
+            case Err(WaitError.Stream(StreamError.UnexpectedEof)):
+                True
+            case _:
+                False
+        print(incomplete, control.counters.read(calls).unwrap()).unwrap()
+        right = replace(control.ports[1].driver, Nothing).unwrap()
+        with spawn(observation_worker, receiver, second, make(source, False, calls), right, 65536).unwrap() as b, spawn(cancel_copy, control.directory.share(), source, cancel.share(), fresh.share(), sync).unwrap() as helper:
+            paused = match control.run(&never, &cancel):
+                case Err(WaitError.Cancelled):
+                    True
+                case _:
+                    False
+            cancelled_again = match control.run(&never, &cancel):
+                case Err(WaitError.Cancelled):
+                    True
+                case _:
+                    False
+            timed = match control.run(&deadline_at(&instant_at(0u64)), &fresh):
+                case Err(WaitError.TimedOut):
+                    True
+                case _:
+                    False
+            print(paused, cancelled_again, timed, helper.join().unwrap(), control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+            failed = match control.run(&never, &fresh):
+                case Err(WaitError.Stream(cause)):
+                    cause == classify(IoError.System(5i32))
+                case _:
+                    False
+            # The receiver has completed its callback and has no runnable mail.
+            short = deadline_at(&instant_at(clock_now().wrapping_add(10000000u64)))
+            idle_timeout = match control.run(&short, &fresh):
+                case Err(WaitError.TimedOut):
+                    True
+                case _:
+                    False
+            mailed = control.worker_operations().unwrap().send(dest, 74).is_ok()
+            print(failed, idle_timeout, mailed).unwrap()
+            finished = control.run(&never, &fresh).is_ok()
+            print(finished, control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+            drop(control)
+            b.join()
+        a.join()
+
+
+# Pause immediately after an actual checkpoint has returned to the scheduler.
+# The same activation must resume from the middle of its loop in a later run.
+def cancel_slice(directory: Shared[Mutex[ParallelDirectory[i64]]], cancel: CancellationToken, private_token: CancellationToken, sync: Callable[[], ()]) -> Result[(), LockError]:
+    sync()
+    cancel.cancel()
+    never = deadline_at(&instant_at(u64.MAX))
+    with directory.lock_when(run_paused, &never, &private_token)? as slots:
+        pass
+    sync()
+    Ok(())
+
+pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], sync: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
+    calls = control.counters.add(0u64).unwrap()
+    lease = control.reserve().unwrap()
+    ops = control.worker_operations().unwrap()
+    driver = replace(control.ports[0].driver, Nothing).unwrap()
+    cancel = CancellationToken().unwrap()
+    fresh = CancellationToken().unwrap()
+    never = deadline_at(&instant_at(u64.MAX))
+    with spawn(observation_worker, lease, ops, make(calls), driver, 64).unwrap() as home, spawn(cancel_slice, control.directory.share(), cancel.share(), fresh.share(), sync).unwrap() as helper:
+        paused = match control.run(&never, &cancel):
+            case Err(WaitError.Cancelled):
+                True
+            case _:
+                False
+        progress = control.counters.read(calls).unwrap()
+        helper.join().unwrap()
+        done = control.run(&never, &fresh).is_ok()
+        print(paused, progress > 0u64 and progress < 1024u64, done, control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+        drop(control)
+        home.join()

@@ -99,7 +99,7 @@ pub(super) fn publish(heap: i64) -> i64 {
         // directory entry has already been detached.
         return -1;
     }
-    let Some(fd) = worker::wake_fd() else {
+    let Ok(fd) = worker::wake_fd() else {
         return -1;
     };
     life.wake_fd = fd;
