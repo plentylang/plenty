@@ -318,14 +318,20 @@ mod tests {
             end();
             assert_eq!(discard(fresh), 0);
             let reused = create(4096);
-            let also_reused = create(4096);
-            assert_eq!(also_reused, fresh);
-            assert_eq!(worker::reap(), 0);
-            assert_eq!(discard(also_reused), 0);
             assert_eq!(reused, old);
-            assert_ne!(publish(reused), race.key);
+            let reuse_key = publish(reused);
+            assert_ne!(reuse_key, race.key);
             assert!(begin(race.key) < 0);
+            assert_eq!(begin(reuse_key), 0);
+            assert_eq!(worker::retire(reused), PINNED);
+            end();
+            // The direct discard wins over the reaper. Its pending bit must
+            // not survive reuse of the lowest free slot on this same worker.
             assert_eq!(discard(reused), 0);
+            let successor = create(4096);
+            assert_eq!(successor, reused);
+            assert_eq!(worker::reap(), 0);
+            assert_eq!(discard(successor), 0);
         });
     }
 }
