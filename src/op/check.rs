@@ -318,6 +318,93 @@ fn collect_sigs<'a>(ops: &'a [Op], out: &mut Sigs<'a>) {
     }
 }
 
+/// Keep the thread-operation temporaries off the recursive control-flow
+/// checker's frame when checking deeply nested match arms.
+fn check_thread(
+    operation: &crate::threading::ThreadOp,
+    stack: &mut Vec<Ty>,
+    locals: &[Ty],
+) -> Result<()> {
+    use crate::threading::ThreadOp;
+    match operation {
+        ThreadOp::Start(task, slot, discard_job) => {
+            if locals.get(*slot as usize) != Some(&Ty::Task(task.clone())) {
+                return Err("invalid scoped thread slot".into());
+            }
+            // A lent pipeline enters the worker as a call argument does
+            // (issue #911): the worker's input names the lent plan.
+            for ty in task.inputs.iter().rev() {
+                if !stack
+                    .pop()
+                    .is_some_and(|actual| argument_matches(&actual, ty))
+                {
+                    return Err("invalid scoped thread argument".into());
+                }
+            }
+            stack.push(task.start_result(*discard_job));
+        }
+        ThreadOp::Join(task) => {
+            if stack.pop() != Some(Ty::Task(task.clone())) {
+                return Err("invalid scoped join token".into());
+            }
+            if task.output != Ty::Unit {
+                stack.push(task.output.clone());
+            }
+        }
+        ThreadOp::Finish(task, slot) => {
+            if locals.get(*slot as usize) != Some(&Ty::Task(task.clone())) {
+                return Err("invalid scoped thread cleanup".into());
+            }
+        }
+        ThreadOp::Admit => {
+            if !(0..5).all(|_| stack.pop() == Some(Ty::I64)) {
+                return Err("invalid actor admission arguments".into());
+            }
+            stack.push(Ty::I64);
+        }
+        ThreadOp::StageAccess(state, _) => {
+            if stack.pop()
+                != Some(Ty::Ref(
+                    std::sync::Arc::new(crate::sum::option(state.clone())),
+                    true,
+                ))
+            {
+                return Err("invalid stage access witness".into());
+            }
+            stack.push(Ty::Ref(std::sync::Arc::new(state.clone()), true));
+        }
+        ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..) => {
+            for ty in task.inputs.iter().rev() {
+                if stack.pop().as_ref() != Some(ty) {
+                    return Err("invalid __actor_run argument".into());
+                }
+            }
+            if let ThreadOp::Dispatch(_, bindings, _) = operation {
+                for binding in [&bindings.stage, &bindings.worker] {
+                    if stack.pop().as_ref() != Some(binding) {
+                        return Err("invalid actor dispatch state".into());
+                    }
+                }
+            }
+            if stack.pop() != Some(Ty::I64) {
+                return Err("invalid __actor_run heap".into());
+            }
+            stack.push(task.run_result());
+        }
+        ThreadOp::Forget(ty) => {
+            if stack.pop().as_ref() != Some(ty) {
+                return Err("invalid forgotten value".into());
+            }
+        }
+        ThreadOp::EndStageAccess
+        | ThreadOp::Rows(..)
+        | ThreadOp::AllocatorProvider(_)
+        | ThreadOp::ParallelActor(_)
+        | ThreadOp::AllocatorUse => {}
+    }
+    Ok(())
+}
+
 /// Apply one op to the abstract stack.
 ///
 /// `locals` types the active function's input names by index — empty at
@@ -378,83 +465,7 @@ fn step(
             }
             stack.push(output);
         }
-        Op::Thread(operation) => match operation {
-            crate::threading::ThreadOp::Start(task, slot, discard_job) => {
-                if locals.get(*slot as usize) != Some(&Ty::Task(task.clone())) {
-                    return Err("invalid scoped thread slot".into());
-                }
-                // A lent pipeline enters the worker as a call argument does
-                // (issue #911): the worker's input names the lent plan.
-                for ty in task.inputs.iter().rev() {
-                    if !stack
-                        .pop()
-                        .is_some_and(|actual| argument_matches(&actual, ty))
-                    {
-                        return Err("invalid scoped thread argument".into());
-                    }
-                }
-                stack.push(task.start_result(*discard_job));
-            }
-            crate::threading::ThreadOp::Join(task) => {
-                if stack.pop() != Some(Ty::Task(task.clone())) {
-                    return Err("invalid scoped join token".into());
-                }
-                if task.output != Ty::Unit {
-                    stack.push(task.output.clone());
-                }
-            }
-            crate::threading::ThreadOp::Finish(task, slot) => {
-                if locals.get(*slot as usize) != Some(&Ty::Task(task.clone())) {
-                    return Err("invalid scoped thread cleanup".into());
-                }
-            }
-            crate::threading::ThreadOp::Admit => {
-                if !(0..5).all(|_| stack.pop() == Some(Ty::I64)) {
-                    return Err("invalid actor admission arguments".into());
-                }
-                stack.push(Ty::I64);
-            }
-            crate::threading::ThreadOp::StageAccess(state, _) => {
-                if stack.pop()
-                    != Some(Ty::Ref(
-                        std::sync::Arc::new(crate::sum::option(state.clone())),
-                        true,
-                    ))
-                {
-                    return Err("invalid stage access witness".into());
-                }
-                stack.push(Ty::Ref(std::sync::Arc::new(state.clone()), true));
-            }
-            crate::threading::ThreadOp::Run(task)
-            | crate::threading::ThreadOp::Dispatch(task, ..) => {
-                for ty in task.inputs.iter().rev() {
-                    if stack.pop().as_ref() != Some(ty) {
-                        return Err("invalid __actor_run argument".into());
-                    }
-                }
-                if let crate::threading::ThreadOp::Dispatch(_, bindings, _) = operation {
-                    for binding in [&bindings.stage, &bindings.worker] {
-                        if stack.pop().as_ref() != Some(binding) {
-                            return Err("invalid actor dispatch state".into());
-                        }
-                    }
-                }
-                if stack.pop() != Some(Ty::I64) {
-                    return Err("invalid __actor_run heap".into());
-                }
-                stack.push(task.run_result());
-            }
-            crate::threading::ThreadOp::Forget(ty) => {
-                if stack.pop().as_ref() != Some(ty) {
-                    return Err("invalid forgotten value".into());
-                }
-            }
-            crate::threading::ThreadOp::EndStageAccess
-            | crate::threading::ThreadOp::Rows(..)
-            | crate::threading::ThreadOp::AllocatorProvider(_)
-            | crate::threading::ThreadOp::ParallelActor(_)
-            | crate::threading::ThreadOp::AllocatorUse => {}
-        },
+        Op::Thread(operation) => check_thread(operation, stack, locals)?,
         Op::Try {
             source,
             target,
