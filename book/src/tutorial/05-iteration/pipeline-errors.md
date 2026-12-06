@@ -37,10 +37,10 @@ Use ordinary `collect()` on those mapped items when you want to examine
 
 ## Filter the values after a fallible map
 
-Suppose the report needs only readings above 20. After parsing, a second
-`filter` would receive a reference to a `Result`. Unwrap each result in the
-consuming loop, where `?` can return the error to the caller. Only readings
-that pass the numeric test take up space in the output.
+Suppose the report needs only readings above 20. Add a second `filter` after
+`map(reading)`. Its predicate borrows each `Result`. For `Ok`, keep the
+reading if it exceeds 20. For `Err`, return `True` so the error reaches
+`try_collect()`, which stops and returns it to the caller.
 
 ```plenty
 def nonempty(line: &str) -> bool:
@@ -49,22 +49,33 @@ def nonempty(line: &str) -> bool:
 def reading(line: &str) -> Result[i64, ParseError]:
     i64.parse(line)
 
+def high_or_error(parsed: &Result[i64, ParseError]) -> bool:
+    match parsed:
+        case Ok(value):
+            *value > 20
+        case Err(_):
+            True
+
 def high_readings(lines: &list[str]) -> Result[list[i64], ParseError | AllocError]:
-    mut high: list[i64] = []?
-    for parsed in iter(lines).filter(nonempty).map(reading):
-        value = parsed?
-        if value > 20:
-            high.append(value)?
-    Ok(high)
+    (
+        iter(lines)
+        .filter(nonempty)
+        .map(reading)
+        .filter(high_or_error)
+        .try_collect()
+    )
 
 def main() -> Result[(), ParseError | AllocError | IoError]:
     lines = ["18", "", "20", "024", "30"]?
     print(high_readings(&lines)?)?
+    malformed = ["24", "broken", "31"]?
+    print(high_readings(&malformed).is_err())?
     Ok(())
 ```
 
 ```output
 [24, 30]
+True
 ```
 
 ## Make a fallible selection
