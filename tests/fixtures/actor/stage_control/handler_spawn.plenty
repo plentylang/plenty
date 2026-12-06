@@ -1,0 +1,60 @@
+
+def spawning_worker[N](home: i64, root: Option[RootReservation[N, i64, list[i64]]], node: Option[N], operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], driver: RunDriver) -> ():
+    mut worker = PinnedWorker[N, i64, list[i64]](home, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
+    if not worker.register_children(routes):
+        return
+    match root:
+        case Some(lease):
+            worker.admit(lease, node.unwrap(), 65536, 1, 4).unwrap()
+        case Nothing:
+            pass
+    worker.serve(driver)
+
+pub def qualification_handler_spawn[N](make: Callable[[StageCounter, StageCounter, i64], N]) -> ():
+    for mode in range(8):
+        mut control = parallel_control[N, i64, list[i64]](6 if mode == 0 else 20, 2).unwrap()
+        hooks = control.counters.add(0u64).unwrap()
+        exits = control.counters.add(0u64).unwrap()
+        lease = control.reserve().unwrap()
+        a = replace(control.ports[0].driver, Nothing).unwrap()
+        b = replace(control.ports[1].driver, Nothing).unwrap()
+        empty: Option[RootReservation[N, i64, list[i64]]] = Nothing
+        no_node: Option[N] = Nothing
+        with spawn(spawning_worker, 0, Some(lease), Some(make(hooks, exits, mode)), control.worker_operations().unwrap(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations().unwrap(), control.children.share(), b).unwrap() as right:
+            deadline = deadline_at(&instant_at(clock_now().wrapping_add(2000000000u64)))
+            ok = control.run(&deadline, &CancellationToken().unwrap()).is_ok()
+            with control.directory.lock() as slots:
+                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()
+            drop(control)
+            left.join()
+            right.join()
+
+# Two checkpointed handlers share the binding on one worker. Observe both
+# reservations before either constructor runs, then resume or tear them down.
+def spawn_slices[N](first: RootReservation[N, i64, list[i64]], second: RootReservation[N, i64, list[i64]], left: N, right: N, operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], resume: bool) -> bool:
+    mut worker = PinnedWorker[N, i64, list[i64]](0, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
+    if not worker.register_children(routes):
+        return False
+    worker.admit(first, left, 65536, 1, 2).unwrap()
+    worker.admit(second, right, 65536, 1, 2).unwrap()
+    while True:
+        (_, outcome) = worker.step().unwrap()
+        if outcome != PinnedOutcome.Suspended:
+            return False
+        with worker.shared.directory.lock() as slots:
+            if slots.placements.occupied == 4:
+                break
+    if resume:
+        while worker.step().is_some():
+            pass
+    True
+
+pub def qualification_spawn_slices[N](make: Callable[[StageCounter, StageCounter, i64], N]) -> ():
+    for mode in range(2):
+        mut control = parallel_control[N, i64, list[i64]](4, 1).unwrap()
+        hooks = control.counters.add(0u64).unwrap()
+        exits = control.counters.add(0u64).unwrap()
+        with spawn(spawn_slices, control.reserve().unwrap(), control.reserve().unwrap(), make(hooks, exits, 8), make(hooks, exits, 8), control.worker_operations().unwrap(), control.children.share(), mode == 1).unwrap() as task:
+            ok = task.join()
+            with control.directory.lock() as slots:
+                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()

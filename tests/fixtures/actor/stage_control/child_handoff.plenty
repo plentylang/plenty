@@ -12,6 +12,7 @@ def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: Roo
     # This activation has already entered or parked on its owner.
     pinned = __actor_handoff(incarnation, __actor_heap(op_worker_token, 0), __actor_heap(op_worker_fd, 0), __ready_number(parent.selector.descriptor()).unwrap()) < 0
     sync()
+    child_address = child.place.actor
     mut provisional = open_child(&transfers, child, 65536, 1, 65536).unwrap()
     heap = provisional.root.heap
     sync()
@@ -45,6 +46,12 @@ def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: Roo
         case _:
             False
     sync()
+    if mode == 5:
+        match parent.roots.get_ref(&key).unwrap().lease.pop():
+            case Some(Mail.Down(id, 5, Exit.Stopped)):
+                return correct and completed and pinned and id.key() == child_address.key()
+            case _:
+                return False
     correct and completed and pinned
 
 def construction_home[N](shared: ParallelOperations[i64, list[i64]], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], address: Address, mode: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> bool:

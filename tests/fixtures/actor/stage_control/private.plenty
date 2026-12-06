@@ -92,7 +92,7 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     sync()
     __actor_heap(op_delivery_end, 0)
-    local = ParallelOperations[list[list[i64]], AllocError](lease.directory.share(), AtomicCounters(0, [].unwrap()))
+    local = ParallelOperations[list[list[i64]], AllocError](lease.directory.share(), AtomicCounters(0, [].unwrap()), Nothing, Nothing)
     ticket = local.next_turn(lease.place.worker).unwrap()
     with lease.directory.lock() as slots:
         slots.finish(old_ticket, False, True)

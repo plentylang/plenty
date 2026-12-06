@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -247,6 +247,158 @@ pub class ExitFamily:
 def exit_family(parent: Address, child: Address, mode: i64) -> ExitFamily:
     ExitFamily(parent, child, mode, 0)
 
+pub class Spawner:
+    role: i64
+    mode: i64
+    hooks: StageCounter
+    exits: StageCounter
+    progress: i64
+
+    pub def started(self: &mut Spawner, ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        if self.mode == 8:
+            child = ctx.spawn_isolated(8, 4096).unwrap()
+            ctx.send(child, 42).unwrap()
+            for _ in range(128):
+                self.progress = self.progress.wrapping_add(1)
+            return Ok(())
+        if self.role == 0:
+            drop(ctx.spawn(1, 4096).unwrap())
+            return Ok(())
+        if self.role == 2:
+            return Ok(())
+        if self.mode == 0:
+            before = ctx.heap_used()
+            hooks.fail_child_admission()
+            match ctx.spawn(10, 65536):
+                case Err(StartError.Heaps):
+                    pass
+                case _:
+                    return Err([0].unwrap())
+            if ctx.heap_used() != before:
+                return Err([0].unwrap())
+            child = ctx.spawn(10, 65536).unwrap()
+            ctx.send(child, 42).unwrap()
+            ctx.send(ctx.address(), 90).unwrap()
+            for tag in range(11, 14):
+                drop(ctx.spawn_isolated(tag, 65536).unwrap())
+            match ctx.spawn(99, 4096):
+                case Err(StartError.Capacity):
+                    pass
+                case _:
+                    return Err([0].unwrap())
+        elif self.mode == 7:
+            for tag in range(16):
+                drop(ctx.spawn(20, 4096).unwrap())
+            match ctx.spawn(20, 4096):
+                case Err(StartError.Capacity):
+                    ctx.stop()
+                case _:
+                    return Err([0].unwrap())
+        else:
+            drop(ctx.spawn(self.mode, 65536).unwrap())
+            drop(ctx.spawn(99, 4096).unwrap())
+            if self.mode == 4:
+                return Err([64].unwrap())
+            if self.mode == 5:
+                missing: Option[i64] = Nothing
+                drop(missing.unwrap())
+        # Cross checkpoints after admission. The hook must see the final state.
+        for _ in range(32):
+            self.progress = self.progress.wrapping_add(1)
+        if self.mode == 6:
+            ctx.stop()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[Spawner], list[i64]]:
+        if self.mode == 8:
+            if self.progress == 128 and tag == 8:
+                drop(ctx.increment(self.hooks))
+            return Ok(Nothing)
+        if self.role == 0:
+            return Ok(Some(Spawner(1, self.mode, self.hooks, self.exits, 0)))
+        drop(ctx.increment(self.hooks))
+        if self.progress != 32:
+            return Err([0].unwrap())
+        match ctx.spawn(77, 4096):
+            case Err(StartError.Capacity):
+                pass
+            case _:
+                return Err([0].unwrap())
+        match ctx.spawn_isolated(77, 4096):
+            case Err(StartError.Capacity):
+                pass
+            case _:
+                return Err([0].unwrap())
+        if self.mode == 1 or tag == 11:
+            return Err([61].unwrap())
+        if self.mode == 2 or tag == 12:
+            missing: Option[i64] = Nothing
+            drop(missing.unwrap())
+        if self.mode == 3:
+            return Err([i for i in range(2048)].unwrap())
+        if tag == 10:
+            return Ok(Some(Spawner(2, self.mode, self.hooks, self.exits, 0)))
+        Ok(Nothing)
+
+    pub def receive(self: &mut Spawner, mail: Mail[i64, list[i64]], ctx: &mut Context[i64, list[i64]]) -> Result[(), list[i64]]:
+        match mail:
+            case Mail.Message(42):
+                if self.role != 2:
+                    return Err([0].unwrap())
+                ctx.stop()
+            case Mail.Message(90):
+                if self.role != 1 or self.progress != 32:
+                    return Err([0].unwrap())
+                self.progress = 40
+            case Mail.Down(_, tag, reason):
+                if self.mode == 8:
+                    match reason:
+                        case Exit.Stopped:
+                            if tag == 8:
+                                drop(ctx.increment(self.exits))
+                        case _:
+                            pass
+                    ctx.stop()
+                    return Ok(())
+                if self.role == 1:
+                    if self.progress < 40:
+                        return Err([0].unwrap())
+                    valid = match reason:
+                        case Exit.Stopped:
+                            tag == 10 or tag == 13
+                        case Exit.Failed(error):
+                            tag == 11 and error[0] == 61
+                        case Exit.Trapped(TrapKind.Unwrap):
+                            tag == 12
+                        case _:
+                            False
+                    if not valid:
+                        return Err([0].unwrap())
+                    self.progress = self.progress.wrapping_add(1)
+                    if self.progress == 44:
+                        ctx.stop()
+                else:
+                    valid = match reason:
+                        case Exit.Stopped:
+                            self.mode == 0 or self.mode >= 6
+                        case Exit.Failed(error):
+                            (self.mode == 1 and error[0] == 61) or (self.mode == 4 and error[0] == 64)
+                        case Exit.Trapped(TrapKind.Unwrap):
+                            self.mode == 2 or self.mode == 5
+                        case Exit.Trapped(TrapKind.Memory):
+                            self.mode == 3
+                        case _:
+                            False
+                    if valid and tag == 1:
+                        drop(ctx.increment(self.exits))
+                    ctx.stop()
+            case _:
+                return Err([0].unwrap())
+        Ok(())
+
+def spawner(hooks: StageCounter, exits: StageCounter, mode: i64) -> Spawner:
+    Spawner(0, mode, hooks, exits, 0)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -259,3 +411,5 @@ def main() -> ():
     qualification_last_retirement[Busy](busy, hooks.overlap)
     qualification_construction[Family](family, hooks.overlap, hooks.arm, hooks.child_drops)
     qualification_child_exits[ExitFamily](exit_family, hooks.overlap)
+    qualification_handler_spawn[Spawner](spawner)
+    qualification_spawn_slices[Spawner](spawner)

@@ -12,7 +12,7 @@ extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[48];
+static struct launch { thread_entry entry; void *input; } launches[72];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
@@ -78,6 +78,20 @@ int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
         control_overlap();
     }
     return result;
+}
+
+static _Thread_local int fail_admission;
+void control_fail_child_admission(void) {
+    fail_admission = 1;
+}
+
+extern int64_t __real_plenty_actor_admit_with_selector(int64_t, size_t, int64_t, int64_t, int64_t);
+int64_t __wrap_plenty_actor_admit_with_selector(int64_t limit, size_t frame, int64_t budget, int64_t selector, int64_t key) {
+    if (fail_admission) {
+        fail_admission = 0;
+        return -1;
+    }
+    return __real_plenty_actor_admit_with_selector(limit, frame, budget, selector, key);
 }
 
 static _Thread_local int fail_wake;
