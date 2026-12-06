@@ -2927,12 +2927,12 @@ impl Lower<'_> {
                     "__actor_forget" => self.actor_forget(args, &e.at, ops),
                     "__actor_frame_bytes" => self.actor_frame_bytes(args, &e.at, ops),
                     "__actor_admit" => {
-                        let [limit, size] = args.as_slice() else {
-                            return Err(e
-                                .at
-                                .error("expected a heap limit and a callback frame size"));
+                        let [limit, size, budget] = args.as_slice() else {
+                            return Err(e.at.error(
+                                "expected a heap limit, callback frame size and checkpoint budget",
+                            ));
                         };
-                        for arg in [limit, size] {
+                        for arg in [limit, size, budget] {
                             let ty = self.value(arg, ops)?;
                             self.same(Some(ty), Some(Ty::I64), &arg.at)?;
                         }

@@ -1,0 +1,41 @@
+from std.actor import Address, Context, Mail, StageCounter, stage, stage_with_budget
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Runner:
+    pub iterations: i64
+    pub checksum: u64
+    pub completed: StageCounter
+
+    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        for _ in range(self.iterations):
+            self.checksum = self.checksum.wrapping_mul(3u64).wrapping_add(1u64)
+        ctx.increment(self.completed)
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        ctx.stop()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    # This runtime value has low 32 bits equal to 1. Truncation would make
+    # the wide stage suspend in the same place as the one-checkpoint stage.
+    wide_budget = Positive.try_from(i64.parse("4294967297").unwrap()).unwrap()
+    mut small = stage_with_budget[Runner, i64, AllocError](1, 1, 1, checkpoint_budget=1).unwrap()
+    mut wide = stage_with_budget[Runner, i64, AllocError](1, 1, 1, checkpoint_budget=wide_budget).unwrap()
+    make_default = stage[Runner, i64, AllocError]
+    mut usual = make_default(2, 1, 1).unwrap()
+    slow = small.add_counter().unwrap()
+    fast = wide.add_counter().unwrap()
+    normal = usual.add_counter().unwrap()
+    first = small.start(Runner(32, 0u64, slow), 65536).unwrap()
+    wide.start(Runner(10000, 0u64, fast), 65536).unwrap()
+    usual.start(Runner(32, 0u64, normal), 65536).unwrap()
+    usual.start(Runner(10000, 0u64, normal), 65536).unwrap()
+    print("first turns", small.counter_value(slow).unwrap(), wide.counter_value(fast).unwrap(), usual.counter_value(normal).unwrap()).unwrap()
+    small.send(first, 1).unwrap()
+    small.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &CancellationToken().unwrap()).unwrap()
+    print("resumed", small.counter_value(slow).unwrap(), small.live()).unwrap()

@@ -90,6 +90,7 @@ finished before the callback completes, which can fail on a length mismatch.
 | `response_timeout` | 60 s | Completing a response |
 | `handshake_timeout` | 10 s | Establishing TLS |
 | `drain_timeout` | 5 s | Grace period before forced stage shutdown |
+| `checkpoint_budget` | 1,024 | Checkpoints per actor turn in this server’s private stage, a `Positive[i64]`. Applies to the acceptor and all connection actors. |
 | `max_requests` | 1000 | Maximum requests per connection, a `Positive[i64]` |
 
 Zero phase durations disable those phase timers. A zero drain duration instead

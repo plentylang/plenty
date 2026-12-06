@@ -80,6 +80,11 @@ The handler checks the method as well as the path, includes `Allow` in its
 but does not send body bytes. The client cancels the server even if a request
 fails, and `task.join()?` preserves that failure rather than printing success.
 
+The server uses 1,024 checkpoints per actor turn by default. To tune one
+server, set `config.checkpoint_budget` on its configuration before calling
+`serve`. A smaller budget gives a waiting peer a turn sooner during CPU-heavy
+work. See the [actor scheduling contract](../../design/stdlib/actor.md#actors-and-stages).
+
 The complete request body is bounded by protocol limits and the actor heap.
 A whole response must fit the configured output queue. Use the
 [event interface](../../design/stdlib/actor-http-streaming.md) for larger

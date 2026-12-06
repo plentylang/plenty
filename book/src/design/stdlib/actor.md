@@ -118,7 +118,10 @@ first byte is `X` traps, and only that connection closes.
 A stage runs one actor at a time. On x86-64 and AArch64 GNU/Linux, a
 `started` or `receive` handler can yield inside an ordinary Plenty loop or
 nested call. The compiler inserts checkpoints at function entries and loop
-cycles. The current quantum is 1024 checkpoints. When it runs out, the
+cycles. Each stage has a positive checkpoint budget, set at construction and
+fixed for its lifetime. Each new or resumed turn gets the full budget. The default
+is 1,024. A smaller budget gives runnable peers earlier turns; a larger budget
+reduces trips to the scheduler. When the budget runs out, the
 scheduler gives the other runnable actors a turn. Stack locals, the current
 message and the actor's identity survive until the handler resumes. New mail,
 including `Mail.Stop`, waits for the current handler to finish.
@@ -216,7 +219,8 @@ continue to follow the configured restart policy.
 
 | Export | Contract |
 |---|---|
-| `stage[N, M, E](capacity, mailbox, events)` | `Result[Stage[N, M, E], StageError]`: at most `capacity` live actors, `mailbox` messages per actor, `events` ready handles per wait. Allocates every slot table now |
+| `stage[N, M, E](capacity, mailbox, events)` | `Result[Stage[N, M, E], StageError]`: at most `capacity` live actors, `mailbox` messages per actor, `events` ready handles per wait. Allocates every slot table now. Uses `default_checkpoint_budget` (1,024). |
+| `stage_with_budget[N, M, E](capacity, mailbox, events, checkpoint_budget)` | Constructs the same stage with a `Positive[i64]` checkpoint budget for roots, children and replacements. |
 | `Stage.start(node, limit: Positive[i64])` | `Result[Address, StartError]`: a root actor with a heap of `limit` bytes. Allocates its mailbox now |
 | `Stage.send(to, message)` | `Result[(), Undelivered[M]]` |
 | `Stage.stop_actor(to)` | `bool`: queues `Mail.Stop`; `False` when the actor has stopped or its mailbox is full |

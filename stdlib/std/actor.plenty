@@ -28,6 +28,8 @@ const unsupported: i64 = -4
 
 # The largest heap limit, 64 MiB. At most 1024 heaps are live per process.
 pub const max_heap_limit: i64 = 67108864
+# Checkpoints available to a handler at the start of each turn.
+pub const default_checkpoint_budget: Positive[i64] = 1024
 # Spawn requests one handler can make.
 pub const max_spawns: i64 = 16
 # The largest stage capacity; a selector key holds a 20-bit slot.
@@ -499,6 +501,7 @@ class StageState[M, E]:
     _selector: Selector
     _mailbox: i64
     _frame_bytes: i64
+    _checkpoint_budget: i64
     _self: u64
     _stopping: bool
     # A spawn hook is running; it cannot request more spawns.
@@ -982,7 +985,7 @@ class StageState[M, E]:
     def reserve(self: &mut StageState[M, E], limit: i64) -> Result[i64, StartError]:
         if len(self._free) == 0:
             return Err(StartError.Capacity)
-        heap = __actor_admit(limit, self._frame_bytes)
+        heap = __actor_admit(limit, self._frame_bytes, self._checkpoint_budget)
         if heap == unsupported:
             return Err(StartError.Unsupported)
         if heap < 0:
@@ -1567,7 +1570,7 @@ pub class Stage[N, M, E]:
     def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
         self.cancel_restarts(index)
         if self.may_restart(index, &exit):
-            fresh = __actor_admit(self._context._boxes[index].limit, self._context._frame_bytes)
+            fresh = __actor_admit(self._context._boxes[index].limit, self._context._frame_bytes, self._context._checkpoint_budget)
             if fresh >= 0:
                 self.clear(index)
                 self.drop_clocks(index)
@@ -1776,13 +1779,17 @@ pub class Stage[N, M, E]:
 # A negative capacity or one over `max_capacity` is
 # `Allocation(CapacityOverflow)`.
 pub def stage[N, M, E](capacity: i64, mailbox: i64, events: i64) -> Result[Stage[N, M, E], StageError]:
+    stage_with_budget[N, M, E](capacity, mailbox, events, default_checkpoint_budget)
+
+# Each started or resumed turn on a budget-capable target gets this many checkpoints.
+pub def stage_with_budget[N, M, E](capacity: i64, mailbox: i64, events: i64, checkpoint_budget: Positive[i64]) -> Result[Stage[N, M, E], StageError]:
     # Initializes runtime globals now, so admission needs no hidden allocation.
     __actor_heap(op_prepare, 0)
     if capacity < 0 or capacity > max_capacity:
         return Err(StageError.Allocation(AllocError.CapacityOverflow))
     match selector(events):
         case Ok(ready):
-            match stage_with[N, M, E](capacity, mailbox, ready):
+            match stage_with[N, M, E](capacity, mailbox, ready, checkpoint_budget):
                 case Ok(built):
                     Ok(built)
                 case Err(cause):
@@ -1790,7 +1797,7 @@ pub def stage[N, M, E](capacity: i64, mailbox: i64, events: i64) -> Result[Stage
         case Err(cause):
             Err(StageError.Wait(cause))
 
-def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector) -> Result[Stage[N, M, E], AllocError]:
+def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint_budget: Positive[i64]) -> Result[Stage[N, M, E], AllocError]:
     nodes: list[Option[N]] = [Nothing for _ in range(capacity)]?
     mut boxes: list[Mailbox[M, E]] = []?
     for _ in range(capacity):
@@ -1803,7 +1810,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector) -> Result[
     queued: list[bool] = [False for _ in range(capacity)]?
     spawn_slots: list[i64] = [0 for _ in range(max_spawns)]?
     spawn_tags: list[i64] = [0 for _ in range(max_spawns)]?
-    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0, 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0, []?, []?, -1, []?, 0)
+    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0, checkpoint_budget.get(), 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0, []?, []?, -1, []?, 0)
     Ok(Stage[N, M, E](nodes, context, 0))
 
 # A handler's result. `__actor_run` reports a trap through an error type

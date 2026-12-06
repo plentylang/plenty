@@ -19,6 +19,10 @@ const ECHO_SERVER: &str = include_str!("../examples/actor_echo.plenty");
 fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
     for (source, expected) in [
         (
+            include_str!("fixtures/actor/stage_budget.plenty"),
+            "first turns 0 1 1\nresumed 1 0\n",
+        ),
+        (
             include_str!("fixtures/actor/budget.plenty"),
             "begin 1\nbegin 2\nend 2 4 1\nend 1 13332162496501747840 0\nlive 0\n",
         ),
@@ -366,6 +370,18 @@ fn admission_reports_allocation_failure() {
     );
 }
 
+#[test]
+fn stage_checkpoint_budget_requires_a_positive_count() {
+    let source = include_str!("fixtures/actor/stage_budget.plenty");
+    for invalid in ["0", "-1"] {
+        let error = support::check_file_error(&source.replace(
+            "checkpoint_budget=1)",
+            &format!("checkpoint_budget={invalid})"),
+        ));
+        assert!(error.contains("Positive[i64]"), "{error}");
+    }
+}
+
 /// A heap limit has a type for its lower bound; `max_heap_limit` is a fixed
 /// ceiling, so a larger limit is a programming error and traps.
 #[test]
@@ -407,7 +423,7 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_turn(0, main)",
         "__actor_bound(0, main)",
         "__actor_access(0)",
-        "__actor_admit(1, 1)",
+        "__actor_admit(1, 1, 1)",
         "__actor_frame_bytes(main)",
     ] {
         let name = call.split('(').next().unwrap();

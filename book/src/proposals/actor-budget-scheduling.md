@@ -15,7 +15,9 @@ loop cycle contains at least one such edge. Applying the pass after lowering
 covers inlined and specialized loops, including generator resume functions.
 The emitted call can switch stacks and has ordinary call memory effects.
 
-The current quantum is 1024 checkpoints. Helpers can use the same compiled
+Each stage selects its quantum at construction, with a default of 1,024
+checkpoints. Admission stores the stage setting in each activation, including
+replacements. Dispatch reloads the remaining count on every start or resume. Helpers can use the same compiled
 body inside and outside an actor. A checkpoint with no current activation
 returns immediately. The amount of work between charges varies with the code,
 so the quantum does not bound elapsed time.

@@ -257,9 +257,11 @@ impl Lowerer<'_, '_> {
                 self.lower_run_in(task, Some((state, *retained)))?
             }
             ThreadOp::Admit => {
+                let (budget, _) = self.pop_typed(Ty::I64)?;
                 let (size, _) = self.pop_typed(Ty::I64)?;
                 let (limit, _) = self.pop_typed(Ty::I64)?;
-                let heap = self.actor_native("plenty_actor_admit", &[limit, size])?;
+                let heap =
+                    self.actor_native("plenty_actor_admit_with_budget", &[limit, size, budget])?;
                 self.stack.push((heap, Ty::I64));
             }
             ThreadOp::StageAccess(state) => {

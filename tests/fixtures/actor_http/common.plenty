@@ -15,6 +15,7 @@ from std.http import Header, HttpError, ResponseHead
 from std.sync import CancellationToken
 from std.thread import spawn
 
+const checkpoint_budget: Positive[i64] = std.actor.default_checkpoint_budget
 const capacity: i64 = 32
 const heap_limit: i64 = 1048576
 const timeout_ms: u32 = 1000u32
@@ -46,6 +47,7 @@ def main() -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 128).unwrap()
     print(listener.local_address().unwrap().port).unwrap()
     mut config = std.actor.http.server.config()
+    config.checkpoint_budget = checkpoint_budget
     config.capacity = capacity
     config.heap_limit = heap_limit
     config.pending_output = 4096
