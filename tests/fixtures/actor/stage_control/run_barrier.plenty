@@ -121,3 +121,47 @@ pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], syn
         print(paused, progress > 0u64 and progress < 1024u64, done, control.counters.read(calls).unwrap(), heaps_live()).unwrap()
         drop(control)
         home.join()
+
+
+# A run remains cancellable after its final logical actor exits if the home
+# still owes physical retirement. The controller cannot report success early.
+def cancel_last_retirement(directory: Shared[Mutex[ParallelDirectory[i64]]], source: Address, cancel: CancellationToken, fresh: CancellationToken, sync: Callable[[], ()]) -> Result[bool, LockError]:
+    with cancel.cancel_on_exit():
+        with directory.lock() as slots:
+            if slots.begin(source) < 0:
+                return Ok(False)
+        sync()
+        never = deadline_at(&instant_at(u64.MAX))
+        with directory.lock_when(run_retiring, &never, &fresh)? as slots:
+            pass
+        cancel.cancel()
+        with directory.lock_when(run_paused, &never, &fresh)? as slots:
+            pass
+        __actor_heap(op_delivery_end, 0)
+        return Ok(True)
+
+pub def qualification_last_retirement[N](make: Callable[[StageCounter], N], sync: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
+    calls = control.counters.add(0u64).unwrap()
+    lease = control.reserve().unwrap()
+    source = lease.place.actor
+    ops = control.worker_operations().unwrap()
+    driver = replace(control.ports[0].driver, Nothing).unwrap()
+    cancel = CancellationToken().unwrap()
+    fresh = CancellationToken().unwrap()
+    never = deadline_at(&instant_at(u64.MAX))
+    with spawn(observation_worker, lease, ops, make(calls), driver, 256).unwrap() as home:
+        if not control.collect():
+            drop(control)
+            home.join()
+            return
+        with spawn(cancel_last_retirement, control.directory.share(), source, cancel.share(), fresh.share(), sync).unwrap() as helper:
+            sync()
+            cancelled = match control.run(&never, &cancel):
+                case Err(WaitError.Cancelled):
+                    True
+                case _:
+                    False
+            print(cancelled, helper.join().unwrap(), control.run(&never, &fresh).is_ok(), heaps_live()).unwrap()
+        drop(control)
+        home.join()

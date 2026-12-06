@@ -671,6 +671,7 @@ class TurnTicket:
 # acknowledge it once before the controller may open another one.
 class RunBarrier:
     running: bool
+    active: i64
     result: Result[(), WaitError]
     # Borrowed eventfds, valid only across an owner's armed wait. Publishing,
     # signalling and withdrawing the descriptor all hold the directory lock.
@@ -686,9 +687,12 @@ class RunBarrier:
         if self.running:
             self.running = False
             self.result = result
-            for fd in &self.sleepers:
-                if *fd >= 0:
-                    __actor_heap(op_worker_signal, *fd)
+            self.wake_sleepers()
+
+    def wake_sleepers(self) -> ():
+        for fd in &self.sleepers:
+            if *fd >= 0:
+                __actor_heap(op_worker_signal, *fd)
 
 class ParallelDirectory[M]:
     placements: ActorDirectory
@@ -864,8 +868,10 @@ class RootReservation[N, M, E]:
     def __del__(self) -> ():
         self.close()
         with self.directory.lock() as slots:
-            if slots.placements.retire(self.place) and slots.placements.occupied == 0:
-                slots.barrier.pause(Ok(()))
+            if slots.placements.retire(self.place) and slots.placements.occupied == 0 and slots.barrier.running:
+                # The last logical exit starts the drain. A deadline or error
+                # can still win until all owners finish physical retirement.
+                slots.barrier.wake_sleepers()
 
 def run_paused[M](state: &ParallelDirectory[M]) -> bool:
     not state.barrier.running
@@ -985,9 +991,13 @@ class PinnedWorker[N, M, E]:
             pending = __actor_heap(op_worker_reap, 0)
             mut turn: Option[TurnTicket] = Nothing
             with self.shared.directory.lock() as slots:
-                if slots.barrier.running:
+                if slots.barrier.running and slots.placements.occupied > 0:
                     turn = slots.take(self.home)
                 elif pending == 0:
+                    unchecked:
+                        slots.barrier.active -= 1
+                    if slots.barrier.active == 0:
+                        slots.barrier.running = False
                     return
                 if turn.is_none():
                     fd = __actor_heap(op_worker_fd, 0)
@@ -1030,7 +1040,6 @@ def run_port() -> Result[RunPort, AllocError]:
 class ParallelControl[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
     counters: AtomicCounters
-
     ports: list[RunPort]
 
     # Always collect all owners, including when a peer could not start.
@@ -1059,6 +1068,8 @@ class ParallelControl[N, M, E]:
                     slots.barrier.pause(Err(WaitError.Stream(StreamError.UnexpectedEof)))
                     break
                 port.ready = False
+                unchecked:
+                    slots.barrier.active += 1
         match self.wait_for_pause(deadline, cancel):
             case Err(reason):
                 with self.directory.lock() as slots:
@@ -1096,7 +1107,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
         [capacity - 1 - index for index in range(capacity)]?
     directory = ActorDirectory(slots, free, capacity, 0, [0 for _ in range(workers)]?, 0)
     queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
-    barrier = RunBarrier(False, Ok(()), [-1 for _ in range(workers)]?)
+    barrier = RunBarrier(False, 0, Ok(()), [-1 for _ in range(workers)]?)
     shared = Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?, queues, barrier)))?
     ports = [run_port()? for _ in range(workers)]?
     Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports))

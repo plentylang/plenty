@@ -11,7 +11,7 @@ extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[18];
+static struct launch { thread_entry entry; void *input; } launches[20];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
