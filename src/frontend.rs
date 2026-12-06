@@ -1287,7 +1287,7 @@ struct Lower<'a> {
     shared_dictionary_values: HashSet<u8>,
     expression_temps: Vec<u8>,
     observations: references::ObservationSlots,
-    /// Free hidden operand locals of collection displays; see
+    /// Free hidden locals for display operands and computed receivers; see
     /// `Lower::operand_slot`.
     spare_operands: Vec<u8>,
     /// The interval of the integer expression lowered last, with its token's

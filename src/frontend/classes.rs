@@ -1950,11 +1950,15 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let origin = self.reference_origin(base, ops)?;
-        let slot = self.slot(reference.clone(), &base.at)?;
-        self.bind_reference(slot, origin, false, ops);
+        let reference = self.unbox_reference(reference, ops);
+        let class_receiver = matches!(&reference, Ty::Ref(inner, _) if inherent_receiver(inner));
+        let slot = self.operand_slot(reference.clone(), &base.at)?;
         ops.push(Op::StoreLocal(slot));
         let binding = format!("__plenty_receiver_{slot}");
-        self.bind(
+        // This is a temporary handle to the original loan, not a new source
+        // binding. A result lending from the receiver inherits that loan.
+        self.reference_locals.insert(slot, origin);
+        self.names.insert(
             binding.clone(),
             Local {
                 slot,
@@ -1962,15 +1966,25 @@ impl Lower<'_> {
                 mutable: false,
             },
         );
-        let receiver = Expr {
+        let mut receiver = Expr {
             at: base.at.clone(),
             kind: Expression::Name(binding.clone()),
         };
+        if class_receiver {
+            // Dispatch on the referent place: borrowed self reborrows it,
+            // while owned self copies it only when its type permits a copy.
+            receiver = Expr {
+                at: base.at.clone(),
+                kind: Expression::Unary("*".into(), Box::new(receiver)),
+            };
+        }
         let result = match types {
             Some(types) => self.generic_method(&receiver, name, types, args, ops),
             None => self.method(&receiver, name, args, ops),
         };
         self.names.remove(&binding);
+        self.reference_locals.remove(&slot);
+        self.spare_operands.push(slot);
         result
     }
 

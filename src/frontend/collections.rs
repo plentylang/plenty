@@ -1585,10 +1585,9 @@ impl Lower<'_> {
         Ok(Some(output))
     }
 
-    /// A hidden local for a display operand, reused from an earlier display
-    /// when one of the same type is free, so displays do not exhaust the 256
-    /// slots (issue #826).
-    fn operand_slot(&mut self, ty: Ty, at: &Token) -> Result<u8> {
+    /// A temporary operand slot. The caller returns it to `spare_operands`
+    /// after the operand is consumed or its reference is no longer needed.
+    pub(super) fn operand_slot(&mut self, ty: Ty, at: &Token) -> Result<u8> {
         let parameters = self.parameters;
         let locals = &self.locals;
         match (self.spare_operands.iter())
