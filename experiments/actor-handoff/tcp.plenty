@@ -1,0 +1,38 @@
+import std.test
+import std.bytes
+from std.net import TcpStream, connect, listen, loopback_v4
+from std.ready import Interest, selector
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, seconds, monotonic_now
+
+def serve(accepted: TcpStream, deadline: &Deadline, cancel: &CancellationToken) -> bool:
+    mut stream = accepted
+    mut poller = selector(2).unwrap()
+    stream.watch(&mut poller, 42u64, Interest.Read).unwrap()
+    count = poller.wait(deadline, cancel).unwrap()
+    key = poller.event(0).unwrap().key
+    mut buffer = std.bytes.with_capacity(1).unwrap()
+    buffer.resize(1, 0u8).unwrap()
+    read = stream.read_before(&mut buffer, 0, 1, deadline, cancel).unwrap()
+    stream.write_all_before(&buffer[:read], deadline, cancel).unwrap()
+    stream.unwatch(&mut poller).unwrap()
+    stream.close().unwrap()
+    count == 1 and key == 42u64 and read == 1 and buffer[0] == 120u8
+
+def main() -> ():
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    mut listener = listen(&loopback_v4(0u16), 1).unwrap()
+    mut peer = connect(&listener.local_address().unwrap(), &deadline, &cancel).unwrap()
+    accepted = listener.accept_now().unwrap()
+    listener.close().unwrap()
+    with spawn(serve, accepted, &deadline, &cancel).unwrap() as task:
+        peer.write_all_before(&b"x", &deadline, &cancel).unwrap()
+        mut buffer = std.bytes.with_capacity(1).unwrap()
+        buffer.resize(1, 0u8).unwrap()
+        length = peer.read_before(&mut buffer, 0, 1, &deadline, &cancel).unwrap()
+        std.test.check(task.join(), "worker readiness and payload").unwrap()
+        std.test.check(length == 1 and buffer[0] == 120u8, "one echoed byte").unwrap()
+        eof = peer.read_before(&mut buffer, 0, 1, &deadline, &cancel).unwrap()
+        std.test.check(eof == 0, "peer EOF after worker close").unwrap()
+    print("worker selector, echo and peer EOF passed").unwrap()
