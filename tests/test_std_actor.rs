@@ -64,6 +64,10 @@ fn socket_waits_resume_through_helpers_and_release_suspended_state() {
             "writer suspended True\nstopped 2 failures 0 0 heaps 0\n",
         ),
         (
+            include_str!("fixtures/actor/socket_datagram.plenty"),
+            "datagram wait True\nreply 1 88 heaps 0\n",
+        ),
+        (
             include_str!("fixtures/actor/socket_wait_shutdown.plenty"),
             "extra descriptors 0 live 0\n",
         ),

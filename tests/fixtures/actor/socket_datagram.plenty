@@ -1,0 +1,43 @@
+import std.bytes
+from std.actor import Address, Context, Mail, heaps_live, stage_with_budget
+from std.net import UdpSocket, bind_udp, loopback_v4, resolve
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Echo:
+    socket: UdpSocket
+
+    pub def started(self: &mut Echo, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        cancel = CancellationToken()?
+        deadline = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+        mut data = std.bytes.with_capacity(1)?
+        data.resize(1, 0u8)?
+        packet = self.socket.receive_from(&mut data, 0, 1, &deadline, &cancel).unwrap()
+        # A hostname exercises the resolver helper's reply socket.
+        addresses = resolve("localhost", packet.source.port, &deadline, &cancel).unwrap()
+        if addresses[0].port == packet.source.port and packet.stored == 1:
+            self.socket.send_to(&data[:1], &packet.source, &deadline, &cancel).unwrap()
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Echo, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Echo], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    socket = bind_udp(&loopback_v4(0u16)).unwrap()
+    address = socket.local_address().unwrap()
+    mut client = bind_udp(&loopback_v4(0u16)).unwrap()
+    mut actors = stage_with_budget[Echo, i64, AllocError](1, 1, 1, 1000000000).unwrap()
+    id = actors.start(Echo(socket), 131072).unwrap()
+    print("datagram wait", actors.node(id).is_none() and actors.heap_used(id).is_some()).unwrap()
+    client.send_to(b"X", &address, &deadline, &cancel).unwrap()
+    actors.run(&deadline, &cancel).unwrap()
+    mut reply = std.bytes.with_capacity(1).unwrap()
+    reply.resize(1, 0u8).unwrap()
+    packet = client.receive_from(&mut reply, 0, 1, &deadline, &cancel).unwrap()
+    print("reply", packet.stored, reply[0], "heaps", heaps_live()).unwrap()
