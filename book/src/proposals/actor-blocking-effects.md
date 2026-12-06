@@ -1,104 +1,179 @@
 # Checking blocking operations in actor callbacks
 
-**Proposed.** A compile-time check would reject an actor callback that can
-synchronously wait for I/O, a timer, a lock or another task. Today a dependency
-called from an HTTP handler can start waiting inside a socket read and stall
-every connection on its stage. [Budget checkpoints](actor-budget-scheduling.md)
-share CPU time when Plenty code runs. A thread asleep in a syscall cannot
-reach a checkpoint.
+**Proposed.** Checking or building a program would reject an actor callback
+that can block its stage thread, even when the wait is inside a dependency.
+An HTTP handler waiting on a cache server stalls every connection on its stage.
+[Budget checkpoints](actor-budget-scheduling.md) share CPU time while Plenty
+code runs. A thread asleep in a syscall cannot reach a checkpoint.
 
 ## What the programmer sees
 
-Suppose an HTTP actor calls a package's cache client. The client hides a socket
-read behind two ordinary functions. The compiler could report the full path.
+Suppose an HTTP actor calls a package's cache client. At compile time the checker would report
+one call path through the package to the operation that may wait.
 
 ```text
 error: actor callback Web.receive may block its stage
   Web.receive → cache.fetch → transport.read_reply → std.net.TcpStream.read_before
+              → std.net.ready_for → std.ready.wait → __ready_wait
   read_before can wait for socket readiness until its deadline
-  use read_now and handle WouldBlock by returning to the stage
+  use read_now and return to the stage on WouldBlock
 ```
 
-Include the call sites, even across package boundaries. The same cache helper
-remains available to synchronous programs and eligible worker threads. A
-package upgrade that introduces the wait should produce this diagnostic when
-the application is checked again. Code that needs to keep the actor responsive
-can already register a watch and resume work on `Mail.Ready`. The
-[actor networking API](../design/stdlib/actor-net.md) also offers asynchronous
-DNS lookup and connection setup.
+Show package names and source locations so an application author can find the
+dependency call and its maintainer can find the wait. The same cache helper
+remains available to synchronous callers and eligible worker threads.
 
-## An independent effect
+## The may-block effect
 
-Track whether an operation *may block the calling thread*, independently of
-its [worker-thread effect](../design/facilities/03-concurrency/effects.md).
-Worker code can sleep and perform I/O. The existing shutdown analysis asks
-whether progress depends on another thread in the program, so it deliberately
-treats a timed sleep and standard-stream output differently from the proposed
-actor check. A sleep stalls a stage, and stdout can be a full pipe.
+Today the compiler's [native effect table](../design/facilities/03-concurrency/effects.md)
+classifies both sleep and reading a clock as `Clock`. Both are eligible on
+workers. Sleep waits for time to pass. Shutdown analysis asks whether
+progress can depend on another thread in the program, so it too can allow a
+timed sleep. Add a distinct may-block property to the primitive classification
+for the actor check. It covers intentional waits, including bounded ones.
+CPU cost, page faults and OS scheduling can also affect elapsed time.
 
-| Operation | Proposed actor check |
+| Operation reached from an actor callback | Compile-time decision |
 | --- | --- |
-| Pure computation, clock read, registering a socket watch | Accept |
-| One socket read, write or accept with a proven nonblocking handle | Accept, including a result of `WouldBlock` |
-| Blocking socket read, file I/O, synchronous DNS, database call that can wait, printing to stdout | Reject |
-| Sleep, potentially contended lock acquisition, join, waiting on a selector or future | Reject, including deadline-bounded waits |
+| Pure computation, reading a clock, registering a socket watch | Accept |
+| One read, write or accept on a proven nonblocking socket | Accept, including when it returns `WouldBlock` |
+| Blocking socket read, ordinary file I/O, synchronous DNS, database call that can wait, printing to stdout | Reject, even if a particular call completes immediately |
+| Sleep, potentially contended lock acquisition, join, waiting on a selector or future | Reject, including waits with a deadline |
 
-Classify native primitives explicitly. An operation's progress contract applies
-on every supported platform and error path. For example, `TcpStream.read_now`
-and `TcpStream.read` both call `FileStream.read`. The latter also waits and
-retries. A generic file read can block even after a readiness notification.
-Preserve the proof that a socket is in nonblocking mode through the immediate
-operation, or introduce a narrow primitive that enforces that guarantee.
-Apply the same proof to std and third-party wrappers. The proposed
-effect concerns intentional waits. CPU cost, page faults and OS scheduling
-still affect elapsed time.
+Classify native primitives by their contract on every supported platform,
+including cleanup and error paths. Today `TcpStream.read_now` and
+`TcpStream.read` both call `FileStream.read`. The first makes one attempt on
+a nonblocking socket. The second can wait and retry. A readiness notification
+can be stale, and an arbitrary file read can block. To distinguish these
+calls, carry evidence of the socket's nonblocking mode to the actual read, or
+introduce a narrow primitive that enforces that guarantee. Apply the same rule
+to standard library and third-party wrappers.
 
-## Reachability and trust
+## Socket reads inside an actor
 
-Start at the specialized actor entry points for `started`, `receive`, both
-forms of `spawn` (including reconstruction), and orderly destruction. Follow
-application code invoked by the stage synchronously, including HTTP factories,
-copy and drop hooks for queued mail, and error cleanup. The scheduler's own
-selector wait belongs outside these roots. Calling that same wait from a
-handler must still fail.
+Today an actor can call `TcpStream.read_now`. It processes any bytes returned.
+On `WouldBlock` it can register read interest with `ctx.watch`, return from the
+handler, and retry when `Mail.Ready` arrives. Other actors run while the socket
+is idle. The [actor networking API](../design/stdlib/actor-net.md) implements
+this pattern and also supports asynchronous DNS lookup and connection setup.
 
-Infer effects from Plenty bodies in the application and its dependencies.
-Reuse the compiler's reachable-body traversal and call-chain diagnostics.
-Follow specialized generic functions, recursive cycles, callbacks, generator
-resumption, and implicit cleanup. For an indirect call, check all possible
-executed targets. The existing closed-program callable analysis can
-conservatively include unrelated functions of the same signature. Prefer a
-known concrete target where available. If an erased call or native dependency
-has no verifiable target or contract, report *cannot establish nonblocking
-behavior* at that call and show the path from the actor.
+A socket read could also preserve its ordinary result contract by parking
+the calling handler on `WouldBlock`. The [retained stack](actor-budget-scheduling.md)
+already preserves local variables and the return point in a nested helper.
+A budget yield keeps the actor runnable. For I/O the stage would instead
+register the socket, park the activation until readiness, then resume the
+same call to retry the read. Stale readiness can yield `WouldBlock` again.
+Later mail must wait for that handler to finish. A readiness event that only
+enqueues mail for the parked actor would therefore never wake the read.
 
-An ordinary wrapper cannot assert away its callee's effects. For a foreign
-operation, propose a separately audited nonblocking guarantee in its
-[trusted declaration](../design/facilities/04-interop/trusted-declarations.md).
-The guarantee must cover cleanup and any synchronous callbacks. A callback
-target with unknown effects still prevents certification. An existing
-`@thread_safe` declaration certifies cross-thread use and supplies no evidence
-about waits. Any cached dependency summary must be compiler-produced and
-invalidated when the transitive implementation or trusted contracts change.
+Such an operation needs its own wake path, deadline and cancellation handling,
+and cleanup of the watch on completion, socket closure or stage shutdown.
+Parking requires a suspendable turn with no live borrow of shared stage state,
+held mutex or protected native callback. Inside those contexts a one-attempt
+read can still return `WouldBlock`. Ordinary disk I/O and opaque native calls
+can block before returning control to Plenty. They require a suitable async
+API or offload.
 
-The proposed [blocking-work pool](actor-blocking-work.md) illustrates a
-legitimate boundary. Check admission, copying, queue-full handling and cleanup
-on the actor thread. Check the submitted job under the worker's own rules.
-The actor returns to the stage without joining the job. Queuing work to a
-second actor on the same stage still subjects that actor to the check.
+An explicit actor socket read could require a suspendable turn at its call
+site. Giving ordinary `TcpStream.read` this behavior would also require the
+effect checker to distinguish its two paths, including inside a helper shared
+by actors and synchronous callers. The actor path would have to guarantee
+that it can only complete immediately or park safely. Falling back to a
+blocking read while holding a lock would stall the stage. The first release
+can enforce the rule using the existing explicit socket operations.
+
+## Which calls run on the stage?
+
+The compiler already records the specialized wrapper on actor `ThreadOp::Run`
+and `ThreadOp::Dispatch` operations. In a Plenty 0.9.9 probe, the typed
+`run_turn` body called the concrete actor's `started` and `receive` methods.
+Checking the actor accepted a reachable sleep and unmarked foreign call.
+Today the compiler rejects the proposed `@may_block` spelling as unknown.
+
+Start the proposed check at the wrappers for turns, both spawn paths
+(including reconstruction), and orderly destruction. Include HTTP factories,
+mail copy and drop hooks, and error cleanup wherever the stage synchronously
+executes application code. The scheduler may wait on its own selector between
+turns. Calling the same wait from a callback would be a compile error.
+
+The worker checker already walks typed bodies from each root, tracking visited
+functions and predecessors. In a cross-package probe, `plenty check --offline`
+accepted a worker using a path dependency. Adding `std.env.set_current_dir`
+inside the dependency's callback produced a path through its helper, method
+and specialized `std.error.map_error`. Removing the call restored a clean
+check without changing the application. Reuse this walk and path reporting
+with actor-specific execution edges for callbacks, generator resumption and
+cleanup. Taking a function's address or queuing it on a worker does not
+execute it on the stage. Worker transfer restrictions apply only to worker
+certification.
+
+A Plenty function may block if its own body can wait or if any callee can
+wait on its behalf. This is the sense in which effects bubble up. Ordinary
+helpers need no annotation. The existing worker walk discovers such paths
+on demand. Apply the same rule to application, standard library and imported package bodies,
+including generic instances. Follow one predecessor path to explain the error.
+Rechecking after a dependency edit must pick up any new wait. For a prebuilt
+Plenty library, emit the inferred marker for affected exports and include it
+in the [interface fingerprint](../design/facilities/04-interop/contracts.md#compatibility-fingerprints).
+Any cached summary must track changes to transitive bodies and declarations.
+
+For an indirect Plenty call, use a known target where possible and otherwise
+consider all possible targets. The existing closed-program callable analysis
+can include unrelated functions of the same signature. Label such a candidate
+as a possible target in the diagnostic. If a Plenty dispatch has no known
+target set, reject that call with a distinct error explaining the missing
+target information and showing the path from the actor.
+
+The proposed [blocking-work pool](actor-blocking-work.md) illustrates the
+execution boundary. Check admission, copying, queue-full handling and cleanup
+on the actor thread. The submitted job runs under the worker's own rules.
+Queuing work to another actor on the same stage still subjects that actor to
+the check.
+
+## Trusted foreign declarations
+
+A binding author would mark a `.plentyi` `extern def` with `@may_block` when
+the native call can wait. For example, a thread-safe device library might
+expose its synchronous wait as follows.
+
+```text
+@thread_safe
+@may_block
+extern def wait_for_event(handle: i32) -> i32 = "device_wait_for_event"
+```
+
+A marked call contributes the same effect as a blocking builtin. An unmarked
+foreign declaration contributes no blocking effect and needs no nonblocking
+annotation. The binding author is responsible for native code, including its
+synchronous callbacks, cleanup and every permitted target of an indirect
+native address. Omitting the marker on a blocking call can hide a stage stall. Ordinary Plenty wrappers in a trusted
+module still get their effect from their bodies. The existing
+[`@thread_safe` rules](../design/facilities/04-interop/trusted-declarations.md#worker-threads)
+still require `@thread_safe` for direct foreign calls on workers and forbid
+indirect native calls there. A thread-safe native call may block.
+Carry the marker from the parsed `foreign::Declaration` into `Op::ForeignCall`
+alongside the worker annotation. Check that declarations of the same
+C symbol agree on each annotation.
 
 ## Adoption and acceptance
 
-Introduce an opt-in diagnostic first. Exercise the shipped actor TCP, TLS and
-HTTP stack, including native dependencies and cleanup paths. Migrate examples
-that print from handlers to report observations outside the stage. Enable a
-compile error by default once these paths are accounted for. The checker can
-ship independently of a general blocking-work pool.
+Enforce the rule from the first release as an ordinary compile error. Default
+check and build commands must reject the same offending program, and the
+editor should report the same source location and call path. This gives tools
+and packages one policy. The checker can ship independently of the blocking-work pool.
 
-Test an across-package call through a generic helper, a recursive call chain,
-a blocking callback, a destructor on an error path, and an opaque foreign
-call. Include a dependency edit that turns a previously accepted helper into a
-blocking one. Acceptance cases should include the real actor HTTP/TLS stack,
-a stale readiness notification followed by `WouldBlock`, and an application
-that uses a blocking helper exclusively outside actor execution. B85 and B22
-track the actor and compiler scope in the [backlog](../backlog.md).
+- Check one cross-package generic wrapper before and after a dependency edit
+  introduces a wait. Verify a useful witness through recursion, a callback and
+  an error-path destructor. The same helper should compile when used only
+  outside actor execution.
+- Check marked and unmarked foreign declarations, inconsistent declarations
+  of one symbol, indirect native addresses and an export in a prebuilt library.
+  Exercise an unresolved Plenty dispatch and an unrelated callable of the same
+  signature to verify how conservative rejections are explained.
+- Check blocking reads and deadline waits alongside one-attempt actor I/O.
+  Run the shipped actor TCP, TLS and HTTP paths under default enforcement.
+  Verify peer progress while a socket is idle and a retry returning
+  `WouldBlock` after stale readiness. Move blocking output in repository
+  examples and test handlers outside the stage as part of the implementation.
+
+B85 and B22 track the actor and compiler scope in the [backlog](../backlog.md).
