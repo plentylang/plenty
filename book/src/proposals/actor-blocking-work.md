@@ -117,5 +117,7 @@ Use byte payloads initially to avoid promising safe deep transfer of arbitrary
 actor-owned values. A named function avoids storing actor captures in a job.
 The compiler can reuse existing worker-effect checks, but must add an explicit
 actor-to-worker boundary rather than exempting ordinary `spawn` from its guard.
+The proposed [actor blocking-effect check](actor-blocking-effects.md) would verify
+the admission path and diagnose accidental waits in callbacks.
 Full typed requests, streaming results and retained worker resources require
 separate contracts. This proposal does not introduce async/await.
