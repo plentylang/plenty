@@ -110,6 +110,19 @@ referent. The call runs first, as in `r = f(&mut xs); *r = value`, so its loan
 is live through the right-hand side: `*f(&mut xs) = xs[1]` is a conflicting
 borrow. Read the value into a local first.
 
+A returned `&mut T` can receive a mutating method call directly. The receiver
+expression runs once, before the method arguments. For example, a set stored
+in a [dictionary entry](../../facilities/01-builtins/dictionaries.md#lookup-and-removal)
+can receive `add` immediately after `get_or_insert(...)?` returns the entry
+reference.
+
+Class methods follow the usual [receiver reservation rule](02-borrowing.md#exclusive-method-receivers).
+A shared read can compute a scalar argument before the method starts, as in
+`lend(&mut counter).set(counter.value)`. Mutating the same place during
+argument evaluation conflicts with the reservation. A shared-reference
+argument into that place also conflicts because the borrow is still live
+when exclusive access begins.
+
 ```plenty
 def head(xs: &mut [i64]) -> &mut i64:
     &mut xs[0]

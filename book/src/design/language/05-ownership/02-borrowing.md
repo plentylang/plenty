@@ -113,6 +113,8 @@ owned list or buffer the same way. An `&mut T` parameter requires
 borrow their receivers according to their declared `self` parameter. Generic
 calls and callbacks follow the same signature-based rules.
 
+## Exclusive method receivers
+
 A class method with an exclusive receiver reserves its place before evaluating
 arguments, then activates exclusive access just before entering the method.
 The receiver and arguments still evaluate once, left to right. During argument

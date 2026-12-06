@@ -1897,8 +1897,95 @@ impl Lower<'_> {
             self.names.remove(&root);
             return result;
         }
-        let observed = self.observe(base, ops)?;
+        let observed = self.observe_method_receiver(base, ops)?;
+        if matches!(observed.0, Ty::Ref(_, true)) {
+            return self.returned_receiver_method(base, name, Some(types), args, observed.0, ops);
+        }
         self.temporary_class_method(base, name, Some(types), args, observed, ops)
+    }
+
+    /// Builtin method names can also name inherent methods. Resolve that case
+    /// after evaluating a contextual receiver (e.g. `Nothing.unwrap_or(...)`).
+    pub(super) fn computed_inherent_method(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        actual: &Ty,
+        ops: &mut Vec<Op>,
+    ) -> Option<Result<Type>> {
+        let receiver = unbox(actual.clone().referent_or_self());
+        if !inherent_receiver(&receiver)
+            || (name == "drop_job" && crate::sum::job_free(&receiver).is_some())
+        {
+            return None;
+        }
+        if matches!(actual, Ty::Ref(_, true)) {
+            return Some(self.returned_receiver_method(
+                base,
+                name,
+                None,
+                args,
+                actual.clone(),
+                ops,
+            ));
+        }
+        if matches!(actual, Ty::Ref(_, false)) {
+            return None;
+        }
+        self.unbox_to(actual.clone(), &receiver, ops);
+        Some(self.temporary_class_method(base, name, None, args, (receiver, vec![]), ops))
+    }
+
+    /// Keep a computed exclusive reference and its original loan together while
+    /// checking the call, just as for a source-level reference binding. A method
+    /// that lends from the receiver can then forward that provenance to its caller.
+    pub(super) fn returned_receiver_method(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        types: Option<&[TypeRef]>,
+        args: &[Expr],
+        reference: Ty,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let origin = self.reference_origin(base, ops)?;
+        let reference = self.unbox_reference(reference, ops);
+        let class_receiver = matches!(&reference, Ty::Ref(inner, _) if inherent_receiver(inner));
+        let slot = self.operand_slot(reference.clone(), &base.at)?;
+        ops.push(Op::StoreLocal(slot));
+        let binding = format!("__plenty_receiver_{slot}");
+        // This is a temporary handle to the original loan, not a new source
+        // binding. A result lending from the receiver inherits that loan.
+        self.reference_locals.insert(slot, origin);
+        self.names.insert(
+            binding.clone(),
+            Local {
+                slot,
+                ty: reference,
+                mutable: false,
+            },
+        );
+        let mut receiver = Expr {
+            at: base.at.clone(),
+            kind: Expression::Name(binding.clone()),
+        };
+        if class_receiver {
+            // Dispatch on the referent place: borrowed self reborrows it,
+            // while owned self copies it only when its type permits a copy.
+            receiver = Expr {
+                at: base.at.clone(),
+                kind: Expression::Unary("*".into(), Box::new(receiver)),
+            };
+        }
+        let result = match types {
+            Some(types) => self.generic_method(&receiver, name, types, args, ops),
+            None => self.method(&receiver, name, args, ops),
+        };
+        self.names.remove(&binding);
+        self.reference_locals.remove(&slot);
+        self.spare_operands.push(slot);
+        result
     }
 
     pub(super) fn temporary_class_method(

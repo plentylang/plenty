@@ -160,8 +160,7 @@ def main() -> Result[(), AllocError | DictInitError[AllocError] | IoError | Over
         *counts.get_or_insert(word, 0)? += 1
     mut lengths: dict[i64, list[str]] = {}?
     for word in counts.keys():
-        group = lengths.get_or_insert_with(len(*word), empty_group)?
-        group.append(*word)?
+        lengths.get_or_insert_with(len(*word), empty_group)?.append(*word)?
     print(counts, lengths)?
     Ok(())
 ```

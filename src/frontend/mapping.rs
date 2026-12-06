@@ -28,19 +28,11 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let start = self.locals.len();
         let actual = self.expr(base, ops)?;
-        if let Some(actual) = &actual {
-            let receiver = classes::unbox(actual.clone());
-            if classes::inherent_receiver(&receiver) {
-                self.unbox_to(actual.clone(), &receiver, ops);
-                return self.temporary_class_method(
-                    base,
-                    "map_error",
-                    None,
-                    args,
-                    (receiver, vec![]),
-                    ops,
-                );
-            }
+        if let Some(actual) = &actual
+            && let Some(result) =
+                self.computed_inherent_method(base, "map_error", args, actual, ops)
+        {
+            return result;
         }
         let error = match &actual {
             Some(Ty::Enum(t)) if t.is_result() => t.get().variants[1].fields[0].clone(),
