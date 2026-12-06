@@ -251,14 +251,15 @@ impl Symbols {
 
     /// Guard entry/exit and the generator-next trampoline do not invoke
     /// code while holding shared native state. The latter resumes only the
-    /// current generator (see `Lowerer::lower_next`).
+    /// current generator (see `Lowerer::lower_next`). Single-descriptor waits
+    /// also explicitly support switching with only actor-owned loans live.
     pub(super) fn actor_safe_native_call(&self, func: &ir::Function, callee: ir::FuncRef) -> bool {
         let ir::ExternalName::User(name) = func.dfg.ext_funcs[callee].name else {
             return false;
         };
         let name = &func.params.user_named_funcs()[name];
         name.namespace == REQUESTED
-            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
+            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_op_390" | "plenty_op_419" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
     }
 
     /// Import the native library function `name`.

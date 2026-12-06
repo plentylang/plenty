@@ -1,0 +1,98 @@
+# The one-slot mailbox fills while started is parked. Its message can
+# run only after the nested byte helper returns the byte from the peer.
+import std.bytes
+from std.actor import Address, Context, Mail, heaps_live, stage
+from std.io import StreamError
+from std.net import NetError, TcpStream, connect, listen, loopback_v4
+from std.ready import Interest, WaitError
+from std.sync import CancellationToken, LockError, Mutex
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+def byte(stream: &mut TcpStream) -> u8:
+    mut data = std.bytes.with_capacity(1).unwrap()
+    data.resize(1, 0u8).unwrap()
+    if stream.read(&mut data, 0, 1).unwrap() == 0:
+        return 0u8
+    data[0]
+
+def protected_read(stream: &mut TcpStream) -> Result[u8, LockError]:
+    guard = Mutex(0)
+    mut data = std.bytes.with_capacity(1).unwrap()
+    data.resize(1, 0u8).unwrap()
+    with guard.lock_now()? as _held:
+        match stream.read(&mut data, 0, 1):
+            case Err(StreamError.Io(IoError.Unsupported)):
+                return Ok(2u8)
+            case _:
+                pass
+    Ok(0u8)
+
+pub class Reader:
+    stream: TcpStream
+    mode: i64
+    read: u8
+
+    pub def started(self: &mut Reader, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.mode == 1 or self.mode == 3:
+            token = CancellationToken()?
+            if self.mode == 3:
+                token.cancel()
+            deadline = deadline_after(&monotonic_now(), &milliseconds(20)).unwrap()
+            mut data = std.bytes.with_capacity(1)?
+            data.resize(1, 0u8)?
+            match self.stream.read_before(&mut data, 0, 1, &deadline, &token):
+                case Err(NetError.TimedOut):
+                    self.read = 1u8
+                case Err(NetError.Cancelled):
+                    self.read = 3u8
+                case _:
+                    pass
+        elif self.mode == 2:
+            self.read = protected_read(&mut self.stream).unwrap()
+        else:
+            # Both a public registration and a private read wait on this fd.
+            ctx.watch(&self.stream, Interest.Read).unwrap()
+            self.read = byte(&mut self.stream)
+        Ok(())
+
+    pub def receive(self: &mut Reader, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(_):
+                self.stream.write(&[self.read]?).unwrap()
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Reader], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    token = CancellationToken().unwrap()
+    long = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+    listener = listen(&loopback_v4(0u16), 2).unwrap()
+    address = listener.local_address().unwrap()
+    mut actors = stage[Reader, i64, AllocError](2, 1, 1).unwrap()
+    for mode in range(4):
+        mut peer = connect(&address, &long, &token).unwrap()
+        socket = listener.accept(&long, &token).unwrap()
+        id = actors.start(Reader(socket, mode, 0u8), 131072).unwrap()
+        actors.send(id, 1).unwrap()
+        if mode == 0:
+            short = deadline_after(&monotonic_now(), &milliseconds(10)).unwrap()
+            match actors.run(&short, &token):
+                case Err(WaitError.TimedOut):
+                    print("parked", actors.node(id).is_none()).unwrap()
+                case _:
+                    print("unexpected run outcome").unwrap()
+            cancelled = CancellationToken().unwrap()
+            cancelled.cancel()
+            match actors.run(&long, &cancelled):
+                case Err(WaitError.Cancelled):
+                    print("cancelled run", actors.node(id).is_none()).unwrap()
+                case _:
+                    print("unexpected run outcome").unwrap()
+            peer.write(b"a").unwrap()
+        actors.run(&long, &token).unwrap()
+        print("reply", byte(&mut peer)).unwrap()
+    print("live", heaps_live()).unwrap()

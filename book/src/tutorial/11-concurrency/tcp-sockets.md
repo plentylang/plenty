@@ -1,9 +1,7 @@
 # Serve a TCP connection
 
-[`std.net`](../../design/stdlib/net.md) opens TCP and UDP sockets. Every call
-that waits for the network takes a deadline and a cancellation token, the same
-as the [bounded I/O waits](bounded-io.md), so a worker serving a connection
-cannot hang forever.
+[`std.net`](../../design/stdlib/net.md) opens TCP and UDP sockets. Use its deadline and cancellation token to bound how long a worker
+waits for a connection or a transfer. See [bounded I/O waits](bounded-io.md).
 
 ```plenty
 import std.bytes
@@ -64,7 +62,8 @@ the listener is closed, nothing listens on the port, so the last attempt is
 `NetError.Refused`: an error value to handle, not a crash.
 
 `read_before` makes one read, which may return fewer bytes than were sent; a
-real client loops until it has what it needs.
+real client loops until it has what it needs. The same calls work from an
+actor. See [Share a socket helper with an actor](actor-socket-helpers.md).
 
 ## Wait on many connections
 

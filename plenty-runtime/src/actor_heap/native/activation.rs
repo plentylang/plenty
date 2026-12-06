@@ -42,6 +42,9 @@ struct Activation {
     context: libc::ucontext_t,
     state: MaybeUninit<ThreadState>,
     scheduler: *mut Dispatch,
+    selector: i32,
+    key: u64,
+    wait: Option<super::socket_wait::SocketWait>,
     budget: i64,
     remaining: i64,
     parked: bool,
@@ -90,7 +93,13 @@ fn inline_storage(actor: *mut Activation) -> *mut u8 {
         .wrapping_add(size_of::<Activation>().next_multiple_of(16))
 }
 
-pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize, budget: i64) -> bool {
+pub(in crate::actor_heap) fn admit(
+    heap: i64,
+    frame_bytes: usize,
+    budget: i64,
+    selector: i32,
+    key: u64,
+) -> bool {
     if budget <= 0 || !(1..=SLOT_BYTES).contains(&frame_bytes) {
         return false;
     }
@@ -131,6 +140,9 @@ pub(in crate::actor_heap) fn admit(heap: i64, frame_bytes: usize, budget: i64) -
         (*actor).header_bytes = header;
         (*actor).frame_bytes = frame_bytes;
         (*actor).budget = budget;
+        (*actor).selector = selector;
+        (*actor).key = key;
+        (&raw mut (*actor).wait).write(None);
         *slot = actor.cast();
     }
     true
@@ -163,6 +175,7 @@ pub(super) unsafe fn release(base: *mut libc::c_void) {
     // stack. No released record can be entered again.
     unsafe {
         let actor = base.cast::<Activation>();
+        ptr::drop_in_place(&raw mut (*actor).wait);
         libc::munmap(base, mapping_bytes((*actor).header_bytes));
     }
 }
@@ -277,18 +290,56 @@ pub extern "C" fn plenty_actor_checkpoint() {
             (*actor).remaining -= 1;
             return;
         }
-        if STAGE.with(|slot| slot.get().borrowed)
-            || NATIVE_DEPTH.with(Cell::get) != 0
-            || !ARENA.with(Cell::get).is_null()
-            || !ARENA_RESUME.with(Cell::get).is_null()
-            || crate::memory::dropping()
-            || crate::allocator::callback_active()
-            || CURRENT.with(Cell::get) != (*actor).heap as usize + 1
-        {
+        if !can_park(actor) {
             return;
         }
         (*actor).parked = true;
         (*actor).status = YIELDED;
         to_scheduler(actor);
     }
+}
+
+fn can_park(actor: *mut Activation) -> bool {
+    !(STAGE.with(|slot| slot.get().borrowed)
+        || NATIVE_DEPTH.with(Cell::get) != 0
+        || !ARENA.with(Cell::get).is_null()
+        || !ARENA_RESUME.with(Cell::get).is_null()
+        || crate::memory::dropping()
+        || crate::allocator::callback_active()
+        || CURRENT.with(Cell::get) != unsafe { (*actor).heap } as usize + 1)
+}
+
+pub(super) fn waiting(heap: i64) -> bool {
+    let actor = record(heap);
+    !actor.is_null() && unsafe { (*actor).wait.is_some() }
+}
+
+pub(in crate::actor_heap) fn park_io(
+    fd: i32,
+    flags: i16,
+    cancel: i32,
+    nanos: u64,
+) -> Result<(), crate::text_io::Error> {
+    let actor = ACTIVE.with(Cell::get);
+    if actor.is_null() || !can_park(actor) {
+        return Err(crate::text_io::Kind::Unsupported.into());
+    }
+    // SAFETY: only the owner thread accesses the record, which stays pinned.
+    // The activation owns the registration even when shutdown abandons the
+    // stack and its locals. No borrow of scheduler state survives the switch.
+    unsafe {
+        (*actor).wait = Some(super::socket_wait::SocketWait::arm(
+            (*actor).selector,
+            (*actor).key,
+            fd,
+            flags,
+            cancel,
+            nanos,
+        )?);
+        (*actor).parked = true;
+        (*actor).status = YIELDED;
+        to_scheduler(actor);
+        (*actor).wait = None;
+    }
+    Ok(())
 }

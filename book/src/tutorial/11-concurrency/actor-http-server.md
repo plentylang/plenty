@@ -7,10 +7,10 @@ states which deployment checks have passed.
 
 Start with a complete, bounded request handler. This endpoint counts requests
 on one connection. The ordinary HTTP client runs on a separate native thread;
-the compiler rejects blocking client operations reached from the actor's
-handler or factory. This also applies when a dependency makes the call.
-For a socket on the actor stage, use the [actor networking API](../../design/stdlib/actor-net.md#reading)
-to resume on readiness.
+this lets the client send requests while the server runs. An actor handler
+can [call socket helpers](actor-socket-helpers.md) directly. File access and
+other operations that can block the stage are checked through dependencies
+as well as the handler itself.
 
 ```plenty
 import std.actor.http.server

@@ -57,6 +57,7 @@ const COUNTER_SCOPE: i64 = 9;
 const PARKED: i64 = 10;
 const END_ACCESS: i64 = 11;
 const STACK_RESERVED: i64 = 12;
+const IO_WAITING: i64 = 13;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
 /// `std.actor.TrapKind` lists the variants in this order from 1.
@@ -85,8 +86,8 @@ pub(crate) use native::Router;
 #[cfg(feature = "allocation-checks")]
 pub(crate) use native::in_heap;
 pub(crate) use native::{
-    Arena, allocator_registration_allowed, foreign, outside, running, track_file, untrack_file,
-    within,
+    Arena, allocator_registration_allowed, foreign, outside, running, track_file, track_token,
+    untrack_file, untrack_token, within,
 };
 
 /// A provider callback may hold a mutex and partially moved owned state.
@@ -131,9 +132,10 @@ mod native {
     const MIN_SHIFT: u32 = 4;
     /// Power-of-two size classes 16 B ..= SLOT_BYTES.
     const CLASSES: usize = (SLOT_BYTES.trailing_zeros() - MIN_SHIFT + 1) as usize;
-    /// Open file owners allocated inside actor heaps. An owner opened while
-    /// the registry is full is not closed when its heap is discarded.
-    const MAX_FILES: usize = 4096;
+    /// File owners and cancellation wake descriptors inside actor heaps.
+    /// At capacity, tokens fall back to bounded waits and files retain the
+    /// existing contained-trap cleanup limit.
+    const MAX_DESCRIPTORS: usize = 4096;
 
     const PROT_NONE: i32 = 0;
     const PROT_READ_WRITE: i32 = 3;
@@ -179,9 +181,26 @@ mod native {
         free: [std::ptr::null_mut(); CLASSES],
     };
 
+    #[derive(Copy, Clone)]
+    enum DescriptorOwner {
+        Empty,
+        File(*mut crate::files::File),
+        Token(*mut crate::control::Token),
+    }
+
+    impl DescriptorOwner {
+        fn pointer(self) -> *mut u8 {
+            match self {
+                Self::Empty => std::ptr::null_mut(),
+                Self::File(file) => file.cast(),
+                Self::Token(token) => token.cast(),
+            }
+        }
+    }
+
     struct Table {
         heaps: [Heap; MAX_HEAPS],
-        files: [*mut crate::files::File; MAX_FILES],
+        descriptors: [DescriptorOwner; MAX_DESCRIPTORS],
     }
 
     struct Shared(UnsafeCell<Table>);
@@ -192,7 +211,7 @@ mod native {
 
     static TABLE: Shared = Shared(UnsafeCell::new(Table {
         heaps: [EMPTY_HEAP; MAX_HEAPS],
-        files: [std::ptr::null_mut(); MAX_FILES],
+        descriptors: [DescriptorOwner::Empty; MAX_DESCRIPTORS],
     }));
     /// Start of the reserved range, or null before the first heap exists.
     static BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
@@ -825,29 +844,50 @@ mod native {
 
     // -------------------------------------------------------------- files
 
-    /// Records a file owner allocated inside an actor heap, so discarding the
-    /// heap closes its descriptor. Owners outside every heap are not recorded.
-    pub(crate) fn track_file(file: *mut crate::files::File) {
-        if owner(file.cast()).is_none() {
+    /// Owners outside the actor heap run their own destructors. Within a heap
+    /// the bounded cleanup table closes live descriptors on contained discard.
+    fn track_descriptor(resource: DescriptorOwner) -> bool {
+        if owner(resource.pointer()).is_none() {
+            return true;
+        }
+        check_owner();
+        let descriptors = unsafe { &mut (*table()).descriptors };
+        let Some(slot) = descriptors
+            .iter_mut()
+            .find(|entry| matches!(entry, DescriptorOwner::Empty))
+        else {
+            return false;
+        };
+        *slot = resource;
+        true
+    }
+
+    fn untrack_descriptor(pointer: *mut u8) {
+        if owner(pointer).is_none() {
             return;
         }
-        // SAFETY: owning thread; see the module comment.
-        let files = unsafe { &mut (*table()).files };
-        if let Some(entry) = files.iter_mut().find(|entry| entry.is_null()) {
-            *entry = file;
+        check_owner();
+        let descriptors = unsafe { &mut (*table()).descriptors };
+        if let Some(slot) = descriptors
+            .iter_mut()
+            .find(|entry| entry.pointer() == pointer)
+        {
+            *slot = DescriptorOwner::Empty;
         }
     }
 
-    /// Forgets a file owner whose descriptor is closed or being dropped.
+    pub(crate) fn track_file(file: *mut crate::files::File) {
+        track_descriptor(DescriptorOwner::File(file));
+    }
     pub(crate) fn untrack_file(file: *mut crate::files::File) {
-        if owner(file.cast()).is_none() {
-            return;
-        }
-        // SAFETY: owning thread; see the module comment.
-        let files = unsafe { &mut (*table()).files };
-        if let Some(entry) = files.iter_mut().find(|entry| **entry == file) {
-            *entry = std::ptr::null_mut();
-        }
+        untrack_descriptor(file.cast());
+    }
+
+    pub(crate) fn track_token(token: *mut crate::control::Token) -> bool {
+        track_descriptor(DescriptorOwner::Token(token))
+    }
+    pub(crate) fn untrack_token(token: *mut crate::control::Token) {
+        untrack_descriptor(token.cast());
     }
 
     // -------------------------------------------------------------- traps
@@ -1124,12 +1164,15 @@ mod native {
         let mut closed = 0;
         // SAFETY: owning thread; tracked owners in this slot are still mapped.
         unsafe {
-            for entry in (*table()).files.iter_mut() {
-                if !entry.is_null() && owner(entry.cast()) == Some(index) {
-                    if crate::files::abandon(*entry) {
-                        closed += 1;
-                    }
-                    *entry = std::ptr::null_mut();
+            for entry in (*table()).descriptors.iter_mut() {
+                if !matches!(entry, DescriptorOwner::Empty) && owner(entry.pointer()) == Some(index)
+                {
+                    closed += i64::from(match *entry {
+                        DescriptorOwner::File(file) => crate::files::abandon(file),
+                        DescriptorOwner::Token(token) => crate::control::abandon_wake(token),
+                        DescriptorOwner::Empty => false,
+                    });
+                    *entry = DescriptorOwner::Empty;
                 }
             }
             let heap = &mut (*table()).heaps[index];
@@ -1179,8 +1222,10 @@ mod native {
             STACK_RESERVED => 0,
             #[cfg(target_env = "gnu")]
             PARKED => i64::from(activation::parked(argument)),
+            #[cfg(target_env = "gnu")]
+            IO_WAITING => i64::from(activation::waiting(argument)),
             #[cfg(not(target_env = "gnu"))]
-            PARKED => 0,
+            PARKED | IO_WAITING => 0,
             PREPARE => prepare(),
             DISCARD => discard(argument),
             USED => live(argument).map_or(-1, |index| heaps()[index].used as i64),
@@ -1253,6 +1298,8 @@ mod native {
 
     #[cfg(target_env = "gnu")]
     pub(super) mod activation;
+    #[cfg(target_env = "gnu")]
+    mod socket_wait;
 
     // Isolated scheduling experiment; never linked into compiled programs.
     #[cfg(all(test, target_arch = "x86_64", target_env = "gnu"))]
@@ -1480,6 +1527,10 @@ mod native {
 
     pub(crate) fn track_file(_: *mut crate::files::File) {}
     pub(crate) fn untrack_file(_: *mut crate::files::File) {}
+    pub(crate) fn track_token(_: *mut crate::control::Token) -> bool {
+        true
+    }
+    pub(crate) fn untrack_token(_: *mut crate::control::Token) {}
     pub(crate) fn running() -> bool {
         false
     }
@@ -1498,10 +1549,35 @@ mod native {
         match op {
             CREATE | PREPARE => UNSUPPORTED,
             USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND | STACK_RESERVED => 0,
-            PARKED => 0,
+            PARKED | IO_WAITING => 0,
             DISCARD | USED | SWITCH => -1,
             _ => -1,
         }
+    }
+}
+
+/// Called after an actor's immediate readiness probe found nothing. An
+/// unretained hook or a target without stacks must never enter a blocking poll.
+#[cfg(target_os = "linux")]
+pub(crate) fn park_io(
+    _fd: i32,
+    _flags: i16,
+    _cancel: i32,
+    _nanos: u64,
+) -> Result<(), crate::text_io::Error> {
+    #[cfg(all(
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    {
+        native::activation::park_io(_fd, _flags, _cancel, _nanos)
+    }
+    #[cfg(not(all(
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    {
+        Err(crate::text_io::Kind::Unsupported.into())
     }
 }
 
@@ -1603,10 +1679,12 @@ pub extern "C" fn plenty_actor_checkpoint() {}
 
 /// Admit all storage before the stage publishes an actor address.
 #[unsafe(no_mangle)]
-pub extern "C" fn plenty_actor_admit_with_budget(
+pub extern "C" fn plenty_actor_admit_with_selector(
     limit: i64,
     _frame_bytes: usize,
     _budget: i64,
+    _selector: i64,
+    _key: i64,
 ) -> i64 {
     let heap = native::operate(CREATE, limit);
     #[cfg(all(
@@ -1614,7 +1692,9 @@ pub extern "C" fn plenty_actor_admit_with_budget(
         target_env = "gnu",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    if heap >= 0 && !native::activation::admit(heap, _frame_bytes, _budget) {
+    if heap >= 0
+        && !native::activation::admit(heap, _frame_bytes, _budget, _selector as i32, _key as u64)
+    {
         native::operate(DISCARD, heap);
         return native::RESERVE_FAILED;
     }

@@ -311,59 +311,75 @@ pub(crate) unsafe fn wait_ready(
     interest: u8,
     timeout: u64,
 ) -> Result<u128, Error> {
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-    #[repr(C)]
-    struct Timespec {
-        seconds: i64,
-        nanoseconds: i64,
-    }
-    unsafe extern "C" {
-        fn ppoll(
-            fds: *mut PollFd,
-            count: u64,
-            timeout: *const Timespec,
-            mask: *const std::ffi::c_void,
-        ) -> i32;
-    }
-    const IN: i16 = 0x1;
-    const OUT: i16 = 0x4;
-    const ERR: i16 = 0x8;
-    const HUP: i16 = 0x10;
-    const INVALID: i16 = 0x20;
     if interest == 0 || interest > 3 {
         return Err(Kind::InvalidInput.into());
     }
-    // SAFETY: the caller holds a live shared loan; only the number is used.
+    // SAFETY: the caller holds a live shared loan of the file.
     let fd = unsafe { descriptor(pointer)? };
-    let mut entry = PollFd {
-        fd,
-        events: if interest & 1 != 0 { IN } else { 0 } | if interest & 2 != 0 { OUT } else { 0 },
-        revents: 0,
-    };
-    let span = Timespec {
-        seconds: (timeout / 1_000_000_000) as i64,
-        nanoseconds: (timeout % 1_000_000_000) as i64,
-    };
-    // SAFETY: one initialized entry and a valid relative timeout; a null mask
-    // leaves the thread's signal mask unchanged.
-    if unsafe { ppoll(&mut entry, 1, &span, std::ptr::null()) } < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    if entry.revents & INVALID != 0 {
-        return Err(Kind::Closed.into());
-    }
-    let mut ready = 0;
-    for (flag, bit) in [(IN, 1), (OUT, 2), (HUP, 4), (ERR, 8)] {
-        if entry.revents & flag != 0 {
-            ready |= bit;
+    let flags = if interest & 1 != 0 { libc::POLLIN } else { 0 }
+        | if interest & 2 != 0 { libc::POLLOUT } else { 0 };
+    Ok(readiness_bits(poll_descriptor(fd, flags, -1, timeout)?))
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) fn readiness_bits(events: i16) -> u128 {
+    [
+        (libc::POLLIN, 1),
+        (libc::POLLOUT, 2),
+        (libc::POLLHUP, 4),
+        (libc::POLLERR, 8),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| events & flag != 0)
+    .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// The caller keeps both descriptors open (a negative wake fd is ignored).
+/// A ready token or elapsed timeout returns zero unless the I/O is also ready.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) fn poll_descriptor(
+    fd: i32,
+    events: i16,
+    wake_fd: i32,
+    timeout: u64,
+) -> Result<i16, Error> {
+    let probe = |nanos: u64| -> Result<(i16, bool), Error> {
+        let mut entries = [
+            libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let span = libc::timespec {
+            tv_sec: (nanos / 1_000_000_000) as _,
+            tv_nsec: (nanos % 1_000_000_000) as _,
+        };
+        // SAFETY: ppoll borrows the initialized entries only for this call.
+        if unsafe { libc::ppoll(entries.as_mut_ptr(), 2, &span, std::ptr::null()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
         }
+        if entries[0].revents & libc::POLLNVAL != 0 {
+            return Err(Kind::Closed.into());
+        }
+        Ok((entries[0].revents, entries[1].revents != 0))
+    };
+    if timeout != 0 && crate::actor_heap::running() {
+        let (ready, cancelled) = probe(0)?;
+        if ready != 0 || cancelled {
+            return Ok(ready);
+        }
+        crate::actor_heap::park_io(fd, events, wake_fd, timeout)?;
+        // Readiness can change while another actor runs. The Plenty caller
+        // retries against its original deadline and cancellation token.
+        return Ok(probe(0)?.0);
     }
-    Ok(ready)
+    Ok(probe(timeout)?.0)
 }
 
 #[cfg(all(target_os = "macos", target_pointer_width = "64"))]

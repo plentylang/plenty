@@ -853,8 +853,13 @@ the experiment that preceded compiler and stage integration.
 
 The compiler rejects synchronous waits reached from [actor callbacks](../design/stdlib/actor.md#blocking-effects),
 including calls through Plenty dependencies and foreign calls declared
-`@may_block`. Socket actors use one-attempt operations and readiness
-notifications. Opaque native code relies on the binding author's declaration.
+`@may_block`. Opaque native code relies on the binding author's declaration.
+
+[Socket waits](../design/stdlib/actor.md#waiting-for-socket-io) can now suspend
+`started` and `receive` inside a shared helper. The stage can run peers until
+readiness, cancellation or a deadline wakes the call. TCP, UDP and DNS keep
+their ordinary result types. Single-attempt operations and readiness messages
+remain available when the same actor must continue receiving other mail.
 
 Remaining stages stay **B85** in the [backlog](../backlog.md).
 

@@ -21,6 +21,8 @@ const op_counter_scope: i64 = 9
 const op_parked: i64 = 10
 const op_end_access: i64 = 11
 const op_stack_reserved: i64 = 12
+const op_io_waiting: i64 = 13
+const io_event: u64 = 1u64 << 63u64
 # `op_switch` argument and result naming the process allocator.
 const system: i64 = -1
 # `op_create` result on targets without actor heaps.
@@ -310,6 +312,7 @@ class Mailbox[M, E]:
     saved_spawns: i64
     spawn_next: i64
     saved_stop: bool
+    io_waiting: bool
     # Failed children waiting to borrow this actor for their restart hook.
     restart_head: i64
     restart_tail: i64
@@ -971,7 +974,7 @@ class StageState[M, E]:
             child = self._boxes[child].down_next
 
     def enqueue(self: &mut StageState[M, E], index: i64) -> ():
-        if self._queued[index] or self._boxes[index].pending:
+        if self._queued[index] or self._boxes[index].pending or self._boxes[index].io_waiting:
             return
         self._queued[index] = True
         at = ring_at(self._run_head, self._run_count, len(self._runnable))
@@ -980,12 +983,19 @@ class StageState[M, E]:
         unchecked:
             self._run_count += 1
 
+    # Ordinary watch keys have a nonnegative descriptor in the high word.
+    # A private wake uses the free high bit and the complete slot identity.
+    def admit(self, limit: i64, index: i64) -> i64:
+        key = (u64(self._boxes[index].generation) << 20u64) | u64(index)
+        selector_fd = __ready_number(self._selector.descriptor()).unwrap()
+        __actor_admit(limit, self._frame_bytes, self._checkpoint_budget, selector_fd, i64(key))
+
     # Takes a free slot with a new heap and mailbox. Runs with System current.
     # The public callers have checked `limit` against 1..max_heap_limit.
     def reserve(self: &mut StageState[M, E], limit: i64) -> Result[i64, StartError]:
         if len(self._free) == 0:
             return Err(StartError.Capacity)
-        heap = __actor_admit(limit, self._frame_bytes, self._checkpoint_budget)
+        heap = self.admit(limit, self._free[-1])
         if heap == unsupported:
             return Err(StartError.Unsupported)
         if heap < 0:
@@ -1021,6 +1031,7 @@ class StageState[M, E]:
                 box.down_after = 0u64
                 box.saved_spawns = -1
                 box.saved_stop = False
+                box.io_waiting = False
                 Ok(index)
             case Err(_):
                 __actor_heap(op_discard, heap)
@@ -1200,6 +1211,13 @@ pub class Stage[N, M, E]:
             event = self._context._selector.event(position)?
             key = event.key
             index = watch_slot(key)
+            if key & io_event != 0:
+                if index < len(self._context._boxes):
+                    box = &mut self._context._boxes[index]
+                    if box.io_waiting and u64(box.generation) == ((key ^ io_event) >> 20u64):
+                        box.io_waiting = False
+                        self._context.enqueue(index)
+                continue
             if index >= len(self._context._boxes) or self._context._boxes[index].heap < 0 or (self._context._boxes[index].generation & 4095u32) != watch_generation(key):
                 self._context._stats.gone = count_event(self._context._stats.gone)
             elif not self._context.ready_queued(index, key):
@@ -1225,7 +1243,7 @@ pub class Stage[N, M, E]:
             self.deliver(index)
 
     def deliver(self: &mut Stage[N, M, E], index: i64) -> ():
-        if self._context._boxes[index].pending:
+        if self._context._boxes[index].pending or self._context._boxes[index].io_waiting:
             return
         if __actor_heap(op_parked, self._context._boxes[index].heap) == 1:
             self.restore_turn(index)
@@ -1350,6 +1368,7 @@ pub class Stage[N, M, E]:
             head = child
         self._context._boxes[index].saved_spawns = head
         self._context._boxes[index].saved_stop = self._context._stopping
+        self._context._boxes[index].io_waiting = __actor_heap(op_io_waiting, self._context._boxes[index].heap) == 1
         self._context.enqueue(index)
 
     def restore_turn(self: &mut Stage[N, M, E], index: i64) -> ():
@@ -1570,7 +1589,7 @@ pub class Stage[N, M, E]:
     def retire(self: &mut Stage[N, M, E], index: i64, exit: Exit[E]) -> ():
         self.cancel_restarts(index)
         if self.may_restart(index, &exit):
-            fresh = __actor_admit(self._context._boxes[index].limit, self._context._frame_bytes, self._context._checkpoint_budget)
+            fresh = self._context.admit(self._context._boxes[index].limit, index)
             if fresh >= 0:
                 self.clear(index)
                 self.drop_clocks(index)
@@ -1578,6 +1597,7 @@ pub class Stage[N, M, E]:
                 self.orphan(index)
                 box = &mut self._context._boxes[index]
                 box.heap = fresh
+                box.io_waiting = False
                 box.pending = True
                 box.ready = 0
                 box.stopping = False
@@ -1801,7 +1821,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint
     nodes: list[Option[N]] = [Nothing for _ in range(capacity)]?
     mut boxes: list[Mailbox[M, E]] = []?
     for _ in range(capacity):
-        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, -1, -1, -1, Nothing))?
+        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, False, -1, -1, -1, Nothing))?
     # Popped from the end, so slot 0 is used first.
     # stage validated 0 <= capacity <= max_capacity; index < capacity.
     free: list[i64] = unchecked:

@@ -309,35 +309,62 @@ fn an_actor_can_format_text_in_memory_but_stderr_formatting_is_blocking() {
 }
 
 #[test]
-fn actor_socket_operations_distinguish_one_attempt_from_waiting_reads() {
+fn actor_socket_transfers_and_single_descriptor_waits_are_allowed() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = "import std.bytes\nfrom std.net import TcpStream\nfrom std.time import deadline_after, monotonic_now, seconds\nfrom std.sync import CancellationToken\n";
-    for (operation, allowed) in [
-        ("read_now(&mut buffer, 0, 0)", true),
-        ("write_now(b\"x\")", true),
-        ("read(&mut buffer, 0, 0)", false),
+    let imports = r#"import std.bytes
+from std.net import bind_udp, connect, listen, loopback_v4
+from std.time import deadline_after, monotonic_now, seconds
+from std.sync import CancellationToken
+"#;
+    let calls = r#"address = loopback_v4(0u16)
+        token = CancellationToken().unwrap()
+        deadline = deadline_after(&monotonic_now(), &seconds(0)).unwrap()
+        mut buffer = std.bytes.empty().unwrap()
+        listener = listen(&address, 1).unwrap()
+        drop(listener.accept(&deadline, &token))
+        mut stream = connect(&address, &deadline, &token).unwrap()
+        drop(stream.read_now(&mut buffer, 0, 0))
+        drop(stream.write_now(b"x"))
+        drop(stream.read(&mut buffer, 0, 0))
+        drop(stream.write(b"x"))
+        drop(stream.read_before(&mut buffer, 0, 0, &deadline, &token))
+        drop(stream.write_all_before(b"x", &deadline, &token))
+        mut udp = bind_udp(&address).unwrap()
+        drop(udp.send_to(b"x", &address, &deadline, &token))
+        drop(udp.receive_from(&mut buffer, 0, 0, &deadline, &token))"#;
+    let source = format!("{imports}{}", actor(calls));
+    let main = support::write_main(dir.path(), &source);
+    check(&main).unwrap();
+}
+
+#[test]
+fn raw_file_transfers_and_selector_waits_still_block_actors() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = "import std.bytes\nfrom std.io import FileStream\nfrom std.ready import Selector\nfrom std.time import deadline_after, monotonic_now, seconds\nfrom std.sync import CancellationToken\n";
+    for (resource, call, leaf) in [
+        ("FileStream", "read(&mut bytes, 0, 0)", "__io_file_read"),
+        ("FileStream", "write(b\"x\")", "__io_file_write"),
         (
-            "read_before(&mut buffer, 0, 0, &deadline_after(&monotonic_now(), &seconds(0)).unwrap(), &CancellationToken().unwrap())",
-            false,
+            "Selector",
+            "wait(&deadline_after(&monotonic_now(), &seconds(0)).unwrap(), &CancellationToken().unwrap())",
+            "__ready_select",
         ),
     ] {
         let callback = format!(
-            "match &mut self.stream:\n            case Some(socket):\n                mut buffer = std.bytes.empty().unwrap()\n                drop(socket.{operation})\n            case Nothing:\n                pass"
+            "match &mut self.resource:\n            case Some(value):\n                mut bytes = std.bytes.empty().unwrap()\n                drop(value.{call})\n            case Nothing:\n                pass"
         );
-        let actor = actor(&callback)
-            .replace("    value: i64", "    stream: Option[TcpStream]")
+        let source = actor(&callback)
+            .replace(
+                "    value: i64",
+                &format!("    resource: Option[{resource}]"),
+            )
             .replace("Actor(1)", "Actor(Nothing)");
-        let main = support::write_main(dir.path(), &format!("{setup}{actor}"));
-        let result = check(&main);
-        if allowed {
-            result.unwrap();
-        } else {
-            let error = result.unwrap_err();
-            assert!(
-                error.contains("Actor.started") && error.contains("TcpStream.read"),
-                "{error}"
-            );
-        }
+        let main = support::write_main(dir.path(), &format!("{setup}{source}"));
+        let error = check(&main).unwrap_err();
+        assert!(
+            error.contains("Actor.started") && error.contains(leaf),
+            "{error}"
+        );
     }
 }
 

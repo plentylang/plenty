@@ -43,33 +43,71 @@ fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
             "construct 1\nparent begins\nlocked result 10000\nchild begins\nchild traps 6000\nparent resumes 100042 0\nconstruct 2\nchild stopped\ncounts 1 1 0\n",
         ),
     ] {
-        for optimize in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let input = support::write_main(dir.path(), source);
-            let executable = dir.path().join("budget");
-            plenty::compile_file_to_executable_with_options(
-                &input,
-                &executable,
-                None,
-                &plenty::CompileOptions {
-                    optimize,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let output =
-                support::output_within(&mut Command::new(executable), &[], Duration::from_secs(10));
-            assert!(
-                output.status.success(),
-                "optimize={optimize}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                expected,
-                "optimize={optimize}"
-            );
-        }
+        check_actor_fixture(source, expected);
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn socket_waits_resume_through_helpers_and_release_suspended_state() {
+    for (source, expected) in [
+        (
+            include_str!("fixtures/actor/socket_wait.plenty"),
+            "parked True\ncancelled run True\nreply 97\nreply 1\nreply 2\nreply 3\nlive 0\n",
+        ),
+        (
+            include_str!("fixtures/actor/socket_backpressure.plenty"),
+            "writer suspended True\nstopped 2 failures 0 0 heaps 0\n",
+        ),
+        (
+            include_str!("fixtures/actor/socket_datagram.plenty"),
+            "datagram wait True\nreply 1 88 heaps 0\n",
+        ),
+        (
+            include_str!("fixtures/actor/socket_wait_shutdown.plenty"),
+            "extra descriptors 0 live 0\n",
+        ),
+    ] {
+        check_actor_fixture(source, expected);
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn check_actor_fixture(source: &str, expected: &str) {
+    for optimize in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = support::write_main(dir.path(), source);
+        let executable = dir.path().join("actor");
+        plenty::compile_file_to_executable_with_options(
+            &input,
+            &executable,
+            None,
+            &plenty::CompileOptions {
+                optimize,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output =
+            support::output_within(&mut Command::new(executable), &[], Duration::from_secs(10));
+        assert!(
+            output.status.success(),
+            "optimize={optimize}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "optimize={optimize}"
+        );
     }
 }
 
