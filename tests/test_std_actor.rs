@@ -23,6 +23,10 @@ fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
             "first turns 0 1 1\nresumed 1 0\n",
         ),
         (
+            include_str!("fixtures/actor/inherited_budget.plenty"),
+            "child 4916195637933133664\nparent\nchild 4916195637933133664\nparent\nrestarts 1\n",
+        ),
+        (
             include_str!("fixtures/actor/budget.plenty"),
             "begin 1\nbegin 2\nend 2 4 1\nend 1 13332162496501747840 0\nlive 0\n",
         ),
