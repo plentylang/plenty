@@ -181,7 +181,6 @@ mod native {
 
     #[derive(Copy, Clone)]
     enum DescriptorOwner {
-        Empty,
         File(*mut crate::files::File),
         Token(*mut crate::control::Token),
     }
@@ -189,7 +188,6 @@ mod native {
     impl DescriptorOwner {
         fn pointer(self) -> *mut u8 {
             match self {
-                Self::Empty => std::ptr::null_mut(),
                 Self::File(file) => file.cast(),
                 Self::Token(token) => token.cast(),
             }
@@ -223,8 +221,8 @@ mod native {
     // dereference a registered pointer, before it releases the physical slot.
     unsafe impl Send for DescriptorOwner {}
 
-    static DESCRIPTORS: std::sync::Mutex<[DescriptorOwner; MAX_DESCRIPTORS]> =
-        std::sync::Mutex::new([DescriptorOwner::Empty; MAX_DESCRIPTORS]);
+    static DESCRIPTORS: std::sync::Mutex<[Option<DescriptorOwner>; MAX_DESCRIPTORS]> =
+        std::sync::Mutex::new([None; MAX_DESCRIPTORS]);
 
     /// Start of the reserved range, or null before the first heap exists.
     static BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
@@ -283,8 +281,10 @@ mod native {
             return -1;
         }
         WORKER.with(|worker| worker.set(true));
+        // A fresh pthread has no alternate signal stack. Keep the fault
+        // reporter's stack live across every actor turn on this worker.
         // SAFETY: the native scheduler supplies the callback on its own OS thread.
-        let result = unsafe { entry(input) };
+        let result = crate::stack_overflow::guarded(|| unsafe { entry(input) });
         if (0..MAX_HEAPS).any(owns) {
             crate::fail("actor worker returned with live heaps");
         }
@@ -902,13 +902,10 @@ mod native {
             crate::fail("cannot register a descriptor in another worker's heap");
         }
         let mut descriptors = DESCRIPTORS.lock().unwrap();
-        let Some(slot) = descriptors
-            .iter_mut()
-            .find(|entry| matches!(entry, DescriptorOwner::Empty))
-        else {
+        let Some(slot) = descriptors.iter_mut().find(|entry| entry.is_none()) else {
             return false;
         };
-        *slot = resource;
+        *slot = Some(resource);
         true
     }
 
@@ -922,9 +919,9 @@ mod native {
         let mut descriptors = DESCRIPTORS.lock().unwrap();
         if let Some(slot) = descriptors
             .iter_mut()
-            .find(|entry| entry.pointer() == pointer)
+            .find(|entry| entry.is_some_and(|resource| resource.pointer() == pointer))
         {
-            *slot = DescriptorOwner::Empty;
+            *slot = None;
         }
     }
 
@@ -1215,19 +1212,30 @@ mod native {
             return -1;
         }
         let mut closed = 0;
-        // SAFETY: owning thread; tracked owners in this slot are still mapped.
+        let mut positions = 0..MAX_DESCRIPTORS;
+        loop {
+            let resource = {
+                let mut descriptors = DESCRIPTORS.lock().unwrap();
+                // Only this thread can register owners from this heap. No
+                // entry moves, so slots already scanned stay exhausted for it.
+                positions.find_map(|pos| {
+                    descriptors[pos].take_if(|entry| owner(entry.pointer()) == Some(index))
+                })
+            };
+            // Release the registry before close. A slow descriptor must not
+            // hold up registration or retirement on other workers.
+            // SAFETY: the owner keeps the detached resource mapped until all
+            // its closes finish, and no handler is using it during discard.
+            closed += i64::from(match resource {
+                Some(DescriptorOwner::File(file)) => unsafe { crate::files::abandon(file) },
+                Some(DescriptorOwner::Token(token)) => unsafe {
+                    crate::control::abandon_wake(token)
+                },
+                None => break,
+            });
+        }
+        // SAFETY: only this thread owns the live physical slot.
         unsafe {
-            for entry in DESCRIPTORS.lock().unwrap().iter_mut() {
-                if !matches!(entry, DescriptorOwner::Empty) && owner(entry.pointer()) == Some(index)
-                {
-                    closed += i64::from(match *entry {
-                        DescriptorOwner::File(file) => crate::files::abandon(file),
-                        DescriptorOwner::Token(token) => crate::control::abandon_wake(token),
-                        DescriptorOwner::Empty => false,
-                    });
-                    *entry = DescriptorOwner::Empty;
-                }
-            }
             let heap = &mut *SLOTS[index].heap.get();
             #[cfg(target_env = "gnu")]
             activation::release(heap.activation);

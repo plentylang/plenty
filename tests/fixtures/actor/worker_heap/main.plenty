@@ -26,7 +26,9 @@ pub class Runner:
         if checksum != 8386560u64 or bytes[0] != u8(self.role.wrapping_add(17)) or not probe.open_fd(fd):
             return Err(AllocError.CapacityOverflow)
         ctx.unwatch(&handle).unwrap()
-        if ctx.heap_used() < 32768:
+        before = ctx.heap_used()
+        fresh = std.bytes.with_capacity(4096)?
+        if ctx.heap_used().wrapping_sub(before) < 4096 or fresh.capacity() < 4096:
             return Err(AllocError.CapacityOverflow)
         ctx.stop()
         Ok(())
