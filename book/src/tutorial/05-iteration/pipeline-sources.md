@@ -70,16 +70,15 @@ Cal Blue
 ### Pair lists of different lengths
 
 Suppose two counters report daily totals and one has fewer entries.
-`zip_longest` keeps every day. Each side yields `Some(total)` when the counter
-has a reading and `Nothing` when it runs out. Here the report uses zero for
-a missing reading.
+`zip_longest` keeps every day. Pass `fill=0` to report zero whenever
+either counter has no reading for that day.
 
 ```plenty
 def main() -> Result[(), AllocError | IoError]:
     east = [3, 5, 7]?
     west = [2, 4]?
-    for east_total, west_total in iter(east).zip_longest(west):
-        print(east_total.unwrap_or(0), west_total.unwrap_or(0))?
+    for east_total, west_total in iter(east).zip_longest(west, fill=0):
+        print(east_total, west_total)?
     Ok(())
 ```
 

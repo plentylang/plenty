@@ -651,8 +651,8 @@ argument borrowed until its last use. See
 [local iterator pipelines](../language/09-iteration/06-pipelines.md).
 `enumerate`, `zip`, and `zip_longest` produce pair items. Mapping takes two parameters,
 predicates borrow both, and folds take the accumulator followed by the pair's
-components. `zip_longest` keeps the longer input’s remaining items and yields
-`Nothing` for the exhausted side. Collect owned pairs into an expected `dict[K, V]` with `collect()`. `a.chain(b)` continues with a
+components. Use `zip_longest(right, fill=0)` to keep every row and fill
+missing numbers with zero. Omit the fill to receive two options. Collect owned pairs into an expected `dict[K, V]` with `collect()`. `a.chain(b)` continues with a
 second source of the same item type; `flat_map(f)` emits the items of the owned
 source `f` returns for each item. `filter_value(v)` keeps items equal to `v`
 (`True` by default) without a callback; borrowed items accept `v` or `&v`.

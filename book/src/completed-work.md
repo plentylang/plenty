@@ -5,7 +5,7 @@ Delivery history and retired backlog entries live here, separate from the
 
 The [completed proposals archive](https://github.com/plentylang/completed-proposals/blob/main/index.md) holds the design rationale for shipped features and the outcomes of concluded investigations.
 
-- [Pairing unequal iterators](completed-work/language-and-tooling.md#pairing-unequal-iterators).
+- [Pairing unequal iterators with optional fill values](completed-work/language-and-tooling.md#pairing-unequal-iterators).
 - [Summing numeric iterables](completed-work/libraries.md#summing-numeric-iterables).
 - [Checking blocking calls from actor handlers](completed-work/libraries.md#b85-actors).
 - [Paragraph editing in the local docs preview](development/documentation-deployment.md#edit-paragraphs-with-codex).

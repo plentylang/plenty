@@ -344,7 +344,7 @@ stream does not need to cross a function boundary.
 | `filter_value(value=True)` | Retain items equal to `value`, compared with `==`; no callback |
 | `enumerate(start=0)` | Emit the checked `i64` index and item; count accepted items at this point in the chain |
 | `zip(right)` | Pull one accepted item from each input, left first; stop when either ends and stay stopped |
-| `zip_longest(right)` | Pair accepted items until both inputs end, wrapping each present item in `Some` and each missing item in `Nothing` |
+| `zip_longest(right[, fill])` | Pair accepted items until both inputs end. Supply a fill value for missing items, or omit it to receive two options. |
 | `chain(other)` | Emit every item of this pipeline, then every item of `other` |
 | `flat_map(f)` | Call `(Item) -> source` once per item; emit each item of the returned source |
 
@@ -421,7 +421,15 @@ There is a 64-adapter/type-depth limit, alongside expression nesting limits.
 `zip_longest(right)` pulls left first, then right. Each side stops advancing
 after its first exhausted pull. Two empty inputs yield zero pairs. A finite
 input paired with an infinite one keeps yielding until the consumer stops.
-For item types `A` and `B`, the pair components have types `Option[A]` and
+
+With `zip_longest(right, fill=0)`, a missing item takes the value `0`.
+The fill can also be positional. It is evaluated once when the pipeline is
+built. Both inputs must yield the same implicitly copyable value type `T`,
+either owned or through a shared or mutable reference. The pair has type
+`(T, T)` and the fill must have type `T`.
+
+Without a fill, the inputs can have different item types `A` and `B`. The
+pair components have types `Option[A]` and
 `Option[B]`. Borrowed items keep their references inside the options. Use
 two loop bindings to consume those options locally, or map to owned values
 before storing a pair. Each item must be a valid payload for `Some`.

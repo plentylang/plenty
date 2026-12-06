@@ -797,7 +797,7 @@ impl Lower<'_> {
     /// Adapter continues belong to this pull loop, not to the outer zip loop.
     /// Pair-valued arms must be packed before calling this helper.
     fn pipeline_pull(&mut self, plan: &mut Pipeline, at: &Token) -> Result<()> {
-        let pending = self.pipeline_pull_option(plan, at)?;
+        let pending = self.pipeline_pull_item(plan, None, at)?;
         let Ty::Enum(sum) = pending.ty else {
             unreachable!()
         };
@@ -810,27 +810,45 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// The condition pulls through any rejected items and leaves the accepted
-    /// value in an Option. Even a skipped pull initializes that slot to Nothing.
-    fn pipeline_pull_option(&mut self, plan: &mut Pipeline, at: &Token) -> Result<Local> {
+    /// Pull through rejected items until one is accepted. A skipped or exhausted
+    /// pull leaves the fill value (or Nothing) in the pending slot.
+    fn pipeline_pull_item(
+        &mut self,
+        plan: &mut Pipeline,
+        fill: Option<&Local>,
+        at: &Token,
+    ) -> Result<Local> {
         plan.split = None;
         let ready = self.slot(Ty::Bool, at)?;
-        let option = crate::sum::option(plan.item.ty.clone());
-        let Ty::Enum(sum) = &option else {
-            unreachable!()
-        };
-        let pending = self.slot(option.clone(), at)?;
-        let absent = vec![
-            Op::Enum(crate::sum::EnumOp::New(sum.clone(), 0)),
-            Op::StoreLocal(pending),
-        ];
         let mut body = std::mem::take(&mut plan.iteration.body);
         body.extend(self.pipeline_value_ops(plan));
+        let (ty, missing) = if let Some(fill) = fill {
+            if let Ty::Ref(inner, _) = &plan.item.ty {
+                // Reborrow the item for the read. A generator made from this
+                // pipeline also needs that origin to keep its source alive.
+                let value = self.pipeline_value_argument(&plan.item, at);
+                let (_, loan) =
+                    self.lend_argument_value(&value, plan.item.ty.clone(), &mut body)?;
+                body.extend([Op::ReadRef((**inner).clone()), Op::UseLoan(loan)]);
+            }
+            (fill.ty.clone(), Op::LoadLocal(fill.slot))
+        } else {
+            let option = crate::sum::option(plan.item.ty.clone());
+            let Ty::Enum(sum) = &option else {
+                unreachable!()
+            };
+            body.push(Op::Enum(crate::sum::EnumOp::New(sum.clone(), 1)));
+            let missing = Op::Enum(crate::sum::EnumOp::New(sum.clone(), 0));
+            (option, missing)
+        };
+        let pending = self.slot(ty.clone(), at)?;
+        let absent = vec![missing, Op::StoreLocal(pending)];
         body.extend([
-            Op::Enum(crate::sum::EnumOp::New(sum.clone(), 1)),
             Op::StoreLocal(pending),
+            Op::PushBool(true),
+            Op::StoreLocal(ready),
+            Op::Break,
         ]);
-        body.extend([Op::PushBool(true), Op::StoreLocal(ready), Op::Break]);
         let mut condition = absent.clone();
         condition.extend([
             Op::PushBool(false),
@@ -845,7 +863,50 @@ impl Lower<'_> {
         plan.iteration.absent.extend(absent);
         Ok(Local {
             slot: pending,
-            ty: option,
+            ty,
+            mutable: false,
+        })
+    }
+
+    /// A single fill may appear in many rows. Store it once and use ordinary
+    /// implicit copies, reading borrowed source items while their loan is live.
+    fn zip_longest_fill(
+        &mut self,
+        left: &Pipeline,
+        right: &Pipeline,
+        arg: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Local> {
+        let value = match &arg.kind {
+            Expression::NamedArgument(name, value) if name == "fill" => value,
+            Expression::NamedArgument(name, _) => {
+                return Err(arg
+                    .at
+                    .error(format!("zip_longest has no parameter named `{name}`")));
+            }
+            _ => arg,
+        };
+        let item_type = |plan: &Pipeline| copied_item(plan).unwrap_or_else(|| plan.item.ty.clone());
+        let ty = item_type(left);
+        let other = item_type(right);
+        if ty != other {
+            return Err(value.at.error(format!(
+                "zip_longest with a fill requires matching item types, got {ty} and {other}"
+            )));
+        }
+        if !copyable_through_reference(&ty) {
+            return Err(value.at.error(format!(
+                "zip_longest needs an implicitly copyable fill value; {ty} cannot be repeated"
+            )));
+        }
+        let actual = self.owned_argument(value, Some(ty.clone()), ops)?;
+        let actual = self.stored(actual, ops);
+        self.same(Some(actual), Some(ty.clone()), &value.at)?;
+        let slot = self.slot(ty.clone(), &value.at)?;
+        ops.push(Op::StoreLocal(slot));
+        Ok(Local {
+            slot,
+            ty,
             mutable: false,
         })
     }
@@ -855,16 +916,20 @@ impl Lower<'_> {
     fn zip_longest_arm(
         &mut self,
         plan: &mut Pipeline,
+        fill: Option<&Local>,
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<u8> {
-        if plan.item.ty.contains_reference() && !references::carriable(&plan.item.ty) {
+        if fill.is_none()
+            && plan.item.ty.contains_reference()
+            && !references::carriable(&plan.item.ty)
+        {
             return Err(at.error(format!(
                 "zip_longest cannot wrap {} in an Option; map to an owned item first",
                 plan.item.ty
             )));
         }
-        let pending = self.pipeline_pull_option(plan, at)?;
+        let pending = self.pipeline_pull_item(plan, fill, at)?;
         let ended = self.slot(Ty::Bool, at)?;
         ops.extend([Op::PushBool(false), Op::StoreLocal(ended)]);
         guard_end(plan, ended);
@@ -878,9 +943,11 @@ impl Lower<'_> {
         if pending.ty.managed() {
             plan.iteration.step.push(Op::DropLocal(pending.slot));
         }
-        self.reissue_generator_item(plan);
-        if let Some(&loan) = self.reference_locals.get(&plan.item.slot) {
-            self.reference_locals.insert(pending.slot, loan);
+        if fill.is_none() {
+            self.reissue_generator_item(plan);
+            if let Some(&loan) = self.reference_locals.get(&plan.item.slot) {
+                self.reference_locals.insert(pending.slot, loan);
+            }
         }
         plan.iteration.target = pending.slot;
         plan.item = pending;
@@ -1042,7 +1109,12 @@ impl Lower<'_> {
         if method == "enumerate" && args.len() > 1 {
             return Err(at.error("enumerate takes an optional i64 start"));
         }
-        if method != "enumerate" && args.len() != 1 {
+        if method == "zip_longest" && !(1..=2).contains(&args.len()) {
+            return Err(
+                at.error("zip_longest requires another iterable and an optional fill value")
+            );
+        }
+        if method == "zip" && args.len() != 1 {
             return Err(at.error(format!("{method} requires one other iterable")));
         }
         self.pipeline_pack_pair(&mut left, at)?;
@@ -1102,8 +1174,12 @@ impl Lower<'_> {
             let mut right = self.pipeline_source(&args[0], ops)?;
             self.pipeline_pack_pair(&mut right, at)?;
             if method == "zip_longest" {
-                let left_ended = self.zip_longest_arm(&mut left, at, ops)?;
-                let right_ended = self.zip_longest_arm(&mut right, at, ops)?;
+                let fill = args
+                    .get(1)
+                    .map(|arg| self.zip_longest_fill(&left, &right, arg, ops))
+                    .transpose()?;
+                let left_ended = self.zip_longest_arm(&mut left, fill.as_ref(), at, ops)?;
+                let right_ended = self.zip_longest_arm(&mut right, fill.as_ref(), at, ops)?;
                 left.iteration.condition.extend(right.iteration.condition);
                 left.iteration.condition.extend([
                     Op::LoadLocal(left_ended),
