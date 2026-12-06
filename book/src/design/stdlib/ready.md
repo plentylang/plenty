@@ -4,12 +4,10 @@
 become readable or writable,
 bounded by a [`Deadline`](time.md) and optionally by a
 [cancellation token](sync.md). It is the blocking model for I/O on worker
-threads: each worker makes bounded blocking waits, and no event loop, callback
-registration or `async` syntax is involved. See
-[native effects on worker threads](../facilities/03-concurrency/effects.md).
+threads. A single-handle wait can also suspend an [actor handler](actor.md#waiting-for-socket-io).
+See [native effects on worker threads](../facilities/03-concurrency/effects.md).
 
-The runtime supplies four primitives (opcodes 419–422): a single `ppoll` on a
-handle's descriptor with a nanosecond timeout, and opening, registering with
+The runtime supplies four primitives (opcodes 419–422): a single-handle wait with a nanosecond timeout, and opening, registering with
 and waiting on a selector. Deadlines, interruption retries, cancellation and
 event decoding are checked Plenty in `stdlib/std/ready.plenty`.
 
@@ -86,7 +84,7 @@ semantics. `wait_now` does not block or allocate a token; no readiness is
 - `write_before` waits for space and then makes one write of at most 4096
   bytes. This cap bounds pipe writes; it does not guarantee space in a
   blocking socket's send buffer. It returns the bytes written; loop to write more.
-- A wait borrows the handle and allocates nothing. On `TimedOut` or
+- A wait borrows the handle. On `TimedOut` or
   `Cancelled`, the handle, the stream position and the caller's buffer are
   unchanged.
 
@@ -97,6 +95,15 @@ descriptor can still block after a readiness report, for example when another
 reader consumed the input. Use [`std.net`](net.md#tcp)'s transfer methods for
 TCP: its descriptors stay nonblocking and its deadline methods retry against
 the original budget.
+
+A single-handle `wait` can park an actor handler until the descriptor becomes
+ready, the token is cancelled or the deadline expires. A pending actor wait
+uses a private epoll descriptor and a finite wait also uses a timer descriptor.
+The runtime releases these registrations on resumption or stage shutdown.
+If it cannot allocate a descriptor, it returns the OS error to the waiting
+call.
+The compiler still rejects the generic `FileStream` transfer helpers from
+actors because their final read or write can block the stage.
 
 ## Selectors
 
@@ -110,8 +117,11 @@ bytes per event; it starts no thread.
 | `selector.unwatch(file: &File)` | `Result[(), WaitError]`; a handle that is not registered is not an error |
 | `selector.wait(deadline, cancel)` | `Result[i64, WaitError]`: how many events are ready, at least 1 |
 | `selector.event(index: i64)` | `Result[Event, WaitError]`: event `index` of the last wait |
+| `selector.descriptor()` | `&File`, readable when the selector has ready events |
 | `selector.close()` | `Result[(), WaitError]` |
 
+- Calling `Selector.wait` from an actor callback is a compile error. Actors can
+  wait on a single descriptor or use [stage readiness messages](actor.md#watching-handles).
 - `capacity` is the most events one wait reports, clamped to 1..64. Further
   ready handles stay ready for the next wait.
 - Registrations are level-triggered: a handle is reported by every wait while

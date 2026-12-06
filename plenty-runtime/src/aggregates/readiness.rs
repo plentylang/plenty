@@ -30,10 +30,6 @@ mod native {
 
     const POLLIN: i16 = 0x1;
     const POLLOUT: i16 = 0x4;
-    const POLLERR: i16 = 0x8;
-    const POLLHUP: i16 = 0x10;
-    const POLLNVAL: i16 = 0x20;
-
     const EPOLL_CLOEXEC: i32 = 0o2000000;
     const EPOLL_CTL_ADD: i32 = 1;
     const EPOLL_CTL_DEL: i32 = 2;
@@ -45,19 +41,6 @@ mod native {
     const EEXIST: i32 = 17;
     const ENOENT: i32 = 2;
 
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-
-    #[repr(C)]
-    struct Timespec {
-        seconds: i64,
-        nanoseconds: i64,
-    }
-
     /// The kernel packs this structure on x86_64 only.
     #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
     #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
@@ -68,8 +51,6 @@ mod native {
     }
 
     const _: () = {
-        assert!(size_of::<PollFd>() == size_of::<libc::pollfd>());
-        assert!(size_of::<Timespec>() == size_of::<libc::timespec>());
         assert!(size_of::<EpollEvent>() == size_of::<libc::epoll_event>());
         assert!(align_of::<EpollEvent>() == align_of::<libc::epoll_event>());
         assert!(
@@ -78,12 +59,6 @@ mod native {
     };
 
     unsafe extern "C" {
-        fn ppoll(
-            fds: *mut PollFd,
-            count: u64,
-            timeout: *const Timespec,
-            mask: *const std::ffi::c_void,
-        ) -> i32;
         fn epoll_create1(flags: i32) -> i32;
         fn epoll_ctl(epoll: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
         fn epoll_wait(epoll: i32, events: *mut EpollEvent, count: i32, timeout: i32) -> i32;
@@ -104,14 +79,6 @@ mod native {
         Ok(if bits & 1 != 0 { POLLIN } else { 0 } | if bits & 2 != 0 { POLLOUT } else { 0 })
     }
 
-    /// Bit 0 readable, bit 1 writable, bit 2 hang-up, bit 3 error.
-    fn reported(revents: i16) -> u128 {
-        [(POLLIN, 1), (POLLOUT, 2), (POLLHUP, 4), (POLLERR, 8)]
-            .into_iter()
-            .filter(|(flag, _)| revents & flag != 0)
-            .fold(0, |bits, (_, bit)| bits | bit)
-    }
-
     /// One `ppoll` on `fd` and, when the token has one, its wake descriptor.
     /// Returns `fd`'s revents; zero means the timeout elapsed or the token
     /// was cancelled. An interrupted poll is the error EINTR.
@@ -122,30 +89,7 @@ mod native {
             Wake::Descriptor(wake_fd) => (wake_fd, timeout),
             Wake::Unavailable => (-1, timeout.min(SLICE)),
         };
-        // A negative descriptor is ignored by the kernel.
-        let mut entries = [
-            PollFd {
-                fd,
-                events,
-                revents: 0,
-            },
-            PollFd {
-                fd: wake_fd,
-                events: POLLIN,
-                revents: 0,
-            },
-        ];
-        let span = Timespec {
-            seconds: (timeout / 1_000_000_000) as i64,
-            nanoseconds: (timeout % 1_000_000_000) as i64,
-        };
-        // SAFETY: two initialized entries and a valid relative timeout; a
-        // null mask leaves the thread's signal mask unchanged.
-        checked(unsafe { ppoll(entries.as_mut_ptr(), 2, &span, std::ptr::null()) })?;
-        if entries[0].revents & POLLNVAL != 0 {
-            return Err(Kind::Closed.into());
-        }
-        Ok(entries[0].revents)
+        crate::files::poll_descriptor(fd, events, wake_fd, timeout)
     }
 
     unsafe fn wait(file: u128, bits: u8, timeout: u64, token: u128) -> Result<u128, Error> {
@@ -153,7 +97,9 @@ mod native {
         // SAFETY: compiler-checked loans of a file and a token.
         unsafe {
             let fd = crate::files::descriptor(file as *const _)?;
-            Ok(reported(poll(fd, events, timeout, token)?))
+            Ok(crate::files::readiness_bits(poll(
+                fd, events, timeout, token,
+            )?))
         }
     }
 

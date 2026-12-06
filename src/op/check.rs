@@ -409,7 +409,7 @@ fn step(
                 }
             }
             crate::threading::ThreadOp::Admit => {
-                if !(0..3).all(|_| stack.pop() == Some(Ty::I64)) {
+                if !(0..5).all(|_| stack.pop() == Some(Ty::I64)) {
                     return Err("invalid actor admission arguments".into());
                 }
                 stack.push(Ty::I64);

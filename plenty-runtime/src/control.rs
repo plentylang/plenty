@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
 #[repr(C)]
-struct Token {
+pub(crate) struct Token {
     header: Header,
     cancelled: AtomicBool,
     /// Also guards the wake descriptor, which `cancel` writes under the lock.
@@ -42,8 +42,13 @@ pub(crate) unsafe fn wake(pointer: u128) -> Wake {
         .gate
         .lock()
         .unwrap_or_else(|_| crate::fail("poisoned cancellation mutex"));
-    if guard.is_none() {
-        *guard = native::event();
+    // A token created inside an actor may never reach its destructor.
+    // If cleanup is full, fall back to the existing bounded recheck.
+    if guard.is_none()
+        && let Some(event) = native::event()
+        && crate::actor_heap::track_token(pointer as *mut Token)
+    {
+        *guard = Some(event);
     }
     // Checked under the lock: a cancel that ran before the descriptor existed
     // wrote nothing, so the flag is the only record of it.
@@ -166,11 +171,36 @@ impl Token {
     }
 }
 
+/// The actor heap is being abandoned on its owner thread. No Plenty thread
+/// can outlive that heap with a loan of its token.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) unsafe fn abandon_wake(token: *mut Token) -> bool {
+    unsafe {
+        (*token)
+            .gate
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some()
+    }
+}
+
 unsafe extern "C" fn destroy(header: *mut Header) {
     // SAFETY: each wait borrows a live ownership count. No waiter or caller
     // remains when the final release destroys the synchronization primitives.
     unsafe {
         let token = header.cast::<Token>();
+        if (*token)
+            .gate
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            crate::actor_heap::untrack_token(token);
+        }
         std::ptr::drop_in_place(token);
         memory::free::<Token, u8>(token, 0);
     }

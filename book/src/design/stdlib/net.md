@@ -117,7 +117,7 @@ Both distinctions survive the network-error wrappers in
 | `stream.read_before(buffer, start, stop, deadline, cancel)` | `Result[i64, NetError]`: one read; 0 is end of input |
 | `stream.write_before(source: &[u8], deadline, cancel)` | `Result[i64, NetError]`: offer all of `source` in one write and return the count accepted; `source` is a [`&[u8]` view](bytes.md#byte-views) |
 | `stream.write_all_before(source: &[u8], deadline, cancel)` | `Result[(), NetError]` |
-| `stream.read`, `write`, `flush` | The [`std.io`](io.md) `Reader` and `Writer` methods, returning `StreamError` on failure; `read` and `write` block without a bound |
+| `stream.read`, `write`, `flush` | The [`std.io`](io.md) `Reader` and `Writer` methods, returning `StreamError` on failure; `read` and `write` have no deadline |
 | `stream.close()` | `Result[(), StreamError]`, as required by [`std.io.Closer`](io.md#stream-contracts) |
 | `stream.shutdown(direction: Shutdown)` | `Result[(), NetError]`; `Shutdown.Read`, `Write` or `Both` |
 | `stream.set_no_delay(enabled: bool)` | `Result[(), NetError]`: send small writes immediately |
@@ -146,8 +146,8 @@ Both distinctions survive the network-error wrappers in
   or interruption against the original deadline and cancellation token. A
   stale readiness report or a full send buffer cannot turn that transfer
   into an unbounded kernel wait. Plain `read` and `write` retain their
-  blocking `std.io` contract by waiting without a deadline when the socket
-  would block. A read may return fewer bytes than were sent, and a write may
+  `std.io` contract by waiting without a deadline when the socket would
+  block. A read may return fewer bytes than were sent, and a write may
   accept fewer than offered: loop, or use `write_all_before`.
 - `write_before` offers all of `source` without a chunk-size cap. The
   nonblocking write accepts only what currently fits in the kernel's send
@@ -156,6 +156,13 @@ Both distinctions survive the network-error wrappers in
 - Writing to a connection the peer has closed is `Reset`, never `SIGPIPE`.
 - On `TimedOut` or `Cancelled` the socket and the caller's buffer are
   unchanged, apart from what earlier steps of `write_all_before` sent.
+
+TCP transfers, accept, connect, UDP send and receive, and name resolution
+can all wait in a `started` or `receive` handler. When the socket is idle,
+the stage parks that handler and runs other actors. A helper can therefore
+use the same arguments and result type from an actor and a worker. Deadlines,
+short transfers and EOF keep their ordinary meanings. See
+[waiting for socket I/O](actor.md#waiting-for-socket-io).
 
 ### Closing a stream
 
@@ -200,8 +207,8 @@ invalid ranges return `Stream(StreamError.OutOfRange)` and transfer nothing.
 
 Immediate methods take no deadline or cancellation token. Apply the server's
 deadline and cancellation policy to its selector waits and between bounded
-batches of attempts. The deadline-based methods remain useful when one worker
-can wait for that connection alone.
+batches of attempts. Use deadline-based methods when a worker or an actor
+handler can wait for that connection alone.
 
 ```text
 mut chosen = selector(64).unwrap()

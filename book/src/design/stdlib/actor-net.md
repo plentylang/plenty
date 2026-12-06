@@ -264,9 +264,11 @@ The lookup runs the system resolver on a helper thread, as
 [`std.net.resolve`](net.md#name-lookup) does, so the stage keeps running. Its
 request and reply are allocated outside the actor's heap, so a trap in the
 actor while the lookup runs does not affect the helper thread. At most 32
-lookups run at once in a process; another fails with `TryAgain`. Calling
-`std.net.resolve` or `connect` in a handler also works, but blocks every actor
-on the stage until it returns.
+lookups run at once in a process; another fails with `TryAgain`.
+
+Use `std.net.resolve` or `connect` to wait inside the current handler while
+other actors run. Use `lookup` or `dial` when the same actor must receive
+other mail before the result arrives. See [waiting for socket I/O](actor.md#waiting-for-socket-io).
 
 ## Memory
 

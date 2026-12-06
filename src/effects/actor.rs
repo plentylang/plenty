@@ -39,7 +39,7 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
         TextView(crate::text::TextViewOp::Apply(inner)) => return collection_blocker(inner),
         Time(TimeOp::Sleep) => "__time_sleep",
         Time(TimeOp::WallSeconds | TimeOp::WallNanoseconds | TimeOp::Monotonic) => return None,
-        Net(NetOp::ReadyWait) => "__ready_wait",
+        Net(NetOp::ReadyWait) => return None,
         Net(NetOp::Select) => "__ready_select",
         // DNS runs on a separate resolver thread. The receiver is used with
         // a readiness watch and the same one-attempt read as TCP.
@@ -67,7 +67,7 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
         Stream(StreamOp::EntropyRead) => "__io_entropy_read",
         Stream(StreamOp::StdWrite) => "__io_std_write",
         Stream(StreamOp::StdinRead) => "__io_stdin_read",
-        Stream(StreamOp::Wait) => "__io_wait",
+        Stream(StreamOp::Wait) => return None,
         Tls(TlsOp::SystemRoots) => "__tls_system_roots",
         // A TLS session consumes and produces caller-owned buffers. It never
         // waits for a peer; system trust-store discovery above can read files.
@@ -120,7 +120,6 @@ mod tests {
     fn bounded_and_unbounded_waits_are_stage_effects() {
         for (blocked, name) in [
             (CollectionOp::Net(NetOp::Select), "__ready_select"),
-            (CollectionOp::Net(NetOp::ReadyWait), "__ready_wait"),
             (CollectionOp::Time(TimeOp::Sleep), "__time_sleep"),
             (CollectionOp::Stream(StreamOp::FileRead), "__io_file_read"),
             (CollectionOp::Stream(StreamOp::FileWrite), "__io_file_write"),
@@ -134,6 +133,8 @@ mod tests {
             CollectionOp::Time(TimeOp::Monotonic),
             CollectionOp::Time(TimeOp::WallSeconds),
             CollectionOp::Net(NetOp::SelectorWatch),
+            CollectionOp::Net(NetOp::ReadyWait),
+            CollectionOp::Stream(StreamOp::Wait),
             CollectionOp::Net(NetOp::ReadNow),
             CollectionOp::Net(NetOp::WriteNow),
             CollectionOp::Net(NetOp::Resolve),

@@ -1,0 +1,64 @@
+import std.bytes
+from std.actor import Address, Context, Mail, StageCounter, heaps_live, stage_with_budget
+from std.io import write_all
+from std.net import Shutdown, TcpStream, connect, listen, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+# Both ends belong to the same stage. The first actor must be able to stop
+# inside write_all before the second actor has even been admitted.
+const chunk: i64 = 65536
+const chunks: i64 = 256
+
+pub class Peer:
+    stream: TcpStream
+    sending: bool
+    wrote: StageCounter
+
+    pub def started(self: &mut Peer, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        mut data = std.bytes.with_capacity(chunk)?
+        data.resize(chunk, 42u8)?
+        if self.sending:
+            for _ in range(chunks):
+                write_all(&mut self.stream, &data).unwrap()
+            ctx.increment(self.wrote)
+            self.stream.shutdown(Shutdown.Write).unwrap()
+            # The reader acknowledges after seeing EOF and checking the byte count.
+            self.stream.read(&mut data, 0, 1).unwrap()
+            if data[0] == 65u8:
+                ctx.stop()
+        else:
+            mut total = 0
+            while True:
+                count = self.stream.read(&mut data, 0, chunk).unwrap()
+                if count == 0:
+                    break
+                total = total.wrapping_add(count)
+            if total == chunk * chunks:
+                self.stream.write(b"A").unwrap()
+            self.stream.shutdown(Shutdown.Write).unwrap()
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Peer, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Peer], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    token = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+    listener = listen(&loopback_v4(0u16), 1).unwrap()
+    client = connect(&listener.local_address().unwrap(), &deadline, &token).unwrap()
+    server = listener.accept(&deadline, &token).unwrap()
+    # No reduction can yield before the peer is admitted. On loopback these
+    # 16 MiB exceed the system's default send and receive buffers.
+    mut actors = stage_with_budget[Peer, i64, AllocError](2, 1, 1, 1000000000).unwrap()
+    wrote = actors.add_counter().unwrap()
+    writer = actors.start(Peer(client, True, wrote), 1048576).unwrap()
+    print("writer suspended", actors.node(writer).is_none() and actors.counter_value(wrote).unwrap() == 0).unwrap()
+    actors.start(Peer(server, False, wrote), 1048576).unwrap()
+    actors.run(&deadline, &token).unwrap()
+    stats = actors.stats()
+    print("stopped", stats.stopped, "failures", stats.trapped, stats.failed, "heaps", heaps_live()).unwrap()

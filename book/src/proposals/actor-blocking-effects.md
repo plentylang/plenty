@@ -2,8 +2,9 @@
 
 The implemented check is documented in [actor blocking effects](../design/stdlib/actor.md#blocking-effects)
 and the [foreign interface contract](../design/facilities/04-interop/trusted-declarations.md#actor-callbacks).
-The design below records the rationale and the separate alternative of parking
-a handler for socket readiness.
+The design below records the original compile-time boundary. The socket
+follow-up implemented [transparent handler suspension](../design/stdlib/actor.md#waiting-for-socket-io),
+so the example diagnostic for a TCP readiness wait is historical.
 
 Checking or building a program must reject an actor callback
 that can block its stage thread, even when the wait is inside a dependency.

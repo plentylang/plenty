@@ -131,19 +131,44 @@ values. A helper that moves an owner intact into its result can therefore
 be rejected if the owner's destructor waits. Borrowing an owner or
 forwarding a reference leaves the referent alive.
 
-For socket input, call `TcpStream.read_now` once. On `WouldBlock`, register
-read interest, return, and retry when `Mail.Ready` arrives. The socket may
-still return `WouldBlock` after a notification. [Actor connections](actor-net.md#reading)
-manage this retry and buffer the bytes for the handler. Ordinary waiting
-reads, file I/O, synchronous DNS, `print`, sleep and contended lock
-acquisition can stall every actor on the stage. A deadline still leaves
-other actors waiting for that call to return. Use stage counters for metrics
-and write them after `run` returns.
+File I/O, printing, sleep, contended lock acquisition and waiting on a
+user-owned selector can stall every actor on the stage. Use stage counters
+for metrics and write them after `run` returns. Socket operations can
+[wait for readiness inside the handler](#waiting-for-socket-io).
 
 In a [trusted foreign declaration](../facilities/04-interop/trusted-declarations.md#actor-callbacks),
 `@may_block` declares a possible wait in native code. An unmarked extern
 contributes no blocking effect. The binding author is responsible for any
 waits inside it, including in its cleanup and native callbacks.
+
+## Waiting for socket I/O
+
+On x86-64 and AArch64 GNU/Linux, a `started` or `receive` handler can use the
+same socket helper as an ordinary caller. For example, `std.io.read_exact`
+over a `TcpStream` can park in the middle of a partially received field.
+The stage runs other actors and later resumes that call with its buffer and
+offset intact. A plain TCP read or write waits without a deadline. Use
+`read_before` or `write_all_before` to bound the operation. See the runnable
+[shared socket helper](../../tutorial/11-concurrency/actor-socket-helpers.md).
+
+TCP accept and connect, UDP send and receive, name resolution and
+[`std.ready.wait`](ready.md#functions) also support this kind of wait.
+Readiness, a deadline or cancellation can wake a parked call. A stale
+readiness report causes a socket operation to retry against its original
+deadline. The wake goes directly to the parked handler, even with a full
+mailbox. Mail, including timers and `Stop`, waits for the handler to finish.
+If the actor needs to process other mail while I/O is pending, use
+`Context.watch` with `read_now`, `write_now` or `accept_now`, or let
+[actor connections](actor-net.md#reading) manage the readiness messages.
+Explicit watches stay level-triggered while the handler is parked. Unwatch an
+always-writable socket before a long unrelated read, or its readiness can
+repeatedly wake the stage while its `Mail.Ready` is still queued.
+
+Spawn hooks, destructors and calls made while holding a mutex or running a
+protected native callback cannot suspend. A socket operation that would
+need to park in one of these contexts returns `StreamError.Io(IoError.Unsupported)`,
+wrapped in the operation's usual error type. An immediate operation such as
+`accept_now` reports `WouldBlock` when the socket has no work.
 
 ## Actors and stages
 
@@ -166,8 +191,10 @@ identifying a live actor. `Stage.heap_used(address)` still returns `Some` for
 a suspended actor. End a node borrow before running or mutating the stage.
 
 `Stage.run` checks its deadline and cancellation between rounds. A timeout or
-cancellation can return control while a handler is inside a loop. A later
-`run` resumes it. A checkpoint counts work approximately. Unreported waits inside foreign
+cancellation can return control while a handler is inside a loop or waiting
+for a socket. A later `run` continues scheduling it, including any outstanding
+socket wait and its original deadline. A checkpoint counts work approximately.
+Unreported waits inside foreign
 calls, callbacks invoked from protected native operations, synchronous
 destructors and spawn hooks can still delay all actors and deadline checks.
 
@@ -305,8 +332,9 @@ continue to follow the configured restart policy.
 
 Each round visits the actors that were runnable when the round began. A visit
 resumes a suspended handler, starts a new actor, or delivers one item of mail.
-Suspended handlers stay runnable even with an empty mailbox. After a round the
-stage polls its `std.ready` selector without blocking while work remains. Readiness is level-triggered: an actor has at most one
+A handler that has exhausted its checkpoint budget stays runnable even with
+an empty mailbox. A handler parked on I/O becomes runnable when its wait
+wakes. After each round the stage polls its selector while runnable work remains. Readiness is level-triggered: an actor has at most one
 `Mail.Ready` queued per handle, and readiness that finds a full mailbox is
 reported again on a later wait. Due timers and ended requests wait outside the mailbox and
 alternate with mailbox deliveries, so they never need mailbox room and neither
@@ -613,8 +641,9 @@ handler is abandoned. Build large state in `started` instead.
 A trap in a handler, including an allocation failure that cannot be returned:
 
 - discards the actor's heap, returning its memory;
-- closes up to 4096 files and sockets the actor opened, which also removes
-  them from the stage's selector;
+- closes tracked descriptors, including files and sockets opened by the actor
+  and the wake descriptor of a cancellation token created on its heap.
+  Closing a watched socket also removes it from the stage's selector;
 - gives the parent `Exit.Trapped(kind)`;
 - does not run destructors for the trapped actor's node or the handler's
   locals, since they lived in the discarded heap.
@@ -652,7 +681,9 @@ actor heaps and are neither limited nor freed by a trap.
 - One message type per stage; a request and its reply are both `M`.
 - Restart is one-for-one: a child's restart does not stop or restart its
   siblings, and the parent is not stopped when the restart limit is reached.
-- Files beyond 4096 per process are not tracked and stay open after a trap.
+- The process can track 4096 actor-owned descriptors for contained cleanup.
+  Files opened beyond this limit can stay open after a trap. A token that
+  cannot register its wake descriptor uses bounded cancellation checks.
 - A stage holds at most `max_capacity` (1,048,576) actors, since a watch key
   holds a 20-bit slot.
 

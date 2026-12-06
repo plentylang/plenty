@@ -198,13 +198,6 @@ def selected(result: Result[(), WaitError]) -> Result[(), NetError]:
         case Err(error):
             Err(waited(error))
 
-def counted(result: Result[i64, WaitError]) -> Result[i64, NetError]:
-    match result:
-        case Ok(count):
-            Ok(count)
-        case Err(error):
-            Err(waited(error))
-
 def opened(result: Result[File, IoError]) -> Result[File, NetError]:
     match result:
         case Ok(file):
@@ -597,12 +590,12 @@ def started(result: Result[File, IoError]) -> Result[File, NetError]:
 
 # The whole reply of a lookup, read through `std.ready` until end of input.
 def reply_of(file: File, deadline: &Deadline, cancel: &CancellationToken) -> Result[list[u8], NetError]:
-    mut reply = FileStream(file)
+    mut reply = TcpStream(FileStream(file))
     mut data = allocated(std.bytes.with_capacity(256))?
     mut chunk = allocated(std.bytes.with_capacity(256))?
     allocated(chunk.resize(256, 0u8))?
     while True:
-        count = counted(std.ready.read_before(&mut reply, &mut chunk, 0, 256, deadline, cancel))?
+        count = reply.read_before(&mut chunk, 0, 256, deadline, cancel)?
         if count == 0:
             break
         allocated(data.extend(&chunk[:count]))?
@@ -719,22 +712,24 @@ pub class TcpStream:
         if not (0 <= start and start <= stop and stop <= buffer.len()):
             __trap("read: start/stop outside buffer")
         while True:
-            match self._stream.read(buffer, start, stop):
+            match __net_read_now(buffer, start, stop, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
-                    if not blocked(error):
-                        return Err(error)
+                    cause = classify(error)
+                    if not blocked(cause):
+                        return Err(cause)
                     transfer_wait(&self._stream.file, 1u8)?
 
     pub def write(self: &mut TcpStream, source: &[u8]) -> Result[i64, StreamError]:
         while True:
-            match self._stream.write(source):
+            match __net_write_now(source, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
-                    if not blocked(error):
-                        return Err(error)
+                    cause = classify(error)
+                    if not blocked(cause):
+                        return Err(cause)
                     transfer_wait(&self._stream.file, 2u8)?
 
     # Writes are not buffered.
@@ -770,22 +765,22 @@ pub class TcpStream:
             __trap("read: start/stop outside buffer")
         while True:
             ready_for(&self._stream.file, Interest.Read, deadline, cancel)?
-            match self._stream.read(buffer, start, stop):
+            match __net_read_now(buffer, start, stop, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
-                    retry_transfer(error, deadline, cancel)?
+                    retry_transfer(classify(error), deadline, cancel)?
 
     # Waits for space, then offers the whole range in one nonblocking write.
     # The returned count can be smaller than stop - start.
     pub def write_before(self: &mut TcpStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, NetError]:
         while True:
             ready_for(&self._stream.file, Interest.Write, deadline, cancel)?
-            match self._stream.write(source):
+            match __net_write_now(source, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
-                    retry_transfer(error, deadline, cancel)?
+                    retry_transfer(classify(error), deadline, cancel)?
 
     # Writes all of source[start:stop]. On failure, an unknown prefix has
     # been sent.

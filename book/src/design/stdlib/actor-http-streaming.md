@@ -45,10 +45,12 @@ can consume readiness and timers without reconstructing them.
 
 For an outbound operation, retain a `Dialing` or `Connection` in the handler,
 start it from a request callback, and pass its `Event.Actor(mail)` values to
-the networking object's `handle` method with the supplied context. Watch
-the relevant handle and keep application transitions bounded. Calling
-`std.http.client.fetch` from the handler reaches a blocking operation and
-produces a [compile error](actor.md#blocking-effects).
+the networking object's `handle` method with the supplied context. This lets the
+connection continue receiving events while the outbound operation is pending.
+For sequential work, the handler may instead [wait inside the socket
+helper](actor.md#waiting-for-socket-io). Its own events queue until the handler
+returns. Dependencies that also access files or acquire a contended lock
+remain subject to the [blocking-effect check](actor.md#blocking-effects).
 Custom child spawning from a connection handler is not supported; the server's
 spawn hook is for connection admission. Application timers share a bounded
 pool and can return `TimerError.Capacity`.

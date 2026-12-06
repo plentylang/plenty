@@ -1,0 +1,45 @@
+# Construct every resource inside started. Discard must close the datagram
+# socket, private selector, deadline timer, and cancellation wake descriptor.
+import std.bytes
+import std.fs
+import std.path
+from std.actor import Address, Context, Mail, heaps_live, stage_with_budget
+from std.net import bind_udp, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+def descriptors() -> i64:
+    mut entries = std.fs.read_dir(&std.path.from_text("/proc/self/fd").unwrap()).unwrap()
+    mut total = 0
+    while entries.next().unwrap().is_some():
+        total = total.wrapping_add(1)
+    total
+
+pub class Idle:
+    id: i64
+
+    pub def started(self: &mut Idle, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+        token = CancellationToken()?
+        deadline = deadline_after(&monotonic_now(), &seconds(60)).unwrap()
+        mut data = std.bytes.with_capacity(1)?
+        data.resize(1, 0u8)?
+        socket.receive_from(&mut data, 0, 1, &deadline, &token).unwrap()
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Idle, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Idle], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut actors = stage_with_budget[Idle, i64, AllocError](1, 1, 1, 1000000000).unwrap()
+    before = descriptors()
+    for i in range(16):
+        id = actors.start(Idle(i), 131072).unwrap()
+        if actors.node(id).is_some() or actors.heap_used(id).is_none():
+            print("unexpected completion").unwrap()
+        actors.shutdown()
+    print("extra descriptors", descriptors().wrapping_sub(before), "live", heaps_live()).unwrap()

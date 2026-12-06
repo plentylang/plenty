@@ -141,6 +141,10 @@ pub class Selector:
     _events: Bytes
     _count: i64
 
+    # The selector itself is readable while it has events to collect.
+    pub def descriptor(self) -> &File:
+        &self._file
+
     # Registers `file` under `key`, or changes its key and interest.
     pub def watch(self: &mut Selector, file: &File, key: u64, interest: Interest) -> Result[(), WaitError]:
         changed(__ready_watch(self._file, file, key, mask(&interest)))
