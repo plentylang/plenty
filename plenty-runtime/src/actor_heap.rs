@@ -66,6 +66,9 @@ const DELIVERY_END: i64 = 16;
 const DELIVERY_RESTORE: i64 = 17;
 const DELIVERY_ROUTE: i64 = 18;
 const DELIVERY_UNRESERVE: i64 = 19;
+const WORKER_WAIT: i64 = 20;
+const WORKER_RETIRE: i64 = 21;
+const WORKER_REAP: i64 = 22;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -303,6 +306,11 @@ mod native {
         // reporter's stack live across every actor turn on this worker.
         // SAFETY: the native scheduler supplies the callback on its own OS thread.
         let result = crate::stack_overflow::guarded(|| unsafe { entry(input) });
+        while worker::reap() > 0 {
+            if worker::wait() != 0 {
+                crate::fail("actor worker retirement wait failed");
+            }
+        }
         if (0..MAX_HEAPS).any(owns) {
             crate::fail("actor worker returned with live heaps");
         }
@@ -371,6 +379,7 @@ mod native {
     }
 
     mod delivery;
+    mod worker;
 
     fn class_of(layout: Layout) -> Option<(usize, usize)> {
         let size = layout
@@ -1267,6 +1276,7 @@ mod native {
                 // physical heap, then retry retirement on this owner.
                 return PINNED;
             }
+            worker::forget(index);
         }
         let mut closed = 0;
         let mut positions = 0..MAX_DESCRIPTORS;
@@ -1342,7 +1352,10 @@ mod native {
             DELIVERY_KEY => delivery::publish(argument),
             DELIVERY_BEGIN => delivery::begin(argument),
             DELIVERY_ROUTE => delivery::route(),
-            DELIVERY_UNRESERVE => delivery::unreserve(argument != 0),
+            DELIVERY_UNRESERVE => delivery::unreserve(argument),
+            WORKER_WAIT => worker::wait(),
+            WORKER_REAP => worker::reap(),
+            WORKER_RETIRE => worker::retire(argument),
             DELIVERY_RESTORE => delivery::restore(),
             DELIVERY_END => delivery::end(),
             CREATE => create(argument),

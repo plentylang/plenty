@@ -21,6 +21,9 @@ const op_delivery_end: i64 = 16
 const op_delivery_restore: i64 = 17
 const op_delivery_route: i64 = 18
 const op_delivery_unreserve: i64 = 19
+const op_worker_wait: i64 = 20
+const op_worker_retire: i64 = 21
+const op_worker_reap: i64 = 22
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -604,9 +607,91 @@ class RemoteInbox[M]:
     head: i64
     count: i64
 
+# Fixed intrusive queues allow close to withdraw a ticket before slot reuse.
+# A running actor owns its turn until completion decides whether to requeue.
+@copy
+enum DispatchState:
+    Idle
+    Queued
+    Running
+    Waiting
+
+class ReadyLink:
+    previous: i64
+    following: i64
+    state: DispatchState
+
+class ReadyQueue:
+    first: i64
+    last: i64
+
+class WorkerQueues:
+    homes: list[ReadyQueue]
+    links: list[ReadyLink]
+
+    def enqueue(self: &mut WorkerQueues, worker: i64, index: i64) -> bool:
+        if self.links[index].state != DispatchState.Idle:
+            return False
+        queue = &mut self.homes[worker]
+        previous = queue.last
+        if previous >= 0:
+            self.links[previous].following = index
+        else:
+            queue.first = index
+        self.links[index] = ReadyLink(previous, -1, DispatchState.Queued)
+        queue.last = index
+        True
+
+    def remove(self: &mut WorkerQueues, worker: i64, index: i64) -> ():
+        if self.links[index].state == DispatchState.Queued:
+            previous = self.links[index].previous
+            following = self.links[index].following
+            if previous >= 0:
+                self.links[previous].following = following
+            else:
+                self.homes[worker].first = following
+            if following >= 0:
+                self.links[following].previous = previous
+            else:
+                self.homes[worker].last = previous
+        self.links[index] = ReadyLink(-1, -1, DispatchState.Idle)
+
+@copy
+class TurnTicket:
+    actor: Address
+    incarnation: i64
+
 class ParallelDirectory[M]:
     placements: ActorDirectory
     inboxes: list[Option[RemoteInbox[M]]]
+    ready: WorkerQueues
+
+    def take(self: &mut ParallelDirectory[M], worker: i64) -> Option[TurnTicket]:
+        index = self.ready.homes[worker].first
+        if index < 0:
+            return Nothing
+        self.ready.remove(worker, index)
+        self.ready.links[index].state = DispatchState.Running
+        actor = address(index, self.placements.slots[index].generation)
+        Some(TurnTicket(actor, self.key(actor)))
+
+    # Recheck committed mail under the publication lock before becoming idle.
+    def finish(self: &mut ParallelDirectory[M], ticket: TurnTicket, resume: bool, waiting: bool) -> ():
+        if self.key(ticket.actor) != ticket.incarnation:
+            return
+        index = slot_of(ticket.actor._key)
+        if self.ready.links[index].state != DispatchState.Running:
+            return
+        if waiting:
+            self.ready.links[index].state = DispatchState.Waiting
+            return
+        self.ready.links[index].state = DispatchState.Idle
+        match &self.inboxes[index]:
+            case Some(box):
+                if resume or box.count != 0:
+                    drop(self.ready.enqueue(self.placements.slots[index].worker, index))
+            case Nothing:
+                pass
 
     def key(self, to: Address) -> i64:
         index = slot_of(to._key)
@@ -667,6 +752,7 @@ class ParallelOperations[M]:
         __actor_heap(op_delivery_restore, 0)
         mut live = False
         mut published = False
+        mut wake = False
         with self.directory.lock() as slots:
             live = slots.key(to) == key
             if live and copied.value.is_some():
@@ -678,7 +764,10 @@ class ParallelOperations[M]:
                         published = True
                     case Nothing:
                         pass
-            __actor_heap(op_delivery_unreserve, 1 if published else 0)
+            if published:
+                index = slot_of(to._key)
+                wake = slots.ready.enqueue(slots.placements.slots[index].worker, index)
+            __actor_heap(op_delivery_unreserve, 2 if wake else (1 if published else 0))
         drop(copied)
         __actor_heap(op_delivery_end, 0)
         if published:
@@ -686,6 +775,19 @@ class ParallelOperations[M]:
         if live:
             return Err(Undelivered[M].Full(message))
         Err(Undelivered[M].Gone(message))
+
+    # The eventfd retains a publication between the empty check and poll.
+    def next_turn(self, worker: i64) -> Option[TurnTicket]:
+        while True:
+            __actor_heap(op_worker_reap, 0)
+            with self.directory.lock() as slots:
+                match slots.take(worker):
+                    case Some(ticket):
+                        return Some(ticket)
+                    case Nothing:
+                        pass
+            if __actor_heap(op_worker_wait, 0) < 0:
+                return Nothing
 
 class RootReservation[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
@@ -702,6 +804,7 @@ class RootReservation[N, M, E]:
                 slots.placements.slots[index].published = False
                 return Ok(False)
             slots.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0))
+            drop(slots.ready.enqueue(worker, index))
         Ok(True)
 
     def pop(self) -> Option[M]:
@@ -723,6 +826,7 @@ class RootReservation[N, M, E]:
         mut old: Option[RemoteInbox[M]] = Nothing
         with self.directory.lock() as slots:
             if slots.placements.matches(self.place):
+                slots.ready.remove(self.place.worker, index)
                 slots.placements.slots[index].published = False
                 old = replace(slots.inboxes[index], Nothing)
         drop(old)
@@ -731,6 +835,105 @@ class RootReservation[N, M, E]:
         self.close()
         with self.directory.lock() as slots:
             drop(slots.placements.retire(self.place))
+
+# The worker keeps one of these records for each admitted root. A dispatch
+# consumes at most one mailbox entry or resumes one saved activation.
+@copy
+enum PinnedOutcome:
+    Complete
+    Suspended
+    Stopped
+    Failed
+
+class PinnedRoot[N, M, E]:
+    lease: RootReservation[N, M, E]
+    heap: i64
+    node: Option[N]
+    fresh: bool
+    operations: WorkerOperations
+
+    def turn(self: &mut PinnedRoot[N, M, E], shared: &mut ParallelOperations[M], ticket: TurnTicket) -> PinnedOutcome:
+        mut mail: Option[Mail[M, E]] = Nothing
+        if not self.fresh and __actor_heap(op_parked, self.heap) == 0:
+            mail = Some(Mail[M, E].Message(self.lease.pop().unwrap()))
+        self.fresh = False
+        result = __actor_turn(self.heap, run_turn, &mut self.operations, shared, replace(self.node, Nothing), mail, ticket.actor, self.heap, True)
+        parked = __actor_heap(op_parked, self.heap) == 1
+        if not parked:
+            mut ok = False
+            match result:
+                case Ok((returned, outcome)):
+                    self.node = returned
+                    ok = outcome.is_ok()
+                case Err(_):
+                    pass
+            if not ok or self.operations.stopping:
+                clean = self.close()
+                return PinnedOutcome.Stopped if ok and clean else PinnedOutcome.Failed
+        waiting = parked and __actor_heap(op_io_waiting, self.heap) == 1
+        with shared.directory.lock() as slots:
+            slots.finish(ticket, parked, waiting)
+        PinnedOutcome.Suspended if parked else PinnedOutcome.Complete
+
+    def close(self: &mut PinnedRoot[N, M, E]) -> bool:
+        if self.heap < 0:
+            return True
+        self.lease.close()
+        mut clean = True
+        if self.node.is_some():
+            clean = __actor_run(self.heap, run_drop, replace(self.node, Nothing)).is_ok()
+        __actor_heap(op_worker_retire, self.heap)
+        self.heap = -1
+        clean
+
+    def __del__(self: &mut PinnedRoot[N, M, E]) -> ():
+        drop(self.close())
+
+# Only the home thread owns this table and enters a node. Directory tickets
+# identify roots by their full public address; admission precedes dispatch.
+class PinnedWorker[N, M, E]:
+    home: i64
+    shared: ParallelOperations[M]
+    roots: dict[u64, PinnedRoot[N, M, E]]
+    selector: Selector
+
+    def admit(self: &mut PinnedWorker[N, M, E], lease: RootReservation[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[(), StartError]:
+        key = lease.place.actor.key()
+        fd = __ready_number(self.selector.descriptor()).unwrap()
+        cells = match list[u64]():
+            case Ok(values):
+                values
+            case Err(_):
+                return Err(StartError.Mailbox)
+        local = WorkerOperations(StageCounters(0, cells), False)
+        heap = __actor_admit(limit, __actor_frame_bytes(run_turn[N, M, E]), budget, fd, i64((u64(generation_of(key)) << 20u64) | u64(slot_of(key))))
+        if heap < 0:
+            return Err(StartError.Heaps)
+        root = PinnedRoot[N, M, E](lease, heap, Some(node), True, local)
+        if self.roots.insert(key, root).is_err():
+            return Err(StartError.Mailbox)
+        # Install all worker-local state before making the address deliverable.
+        opening = self.roots.get_ref(&key).unwrap().lease.open(self.home, heap, capacity)
+        match opening:
+            case Ok(True):
+                return Ok(())
+            case Ok(False):
+                drop(self.roots.pop(&key))
+                return Err(StartError.Heaps)
+            case Err(_):
+                drop(self.roots.pop(&key))
+                return Err(StartError.Mailbox)
+
+    def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
+        if len(self.roots) == 0:
+            return Nothing
+        ticket = self.shared.next_turn(self.home)?
+        key = ticket.actor.key()
+        root = self.roots.get_mut(&key).unwrap()
+        outcome = root.turn(&mut self.shared, ticket)
+        if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
+            drop(self.roots.pop(&key))
+        Some((ticket.actor, outcome))
 
 class ParallelControl[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M]]]
@@ -756,7 +959,8 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
     free = unchecked:
         [capacity - 1 - index for index in range(capacity)]?
     directory = ActorDirectory(slots, free, capacity, [0 for _ in range(workers)]?, 0)
-    Ok(ParallelControl[N, M, E](Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?)))?, AtomicCounters(0, []?)))
+    queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
+    Ok(ParallelControl[N, M, E](Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?, queues)))?, AtomicCounters(0, []?)))
 
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.

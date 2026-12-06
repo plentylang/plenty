@@ -35,6 +35,7 @@ unsafe fn release(index: usize, pointer: *mut u8, layout: Layout) {
 }
 
 pub(super) struct Lifetime {
+    wake_fd: i32,
     generation: i64,
     pub(super) open: bool,
     pub(super) pins: usize,
@@ -44,6 +45,7 @@ pub(super) struct Lifetime {
 impl Lifetime {
     pub(super) const fn new() -> Self {
         Self {
+            wake_fd: -1,
             generation: 0,
             open: false,
             pins: 0,
@@ -95,6 +97,10 @@ pub(super) fn publish(heap: i64) -> i64 {
         // directory entry has already been detached.
         return -1;
     }
+    let Some(fd) = worker::wake_fd() else {
+        return -1;
+    };
+    life.wake_fd = fd;
     life.generation += 1;
     life.open = true;
     slot.shared
@@ -139,15 +145,19 @@ pub(super) fn route() -> i64 {
     0
 }
 
-pub(super) fn unreserve(published: bool) -> i64 {
+pub(super) fn unreserve(publication: i64) -> i64 {
     TRANSFER.with_borrow_mut(|state| {
         let Some(transfer) = state else { return -1 };
         if !transfer.reserved {
             return -1;
         }
-        SLOTS[transfer.index].delivery.lock().unwrap().reserved -= 1;
+        let mut life = SLOTS[transfer.index].delivery.lock().unwrap();
+        life.reserved -= 1;
         transfer.reserved = false;
-        transfer.published = published;
+        transfer.published = publication != 0;
+        if publication == 2 {
+            worker::signal(life.wake_fd);
+        }
         0
     })
 }
@@ -205,6 +215,9 @@ pub(super) fn end() -> i64 {
     let mut life = SLOTS[transfer.index].delivery.lock().unwrap();
     life.reserved -= usize::from(transfer.reserved);
     life.pins -= 1;
+    if !life.open && life.pins == 0 {
+        worker::signal(life.wake_fd);
+    }
     0
 }
 
@@ -287,7 +300,8 @@ mod tests {
             let survivor = unsafe { heap_alloc(old as usize, owner_layout) };
             assert!(!survivor.is_null());
             unsafe { survivor.write(37) };
-            assert_eq!(discard(old), PINNED);
+            assert_eq!(worker::retire(old), PINNED);
+            assert_eq!(worker::reap(), 1);
             assert!(begin(race.key) < 0);
             let fresh = create(4096);
             assert_ne!(fresh, old);
@@ -297,11 +311,17 @@ mod tests {
             sender.join().unwrap();
             assert_eq!(operate(USED, old), 128);
             assert_eq!(unsafe { survivor.read() }, 37);
-            assert_eq!(discard(old), 0);
-            assert_eq!(discard(fresh), PINNED);
+            assert_eq!(worker::wait(), 0);
+            assert_eq!(worker::reap(), 0);
+            assert!(live(old).is_none());
+            assert_eq!(worker::retire(fresh), PINNED);
             end();
             assert_eq!(discard(fresh), 0);
             let reused = create(4096);
+            let also_reused = create(4096);
+            assert_eq!(also_reused, fresh);
+            assert_eq!(worker::reap(), 0);
+            assert_eq!(discard(also_reused), 0);
             assert_eq!(reused, old);
             assert_ne!(publish(reused), race.key);
             assert!(begin(race.key) < 0);

@@ -10,7 +10,7 @@ extern int64_t plenty_actor_worker_scope(int64_t (*entry)(int64_t), int64_t);
 typedef void *(*thread_entry)(void *);
 extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
-static struct launch { thread_entry entry; void *input; } launches[9];
+static struct launch { thread_entry entry; void *input; } launches[11];
 static unsigned launched;
 static pthread_barrier_t overlap;
 
@@ -30,7 +30,7 @@ static void *guarded(void *input) {
 
 int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                           thread_entry entry, void *input) {
-    assert(launched < 9);
+    assert(launched < sizeof launches / sizeof launches[0]);
     struct launch *job = &launches[launched++];
     *job = (struct launch){entry, input};
     return __real_pthread_create(thread, attr, guarded, job);
@@ -50,6 +50,11 @@ void control_arm(void) {
 extern int64_t __real_plenty_actor_heap(int64_t, int64_t);
 
 int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
+    if (armed && op == 20) { // empty queue observed; no kernel wait yet
+        armed = 0;
+        control_overlap();
+        control_overlap();
+    }
     int64_t result = __real_plenty_actor_heap(op, value);
     if (armed && op == 17) { // copy finished; commit has not acquired the directory
         armed = 0;

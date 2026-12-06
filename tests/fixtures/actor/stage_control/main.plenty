@@ -1,5 +1,5 @@
 import hooks
-from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit
 
 pub class Runner:
     calls: StageCounter
@@ -73,7 +73,27 @@ pub class TextNode:
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[str, AllocError]) -> Result[Option[TextNode], AllocError]:
         Ok(Nothing)
 
+pub class Busy:
+    calls: StageCounter
+
+    pub def started(self: &mut Busy, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        for _ in range(1024):
+            drop(ctx.increment(self.calls))
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Busy, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Busy], AllocError]:
+        Ok(Nothing)
+
+def busy(calls: StageCounter) -> Busy:
+    Busy(calls)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
-    qualification_text[TextNode](hooks.overlap, 73)
+    qualification_text[TextNode](hooks.overlap, hooks.arm, 73)
+    qualification_fair[Busy](busy)
+    qualification_exit[TextNode](hooks.overlap)

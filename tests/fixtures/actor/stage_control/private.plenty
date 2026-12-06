@@ -1,54 +1,24 @@
 
 # Appended only in compiler unit tests. The production API does not expose
-# prototype stages. The test driver runs a root's started turn to completion.
+# prototype stages. The test drivers enter the private worker dispatcher.
 pub def qualification_only[N, M, E]() -> ():
     qualify_parallel[N, M, E]()
 
-class PendingRoot[N]:
-    node: Option[N]
-
 def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M], node: N, worker: i64) -> i64:
-    ready = selector(1).unwrap()
-    fd = __ready_number(ready.descriptor()).unwrap()
-    size = __actor_frame_bytes(run_turn[N, M, E])
-    heap = __actor_admit(65536, size, 256, fd, 0)
-    if heap < 0:
-        return -1
-    if not lease.open(worker, heap, 2).unwrap():
-        __actor_heap(op_discard, heap)
-        return -2
-    mut local = WorkerOperations(StageCounters(0, [].unwrap()), False)
-    mut shared = operations
-    mut pending = PendingRoot[N](Some(node))
-    mut resumes = 0
-    mut next = Unpublished[Mail[M, E]](Nothing)
-    mut ok = False
+    mut home = PinnedWorker[N, M, E](worker, operations, {}.unwrap(), selector(1).unwrap())
+    home.admit(lease, node, 65536, 2, 256).unwrap()
+    mut resumed = False
     while True:
-        mail = replace(next.value, Nothing)
-        outcome = __actor_turn(heap, run_turn, &mut local, &mut shared, replace(pending.node, Nothing), mail, lease.place.actor, heap, True)
-        if __actor_heap(op_parked, heap) == 1:
-            resumes = resumes.wrapping_add(1)
-            continue
+        (_, outcome) = home.step().unwrap()
         match outcome:
-            case Ok((returned, result)):
-                pending.node = returned
-                ok = result.is_ok()
-            case Err(_):
-                ok = False
-        if not ok or local.stopping:
-            break
-        match lease.pop():
-            case Some(body):
-                next.value = Some(Mail[M, E].Message(body))
-            case Nothing:
-                break
-    if pending.node.is_some():
-        ok = __actor_run(heap, run_drop, replace(pending.node, Nothing)).is_ok() and ok
-    lease.close()
-    __actor_heap(op_discard, heap)
-    if ok and local.stopping and resumes > 0:
-        return 1
-    0
+            case PinnedOutcome.Suspended:
+                resumed = True
+            case PinnedOutcome.Stopped:
+                return 1 if resumed else 0
+            case PinnedOutcome.Failed:
+                return -3
+            case PinnedOutcome.Complete:
+                pass
 
 # Exercise failures without relying on OS scheduling or billions of reuses.
 def directory_transitions() -> bool:
@@ -97,6 +67,9 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     old = __actor_heap(op_create, 8192)
     if not lease.open(lease.place.worker, old, 1).unwrap():
         return 1
+    mut old_ticket = TurnTicket(lease.place.actor, -1)
+    with lease.directory.lock() as slots:
+        old_ticket = slots.take(lease.place.worker).unwrap()
     sync()
     sync()
     # The small message has a complete unpublished value. The large one
@@ -104,7 +77,7 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     if (__actor_heap(op_used, old) > 0) != (leaves == 2) or heap_bytes_committed() == 0:
         return 14
     lease.close()
-    if __actor_heap(op_discard, old) != -5:
+    if __actor_heap(op_worker_retire, old) != -5:
         return 2
     new_heap = __actor_heap(op_create, 8192)
     if new_heap == old or not lease.open(lease.place.worker, new_heap, 1).unwrap():
@@ -117,10 +90,21 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     sync()
     __actor_heap(op_delivery_end, 0)
-    if __actor_heap(op_used, old) != 0 or __actor_heap(op_discard, old) != 0:
+    local = ParallelOperations[list[list[i64]]](lease.directory.share(), AtomicCounters(0, [].unwrap()))
+    ticket = local.next_turn(lease.place.worker).unwrap()
+    with lease.directory.lock() as slots:
+        slots.finish(old_ticket, False, True)
+        if slots.ready.links[slot_of(ticket.actor.key())].state != DispatchState.Running:
+            return 15
+        slots.finish(ticket, False, True)
+    if __actor_heap(op_used, old) != -1:
         return 5
     sync()
     sync()
+    # Ordinary mail committed while parked cannot dispatch this continuation.
+    with lease.directory.lock() as slots:
+        if slots.take(lease.place.worker).is_some():
+            return 16
     match lease.pop():
         case Some(rows):
             if rows[0][0] != 73:
@@ -137,7 +121,6 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     hot = __actor_heap(op_create, 8192)
     if not lease.open(lease.place.worker, hot, 2).unwrap():
         return 10
-    local = ParallelOperations[list[list[i64]]](lease.directory.share(), AtomicCounters(0, [].unwrap()))
     sync()
     sync()
     # Allocate the original on the hot receiver and exercise self-send.
@@ -197,11 +180,17 @@ pub def qualification_restart_race[N](sync: Callable[[], ()], arm: Callable[[], 
             print(home.join(), sender.join(), heaps_live()).unwrap()
 
 # Read dynamic text only after its sender's heap has been discarded.
-def text_receiver[N](lease: RootReservation[N, str, AllocError], sync: Callable[[], ()]) -> i64:
+def text_receiver[N](lease: RootReservation[N, str, AllocError], shared: ParallelOperations[str], sync: Callable[[], ()], arm: Callable[[], ()]) -> i64:
     heap = __actor_heap(op_create, 8192)
     if not lease.open(lease.place.worker, heap, 1).unwrap():
         return 1
-    sync()
+    with lease.directory.lock() as slots:
+        started = slots.take(lease.place.worker).unwrap()
+        slots.finish(started, False, False)
+    arm()
+    ticket = shared.next_turn(lease.place.worker).unwrap()
+    if ticket.actor.key() != lease.place.actor.key():
+        return 6
     sync()
     if __actor_heap(op_used, heap) == 0:
         return 2
@@ -216,12 +205,12 @@ def text_receiver[N](lease: RootReservation[N, str, AllocError], sync: Callable[
         return 5
     __actor_heap(op_discard, heap)
 
-pub def qualification_text[N](sync: Callable[[], ()], suffix: i64) -> ():
+pub def qualification_text[N](sync: Callable[[], ()], arm: Callable[[], ()], suffix: i64) -> ():
     control = parallel_control[N, str, AllocError](1, 1).unwrap()
     lease = control.reserve().unwrap()
     dest = lease.place.actor
     ops = control.worker_operations().unwrap()
-    with spawn(text_receiver, lease, sync).unwrap() as home:
+    with spawn(text_receiver, lease, control.worker_operations().unwrap(), sync, arm).unwrap() as home:
         sync()
         source = __actor_heap(op_create, 8192)
         previous = __actor_heap(op_switch, source)
@@ -229,4 +218,58 @@ pub def qualification_text[N](sync: Callable[[], ()], suffix: i64) -> ():
         __actor_heap(op_switch, previous)
         released = __actor_heap(op_discard, source)
         sync()
+        sync()
         print(ok, released, home.join(), heaps_live()).unwrap()
+
+
+# Both CPU-bound roots must get a checkpoint slice before either gets two.
+def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N, i64, AllocError], shared: ParallelOperations[i64], left: N, right: N) -> bool:
+    mut home = PinnedWorker[N, i64, AllocError](0, shared, {}.unwrap(), selector(2).unwrap())
+    first = a.place.actor.key()
+    second = b.place.actor.key()
+    home.admit(a, left, 65536, 0, 64).unwrap()
+    home.admit(b, right, 65536, 0, 64).unwrap()
+    mut turns = 0
+    mut stops = 0
+    while len(home.roots) > 0:
+        (actor, outcome) = home.step().unwrap()
+        if actor.key() != (first if turns % 2 == 0 else second) or outcome == PinnedOutcome.Failed:
+            return False
+        if outcome == PinnedOutcome.Stopped:
+            stops = stops.wrapping_add(1)
+        turns = turns.wrapping_add(1)
+    turns > 4 and stops == 2
+
+pub def qualification_fair[N](make: Callable[[StageCounter], N]) -> ():
+    mut control = parallel_control[N, i64, AllocError](2, 1).unwrap()
+    calls = control.counters.add(0u64).unwrap()
+    with spawn(fair_worker, control.reserve().unwrap(), control.reserve().unwrap(), control.worker_operations().unwrap(), make(calls), make(calls)).unwrap() as worker:
+        print(worker.join(), control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+
+# Return from the worker callback with a closed heap still pinned. The native
+# scope must finish retirement before the controller can join the thread.
+def leave_pinned[N](lease: RootReservation[N, str, AllocError], sync: Callable[[], ()]) -> i64:
+    heap = __actor_heap(op_create, 8192)
+    if not lease.open(lease.place.worker, heap, 1).unwrap():
+        return -1
+    sync()
+    sync()
+    lease.close()
+    retired = __actor_heap(op_worker_retire, heap)
+    sync()
+    retired
+
+pub def qualification_exit[N](sync: Callable[[], ()]) -> ():
+    control = parallel_control[N, str, AllocError](1, 1).unwrap()
+    lease = control.reserve().unwrap()
+    actor = lease.place.actor
+    with spawn(leave_pinned, lease, sync).unwrap() as home:
+        sync()
+        mut key = -1
+        with control.directory.lock() as slots:
+            key = slots.begin(actor)
+        sync()
+        sync()
+        pinned = heaps_live()
+        __actor_heap(op_delivery_end, 0)
+        print(key >= 0, pinned, home.join(), heaps_live()).unwrap()
