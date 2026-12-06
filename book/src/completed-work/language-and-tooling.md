@@ -1974,6 +1974,7 @@ issue #371 is fixed. See [pipelines](../design/language/09-iteration/06-pipeline
 and [callback measurements](../development/profiling-pipeline-results.md#serial-pipeline-callbacks).
 The [iteration tutorial](../tutorial/05-iteration/pipelines.md) teaches filter/map chains,
 fallible callbacks, and parallel terminals with executable examples.
+[Streaming worker results](../design/language/09-iteration/06-pipelines.md#streaming-worker-results) adds ordered and ready-batch merges with bounded in-flight work, serial adapters, and fallible iteration.
 Only the remaining extensions are **B75** in the [backlog](../backlog.md).
 
 ## B84: Copy classes

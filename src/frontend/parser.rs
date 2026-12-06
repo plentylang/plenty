@@ -47,6 +47,8 @@ pub(super) struct Parser {
     pub(super) slices: bool,
     /// Method syntax that may require the view-based std.bytes implementation.
     pub(super) byte_methods: bool,
+    /// A merge adapter may need the private stream generator in std.sync.
+    pub(super) parallel_merge: bool,
     /// Whether the module can introduce a `bytes` value: it has a `b"..."`
     /// literal, `include_bytes`, a byte type, a `u8` literal, or `as_bytes`
     /// method syntax. See
@@ -88,6 +90,7 @@ impl Parser {
             decimal_literals: false,
             slices: false,
             byte_methods: false,
+            parallel_merge: false,
             mentions_bytes: false,
             mentions_format_error: false,
             scratch_stmts: Vec::new(),
@@ -1896,6 +1899,7 @@ impl Parser {
                 let at = left.at.clone();
                 left = if self.eat("(") {
                     let args = self.arguments()?;
+                    self.parallel_merge |= matches!(name.as_str(), "merge" | "merge_unordered");
                     self.byte_methods |= super::byte_methods::supported(&name);
                     self.mentions_bytes |= name == "as_bytes";
                     Expr {

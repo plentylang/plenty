@@ -109,6 +109,39 @@ example handles that known bad batch and propagates other failures. The
 terminal waits for accepted jobs before returning, so later inputs may
 already have been processed.
 
+## Write results as they arrive
+
+Keep one file on the calling thread while workers measure names. With
+`.merge()`, the first line belongs to the first name even if a later
+worker finishes sooner. This example replaces `lengths.txt`.
+
+```plenty
+def length(name: &str) -> i64:
+    len(name)
+
+def main() -> Result[(), AllocError | IoError | PoolError | PoolMapError | FutureError]:
+    names = ["Ada", "Robin", "Bo"]?
+    with open("lengths.txt", "w")? as file:
+        with ThreadPoolExecutor(2, 4)? as pool:
+            lengths = iter(&names).par(&pool).map(length).merge()
+            for item in lengths:
+                n = item?
+                file.write(f"{n}\n"?)?
+    print(read_text("lengths.txt")?.strip()?)?
+    Ok(())
+```
+```output
+3
+5
+2
+```
+
+Each `item?` handles a possible failure while obtaining another result.
+Earlier lines may already be on disk if a later operation fails. Use
+`.merge_unordered()` when the writer can take whichever batch is ready.
+Adapters after either merge run on the calling thread, so `.take(3)`
+limits the whole stream to three items.
+
 For choosing chunk counts and understanding numeric reductions, see
 [Run a pipeline on a pool](../11-concurrency/parallel-pipelines.md).
 The [parallel pipeline reference](../../design/language/09-iteration/06-pipelines.md#parallel-pipelines)

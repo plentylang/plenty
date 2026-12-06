@@ -749,6 +749,7 @@ impl Parser {
             return Err(parser.peek().error("unexpected token in an f-string field"));
         }
         self.decimal_literals |= parser.decimal_literals;
+        self.parallel_merge |= parser.parallel_merge;
         Ok(value)
     }
 

@@ -1759,3 +1759,169 @@ def choose(flag: bool) -> Callable[[i64], i64]:
         "[0, 1, 2, 3]\n[0, -1, -2, -3]\n[0, -1, -2, -3]\n[Row(value=0), Row(value=1), Row(value=2)]\n[Wrapped.Item(0), Wrapped.Item(1), Wrapped.Item(2)]\n[Option[i64].Some(0), Option[i64].Some(1), Option[i64].Some(2)]\n[0, 1]\nTrue\n",
     );
 }
+
+#[test]
+fn merge_orders_filters_and_resumes_with_serial_adapters() {
+    runs(
+        r#"
+def even(x: &i64) -> bool:
+    *x % 2 == 0
+def number(index: i64, x: i64) -> (i64, i64):
+    (index, x)
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError]:
+    with ThreadPoolExecutor(3, 1)? as pool:
+        mut stream = iter(range(200, 0, -1)).par(&pool, chunks=4).filter(even).merge()
+        print(next(stream).unwrap()?)?
+        rest: list[i64] = stream.skip(47).take(4).try_collect()?
+        print(rest)?
+        pairs: list[(i64, i64)] = iter([8, 6, 4]?).enumerate(9).par(&pool).map(number).merge().try_collect()?
+        print(pairs)?
+        print(iter(range(0)).par(&pool).merge_unordered().count())?
+        print(iter(range(20)).par(&pool).filter_value(21).merge().count())?
+    Ok(())
+"#,
+        "200\n[104, 102, 100, 98]\n[(9, 8), (10, 6), (11, 4)]\n0\n0\n",
+    );
+}
+
+#[test]
+fn merge_unordered_delivers_while_first_job_waits_and_drains_on_drop() {
+    // Completion of the first batch depends on the serial consumer receiving
+    // the second. No sleep or assumed scheduler timing establishes the order.
+    runs(
+        r#"
+from std.atomic import Atomic, Ordering
+def main() -> Result[(), IoError | AllocError | PoolMapError | PoolError | FutureError]:
+    gate = Shared(Atomic[bool](False))?
+    visited = Shared(Atomic[i64](0))?
+    flag = gate.share()
+    counter = visited.share()
+    with ThreadPoolExecutor(2, 1)? as pool:
+        slow_first = def [flag, counter](x: i64) -> i64:
+            if x == 0:
+                while not flag.load(Ordering.Acquire):
+                    pass
+            counter.fetch_add(1, Ordering.Relaxed)
+            x
+        mut s = iter(range(10000)).par(&pool).map(slow_first).merge_unordered()
+        print(visited.load(Ordering.Relaxed))?
+        value = next(s).unwrap()?
+        gate.store(True, Ordering.Release)
+        drop(s)
+        print(value, visited.load(Ordering.Relaxed))?
+    Ok(())
+"#,
+        "0\n64 128\n",
+    );
+}
+
+#[test]
+fn merge_moves_affine_items_and_reports_failure_once_after_partial_output() {
+    runs(
+        r#"
+class Item:
+    name: str
+    def __del__(self) -> ():
+        print(self.name).unwrap()
+def read(item: Item) -> i64:
+    len(item.name)
+def main() -> Result[(), IoError | AllocError | PoolMapError | PoolError | FutureError]:
+    with ThreadPoolExecutor(1, 1)? as pool:
+        rows = [Item("one"), Item("two"), Item("three")]?
+        mut stream = iter(rows).par(&pool, chunks=3).map(read).merge()
+        print(next(stream).unwrap()?)?
+        pool.shutdown()
+        match next(stream):
+            case Some(Err(PoolMapError.Shutdown)):
+                print("closed")?
+            case _:
+                print("unexpected")?
+        print(next(stream).is_none())?
+    Ok(())
+"#,
+        "one\n3\ntwo\nclosed\nthree\nTrue\n",
+    );
+}
+
+#[test]
+fn merge_keeps_source_and_pool_borrowed_through_serial_consumption() {
+    for mode in ["merge", "merge_unordered"] {
+        for conflict in ["names.append(\"later\")?", "drop(pool)"] {
+            let program = format!(
+                r#"
+def length(name: &str) -> i64:
+    len(name)
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError]:
+    mut names = ["hello"]?
+    pool = ThreadPoolExecutor(1, 1)?
+    mut stream = iter(&names).par(&pool).map(length).{mode}().take(2)
+    {conflict}
+    print(next(stream).unwrap()?)?
+    Ok(())
+"#
+            );
+            let error = support::check_source(&program).unwrap_err().to_string();
+            assert!(error.contains("conflicting borrow"), "{error}");
+        }
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn merge_allocation_failure_yields_one_error_and_releases_owned_inputs() {
+    let mut failures = 0;
+    for budget in 0..10 {
+        let result = output(&format!(
+            r#"
+class Item:
+    name: str
+    def __del__(self) -> ():
+        print(self.name).unwrap()
+def read(item: Item) -> i64:
+    len(item.name)
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError]:
+    with ThreadPoolExecutor(1, 1)? as pool:
+        rows = [Item("drop one"), Item("drop two")]?
+        mut stream = iter(rows).par(&pool, chunks=2).map(read).merge()
+        print("__test_fail_allocations_after_{budget}__").unwrap()
+        value = next(stream)
+        print("__test_restore_allocations__").unwrap()
+        match value:
+            case Some(Err(PoolMapError.Allocation(_))):
+                print("failed", next(stream).is_none())?
+            case Some(Ok(_)):
+                print("value")?
+            case _:
+                print("unexpected")?
+    Ok(())
+"#
+        ));
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success(),
+            "budget {budget}: {out}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(out.matches("drop one").count(), 1, "{budget}: {out}");
+        assert_eq!(out.matches("drop two").count(), 1, "{budget}: {out}");
+        assert!(
+            out.contains("failed True") || out.contains("value"),
+            "{budget}: {out}"
+        );
+        failures += usize::from(out.contains("failed True"));
+    }
+    assert!(failures > 0);
+}
+
+#[test]
+fn merge_used_only_inside_format_field_loads_stream_support() {
+    runs(
+        r#"
+def main() -> Result[(), IoError | AllocError | PoolError]:
+    with ThreadPoolExecutor(1, 1)? as pool:
+        print(f"{iter(range(3)).par(&pool).merge().count()}"?)?
+    Ok(())
+"#,
+        "3\n",
+    );
+}

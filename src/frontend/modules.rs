@@ -393,6 +393,7 @@ struct Module {
     slices: bool,
     /// See `Parser::byte_methods`.
     byte_methods: bool,
+    parallel_merge: bool,
     /// See `Parser::mentions_bytes`.
     mentions_bytes: bool,
     decimal_literals: bool,
@@ -731,6 +732,7 @@ fn parse_items(
     }
     module.decimal_literals = parser.decimal_literals;
     module.slices = parser.slices;
+    module.parallel_merge = parser.parallel_merge;
     module.byte_methods = parser.byte_methods;
     module.mentions_bytes = parser.mentions_bytes;
     Ok((module, parser.peek().clone()))
@@ -1201,6 +1203,9 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
     loader
         .decimal_literals(Some(&module))
         .map_err(|e| at.error(e))?;
+    loader
+        .merge_support(Some(&module))
+        .map_err(|e| at.error(e))?;
     loader.slice_bytes(Some(&module)).map_err(|e| at.error(e))?;
     let standard_sources: Vec<Arc<str>> = loader
         .loaded
@@ -1598,6 +1603,16 @@ impl Loader {
         Ok(())
     }
 
+    fn merge_support(&mut self, entry: Option<&Module>) -> Result<()> {
+        let source = ModuleSource::Standard("std.sync");
+        if !self.loaded.contains_key(&source)
+            && self.modules.iter().chain(entry).any(|m| m.parallel_merge)
+        {
+            self.file(source, 0, "std.sync".into())?;
+        }
+        Ok(())
+    }
+
     /// Loads `std.bytes` for byte slices or stringlike byte methods when
     /// nothing has imported it. Byte-producing syntax includes literals,
     /// `include_bytes`, byte types and `as_bytes` method calls. An f-string
@@ -1815,6 +1830,7 @@ pub(super) fn load_graph_with(
     };
     let (_, at) = loader.file(ModuleSource::File(entry), 0, String::new())?;
     loader.decimal_literals(None).map_err(|e| at.error(e))?;
+    loader.merge_support(None).map_err(|e| at.error(e))?;
     loader.slice_bytes(None).map_err(|e| at.error(e))?;
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);

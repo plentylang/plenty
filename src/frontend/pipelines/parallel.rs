@@ -7,8 +7,11 @@
 //! and its captured callbacks therefore pass the same worker-eligibility checks
 //! as a direct `pool.map` call. See the reference's parallel pipelines section.
 //!
-//! A list chunk is a span of the caller's rows, passed as integers, not a
-//! copy: the job reads (or, from an owned list of affine items, takes) items
+//! Merge adapters instead give each job an owned batch and return a borrowing
+//! generator. Its worker shares the same fused steps; the consuming thread drives
+//! a bounded window of futures and serial iteration.
+//!
+//! A parallel terminal passes a span of the caller's list rows as integers: the job reads (or, from an owned list of affine items, takes) items
 //! in place. This is sound only because every terminal waits for all of its
 //! submitted jobs before returning, so the list, held in a hidden local or
 //! under its loan, outlives every read. User-submitted pool jobs have no such
@@ -17,7 +20,8 @@
 use super::*;
 
 const HELPERS: &str = include_str!("../parallel_pipelines.plenty");
-const TERMINALS: &str = "collect, try_collect, count, any, all, sum, min, max, or reduce";
+const TERMINALS: &str =
+    "collect, try_collect, count, any, all, sum, min, max, reduce, merge, or merge_unordered";
 
 /// Hidden callback locals keep this prefix so `pipeline_callback` can call a
 /// worker's captured callback in place instead of moving it out.
@@ -46,6 +50,11 @@ impl Lower<'_> {
     pub(in crate::frontend) fn has_par(&self, e: &Expr) -> bool {
         match &ungroup(e).kind {
             Expression::Method(base, name, _, _) if name == "par" => self.is_pipeline(base),
+            Expression::Method(_, name, _, _)
+                if matches!(name.as_str(), "merge" | "merge_unordered") =>
+            {
+                false
+            }
             Expression::Method(base, _, _, _) => self.has_par(base),
             _ => false,
         }
@@ -129,9 +138,10 @@ impl Lower<'_> {
                 "a parallel pipeline must end in {TERMINALS}; it cannot be stored, looped over, or parallelized twice"
             )));
         }
+        let merging = matches!(name, "merge" | "merge_unordered");
         match name {
-            "collect" | "try_collect" | "count" | "any" | "all" | "sum" | "min" | "max"
-            | "reduce" => {}
+            "merge" | "merge_unordered" | "collect" | "try_collect" | "count" | "any" | "all"
+            | "sum" | "min" | "max" | "reduce" => {}
             "fold" | "try_fold" => {
                 return Err(at.error(format!(
                     "{name} is not available after .par: its callback has no associativity guarantee; use reduce with a named function"
@@ -139,7 +149,7 @@ impl Lower<'_> {
             }
             "for_each" | "try_for_each" => {
                 return Err(at.error(format!(
-                    "{name} is not available after .par: callbacks would run concurrently in no fixed order; collect first and loop over the list"
+                    "{name} is not available after .par: callbacks would run concurrently in no fixed order; use .merge() to run a serial callback on each result"
                 )));
             }
             "map" | "filter" | "filter_value" => {
@@ -276,7 +286,7 @@ impl Lower<'_> {
             )));
         }
         // Hold the source while the remaining construction arguments run.
-        let range_parts = if let Source::Range = kind {
+        let range_parts = if matches!(kind, Source::Range) && !merging {
             ops.push(Op::RangeParts(Ty::I64));
             let len = self.par_hidden("len", Ty::I64, &at, hidden, ops)?;
             let step = self.par_hidden("step", Ty::I64, &at, hidden, ops)?;
@@ -293,7 +303,7 @@ impl Lower<'_> {
             if let Some(loan) = source_loan {
                 self.bind_reference(slot, loan, false, ops);
             }
-            Some(slot)
+            Some(local)
         } else {
             None
         };
@@ -431,49 +441,85 @@ impl Lower<'_> {
         } else {
             None
         };
-        if matches!(name, "collect" | "try_collect" | "reduce") && item.contains_reference() {
+        if (merging || matches!(name, "collect" | "try_collect" | "reduce"))
+            && item.contains_reference()
+        {
             return Err(at.error(format!(
                 "{name} after .par cannot store borrowed items, found {}; map them to owned values first",
                 type_name(Some(item.clone()))
             )));
         }
-        // The chunks themselves: a range splits into subranges; a list into
-        // row spans that chunk jobs read in place.
-        let (split, split_args) = match (&range_parts, source_local) {
-            (Some([first, step, len]), _) => (
-                "split_range",
-                vec![first.clone(), step.clone(), len.clone(), offset, parts],
-            ),
-            (None, Some(source)) => {
-                let list = match &source_ty {
-                    Ty::Ref(list, _) => (**list).clone(),
-                    list => list.clone(),
-                };
-                let mut fields = Vec::new();
-                for (label, operation) in [
-                    ("rows", CollectionOp::ListRowsRef(list.clone())),
-                    ("row_bytes", CollectionOp::ListRowBytesRef(list.clone())),
-                    ("len", CollectionOp::ListLenRef(list.clone())),
-                ] {
-                    ops.push(if borrowed {
-                        Op::LoadLocal(source)
-                    } else {
-                        Op::BorrowLocal(source, false)
-                    });
-                    ops.push(Op::Collection(operation));
-                    fields.push(self.par_hidden(label, Ty::I64, &at, hidden, ops)?);
+        // Merges suspend with jobs in flight, so their input generator fills
+        // owned batches. Synchronous terminals can send borrowed row spans.
+        let mut merge_args = Vec::new();
+        let chunks = if merging {
+            let local = source_local.as_ref().expect("merge source");
+            let len = call(&at, "len", vec![local.clone()]);
+            self.expr_expected(&len, Some(Ty::I64), ops)?;
+            let len = self.par_hidden("len", Ty::I64, &at, hidden, ops)?;
+            let (_, loans) = self.observe(&pool, ops)?;
+            ops.push(Op::Executor(crate::executor::ExecutorOp::Workers));
+            Self::end_reads(loans, ops);
+            let workers = self.par_hidden("workers", Ty::I64, &at, hidden, ops)?;
+            merge_args.extend([
+                offset,
+                len,
+                parts,
+                workers,
+                Expr {
+                    at: at.clone(),
+                    kind: Expression::Bool(name == "merge"),
+                },
+            ]);
+            let producer = match &kind {
+                Source::List(t, true) if t.affine() => {
+                    return Err(at.error(
+                        "merge over a borrowed list requires copyable input elements; pass the owned list to move its elements into worker batches",
+                    ));
                 }
-                fields.extend([offset, parts]);
-                ("split_rows", fields)
-            }
-            (None, None) => unreachable!(),
+                Source::List(_, true) => "std.sync._merge_borrowed",
+                Source::List(_, false) => "std.sync._merge_owned",
+                Source::Range => "std.sync._merge_range",
+            };
+            call(&at, producer, vec![local.clone()])
+        } else {
+            let (split, split_args) = match (&range_parts, &source_local) {
+                (Some([first, step, len]), _) => (
+                    "split_range",
+                    vec![first.clone(), step.clone(), len.clone(), offset, parts],
+                ),
+                (None, Some(source)) => {
+                    let source = self.local_slot(source);
+                    let list = match &source_ty {
+                        Ty::Ref(list, _) => (**list).clone(),
+                        list => list.clone(),
+                    };
+                    let mut fields = Vec::new();
+                    for (label, operation) in [
+                        ("rows", CollectionOp::ListRowsRef(list.clone())),
+                        ("row_bytes", CollectionOp::ListRowBytesRef(list.clone())),
+                        ("len", CollectionOp::ListLenRef(list.clone())),
+                    ] {
+                        ops.push(if borrowed {
+                            Op::LoadLocal(source)
+                        } else {
+                            Op::BorrowLocal(source, false)
+                        });
+                        ops.push(Op::Collection(operation));
+                        fields.push(self.par_hidden(label, Ty::I64, &at, hidden, ops)?);
+                    }
+                    fields.extend([offset, parts]);
+                    ("split_rows", fields)
+                }
+                (None, None) => unreachable!(),
+            };
+            let split = self.par_helper(split)?;
+            let chunks_ty = self
+                .generic_call(&split, None, &split_args, &at, ops)
+                .map_err(|e| internal_error(e, &at))?
+                .expect("split result");
+            self.par_hidden("chunks", chunks_ty, &at, hidden, ops)?
         };
-        let split = self.par_helper(split)?;
-        let chunks_ty = self
-            .generic_call(&split, None, &split_args, &at, ops)
-            .map_err(|e| internal_error(e, &at))?
-            .expect("split result");
-        let chunks = self.par_hidden("chunks", chunks_ty, &at, hidden, ops)?;
         // The worker: the serial pipeline over one chunk.
         let offset_name = "__plenty_par_offset";
         let typed = |ty: Ty| TypeRef {
@@ -483,7 +529,25 @@ impl Lower<'_> {
             name: None,
             args: vec![],
         };
-        let (chunk_ty, chunk_names, items) = if range_parts.is_some() {
+        let (chunk_ty, chunk_names, items) = if merging {
+            let rows = "__plenty_par_batch";
+            let element = match &kind {
+                Source::List(t, _) => t.clone(),
+                Source::Range => Ty::I64,
+            };
+            let mut items = name_expr(&at, rows);
+            if borrowed {
+                items = Expr {
+                    at: at.clone(),
+                    kind: Expression::Unary("&".into(), Box::new(items)),
+                };
+            }
+            (
+                crate::sum::tuple(vec![Ty::I64, Ty::List(Arc::new(element))]),
+                vec![rows.to_owned()],
+                items,
+            )
+        } else if range_parts.is_some() {
             let items = "__plenty_par_items";
             (
                 crate::sum::tuple(vec![Ty::I64, Ty::Range(Arc::new(Ty::I64))]),
@@ -655,7 +719,7 @@ impl Lower<'_> {
                     (output, "try_reduce_chunks")
                 }
             }
-            "collect" => {
+            "merge" | "merge_unordered" | "collect" => {
                 chain = method(&at, chain, "collect", vec![]);
                 (
                     crate::sum::result(Ty::List(Arc::new(item.clone())), crate::sum::alloc_error()),
@@ -811,6 +875,11 @@ impl Lower<'_> {
         };
         let worker_ty = self.closure_value(&worker, &par_at, ops)?;
         let worker = self.par_hidden("worker", worker_ty, &at, hidden, ops)?;
+        if merging {
+            let mut inputs = vec![pool, chunks, worker];
+            inputs.extend(merge_args);
+            return self.generic_call("std.sync._merge_stream", None, &inputs, &at, ops);
+        }
         let template = self.par_helper(template)?;
         let mut call_args = vec![pool.clone(), chunks, worker];
         call_args.extend(extra);
@@ -824,7 +893,7 @@ impl Lower<'_> {
         // rows a worker took are empty, and the rest (an early exit, an error,
         // or a chunk never submitted) drop exactly once here.
         if let (Some(source), false) = (source_local, borrowed) {
-            ops.extend([Op::MoveLocal(source), Op::Drop]);
+            ops.extend([Op::MoveLocal(self.local_slot(&source)), Op::Drop]);
         }
         Ok(ty)
     }

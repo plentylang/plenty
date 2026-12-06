@@ -505,7 +505,7 @@ error of their own.
 
 ## Parallel pipelines
 
-`.par(&pool)` runs the rest of a pipeline on a `ThreadPoolExecutor`'s workers.
+`.par(&pool)` runs subsequent parallel steps on a `ThreadPoolExecutor`'s workers until a terminal or a merge.
 The pool is borrowed: write `&pool`, or pass a `&ThreadPoolExecutor` value.
 
 ```plenty
@@ -538,12 +538,13 @@ query. Keep an explicit application/user count when supplied; see
 | Steps after `par` | `map`, `filter`, and `filter_value` |
 | Callbacks for `map`, `filter`, `any`, `all` | named functions, reusable immutable closures with owned captures, stored capture-free closures, thin `Callable` values, and class or payload-variant constructors; all must pass worker certification |
 | Terminals | `collect`, `try_collect`, `count`, `any`, `all`, `sum`, `min`, `max`, `reduce` |
+| Return to serial iteration | [`merge()` and `merge_unordered()`](#streaming-worker-results) |
 
 `enumerate` must come before `par`. Other steps (`take`, `skip`, `take_while`,
 `zip`, `chain`, `flat_map`) are rejected after `par`, as are
 steps before it other than `enumerate`. Generators, other range types, and
 lists reached through `&mut` are rejected. A parallel pipeline
-must end in a terminal: it cannot be stored, looped over with `for`, converted
+must end in a terminal or a merge. The parallel portion cannot be stored, looped over with `for`, converted
 to a generator, or advanced with `next`. `fold`, `try_fold`, `for_each`, and
 `try_for_each` are rejected because their callbacks have no associativity
 guarantee or would run in no fixed order. Mutable, one-shot, and borrowing
@@ -573,7 +574,7 @@ chunk compares against that one value, so the items (or, for `&T` items, the
 referenced values) must be copyable (scalars, `str`, and tuples of them); use `filter` for other item types. The value must
 also pass the worker checks.
 
-**Chunks.** The source is split into contiguous chunks, and each chunk runs the
+**Chunks.** For parallel terminals the source is split into contiguous chunks, and each chunk runs the
 fused steps as one pool job. By default the chunk count is the
 pool's worker count, read when the pipeline runs. `.par(&pool, chunks=N)` sets
 it explicitly; `N` has type `Positive[i64]`. A positive literal converts at
@@ -686,6 +687,42 @@ nothing beyond the chunk lists and the jobs.
 Each chunk is still a pool job, so with fewer than a few thousand cheap items
 the job overhead exceeds the work. See the
 [parallel pipeline measurements](../../../development/profiling-parallel-pipeline-results.md#parallel-pipelines).
+
+### Streaming worker results
+
+`.merge()` yields results in source order. `.merge_unordered()` yields
+items from whichever batch is ready, preserving order within each batch.
+A slow first batch can delay ordered output. Both produce a
+`Generator[Result[U, PoolMapError | FutureError]]`. A `for` loop can use
+`item?` to propagate failures. A serial `.take(10).try_collect()?` collects
+the first ten items. A plain `.count()` counts yielded items, including an error item. If a map
+already returned a `Result`, its result is the inner value and its error
+stays distinct. [Writing merged results to a file](../../../tutorial/05-iteration/parallel-pipelines.md#write-results-as-they-arrive)
+shows a single writer.
+
+The thread advancing the generator runs all later adapters. Construction
+evaluates the source, pool, and callback captures in written order. The first
+pull starts submission. Workers own bounded batches of input. An owned list
+moves its elements. For a borrowed list, each element must be copyable.
+The worker receives a shared reference to the copy in its batch. Pass an
+owned list for affine input elements. Both adapters require
+owned worker outputs. The generator keeps the pool and any borrowed input
+live while it can be advanced.
+
+Jobs process at most 64 input items each. The requested chunk count (the
+worker count by default) sets the target batch size by dividing the input
+length and rounding up, subject to that cap. The smaller of the worker
+count and requested chunk count limits the number of jobs in flight. Submission
+resumes as the consumer finishes batches. The pool's queue capacity is
+separate. Unordered ties between ready batches have no guaranteed order.
+
+Dropping the stream waits for its accepted jobs and discards buffered output.
+A worker must be able to finish when the consumer stops reading.
+A pool shutdown during submission or an allocation failure yields one
+`Err(PoolMapError)`. Cancellation of an accepted job by `cancel_pending()`
+yields `Err(FutureError.Cancelled)`. After this error the stream is exhausted.
+Earlier writes and worker side effects are retained. Empty input yields
+nothing and submits no jobs.
 
 ## Cost
 
