@@ -161,14 +161,13 @@ impl Parser {
     }
 
     /// Reuse match's ownership and cleanup rules on each trip through the loop.
-    pub(super) fn while_case(&mut self, at: &Token) -> Result<(Expr, Vec<Stmt>)> {
-        let case = self.take();
+    pub(super) fn while_pattern(&mut self, at: &Token) -> Result<(Expr, Vec<Stmt>)> {
         let pattern = self.pattern(0)?;
         self.expect("=")?;
         let value = self.expr(0)?;
         let cases = vec![
             Case {
-                at: case.clone(),
+                at: pattern.at.clone(),
                 pattern,
                 body: self.suite()?,
                 implicit_loop_exit: false,
@@ -192,7 +191,7 @@ impl Parser {
                 kind: Expression::Bool(true),
             },
             vec![Stmt {
-                at: case,
+                at: at.clone(),
                 kind: Statement::Match { value, cases },
             }],
         ))

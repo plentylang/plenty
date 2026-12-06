@@ -12,7 +12,7 @@ def main() -> Result[(), AllocError | IoError]:
     queue.append((0, 1))?
     queue.appendleft((-1, 0))?
     print(len(queue))?
-    while case Some(value) = queue.popleft():
+    while Some(value) = queue.popleft():
         print(value)?
     print(queue.pop())?
     Ok(())

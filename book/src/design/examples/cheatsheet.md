@@ -289,7 +289,7 @@ def classify(n: i64) -> str:
 
 def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     mut pending = [8, 4, 0]?
-    while case Some(i) = pending.pop():
+    while Some(i) = pending.pop():
         print(i, classify(i))?
     mut n = 4
     while n > 0:
@@ -322,8 +322,9 @@ the body can end in `file.read()?` and the owned text is available after the
 file closes. See [conditional values](../language/04-expressions/branches.md#an-if-as-a-statements-value)
 and [resource scopes](../language/08-errors/03-resource-scopes.md).
 A suite's final expression is its value, so `return` is only needed for early
-exits. An ordinary condition requires `bool`. A `while case` loop tests one
-pattern on each evaluation and ends at the first mismatch. Chained comparisons
+exits. An ordinary condition requires `bool`. A loop written
+`while pattern = expression:` tests the pattern on each evaluation and ends
+at the first mismatch. Chained comparisons
 and loop `else` are rejected. `match` works on enums, classes, tuples, integers, `str`,
 and `bool`, must be exhaustive, and has no guards. Tuple patterns nest within
 enum/class payloads and each other. See

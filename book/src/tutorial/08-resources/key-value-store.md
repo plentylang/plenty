@@ -28,7 +28,7 @@ def main() -> Result[(), AllocError | kv.KvError | BytesError | IoError]:
             print("not found")?
 
     mut rows = store.scan_all("names", max_rows=20)?
-    while case Some(entry) = rows.next()?:
+    while Some(entry) = rows.next()?:
         print(entry.key.to_text()?, entry.value.to_text()?)?
     drop(rows)
     store.close()?

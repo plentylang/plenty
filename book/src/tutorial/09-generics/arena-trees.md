@@ -27,7 +27,7 @@ def main() -> Result[(), AllocError | IoError]:
             print("no parent")?
 
     mut pending = [0]?
-    while case Some(id) = pending.pop():
+    while Some(id) = pending.pop():
         print(nodes[id].name)?
         for child_id in &nodes[id].children:
             pending.append(*child_id)?

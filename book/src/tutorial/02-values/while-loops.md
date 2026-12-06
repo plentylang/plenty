@@ -20,8 +20,9 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 go
 ```
 
-To repeat while an operation returns a particular kind of value, use
-`while case`, as in [processing a queue](../04-collections/deque.md).
+A `while` loop can also test a pattern. For example,
+`while Some(item) = queue.popleft():` repeats as long as an item is available.
+See [processing a queue](../04-collections/deque.md).
 
 `continue` skips the rest of the current iteration. `break` exits the loop:
 

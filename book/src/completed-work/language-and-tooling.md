@@ -1635,7 +1635,7 @@ Outstanding conveniences stay **B14/B71** in the [backlog](../backlog.md).
 
 ## B16: Values and syntax
 
-[`while case pattern = expression:`](../design/language/04-expressions/loops.md#looping-while-a-pattern-matches)
+[`while pattern = expression:`](../design/language/04-expressions/loops.md#looping-while-a-pattern-matches)
 binds a matching value for one iteration and exits on a mismatch. A queue
 consumer can pop and process an item in the same test.
 

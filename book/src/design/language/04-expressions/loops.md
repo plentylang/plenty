@@ -16,16 +16,18 @@ prove that an initializer sets every field.
 
 ## Looping while a pattern matches
 
-`while case pattern = expression:` evaluates the expression once before each
+`while pattern = expression:` evaluates the expression once before each
 iteration. If the value matches, the body runs with the pattern's bindings in
 scope. A mismatch ends the loop, including on the first test. `continue`
 returns to the test and evaluates the expression again. The pattern uses the
 same binding and ownership rules as a [match arm](matching.md).
+A top-level `=` separates the pattern from the expression. In
+`while a == b:`, the `==` compares two values in an ordinary Boolean condition.
 
 ```plenty
 def main() -> Result[(), AllocError | IoError]:
     mut pending = ["root"]?
-    while case Some(node) = pending.pop():
+    while Some(node) = pending.pop():
         print(node)?
         if node == "root":
             pending.append("leaf")?

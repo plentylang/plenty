@@ -1206,8 +1206,8 @@ impl Parser {
         }
         if self.peek().is("while") {
             let at = self.take();
-            let (condition, body) = if self.peek().is("case") {
-                self.while_case(&at)?
+            let (condition, body) = if self.has_while_pattern() {
+                self.while_pattern(&at)?
             } else {
                 (self.expr(0)?, self.suite()?)
             };
@@ -1434,6 +1434,15 @@ impl Parser {
             self.kind(Kind::Newline, "the end of the statement")?;
         }
         Ok(Stmt { at, kind })
+    }
+    /// Only a top-level `=` in the header introduces a pattern. Named call
+    /// arguments are inside brackets, and the loop body starts on a new line.
+    fn has_while_pattern(&self) -> bool {
+        self.tokens
+            .range(self.pos..)
+            .take_while(|token| !matches!(token.kind, Kind::Newline | Kind::Eof))
+            .enumerate()
+            .any(|(offset, token)| token.is("=") && !self.in_brackets[self.pos + offset])
     }
     /// Arithmetic mode names are contextual: only a colon followed by a
     /// newline opens a suite; `unchecked: i64 = 0` still declares a name.
