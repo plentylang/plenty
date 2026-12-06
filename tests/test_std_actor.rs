@@ -65,7 +65,7 @@ fn socket_waits_resume_through_helpers_and_release_suspended_state() {
         ),
         (
             include_str!("fixtures/actor/parked_watch.plenty"),
-            "parked True 1 True\n114\n109\n119\n119\nparked True 0 True\n114\n119\n119\n",
+            "parked True 1 True\npeer True\nordered True\nparked True 0 True\nordered True\nsame batch True\n",
         ),
         (
             include_str!("fixtures/actor/socket_backpressure.plenty"),

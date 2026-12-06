@@ -3,6 +3,7 @@
 # through another delivery to prove it is still level-triggered.
 import std.bytes
 from std.actor import Address, Context, Mail, stage_with_budget
+from std.io import read_exact
 from std.net import TcpStream, connect, listen, loopback_v4
 from std.ready import Interest, WaitError
 from std.sync import CancellationToken
@@ -20,10 +21,15 @@ def voluntary_switches() -> u64:
 
 pub class Reader:
     stream: TcpStream
+    other: Option[TcpStream]
     watches: i64
 
     pub def started(self: &mut Reader, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        ctx.watch(&self.stream, Interest.Write).unwrap()
+        match &self.other:
+            case Some(other):
+                ctx.watch(other, Interest.Read).unwrap()
+            case Nothing:
+                ctx.watch(&self.stream, Interest.Write).unwrap()
         mut buffer = std.bytes.with_capacity(1)?
         buffer.resize(1, 0u8)?
         self.stream.read(&mut buffer, 0, 1).unwrap()
@@ -35,11 +41,15 @@ pub class Reader:
             case Mail.Message(_):
                 self.stream.write(b"m").unwrap()
             case Mail.Ready(_, readiness):
-                if readiness.writable:
+                if readiness.writable or readiness.readable:
                     self.stream.write(b"w").unwrap()
                     self.watches = self.watches.wrapping_add(1)
                     if self.watches == 2:
-                        ctx.unwatch(&self.stream).unwrap()
+                        match &self.other:
+                            case Some(other):
+                                ctx.unwatch(other).unwrap()
+                            case Nothing:
+                                ctx.unwatch(&self.stream).unwrap()
                         ctx.stop()
             case _:
                 pass
@@ -48,17 +58,26 @@ pub class Reader:
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Reader], AllocError]:
         Ok(Nothing)
 
+def reply(peer: &mut TcpStream, expected: &[u8]) -> bool:
+    mut buffer = std.bytes.with_capacity(len(expected)).unwrap()
+    buffer.resize(len(expected), 0u8).unwrap()
+    read_exact(peer, &mut buffer, 0, len(expected)).unwrap()
+    for i in range(len(expected)):
+        if buffer[i] != expected[i]:
+            return False
+    True
+
 def main() -> ():
     token = CancellationToken().unwrap()
     long = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
     listener = listen(&loopback_v4(0u16), 1).unwrap()
     address = listener.local_address().unwrap()
-    mut actors = stage_with_budget[Reader, i64, AllocError](1, 1, 1, 1000000).unwrap()
+    mut actors = stage_with_budget[Reader, i64, AllocError](2, 1, 2, 1000000).unwrap()
     for full in [True, False].unwrap():
         mut peer = connect(&address, &long, &token).unwrap()
         socket = listener.accept(&long, &token).unwrap()
         before = actors.stats().full
-        id = actors.start(Reader(socket, 0), 131072).unwrap()
+        id = actors.start(Reader(socket, Nothing, 0), 131072).unwrap()
         if full:
             actors.send(id, 1).unwrap()
         short = deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
@@ -68,14 +87,34 @@ def main() -> ():
                 print("parked", actors.node(id).is_none(), actors.stats().full.wrapping_sub(before), voluntary_switches() > switches).unwrap()
             case _:
                 return
+        if full:
+            # The first watch is already quiet. Another actor's public watch
+            # must still wake the stage and repeat while the first stays parked.
+            mut neighbor = connect(&address, &long, &token).unwrap()
+            second = listener.accept(&long, &token).unwrap()
+            neighbor.write(b"y").unwrap()
+            actors.start(Reader(second, Nothing, 0), 131072).unwrap()
+            again = deadline_after(&monotonic_now(), &milliseconds(100)).unwrap()
+            match actors.run(&again, &token):
+                case Err(WaitError.TimedOut):
+                    print("peer", actors.live() == 1 and reply(&mut neighbor, b"rww")).unwrap()
+                case _:
+                    return
         peer.write(b"x").unwrap()
         actors.run(&long, &token).unwrap()
-        mut buffer = std.bytes.with_capacity(1).unwrap()
-        buffer.resize(1, 0u8).unwrap()
-        count = if full:
-            4
+        if full:
+            print("ordered", reply(&mut peer, b"rmww")).unwrap()
         else:
-            3
-        for _ in range(count):
-            peer.read(&mut buffer, 0, 1).unwrap()
-            print(buffer[0]).unwrap()
+            print("ordered", reply(&mut peer, b"rww")).unwrap()
+
+    # Queue the private wake before the public event, then collect both in
+    # one batch. The later public event must leave the resumed watch armed.
+    mut peer = connect(&address, &long, &token).unwrap()
+    socket = listener.accept(&long, &token).unwrap()
+    mut other_peer = connect(&address, &long, &token).unwrap()
+    other = listener.accept(&long, &token).unwrap()
+    actors.start(Reader(socket, Some(other), 0), 131072).unwrap()
+    peer.write(b"x").unwrap()
+    other_peer.write(b"y").unwrap()
+    actors.run(&long, &token).unwrap()
+    print("same batch", reply(&mut peer, b"rww")).unwrap()
