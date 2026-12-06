@@ -31,16 +31,19 @@ allow a docstring to span lines. When a function should immediately return a
 string, write `return "text"` so it cannot be mistaken for documentation.
 
 Functions are known throughout the file, so one function may call a function
-declared later. Name arguments when that makes their meaning clearer:
+declared later. The next example shows that `main()` can call a function defined
+later in the file. Name arguments when that makes their meaning clearer:
 
 ```plenty
-def rectangle(width: i64, height: i64 = 2) -> Result[i64, OverflowError[i64]]:
-    Ok(width * height)
-
 def main() -> Result[(), IoError | OverflowError[i64]]:
     print(rectangle(height=3, width=4)?)?
     print(rectangle(4)?)?
     Ok(())
+
+def rectangle(width: i64, height: i64 = 2) -> Result[
+    i64, OverflowError[i64]
+]:
+    Ok(width * height)
 ```
 
 ```output

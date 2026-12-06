@@ -10,7 +10,10 @@ a `cc`-compatible linker driver installed.
 To create an executable binary:
 
 ```sh
+# Compile the program file "hello.plenty" and produce
+# the binary executable "/tmp/hello-plenty"
 plenty --compile hello.plenty -o /tmp/hello-plenty
+# Now run the executable
 /tmp/hello-plenty
 ```
 
