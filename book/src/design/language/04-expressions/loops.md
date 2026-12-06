@@ -14,19 +14,53 @@ Declarations inside a loop body do not establish values outside it. Assignments
 to existing mutable locals persist. A loop may run zero times and cannot alone
 prove that an initializer sets every field.
 
+## Looping while a pattern matches
+
+`while pattern = expression:` evaluates the expression once before each
+iteration. If the value matches, the body runs with the pattern's bindings in
+scope. A mismatch ends the loop, including on the first test. `continue`
+returns to the test and evaluates the expression again. The pattern uses the
+same binding and ownership rules as a [match arm](matching.md).
+A top-level `=` separates the pattern from the expression. In
+`while a == b:`, the `==` compares two values in an ordinary Boolean condition.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    mut pending = ["root"]?
+    while Some(node) = pending.pop():
+        print(node)?
+        if node == "root":
+            pending.append("leaf")?
+    Ok(())
+```
+
+```output
+root
+leaf
+```
+
+Here `pop()` transfers ownership of each item, so the body can append to
+`pending`. When the final call returns `Nothing`, the body is skipped.
+
 ## Loops that never finish
 
-A `while` loop diverges when both hold:
+A `while` loop diverges when its header always succeeds and its body has no
+`break` that exits the loop. Two forms of header always succeed:
 
-- its condition is the literal `True`, optionally parenthesized; and
-- its body has no `break` that leaves it. A `break` inside an `if`, `match`,
-  `with`, or `checked:` or `unchecked:` suite in the body leaves this loop. A
-  `break` inside a nested `while` or `for` leaves only the nested loop.
+- A Boolean condition written as the literal `True`, optionally parenthesized.
+  Conditions such as `not False` and a `const` equal to `True` still have a
+  possible exit for control-flow analysis.
+- An irrefutable pattern, one that matches every value of the expression's
+  type. For example, `while _ as item = read():` binds every value returned by
+  `read()`. In `while Some(item) = queue.pop():`, `Nothing` can end the loop.
 
-No other condition counts, including a `const` that is `True` or an expression
-such as `not False`. A diverging loop is a control-flow exit like `return`: it
-can end a function or suite that must produce a value, and a statement after it
-is an unreachable error. Its body leaves only by `return`, `?`, or a trap. In a
+A `break` inside an `if`, `match`, `with`, `checked:` or `unchecked:` suite
+exits the enclosing loop. A `break` inside a nested loop exits only that
+nested loop.
+
+A diverging loop can end a function or suite that must produce a value. A
+statement after it is unreachable. The enclosing function can still exit by
+`return`, `?`, or a trap. In a
 generator, `yield` suspends the loop as usual, and a suspended generator can be
 dropped without resuming it.
 Type checking, ownership analysis, and code generation apply the same rule, so

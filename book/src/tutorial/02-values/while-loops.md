@@ -1,6 +1,6 @@
 # Repeat until a condition changes
 
-Use `while` when a condition determines how long to repeat. The condition must
+In `while condition:`, the condition must
 be `bool`, and it is checked before every iteration, including the first:
 
 ```plenty
@@ -19,6 +19,10 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 1
 go
 ```
+
+A `while` loop can also test a pattern. For example,
+`while Some(item) = queue.popleft():` repeats as long as an item is available.
+See [processing a queue](../04-collections/deque.md).
 
 `continue` skips the rest of the current iteration. `break` exits the loop:
 

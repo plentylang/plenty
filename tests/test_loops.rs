@@ -146,6 +146,31 @@ fn run(source: &str) -> std::process::Output {
     "class Holder:\n    v: i64\n    def get(self) -> i64:\n        while True:\n            return self.v\ndef first[T](x: T) -> T:\n    while True:\n        return x\nprint(Holder(4).get()).unwrap()\nprint(first(5)).unwrap()",
     "4\n5\n"
 )]
+#[case(
+    "mut work = [1, 2].unwrap()\nwhile Some(n) = work.pop():\n    if n == 2:\n        work.append(3).unwrap()\n        continue\n    print(n).unwrap()\nprint(len(work)).unwrap()",
+    "3\n1\n0\n"
+)]
+#[case("while _ as n = 7:\n    print(n).unwrap()\n    break", "7\n")]
+#[case(
+    "def take(xs: &mut list[i64]) -> Option[i64]:\n    print(len(xs)).unwrap()\n    xs.pop()\nmut xs = [9].unwrap()\nwhile Some(n) = take(&mut xs):\n    print(n).unwrap()",
+    "1\n9\n0\n"
+)]
+#[case(
+    "def active(flag: bool) -> bool:\n    flag\nwhile active(\n    flag=True\n) == True:\n    print(1).unwrap()\n    break",
+    "1\n"
+)]
+#[case(
+    "class Point:\n    x: i64\nwhile Point(x=n) = Point(3):\n    print(n).unwrap()\n    break",
+    "3\n"
+)]
+#[case(
+    "item: i64 | str = 5\nwhile number: i64 = item:\n    print(number).unwrap()\n    break",
+    "5\n"
+)]
+#[case(
+    "def f(x: bool) -> i64:\n    while True | False = x:\n        return 7\nprint(f(False)).unwrap()",
+    "7\n"
+)]
 fn native_loops(#[case] source: &str, #[case] expected: &str) {
     let output = run(source);
     assert!(
@@ -171,6 +196,11 @@ fn native_loops(#[case] source: &str, #[case] expected: &str) {
     "def f() -> ():\n    continue\nwhile True:\n    f()",
     "continue outside a loop"
 )]
+#[case(
+    "mut xs = [1].unwrap()\nwhile Some(item) = xs.pop():\n    pass\nprint(item).unwrap()",
+    "unknown binding"
+)]
+#[case("while case Some(n) = Some(1):\n    break", "expected an identifier")]
 #[case("while 1:\n    pass", "expected bool")]
 #[case(
     "while True:\n    break\n    print(42).unwrap()",

@@ -1186,7 +1186,7 @@ fn diverged_block(body: &[Stmt], index: usize) -> Result<BlockResult> {
     if let Some(next) = body.get(index + 1) {
         return Err(next
             .at
-            .error("unreachable statement after a `while True:` loop with no `break`"));
+            .error("unreachable statement after a loop with no exit to the following statement"));
     }
     Ok(BlockResult::Exits)
 }

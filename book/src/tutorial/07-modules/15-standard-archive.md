@@ -25,16 +25,12 @@ def main() -> Result[(), IoError | AllocError | std.io.Partial | std.archive.Arc
     packed = writer.inner.data.copy()?
     print(packed.len())?
     mut reader = std.archive.tar_reader(std.io.cursor(packed))?
-    while True:
-        match reader.next()?:
-            case Some(entry):
-                mut content = std.bytes.empty()?
-                drop(std.io.read_up_to(&mut reader, &mut content, 1000)?)
-                print(decode_utf8(entry.name.as_bytes())?, entry.size)?
-                if content.len() > 0:
-                    print(content.to_text()?)?
-            case Nothing:
-                break
+    while Some(entry) = reader.next()?:
+        mut content = std.bytes.empty()?
+        drop(std.io.read_up_to(&mut reader, &mut content, 1000)?)
+        print(decode_utf8(entry.name.as_bytes())?, entry.size)?
+        if content.len() > 0:
+            print(content.to_text()?)?
     Ok(())
 ```
 ```output

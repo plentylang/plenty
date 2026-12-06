@@ -150,22 +150,14 @@ def main() -> Result[(), AllocError | IoError]:
     push_back(&mut xs, 30)?
 
     mut cursor = xs.head
-    while True:
-        match cursor:
-            case Some(id):
-                print(xs.nodes[id].value)?
-                cursor = xs.nodes[id].next
-            case Nothing:
-                break
+    while Some(id) = cursor:
+        print(xs.nodes[id].value)?
+        cursor = xs.nodes[id].next
 
     cursor = xs.tail
-    while True:
-        match cursor:
-            case Some(id):
-                print(xs.nodes[id].value)?
-                cursor = xs.nodes[id].prev
-            case Nothing:
-                break
+    while Some(id) = cursor:
+        print(xs.nodes[id].value)?
+        cursor = xs.nodes[id].prev
     Ok(())
 ```
 

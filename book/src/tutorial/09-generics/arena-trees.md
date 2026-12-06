@@ -27,14 +27,10 @@ def main() -> Result[(), AllocError | IoError]:
             print("no parent")?
 
     mut pending = [0]?
-    while True:
-        match pending.pop():
-            case Some(id):
-                print(nodes[id].name)?
-                for child_id in &nodes[id].children:
-                    pending.append(*child_id)?
-            case Nothing:
-                break
+    while Some(id) = pending.pop():
+        print(nodes[id].name)?
+        for child_id in &nodes[id].children:
+            pending.append(*child_id)?
     Ok(())
 ```
 

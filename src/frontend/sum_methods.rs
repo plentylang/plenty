@@ -25,6 +25,7 @@ fn sum_cases(
         kind,
     };
     let variant = |name: &str, fields, body: Expr| enums::Case {
+        implicit_loop_exit: false,
         at: at.clone(),
         pattern: pattern(PatKind::Variant(None, name.into(), fields, Pos::default())),
         body: vec![Stmt {

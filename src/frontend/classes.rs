@@ -1844,6 +1844,7 @@ impl Lower<'_> {
         let cases = crate::sum::members(ty)
             .into_iter()
             .map(|member| enums::Case {
+                implicit_loop_exit: false,
                 at: protocol.at.clone(),
                 pattern: patterns::Pat {
                     at: protocol.at.clone(),
