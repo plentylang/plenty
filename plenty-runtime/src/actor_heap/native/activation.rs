@@ -108,7 +108,7 @@ pub(in crate::actor_heap) fn admit(
     // SAFETY: freshly mapped, zero-filled pages. The two guards retain
     // PROT_NONE for the mapping's lifetime. Publish only after all steps pass.
     unsafe {
-        let slot = &mut (*SLOTS[index].heap.get()).activation;
+        let slot = &mut *SLOTS[index].activation.get();
         if !slot.is_null() {
             return true;
         }
@@ -154,7 +154,7 @@ fn record(heap: i64) -> *mut Activation {
         return ptr::null_mut();
     };
     // SAFETY: the owner thread alone admits and discards records.
-    unsafe { (*SLOTS[index].heap.get()).activation.cast() }
+    unsafe { (*SLOTS[index].activation.get()).cast() }
 }
 
 #[unsafe(no_mangle)]
@@ -306,6 +306,7 @@ pub extern "C" fn plenty_actor_checkpoint() {
 
 fn can_park(actor: *mut Activation) -> bool {
     !(STAGE.with(|slot| slot.get().borrowed)
+        || delivery::active()
         || NATIVE_DEPTH.with(Cell::get) != 0
         || !ARENA.with(Cell::get).is_null()
         || !ARENA_RESUME.with(Cell::get).is_null()

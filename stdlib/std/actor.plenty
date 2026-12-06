@@ -15,6 +15,12 @@ const op_used: i64 = 2
 const op_used_total: i64 = 3
 const op_committed_total: i64 = 4
 const op_live: i64 = 5
+const op_delivery_key: i64 = 14
+const op_delivery_begin: i64 = 15
+const op_delivery_end: i64 = 16
+const op_delivery_restore: i64 = 17
+const op_delivery_route: i64 = 18
+const op_delivery_unreserve: i64 = 19
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -367,7 +373,7 @@ pub class Context[M, E]:
     # Increments a stage-local counter, saturating at u64.MAX.
     pub def increment(self: &mut Context[M, E], counter: StageCounter) -> bool:
         if self._parallel:
-            mut witness: Option[AtomicCounters] = Nothing
+            mut witness: Option[ParallelOperations[M]] = Nothing
             return __actor_operation(&mut witness, "increment", counter)
         __actor_operation(&mut self._operations, "increment", counter)
 
@@ -382,6 +388,9 @@ pub class Context[M, E]:
     # Copies `message` into the receiver's heap and queues it. The original
     # is dropped on success and returned on failure.
     pub def send(self: &mut Context[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M]] = Nothing
+            return __actor_operation(&mut witness, "send", to, message)
         __actor_operation(&mut self._witness, "send", to, message)
 
     # Asks the actor at `to` to stop. False when it has stopped or its
@@ -587,32 +596,157 @@ class ActorDirectory:
                 pass
         True
 
+# Each published ring belongs to one physical heap incarnation. After close
+# its worker takes the whole ring back for destruction outside the stage lock.
+class RemoteInbox[M]:
+    key: i64
+    items: list[Option[M]]
+    head: i64
+    count: i64
+
+class ParallelDirectory[M]:
+    placements: ActorDirectory
+    inboxes: list[Option[RemoteInbox[M]]]
+
+    def key(self, to: Address) -> i64:
+        index = slot_of(to._key)
+        if index >= len(self.inboxes):
+            return -1
+        slot = &self.placements.slots[index]
+        if slot.generation == generation_of(to._key) and slot.published:
+            match &self.inboxes[index]:
+                case Some(box):
+                    return box.key
+                case Nothing:
+                    pass
+        -1
+
+    def begin(self, to: Address) -> i64:
+        target = self.key(to)
+        if target < 0:
+            return -1
+        match &self.inboxes[slot_of(to._key)]:
+            case Some(box):
+                room = len(box.items).wrapping_sub(box.count)
+                if room != 0:
+                    reserved = __actor_heap(op_delivery_begin, target)
+                    if reserved >= 0:
+                        if reserved < room:
+                            return target
+                        __actor_heap(op_delivery_end, 0)
+            case Nothing:
+                pass
+        -2
+
+class Unpublished[M]:
+    value: Option[M]
+
+class ParallelOperations[M]:
+    directory: Shared[Mutex[ParallelDirectory[M]]]
+    counters: AtomicCounters
+
+    def increment(self: &mut ParallelOperations[M], key: StageCounter) -> bool:
+        self.counters.increment(key)
+
+    def send(self, to: Address, message: M) -> Result[(), Undelivered[M]]:
+        mut key = -1
+        with self.directory.lock() as slots:
+            key = slots.begin(to)
+        if key == -1:
+            return Err(Undelivered[M].Gone(message))
+        if key < 0:
+            return Err(Undelivered[M].Full(message))
+
+        __actor_heap(op_delivery_route, 0)
+        mut copied = Unpublished[M](Nothing)
+        match copy_for_actor(&message):
+            case Ok(value):
+                copied.value = Some(value)
+            case Err(_):
+                pass
+        __actor_heap(op_delivery_restore, 0)
+        mut live = False
+        mut published = False
+        with self.directory.lock() as slots:
+            live = slots.key(to) == key
+            if live and copied.value.is_some():
+                match &mut slots.inboxes[slot_of(to._key)]:
+                    case Some(box):
+                        at = ring_at(box.head, box.count, len(box.items))
+                        box.items[at] = replace(copied.value, Nothing)
+                        box.count = box.count.wrapping_add(1)
+                        published = True
+                    case Nothing:
+                        pass
+            __actor_heap(op_delivery_unreserve, 1 if published else 0)
+        drop(copied)
+        __actor_heap(op_delivery_end, 0)
+        if published:
+            return Ok(())
+        if live:
+            return Err(Undelivered[M].Full(message))
+        Err(Undelivered[M].Gone(message))
+
 class RootReservation[N, M, E]:
-    directory: Shared[Mutex[ActorDirectory]]
+    directory: Shared[Mutex[ParallelDirectory[M]]]
     place: Placement
 
-    def publish(self, worker: i64) -> bool:
+    def open(self, worker: i64, heap: i64, capacity: NonNegative[i64]) -> Result[bool, AllocError]:
+        items: list[Option[M]] = [Nothing for _ in range(capacity.get())]?
+        index = slot_of(self.place.actor._key)
         with self.directory.lock() as slots:
-            return slots.publish(self.place, worker)
+            if not slots.placements.publish(self.place, worker):
+                return Ok(False)
+            key = __actor_heap(op_delivery_key, heap)
+            if key < 0:
+                slots.placements.slots[index].published = False
+                return Ok(False)
+            slots.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0))
+        Ok(True)
+
+    def pop(self) -> Option[M]:
+        index = slot_of(self.place.actor._key)
+        with self.directory.lock() as slots:
+            match &mut slots.inboxes[index]:
+                case Some(box):
+                    if box.count > 0:
+                        at = box.head
+                        box.head = ring_at(at, 1, len(box.items))
+                        box.count = box.count.wrapping_sub(1)
+                        return replace(box.items[at], Nothing)
+                case Nothing:
+                    pass
+        Nothing
+
+    def close(self) -> ():
+        index = slot_of(self.place.actor._key)
+        mut old: Option[RemoteInbox[M]] = Nothing
+        with self.directory.lock() as slots:
+            if slots.placements.matches(self.place):
+                slots.placements.slots[index].published = False
+                old = replace(slots.inboxes[index], Nothing)
+        drop(old)
 
     def __del__(self) -> ():
+        self.close()
         with self.directory.lock() as slots:
-            drop(slots.retire(self.place))
+            drop(slots.placements.retire(self.place))
 
 class ParallelControl[N, M, E]:
-    directory: Shared[Mutex[ActorDirectory]]
+    directory: Shared[Mutex[ParallelDirectory[M]]]
     counters: AtomicCounters
 
     def reserve(self) -> Result[RootReservation[N, M, E], StartError]:
         mut place: Option[Placement] = Nothing
         with self.directory.lock() as slots:
-            place = slots.reserve()
+            place = slots.placements.reserve()
         reserved = place.ok_or(StartError.Capacity)?
         Ok(RootReservation[N, M, E](self.directory.share(), reserved))
 
-    def worker_counters(self) -> Result[AtomicCounters, AllocError]:
-        # Each worker owns its list and shares only the atomic cells.
-        Ok(AtomicCounters(self.counters.scope, copy(&self.counters.cells)?))
+    def worker_operations(self) -> Result[ParallelOperations[M], AllocError]:
+        # Each worker owns its list and shares only the cells and directory.
+        counters = AtomicCounters(self.counters.scope, copy(&self.counters.cells)?)
+        Ok(ParallelOperations[M](self.directory.share(), counters))
 
 def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelControl[N, M, E], AllocError]:
     qualify_parallel[N, M, E]()
@@ -622,7 +756,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelCon
     free = unchecked:
         [capacity - 1 - index for index in range(capacity)]?
     directory = ActorDirectory(slots, free, capacity, [0 for _ in range(workers)]?, 0)
-    Ok(ParallelControl[N, M, E](Shared(Mutex(directory))?, AtomicCounters(0, []?)))
+    Ok(ParallelControl[N, M, E](Shared(Mutex(ParallelDirectory[M](directory, [Nothing for _ in range(capacity)]?)))?, AtomicCounters(0, []?)))
 
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.

@@ -1,2 +1,4 @@
 @thread_safe
 pub extern def overlap() -> () = "control_overlap"
+@thread_safe
+pub extern def arm() -> () = "control_arm"

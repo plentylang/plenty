@@ -1,30 +1,79 @@
 import hooks
-from std.actor import Address, Context, Mail, StageCounter, qualification_pair
+from std.actor import Address, Context, Mail, Undelivered, StageCounter, qualification_pair, qualification_restart_race, qualification_text
 
 pub class Runner:
     calls: StageCounter
     saturated: StageCounter
     foreign: StageCounter
     expected: Address
+    peer: Address
+    seen: i64
+    oversized: Option[list[list[i64]]]
 
-    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+    pub def started(self: &mut Runner, ctx: &mut Context[list[list[i64]], AllocError]) -> Result[(), AllocError]:
         if ctx.address().key() != self.expected.key():
+            return Err(AllocError.CapacityOverflow)
+        hooks.overlap()
+        before = ctx.heap_used()
+        hooks.overlap()
+        match ctx.send(self.peer, replace(self.oversized, Nothing).unwrap()):
+            case Err(Undelivered.Full(original)):
+                if len(original) != 2 or original[1][16383] != 16383:
+                    return Err(AllocError.CapacityOverflow)
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        hooks.overlap()
+        if ctx.heap_used() != before:
             return Err(AllocError.CapacityOverflow)
         hooks.overlap()
         for _ in range(4096):
             if not ctx.increment(self.calls) or not ctx.increment(self.saturated) or ctx.increment(self.foreign):
                 return Err(AllocError.CapacityOverflow)
-        ctx.stop()
+        for i in range(2):
+            row = [i, i64(self.expected.key())]?
+            if ctx.send(self.peer, [row]?).is_err():
+                return Err(AllocError.CapacityOverflow)
+        match ctx.send(self.peer, [[99]?]?):
+            case Err(Undelivered.Full(original)):
+                if original[0][0] != 99:
+                    return Err(AllocError.CapacityOverflow)
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        hooks.overlap()
         Ok(())
 
-    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+    pub def receive(self: &mut Runner, mail: Mail[list[list[i64]], AllocError], ctx: &mut Context[list[list[i64]], AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(rows):
+                if rows[0][0] != self.seen or rows[0][1] != i64(self.peer.key()) or ctx.heap_used() == 0:
+                    return Err(AllocError.CapacityOverflow)
+                self.seen = self.seen.wrapping_add(1)
+                if self.seen == 2:
+                    ctx.stop()
+            case _:
+                return Err(AllocError.CapacityOverflow)
         Ok(())
 
-    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[list[list[i64]], AllocError]) -> Result[Option[Runner], AllocError]:
         Ok(Nothing)
 
-def make(calls: StageCounter, saturated: StageCounter, foreign: StageCounter, expected: Address) -> Runner:
-    Runner(calls, saturated, foreign, expected)
+def make(calls: StageCounter, saturated: StageCounter, foreign: StageCounter, expected: Address, peer: Address) -> Runner:
+    rows = [[1, 2].unwrap(), [i for i in range(16384)].unwrap()].unwrap()
+    Runner(calls, saturated, foreign, expected, peer, 0, Some(rows))
+
+pub class TextNode:
+    value: i64
+
+    pub def started(self: &mut TextNode, ctx: &mut Context[str, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut TextNode, mail: Mail[str, AllocError], ctx: &mut Context[str, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[str, AllocError]) -> Result[Option[TextNode], AllocError]:
+        Ok(Nothing)
 
 def main() -> ():
-    qualification_pair[Runner, i64, AllocError](make)
+    qualification_pair[Runner, list[list[i64]], AllocError](make)
+    qualification_restart_race[Runner](hooks.overlap, hooks.arm)
+    qualification_text[TextNode](hooks.overlap, 73)

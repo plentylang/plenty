@@ -259,6 +259,17 @@ impl<'a> Graph<'a> {
                         "boxed protocol method",
                     );
                 }
+                // ParallelOperations holds only the private directory mutex, across
+                // bounded reservation/publication. Deep copy and rollback run
+                // outside both critical sections. All calls still get checked.
+                Op::Mutex(crate::mutex::MutexOp::Lock(guard))
+                    if f.origins.standard_library
+                        && matches!(f.sig.inputs.first(), Some((_, Ty::Ref(inner, _)))
+                            if matches!(inner.as_ref(), Ty::Class(c) if c.name.starts_with("std.actor.ParallelOperations[")))
+                        && matches!(slots.get(*guard as usize), Some(Ty::Ref(ty, _))
+                            if crate::mutex::class(ty).is_some_and(|mutex|
+                                matches!(crate::mutex::element(mutex), Ty::Class(c)
+                                    if c.name.starts_with("std.actor.ParallelDirectory[")))) => {}
                 Op::Collection(CollectionOp::Next(ty)) => resume(ty, site, &mut result),
                 Op::Next(slot) => {
                     if let Some(ty) = slots.get(*slot as usize) {

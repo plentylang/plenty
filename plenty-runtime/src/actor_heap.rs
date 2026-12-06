@@ -15,8 +15,9 @@
 //! A process-wide reservation holds 1,024 slots. Each live slot belongs to
 //! one thread until discard. The serial stage claims one controller thread;
 //! private scheduler workers may claim other slots after initialization.
-//! Free lists, activations and recovery frames stay with the owner. A foreign
-//! free leaves the block for discard; foreign reallocation copies to System.
+//! An owner can publish a heap for structural message copies. A producer
+//! pins that incarnation while it allocates or rolls back unpublished blocks.
+//! Guarded activations and descriptor cleanup stay with the owner.
 //!
 //! Programs that never create a heap pay one load of `BASE` per allocation and
 //! one compare per free; `BASE` stays null and every call goes to System.
@@ -58,6 +59,14 @@ const PARKED: i64 = 10;
 const END_ACCESS: i64 = 11;
 const STACK_RESERVED: i64 = 12;
 const IO_WAITING: i64 = 13;
+// Private cross-worker delivery operations. Only std.actor supplies keys.
+const DELIVERY_KEY: i64 = 14;
+const DELIVERY_BEGIN: i64 = 15;
+const DELIVERY_END: i64 = 16;
+const DELIVERY_RESTORE: i64 = 17;
+const DELIVERY_ROUTE: i64 = 18;
+const DELIVERY_UNRESERVE: i64 = 19;
+const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
 /// `std.actor.TrapKind` lists the variants in this order from 1.
@@ -156,8 +165,6 @@ mod native {
     }
 
     struct Heap {
-        #[cfg(target_env = "gnu")]
-        activation: *mut libc::c_void,
         limit: usize,
         /// Offset of the first never-used byte; never exceeds `limit`.
         bump: usize,
@@ -170,8 +177,6 @@ mod native {
     }
 
     const EMPTY_HEAP: Heap = Heap {
-        #[cfg(target_env = "gnu")]
-        activation: std::ptr::null_mut(),
         limit: 0,
         bump: 0,
         committed: 0,
@@ -196,6 +201,12 @@ mod native {
 
     struct HeapSlot {
         owner: AtomicUsize,
+        // The owner enables sharing before handing out a delivery key.
+        shared: AtomicPtr<delivery::SharedAllocator>,
+        delivery: std::sync::Mutex<delivery::Lifetime>,
+        allocator_lock: std::sync::Mutex<()>,
+        #[cfg(target_env = "gnu")]
+        activation: UnsafeCell<*mut libc::c_void>,
         heap: UnsafeCell<Heap>,
         // Process-wide observations must never borrow another thread's heap.
         used: AtomicUsize,
@@ -203,13 +214,20 @@ mod native {
         stack_bytes: AtomicUsize,
     }
 
-    // SAFETY: only the thread holding the nonzero owner token accesses heap.
+    // SAFETY: the owner alone accesses activation. Before sharing it also
+    // owns heap exclusively. Once shared, allocator access holds allocator_lock;
+    // a foreign copier must additionally hold a lifetime pin.
     // Release on final discard pairs with acquisition by the next claimant.
     unsafe impl Sync for HeapSlot {}
 
     static SLOTS: [HeapSlot; MAX_HEAPS] = [const {
         HeapSlot {
             owner: AtomicUsize::new(0),
+            shared: AtomicPtr::new(std::ptr::null_mut()),
+            delivery: std::sync::Mutex::new(delivery::Lifetime::new()),
+            allocator_lock: std::sync::Mutex::new(()),
+            #[cfg(target_env = "gnu")]
+            activation: UnsafeCell::new(std::ptr::null_mut()),
             heap: UnsafeCell::new(EMPTY_HEAP),
             used: AtomicUsize::new(0),
             committed: AtomicUsize::new(0),
@@ -335,6 +353,11 @@ mod native {
         if BASE.load(Ordering::Relaxed).is_null() {
             return false;
         }
+        if delivery::copying() {
+            // A transfer, including self-send, must own every dynamic leaf
+            // independently so an abandoned copy can be reclaimed as blocks.
+            return true;
+        }
         let current = CURRENT.with(Cell::get);
         match owner(pointer) {
             Some(index) => current != index + 1,
@@ -346,6 +369,8 @@ mod native {
         BASE.load(Ordering::Acquire)
             .wrapping_add(index * SLOT_BYTES)
     }
+
+    mod delivery;
 
     fn class_of(layout: Layout) -> Option<(usize, usize)> {
         let size = layout
@@ -416,29 +441,46 @@ mod native {
     }
 
     /// # Safety
-    /// `index` names a live heap of the calling (owning) thread.
+    /// The caller owns or pins the live slot.
     pub(super) unsafe fn heap_alloc(index: usize, layout: Layout) -> *mut u8 {
-        // SAFETY: the owning thread has exclusive access to its heap entries,
-        // and the slot is reserved for this heap.
-        let heap = unsafe { &mut *SLOTS[index].heap.get() };
+        // SAFETY: publish installs a static table; pins exclude retirement.
+        if let Some(shared) = unsafe { SLOTS[index].shared.load(Ordering::Relaxed).as_ref() } {
+            return unsafe { (shared.allocate)(index, layout) };
+        }
+        unsafe { take_block(index, layout) }
+    }
+
+    /// # Safety
+    /// The caller exclusively owns the unshared heap or holds allocator_lock.
+    unsafe fn take_block(index: usize, layout: Layout) -> *mut u8 {
+        let target = &SLOTS[index];
+        let heap = unsafe { &mut *target.heap.get() };
         let committed = heap.committed;
         let pointer = unsafe { heap.take(slot(index), layout) };
         if heap.committed != committed {
-            SLOTS[index]
-                .committed
-                .store(heap.committed, Ordering::Relaxed);
+            target.committed.store(heap.committed, Ordering::Relaxed);
         }
-        SLOTS[index].used.store(heap.used, Ordering::Relaxed);
+        target.used.store(heap.used, Ordering::Relaxed);
         pointer
     }
 
     /// # Safety
-    /// `pointer` came from `heap_alloc(index, layout)` and is still live.
+    /// The caller owns or pins the live slot and holds this block exclusively.
     pub(super) unsafe fn heap_free(index: usize, pointer: *mut u8, layout: Layout) {
-        // SAFETY: as for `heap_alloc`.
-        let heap = unsafe { &mut *SLOTS[index].heap.get() };
+        if let Some(shared) = unsafe { SLOTS[index].shared.load(Ordering::Relaxed).as_ref() } {
+            unsafe { (shared.release)(index, pointer, layout) };
+        } else {
+            unsafe { give_block(index, pointer, layout) };
+        }
+    }
+
+    /// # Safety
+    /// As for take_block; the pointer and layout identify one live allocation.
+    unsafe fn give_block(index: usize, pointer: *mut u8, layout: Layout) {
+        let target = &SLOTS[index];
+        let heap = unsafe { &mut *target.heap.get() };
         unsafe { heap.give(pointer, layout) };
-        SLOTS[index].used.store(heap.used, Ordering::Relaxed);
+        target.used.store(heap.used, Ordering::Relaxed);
     }
 
     /// System allocations, with small layouts served by the size-class pool
@@ -572,7 +614,7 @@ mod native {
             match current() {
                 // SAFETY: as GlobalAlloc requires of the caller.
                 0 => unsafe { system::alloc(layout) },
-                // SAFETY: CURRENT only ever names a live heap of this thread.
+                // SAFETY: CURRENT names a heap this thread owns or pins.
                 current => unsafe { heap_alloc(current - 1, layout) },
             }
         }
@@ -604,7 +646,9 @@ mod native {
             }
             match owner(pointer) {
                 // SAFETY: the owner made this block with this layout.
-                Some(index) if owns(index) => unsafe { heap_free(index, pointer, layout) },
+                Some(index) if owns(index) || delivery::targets(index) => unsafe {
+                    heap_free(index, pointer, layout)
+                },
                 // Another thread must not touch the free lists; the block is
                 // reclaimed when its heap is discarded.
                 Some(_) => {}
@@ -642,7 +686,7 @@ mod native {
             let Ok(new) = Layout::from_size_align(size, old.align()) else {
                 return std::ptr::null_mut();
             };
-            if !owns(index) {
+            if !owns(index) && !delivery::targets(index) {
                 // As in `dealloc`: copy out to System and leave the block.
                 // SAFETY: `new` has a nonzero size and a valid alignment.
                 let moved = unsafe { system::alloc(new) };
@@ -1070,7 +1114,7 @@ mod native {
         if resume.is_null() {
             return;
         }
-        eprintln!("note: contained in an actor; its heap is discarded");
+        outside(|| eprintln!("note: contained in an actor; its heap is discarded"));
         // SAFETY: `resume` was filled by the enter call that is still on this
         // thread's stack, below every frame being abandoned.
         unsafe { plenty_actor_resume(resume, kind as u64) }
@@ -1110,6 +1154,9 @@ mod native {
         // the result there; `resume` outlives the call.
         let status = unsafe { plenty_actor_enter(&mut resume, entry, storage) };
         RECOVERY.with(|recovery| recovery.set(std::ptr::null_mut()));
+        if status != 0 && delivery::active() {
+            delivery::end();
+        }
         CURRENT.with(|current| current.set(0));
         if status != 0 {
             // Any other contained trap inside an arena call abandons `within`
@@ -1203,13 +1250,23 @@ mod native {
 
     /// Closes the heap's open file owners and returns its pages to the OS,
     /// without running any destructor. Returns the number of descriptors
-    /// closed, or -1 when `heap` is not live or is current.
+    /// closed, PINNED if retirement must be retried, or -1 for an invalid heap.
     pub(super) fn discard(heap: i64) -> i64 {
         let Some(index) = live(heap) else {
             return -1;
         };
         if CURRENT.with(Cell::get) == index + 1 {
             return -1;
+        }
+        let target = &SLOTS[index];
+        if !target.shared.load(Ordering::Relaxed).is_null() {
+            let mut life = target.delivery.lock().unwrap();
+            life.open = false;
+            if life.pins != 0 {
+                // Scheduler can start a replacement immediately on another
+                // physical heap, then retry retirement on this owner.
+                return PINNED;
+            }
         }
         let mut closed = 0;
         let mut positions = 0..MAX_DESCRIPTORS;
@@ -1236,9 +1293,9 @@ mod native {
         }
         // SAFETY: only this thread owns the live physical slot.
         unsafe {
-            let heap = &mut *SLOTS[index].heap.get();
             #[cfg(target_env = "gnu")]
-            activation::release(heap.activation);
+            activation::release(target.activation.get().replace(std::ptr::null_mut()));
+            let heap = &mut *target.heap.get();
             if heap.committed > 0 {
                 madvise(slot(index), heap.committed, MADV_DONTNEED);
                 mprotect(slot(index), heap.committed, PROT_NONE);
@@ -1248,7 +1305,8 @@ mod native {
         SLOTS[index].used.store(0, Ordering::Relaxed);
         SLOTS[index].committed.store(0, Ordering::Relaxed);
         SLOTS[index].stack_bytes.store(0, Ordering::Relaxed);
-        SLOTS[index].owner.store(0, Ordering::Release);
+        target.shared.store(std::ptr::null_mut(), Ordering::Relaxed);
+        target.owner.store(0, Ordering::Release);
         closed
     }
 
@@ -1281,6 +1339,12 @@ mod native {
                 .sum()
         };
         match op {
+            DELIVERY_KEY => delivery::publish(argument),
+            DELIVERY_BEGIN => delivery::begin(argument),
+            DELIVERY_ROUTE => delivery::route(),
+            DELIVERY_UNRESERVE => delivery::unreserve(argument != 0),
+            DELIVERY_RESTORE => delivery::restore(),
+            DELIVERY_END => delivery::end(),
             CREATE => create(argument),
             STACK_RESERVED => sum(|slot| &slot.stack_bytes),
             #[cfg(target_env = "gnu")]

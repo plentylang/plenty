@@ -78,7 +78,7 @@ impl ParallelActor {
     }
 }
 
-/// Worker-local stop and the stage counter have qualified implementations.
+/// Worker-local stop, stage counters and ordinary mail have worker bindings.
 /// Other serial operations need the cross-worker mailbox and lifecycle protocol.
 pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
     let mut error = None;
@@ -87,7 +87,10 @@ pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment") if c.name.as_ref() == "std.actor.AtomicCounters") =>
+                    (Ty::Class(c), "increment" | "send") if c.name.starts_with("std.actor.ParallelOperations["))
+                && !matches!((state, operation.as_str()),
+                    // Context.send selects this serial binding only for serial turns.
+                    (Ty::Class(c), "send") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
@@ -253,11 +256,11 @@ def main() -> ():
                     "",
                     "i64",
                     "i64",
-                    "drop(ctx.send(ctx.address(), 1))",
+                    "drop(ctx.stop_actor(ctx.address()))",
                     "pass",
                     "pass",
                 ),
-                vec!["send", "parallel workers"],
+                vec!["stop_actor", "parallel workers"],
             ),
         ] {
             let error = check(&src).unwrap_err();
@@ -302,7 +305,7 @@ def main() -> ():
                     optimize,
                     link_args: vec![
                         object.as_os_str().into(),
-                        "-Wl,--wrap=pthread_create".into(),
+                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap".into(),
                     ],
                     ..Default::default()
                 },
@@ -312,7 +315,7 @@ def main() -> ():
             assert!(output.status.success(), "{output:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n"
+                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n0 0 0\n0 0 0\nTrue 0 0 0\n"
             );
         }
     }
