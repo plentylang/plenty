@@ -43,6 +43,61 @@ Bob False
 Cal True
 ```
 
+### Pair a finite list with an infinite generator
+
+Assign players to alternating teams. The generator can keep yielding team
+names forever, but `zip` stops as soon as it runs out of players.
+
+```plenty
+def teams() -> Generator[str]:
+    while True:
+        yield "Blue"
+        yield "Gold"
+
+def main() -> Result[(), AllocError | IoError]:
+    players = ["Ada", "Bob", "Cal"]?
+    for player, team in iter(&players).zip(teams()):
+        print(player, team)?
+    Ok(())
+```
+
+```output
+Ada Blue
+Bob Gold
+Cal Blue
+```
+
+### Pair lists of different lengths
+
+Suppose two counters report daily totals and one has fewer entries. `zip`
+pairs totals only for days that both counters reported. To include every day, loop over
+indices up to the longer length. `get(day).unwrap_or(0)` supplies zero for a
+missing entry on either side.
+
+```plenty
+from std.math import max
+
+def main() -> Result[(), AllocError | IoError]:
+    east = [3, 5, 7]?
+    west = [2, 4]?
+    for east_total, west_total in iter(&east).zip(&west):
+        print(*east_total, *west_total)?
+
+    print("All days:")?
+    for day in range(max(len(east), len(west))):
+        print(east.get(day).unwrap_or(0), west.get(day).unwrap_or(0))?
+    Ok(())
+```
+
+```output
+3 2
+5 4
+All days:
+3 2
+5 4
+7 0
+```
+
 ## Join successive batches
 
 Use `chain` when both sources yield the same item type and you want all the
