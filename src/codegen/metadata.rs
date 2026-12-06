@@ -359,7 +359,7 @@ fn kind_code(ty: &Ty) -> u8 {
         Ty::FsReadDir => b'A',
         Ty::FsDirEntry => b'I',
         Ty::FsMetadata => b'M',
-        Ty::ByteStorage => b'U',
+        Ty::ByteStorage | Ty::SqliteHandle => b'U',
         Ty::List(_) => b'L',
         Ty::Array(..) => b'a',
         Ty::Clist(_) => b'Q',

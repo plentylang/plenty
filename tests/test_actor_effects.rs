@@ -51,7 +51,20 @@ fn actor_checks_dependency_edits_in_check_and_build() {
     let helper = dep.join("src/lib.plenty");
     let source = format!("import cache\n{}", actor("cache.fetch(self.value)"));
     support::write_file(&main, &source);
-    let helper_source = "from std.time import sleep, seconds\ndef retry(depth: i64) -> ():\n    if depth > 0:\n        retry(depth.wrapping_sub(1))\n    else:\n        pass\npub def fetch[T](key: T) -> ():\n    retry(1)\n";
+    let helper_source = r#"from std.time import sleep, seconds
+
+def read_reply(key: i64) -> ():
+    pass
+
+def retry(depth: i64, read: Callable[[i64], ()]) -> ():
+    if depth > 0:
+        retry(depth.wrapping_sub(1), read)
+    else:
+        read(depth)
+
+pub def fetch[T](key: T) -> ():
+    retry(1, read_reply)
+"#;
     support::write_file(&helper, helper_source);
     let run = |cmd| {
         Command::new(env!("CARGO_BIN_EXE_plenty"))
@@ -68,7 +81,7 @@ fn actor_checks_dependency_edits_in_check_and_build() {
     );
     support::write_file(
         &helper,
-        &helper_source.replace("        pass", "        sleep(&seconds(0))"),
+        &helper_source.replace("    pass", "    sleep(&seconds(0))"),
     );
     for command in ["check", "build"] {
         let output = run(command);
@@ -79,6 +92,7 @@ fn actor_checks_dependency_edits_in_check_and_build() {
             "Actor.started",
             "fetch",
             "retry",
+            "read_reply",
             "lib.plenty",
         ] {
             assert!(message.contains(context), "{message}");
@@ -174,6 +188,30 @@ fn actor_follows_generator_resumption_and_error_path_cleanup() {
         error.contains("Guard.__del__") && error.contains("print"),
         "{error}"
     );
+}
+
+#[test]
+fn fresh_generator_cleanup_releases_only_captured_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let definitions = "class Guard:\n    tag: i64\n    def __del__(self) -> ():\n        print(self.tag).unwrap()\ndef records() -> Generator[i64]:\n    item = Guard(1)\n    yield item.tag\ndef captures(item: Guard) -> Generator[i64]:\n    yield item.tag\n";
+    for (body, allowed) in [
+        ("drop(records())", true),
+        ("items = records()\n        drop(items)", true),
+        ("mut items = records()\n        drop(next(items))", false),
+        ("drop(captures(Guard(42)))", false),
+    ] {
+        let main = support::write_main(dir.path(), &format!("{definitions}{}", actor(body)));
+        let result = check(&main);
+        if allowed {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("Guard.__del__") && error.contains("print"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

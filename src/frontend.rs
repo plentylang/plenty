@@ -619,6 +619,7 @@ fn named_type(name: &str) -> Type {
         "FsDirEntry" => Ty::FsDirEntry,
         "FsMetadata" => Ty::FsMetadata,
         "ByteStorage" => Ty::ByteStorage,
+        "__sqlite_handle" => Ty::SqliteHandle,
         "range" => Ty::Range(Arc::new(Ty::I64)),
         "AllocError" => crate::sum::alloc_error(),
         "ParseError" => crate::sum::parse_error(),

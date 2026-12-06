@@ -346,3 +346,46 @@ fn exported_handle_destructor_keeps_its_inferred_blocking_contract() {
         }
     }
 }
+
+#[test]
+fn nested_sqlite_owners_carry_native_cleanup_into_prebuilt_interfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("db.plenty");
+    let archive = dir.path().join("db.a");
+    let handles = [
+        ("Database", "sqlite.Connection", true),
+        ("Query", "sqlite.Statement", true),
+        ("Pending", "sqlite.Transaction", true),
+        // A user-chosen class name and ordinary byte storage have no SQLite cleanup.
+        ("Transaction", "Bytes", false),
+    ];
+    let mut library = String::from("import std.db.sqlite as sqlite\nfrom std.bytes import Bytes\n");
+    for (name, field, _) in handles {
+        let function = name.to_lowercase();
+        library.push_str(&format!(
+            "pub class {name}:\n    owner: {field}\nexport def retire_{function}(value: {name}) -> () = \"db_retire_{function}\":\n    drop(value)\n"
+        ));
+    }
+    std::fs::write(&source, library).unwrap();
+    let options = LibraryOptions::new("db", LibraryKind::Static);
+    let artifacts = plenty::compile_file_to_library(&source, &archive, None, &options).unwrap();
+    let fixed = std::fs::read_to_string(artifacts.interface).unwrap();
+    let dynamic = plenty::runtime_interface_source(&source, None, "db").unwrap();
+    for (name, _, blocks) in handles {
+        for (contract, symbol) in [
+            (&fixed, format!("_plenty_c_retire_{}", name.to_lowercase())),
+            (&fixed, format!("_plenty_drop_{name}")),
+            (&dynamic, format!("_destroy_{name}")),
+        ] {
+            assert!(
+                contract.contains(&format!("extern def {symbol}(")),
+                "{contract}"
+            );
+            assert_eq!(
+                contract.contains(&format!("@may_block\nextern def {symbol}(")),
+                blocks,
+                "{contract}"
+            );
+        }
+    }
+}

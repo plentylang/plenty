@@ -383,6 +383,7 @@ impl Clone for Ty {
             Self::FsDirEntry => Self::FsDirEntry,
             Self::FsMetadata => Self::FsMetadata,
             Self::ByteStorage => Self::ByteStorage,
+            Self::SqliteHandle => Self::SqliteHandle,
         }
     }
 }

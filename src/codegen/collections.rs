@@ -916,7 +916,7 @@ impl Lowerer<'_, '_> {
             if matches!(action, R::Text | R::Bytes) {
                 let col = self.pop_typed(Ty::I64)?.0;
                 let stmt = self.pop_typed(inputs[1].clone())?.0;
-                let stmt = self.read_typed_reference(stmt, &Ty::ByteStorage);
+                let stmt = self.read_typed_reference(stmt, &Ty::SqliteHandle);
                 let reference = self.pop_typed(inputs[0].clone())?.0;
                 let collection = self.read_typed_reference(reference, list);
                 let result =

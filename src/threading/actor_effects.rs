@@ -182,8 +182,24 @@ impl<'a> Graph<'a> {
             .map(|(_, ty)| ty)
             .chain(f.locals.iter())
             .collect();
-        let mut owned: Vec<_> = slots.iter().map(|ty| (**ty).clone()).collect();
         let bindings = OnceCell::new();
+        let mut owned = Vec::new();
+        for (i, &ty) in slots.iter().enumerate() {
+            if matches!(ty, Ty::Generator(_))
+                && let Some(Some(Op::Call(n))) = bindings
+                    .get_or_init(|| fixed_initializers(f))
+                    .get(&(i as u8))
+                && self
+                    .names
+                    .get(n.as_str())
+                    .is_some_and(|callee| callee.generator.is_some())
+            {
+                // The constructor accounts for captured arguments; a next
+                // edge accounts for body locals if the frame is ever resumed.
+                continue;
+            }
+            owned.push(ty.clone());
+        }
         walk_sited_prefixes(&f.body, &mut |op, prefix, site| {
             if result.reason.is_some() {
                 return;
@@ -207,7 +223,7 @@ impl<'a> Graph<'a> {
             }
             match op {
                 Op::CallIndirect(sig) | Op::TailCallIndirect(sig) => {
-                    let known = bindings.get_or_init(|| fixed_callables(f));
+                    let known = bindings.get_or_init(|| fixed_initializers(f));
                     if let Some(name) = thin_operand(prefix, sig.inputs.len(), known) {
                         result.call(name, site, false);
                     } else {
@@ -249,10 +265,13 @@ impl<'a> Graph<'a> {
                 | Op::Class(crate::record::ClassOp::ArmDrop(_)) => {}
                 Op::Call(n) | Op::TailCall(n) => {
                     if let Some(callee) = self.names.get(n.as_str()) {
-                        owned.extend(callee.sig.outputs.iter().cloned());
                         if callee.generator.is_some() {
+                            // generator_init copies only arguments. Scratch and
+                            // body locals do not own anything before first next.
+                            owned.extend(callee.sig.inputs.iter().map(|(_, ty)| ty.clone()));
                             return;
                         }
+                        owned.extend(callee.sig.outputs.iter().cloned());
                     }
                     result.call(n, site, false);
                 }
@@ -284,6 +303,13 @@ impl<'a> Graph<'a> {
                     if let Some(n) = &c.get().destructor {
                         result.call(n, None, false);
                     }
+                }
+                Ty::SqliteHandle => {
+                    result.reason = Some((
+                        "dropping a SQLite handle may wait in close, finalize or rollback".into(),
+                        None,
+                    ));
+                    return;
                 }
                 Ty::Executor => {
                     result.reason = Some((
@@ -358,16 +384,12 @@ fn marker(op: &Op) -> bool {
     )
 }
 
-/// One direct initializer and no mutable alias determines a local's target.
-/// Arguments and locals with other writes use the closed-program target set.
-fn fixed_callables(f: &CompiledFn) -> HashMap<u8, Option<&str>> {
+/// Record single local initializers whose value cannot be replaced through a mutable alias.
+fn fixed_initializers(f: &CompiledFn) -> HashMap<u8, Option<&Op>> {
     let mut bindings = HashMap::default();
     walk_sited_prefixes(&f.body, &mut |op, prefix, _| match op {
         Op::StoreLocal(slot) if (*slot as usize) >= f.sig.inputs.len() => {
-            let target = match prefix.iter().rev().find(|op| !marker(op)) {
-                Some(Op::FunctionAddress(name, _)) => Some(name.as_str()),
-                _ => None,
-            };
+            let target = prefix.iter().rev().find(|op| !marker(op));
             bindings
                 .entry(*slot)
                 .and_modify(|v| *v = None)
@@ -386,7 +408,7 @@ fn fixed_callables(f: &CompiledFn) -> HashMap<u8, Option<&str>> {
 fn thin_operand<'a>(
     prefix: &'a [Op],
     nargs: usize,
-    fixed: &HashMap<u8, Option<&'a str>>,
+    fixed: &HashMap<u8, Option<&'a Op>>,
 ) -> Option<&'a str> {
     let mut operands = prefix.iter().rev().filter(|op| !marker(op));
     for _ in 0..nargs {
@@ -405,7 +427,10 @@ fn thin_operand<'a>(
     }
     match operands.next()? {
         Op::FunctionAddress(n, _) => Some(n),
-        Op::LoadLocal(i) | Op::MoveLocal(i) => fixed.get(i).copied().flatten(),
+        Op::LoadLocal(i) | Op::MoveLocal(i) => match fixed.get(i).copied().flatten()? {
+            Op::FunctionAddress(n, _) => Some(n),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -432,6 +457,44 @@ mod tests {
                 locals: locals.into(),
             }),
         )
+    }
+
+    #[test]
+    fn executor_submission_checks_admission_without_following_the_worker_body() {
+        use crate::executor::{ExecutorOp, Job};
+
+        let job = Arc::new(Job {
+            adapter: "adapter".into(),
+            worker: "sleeper".into(),
+            input: Ty::I64,
+            output: Ty::Unit,
+            closure: None,
+            shared: None,
+            handle: false,
+        });
+        let program = [
+            body(
+                "try_submit",
+                vec![Op::Executor(ExecutorOp::Submit(job.clone(), true))],
+                vec![],
+            ),
+            body(
+                "wait_for_room",
+                vec![Op::Executor(ExecutorOp::Submit(job, false))],
+                vec![],
+            ),
+            body(
+                "sleeper",
+                vec![Op::Collection(CollectionOp::Time(
+                    crate::time::TimeOp::Sleep,
+                ))],
+                vec![],
+            ),
+        ];
+        let graph = Graph::new(&program);
+        assert!(graph.failure("try_submit").is_none());
+        let error = graph.failure("wait_for_room").unwrap().to_string();
+        assert!(error.contains("executor wait"), "{error}");
     }
 
     #[test]

@@ -115,7 +115,7 @@ def status(code: i64) -> Result[(), DbError]:
         return Err(failure(code))
     Ok(())
 
-def handle(result: Result[ByteStorage, i64]) -> Result[ByteStorage, DbError]:
+def handle(result: Result[__sqlite_handle, i64]) -> Result[__sqlite_handle, DbError]:
     match result:
         case Ok(value):
             Ok(value)
@@ -158,7 +158,7 @@ def value_type(code: i64) -> ValueType:
 # `close` reports InUse while any is alive, and dropping the last owner
 # closes it.
 pub class Connection:
-    _handle: ByteStorage
+    _handle: __sqlite_handle
 
     # Runs every statement in `sql` to completion, discarding rows. For
     # schema and fixed SQL; anything with values belongs in `prepare`.
@@ -233,7 +233,7 @@ pub def memory(max_length: i64) -> Result[Connection, DbError]:
 # Binding after a step resets the statement first. A statement that has
 # finished stays finished until `reset`.
 pub class Statement:
-    _handle: ByteStorage
+    _handle: __sqlite_handle
     _columns: i64
     _stepped: bool
     _row: bool
@@ -451,7 +451,7 @@ pub class Statement:
 # An open transaction. `commit` or `rollback` finishes it; dropping it
 # unfinished rolls back. A Busy commit leaves it open to retry.
 pub class Transaction:
-    _handle: ByteStorage
+    _handle: __sqlite_handle
 
     pub def commit(self: &mut Transaction) -> Result[(), DbError]:
         status(__sqlite_commit(self._handle))

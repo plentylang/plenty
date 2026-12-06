@@ -379,7 +379,8 @@ pub(super) unsafe fn call(
                 // The process streams keep their existing buffering, so bytes
                 // stay ordered with `print` and the text writers.
                 let written = if b == 2 {
-                    crate::io::stderr().write(source)
+                    // Entrypoint reports must finish cleanup even if their pipe closes.
+                    crate::files::without_sigpipe(|| crate::io::stderr().write(source))
                 } else {
                     std::io::stdout().lock().write(source)
                 };
