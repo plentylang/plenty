@@ -545,7 +545,7 @@ unsafe extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // This pin was reviewed for APP, not derived from the object being linked.
     // Ownership is in the target-specific contract, not the C prototype.
     const GUARD: &str =
-        "proof_plenty_contract_v1_a03115ebc69e215339e8dfb0d970769cc8e0915c75866584309a1550c0cd7804";
+        "proof_plenty_contract_v1_0aea696e0dd9ef6312c8612dfaad3826cd05601d1e1e37aa1e42ec33bf855ff6";
     let qualified = plenty::native_target() == "x86_64-unknown-linux-gnu";
     let manifest = root.join("Cargo.toml");
     let driver = root.join("drive.o");

@@ -63,6 +63,18 @@ impl NetworkFile {
             Self::Stream(s) => s.read(data),
         }
     }
+    pub(crate) fn read_now(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        if matches!(self, Self::Lookup(_)) {
+            // The resolver has one reader; once peek reports data no other
+            // consumer can drain it before this read. Hangup means EOF.
+            match self.wait(1, 0)? {
+                0 => return Err(io::Error::from_raw_os_error(10035).into()),
+                4 => return Ok(0),
+                _ => {}
+            }
+        }
+        Ok(self.read(data)?)
+    }
     pub(crate) fn write(&mut self, data: &[u8]) -> Result<usize, Error> {
         match self {
             Self::Lookup(_) => Err(Kind::NotWritable.into()),
@@ -319,5 +331,29 @@ pub(super) unsafe fn call(
             Ok(0)
         }
         _ => Err(Kind::Unsupported.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolver_pipe_returns_would_block_then_bytes_and_eof() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let mut reply = NetworkFile::Lookup(reader);
+        let mut data = [0; 8];
+        let empty = |reply: &mut NetworkFile, data: &mut [u8]| {
+            assert!(matches!(reply.read_now(data), Err(Error::System(error))
+                if error.raw_os_error() == Some(10035)));
+        };
+        empty(&mut reply, &mut data);
+        writer.write_all(b"dns").unwrap();
+        assert_eq!(reply.wait(1, 0).unwrap(), 1);
+        assert_eq!(reply.read_now(&mut data).unwrap(), 3);
+        assert_eq!(&data[..3], b"dns");
+        empty(&mut reply, &mut data);
+        drop(writer);
+        assert_eq!(reply.read_now(&mut data).unwrap(), 0);
     }
 }

@@ -18,20 +18,19 @@ those of `std.tls`; cryptography is rustls.
 Supported target: x86-64 Linux, as for [`std.actor`](actor.md).
 
 A server echoes one TLS connection, and a client actor dials it, sends a
-request once the handshake completes and prints the reply:
+request once the handshake completes and checks the echo:
 
 ```plenty
-from std.actor import Address, Context, Mail, TimerError, heaps_live, StageError, stage
+from std.actor import Address, Context, Mail, StageCounter, TimerError, heaps_live, StageError, stage
 from std.actor.net import Admission, Dialing, Limits, Listener, connection, dial, listener
 from std.actor.tls import TlsConnection, client, server
-from std.bytes import BytesError
 from std.net import NetError, SocketAddress, listen, loopback_v4
 from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
 from std.tls import ClientConfig, ServerConfig, TlsError, client_config, roots_from_pem, server_config
 
-type Fault = AllocError | NetError | BytesError | TimerError | TlsError | IoError
+type Fault = AllocError | NetError | TimerError | TlsError | IoError
 
 # Test-only CA and a localhost leaf it signed; never reuse a published key.
 const CA_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIBmjCCAT+gAwIBAgIULOQ2Qxr8CVZY2bG0uRYKKEdMD3swCgYIKoZIzj0EAwIw\nGTEXMBUGA1UEAwwOUGxlbnR5IFRlc3QgQ0EwIBcNMjQwMTAxMDAwMDAwWhgPMjEy\nNDAxMDEwMDAwMDBaMBkxFzAVBgNVBAMMDlBsZW50eSBUZXN0IENBMFkwEwYHKoZI\nzj0CAQYIKoZIzj0DAQcDQgAEkiB3Ogehrrt6YbQghwDPv6tkhE+z9zTCVih8fvtR\nZ1/691Nfh7/J9IgaNgNSTMJjGTolzGnjaCUDqoARlFyM+6NjMGEwHQYDVR0OBBYE\nFOTFBDgWXHj/qmVJDMlAHYCEZFX5MB8GA1UdIwQYMBaAFOTFBDgWXHj/qmVJDMlA\nHYCEZFX5MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49\nBAMCA0kAMEYCIQD41ATQnIjKkKMLQAb9AyoyOFmljYZyz348XJEIbqMgKwIhAL3m\nmWd8On5gvkfytspatH5mDWOcSyW+au7vuIC2gHhO\n-----END CERTIFICATE-----\n"
@@ -43,11 +42,11 @@ pub enum Step:
     Dialing(Dialing)
     Talking(TlsConnection)
 
-# Connects, sends one request once the handshake completes, and prints the
-# reply.
+# The client verifies the entire reply when the peer finishes sending.
 pub class Caller:
     pub config: ClientConfig
     pub step: Step
+    pub echoed: StageCounter
     pub sent: bool
 
     pub def started(self: &mut Caller, context: &mut Context[i64, Fault]) -> Result[(), Fault]:
@@ -79,7 +78,8 @@ pub class Caller:
                     call.write(b"hello over TLS", context)?
                     call.shutdown_write(context)?
                 if events.ended:
-                    print("reply", call.input().to_text_range(call.input_start(), call.input_stop())?)?
+                    if call.available() == len(b"hello over TLS") and call.input().matches(call.input_start(), b"hello over TLS"):
+                        context.increment(self.echoed)
                     call.close(context)?
                     context.stop()
             case Step.Waiting(_):
@@ -148,18 +148,20 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError | NetErro
     limits = Limits(4096, 4096, seconds(30), seconds(30))
     # Include each connection's private TLS configuration and full records.
     serving = Server(listener(socket, limits, 100, 262144, 0, Admission.Refuse)?, server_config(&LEAF_PEM, &LEAF_KEY)?)
-    caller = Caller(client_config(&roots_from_pem(&CA_PEM)?)?, Step.Waiting(address), False)
     mut actors = stage[Node, i64, Fault](8, 4, 8)?
+    echoed = actors.add_counter()?
+    caller = Caller(client_config(&roots_from_pem(&CA_PEM)?)?, Step.Waiting(address), echoed, False)
     actors.add_timers(8)?
     actors.start(Node.Serving(serving), 65536).unwrap()
     actors.start(Node.Calling(caller), 262144).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(10)).unwrap(), &CancellationToken()?)?
     stats = actors.stats()
+    print("verified replies", actors.counter_value(echoed).unwrap())?
     print(stats.started, stats.stopped, heaps_live())?
     Ok(())
 ```
 ```output
-reply hello over TLS
+verified replies 1
 3 3 0
 ```
 

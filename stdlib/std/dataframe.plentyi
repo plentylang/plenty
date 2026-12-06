@@ -60,6 +60,7 @@ extern def schema_tree_drop(tree: RawSchemaTree) -> () = "pldf_v1_schema_tree_dr
 @thread_safe
 extern def frame_schema_tree_raw(frame: RawFrame, out: &mut RawSchemaTree) -> RawError = "pldf_v1_frame_schema_tree"
 @thread_safe
+@may_block
 extern def query_schema_tree_raw(query: RawQuery, out: &mut RawSchemaTree) -> RawError = "pldf_v1_query_schema_tree"
 @thread_safe
 extern def schema_tree_len_raw(tree: RawSchemaTree, out: &mut i64) -> RawError = "pldf_v1_schema_tree_len"
@@ -228,8 +229,10 @@ extern def frame_builder_drop(builder: RawFrameBuilder) -> () = "pldf_v1_frame_b
 @thread_safe
 extern def height_raw(frame: RawFrame, out: &mut i64) -> RawError = "pldf_v1_height"
 @thread_safe
+@may_block
 extern def write_raw(frame: RawFrame, path: &str as utf8) -> RawError = "pldf_v1_write"
 @thread_safe
+@may_block
 extern def scan_raw(path: &str as utf8, out: &mut RawQuery) -> RawError = "pldf_v1_scan"
 @thread_safe
 extern def lazy_raw(frame: RawFrame, out: &mut RawQuery) -> RawError = "pldf_v1_lazy"
@@ -260,10 +263,12 @@ extern def select_raw(query: RawQuery, exprs: RawExprs, out: &mut RawQuery) -> R
 @thread_safe
 extern def group_raw(query: RawQuery, keys: RawExprs, aggregates: RawExprs, out: &mut RawQuery) -> RawError = "pldf_v1_group"
 @thread_safe
+@may_block
 extern def collect_raw(query: RawQuery, out: &mut RawFrame) -> RawError = "pldf_v1_collect"
 @thread_safe
 extern def join_raw(left: RawQuery, right: RawQuery, left_keys: RawExprs, right_keys: RawExprs, kind: i32, suffix: &str as utf8, nulls_equal: u8, out: &mut RawQuery) -> RawError = "pldf_v1_join"
 @thread_safe
+@may_block
 extern def join_asof_raw(left: RawQuery, right: RawQuery, left_on: &str as utf8, right_on: &str as utf8, strategy: i32, has_tolerance: u8, tolerance: i64, allow_exact_matches: u8, suffix: &str as utf8, out: &mut RawQuery) -> RawError = "pldf_v1_join_asof"
 @thread_safe
 extern def sort_keys_builder_new(out: &mut RawSortKeysBuilder) -> RawError = "pldf_v1_sort_keys_builder_new"
@@ -306,12 +311,16 @@ extern def csv_schema_builder_drop(builder: RawCsvSchemaBuilder) -> () = "pldf_v
 @thread_safe
 extern def csv_schema_drop(schema: RawCsvSchema) -> () = "pldf_v1_csv_schema_drop"
 @thread_safe
+@may_block
 extern def scan_csv_raw(path: &str as utf8, has_header: u8, separator: &str as utf8, infer_rows: i64, null_value: &str as utf8, has_null: u8, schema: RawCsvSchema, out: &mut RawQuery) -> RawError = "pldf_v1_scan_csv"
 @thread_safe
+@may_block
 extern def write_csv_raw(frame: RawFrame, path: &str as utf8, has_header: u8, separator: &str as utf8, null_value: &str as utf8) -> RawError = "pldf_v1_write_csv"
 @thread_safe
+@may_block
 extern def collect_streaming_raw(query: RawQuery, out: &mut RawFrame) -> RawError = "pldf_v1_collect_streaming"
 @thread_safe
+@may_block
 extern def sink_parquet_raw(query: RawQuery, path: &str as utf8) -> RawError = "pldf_v1_sink_parquet"
 
 @thread_safe
@@ -327,6 +336,7 @@ extern def values_str_raw(frame: RawFrame, name: &str as utf8, nullable: u8, out
 @thread_safe
 extern def frame_schema_raw(frame: RawFrame, out: &mut RawStrings) -> RawError = "pldf_v1_frame_schema"
 @thread_safe
+@may_block
 extern def query_schema_raw(query: RawQuery, out: &mut RawStrings) -> RawError = "pldf_v1_query_schema"
 @thread_safe
 extern def native_str(name: &str as utf8, packed: &str as utf8, offsets: &list[i64] as strided, out: &mut RawColumn) -> RawError = "pldf_v1_str"

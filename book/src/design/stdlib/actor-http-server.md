@@ -24,8 +24,9 @@ Both HTTP servers remain supported, with different execution contracts.
 
 Choose using the application's failure model, I/O needs and measured workload.
 The [comparison harness](actor-http-qualification.md#performance-comparison)
-does not assume that either implementation is faster. The actor server does not
-make blocking database or HTTP-client operations nonblocking.
+does not assume that either implementation is faster. Actor factories and handlers follow the [actor
+blocking-effect rules](actor.md#blocking-effects), including calls made by
+their dependencies.
 
 ## Complete requests
 
@@ -159,8 +160,8 @@ outside the stage to turn process signals into cancellation.
 
 A CPU loop in an ordinary Plenty request handler yields to other connections
 at [actor budget checkpoints](actor.md#actors-and-stages). The handler still
-owns its connection until it returns. Blocking I/O, synchronous destructors
-and foreign calls can stall the entire stage, including forced drain. At the
+owns its connection until it returns. Long synchronous destructors and waits
+inside unmarked foreign calls can still delay the entire stage, including forced drain. At the
 end of drain, shutdown discards suspended handlers under the same cleanup
 limits as a contained trap. Stack overflow and
 internal runtime panics remain process-fatal. Traps do not roll back external

@@ -1,6 +1,11 @@
 # Checking blocking operations in actor callbacks
 
-**Proposed.** Checking or building a program would reject an actor callback
+The implemented check is documented in [actor blocking effects](../design/stdlib/actor.md#blocking-effects)
+and the [foreign interface contract](../design/facilities/04-interop/trusted-declarations.md#actor-callbacks).
+The design below records the rationale and the separate alternative of parking
+a handler for socket readiness.
+
+Checking or building a program must reject an actor callback
 that can block its stage thread, even when the wait is inside a dependency.
 An HTTP handler waiting on a cache server stalls every connection on its stage.
 [Budget checkpoints](actor-budget-scheduling.md) share CPU time while Plenty
@@ -41,8 +46,8 @@ CPU cost, page faults and OS scheduling can also affect elapsed time.
 | Sleep, potentially contended lock acquisition, join, waiting on a selector or future | Reject, including waits with a deadline |
 
 Classify native primitives by their contract on every supported platform,
-including cleanup and error paths. Today `TcpStream.read_now` and
-`TcpStream.read` both call `FileStream.read`. The first makes one attempt on
+including cleanup and error paths. At the time of the proposal, `TcpStream.read_now`
+and `TcpStream.read` both called `FileStream.read`. The first makes one attempt on
 a nonblocking socket. The second can wait and retry. A readiness notification
 can be stale, and an arbitrary file read can block. To distinguish these
 calls, carry evidence of the socket's nonblocking mode to the actual read, or
@@ -88,7 +93,7 @@ The compiler already records the specialized wrapper on actor `ThreadOp::Run`
 and `ThreadOp::Dispatch` operations. In a Plenty 0.9.9 probe, the typed
 `run_turn` body called the concrete actor's `started` and `receive` methods.
 Checking the actor accepted a reachable sleep and unmarked foreign call.
-Today the compiler rejects the proposed `@may_block` spelling as unknown.
+That compiler also rejected the new `@may_block` spelling as unknown.
 
 Start the proposed check at the wrappers for turns, both spawn paths
 (including reconstruction), and orderly destruction. Include HTTP factories,

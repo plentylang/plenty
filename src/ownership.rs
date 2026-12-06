@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::diagnostic::{Diagnostic, Position};
 
-mod blocking;
+pub(crate) mod blocking;
 mod calls;
 mod cancel;
 mod futures;

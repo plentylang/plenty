@@ -9,6 +9,7 @@ pub(crate) struct Handle {
     pub pointer: String,
     pub c_name: String,
     pub destroy: String,
+    pub drop_may_block: bool,
 }
 
 pub(super) fn short_name(class: &crate::nominal::Nominal<ClassType>) -> &str {
@@ -85,6 +86,7 @@ pub(super) fn collect(
             pointer,
             c_name,
             destroy,
+            drop_may_block: false,
         });
     }
     Ok(handles)
@@ -136,7 +138,12 @@ impl Handle {
             destroy,
             ..
         } = self;
-        source.push_str(&format!("opaque {pointer}\nextern def _plenty_drop_{name}(value: {pointer}) -> () = \"{destroy}\"\npub class {name}:\n    _handle: {pointer}\n    def __del__(self: &mut {name}) -> ():\n        _plenty_drop_{name}(self._handle)\n\n"));
+        let marker = if self.drop_may_block {
+            "@may_block\n"
+        } else {
+            ""
+        };
+        source.push_str(&format!("opaque {pointer}\n{marker}extern def _plenty_drop_{name}(value: {pointer}) -> () = \"{destroy}\"\npub class {name}:\n    _handle: {pointer}\n    def __del__(self: &mut {name}) -> ():\n        _plenty_drop_{name}(self._handle)\n\n"));
         header.push_str(&format!("\ntypedef struct {c_name} {c_name};\n/* Requires: null or one live owned handle from this library instance.\n * Use its creating thread, with no outstanding borrows or concurrent/reentrant access.\n * Keep the originating library loaded through this call.\n * Guarantees: null is a no-op; otherwise consumes and releases the owner,\n * running its destructor and field cleanup. All aliases become invalid.\n * Call exactly once per owned handle; never use free() or another library's destroy.\n */\nvoid {destroy}({c_name} *value);\n"));
     }
 }

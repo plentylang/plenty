@@ -104,9 +104,10 @@ pub(super) fn generate(export: &Export, index: usize, interface: &Interface) -> 
             tail(&arguments)
         ));
     }
+    let blocking = if export.may_block { "@may_block\n" } else { "" };
     Method {
         declaration: format!(
-            "extern def _call{index}(address: _FunctionAddress{}) -> {raw_output} = address\n",
+            "{blocking}extern def _call{index}(address: _FunctionAddress{}) -> {raw_output} = address\n",
             tail(&raw_parameters)
         ),
         definition: format!(

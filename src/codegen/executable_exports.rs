@@ -99,7 +99,7 @@ pub(super) fn checked_interface(
             .into());
         }
     }
-    let interface = crate::exports::Interface::new(name, &program.exports, &objects)?;
+    let interface = crate::exports::Interface::new(name, &program.exports, &objects, &program.ops)?;
     interface.validate_imports(&program.imported_symbols)?;
     Ok(interface)
 }

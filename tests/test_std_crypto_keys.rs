@@ -759,7 +759,7 @@ fn whole_program(source: &str) -> String {
 fn rsa_keys_work_in_actor_handlers() {
     let source = whole_program(
         r#"
-from std.actor import Address, Context, Mail, heap_bytes_used, heaps_live, StageError, stage
+from std.actor import Address, Context, Mail, heap_bytes_used, heaps_live, StageCounter, StageError, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -767,15 +767,19 @@ from std.time import deadline_after, monotonic_now, seconds
 type Fault = AllocError | IoError | std.bytes.BytesError | AdvancedError | std.encoding.EncodingError
 
 pub class Signer:
-    pub done: bool
+    pub verified: StageCounter
+    pub matched: StageCounter
+    pub held: StageCounter
 
     pub def started(self: &mut Signer, context: &mut Context[i64, Fault]) -> Result[(), Fault]:
         der = unhex("$RSA_PKCS8")?
         message = text("$RS256_INPUT")?
         key = std.crypto.rsa_private_key_from_pkcs8(&der)?
         signature = key.sign(RsaScheme.PssSha256, &message)?
-        print("verified", key.public_key()?.verify(RsaScheme.PssSha256, &message, &signature)?)?
-        print("matches", key.sign(RsaScheme.Pkcs1Sha256, &message)? == unhex("$RS256_SIG")?)?
+        if key.public_key()?.verify(RsaScheme.PssSha256, &message, &signature)?:
+            drop(context.increment(self.verified))
+        if key.sign(RsaScheme.Pkcs1Sha256, &message)? == unhex("$RS256_SIG")?:
+            drop(context.increment(self.matched))
         mut keys: list[std.crypto.RsaPrivateKey] = []?
         mut full = False
         while not full:
@@ -786,7 +790,8 @@ pub class Signer:
                     full = True
                 case Err(other):
                     return Err(other)
-        print("held some", len(keys) > 0)?
+        if len(keys) > 0:
+            drop(context.increment(self.held))
         context.stop()
         Ok(())
 
@@ -798,8 +803,14 @@ pub class Signer:
 
 def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     mut actors = stage[Signer, i64, Fault](1, 1, 1)?
-    actors.start(Signer(False), 65536).unwrap()
+    verified = actors.add_counter()?
+    matched = actors.add_counter()?
+    held = actors.add_counter()?
+    actors.start(Signer(verified, matched, held), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &CancellationToken()?)?
+    print("verified", actors.counter_value(verified).unwrap() == 1)?
+    print("matches", actors.counter_value(matched).unwrap() == 1)?
+    print("held some", actors.counter_value(held).unwrap() == 1)?
     stats = actors.stats()
     print(stats.stopped, stats.failed, stats.trapped, heaps_live(), heap_bytes_used())?
     Ok(())

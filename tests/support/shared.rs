@@ -285,8 +285,7 @@ pub fn check_error(source: &str) -> String {
 /// be rejected.
 pub fn check_file_error(source: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("main.plenty");
-    std::fs::write(&path, source).unwrap();
+    let path = write_main(dir.path(), source);
     match plenty::check_file(&path, None) {
         Ok(()) => panic!("accepted:\n{source}"),
         Err(error) => error.to_string(),
@@ -296,6 +295,13 @@ pub fn check_file_error(source: &str) -> String {
 /// Write `source` to `dir/main.plenty` and return its path.
 pub fn write_main(dir: &Path, source: &str) -> std::path::PathBuf {
     let path = dir.join("main.plenty");
+    if source.lines().any(|line| line == "import observations") {
+        std::fs::write(
+            dir.join("observations.plentyi"),
+            include_str!("../fixtures/actor/observations.plentyi"),
+        )
+        .unwrap();
+    }
     std::fs::write(&path, source).unwrap();
     path
 }
@@ -308,9 +314,8 @@ pub fn write_file(path: &Path, text: &str) {
 
 /// Compile a complete program as `dir/main.plenty` into `dir/program`.
 pub fn compile_file(dir: &Path, source: &str) -> std::path::PathBuf {
-    let path = dir.join("main.plenty");
+    let path = write_main(dir, source);
     let executable = dir.join("program");
-    std::fs::write(&path, source).unwrap();
     plenty::compile_file_to_executable_with_options(
         &path,
         &executable,
@@ -325,16 +330,7 @@ pub fn compile_file(dir: &Path, source: &str) -> std::path::PathBuf {
 /// keeps alive while it runs the executable.
 pub fn build_file(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("main.plenty");
-    let executable = dir.path().join("program");
-    std::fs::write(&path, source).unwrap();
-    plenty::compile_file_to_executable_with_options(
-        &path,
-        &executable,
-        None,
-        &fixture_compile_options(),
-    )
-    .unwrap_or_else(|error| panic!("{source}\n{error}"));
+    let executable = compile_file(dir.path(), source);
     (dir, executable)
 }
 

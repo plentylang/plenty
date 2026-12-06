@@ -246,9 +246,16 @@ other operations act on a handle the caller owns. Extension code must itself
 support the threads on which its functions are used. SQLite's messages are copied per thread, so
 concurrent errors on different threads do not overwrite each other.
 
-The handles are `ByteStorage` values. The `__sqlite_*` primitives are
-[reserved for the standard library](bytes.md#transport) and exist only for this
-module. Given a handle not made by it, they stop the program with
+The module's private `SqliteHandle` uses the same reference-counted runtime
+representation as `ByteStorage`. Releasing its last reference can close a
+connection, finalize a statement, or roll back an active transaction. That
+work runs synchronously on the thread releasing the handle.
+[Actor blocking-effect checks](actor.md#blocking-effects) also cover this
+cleanup when a handle is nested inside another owner, such as a list of
+statements.
+
+The `__sqlite_*` primitives are [reserved for the standard library](bytes.md#transport)
+and exist only for this module. Given a handle not made by it, they stop the program with
 `operand is not a std.db.sqlite connection` (or `statement`, or
 `transaction`).
 

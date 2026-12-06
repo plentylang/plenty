@@ -1,3 +1,4 @@
+import observations
 from std.actor import Address, Context, Mail, Reply, heaps_live, stage
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -43,7 +44,7 @@ pub class Node:
             case Mail.Message(Job.Ask(child)):
                 ctx.request(child, Job.Payload([1, 2, 3]?), &seconds(60)).unwrap()
             case Mail.Reply(_, Reply.Gone):
-                print("gone", self.mode).unwrap()
+                observations.record(f"gone {self.mode}".unwrap())
                 ctx.stop()
             case Mail.Down(_, _, _):
                 ctx.stop()
@@ -66,4 +67,5 @@ def main() -> ():
         observer = actors.start(Node(0, mode, Nothing, Nothing, False), 65536).unwrap()
         actors.start(Node(1, mode, Nothing, Some(observer), False), 65536).unwrap()
         actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &token).unwrap()
+    observations.flush()
     print("live", heaps_live()).unwrap()

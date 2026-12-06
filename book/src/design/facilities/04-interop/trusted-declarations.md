@@ -65,6 +65,26 @@ keep the originating code resident. Arbitrary addresses are not validated.
 Keep this primitive behind a checked private wrapper; it is not a source-language
 callable value.
 
+## Actor callbacks
+
+Mark a foreign declaration `@may_block` when a call may wait on the calling
+thread. For example, a device driver can wait for an event even when other
+threads can safely use the driver at the same time.
+
+```text
+@thread_safe
+@may_block
+extern def wait_for_event(handle: i32) -> i32 = "device_wait_for_event"
+```
+
+[Actor callback checks](../../stdlib/actor.md#blocking-effects) follow ordinary
+Plenty calls up to this declaration. The marker covers the entire native
+call, including synchronous callbacks and cleanup. An unmarked declaration
+contributes no blocking effect. Binding authors must declare known waits,
+including those of any permitted target when declaring an indirect native
+call. Declarations of one C symbol must agree. Worker eligibility uses
+`@thread_safe` independently.
+
 ## Worker threads
 
 A worker body, helper, callback or destructor that can reach a foreign call is

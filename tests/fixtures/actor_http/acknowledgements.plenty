@@ -1,3 +1,4 @@
+import observations
 # Appended to server.plenty to exercise its private acknowledgement queue.
 import std.net
 def ack_count(acceptor: &Acceptor[i64]) -> i64:
@@ -15,7 +16,7 @@ pub class AckProbe:
 
     pub def started(self: &mut AckProbe, context: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
         if self.messages == -2:
-            print("foreign increment", context.increment(self.counters.requests)).unwrap()
+            observations.record(f"foreign increment {context.increment(self.counters.requests)}".unwrap())
             context.stop()
             return Ok(())
         if self.messages == -1:
@@ -37,7 +38,7 @@ pub class AckProbe:
                 match &mut self.pending:
                     case Some(acceptor):
                         acceptor.flush_acknowledgements(context)
-                        print("pending", ack_count(acceptor)).unwrap()
+                        observations.record(f"pending {ack_count(acceptor)}".unwrap())
                     case Nothing:
                         pass
             case Nothing:
@@ -54,7 +55,7 @@ pub class AckProbe:
                 unchecked:
                     self.messages += 1
             case Mail.Message(Notice.Completed):
-                print("acknowledged", self.messages).unwrap()
+                observations.record(f"acknowledged {self.messages}".unwrap())
                 context.stop()
             case Mail.Message(Notice.Resume):
                 match &mut self.pending:
@@ -75,6 +76,7 @@ def ack_retry() -> ():
     target = actors.start(AckProbe(Nothing, counters, Nothing, 0), 1048576).unwrap()
     drop(actors.start(AckProbe(Nothing, counters, Some(target), 0), 1048576).unwrap())
     actors.run(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()
+    observations.flush()
     print("retried", actors.stats().full > 0).unwrap()
     print("lost", actors.stats().lost).unwrap()
     drop(actors)
@@ -94,6 +96,7 @@ def parked_counters() -> ():
     mut other = std.actor.stage[AckProbe, Notice[i64], ServerError](1, 1, 1).unwrap()
     own = other.add_counter().unwrap()
     other.start(AckProbe(Nothing, counters, Nothing, -2), 1048576).unwrap()
+    observations.flush()
     print("unchanged", other.counter_value(own).unwrap()).unwrap()
     print("foreign", other.counter_value(counters.requests).is_none()).unwrap()
     drop(actors)

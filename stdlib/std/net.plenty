@@ -675,7 +675,7 @@ pub class Lookup:
     # Reads what the helper has sent, without waiting. WouldBlock until the
     # reply is complete; then its addresses, or why there are none.
     pub def finish_now(self: &mut Lookup) -> Result[list[SocketAddress], NetError]:
-        # lookup_extent bounds the enlarged buffer; FileStream reads return at most the offered chunk.
+        # lookup_extent bounds the enlarged buffer; each receive returns at most the offered chunk.
         unchecked:
             while True:
                 match std.ready.wait_now(&self._reply.file, Interest.Read):
@@ -688,16 +688,14 @@ pub class Lookup:
                 at = self._data.len()
                 end = lookup_extent(at)?
                 allocated(self._data.resize(end, 0u8))?
-                # Readable, so this read returns at once even though the reply
-                # end blocks.
-                match self._reply.read(&mut self._data, at, end):
+                match __net_read_now(self._data, at, end, self._reply.file):
                     case Ok(count):
                         self._data.truncate(at + count)
                         if count == 0:
                             return addresses_in(&allocated(self._data.to_list())?, self._port)
                     case Err(error):
                         self._data.truncate(at)
-                        return Err(streamed(error))
+                        return Err(streamed(classify(error)))
 
 # Starts looking up `host` and returns at once. An IP literal needs no
 # lookup; `parse_ip` it first, as `resolve` does.
@@ -749,19 +747,21 @@ pub class TcpStream:
     # One nonblocking attempt, without a readiness wait or interruption retry.
     # WouldBlock means no input is available; zero from a nonempty range is EOF.
     pub def read_now(self: &mut TcpStream, buffer: &mut Bytes, start: i64, stop: i64) -> Result[i64, NetError]:
-        match self._stream.read(buffer, start, stop):
+        if not (0 <= start and start <= stop and stop <= buffer.len()):
+            __trap("read: start/stop outside buffer")
+        match __net_read_now(buffer, start, stop, self._stream.file):
             case Ok(count):
                 Ok(count)
             case Err(error):
-                Err(streamed(error))
+                Err(streamed(classify(error)))
 
     # Offers the entire range once; keep the unsent suffix after a short write.
     pub def write_now(self: &mut TcpStream, source: &[u8]) -> Result[i64, NetError]:
-        match self._stream.write(source):
+        match __net_write_now(source, self._stream.file):
             case Ok(count):
                 Ok(count)
             case Err(error):
-                Err(streamed(error))
+                Err(streamed(classify(error)))
 
     # Waits for input, then makes one read. Zero is the end of the peer's
     # output.

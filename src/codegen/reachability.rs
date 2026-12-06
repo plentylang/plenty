@@ -93,6 +93,7 @@ mod tests {
             definition("std.dead", true, vec![]),
         ];
         let exports = [crate::exports::Export {
+            may_block: false,
             thread_safe: false,
             host_context: false,
             exact: false,

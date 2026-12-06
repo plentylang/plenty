@@ -175,7 +175,7 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         // Child spawn: separate redirected files and explicit inherited files.
         197 | 503 => 2,
         // File input, fill and copy_within.
-        188 | 237 | 282
+        188 | 237 | 282 | 425
         // AEAD and HKDF.
         | 308..=311 | 315
         // Key signing and RSA verification.

@@ -323,7 +323,7 @@ mod native {
                 fd,
                 source.as_ptr(),
                 source.len(),
-                MSG_NOSIGNAL,
+                libc::MSG_DONTWAIT | MSG_NOSIGNAL,
                 &address,
                 length,
             )
@@ -348,7 +348,7 @@ mod native {
                 fd,
                 target.as_mut_ptr(),
                 target.len(),
-                MSG_TRUNC,
+                libc::MSG_DONTWAIT | MSG_TRUNC,
                 &mut native,
                 &mut length,
             )

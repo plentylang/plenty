@@ -1,0 +1,60 @@
+import std.bytes
+import std.io
+from std.sync import LockError, Mutex
+
+# First 8 bytes hold the length. The remaining bytes hold UTF-8 lines.
+const header_bytes: u64 = 8
+const capacity: u64 = 65528
+
+opaque Log
+extern def storage() -> Log = storage 65536
+extern def read_word(log: Log, at: u64) -> u64 = intrinsic "load"
+extern def write_word(log: Log, at: u64, value: u64) -> () = intrinsic "store"
+extern def write_byte(log: Log, at: u64, value: u8) -> () = intrinsic "store"
+extern def read_byte(log: Log, at: u64) -> u8 = intrinsic "load"
+
+# A stage runs one actor at a time. While holding a mutex the runtime defers
+# checkpoints, including those in helpers and the byte-copy loop. This lock
+# belongs to this call so acquisition cannot contend. Publish the length last:
+# a trap discards the incomplete line and a deadline sees only complete lines.
+pub def record(line: &strview) -> ():
+    append_line(line).unwrap()
+
+def append_line(line: &strview) -> Result[(), LockError]:
+    guard = Mutex(0)
+    with guard.lock_now()? as _held:
+        bytes = line.as_bytes()
+        log = storage()
+        start = read_word(log, 0)
+        end = start.wrapping_add(u64(len(bytes))).wrapping_add(1)
+        if end > capacity:
+            nothing: Option[i64] = Nothing
+            nothing.expect("actor observation log overflow")
+        for i in range(len(bytes)):
+            write_byte(log, header_bytes.wrapping_add(start).wrapping_add(u64(i)), bytes[i])
+        write_byte(log, header_bytes.wrapping_add(end).wrapping_sub(1), 10u8)
+        write_word(log, 0, end)
+    Ok(())
+
+# Called between stage operations, with all recorded lines complete.
+pub def flush() -> ():
+    log = storage()
+    end = i64(read_word(log, 0))
+    if end == 0:
+        return
+    mut bytes = std.bytes.with_capacity(end).unwrap()
+    for i in range(end):
+        bytes.push(read_byte(log, header_bytes.wrapping_add(u64(i)))).unwrap()
+    mut out = std.io.stdout()
+    std.io.write_all(&mut out, &bytes[:]).unwrap()
+    out.flush().unwrap()
+    write_word(log, 0, 0)
+
+# HTTP probes query this single-stage flag from another connection while the
+# first handler is suspended or its peer is deliberately leaving bytes unread.
+extern def flag() -> Log = storage 8
+pub def mark(value: u64) -> ():
+    write_word(flag(), 0, value)
+
+pub def state() -> u64:
+    read_word(flag(), 0)

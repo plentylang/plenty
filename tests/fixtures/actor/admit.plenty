@@ -1,3 +1,4 @@
+import observations
 import std.test
 from std.actor import Address, Context, Mail, StartError, heaps_live, stage
 
@@ -5,7 +6,7 @@ pub class Node:
     pub tag: i64
 
     pub def started(self: &mut Node, context: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        print("started", self.tag).unwrap()
+        observations.record(f"started {self.tag}".unwrap())
         context.stop()
         Ok(())
 
@@ -25,7 +26,9 @@ def main() -> Result[(), AllocError | IoError | std.test.TestError]:
             print("refused", heaps_live(), actors.live())?
         case _:
             print("admitted")?
-    match actors.start(Node(2), 65536):
+    admitted = actors.start(Node(2), 65536)
+    observations.flush()
+    match admitted:
         case Ok(_):
             print("then admitted", heaps_live(), actors.live())?
         case Err(error):

@@ -16,12 +16,12 @@ A boss starts two workers. One answers; the other has a bug and traps. The boss
 receives the answer and both exits:
 
 ```plenty
-from std.actor import Address, Context, Exit, Mail, heap_bytes_used, heaps_live, StageError, stage
+from std.actor import Address, Context, Exit, Mail, StageCounter, heap_bytes_used, heaps_live, StageError, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
 
-type Fault = AllocError | IoError | OverflowError[i64]
+type Fault = AllocError | OverflowError[i64]
 
 @copy
 pub enum Job:
@@ -31,6 +31,7 @@ pub enum Job:
 pub class Boss:
     pub me: Option[Address]
     pub ended: i64
+    pub correct: StageCounter
 
 pub class Worker:
     pub boss: Address
@@ -56,12 +57,11 @@ pub enum Node:
             case Node.Leading(boss):
                 match mail:
                     case Mail.Message(Job.Answer(value)):
-                        print("answer", value)?
+                        if value == 49:
+                            context.increment(boss.correct)
                     case Mail.Down(_, _, Exit.Stopped):
-                        print("worker stopped")?
                         boss.ended += 1
-                    case Mail.Down(_, _, Exit.Trapped(kind)):
-                        print("worker trapped", kind)?
+                    case Mail.Down(_, _, Exit.Trapped(_)):
                         boss.ended += 1
                     case _:
                         pass
@@ -90,17 +90,17 @@ pub enum Node:
 
 def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     mut actors = stage[Node, Job, Fault](8, 4, 4)?
-    root = Node.Leading(Boss(Nothing, 0))
+    correct = actors.add_counter()?
+    root = Node.Leading(Boss(Nothing, 0, correct))
     actors.start(root, 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &CancellationToken()?)?
     stats = actors.stats()
+    print("correct answers", actors.counter_value(correct).unwrap())?
     print(stats.started, stats.stopped, stats.trapped, heaps_live(), heap_bytes_used())?
     Ok(())
 ```
 ```output
-answer 49
-worker stopped
-worker trapped std.actor.TrapKind.Unwrap
+correct answers 1
 3 2 1 0 0
 ```
 
@@ -112,6 +112,38 @@ listener with one actor per connection, bounded connection buffers, deadlines,
 and nonblocking connect and lookup. The repository's
 `examples/actor_echo.plenty` is an echo server built on it; a connection whose
 first byte is `X` traps, and only that connection closes.
+
+## Blocking effects
+
+The compiler rejects an actor callback that can block the stage thread. The
+check follows the calls the handler makes through application and dependency
+code, including specialized helpers, callbacks and synchronous cleanup. A
+diagnostic gives the call path to the blocking operation. A helper used only
+by synchronous callers can still perform blocking I/O.
+
+For an indirect call whose target is unknown, the checker considers the
+functions whose addresses are taken with the same signature in the program.
+The diagnostic labels a candidate from this set as a `possible target`.
+This can include a function selected only by an unrelated caller.
+
+The checker also considers cleanup of owned arguments, locals and temporary
+values. A helper that moves an owner intact into its result can therefore
+be rejected if the owner's destructor waits. Borrowing an owner or
+forwarding a reference leaves the referent alive.
+
+For socket input, call `TcpStream.read_now` once. On `WouldBlock`, register
+read interest, return, and retry when `Mail.Ready` arrives. The socket may
+still return `WouldBlock` after a notification. [Actor connections](actor-net.md#reading)
+manage this retry and buffer the bytes for the handler. Ordinary waiting
+reads, file I/O, synchronous DNS, `print`, sleep and contended lock
+acquisition can stall every actor on the stage. A deadline still leaves
+other actors waiting for that call to return. Use stage counters for metrics
+and write them after `run` returns.
+
+In a [trusted foreign declaration](../facilities/04-interop/trusted-declarations.md#actor-callbacks),
+`@may_block` declares a possible wait in native code. An unmarked extern
+contributes no blocking effect. The binding author is responsible for any
+waits inside it, including in its cleanup and native callbacks.
 
 ## Actors and stages
 
@@ -135,7 +167,7 @@ a suspended actor. End a node borrow before running or mutating the stage.
 
 `Stage.run` checks its deadline and cancellation between rounds. A timeout or
 cancellation can return control while a handler is inside a loop. A later
-`run` resumes it. A checkpoint counts work approximately. Blocking native
+`run` resumes it. A checkpoint counts work approximately. Unreported waits inside foreign
 calls, callbacks invoked from protected native operations, synchronous
 destructors and spawn hooks can still delay all actors and deadline checks.
 
@@ -345,12 +377,12 @@ restart drops the old actor's mail; the retry reaches the restarted service,
 whose count starts again:
 
 ```plenty
-from std.actor import Address, Context, Mail, Reply, StageError, stage
+from std.actor import Address, Context, Mail, Reply, StageCounter, StageError, stage
 from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, milliseconds, monotonic_now, seconds
 
-type Fault = AllocError | IoError | OverflowError[i64]
+type Fault = AllocError | OverflowError[i64]
 
 @copy
 pub enum Job:
@@ -361,6 +393,8 @@ pub enum Job:
 pub class Lead:
     pub service: Option[Address]
     pub answers: i64
+    pub first_counts: StageCounter
+    pub gone: StageCounter
 
 pub enum Node:
     Leading(Lead)
@@ -384,7 +418,8 @@ pub enum Node:
                 service = lead.service.unwrap()
                 match mail:
                     case Mail.Reply(_, Reply.Answer(Job.Count(count))):
-                        print("count", count)?
+                        if count == 1:
+                            context.increment(lead.first_counts)
                         lead.answers += 1
                         if lead.answers == 1:
                             context.send(service, Job.Crash).unwrap()
@@ -392,12 +427,11 @@ pub enum Node:
                         else:
                             context.after(&milliseconds(10), 0).unwrap()
                     case Mail.Reply(_, Reply.Gone):
-                        print("gone")?
+                        context.increment(lead.gone)
                         context.request(service, Job.Get, &seconds(1)).unwrap()
                     case Mail.Timer(_):
                         context.stop_actor(service)
-                    case Mail.Down(_, _, exit):
-                        print("service", exit)?
+                    case Mail.Down(_, _, _):
                         context.stop()
                     case _:
                         pass
@@ -420,17 +454,19 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError]:
     mut actors = stage[Node, Job, Fault](2, 4, 1)?
     # Records for timers and pending requests.
     actors.add_timers(4)?
-    actors.start(Node.Leading(Lead(Nothing, 0)), 65536).unwrap()
+    first_counts = actors.add_counter()?
+    gone = actors.add_counter()?
+    actors.start(Node.Leading(Lead(Nothing, 0, first_counts, gone)), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(5)).unwrap(), &CancellationToken()?)?
     stats = actors.stats()
+    print("counts of one", actors.counter_value(first_counts).unwrap())?
+    print("gone", actors.counter_value(gone).unwrap())?
     print(stats.trapped, stats.restarted)?
     Ok(())
 ```
 ```output
-count 1
-gone
-count 1
-service std.actor.Exit[AllocError | IoError | OverflowError[i64]].Stopped
+counts of one 2
+gone 1
 1 1
 ```
 
@@ -520,7 +556,7 @@ from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
 
-type Fault = AllocError | IoError | OverflowError[i64]
+type Fault = AllocError | OverflowError[i64]
 
 pub class Greedy:
     pub size: i64
@@ -528,7 +564,8 @@ pub class Greedy:
     pub def started(self: &mut Greedy, context: &mut Context[i64, Fault]) -> Result[(), Fault]:
         # 8 bytes for each of a million values do not fit in 64 KiB.
         values: list[i64] = [0 for _ in range(self.size)]?
-        print("unreachable", len(values))?
+        self.size = len(values)
+        context.stop()
         Ok(())
 
     pub def receive(self: &mut Greedy, mail: Mail[i64, Fault], context: &mut Context[i64, Fault]) -> Result[(), Fault]:

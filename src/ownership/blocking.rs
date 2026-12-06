@@ -21,7 +21,7 @@ use crate::threading::ThreadOp;
 
 /// Whether `op` can wait for another thread. Calls to named functions do not:
 /// the caller inspects their bodies separately.
-pub(super) fn blocks(op: &Op) -> bool {
+pub(crate) fn blocks(op: &Op) -> bool {
     match op {
         Op::Channel(op) => match op {
             ChannelOp::Send(_, nowait) | ChannelOp::Recv(_, nowait) => !nowait,
@@ -215,7 +215,7 @@ fn never_blocks(op: &CollectionOp) -> bool {
                     | FsOp::LockTry
             )
             | CollectionOp::Net(
-                NetOp::Address | NetOp::ErrorClass
+                NetOp::Address | NetOp::ReadNow | NetOp::WriteNow | NetOp::ErrorClass
                     | NetOp::ReadyNumber
                     | NetOp::SetOption
                     | NetOp::SelectorOpen

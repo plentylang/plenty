@@ -718,7 +718,7 @@ impl CollectionOp {
                 let mut inputs = vec![Ty::Ref(Arc::new(list.clone()), true)];
                 match action {
                     R::Text | R::Bytes => {
-                        inputs.extend([Ty::Ref(Arc::new(Ty::ByteStorage), false), Ty::I64]);
+                        inputs.extend([Ty::Ref(Arc::new(Ty::SqliteHandle), false), Ty::I64]);
                         let ty = if matches!(action, R::Text) {
                             Ty::Str
                         } else {

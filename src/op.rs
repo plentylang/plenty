@@ -94,6 +94,9 @@ pub enum Ty {
     FsMetadata,
     /// Private contiguous byte owner used by the embedded `std.bytes`.
     ByteStorage,
+    /// A native SQLite connection, statement or transaction. Its final release
+    /// can wait in SQLite close, finalize or rollback.
+    SqliteHandle,
     /// Nominal opaque C pointer. No dereference or integer conversions. The
     /// thread contract is fixed by the one declaration of the name.
     ForeignPtr(Arc<str>, crate::foreign::Threads),
@@ -405,6 +408,7 @@ impl Ty {
                 | Self::FsDirEntry
                 | Self::FsMetadata
                 | Self::ByteStorage
+                | Self::SqliteHandle
         ) || matches!(self, Self::Enum(_) | Self::Array(..) if self.facts().affine)
             // An undefined forward reference is conservatively affine. An
             // instance of a generic `@copy` class moves when a field does,
@@ -721,6 +725,7 @@ impl Ty {
                 _ if !ty.managed() => {}
                 Self::Str if !providers.text => {}
                 Self::ByteStorage if !providers.bytes => {}
+                Self::SqliteHandle => {}
                 Self::Clist(_) if !providers.clists => {}
                 Self::List(t)
                 | Self::Array(t, _)
@@ -798,6 +803,7 @@ impl Ty {
                 | Self::FsDirEntry
                 | Self::FsMetadata
                 | Self::ByteStorage
+                | Self::SqliteHandle
                 | Self::Channel(..)
                 | Self::Clist(_)
                 | Self::CancellationToken
@@ -1011,6 +1017,7 @@ impl fmt::Display for Ty {
             Ty::FsDirEntry => "FsDirEntry",
             Ty::FsMetadata => "FsMetadata",
             Ty::ByteStorage => "ByteStorage",
+            Ty::SqliteHandle => "__sqlite_handle",
             Ty::ForeignPtr(name, _) => return f.write_str(name),
             Ty::Bool => "bool",
             Ty::Iter(t, _) => return write!(f, "Iter[{t}]"),

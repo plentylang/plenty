@@ -243,7 +243,7 @@ impl Lower<'_> {
             ),
             "__allocator_sqlite_text" => (
                 code::ALLOCATOR_SQLITE_TEXT,
-                vec![handle, Ty::Ref(Arc::new(Ty::ByteStorage), false), Ty::I64],
+                vec![handle, Ty::Ref(Arc::new(Ty::SqliteHandle), false), Ty::I64],
                 Some(crate::sum::result(Ty::Str, Ty::I64)),
                 None,
             ),
@@ -423,6 +423,7 @@ impl Lower<'_> {
                     crate::foreign::Intrinsic::Allocator { opcode, descriptor },
                 )),
                 arguments: vec![crate::foreign::Argument::Direct; inputs.len()],
+                may_block: false,
                 thread_safe: true,
                 host_callback: false,
             },

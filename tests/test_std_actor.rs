@@ -129,6 +129,35 @@ void *mmap(void *p, size_t n, int prot, int flags, int fd, off_t off) {
     );
 }
 
+#[test]
+fn actor_observations_preserve_complete_lines_across_yields_and_traps() {
+    let source = include_str!("fixtures/actor/observation_lines.plenty");
+    let (_dir, executable) = support::build_file(source);
+    let output = support::output_within(&mut Command::new(executable), &[], Duration::from_secs(8));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("actor observation log overflow"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.pop(), Some("4 1"));
+    for tag in 0..4 {
+        let prefix = format!("writer {tag} ");
+        let records = lines
+            .iter()
+            .filter(|s| s.starts_with(&prefix))
+            .copied()
+            .collect::<Vec<_>>();
+        let expected = (0..24)
+            .map(|n| format!("{prefix}finished record {n}"))
+            .collect::<Vec<_>>();
+        assert_eq!(records, expected);
+    }
+    assert_eq!(lines.len(), 96);
+}
+
 /// Three children of one supervisor: one exhausts its heap, one replies with
 /// text built in its own heap and stops, one traps. Then mailbox overflow and
 /// sends to a stopped actor.
@@ -350,8 +379,8 @@ fn ready_mail_names_its_handle_and_is_queued_once() {
         lines,
         [
             "same True False",
-            "ready first 1",
-            "ready second 1",
+            "ready first 1 then WouldBlock",
+            "ready second 1 then WouldBlock",
             "done",
             "3 0 0"
         ],
@@ -694,6 +723,7 @@ fn runnable_stage_respects_its_deadline() {
 }
 
 const ISOLATED_SPAWN: &str = r#"
+import observations
 import std.fs
 import std.path
 from std.actor import Address, Context, Mail, heaps_live, heap_bytes_used, heap_bytes_committed, stage
@@ -738,7 +768,7 @@ pub class Node:
                         absent: Option[i64] = Nothing
                         drop(absent.unwrap())
             case Mail.Down(_, tag, exit):
-                print(tag, exit).unwrap()
+                observations.record(f"{tag} {exit}".unwrap())
                 timer = context.after(&seconds(60), 88).unwrap()
                 drop(context.cancel(timer))
                 # This constructor fixture makes at most four attempts.
@@ -776,6 +806,7 @@ def main() -> ():
     actors.add_timers(1).unwrap()
     root = actors.start(Node(True, 0, Nothing), 65536).unwrap()
     RUN
+    observations.flush()
     print(actors.stats().started, actors.stats().stopped, actors.stats().failed, actors.stats().trapped).unwrap()
     drop(actors)
     print(heaps_live(), heap_bytes_used(), heap_bytes_committed()).unwrap()
@@ -961,6 +992,7 @@ def main() -> ():
 #[test]
 fn child_exits_follow_prior_messages_without_starving_behind_new_mail() {
     let source = r#"
+import observations
 from std.actor import Address, Context, Mail, heaps_live, stage
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -992,9 +1024,9 @@ pub class Node:
                     context.send(context.address(), -1).unwrap()
                 else:
                     self.last_message = value
-                    print("message", value)?
+                    observations.record(f"message {value}".unwrap())
             case Mail.Down(_, tag, _):
-                print("down", tag, self.last_message == tag)?
+                observations.record(f"down {tag} {self.last_message == tag}".unwrap())
                 # Only the eight non-restarting children above can exit.
                 unchecked:
                     self.exits += 1
@@ -1011,6 +1043,7 @@ def main() -> ():
     mut actors = stage[Node, i64, IoError](9, 16, 1).unwrap()
     drop(actors.start(Node(Nothing, -1, -1, 0, Nothing), 65536).unwrap())
     result = actors.run(&deadline_after(&monotonic_now(), &seconds(1)).unwrap(), &CancellationToken().unwrap())
+    observations.flush()
     print(result.is_ok(), actors.stats().stopped, heaps_live()).unwrap()
 "#;
     let (_dir, executable) = support::build_file(source);
@@ -1030,6 +1063,7 @@ def main() -> ():
 #[test]
 fn retired_slots_keep_one_runnable_ticket_when_reused_before_polling() {
     let source = r#"
+import observations
 from std.actor import Address, Context, Mail, heaps_live, stage
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -1053,7 +1087,7 @@ pub class Node:
         Ok(())
 
     pub def receive(self: &mut Node, mail: Mail[i64, Fault], context: &mut Context[i64, Fault]) -> Result[(), Fault]:
-        print("observer").unwrap()
+        observations.record("observer")
         context.stop()
         Ok(())
 
@@ -1072,11 +1106,13 @@ def main() -> ():
         drop(actors.start(Node(mode), 65536).unwrap())
     result = actors.run(&deadline_after(&monotonic_now(), &seconds(1)).unwrap(), &CancellationToken().unwrap())
     stats = actors.stats()
+    observations.flush()
     print(result.is_ok(), actors.live(), stats.started, stats.stopped, stats.failed, stats.trapped, heaps_live()).unwrap()
     actors.shutdown()
     # Shutdown discards any remaining retired-slot ticket and its queued flag.
     drop(actors.start(Node(-1), 65536).unwrap())
     again = actors.run(&deadline_after(&monotonic_now(), &seconds(1)).unwrap(), &CancellationToken().unwrap())
+    observations.flush()
     print(again.is_ok(), actors.live(), heaps_live()).unwrap()
 "#;
     let (_dir, executable) = support::build_file(source);
@@ -1094,9 +1130,8 @@ def main() -> ():
 
 fn actor_probe_stdout(source: &str, optimize: bool) -> String {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("main.plenty");
+    let input = support::write_main(dir.path(), source);
     let executable = dir.path().join("program");
-    std::fs::write(&input, source).unwrap();
     let options = plenty::CompileOptions {
         optimize,
         test_hooks: true,
@@ -1487,6 +1522,7 @@ def main() -> Result[(), IoError]:
 #[test]
 fn affine_arithmetic_error_reaches_parent_and_reclaims_both_heaps() {
     let source = r#"
+import observations
 from std.actor import Address, Context, Exit, Mail, heaps_live, heap_bytes_used, stage
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
@@ -1508,7 +1544,7 @@ pub enum Node:
     pub def receive(self: &mut Node, mail: Mail[i64, Fault], context: &mut Context[i64, Fault]) -> Result[(), Fault]:
         match mail:
             case Mail.Down(_, _, Exit.Failed(error)):
-                print(error.wrapped).unwrap()
+                observations.record(f"{error.wrapped}".unwrap())
                 context.stop()
             case _:
                 pass
@@ -1521,6 +1557,7 @@ def main() -> Result[(), IoError]:
     mut actors = stage[Node, i64, Fault](2, 1, 1).unwrap()
     drop(actors.start(Node.Parent, 65536).unwrap())
     actors.run(&deadline_after(&monotonic_now(), &seconds(2)).unwrap(), &CancellationToken().unwrap()).unwrap()
+    observations.flush()
     print(actors.stats().failed, actors.stats().stopped, heaps_live(), heap_bytes_used())?
     Ok(())
 "#;

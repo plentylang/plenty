@@ -11,7 +11,7 @@ pub class App:
 
     def __del__(self) -> ():
         if observe_blocked and self.mode == 3 and self.remaining > 0:
-            print("blocked stopped").unwrap()
+            observations.mark(2)
 
     pub def pump(self: &mut App, response: &mut Response) -> Result[(), AppError]:
         while self.remaining > 0:
@@ -33,6 +33,8 @@ pub class App:
                     self.mode = 1
                 elif target.path == "/delay":
                     self.mode = 2
+                elif target.path == "/state":
+                    self.mode = 7
                 elif target.path == "/health":
                     self.mode = 4
                 elif target.path == "/busy":
@@ -54,6 +56,8 @@ pub class App:
                     response.write(b"busy")?
                     for _ in range(16):
                         drop(context.send(context.address(), Notice[i64].Message(1)))
+                elif self.mode == 7:
+                    response.send_text(200, &f"{observations.state()}"?)?
                 elif self.mode == 4:
                     response.send_text(200, "healthy")?
                 else:
@@ -63,7 +67,7 @@ pub class App:
                         self.remaining = 16777216
                         self.mode = 3
                         if observe_blocked:
-                            print("blocked started").unwrap()
+                            observations.mark(1)
                     self.pump(response)?
             case Event.Writable:
                 if self.mode == 3:

@@ -343,6 +343,15 @@ pub(super) unsafe fn call(
             }
             182 => result(from_slice(strings::bytes(&(a as *const strings::Text)))),
             183 => to_text(view_bytes(a)),
+            425 => {
+                let bytes = target(a);
+                let within = range(b, c, bytes.len());
+                text_io::result(crate::files::socket_read_now(
+                    d as *mut _,
+                    &mut bytes[within],
+                ))
+            }
+            426 => text_io::result(crate::files::socket_write_now(b as *mut _, view_bytes(a))),
             188 => {
                 let bytes = target(a);
                 let within = range(b, c, bytes.len());
@@ -370,7 +379,8 @@ pub(super) unsafe fn call(
                 // The process streams keep their existing buffering, so bytes
                 // stay ordered with `print` and the text writers.
                 let written = if b == 2 {
-                    crate::io::stderr().write(source)
+                    // Entrypoint reports must finish cleanup even if their pipe closes.
+                    crate::files::without_sigpipe(|| crate::io::stderr().write(source))
                 } else {
                     std::io::stdout().lock().write(source)
                 };

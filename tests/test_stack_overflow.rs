@@ -140,7 +140,8 @@ fn actor_guard_reports_overflow_after_resuming() {
                 "value = burn(context.address().key(), count)",
                 "value = depth(count).unwrap()",
             );
-        assert_reported(&run(&source, None));
+        let (_dir, program) = support::build_file(&source);
+        assert_reported(&execute(&program, None));
     }
 }
 

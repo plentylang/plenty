@@ -263,16 +263,23 @@ pub(super) fn check_symbols<'a>(
                 }
             }
             let signature = (inputs, declaration.output(sig).map(abi));
-            if let Some((previous, thread_safe)) =
-                symbols.insert(symbol, (signature.clone(), declaration.thread_safe))
-            {
+            if let Some((previous, thread_safe, may_block)) = symbols.insert(
+                symbol,
+                (
+                    signature.clone(),
+                    declaration.thread_safe,
+                    declaration.may_block,
+                ),
+            ) {
                 if previous != signature {
                     return Err(f
                         .at
                         .error(format!("conflicting C signatures for symbol `{symbol}`")));
                 }
-                // One C function has one thread-safety; declarations that
-                // disagree leave a reader unable to tell which is right.
+                // A second spelling of the same symbol must preserve its effects.
+                if may_block != declaration.may_block {
+                    return Err(f.at.error(format!("conflicting `@may_block` declarations for symbol `{symbol}`; annotate every declaration of it or none")));
+                }
                 if thread_safe != declaration.thread_safe {
                     return Err(f.at.error(format!(
                         "conflicting `@thread_safe` declarations for symbol `{symbol}`; annotate every declaration of it or none"

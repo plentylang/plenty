@@ -163,7 +163,7 @@ impl SqliteOp {
     /// a SQLite result code (0 is success; 100 and 101 are a row and the
     /// end of a statement) or one of the module's negative codes.
     pub fn signature(self) -> (Vec<Ty>, Ty) {
-        let handle = || Ty::ByteStorage;
+        let handle = || Ty::SqliteHandle;
         let opened = || sum::result(handle(), Ty::I64);
         match self {
             // Path, open flags, value length limit.
@@ -207,14 +207,14 @@ impl SqliteOp {
             // The blob is a read-only `&[u8]` view, copied by SQLite (B90).
             Self::BindBlob => (vec![handle(), Ty::I64, crate::bytes::byte_view()], Ty::I64),
             Self::BlobLength => (vec![handle(), Ty::I64], Ty::I64),
-            Self::BlobCopy => (vec![handle(), Ty::I64, handle(), Ty::I64], Ty::I64),
+            Self::BlobCopy => (vec![handle(), Ty::I64, Ty::ByteStorage, Ty::I64], Ty::I64),
             Self::ColumnReal => (vec![handle(), Ty::I64], Ty::F64),
             Self::ColumnText | Self::ColumnName => {
                 (vec![handle(), Ty::I64], sum::result(Ty::Str, Ty::I64))
             }
             Self::ColumnBlob => (
                 vec![handle(), Ty::I64],
-                sum::result(handle(), sum::alloc_error()),
+                sum::result(Ty::ByteStorage, sum::alloc_error()),
             ),
         }
     }

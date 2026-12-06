@@ -296,11 +296,22 @@ fn child_tls_handshake_outlives_its_parent_heap_configuration() {
 }
 
 fn rotation_case(settings: &[(&str, &str)]) {
-    rotation_source(include_str!("fixtures/actor/tls_rotation.plenty"), settings);
-}
-
-fn rotation_source(source: &str, settings: &[(&str, &str)]) {
-    let (_dir, executable) = support::build_file(&configured(source, settings));
+    // The configuration and session handles are still constructed in the
+    // actor's heap. Only the certificate file reads move to compile time.
+    let dir = tempfile::tempdir().unwrap();
+    let certs = dir.path().join("certs");
+    std::fs::create_dir(&certs).unwrap();
+    for entry in std::fs::read_dir(support::tls_fixtures()).unwrap() {
+        let entry = entry.unwrap();
+        if matches!(
+            entry.path().extension().and_then(|ext| ext.to_str()),
+            Some("pem" | "key")
+        ) {
+            std::fs::copy(entry.path(), certs.join(entry.file_name())).unwrap();
+        }
+    }
+    let source = configured(include_str!("fixtures/actor/tls_rotation.plenty"), settings);
+    let executable = support::compile_file(dir.path(), &source);
     let output =
         support::output_within(&mut Command::new(executable), &[], Duration::from_secs(30));
     assert!(

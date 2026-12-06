@@ -469,7 +469,8 @@ fn hint_type(ty: &Ty) -> bool {
         | Ty::FsReadDir
         | Ty::FsDirEntry
         | Ty::FsMetadata
-        | Ty::ByteStorage => false,
+        | Ty::ByteStorage
+        | Ty::SqliteHandle => false,
         Ty::Ref(t, _)
         | Ty::List(t)
         | Ty::Clist(t)

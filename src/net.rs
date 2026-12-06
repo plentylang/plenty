@@ -30,11 +30,15 @@ pub enum NetOp {
     Select,
     ReadyNumber,
     ErrorClass,
+    ReadNow,
+    WriteNow,
 }
 
 impl NetOp {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "__net_read_now" => Self::ReadNow,
+            "__net_write_now" => Self::WriteNow,
             "__net_open" => Self::Open,
             "__net_accept" => Self::Accept,
             "__net_finish_connect" => Self::FinishConnect,
@@ -60,6 +64,8 @@ impl NetOp {
         let (inputs, output) = match self {
             // Address, socket kind, listen backlog.
             Self::ErrorClass => return (vec![Ty::I32], Ty::I32),
+            Self::ReadNow => (range(), Ty::I64),
+            Self::WriteNow => (vec![crate::bytes::byte_view(), Ty::File], Ty::I64),
             Self::Open => (vec![address(), Ty::U8, Ty::I64], Ty::File),
             Self::Accept => (vec![Ty::File], Ty::File),
             Self::FinishConnect => (vec![Ty::File], Ty::I64),
@@ -105,7 +111,8 @@ impl NetOp {
                 operand == 0
             }
             Self::Select => operand == 0,
-            Self::SendTo => operand == 1,
+            Self::ReadNow => matches!(operand, 0 | 3),
+            Self::WriteNow | Self::SendTo => operand == 1,
             Self::ReceiveFrom => matches!(operand, 0 | 3 | 4),
             Self::Open
             | Self::Accept
@@ -126,7 +133,9 @@ impl NetOp {
         match self {
             Self::ErrorClass => Effect::Compute,
             Self::Open | Self::Resolve => Effect::Network,
-            Self::Accept
+            Self::ReadNow
+            | Self::WriteNow
+            | Self::Accept
             | Self::FinishConnect
             | Self::Address
             | Self::Shutdown

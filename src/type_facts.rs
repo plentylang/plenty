@@ -109,6 +109,7 @@ impl Ty {
                 | Self::FsDirEntry
                 | Self::FsMetadata
                 | Self::ByteStorage
+                | Self::SqliteHandle
                 | Self::Clist(_)
                 | Self::Generator(_)
                 | Self::Closure(_)

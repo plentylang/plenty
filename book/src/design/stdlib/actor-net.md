@@ -22,18 +22,17 @@ no child is live returns `NetError.Stream(StreamError.Io(IoError.InvalidInput))`
 before changing that count.
 
 A server echoes one connection. It also starts a client as its own child,
-under a different tag, which dials it, sends a request and prints the reply:
+under a different tag. The client dials it and checks the echo:
 
 ```plenty
-from std.actor import Address, Context, Mail, StartError, TimerError, heaps_live, StageError, stage
+from std.actor import Address, Context, Mail, StageCounter, StartError, TimerError, heaps_live, StageError, stage
 from std.actor.net import Admission, Connection, Dialing, Limits, Listener, connection, dial, listener
-from std.bytes import BytesError
 from std.net import NetError, SocketAddress, listen, loopback_v4
 from std.ready import WaitError
 from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now, seconds
 
-type Fault = AllocError | NetError | BytesError | TimerError | StartError | IoError | OverflowError[i64]
+type Fault = AllocError | NetError | TimerError | StartError | IoError | OverflowError[i64]
 
 # Spawn tags: the listener's connections and the client.
 const connection_tag: i64 = 0
@@ -44,9 +43,10 @@ pub enum Step:
     Dialing(Dialing)
     Talking(Connection)
 
-# Connects, sends one request, and prints the reply.
+# The client verifies the entire reply when the peer finishes sending.
 pub class Client:
     pub step: Step
+    pub echoed: StageCounter
 
     pub def started(self: &mut Client, context: &mut Context[i64, Fault]) -> Result[(), Fault]:
         match &self.step:
@@ -71,7 +71,8 @@ pub class Client:
             case Step.Talking(call):
                 events = call.handle(mail, context)?
                 if events.ended:
-                    print("reply", call.input().to_text_range(call.input_start(), call.input_stop())?)?
+                    if call.available() == len(b"hello, actors") and call.input().matches(call.input_start(), b"hello, actors"):
+                        context.increment(self.echoed)
                     call.close(context)?
                     context.stop()
             case Step.Waiting(_):
@@ -83,6 +84,7 @@ pub class Client:
 pub class Server:
     pub listener: Listener
     pub ended: i64
+    pub echoed: StageCounter
 
 pub enum Node:
     Serving(Server)
@@ -129,7 +131,7 @@ pub enum Node:
         match self:
             case Node.Serving(server):
                 if tag == client_tag:
-                    return Ok(Some(Node.Calling(Client(Step.Waiting(server.listener.local_address()?)))))
+                    return Ok(Some(Node.Calling(Client(Step.Waiting(server.listener.local_address()?), server.echoed))))
                 match server.listener.accept()?:
                     case Some(echo):
                         Ok(Some(Node.Echoing(echo)))
@@ -144,14 +146,16 @@ def main() -> Result[(), AllocError | IoError | StageError | WaitError | NetErro
     server = listener(socket, limits, 100, 65536, connection_tag, Admission.Refuse)?
     mut actors = stage[Node, i64, Fault](8, 4, 8)?
     actors.add_timers(8)?
-    actors.start(Node.Serving(Server(server, 0)), 65536).unwrap()
+    echoed = actors.add_counter()?
+    actors.start(Node.Serving(Server(server, 0, echoed)), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(10)).unwrap(), &CancellationToken()?)?
     stats = actors.stats()
+    print("verified replies", actors.counter_value(echoed).unwrap())?
     print(stats.started, stats.stopped, heaps_live())?
     Ok(())
 ```
 ```output
-reply hello, actors
+verified replies 1
 3 3 0
 ```
 

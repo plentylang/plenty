@@ -1,3 +1,4 @@
+import observations
 # An echo server on std.actor.net whose limits the tests replace. It prints
 # its port, serves until `connections` connection actors have ended, then
 # prints one line per counter and the heap counters.
@@ -118,12 +119,12 @@ pub enum Node:
                             case _:
                                 pass
                         if acceptor.ended == connections:
-                            print("refused", acceptor.listener.refused()).unwrap()
-                            print("idle", acceptor.idle).unwrap()
-                            print("read", acceptor.read).unwrap()
-                            print("stalled", acceptor.stalled).unwrap()
-                            print("trapped", acceptor.trapped).unwrap()
-                            print("used", acceptor.used).unwrap()
+                            observations.record(f"refused {acceptor.listener.refused()}".unwrap())
+                            observations.record(f"idle {acceptor.idle}".unwrap())
+                            observations.record(f"read {acceptor.read}".unwrap())
+                            observations.record(f"stalled {acceptor.stalled}".unwrap())
+                            observations.record(f"trapped {acceptor.trapped}".unwrap())
+                            observations.record(f"used {acceptor.used}".unwrap())
                             context.stop()
                     case _:
                         pass
@@ -154,5 +155,6 @@ def main() -> Result[(), OverflowError[i64] | AllocError | IoError | StageError 
     acceptor = Acceptor(listener(socket, limits, positive(capacity), 65536, 0, admission)?, Nothing, 0, 0, 0, 0, 0, 0)
     actors.start(Node.Accepting(acceptor), 65536).unwrap()
     actors.run(&deadline_after(&monotonic_now(), &seconds(60)).unwrap(), &CancellationToken()?)?
+    observations.flush()
     print(actors.stats(), heaps_live(), heap_bytes_used())?
     Ok(())

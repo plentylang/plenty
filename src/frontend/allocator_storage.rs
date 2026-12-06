@@ -218,6 +218,7 @@ impl Lower<'_> {
                     crate::foreign::Intrinsic::SlotTake
                 })),
                 arguments: vec![crate::foreign::Argument::Direct; count],
+                may_block: false,
                 thread_safe: false,
                 host_callback: false,
             },
@@ -306,6 +307,7 @@ impl Lower<'_> {
             declaration: Declaration {
                 target: Target::Intrinsic(Arc::new(intrinsic)),
                 arguments: vec![Mode::Direct; inputs.len()],
+                may_block: false,
                 thread_safe: true,
                 host_callback: false,
             },

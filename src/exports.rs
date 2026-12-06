@@ -12,6 +12,8 @@ pub(crate) struct Export {
     pub signature: Arc<FnSig>,
     pub documentation: String,
     pub thread_safe: bool,
+    /// Whether calling this entry can synchronously block the stage thread.
+    pub may_block: bool,
     /// Requires the foreign host protocol's current callback context.
     pub host_context: bool,
     pub exact: bool,
@@ -350,14 +352,16 @@ impl Interface {
         name: &str,
         exports: &[Export],
         objects: &[crate::foreign::ExportObject],
+        ops: &[crate::op::Op],
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_unloading(name, exports, objects, false)
+        Self::with_unloading(name, exports, objects, ops, false)
     }
 
     pub(crate) fn with_unloading(
         name: &str,
         exports: &[Export],
         objects: &[crate::foreign::ExportObject],
+        ops: &[crate::op::Op],
         unloadable: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         check_library_name(name)?;
@@ -368,7 +372,13 @@ impl Interface {
         }
         let discovery = format!("{name}_plenty_interface_v1");
         let prefix = format!("{name}_");
-        let handles = handles::collect(name, exports)?;
+        let mut handles = handles::collect(name, exports)?;
+        if !handles.is_empty() {
+            let graph = crate::threading::actor_effects::Graph::new(ops);
+            for handle in &mut handles {
+                handle.drop_may_block = graph.drop_may_block(Ty::Class(handle.class.clone()));
+            }
+        }
         for export in exports {
             if export.name.starts_with("_plenty_") {
                 return Err(
@@ -432,6 +442,7 @@ impl Interface {
         let errors = pointer_source + &enum_source;
         for export in exports {
             let result = export.signature.outputs.first().and_then(result_payloads);
+            let blocking_annotation = if export.may_block { "@may_block\n" } else { "" };
             let thread_annotation = if export.host_context {
                 "# Requires the foreign host protocol callback context; not a Plenty worker entry.\n"
             } else if export.thread_safe {
@@ -609,7 +620,7 @@ impl Interface {
                 body.push_str("    else:\n");
                 body.push_str(&rebuild_error(error, "        "));
                 source.push_str(&format!(
-                    "extern def {raw}({}) -> u32 = \"{}\"\npub def {}({}) -> {output}:\n{body}\n",
+                    "{blocking_annotation}extern def {raw}({}) -> u32 = \"{}\"\npub def {}({}) -> {output}:\n{body}\n",
                     raw_parameters.join(", "),
                     export.symbol,
                     export.name,
@@ -618,7 +629,7 @@ impl Interface {
             } else {
                 let (raw_parameters, args, transfers) = handles::arguments(export);
                 let raw = format!("_plenty_c_{}", export.name);
-                source.push_str(&format!("{thread_annotation}extern def {raw}({}) -> {output} = \"{}\"\npub def {}({}) -> {output}:\n    _plenty_require_contract()\n{transfers}    {raw}({})\n\n", raw_parameters.join(", "), export.symbol, export.name, parameters.join(", "), args.join(", ")));
+                source.push_str(&format!("{thread_annotation}{blocking_annotation}extern def {raw}({}) -> {output} = \"{}\"\npub def {}({}) -> {output}:\n    _plenty_require_contract()\n{transfers}    {raw}({})\n\n", raw_parameters.join(", "), export.symbol, export.name, parameters.join(", "), args.join(", ")));
             }
         }
         for object in objects {

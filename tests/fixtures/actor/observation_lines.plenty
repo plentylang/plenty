@@ -1,0 +1,35 @@
+import observations
+from std.actor import Address, Context, Mail, stage_with_budget
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+
+pub class Writer:
+    pub tag: i64
+
+    pub def started(self: &mut Writer, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.tag < 0:
+            observations.record("x".repeat(65529)?)
+        else:
+            for n in range(24):
+                observations.record(f"writer {self.tag} finished record {n}"?)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Writer, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Writer], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut actors = stage_with_budget[Writer, i64, AllocError](5, 1, 1, 1).unwrap()
+    cancel = CancellationToken().unwrap()
+    for tag in range(-1, 4):
+        actors.start(Writer(tag), 1048576).unwrap()
+    until = deadline_after(&monotonic_now(), &seconds(5)).unwrap()
+    while actors.live() > 0 and not until.expired(&monotonic_now()):
+        drop(actors.run(&deadline_after(&monotonic_now(), &milliseconds(1)).unwrap(), &cancel))
+        observations.flush()
+    # Non-suspending targets can finish every started handler before run.
+    observations.flush()
+    print(actors.stats().stopped, actors.stats().trapped).unwrap()

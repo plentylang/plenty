@@ -47,6 +47,7 @@ fn foreign(thread_safe: bool, host_callback: bool) -> Op {
         declaration: crate::foreign::Declaration {
             target: crate::foreign::Target::Symbol("provider_effect".into()),
             arguments: vec![],
+            may_block: false,
             thread_safe,
             host_callback,
         },
@@ -346,6 +347,7 @@ fn thread_safe_exports_do_not_relax_program_wide_exclusion() {
             outputs: vec![],
         }),
         documentation: String::new(),
+        may_block: false,
         thread_safe: true,
         host_context: false,
         exact: false,

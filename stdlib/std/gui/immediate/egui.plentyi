@@ -5,6 +5,7 @@
 import std.bytes as buffers
 
 extern def admit() -> u32 = "pleg_v2_admit"
+@may_block
 extern def drive(driver: &mut Box[Driver] as scoped_box) -> u32 = "pleg_v2_drive"
 extern def native_label(token: u64, text: &str as utf8) -> u32 = "pleg_v1_label"
 extern def native_button(token: u64, text: &str as utf8) -> u32 = "pleg_v1_button"

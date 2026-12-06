@@ -193,7 +193,7 @@ collection; `@copy` instances copy. `__hash__` and `__eq__` hooks are unsupporte
 An annotation is `@name` alone on a line directly before a declaration. The
 set is closed and compiler-known; there are no user decorators. The
 annotations are `@copy`, `@newtype`, `@coerce`, `@no_equality`, `@redacted`, `@serial`,
-`@thread_safe`, `@host_callback`, `@thread_movable`, and `@thread_shareable`.
+`@thread_safe`, `@may_block`, `@host_callback`, `@thread_movable`, and `@thread_shareable`.
 `@copy` and `@redacted` apply to classes and enums. `@newtype`, `@coerce` and
 `@no_equality` apply to classes. These annotations also apply to public declarations. [`@serial`](../../stdlib/serial-derive.md)
 applies to classes and enums and generates missing format-neutral codec hooks.
@@ -203,6 +203,8 @@ member annotation; it sets the member's
 `@thread_safe` applies to `extern def` in a trusted interface and to
 [`export def`](../../facilities/04-interop/host-threads.md); see
 [worker threads](../../facilities/04-interop/trusted-declarations.md#worker-threads).
+[`@may_block`](../../facilities/04-interop/trusted-declarations.md#actor-callbacks)
+applies to trusted `extern def` declarations that can wait on their caller’s thread.
 [`@host_callback`](../../facilities/04-interop/host-threads.md#host-protocol-callbacks)
 applies only to trusted indirect `extern def` declarations.
 `@thread_movable` and `@thread_shareable` apply only to `opaque` declarations;
