@@ -390,7 +390,7 @@ fn check_with_exports(
                     .as_ref()
                     .unwrap()
                     .enqueue_callees(&name, &mut queue);
-                parallel_actor::check_operations(function).map_err(|why| {
+                parallel_actor::check_operations(&name, function).map_err(|why| {
                     format!(
                         "{origin} reaches {}{}: {why}",
                         describe(&name, &functions),

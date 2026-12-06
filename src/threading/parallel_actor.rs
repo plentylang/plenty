@@ -78,24 +78,26 @@ impl ParallelActor {
     }
 }
 
-/// Worker-local stop, stage counters and ordinary mail have worker bindings.
-/// Other serial operations need the cross-worker mailbox and lifecycle protocol.
-pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
+/// Qualify the Context operations with private worker bindings and retain
+/// the prohibition on entering another scheduler from a callback.
+pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), String> {
     let mut error = None;
     walk(&function.body, &mut |op| match op {
         Op::Thread(ThreadOp::StageAccess(state, operation))
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "request_child") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
-                    // Context.send selects this serial binding only for serial turns.
-                    (Ty::Class(c), "send") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    // Context selects these bindings only on serial turns.
+                    (Ty::Class(c), "send" | "spawn" | "spawn_isolated") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
             ));
         }
+        Op::Thread(ThreadOp::Admit)
+            if function.origins.standard_library && name == "std.actor.admit_frame" => {}
         Op::Thread(
             ThreadOp::Run(_)
             | ThreadOp::Dispatch(..)
@@ -306,7 +308,7 @@ def main() -> ():
                     optimize,
                     link_args: vec![
                         object.as_os_str().into(),
-                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=eventfd".into(),
+                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd".into(),
                     ],
                     ..Default::default()
                 },
@@ -322,7 +324,9 @@ def main() -> ():
                     "True 0\nTrue True True True 1 1\nTrue True True\nTrue 2 0\nTrue True True 1024 0\nTrue True True 0\n",
                     "True True\n2 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
                     "True True\n0 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
-                    "True True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\n"
+                    "True True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\n",
+                    "True 6 4 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\n",
+                    "True 20 0 1 0\nTrue 20 0 1 0\nTrue 20 2 1 0\nTrue 20 16 1 0\nTrue 4 0 0 0\nTrue 4 2 2 0\n"
                 )
             );
         }
