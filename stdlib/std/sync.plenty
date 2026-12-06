@@ -159,10 +159,7 @@ pub class Completions[T]:
         if self._count < len(self._slots):
             future = pool.submit(job)?
             index = self.vacant()
-            replace(self._slots[index], Some(future))
-            # Bounded by the slot count.
-            unchecked:
-                self._count += 1
+            self.insert(index, future)
             return Ok(Nothing)
         mut index = self.finished()
         while index < 0:
@@ -249,6 +246,12 @@ pub class Completions[T]:
                     pass
         cancelled
 
+    # The caller has reserved a vacant slot.
+    def insert(self: &mut Completions[T], index: i64, future: Future[T]) -> ():
+        replace(self._slots[index], Some(future))
+        unchecked:
+            self._count += 1
+
     def vacant(self) -> i64:
         for index in range(len(self._slots)):
             if self._slots[index].is_none():
@@ -287,23 +290,51 @@ pub class Completions[T]:
 # Private machinery for the parallel pipeline merge adapters. Each submitted
 # job owns its input, so it can finish even if the caller stops consuming.
 class _MergeWindow[T]:
-    done: Completions[T]
+    done: Completions[Result[list[T], AllocError]]
     head: i64
+    tail: i64
+    ordered: bool
 
-    def __init__(self, size: Positive[i64]) -> Result[(), AllocError]:
-        self.done = Completions[T](size)?
+    def __init__(self, size: Positive[i64], ordered: bool) -> Result[(), AllocError]:
+        self.done = Completions[Result[list[T], AllocError]](size)?
         self.head = 0
+        self.tail = 0
+        self.ordered = ordered
         Ok(())
 
-    def receive(self: &mut _MergeWindow[T], ordered: bool) -> Result[T, FutureError]:
-        if ordered:
+    def advance(self, index: i64) -> i64:
+        following = unchecked:
+            index + 1
+        0 if following == self.done.capacity() else following
+
+    def add(self: &mut _MergeWindow[T], future: Future[Result[list[T], AllocError]]) -> ():
+        if self.ordered:
+            self.done.insert(self.tail, future)
+            self.tail = self.advance(self.tail)
+        else:
+            self.done.insert(self.done.vacant(), future)
+
+    def ready(self) -> bool:
+        if self.ordered:
+            match &self.done._slots[self.head]:
+                case Some(future):
+                    return future.done()
+                case Nothing:
+                    return False
+        self.done.finished() >= 0
+
+    def receive(self: &mut _MergeWindow[T]) -> Result[list[T], PoolMapError | FutureError]:
+        outcome = if self.ordered:
             index = self.head
-            unchecked:
-                self.head += 1
-            if self.head == self.done.capacity():
-                self.head = 0
-            return self.done.take(index)
-        self.done.next().unwrap()
+            self.head = self.advance(index)
+            self.done.take(index)?
+        else:
+            self.done.next().unwrap()?
+        match outcome:
+            case Ok(values):
+                Ok(values)
+            case Err(error):
+                Err(PoolMapError.Allocation(error))
 
     def __del__(self) -> ():
         while not self.done.is_empty():
@@ -329,23 +360,7 @@ def _merge_batch[T](source: &mut Generator[T], length: i64) -> Result[list[T], A
         batch.append(next(source).unwrap()).unwrap()
     Ok(batch)
 
-def _merge_submit[T, U, F: Callable[[(i64, list[T])], Result[list[U], AllocError]]](window: &mut _MergeWindow[Result[list[U], AllocError]], pool: &ThreadPoolExecutor, owner: Shared[F], start: i64, batch: list[T]) -> Result[(), PoolMapError]:
-    job = def once [owner, start, batch]() -> Result[list[U], AllocError]:
-        callback = &*owner
-        callback((start, batch))
-    match window.done.submit(pool, job).drop_job():
-        case Ok(previous):
-            # The caller only submits to a free slot.
-            drop(previous)
-            Ok(())
-        case Err(SubmitError.OutOfMemory(_)):
-            Err(PoolMapError.Allocation(AllocError.OutOfMemory))
-        case Err(SubmitError.CapacityOverflow(_)):
-            Err(PoolMapError.Allocation(AllocError.CapacityOverflow))
-        case Err(_):
-            Err(PoolMapError.Shutdown)
-
-def _merge_stream[T, U, F: Callable[[(i64, list[T])], Result[list[U], AllocError]]](pool: &ThreadPoolExecutor, inputs: Generator[T], worker: F, offset: i64, count: i64, parts: i64, workers: i64, ordered: bool) -> Generator[Result[U, PoolMapError | FutureError]]:
+def _merge_batches[T, U, F: Callable[[(i64, list[T])], Result[list[U], AllocError]]](pool: &ThreadPoolExecutor, inputs: Generator[T], worker: F, offset: i64, count: i64, parts: i64, workers: i64, ordered: bool) -> Generator[Result[list[U], PoolMapError | FutureError]]:
     if count == 0:
         return
     # At most 64 items per batch, even for one large chunk. Both counts
@@ -364,48 +379,72 @@ def _merge_stream[T, U, F: Callable[[(i64, list[T])], Result[list[U], AllocError
         case Err(error):
             yield Err(PoolMapError.Allocation(error))
             return
-    mut pending = match _MergeWindow[Result[list[U], AllocError]](Positive.try_from(size).unwrap()):
+    mut pending = match _MergeWindow[U](Positive.try_from(size).unwrap(), ordered):
         case Ok(window):
             window
         case Err(error):
             yield Err(PoolMapError.Allocation(error))
             return
     mut position = 0
-    while position < count or not pending.done.is_empty():
-        while position < count and not pending.done.is_full():
-            remaining = unchecked:
-                count - position
-            length = width if width < remaining else remaining
-            batch = match _merge_batch(&mut source, length):
-                case Ok(values):
-                    values
-                case Err(error):
-                    drop(pending)
-                    yield Err(PoolMapError.Allocation(error))
-                    return
-            # As for ordinary parallel enumerate, index overflow traps.
-            start = unchecked:
-                offset + position
-            match _merge_submit(&mut pending, pool, shared.share(), start, batch):
-                case Err(error):
-                    drop(pending)
-                    yield Err(error)
-                    return
-                case Ok(_):
-                    pass
-            unchecked:
-                position += length
-        match pending.receive(ordered):
+    while position < count:
+        remaining = unchecked:
+            count - position
+        length = width if width < remaining else remaining
+        batch = match _merge_batch(&mut source, length):
+            case Ok(values):
+                values
             case Err(error):
-                drop(pending)
+                yield Err(PoolMapError.Allocation(error))
+                return
+        start = unchecked:
+            offset + position
+        owner = shared.share()
+        job = def once [owner, start, batch]() -> Result[list[U], AllocError]:
+            callback = &*owner
+            callback((start, batch))
+        mut attempt = pool.submit_nowait(job)
+        while True:
+            match attempt:
+                case Ok(future):
+                    pending.add(future)
+                    break
+                case Err(SubmitError.Full(retry)):
+                    # Other users can fill the pool queue. Keep this job and
+                    # deliver ready output while waiting for admission.
+                    if pending.done.is_empty():
+                        attempt = pool.submit(retry)
+                    else:
+                        if pending.ready():
+                            yield pending.receive()
+                        else:
+                            pending.done.pause(10u64)
+                        attempt = pool.submit_nowait(retry)
+                case Err(SubmitError.OutOfMemory(_)):
+                    yield Err(PoolMapError.Allocation(AllocError.OutOfMemory))
+                    return
+                case Err(SubmitError.CapacityOverflow(_)):
+                    yield Err(PoolMapError.Allocation(AllocError.CapacityOverflow))
+                    return
+                case Err(SubmitError.Shutdown(_)):
+                    yield Err(PoolMapError.Shutdown)
+                    return
+        unchecked:
+            position += length
+        if pending.done.is_full():
+            yield pending.receive()
+    while not pending.done.is_empty():
+        yield pending.receive()
+
+def _merge_stream[T, U, F: Callable[[(i64, list[T])], Result[list[U], AllocError]]](pool: &ThreadPoolExecutor, inputs: Generator[T], worker: F, offset: i64, count: i64, parts: i64, workers: i64, ordered: bool) -> Generator[Result[U, PoolMapError | FutureError]]:
+    mut batches = _merge_batches(pool, inputs, worker, offset, count, parts, workers, ordered)
+    while True:
+        match next(batches):
+            case Some(Ok(values)):
+                for value in values:
+                    yield Ok(value)
+            case Some(Err(error)):
+                drop(batches)
                 yield Err(error)
                 return
-            case Ok(outcome):
-                match outcome:
-                    case Err(error):
-                        drop(pending)
-                        yield Err(PoolMapError.Allocation(error))
-                        return
-                    case Ok(values):
-                        for value in values:
-                            yield Ok(value)
+            case Nothing:
+                return

@@ -1816,6 +1816,115 @@ def main() -> Result[(), IoError | AllocError | PoolMapError | PoolError | Futur
 }
 
 #[test]
+fn merge_delivers_ready_results_when_another_user_occupies_the_pool() {
+    // Three unrelated jobs occupy three workers. The remaining worker can
+    // finish batch zero, but all subsequent work needs the caller's signal.
+    runs(
+        r#"
+from std.atomic import Atomic, Ordering
+
+def wait(gate: Shared[Atomic[bool]]) -> ():
+    while not gate.load(Ordering.Acquire):
+        pass
+
+def check(ordered: bool) -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError | SubmitError[()]]:
+    gate = Shared(Atomic[bool](False))?
+    with ThreadPoolExecutor(4, 1)? as pool:
+        for i in range(3):
+            drop(pool.submit(wait, gate.share()).drop_job()?)
+        flag = gate.share()
+        compute = def [flag](x: i64) -> i64:
+            if x > 0:
+                while not flag.load(Ordering.Acquire):
+                    pass
+            x
+        mut stream = if ordered:
+            iter(range(12)).par(&pool, chunks=12).map(compute).merge()
+        else:
+            iter(range(12)).par(&pool, chunks=12).map(compute).merge_unordered()
+        first = next(stream).unwrap()?
+        gate.store(True, Ordering.Release)
+        mut rest: list[i64] = stream.try_collect()?
+        if not ordered:
+            rest.sort()
+        print(first, rest)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError | SubmitError[()]]:
+    check(True)?
+    check(False)
+"#,
+        "0 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]\n0 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]\n",
+    );
+}
+
+#[test]
+fn merge_cancellation_yields_one_final_error() {
+    runs(
+        r#"
+from std.atomic import Atomic, Ordering
+
+def wait(gate: Shared[Atomic[bool]]) -> ():
+    while not gate.load(Ordering.Acquire):
+        pass
+
+def check(ordered: bool) -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError | SubmitError[()]]:
+    gate = Shared(Atomic[bool](False))?
+    with ThreadPoolExecutor(3, 8)? as pool:
+        for i in range(2):
+            drop(pool.submit(wait, gate.share()).drop_job()?)
+        flag = gate.share()
+        compute = def [flag](x: i64) -> i64:
+            if x > 0:
+                wait(flag.share())
+            x
+        mut stream = if ordered:
+            iter(range(3)).par(&pool, chunks=3).map(compute).merge()
+        else:
+            iter(range(3)).par(&pool, chunks=3).map(compute).merge_unordered()
+        print(next(stream).unwrap()?)?
+        # Only one worker can run merge jobs. At least one remains queued.
+        pool.cancel_pending()
+        gate.store(True, Ordering.Release)
+        while True:
+            match next(stream):
+                case Some(Ok(_)):
+                    continue
+                case Some(Err(FutureError.Cancelled)):
+                    print("cancelled", next(stream).is_none())?
+                    break
+                case _:
+                    print("unexpected")?
+                    break
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError | SubmitError[()]]:
+    check(True)?
+    check(False)
+"#,
+        "0\ncancelled True\n0\ncancelled True\n",
+    );
+}
+
+#[test]
+fn merge_source_length_is_independent_of_caller_bindings() {
+    runs(
+        r#"
+def main() -> Result[(), IoError | AllocError | PoolError | PoolMapError | FutureError]:
+    len = def (x: range[i64]) -> i64:
+        0
+    with ThreadPoolExecutor(1, 1)? as pool:
+        numbers = [2, 4, 6]?
+        print(iter(range(3)).par(&pool).merge().count())?
+        print(iter(&numbers).par(&pool).map(def (x: &i64) -> i64: *x).merge_unordered().count())?
+        print(iter(numbers).par(&pool).merge().count())?
+    Ok(())
+"#,
+        "3\n3\n3\n",
+    );
+}
+
+#[test]
 fn merge_moves_affine_items_and_reports_failure_once_after_partial_output() {
     runs(
         r#"
@@ -1839,7 +1948,7 @@ def main() -> Result[(), IoError | AllocError | PoolMapError | PoolError | Futur
         print(next(stream).is_none())?
     Ok(())
 "#,
-        "one\n3\ntwo\nclosed\nthree\nTrue\n",
+        "one\n3\ntwo\nthree\nclosed\nTrue\n",
     );
 }
 

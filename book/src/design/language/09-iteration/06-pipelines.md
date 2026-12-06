@@ -714,7 +714,8 @@ worker count by default) sets the target batch size by dividing the input
 length and rounding up, subject to that cap. The smaller of the worker
 count and requested chunk count limits the number of jobs in flight. Submission
 resumes as the consumer finishes batches. The pool's queue capacity is
-separate. Unordered ties between ready batches have no guaranteed order.
+separate. When other jobs fill that queue, the stream can yield a ready batch
+while it waits to submit more work. Unordered ties between ready batches have no guaranteed order.
 
 Dropping the stream waits for its accepted jobs and discards buffered output.
 A worker must be able to finish when the consumer stops reading.

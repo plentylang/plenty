@@ -11,8 +11,9 @@
 //! generator. Its worker shares the same fused steps; the consuming thread drives
 //! a bounded window of futures and serial iteration.
 //!
-//! A parallel terminal passes a span of the caller's list rows as integers: the job reads (or, from an owned list of affine items, takes) items
-//! in place. This is sound only because every terminal waits for all of its
+//! A synchronous terminal passes a span of the caller's list rows as integers:
+//! the job reads (or, from an owned list of affine items, takes) items in place.
+//! This is sound only because a synchronous terminal waits for all of its
 //! submitted jobs before returning, so the list, held in a hidden local or
 //! under its loan, outlives every read. User-submitted pool jobs have no such
 //! guarantee and still own their inputs; scoped pool jobs (a deferred B22
@@ -295,8 +296,8 @@ impl Lower<'_> {
         } else {
             None
         };
-        // The list stays here, owned or under its loan, until the terminal
-        // returns: chunk jobs read its rows in place.
+        // Keep the source or its loan for the merge generator. Synchronous
+        // list terminals retain this local while their jobs read the rows.
         let source_local = if range_parts.is_none() {
             let local = self.par_hidden("source", source_ty.clone(), &at, hidden, ops)?;
             let slot = self.local_slot(&local);
@@ -454,8 +455,7 @@ impl Lower<'_> {
         let mut merge_args = Vec::new();
         let chunks = if merging {
             let local = source_local.as_ref().expect("merge source");
-            let len = call(&at, "len", vec![local.clone()]);
-            self.expr_expected(&len, Some(Ty::I64), ops)?;
+            self.length(std::slice::from_ref(local), &at, ops)?;
             let len = self.par_hidden("len", Ty::I64, &at, hidden, ops)?;
             let (_, loans) = self.observe(&pool, ops)?;
             ops.push(Op::Executor(crate::executor::ExecutorOp::Workers));
