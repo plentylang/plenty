@@ -1,7 +1,6 @@
 # Dense, column-major f64 storage belongs to Plenty. Native calls only borrow it.
-# Every kernel is # The engine takes a shared workspace-cache mutex on entry and release.
-@thread_safe: it keeps no state between calls except a
-# mutex-guarded workspace pool, runs sequentially, and catches panics.
+# Kernels run sequentially and catch panics. The shared workspace-cache mutex
+# makes each entry thread-safe and potentially blocking.
 import std.math as math
 
 @thread_safe
