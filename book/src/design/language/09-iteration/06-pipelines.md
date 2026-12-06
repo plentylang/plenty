@@ -13,9 +13,21 @@ generators. Collections, ranges, views, free `enumerate`/`zip` sources and
 `dictionary.items()` need `iter(source)` before these methods. For example,
 write `iter(zip(&xs, &ys)).count()` or `iter(&xs).zip(&ys).count()`.
 
-```text
-p = iter(&payments).filter(def(p: &Payment) -> bool: p.name == "bob")
-total = p.map(def(p: &Payment) -> i64: p.cents).fold(0, add)
+```plenty
+class Payment:
+    name: str
+    cents: i64
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    payments = [Payment("bob", 120), Payment("ada", 300), Payment("bob", 80)]?
+    selected = iter(&payments).filter(def(p: &Payment) -> bool: p.name == "bob")
+    total = selected.map(def(p: &Payment) -> i64: p.cents).sum()?
+    print(total)?
+    Ok(())
+```
+
+```output
+200
 ```
 
 Use a plain loop when the body has several statements and a comprehension when
@@ -65,10 +77,22 @@ returns `Option[T]`. The binding must be `mut`; `next(&mut p)` is equivalent.
 The pipeline keeps its progress, so a later `next`, loop, adapter or terminal
 continues after the items already taken:
 
-```text
-mut rows = iter(lines).filter(def(l: &str) -> bool: l != "")
-header = next(rows)
-records: list[Record] = rows.map(parse_row).try_collect()?
+```plenty
+def parse_row(line: str) -> Result[i64, ParseError]:
+    i64.parse(line)
+
+def main() -> Result[(), AllocError | IoError | ParseError]:
+    lines = ["reading", "", "42", "17"]?
+    mut rows = iter(lines).filter(def(line: &str) -> bool: *line != "")
+    print(next(rows))?
+    readings: list[i64] = rows.map(parse_row).try_collect()?
+    print(readings)?
+    Ok(())
+```
+
+```output
+Option[str].Some("reading")
+[42, 17]
 ```
 
 `next` expands the fused step inline: there is no frame and no dispatch. It
@@ -84,10 +108,23 @@ On a pipeline of references, such as `iter(&names)` or
 borrows the pipeline's source, not the pipeline, so it stays usable after
 `drop(p)` and can be returned through a parameter the source borrows from:
 
-```text
+```plenty
 def first_long(names: &list[str]) -> Option[&str]:
     mut p = iter(names).filter(def(n: &str) -> bool: len(n) > 3)
     next(p)
+
+def main() -> Result[(), AllocError | IoError]:
+    names = ["Bo", "Robin", "Luca"]?
+    match first_long(&names):
+        case Some(name):
+            print(name)?
+        case Nothing:
+            print("no match")?
+    Ok(())
+```
+
+```output
+Robin
 ```
 
 While an item is live, the source cannot be mutated, and two `&mut` items
@@ -100,19 +137,31 @@ rejected; `map` it to a reference or an owned value first.
 A function can take a pipeline as `&mut Iter[T]`, consume part of it, and
 return. The lender then continues after the items the borrower took:
 
-```text
-def skip_header(rows: &mut Iter[str]) -> Result[(), CsvError]:
+```plenty
+enum HeaderError:
+    Empty
+    Unexpected
+
+def skip_header(rows: &mut Iter[str]) -> Result[(), HeaderError]:
     match next(rows):
         case Some(header):
-            check_header(&header)
+            if header == "reading":
+                Ok(())
+            else:
+                Err(HeaderError.Unexpected)
         case Nothing:
-            Err(CsvError.Empty)
+            Err(HeaderError.Empty)
 
-def main() -> Result[(), CsvError | AllocError | IoError]:
-    mut rows = iter(lines).filter(def(l: &str) -> bool: l != "")
+def main() -> Result[(), HeaderError | AllocError | IoError]:
+    lines = ["", "reading", "42", "17"]?
+    mut rows = iter(lines).filter(def(line: &str) -> bool: *line != "")
     skip_header(&mut rows)?
-    records: list[Record] = rows.map(parse_row).try_collect()?
-    ...
+    print(rows.count())?
+    Ok(())
+```
+
+```output
+2
 ```
 
 The lender writes `&mut p` and the binding must be `mut`. Inside the borrower,
@@ -225,12 +274,21 @@ allocation. It does not revisit source expressions, reconstruct callbacks, or
 advance the source. Adapters remain fused inside the frame; `next` resumes
 that frame until its next accepted item or exhaustion.
 
-```text
-def squares(stop: i64) -> Generator[i64]:
-    iter(range(stop)).map(def(n: i64) -> i64: n * n).generator()
+```plenty
+def whole_minutes(seconds: i64) -> i64:
+    seconds // 60
 
-def total(values: Generator[i64]) -> i64:
-    values.fold(0, def(acc: i64, n: i64) -> i64: acc + n)
+def minutes(seconds: list[i64]) -> Generator[i64]:
+    iter(seconds).map(whole_minutes).generator()
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    times = [120, 45, 180]?
+    print(minutes(times).sum()?)?
+    Ok(())
+```
+
+```output
+5
 ```
 
 The result can be returned, passed to a generator-consuming helper, moved,
@@ -256,12 +314,12 @@ def main() -> Result[(), AllocError | IoError]:
 
 The frame then [borrows like a generator function's](03-generators.md#borrowing-frames):
 the caller keeps `xs` borrowed until the stream's last use, so changing `xs`
-while the stream may still resume is rejected. Conversion never copies borrowed
-state. It rejects a borrow of a local owner, as in `iter(&values)`, a `&mut`
-source, and a callback that borrows. Items must satisfy the ordinary generator
-yield restrictions, so map borrowed items to owned values first. The existing
-concrete-producer and finite-frame rules apply, including the restriction
-against joining unrelated generator producer types.
+while the stream may still resume is rejected.
+A local frame can borrow a local owner or a `&mut` source for its lifetime.
+A returned frame may carry source loans rooted in reference or view
+parameters. Callback captures must be owned. For `.generator()`, map
+borrowed items to owned values before conversion. The resulting frame
+follows the [producer and frame rules](03-generators.md#frame-ownership-and-identity).
 
 Dropping an unstarted or partly consumed frame releases all its owned state
 without invoking more callbacks. Exhaustion is stable. A zip frame preserves
@@ -418,9 +476,21 @@ an outer `checked:` suite does not catch errors returned by a terminal.
 Collecting needs an expected collection type, from a binding annotation,
 argument, or return type. There is no default collection:
 
-```text
-values: list[i64] = iter(range(10)).map(square).collect()?
-result: Result[list[i64], AllocError] = iter(range(10)).map(square).collect()
+```plenty
+def tens(n: i64) -> i64:
+    n // 10
+
+def buckets() -> Result[set[i64], AllocError]:
+    iter(range(8, 12)).map(tens).collect()
+
+def main() -> Result[(), AllocError | IoError]:
+    values: list[i64] = iter(range(8, 12)).map(tens).collect()?
+    print(values, buckets()?)?
+    Ok(())
+```
+
+```output
+[0, 0, 1, 1] {0, 1}
 ```
 
 Borrowed items must be mapped to owned values before collection. Dictionary
@@ -437,11 +507,24 @@ error of their own.
 `.par(&pool)` runs the rest of a pipeline on a `ThreadPoolExecutor`'s workers.
 The pool is borrowed: write `&pool`, or pass a `&ThreadPoolExecutor` value.
 
-```text
-workers = std.system.available_parallelism().unwrap_or(1)
-with ThreadPoolExecutor(workers, 64)? as pool:
-    lengths = iter(paths).par(&pool).map(file_size).collect()?
-    best = iter(range(1, n)).par(&pool, chunks=16).map(score).reduce(better)?
+```plenty
+import std.system
+
+def length(name: &str) -> i64:
+    len(name)
+
+def main() -> Result[(), AllocError | PoolError | PoolMapError | IoError]:
+    workers = std.system.available_parallelism().unwrap_or(1)
+    names = ["Ada", "Robin", "Bo"]?
+    with ThreadPoolExecutor(workers, 64)? as pool:
+        lengths = iter(&names).par(&pool).map(length).collect()?
+        longest = iter(&names).par(&pool, chunks=2).map(length).max()?
+        print(lengths, longest)?
+    Ok(())
+```
+
+```output
+[3, 5, 2] Option[i64].Some(5)
 ```
 
 The example imports `std.system` and chooses one worker on a failed availability

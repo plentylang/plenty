@@ -1,0 +1,63 @@
+# Number and combine pipeline inputs
+
+Start a pipeline with `iter(source)` to use adapters on a collection, range,
+or a free `enumerate` or `zip` source. A generator accepts adapters directly.
+
+## Keep the original positions
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    rolls = [3, 6, 2, 6, 6, 1]?
+    for turn, roll in iter(&rolls).enumerate(1).skip(2).take(3):
+        print(turn, *roll)?
+    Ok(())
+```
+
+```output
+3 2
+4 6
+5 6
+```
+
+Borrowing the rolls leaves the list available and yields references, so the
+loop reads each roll with `*roll`. Numbering starts at one, before `skip(2)`
+discards two rolls. Moving `enumerate(1)` after `skip(2)` would number the
+three printed rolls from one.
+
+## Pair corresponding items
+
+`zip` walks the two lists together. It stops when either list runs out.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    names = ["Ada", "Bob", "Cal"]?
+    present = [True, False, True]?
+    for name, here in iter(&names).zip(&present):
+        print(name, *here)?
+    Ok(())
+```
+
+```output
+Ada True
+Bob False
+Cal True
+```
+
+## Join successive batches
+
+Use `chain` when both sources yield the same item type and you want all the
+items from each. The two owned lists move into the pipeline, and `collect()`
+stores the readings in that order.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    morning = [3, 1]?
+    evening = [4, 3]?
+    readings: list[i64] = iter(morning).chain(evening).collect()?
+    print(readings)?
+    Ok(())
+```
+
+```output
+[3, 1, 4, 3]
+```

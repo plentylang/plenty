@@ -28,8 +28,8 @@ like the filter and map here, is compiled into that loop rather than called.
 The payments remain available afterwards.
 Trying to consume `selected` again is an ownership error.
 
-`sum` and `max` work as in [Chain iteration steps with
-`iter`](../05-iteration/pipelines.md#add-up-and-find-extremes); here they reduce
+`sum` and `max` work as in [Count, sum, and test pipeline
+items](../05-iteration/pipeline-terminals.md#add-up-and-find-extremes); here they reduce
 mapped values, since a `Payment` is neither a number nor a `str`. Likewise,
 `any` and `all` take a predicate when the items are not `bool`. Use `try_fold` for
 a fallible accumulation, or `fold` for an infallible one.
@@ -151,7 +151,7 @@ per item.
 
 ## Lend a pipeline whose callbacks borrow
 
-A pipeline [lent to a function](../05-iteration/pipelines.md#lend-a-pipeline-to-a-function)
+A pipeline [lent to a function](../05-iteration/pipeline-progress.md#lend-a-pipeline-to-a-function)
 can use a closure that borrows, when the closure is written inside the
 adapter call:
 
