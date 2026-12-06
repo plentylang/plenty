@@ -2,6 +2,16 @@
 
 These experiments address two design decisions for [multicore actors](../multicore-actors.md): how long to keep a retiring receiver's heap alive, and what an HTTP acceptor should pass to a connection worker. The Plenty controls use the compiler and runtime sources at `726a4f1f6` on x86-64 GNU/Linux. The concurrent experiments use explicit OS threads. A parallel Plenty stage remains to be implemented.
 
+## Stage control and compiler checks
+
+The private stage controller allocates a fixed directory of slots and worker loads. A root reservation counts against both limits immediately. The controller picks the least-loaded worker and rotates ties. Dropping the reservation retires its generation, including when dispatch never started. A worker can publish its own reservation once. An exhausted generation permanently consumes its slot. Only these short directory operations take the stage mutex.
+
+The compiler checks a concrete node, message and error type and the specialized turn, child construction, destruction and copy functions. It follows helpers, callable targets and implicit cleanup. Messages and errors must support the existing copy operation and have independently transferable fields. Nested lists of strings and bytes qualify. A shared handle inside a message fails even when ordinary `copy` can duplicate the handle. `std.bytes.Bytes` can be node state. Its explicit buffer-copy method still needs integration before a message containing that type can qualify.
+
+The regression `parallel_actor_counters_across_pinned_callbacks` reserves two roots in **one** controller. Test-only worker startup admits each on a dedicated OS thread. Both must enter their guarded callbacks before either passes a barrier. The callbacks verify their assigned addresses, increment a shared counter 4,096 times each, saturate a second counter, reject a foreign handle and stop independently. A finite checkpoint budget forces suspension and resumption. A second pair reuses the slots with new generations. The controller checks both totals and zero live heaps after each pair. A separate transition check exercises duplicate and wrong-worker publication, stale reservations and generation exhaustion.
+
+This exercises worker-local stop and stage-wide counter publication. Remote mailbox delivery, supervision, pause, network readiness and public parallel stage admission still require the [scheduling qualification](qualification.md#tests-that-distinguish-the-designs).
+
 ## Native heap ownership and trap recovery
 
 The native router now reserves one address range for the process and assigns each occupied slot to one OS thread. An owner alone changes its free lists, dispatches its guarded stack and retires the heap. A retiring owner removes each descriptor from the shared registry and releases the registry lock before closing it. Process-wide heap and stack queries read published counters without borrowing another owner's allocator or activation. The serial stage keeps its existing controller rule. A private native entry admits dedicated test workers after the controller has prepared the range. It uses the same alternate signal stack setup as ordinary Plenty workers and restores the thread’s previous stack configuration on return.

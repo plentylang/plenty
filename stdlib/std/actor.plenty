@@ -2,9 +2,10 @@
 # allocate there, a trap discards the heap and closes its files, and the
 # actor's parent receives the exit. Messages are copied into the receiver's
 # heap and mailboxes are bounded. See book/src/design/stdlib/actor.md.
+from std.atomic import Atomic, Ordering
 from std.io import classify
 from std.ready import Interest, Readiness, Selector, WaitError, Watchable, selector
-from std.sync import CancellationToken
+from std.sync import CancellationToken, Mutex
 from std.time import Deadline, Duration, deadline_at, instant_at, monotonic_now
 
 # Operations of the runtime's `plenty_actor_heap`.
@@ -19,7 +20,6 @@ const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
 const op_counter_scope: i64 = 9
 const op_parked: i64 = 10
-const op_end_access: i64 = 11
 const op_stack_reserved: i64 = 12
 const op_io_waiting: i64 = 13
 const io_event: u64 = 1u64 << 63u64
@@ -51,6 +51,9 @@ pub class Address:
 pub class StageCounter:
     _scope: i64
     _index: i64
+
+    def valid(self, scope: i64, size: i64) -> bool:
+        self._scope == scope and self._index >= 0 and self._index < size
 
 def address(slot: i64, generation: u32) -> Address:
     Address((u64(generation) << 32u64) | u64(slot))
@@ -354,6 +357,8 @@ pub class Context[M, E]:
     _identity: Address
     _heap: i64
     _witness: Option[StageState[M, E]]
+    _operations: Option[WorkerOperations]
+    _parallel: bool
 
     # The running actor's address.
     pub def address(self) -> Address:
@@ -361,22 +366,14 @@ pub class Context[M, E]:
 
     # Increments a stage-local counter, saturating at u64.MAX.
     pub def increment(self: &mut Context[M, E], counter: StageCounter) -> bool:
-        state = __actor_access(&mut self._witness)
-        valid = counter._scope == state._counter_scope and counter._index < len(state._counters)
-        if valid:
-            value = state._counters[counter._index]
-            if value < u64.MAX:
-                unchecked:
-                    state._counters[counter._index] = value + 1u64
-        __actor_heap(op_end_access, 0)
-        valid
+        if self._parallel:
+            mut witness: Option[AtomicCounters] = Nothing
+            return __actor_operation(&mut witness, "increment", counter)
+        __actor_operation(&mut self._operations, "increment", counter)
 
     # Stops the running actor after this handler returns.
     pub def stop(self: &mut Context[M, E]) -> ():
-        state = __actor_access(&mut self._witness)
-        state.stop()
-        __actor_heap(op_end_access, 0)
-        return
+        __actor_operation(&mut self._operations, "stop")
 
     # Bytes used by the running actor's heap.
     pub def heap_used(self) -> i64:
@@ -385,18 +382,12 @@ pub class Context[M, E]:
     # Copies `message` into the receiver's heap and queues it. The original
     # is dropped on success and returned on failure.
     pub def send(self: &mut Context[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
-        state = __actor_access(&mut self._witness)
-        result = state.send(to, message)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "send", to, message)
 
     # Asks the actor at `to` to stop. False when it has stopped or its
     # mailbox is full.
     pub def stop_actor(self: &mut Context[M, E], to: Address) -> bool:
-        state = __actor_access(&mut self._witness)
-        result = state.stop_actor(to)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "stop_actor", to)
 
     # Reserves a child slot, a heap of `limit` bytes and a mailbox. After the
     # handler returns, the stage calls the parent's `spawn(tag, child,
@@ -404,19 +395,13 @@ pub class Context[M, E]:
     # borrows the parent shared. The parent receives `Down` when the child
     # stops.
     pub def spawn(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
-        state = __actor_access(&mut self._witness)
-        result = state.spawn(tag, limit)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "spawn", tag, limit)
 
     # Construction belongs to the child: a hook error, trap or Nothing
     # produces Down without ending the parent. Failed reconstruction ends
     # that child rather than recursively retrying its constructor.
     pub def spawn_isolated(self: &mut Context[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
-        state = __actor_access(&mut self._witness)
-        result = state.spawn_isolated(tag, limit)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "spawn_isolated", tag, limit)
 
     # Restarts `child`, a child of the running actor, when it fails or traps:
     # its heap is discarded, a new one of the same limit is reserved, and this
@@ -426,33 +411,21 @@ pub class Context[M, E]:
     # child stops and this actor receives `Down`. A `limit` of 0 turns
     # restarting off. False when `child` is not a live child of this actor.
     pub def restart(self: &mut Context[M, E], child: Address, limit: i64, window: &Duration) -> bool:
-        state = __actor_access(&mut self._witness)
-        result = state.restart(child, limit, window)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "restart", child, limit, window)
 
     # Delivers `Mail.Timer` once, after `delay`.
     pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
-        state = __actor_access(&mut self._witness)
-        result = state.after(delay, tag)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "after", delay, tag)
 
     # Delivers `Mail.Timer` every `period`, starting one period from now. A
     # tick that is still undelivered when the next falls due absorbs it.
     pub def every(self: &mut Context[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
-        state = __actor_access(&mut self._witness)
-        result = state.every(period, tag)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "every", period, tag)
 
     # Stops one of the running actor's timers. No `Mail.Timer` for it is
     # delivered afterwards. False when it has already ended.
     pub def cancel(self: &mut Context[M, E], timer: Timer) -> bool:
-        state = __actor_access(&mut self._witness)
-        result = state.cancel(timer)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "cancel", timer)
 
     # Copies `message` into the receiver's heap and queues it as
     # `Mail.Request`. Exactly one `Mail.Reply` for the returned request
@@ -460,71 +433,238 @@ pub class Context[M, E]:
     # when the receiver stops first. The request holds a timer record until
     # then.
     pub def request(self: &mut Context[M, E], to: Address, message: M, timeout: &Duration) -> Result[Request, RequestError[M]]:
-        state = __actor_access(&mut self._witness)
-        result = state.request(to, message, timeout)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "request", to, message, timeout)
 
     # Answers a request this actor received: copies `message` into the
     # requester's heap and queues it as `Mail.Reply(request, Answer)`. `Gone`
     # when the requester stopped, the request timed out or was answered, or
     # it was not sent to this actor.
     pub def reply(self: &mut Context[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
-        state = __actor_access(&mut self._witness)
-        result = state.reply(request, message)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "reply", request, message)
 
     # Delivers the handle's readiness for `interest` to the running actor as
     # `Mail.Ready(watch, readiness)`. Watching a watched handle changes its
     # interest and returns the same `Watch`. Registering allocates nothing.
     pub def watch[H: Watchable](self: &mut Context[M, E], handle: &H, interest: Interest) -> Result[Watch, WaitError]:
-        state = __actor_access(&mut self._witness)
-        result = state.watch(handle, interest)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "watch", handle, interest)
 
     # Stops delivering the handle's readiness. A handle that is not watched
     # is not an error; readiness already queued is still delivered. Closing
     # a handle also stops it.
     pub def unwatch[H: Watchable](self: &mut Context[M, E], handle: &H) -> Result[(), WaitError]:
-        state = __actor_access(&mut self._witness)
-        result = state.unwatch(handle)
-        __actor_heap(op_end_access, 0)
-        result
+        __actor_operation(&mut self._witness, "unwatch", handle)
 
-# Scheduler-owned state, lent for one synchronous context operation.
-class StageState[M, E]:
-    _boxes: list[Mailbox[M, E]]
-    _free: list[i64]
+# Serial stages keep ordinary integers. Only parallel stages allocate atomic cells.
+def counter_scope(current: i64) -> Result[i64, AllocError]:
+    if current != 0:
+        return Ok(current)
+    scope = __actor_heap(op_counter_scope, 0)
+    if scope == 0:
+        return Err(AllocError.CapacityOverflow)
+    Ok(scope)
+
+class StageCounters:
+    scope: i64
+    values: list[u64]
+
+    def add(self: &mut StageCounters, initial: u64) -> Result[StageCounter, AllocError]:
+        self.scope = counter_scope(self.scope)?
+        index = len(self.values)
+        self.values.append(initial)?
+        Ok(StageCounter(self.scope, index))
+
+    def read(self, key: StageCounter) -> Option[u64]:
+        if not key.valid(self.scope, len(self.values)):
+            return Nothing
+        Some(self.values[key._index])
+
+    def increment(self: &mut StageCounters, key: StageCounter) -> bool:
+        if not key.valid(self.scope, len(self.values)):
+            return False
+        value = self.values[key._index]
+        if value < u64.MAX:
+            self.values[key._index] = value.wrapping_add(1u64)
+        True
+
+class AtomicCounters:
+    scope: i64
+    cells: list[Shared[Atomic[u64]]]
+
+    def add(self: &mut AtomicCounters, initial: u64) -> Result[StageCounter, AllocError]:
+        self.scope = counter_scope(self.scope)?
+        index = len(self.cells)
+        self.cells.append(Shared(Atomic[u64](initial))?)?
+        Ok(StageCounter(self.scope, index))
+
+    def read(self, key: StageCounter) -> Option[u64]:
+        if not key.valid(self.scope, len(self.cells)):
+            return Nothing
+        Some(self.cells[key._index].load(Ordering.Relaxed))
+
+    def increment(self: &mut AtomicCounters, key: StageCounter) -> bool:
+        if not key.valid(self.scope, len(self.cells)):
+            return False
+        cell = &self.cells[key._index]
+        mut current = cell.load(Ordering.Relaxed)
+        while current < u64.MAX:
+            match cell.compare_exchange(current, current.wrapping_add(1u64), Ordering.Relaxed, Ordering.Relaxed):
+                case Ok(_):
+                    break
+                case Err(observed):
+                    current = observed
+        True
+
+# Stage-owned identities. Only the scheduler acquires this mutex. Reserving,
+# publishing and retiring touch bounded scalar records and never enter a node.
+@copy
+class Placement:
+    actor: Address
+    worker: i64
+
+class DirectorySlot:
+    generation: u32
+    # -1 is free (or exhausted after the final generation).
+    worker: i64
+    published: bool
+
+class ActorDirectory:
+    slots: list[DirectorySlot]
+    free: list[i64]
+    available: i64
+    loads: list[i64]
+    cursor: i64
+
+    def reserve(self: &mut ActorDirectory) -> Option[Placement]:
+        if self.available == 0:
+            return Nothing
+        workers = len(self.loads)
+        mut home = self.cursor
+        for offset in range(1, workers):
+            candidate = ring_at(self.cursor, offset, workers)
+            if self.loads[candidate] < self.loads[home]:
+                home = candidate
+        self.cursor = ring_at(home, 1, workers)
+        # One free slot is consumed. Each load is bounded by the stage capacity.
+        unchecked:
+            self.available -= 1
+            self.loads[home] += 1
+        index = self.free[self.available]
+        self.slots[index].worker = home
+        Some(Placement(address(index, self.slots[index].generation), home))
+
+    def matches(self, place: Placement) -> bool:
+        index = slot_of(place.actor._key)
+        if index >= len(self.slots) or place.worker < 0:
+            return False
+        slot = &self.slots[index]
+        slot.worker == place.worker and slot.generation == generation_of(place.actor._key)
+
+    def publish(self: &mut ActorDirectory, place: Placement, worker: i64) -> bool:
+        if worker != place.worker or not self.matches(place):
+            return False
+        slot = &mut self.slots[slot_of(place.actor._key)]
+        if slot.published:
+            return False
+        slot.published = True
+        True
+
+    def retire(self: &mut ActorDirectory, place: Placement) -> bool:
+        if not self.matches(place):
+            return False
+        index = slot_of(place.actor._key)
+        slot = &mut self.slots[index]
+        slot.worker = -1
+        slot.published = False
+        unchecked:
+            self.loads[place.worker] -= 1
+        match next_generation(slot.generation):
+            case Some(next):
+                slot.generation = next
+                self.free[self.available] = index
+                unchecked:
+                    self.available += 1
+            case Nothing:
+                pass
+        True
+
+class RootReservation[N, M, E]:
+    directory: Shared[Mutex[ActorDirectory]]
+    place: Placement
+
+    def publish(self, worker: i64) -> bool:
+        with self.directory.lock() as slots:
+            return slots.publish(self.place, worker)
+
+    def __del__(self) -> ():
+        with self.directory.lock() as slots:
+            drop(slots.retire(self.place))
+
+class ParallelControl[N, M, E]:
+    directory: Shared[Mutex[ActorDirectory]]
+    counters: AtomicCounters
+
+    def reserve(self) -> Result[RootReservation[N, M, E], StartError]:
+        mut place: Option[Placement] = Nothing
+        with self.directory.lock() as slots:
+            place = slots.reserve()
+        reserved = place.ok_or(StartError.Capacity)?
+        Ok(RootReservation[N, M, E](self.directory.share(), reserved))
+
+    def worker_counters(self) -> Result[AtomicCounters, AllocError]:
+        # Each worker owns its list and shares only the atomic cells.
+        Ok(AtomicCounters(self.counters.scope, copy(&self.counters.cells)?))
+
+def parallel_control[N, M, E](capacity: i64, workers: i64) -> Result[ParallelControl[N, M, E], AllocError]:
+    qualify_parallel[N, M, E]()
+    if capacity < 0 or capacity > max_capacity or workers < 1 or workers > 1024:
+        return Err(AllocError.CapacityOverflow)
+    slots = [DirectorySlot(0u32, -1, False) for _ in range(capacity)]?
+    free = unchecked:
+        [capacity - 1 - index for index in range(capacity)]?
+    directory = ActorDirectory(slots, free, capacity, [0 for _ in range(workers)]?, 0)
+    Ok(ParallelControl[N, M, E](Shared(Mutex(directory))?, AtomicCounters(0, []?)))
+
+# Every dispatch binds this worker record. Its second binding supplies serial
+# mailbox operations or the private stage's atomic counters.
+class WorkerOperations:
+    counters: StageCounters
+    stopping: bool
+
+    def stop(self: &mut WorkerOperations) -> ():
+        self.stopping = True
+
+    def increment(self: &mut WorkerOperations, counter: StageCounter) -> bool:
+        self.counters.increment(counter)
+
+# Execution state belongs to one scheduler thread, including across suspension.
+class WorkerState:
     _runnable: list[i64]
     _run_head: i64
     _run_count: i64
     _queued: list[bool]
     _selector: Selector
-    _mailbox: i64
     _frame_bytes: i64
     _checkpoint_budget: i64
     _self: u64
-    _stopping: bool
-    # A spawn hook is running; it cannot request more spawns.
     _building: bool
     _spawn_slots: list[i64]
     _spawn_tags: list[i64]
     _spawn_count: i64
+
+# Serial mailbox, timer and supervision operations. Context can invoke one
+# operation during dispatch and cannot obtain a reference to these records.
+class StageState[M, E]:
+    _worker: WorkerState
+    _boxes: list[Mailbox[M, E]]
+    _free: list[i64]
+    _mailbox: i64
     _stats: Stats
-    _counter_scope: i64
-    _counters: list[u64]
     _clocks: list[Clock]
     # Free records, linked through `owner_next`.
     _clock_free: i64
     # A binary min-heap of record indices by `due`.
     _order: list[i64]
     _order_count: i64
-
-    # Stops the running actor after this handler returns.
-    def stop(self: &mut StageState[M, E]) -> ():
-        self._stopping = True
 
     # Copies `message` into the receiver's heap and queues it. The original
     # is dropped on success and returned on failure.
@@ -564,21 +704,21 @@ class StageState[M, E]:
     def spawn(self: &mut StageState[M, E], tag: i64, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Context.spawn: limit is above max_heap_limit")
-        if self._building or self._spawn_count == max_spawns:
+        if self._worker._building or self._worker._spawn_count == max_spawns:
             return Err(StartError.Capacity)
         previous = __actor_heap(op_switch, system)
         reserved = self.reserve(limit.get())
         __actor_heap(op_switch, previous)
         index = reserved?
         self._boxes[index].pending = True
-        self._boxes[index].parent = self._self
+        self._boxes[index].parent = self._worker._self
         self._boxes[index].has_parent = True
         self._boxes[index].tag = tag
-        self._spawn_slots[self._spawn_count] = index
-        self._spawn_tags[self._spawn_count] = tag
+        self._worker._spawn_slots[self._worker._spawn_count] = index
+        self._worker._spawn_tags[self._worker._spawn_count] = tag
         # Admission above bounds this count by max_spawns (16).
         unchecked:
-            self._spawn_count += 1
+            self._worker._spawn_count += 1
         Ok(address(index, self._boxes[index].generation))
 
     # Construction belongs to the child: a hook error, trap or Nothing
@@ -602,7 +742,7 @@ class StageState[M, E]:
         if limit < 0 or not self.accepts(child._key):
             return False
         box = &mut self._boxes[slot_of(child._key)]
-        if not box.has_parent or box.parent != self._self:
+        if not box.has_parent or box.parent != self._worker._self:
             return False
         box.restart_limit = limit
         box.restart_window = window.as_nanoseconds()
@@ -624,7 +764,7 @@ class StageState[M, E]:
     # delivered afterwards. False when it has already ended.
     def cancel(self: &mut StageState[M, E], timer: Timer) -> bool:
         record = self.clock(timer._key)
-        if record < 0 or self._clocks[record].request or self._clocks[record].owner != slot_of(self._self):
+        if record < 0 or self._clocks[record].request or self._clocks[record].owner != slot_of(self._worker._self):
             return False
         self.free_clock(record)
         True
@@ -669,7 +809,7 @@ class StageState[M, E]:
     # it was not sent to this actor.
     def reply(self: &mut StageState[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
         record = self.clock(request._key)
-        if record < 0 or not self._clocks[record].request or self._clocks[record].target != slot_of(self._self):
+        if record < 0 or not self._clocks[record].request or self._clocks[record].target != slot_of(self._worker._self):
             self._stats.gone = count_event(self._stats.gone)
             return Err(Undelivered[M].Gone(message))
         owner = self._clocks[record].owner
@@ -697,15 +837,15 @@ class StageState[M, E]:
                 number = value
             case Err(error):
                 return Err(WaitError.Stream(classify(error)))
-        key = watch_key(number, slot_of(self._self), generation_of(self._self))
-        self._selector.watch(file, key, interest)?
+        key = watch_key(number, slot_of(self._worker._self), generation_of(self._worker._self))
+        self._worker._selector.watch(file, key, interest)?
         Ok(Watch(key))
 
     # Stops delivering the handle's readiness. A handle that is not watched
     # is not an error; readiness already queued is still delivered. Closing
     # a handle also stops it.
     def unwatch[H: Watchable](self: &mut StageState[M, E], handle: &H) -> Result[(), WaitError]:
-        self._selector.unwatch(handle.descriptor())
+        self._worker._selector.unwatch(handle.descriptor())
 
     # Whether readiness of the handle with `key` is already queued for slot
     # `index`.
@@ -727,7 +867,7 @@ class StageState[M, E]:
     def copy_into(self, index: i64, message: &M) -> Option[M]:
         previous = __actor_heap(op_switch, self._boxes[index].heap)
         mut copied: Option[M] = Nothing
-        match copy(message):
+        match copy_for_actor(message):
             case Ok(value):
                 copied = Some(value)
             case Err(_):
@@ -746,7 +886,7 @@ class StageState[M, E]:
     def take_clock(self: &mut StageState[M, E], due: u64, period: u64, tag: i64) -> i64:
         record = self._clock_free
         self._clock_free = self._clocks[record].owner_next
-        owner = slot_of(self._self)
+        owner = slot_of(self._worker._self)
         head = self._boxes[owner].clocks_head
         clock = &mut self._clocks[record]
         clock.owner = owner
@@ -974,21 +1114,21 @@ class StageState[M, E]:
             child = self._boxes[child].down_next
 
     def enqueue(self: &mut StageState[M, E], index: i64) -> ():
-        if self._queued[index] or self._boxes[index].pending or self._boxes[index].io_waiting:
+        if self._worker._queued[index] or self._boxes[index].pending or self._boxes[index].io_waiting:
             return
-        self._queued[index] = True
-        at = ring_at(self._run_head, self._run_count, len(self._runnable))
-        self._runnable[at] = index
+        self._worker._queued[index] = True
+        at = ring_at(self._worker._run_head, self._worker._run_count, len(self._worker._runnable))
+        self._worker._runnable[at] = index
         # At most one ticket per slot; this slot had no ticket.
         unchecked:
-            self._run_count += 1
+            self._worker._run_count += 1
 
     # Ordinary watch keys have a nonnegative descriptor in the high word.
     # A private wake uses the free high bit and the complete slot identity.
     def admit(self, limit: i64, index: i64) -> i64:
         key = (u64(self._boxes[index].generation) << 20u64) | u64(index)
-        selector_fd = __ready_number(self._selector.descriptor()).unwrap()
-        __actor_admit(limit, self._frame_bytes, self._checkpoint_budget, selector_fd, i64(key))
+        selector_fd = __ready_number(self._worker._selector.descriptor()).unwrap()
+        __actor_admit(limit, self._worker._frame_bytes, self._worker._checkpoint_budget, selector_fd, i64(key))
 
     # Takes a free slot with a new heap and mailbox. Runs with System current.
     # The public callers have checked `limit` against 1..max_heap_limit.
@@ -1049,6 +1189,7 @@ class StageState[M, E]:
 pub class Stage[N, M, E]:
     _nodes: list[Option[N]]
     _context: StageState[M, E]
+    _operations: WorkerOperations
     _live: i64
 
     def __del__(self) -> ():
@@ -1063,7 +1204,7 @@ pub class Stage[N, M, E]:
         for index in range(len(self._context._boxes)):
             if self._context._boxes[index].saved_spawns >= 0:
                 self.restore_turn(index)
-                self.release_spawns(0, self._context._spawn_count)
+                self.release_spawns(0, self._context._worker._spawn_count)
             self.cancel_restarts(index)
         for index in range(len(self._context._boxes)):
             self._context._boxes[index].has_parent = False
@@ -1074,11 +1215,11 @@ pub class Stage[N, M, E]:
                     self.finish(index)
                 self._context._stats.stopped = count_event(self._context._stats.stopped)
                 self.retire(index, Exit[E].Stopped)
-        self._context._run_head = 0
-        self._context._run_count = 0
-        self._context._spawn_count = 0
-        for index in range(len(self._context._queued)):
-            self._context._queued[index] = False
+        self._context._worker._run_head = 0
+        self._context._worker._run_count = 0
+        self._context._worker._spawn_count = 0
+        for index in range(len(self._context._worker._queued)):
+            self._context._worker._queued[index] = False
 
     # Starts a root actor with a heap of `limit` bytes. `node` was built
     # outside that heap: what it already owns stays outside, and a trap
@@ -1086,7 +1227,7 @@ pub class Stage[N, M, E]:
     pub def start(self: &mut Stage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, StartError]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.Stage.start: limit is above max_heap_limit")
-        self._context._frame_bytes = __actor_frame_bytes(run_turn[N, M, E])
+        self._context._worker._frame_bytes = __actor_frame_bytes(run_turn[N, M, E])
         index = self._context.reserve(limit.get())?
         self._nodes[index] = Some(node)
         # A reserved free slot bounds live actors by stage capacity.
@@ -1140,18 +1281,10 @@ pub class Stage[N, M, E]:
 
     # Stage-owned observations remain readable across suspension and shutdown.
     pub def add_counter(self: &mut Stage[N, M, E], initial: u64 = 0u64) -> Result[StageCounter, AllocError]:
-        if self._context._counter_scope == 0:
-            self._context._counter_scope = __actor_heap(op_counter_scope, 0)
-            if self._context._counter_scope == 0:
-                return Err(AllocError.CapacityOverflow)
-        index = len(self._context._counters)
-        self._context._counters.append(initial)?
-        Ok(StageCounter(self._context._counter_scope, index))
+        self._operations.counters.add(initial)
 
     pub def counter_value(self, counter: StageCounter) -> Option[u64]:
-        if counter._scope != self._context._counter_scope or counter._index >= len(self._context._counters):
-            return Nothing
-        Some(self._context._counters[counter._index])
+        self._operations.counters.read(counter)
 
     # A shared observation between runs. The stage cannot run or retire an
     # actor while this borrow is live, so its heap remains valid.
@@ -1179,7 +1312,7 @@ pub class Stage[N, M, E]:
                 return Err(WaitError.TimedOut)
             if self._context._order_count > 0:
                 self._context.fire(clock_now())
-            if self._context._run_count > 0:
+            if self._context._worker._run_count > 0:
                 self.round()
                 # Collect readiness without waiting while mail is queued.
                 self.poll(&deadline_at(&monotonic_now()), cancel, False)?
@@ -1196,7 +1329,7 @@ pub class Stage[N, M, E]:
 
     def poll(self: &mut Stage[N, M, E], deadline: &Deadline, cancel: &CancellationToken, blocking: bool) -> Result[(), WaitError]:
         mut count = 0
-        match self._context._selector.wait(deadline, cancel):
+        match self._context._worker._selector.wait(deadline, cancel):
             case Ok(ready):
                 count = ready
             case Err(error):
@@ -1208,7 +1341,7 @@ pub class Stage[N, M, E]:
                     case _:
                         return Err(error)
         for position in range(count):
-            event = self._context._selector.event(position)?
+            event = self._context._worker._selector.event(position)?
             key = event.key
             index = watch_slot(key)
             if key & io_event != 0:
@@ -1233,13 +1366,13 @@ pub class Stage[N, M, E]:
 
     # Gives one turn to each actor that was runnable at the start.
     def round(self: &mut Stage[N, M, E]) -> ():
-        for _ in range(self._context._run_count):
-            index = self._context._runnable[self._context._run_head]
-            self._context._run_head = ring_at(self._context._run_head, 1, len(self._context._runnable))
+        for _ in range(self._context._worker._run_count):
+            index = self._context._worker._runnable[self._context._worker._run_head]
+            self._context._worker._run_head = ring_at(self._context._worker._run_head, 1, len(self._context._worker._runnable))
             # The round consumes only tickets present at its start.
             unchecked:
-                self._context._run_count -= 1
-            self._context._queued[index] = False
+                self._context._worker._run_count -= 1
+            self._context._worker._queued[index] = False
             self.deliver(index)
 
     def deliver(self: &mut Stage[N, M, E], index: i64) -> ():
@@ -1349,9 +1482,9 @@ pub class Stage[N, M, E]:
             self._context._free.append(zombie).unwrap()
 
     def prepare(self: &mut Stage[N, M, E], index: i64) -> ():
-        self._context._self = address(index, self._context._boxes[index].generation)._key
-        self._context._stopping = False
-        self._context._spawn_count = 0
+        self._context._worker._self = address(index, self._context._boxes[index].generation)._key
+        self._operations.stopping = False
+        self._context._worker._spawn_count = 0
 
     def begin(self: &mut Stage[N, M, E], index: i64) -> ():
         self.prepare(index)
@@ -1359,36 +1492,36 @@ pub class Stage[N, M, E]:
 
     def save_turn(self: &mut Stage[N, M, E], index: i64) -> ():
         mut head = -1
-        mut count = self._context._spawn_count
+        mut count = self._context._worker._spawn_count
         while count > 0:
             unchecked:
                 count -= 1
-            child = self._context._spawn_slots[count]
+            child = self._context._worker._spawn_slots[count]
             self._context._boxes[child].spawn_next = head
             head = child
         self._context._boxes[index].saved_spawns = head
-        self._context._boxes[index].saved_stop = self._context._stopping
+        self._context._boxes[index].saved_stop = self._operations.stopping
         self._context._boxes[index].io_waiting = __actor_heap(op_io_waiting, self._context._boxes[index].heap) == 1
         self._context.enqueue(index)
 
     def restore_turn(self: &mut Stage[N, M, E], index: i64) -> ():
         self.prepare(index)
-        self._context._stopping = self._context._boxes[index].saved_stop
+        self._operations.stopping = self._context._boxes[index].saved_stop
         mut child = self._context._boxes[index].saved_spawns
         self._context._boxes[index].saved_spawns = -1
         while child >= 0:
-            count = self._context._spawn_count
-            self._context._spawn_slots[count] = child
-            self._context._spawn_tags[count] = self._context._boxes[child].tag
+            count = self._context._worker._spawn_count
+            self._context._worker._spawn_slots[count] = child
+            self._context._worker._spawn_tags[count] = self._context._boxes[child].tag
             unchecked:
-                self._context._spawn_count += 1
+                self._context._worker._spawn_count += 1
             child = self._context._boxes[child].spawn_next
 
     def turn(self: &mut Stage[N, M, E], index: i64, mail: Option[Mail[M, E]]) -> ():
         heap = self._context._boxes[index].heap
-        identity = Address(self._context._self)
+        identity = Address(self._context._worker._self)
         node = replace(self._nodes[index], Nothing)
-        result = __actor_turn(heap, run_turn, &mut self._context, node, mail, identity, heap)
+        result = __actor_turn(heap, run_turn, &mut self._operations, &mut self._context, node, mail, identity, heap, False)
         if __actor_heap(op_parked, heap) == 1:
             self.save_turn(index)
             return
@@ -1412,11 +1545,11 @@ pub class Stage[N, M, E]:
 
     # Applies a handler's outcome: its spawn requests, then its stop or exit.
     def settle(self: &mut Stage[N, M, E], index: i64, outcome: Outcome[E]) -> ():
-        count = self._context._spawn_count
-        self._context._spawn_count = 0
+        count = self._context._worker._spawn_count
+        self._context._worker._spawn_count = 0
         match &outcome:
             case Outcome.Done:
-                stopping = self._context._stopping or self._context._boxes[index].stopping
+                stopping = self._operations.stopping or self._context._boxes[index].stopping
                 for position in range(count):
                     hook = self.build(index, position)
                     match &hook:
@@ -1452,8 +1585,8 @@ pub class Stage[N, M, E]:
     # the child's heap current. Ordinary hook failures end the parent;
     # isolated construction failures retire and notify the child instead.
     def build(self: &mut Stage[N, M, E], parent: i64, position: i64) -> Outcome[E]:
-        child = self._context._spawn_slots[position]
-        outcome = self.hook(parent, child, self._context._spawn_tags[position])
+        child = self._context._worker._spawn_slots[position]
+        outcome = self.hook(parent, child, self._context._worker._spawn_tags[position])
         if self._context._boxes[child].isolated_spawn:
             # A reserved free slot bounds live actors by stage capacity.
             unchecked:
@@ -1488,12 +1621,12 @@ pub class Stage[N, M, E]:
     def hook(self: &mut Stage[N, M, E], parent: i64, child: i64, tag: i64) -> Outcome[E]:
         heap = self._context._boxes[child].heap
         child_address = address(child, self._context._boxes[child].generation)
-        running = self._context._self
-        self._context._self = child_address._key
-        self._context._building = True
-        outcome = __actor_bound(heap, run_spawn, &mut self._context, &self._nodes[parent], tag, child_address, Context[M, E](child_address, heap, Nothing))
-        self._context._building = False
-        self._context._self = running
+        running = self._context._worker._self
+        self._context._worker._self = child_address._key
+        self._context._worker._building = True
+        outcome = __actor_bound(heap, run_spawn, &mut self._operations, &mut self._context, &self._nodes[parent], tag, child_address, Context[M, E](child_address, heap, Nothing, Nothing, False))
+        self._context._worker._building = False
+        self._context._worker._self = running
         self._context._boxes[child].pending = False
         match outcome:
             case Ok(Ok(Some(node))):
@@ -1514,7 +1647,7 @@ pub class Stage[N, M, E]:
     # Releases the slots of spawn requests `start` to `stop` that were not built.
     def release_spawns(self: &mut Stage[N, M, E], start: i64, stop: i64) -> ():
         for position in range(start, stop):
-            self.release(self._context._spawn_slots[position])
+            self.release(self._context._worker._spawn_slots[position])
 
     # Drain this incarnation while its heap is still live, then free the slot.
     def release(self: &mut Stage[N, M, E], index: i64, exit: Option[Exit[E]] = Nothing) -> ():
@@ -1562,7 +1695,7 @@ pub class Stage[N, M, E]:
     def adopt(self: &mut Stage[N, M, E], index: i64, error: E) -> Outcome[E]:
         previous = __actor_heap(op_switch, self._context._boxes[index].heap)
         mut outcome = Outcome[E].Trapped(TrapKind.Memory)
-        match copy(&error):
+        match copy_for_actor(&error):
             case Ok(copied):
                 outcome = Outcome[E].Failed(copied)
             case Err(_):
@@ -1830,8 +1963,9 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint
     queued: list[bool] = [False for _ in range(capacity)]?
     spawn_slots: list[i64] = [0 for _ in range(max_spawns)]?
     spawn_tags: list[i64] = [0 for _ in range(max_spawns)]?
-    context = StageState[M, E](boxes, free, runnable, 0, 0, queued, ready, mailbox, 0, checkpoint_budget.get(), 0u64, False, False, spawn_slots, spawn_tags, 0, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), 0, []?, []?, -1, []?, 0)
-    Ok(Stage[N, M, E](nodes, context, 0))
+    worker = WorkerState(runnable, 0, 0, queued, ready, 0, checkpoint_budget.get(), 0u64, False, spawn_slots, spawn_tags, 0)
+    context = StageState[M, E](worker, boxes, free, mailbox, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0), []?, -1, []?, 0)
+    Ok(Stage[N, M, E](nodes, context, WorkerOperations(StageCounters(0, []?), False), 0))
 
 # A handler's result. `__actor_run` reports a trap through an error type
 # that source cannot name, so callers convert with `outcome_of`.
@@ -1851,9 +1985,9 @@ def outcome_of[E, T](result: Result[Result[(), E], T]) -> Outcome[E]:
             Outcome[E].Trapped(last_trap())
 
 # The functions `__actor_run` calls with the actor's heap current.
-def run_turn[N, M, E](node: Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64) -> (Option[N], Result[(), E]):
+def run_turn[N, M, E](node: Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64, parallel: bool) -> (Option[N], Result[(), E]):
     mut slot = node
-    mut context = Context[M, E](identity, heap, Nothing)
+    mut context = Context[M, E](identity, heap, Nothing, Nothing, parallel)
     mut outcome: Result[(), E] = Ok(())
     match &mut slot:
         case Some(current):
@@ -1877,8 +2011,16 @@ def run_spawn[N, M, E](slot: &Option[N], tag: i64, child: Address, capability: C
         case Nothing:
             Ok(Nothing)
 
-def run_drop[N](node: Option[N]) -> ():
+def run_drop[N](node: N) -> ():
     drop(node)
+
+# Instantiate the same transfer and callback bodies the scheduler will use.
+# Private until cross-worker delivery and supervision are qualified.
+def qualify_parallel[N, M, E]() -> ():
+    __actor_parallel_check(run_drop[N], copy_for_actor[M], copy_for_actor[E], run_turn[N, M, E], run_spawn[N, M, E])
+
+def copy_for_actor[T](value: &T) -> Result[T, AllocError]:
+    copy(value)
 
 # Ring callers maintain 0 <= head < size and 0 <= offset <= size.
 # Subtract the tail room before adding: head + offset itself need not fit.

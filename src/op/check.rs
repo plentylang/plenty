@@ -414,7 +414,7 @@ fn step(
                 }
                 stack.push(Ty::I64);
             }
-            crate::threading::ThreadOp::StageAccess(state) => {
+            crate::threading::ThreadOp::StageAccess(state, _) => {
                 if stack.pop()
                     != Some(Ty::Ref(
                         std::sync::Arc::new(crate::sum::option(state.clone())),
@@ -432,10 +432,12 @@ fn step(
                         return Err("invalid __actor_run argument".into());
                     }
                 }
-                if let crate::threading::ThreadOp::Dispatch(_, state, _) = operation
-                    && stack.pop().as_ref() != Some(state)
-                {
-                    return Err("invalid actor dispatch state".into());
+                if let crate::threading::ThreadOp::Dispatch(_, local, stage, _) = operation {
+                    for binding in [stage, local] {
+                        if stack.pop().as_ref() != Some(binding) {
+                            return Err("invalid actor dispatch state".into());
+                        }
+                    }
                 }
                 if stack.pop() != Some(Ty::I64) {
                     return Err("invalid __actor_run heap".into());
@@ -447,8 +449,10 @@ fn step(
                     return Err("invalid forgotten value".into());
                 }
             }
-            crate::threading::ThreadOp::Rows(..)
+            crate::threading::ThreadOp::EndStageAccess
+            | crate::threading::ThreadOp::Rows(..)
             | crate::threading::ThreadOp::AllocatorProvider(_)
+            | crate::threading::ThreadOp::ParallelActor(_)
             | crate::threading::ThreadOp::AllocatorUse => {}
         },
         Op::Try {

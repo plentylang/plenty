@@ -762,7 +762,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_bound"
                 | "__actor_frame_bytes"
                 | "__actor_admit"
-                | "__actor_access"
+                | "__actor_operation"
+                | "__actor_parallel_check"
                 | "__actor_run"
                 | "__actor_forget"
                 | "__report_write"
@@ -2910,7 +2911,8 @@ impl Lower<'_> {
                     | "__actor_bound"
                     | "__actor_frame_bytes"
                     | "__actor_admit"
-                    | "__actor_access"
+                    | "__actor_operation"
+                    | "__actor_parallel_check"
             ) && !self.names.contains_key(name)
                 && !self.sigs.contains_key(name)
             {
@@ -2940,7 +2942,8 @@ impl Lower<'_> {
                         ops.push(Op::Thread(ThreadOp::Admit));
                         Ok(Some(Ty::I64))
                     }
-                    "__actor_access" => self.actor_access(args, &e.at, ops),
+                    "__actor_parallel_check" => self.actor_parallel_check(args, &e.at, ops),
+                    "__actor_operation" => self.actor_operation(args, &e.at, ops),
                     _ => self.actor_run(name, args, &e.at, ops),
                 })
                 .map(Some);

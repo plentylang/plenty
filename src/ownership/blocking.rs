@@ -62,11 +62,13 @@ pub(crate) fn blocks(op: &Op) -> bool {
             ThreadOp::Start(..)
             | ThreadOp::Run(_)
             | ThreadOp::Dispatch(..)
-            | ThreadOp::StageAccess(_)
+            | ThreadOp::StageAccess(..)
+            | ThreadOp::EndStageAccess
             | ThreadOp::Admit
             | ThreadOp::Forget(_)
             | ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)
+            | ThreadOp::ParallelActor(_)
             | ThreadOp::AllocatorUse => false,
         },
         Op::Collection(op) => collection_blocks(op),

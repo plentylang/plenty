@@ -221,14 +221,18 @@ extern "C" fn enter() {
 }
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn plenty_actor_turn(
+pub(super) unsafe extern "C" fn plenty_actor_turn_with_operations(
     heap: i64,
     _storage: *mut u8,
     entry: Entry,
     state: usize,
     tag: usize,
+    stage: usize,
+    stage_tag: usize,
 ) -> i64 {
-    dispatch(state, tag, || unsafe { step(heap, entry) })
+    dispatch(state, tag, stage, stage_tag, || unsafe {
+        step(heap, entry)
+    })
 }
 
 unsafe fn step(heap: i64, entry: Entry) -> i64 {

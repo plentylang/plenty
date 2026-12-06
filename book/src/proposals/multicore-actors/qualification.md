@@ -9,7 +9,7 @@ The [delivery and construction experiments](evidence.md) record the forced sched
 | Milestone | Evidence needed to proceed |
 |---|---|
 | Heap and activation probe | [Exercised on x86-64 GNU/Linux](evidence.md#native-heap-ownership-and-trap-recovery) with two native workers and an ordinary serial stage in one process. Retain the regression and repeat on native AArch64. |
-| Stage control and compiler checks | Split the private `StageState` in `stdlib/std/actor.plenty` into worker-local execution and synchronized shared records. Replace dispatch-bound access to a mutable whole stage with a capability for specific operations. Preserve the existing serial entry points. Check the specialized parallel callback graph and generated transfer operation before spawning any workers. |
+| Stage control and compiler checks | [Private stage control](evidence.md#stage-control-and-compiler-checks) separates worker execution, stage counters and root reservations. The private constructor checks specialized callbacks and transfer types. The two-worker regression exercises these operations on guarded stacks. |
 | Pinned scheduling and supervision | Implement the [publication and retirement protocol](runtime.md#delivery-while-another-handler-runs), worker placement, observation barrier, requests, restart, pause and shutdown. Ship the constructor only after the concurrency, resource and platform checks below pass. |
 | Network and HTTP | Qualify per-worker readiness, including DNS, accept, private socket waits and TLS. Then add explicit parallel HTTP entry points and publish the performance and containment results alongside the [existing HTTP evidence](../../design/stdlib/actor-http-qualification.md). |
 

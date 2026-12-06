@@ -22,7 +22,7 @@ pub(super) fn declare_adapters(
             Op::Thread(ThreadOp::Start(task, _, _) | ThreadOp::Run(task)) => {
                 Some((task.adapter.clone(), (task.clone(), false)))
             }
-            Op::Thread(ThreadOp::Dispatch(task, _, retained)) => {
+            Op::Thread(ThreadOp::Dispatch(task, _, _, retained)) => {
                 Some((task.adapter.clone(), (task.clone(), *retained)))
             }
             _ => None,
@@ -253,8 +253,8 @@ impl Lowerer<'_, '_> {
                 self.write_local(*slot, zero);
             }
             ThreadOp::Run(task) => self.lower_run_in(task, None)?,
-            ThreadOp::Dispatch(task, state, retained) => {
-                self.lower_run_in(task, Some((state, *retained)))?
+            ThreadOp::Dispatch(task, local, stage, retained) => {
+                self.lower_run_in(task, Some((local, stage, *retained)))?
             }
             ThreadOp::Admit => {
                 let (key, _) = self.pop_typed(Ty::I64)?;
@@ -268,7 +268,7 @@ impl Lowerer<'_, '_> {
                 )?;
                 self.stack.push((heap, Ty::I64));
             }
-            ThreadOp::StageAccess(state) => {
+            ThreadOp::StageAccess(state, _) => {
                 let input = Ty::Ref(Arc::new(crate::sum::option(state.clone())), true);
                 self.pop_typed(input)?;
                 let tag = self.stage_tag(state);
@@ -277,10 +277,18 @@ impl Lowerer<'_, '_> {
                 self.stack
                     .push((reference, Ty::Ref(Arc::new(state.clone()), true)));
             }
+            ThreadOp::EndStageAccess => {
+                let op = self.bcx.ins().iconst(PTR_TY, 11); // END_ACCESS
+                let zero = self.bcx.ins().iconst(PTR_TY, 0);
+                self.actor_native("plenty_actor_heap", &[op, zero])?;
+            }
             ThreadOp::Forget(ty) => {
                 self.pop_typed(ty.clone())?;
             }
-            ThreadOp::Rows(..) | ThreadOp::AllocatorProvider(_) | ThreadOp::AllocatorUse => {}
+            ThreadOp::Rows(..)
+            | ThreadOp::AllocatorProvider(_)
+            | ThreadOp::ParallelActor(_)
+            | ThreadOp::AllocatorUse => {}
         }
         Ok(())
     }
@@ -311,25 +319,31 @@ impl Lowerer<'_, '_> {
     /// `plenty_actor_run`, with the actor heap current. On a trap the runtime
     /// returns nonzero and the result slot was never written, so only the
     /// success path reads it.
-    fn lower_run_in(&mut self, task: &Task, scope: Option<(&Ty, bool)>) -> Result<()> {
+    fn lower_run_in(&mut self, task: &Task, scope: Option<(&Ty, &Ty, bool)>) -> Result<()> {
         let split = self
             .stack
             .len()
             .checked_sub(task.inputs.len())
             .ok_or("__actor_run argument underflow")?;
         let arguments: Vec<_> = self.stack.drain(split..).collect();
-        let binding = if let Some((ty, _)) = scope {
-            let Ty::Ref(inner, true) = ty else {
-                return Err("invalid stage loan".into());
+        let binding = if let Some((local, stage, _)) = scope {
+            let mut pop_binding = |ty: &Ty| -> Result<_> {
+                let Ty::Ref(inner, true) = ty else {
+                    return Err("invalid actor operation binding".into());
+                };
+                let (reference, _) = self.pop_typed(ty.clone())?;
+                Ok((
+                    self.bcx.ins().ireduce(PTR_TY, reference),
+                    self.stage_tag(inner),
+                ))
             };
-            let (reference, _) = self.pop_typed(ty.clone())?;
-            let address = self.bcx.ins().ireduce(PTR_TY, reference);
-            Some((address, self.stage_tag(inner)))
+            let stage = pop_binding(stage)?;
+            Some((pop_binding(local)?, stage))
         } else {
             None
         };
         let (heap, _) = self.pop_typed(Ty::I64)?;
-        let retained = scope.is_some_and(|(_, retained)| retained) && RETAINED_STACKS;
+        let retained = scope.is_some_and(|(_, _, retained)| retained) && RETAINED_STACKS;
         let storage;
         let ready = self.bcx.create_block();
         if retained {
@@ -369,13 +383,16 @@ impl Lowerer<'_, '_> {
         let callback = self.module.declare_func_in_func(id, self.bcx.func);
         let callback = self.bcx.ins().func_addr(PTR_TY, callback);
         let status = match binding {
-            Some((address, tag)) => {
+            Some(((address, tag), (other, other_tag))) => {
                 let name = if retained {
-                    "plenty_actor_turn"
+                    "plenty_actor_turn_with_operations"
                 } else {
-                    "plenty_actor_bound"
+                    "plenty_actor_bound_with_operations"
                 };
-                self.actor_native(name, &[heap, storage, callback, address, tag])?
+                self.actor_native(
+                    name,
+                    &[heap, storage, callback, address, tag, other, other_tag],
+                )?
             }
             None => self.actor_native("plenty_actor_run", &[heap, storage, callback])?,
         };

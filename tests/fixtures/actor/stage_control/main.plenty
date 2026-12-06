@@ -1,0 +1,30 @@
+import hooks
+from std.actor import Address, Context, Mail, StageCounter, qualification_pair
+
+pub class Runner:
+    calls: StageCounter
+    saturated: StageCounter
+    foreign: StageCounter
+    expected: Address
+
+    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if ctx.address().key() != self.expected.key():
+            return Err(AllocError.CapacityOverflow)
+        hooks.overlap()
+        for _ in range(4096):
+            if not ctx.increment(self.calls) or not ctx.increment(self.saturated) or ctx.increment(self.foreign):
+                return Err(AllocError.CapacityOverflow)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+def make(calls: StageCounter, saturated: StageCounter, foreign: StageCounter, expected: Address) -> Runner:
+    Runner(calls, saturated, foreign, expected)
+
+def main() -> ():
+    qualification_pair[Runner, i64, AllocError](make)

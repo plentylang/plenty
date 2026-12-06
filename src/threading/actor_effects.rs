@@ -115,6 +115,17 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Reuse implicit execution edges (including temporary cleanup) when
+    /// checking a specialized actor callback for permission to run on a worker.
+    pub(super) fn enqueue_callees(&self, name: &str, queue: &mut Vec<String>) {
+        if let Some(function) = self.functions.get(name) {
+            let summary = function
+                .summary
+                .get_or_init(|| self.summarize(function.body));
+            queue.extend(summary.edges.iter().map(|edge| edge.target.clone()));
+        }
+    }
+
     /// Keep a predecessor for each visited body. Cycles cost one visit and
     /// the first failure has a shortest call chain from this root.
     pub(super) fn failure(&self, root: &str) -> Option<Diagnostic> {

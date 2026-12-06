@@ -1,0 +1,319 @@
+//! Type and operation boundaries of the private pinned actor stage.
+use super::{ThreadOp, walk};
+use crate::hash::HashSet;
+use crate::op::{CompiledFn, Op, Ty};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParallelActor {
+    pub node: Ty,
+    pub message: Ty,
+    pub error: Ty,
+    pub callbacks: [String; 5],
+}
+
+impl ParallelActor {
+    pub(crate) fn check_transfer(&self) -> Result<(), String> {
+        // A node also serves as the parent's shared loan to the child spawn
+        // hook. Unlike copied mail it cannot contain shared text.
+        for (root, ty, node) in [
+            ("node", &self.node, true),
+            ("message", &self.message, false),
+            ("error", &self.error, false),
+        ] {
+            let mut pending = vec![(ty.clone(), root.to_owned())];
+            let mut seen = HashSet::default();
+            while let Some((ty, path)) = pending.pop() {
+                match &ty {
+                    _ if ty.is_numeric() => {}
+                    Ty::Bool | Ty::Unit | Ty::ByteStr => {}
+                    Ty::Class(c)
+                        if node
+                            && c.name.as_ref() == crate::frontend::BYTES_CLASS
+                            && matches!(c.get().fields.as_slice(), [(_, Ty::ByteStorage)]) => {}
+                    Ty::Str if !node => {}
+                    Ty::Callable(_) if node => {} // worker check certifies candidate bodies
+                    Ty::Range(t)
+                    | Ty::Box(t)
+                    | Ty::Array(t, _)
+                    | Ty::List(t)
+                    | Ty::Clist(t)
+                    | Ty::Set(t) => pending.push(((**t).clone(), format!("{path}[]"))),
+                    Ty::Dict(k, v) => {
+                        pending.push(((**k).clone(), format!("{path}.key")));
+                        pending.push(((**v).clone(), format!("{path}.value")));
+                    }
+                    Ty::Class(c) if node || c.get().destructor.is_none() => {
+                        if seen.insert(ty.identity_name()) {
+                            for (name, field) in &c.get().fields {
+                                pending.push((field.clone(), format!("{path}.{name}")));
+                            }
+                        }
+                    }
+                    Ty::Enum(e) => {
+                        if seen.insert(ty.identity_name()) {
+                            for variant in &e.get().variants {
+                                for (index, field) in variant.fields.iter().enumerate() {
+                                    pending.push((
+                                        field.clone(),
+                                        format!("{path}.{}[{index}]", variant.name),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "parallel actor {path}: {ty} has no qualified {} operation",
+                            if node {
+                                "worker handoff"
+                            } else {
+                                "independent copy"
+                            }
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Worker-local stop and the stage counter have qualified implementations.
+/// Other serial operations need the cross-worker mailbox and lifecycle protocol.
+pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
+    let mut error = None;
+    walk(&function.body, &mut |op| match op {
+        Op::Thread(ThreadOp::StageAccess(state, operation))
+            if !matches!((state, operation.as_str()),
+                (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
+                && !matches!((state, operation.as_str()),
+                    (Ty::Class(c), "increment") if c.name.as_ref() == "std.actor.AtomicCounters") =>
+        {
+            error = Some(format!(
+                "actor operation `{operation}` does not yet support parallel workers"
+            ));
+        }
+        Op::Thread(
+            ThreadOp::Run(_)
+            | ThreadOp::Dispatch(..)
+            | ThreadOp::Admit
+            | ThreadOp::Forget(_)
+            | ThreadOp::ParallelActor(_),
+        ) => {
+            error =
+                Some("nested actor scheduling is unavailable in a parallel callback".to_owned());
+        }
+        _ => {}
+    });
+    error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, process::Command};
+
+    fn program(
+        decls: &str,
+        field: &str,
+        mail: &str,
+        started: &str,
+        receive: &str,
+        hook: &str,
+    ) -> String {
+        format!(
+            r#"import native
+import std.bytes
+from std.actor import Address, Context, Mail, qualification_only, stage
+{decls}
+pub class Node:
+    state: {field}
+    pub def started(self: &mut Node, ctx: &mut Context[{mail}, AllocError]) -> Result[(), AllocError]:
+        {started}
+        Ok(())
+    pub def receive(self: &mut Node, message: Mail[{mail}, AllocError], ctx: &mut Context[{mail}, AllocError]) -> Result[(), AllocError]:
+        {receive}
+        Ok(())
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[{mail}, AllocError]) -> Result[Option[Node], AllocError]:
+        {hook}
+        Ok(Nothing)
+def main() -> ():
+    qualification_only[Node, {mail}, AllocError]()
+"#
+        )
+    }
+
+    #[test]
+    fn parallel_actor_certifies_only_the_selected_instantiation() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.plenty");
+        std::fs::write(
+            dir.path().join("native.plentyi"),
+            r#"pub extern def read() -> i32 = "getpid"
+"#,
+        )
+        .unwrap();
+        let check = |source: &str| {
+            std::fs::write(&main, source).unwrap();
+            crate::check_file(&main, None).map_err(|e| e.to_string())
+        };
+        let valid = program(
+            "pub class Payload:\n    words: list[str]\n    body: list[u8]",
+            "i64",
+            "Payload",
+            "ctx.stop()",
+            "pass",
+            "pass",
+        );
+        check(&valid).unwrap();
+        check(&program(
+            "",
+            "std.bytes.Bytes",
+            "i64",
+            "pass",
+            "pass",
+            "pass",
+        ))
+        .unwrap();
+        let buffer_mail = valid.replace("body: list[u8]", "body: std.bytes.Bytes");
+        let diagnostic = check(&buffer_mail).unwrap_err();
+        assert!(diagnostic.contains("message.body"), "{diagnostic}");
+        let serial = program("", "i64", "i64", "drop(native.read())", "pass", "pass");
+        let serial_node = serial
+            [serial.find("pub class Node:").unwrap()..serial.find("def main()").unwrap()]
+            .replace("Node", "SerialNode");
+        let mixed = valid.replace("def main() -> ():", &format!("{serial_node}def main() -> ():\n    drop(stage[SerialNode, i64, AllocError](1, 1, 1))"));
+        check(&mixed).unwrap();
+
+        let error_alias = program(
+            "pub class ActorFailure:\n    alias: Shared[i64]",
+            "i64",
+            "i64",
+            "pass",
+            "pass",
+            "pass",
+        )
+        .replace("AllocError", "ActorFailure");
+        let diagnostic = check(&error_alias).unwrap_err();
+        assert!(diagnostic.contains("error.alias"), "{diagnostic}");
+        for (src, needed) in [
+            (
+                program("", "File", "i64", "pass", "pass", "pass"),
+                vec!["node.state", "File"],
+            ),
+            (
+                program(
+                    "pub class Payload:\n    alias: Shared[i64]",
+                    "i64",
+                    "Payload",
+                    "pass",
+                    "pass",
+                    "pass",
+                ),
+                vec!["message.alias", "Shared"],
+            ),
+            (
+                program(
+                    "def helper() -> ():\n    drop(native.read())",
+                    "i64",
+                    "i64",
+                    "pass",
+                    "helper()",
+                    "pass",
+                ),
+                vec!["Node.receive", "helper", "getpid"],
+            ),
+            (
+                program("", "i64", "i64", "pass", "pass", "drop(native.read())"),
+                vec!["Node.spawn", "getpid"],
+            ),
+            (
+                program(
+                    "class Guard:\n    value: i64\n    def __del__(self) -> ():\n        drop(native.read())",
+                    "i64",
+                    "i64",
+                    "drop(Guard(1))",
+                    "pass",
+                    "pass",
+                ),
+                vec!["Node.started", "getpid"],
+            ),
+            (
+                program(
+                    "def invoke(f: Callable[[], i32]) -> ():\n    drop(f())\ndef indirect() -> i32:\n    native.read()",
+                    "i64",
+                    "i64",
+                    "invoke(indirect)",
+                    "pass",
+                    "pass",
+                ),
+                vec!["indirect", "getpid"],
+            ),
+            (
+                program(
+                    "",
+                    "i64",
+                    "i64",
+                    "drop(ctx.send(ctx.address(), 1))",
+                    "pass",
+                    "pass",
+                ),
+                vec!["send", "parallel workers"],
+            ),
+        ] {
+            let error = check(&src).unwrap_err();
+            for text in needed {
+                assert!(error.contains(text), "{text}: {error}");
+            }
+            let serial = src
+                .replace("qualification_only[Node,", "drop(stage[Node,")
+                .replace(", AllocError]()\n", ", AllocError](1, 1, 1))\n");
+            check(&serial).unwrap();
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn parallel_actor_counters_across_pinned_callbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actor/stage_control");
+        let object = dir.path().join("threads.o");
+        assert!(
+            Command::new("cc")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-c"])
+                .arg(fixture.join("threads.c"))
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for optimize in [false, true] {
+            let exe = dir.path().join("actors");
+            crate::compile_file_to_executable_with_options(
+                &fixture.join("main.plenty"),
+                &exe,
+                None,
+                &crate::CompileOptions {
+                    optimize,
+                    link_args: vec![
+                        object.as_os_str().into(),
+                        "-Wl,--wrap=pthread_create".into(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let output = Command::new(&exe).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n"
+            );
+        }
+    }
+}

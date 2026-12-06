@@ -1,0 +1,84 @@
+
+# Appended only in compiler unit tests. The production API does not expose
+# prototype stages. The test driver runs a root's started turn to completion.
+pub def qualification_only[N, M, E]() -> ():
+    qualify_parallel[N, M, E]()
+
+def drop_worker_result[N, E](node: Option[N], result: Result[(), E]) -> bool:
+    drop(node)
+    result.is_ok()
+
+class PendingRoot[N]:
+    node: Option[N]
+
+def qualification_run[N, M, E](lease: RootReservation[N, M, E], counters: AtomicCounters, node: N, worker: i64) -> i64:
+    ready = selector(1).unwrap()
+    fd = __ready_number(ready.descriptor()).unwrap()
+    size = __actor_frame_bytes(run_turn[N, M, E])
+    heap = __actor_admit(65536, size, 256, fd, 0)
+    if heap < 0:
+        return -1
+    if not lease.publish(worker):
+        __actor_heap(op_discard, heap)
+        return -2
+    mut local = WorkerOperations(StageCounters(0, [].unwrap()), False)
+    mut shared = counters
+    mut pending = PendingRoot[N](Some(node))
+    mut resumes = 0
+    while True:
+        mail: Option[Mail[M, E]] = Nothing
+        outcome = __actor_turn(heap, run_turn, &mut local, &mut shared, replace(pending.node, Nothing), mail, lease.place.actor, heap, True)
+        if __actor_heap(op_parked, heap) == 1:
+            resumes = resumes.wrapping_add(1)
+            continue
+        mut ok = False
+        match outcome:
+            case Ok((returned, result)):
+                ok = __actor_run(heap, drop_worker_result, returned, result).unwrap()
+            case Err(_):
+                pass
+        __actor_heap(op_discard, heap)
+        if ok and local.stopping and resumes > 0:
+            return 1
+        return 0
+
+# Exercise failures without relying on OS scheduling or billions of reuses.
+def directory_transitions() -> bool:
+    directory = ActorDirectory([DirectorySlot(u32.MAX, -1, False), DirectorySlot(0u32, -1, False), DirectorySlot(0u32, -1, False)].unwrap(), [2, 1, 0].unwrap(), 3, [0, 0].unwrap(), 0)
+    mut slots = directory
+    a = slots.reserve().unwrap()
+    b = slots.reserve().unwrap()
+    c = slots.reserve().unwrap()
+    if a.worker != 0 or b.worker != 1 or c.worker != 0 or slots.reserve().is_some():
+        return False
+    if slots.publish(a, 1) or not slots.publish(a, 0) or slots.publish(a, 0):
+        return False
+    if not slots.retire(a) or slots.retire(a) or slots.reserve().is_some():
+        return False
+    if not slots.retire(b):
+        return False
+    d = slots.reserve().unwrap()
+    d.worker == 1 and not slots.publish(b, 1) and not slots.retire(b) and slots.publish(d, 1)
+
+pub def qualification_pair[N, M, E](make: Callable[[StageCounter, StageCounter, StageCounter, Address], N]) -> ():
+    if not supported() or not directory_transitions():
+        return
+    mut control = parallel_control[N, M, E](2, 2).unwrap()
+    mut other = parallel_control[N, M, E](0, 1).unwrap()
+    foreign = other.counters.add(0u64).unwrap()
+    calls = control.counters.add(0u64).unwrap()
+    saturated = control.counters.add(18446744073709551614u64).unwrap()
+    for round in range(2):
+        a = control.reserve().unwrap()
+        b = control.reserve().unwrap()
+        if control.reserve().is_ok():
+            return
+        left = a.place.actor
+        right = b.place.actor
+        if left.key() == right.key() or left.key() >> 32u64 != u64(round) or right.key() >> 32u64 != u64(round):
+            return
+        ops_a = control.worker_counters().unwrap()
+        ops_b = control.worker_counters().unwrap()
+        with spawn(qualification_run, a, ops_a, make(calls, saturated, foreign, left), 0).unwrap() as first, spawn(qualification_run, b, ops_b, make(calls, saturated, foreign, right), 1).unwrap() as second:
+            print(first.join(), second.join()).unwrap()
+        print(control.counters.read(calls).unwrap(), control.counters.read(saturated).unwrap(), other.counters.read(foreign).unwrap(), heaps_live()).unwrap()

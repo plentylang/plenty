@@ -1,9 +1,11 @@
 //! Closed-world worker eligibility and the compiler-owned scoped task contract.
 pub(crate) mod actor_effects;
+mod parallel_actor;
 use crate::foreign::Threads;
 use crate::hash::{HashMap, HashSet};
 use crate::op::{CompiledFn, Op, Ty};
 use crate::worker_check::{CheckBoundary, WorkerCheckInput};
+pub use parallel_actor::ParallelActor;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -67,9 +69,12 @@ pub enum ThreadOp {
     Run(Arc<Task>),
     /// Lend the stage state only until this dispatch returns. A retained
     /// turn moves owned arguments into stable activation storage.
-    Dispatch(Arc<Task>, Ty, bool),
+    Dispatch(Arc<Task>, Ty, Ty, bool),
     /// Acquire the stage for one synchronous std.actor context operation.
-    StageAccess(Ty),
+    StageAccess(Ty, String),
+    /// Compile-time roots for the private parallel stage. Emits no machine code.
+    ParallelActor(Arc<ParallelActor>),
+    EndStageAccess,
     /// Reserve an actor heap together with its concrete callback storage.
     Admit,
     /// std.actor: pop an owned value without releasing it; its actor heap is
@@ -198,13 +203,25 @@ fn check_with_exports(
             Op::Thread(
                 ThreadOp::Run(_)
                     | ThreadOp::Dispatch(..)
-                    | ThreadOp::StageAccess(_)
+                    | ThreadOp::StageAccess(..)
+                    | ThreadOp::ParallelActor(_)
                     | ThreadOp::Admit
                     | ThreadOp::Forget(_)
             ) | Op::Collection(crate::collection::CollectionOp::ActorHeap)
         );
         if let Op::Thread(ThreadOp::Run(task) | ThreadOp::Dispatch(task, ..)) = op {
             actor_callbacks.push(task.worker.as_str());
+        }
+        if let Op::Thread(ThreadOp::ParallelActor(actor)) = op {
+            for callback in &actor.callbacks {
+                actor_callbacks.push(callback.as_str());
+                roots.push(("parallel actor", vec![callback.clone()], vec![]));
+            }
+            roots.push((
+                "parallel actor node",
+                vec![],
+                moved(vec![actor.node.clone()]),
+            ));
         }
         if let Op::DefineFn(name, function) = op {
             definitions.push((name.as_str(), function.as_ref()));
@@ -267,8 +284,8 @@ fn check_with_exports(
     if retained_allocator && actor {
         return Err("retained allocator use cannot be combined with actor execution, abandonment or heap operations in the same program; initial allocator integration excludes actor interoperability".into());
     }
-    if !actor_callbacks.is_empty() {
-        let graph = actor_effects::Graph::new(ops);
+    let actor_graph = (!actor_callbacks.is_empty()).then(|| actor_effects::Graph::new(ops));
+    if let Some(graph) = &actor_graph {
         actor_callbacks.sort_unstable();
         actor_callbacks.dedup();
         for root in actor_callbacks {
@@ -349,7 +366,7 @@ fn check_with_exports(
                 }
             }
             let Some(name) = queue.pop() else { break };
-            if !checked.insert((host_context, name.clone())) {
+            if !checked.insert((host_context, kind == "parallel actor", name.clone())) {
                 continue;
             }
             let function = functions
@@ -357,6 +374,19 @@ fn check_with_exports(
                 .ok_or_else(|| format!("{origin}: unavailable function `{name}`"))?;
             let queued = queue.len();
             let mut local = Vec::new();
+            if kind == "parallel actor" {
+                actor_graph
+                    .as_ref()
+                    .unwrap()
+                    .enqueue_callees(&name, &mut queue);
+                parallel_actor::check_operations(function).map_err(|why| {
+                    format!(
+                        "{origin} reaches {}{}: {why}",
+                        describe(&name, &functions),
+                        path(&name, &callers, &functions, &root)
+                    )
+                })?;
+            }
             let inspected = inspect_context(function, &mut local, &mut queue, host_context);
             types.extend(local.into_iter().map(|ty| (ty, Reach::Local)));
             inspected.map_err(|reason| {
@@ -1000,6 +1030,11 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
             require(&task.worker);
             if let Some(closure) = &task.closure {
                 require(&closure.name);
+            }
+        }
+        Op::Thread(ThreadOp::ParallelActor(actor)) => {
+            for callback in &actor.callbacks {
+                require(callback);
             }
         }
         Op::Thread(ThreadOp::AllocatorProvider(provider)) => {

@@ -515,17 +515,23 @@ impl Lower<'_> {
         if self.names.contains_key(function) {
             return Err(worker.at.error("__actor_run requires a named function"));
         }
+        let retained = operation == "__actor_turn";
         let (state, args) = if operation == "__actor_run" {
             (None, args)
         } else {
-            let Some((state, args)) = args.split_first() else {
-                return Err(at.error("actor dispatch requires exclusive stage state"));
+            let mut bind = |arg: &Expr| -> Result<Ty> {
+                let state = self.value(arg, ops)?;
+                if !matches!(state, Ty::Ref(_, true)) {
+                    return Err(arg
+                        .at
+                        .error("actor dispatch requires exclusive operation state"));
+                }
+                Ok(state)
             };
-            let state = self.value(state, ops)?;
-            if !matches!(state, Ty::Ref(_, true)) {
-                return Err(at.error("actor dispatch requires exclusive stage state"));
-            }
-            (Some(state), args)
+            let [local, stage, args @ ..] = args else {
+                return Err(at.error("actor dispatch requires worker and stage operations"));
+            };
+            (Some((bind(local)?, bind(stage)?)), args)
         };
         let begin = ops.len();
         let output = self
@@ -543,7 +549,7 @@ impl Lower<'_> {
             .iter()
             .map(|(_, t)| t.clone())
             .collect();
-        if operation == "__actor_turn" && inputs.iter().any(|ty| !ty.heap_storable()) {
+        if retained && inputs.iter().any(|ty| !ty.heap_storable()) {
             return Err(at.error("retained actor turn arguments must be owned"));
         }
         // A shared borrow is the parent's node lent to a spawn hook, which
@@ -577,7 +583,7 @@ impl Lower<'_> {
         // Loan uses that followed the call now follow the run.
         let trailing: Vec<_> = ops.drain(index..).collect();
         ops.push(Op::Thread(match state {
-            Some(state) => ThreadOp::Dispatch(task.clone(), state, operation == "__actor_turn"),
+            Some((local, stage)) => ThreadOp::Dispatch(task.clone(), local, stage, retained),
             None => ThreadOp::Run(task.clone()),
         }));
         ops.extend(trailing);
@@ -602,25 +608,116 @@ impl Lower<'_> {
         Ok(Some(Ty::I64))
     }
 
-    pub(super) fn actor_access(
+    pub(super) fn actor_parallel_check(
         &mut self,
         args: &[Expr],
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        let [witness] = args else {
-            return Err(at.error("expected a stage state witness"));
+        let [drop_node, copy_mail, copy_error, turn, spawn] = args else {
+            return Err(at.error(
+                "expected node cleanup, message and error copies, turn and spawn callbacks",
+            ));
         };
-        let ty = self.value(witness, ops)?;
-        if let Ty::Ref(inner, true) = &ty
-            && let Ty::Enum(option) = &**inner
-            && option.is_option()
+        let mut callback = |expr: &Expr| -> Result<(String, Arc<crate::op::CallableSig>)> {
+            let mut selected = Vec::new();
+            self.value(expr, &mut selected)?;
+            match selected.last() {
+                Some(Op::FunctionAddress(name, sig)) => Ok((name.clone(), sig.clone())),
+                _ => Err(expr
+                    .at
+                    .error("parallel actor qualification requires a named function")),
+            }
+        };
+        let (cleanup, owner) = callback(drop_node)?;
+        let (mail_copy, mail) = callback(copy_mail)?;
+        let (error_copy, error) = callback(copy_error)?;
+        let ([node], [Ty::Ref(message, false)], [Ty::Ref(failure, false)]) =
+            (&owner.inputs[..], &mail.inputs[..], &error.inputs[..])
+        else {
+            return Err(at.error("invalid parallel actor transfer signatures"));
+        };
+        let callbacks = [
+            cleanup,
+            mail_copy,
+            error_copy,
+            callback(turn)?.0,
+            callback(spawn)?.0,
+        ];
+        let proof = crate::threading::ParallelActor {
+            node: node.clone(),
+            message: (**message).clone(),
+            error: (**failure).clone(),
+            callbacks,
+        };
+        // Name the offending field before compiling a generated copy body that
+        // might otherwise fail with a generic non-copyable resource error.
+        proof.check_transfer().map_err(|why| at.error(why))?;
+        ops.push(Op::Thread(ThreadOp::ParallelActor(Arc::new(proof))));
+        Ok(None)
+    }
+
+    /// Lend the dispatch binding only for a named, synchronous operation.
+    /// Its arguments are already evaluated parameters of the Context method.
+    pub(super) fn actor_operation(
+        &mut self,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let [witness, method, params @ ..] = args else {
+            return Err(at.error("expected a stage witness and operation name"));
+        };
+        let Expression::Text(method) = &method.kind else {
+            return Err(at.error("expected a literal actor operation name"));
+        };
+        if !params
+            .iter()
+            .all(|arg| matches!(&arg.kind, Expression::Name(name) if self.names.contains_key(name)))
         {
-            let state = option.get().variants[1].fields[0].clone();
-            ops.push(Op::Thread(ThreadOp::StageAccess(state.clone())));
-            return Ok(Some(Ty::Ref(Arc::new(state), true)));
+            return Err(at.error("actor operation arguments must be local bindings"));
         }
-        Err(at.error("expected a mutable optional stage state witness"))
+        let ty = self.value(witness, ops)?;
+        let origin = self.reference_origin(witness, ops)?;
+        let Ty::Ref(inner, true) = ty else {
+            return Err(at.error("expected a mutable optional stage state witness"));
+        };
+        let Ty::Enum(option) = &*inner else {
+            return Err(at.error("expected a mutable optional stage state witness"));
+        };
+        if !option.is_option() {
+            return Err(at.error("expected a mutable optional stage state witness"));
+        }
+        let state = option.get().variants[1].fields[0].clone();
+        ops.push(Op::Thread(ThreadOp::StageAccess(
+            state.clone(),
+            method.clone(),
+        )));
+        let reference = Ty::Ref(Arc::new(state), true);
+        let slot = self.slot(reference.clone(), at)?;
+        self.bind_reference(slot, origin, false, ops);
+        let name = format!("<actor operation {slot}>");
+        ops.push(Op::StoreLocal(slot));
+        self.names.insert(
+            name.clone(),
+            Local {
+                slot,
+                ty: reference,
+                mutable: false,
+            },
+        );
+        let receiver = Expr {
+            at: at.clone(),
+            kind: Expression::Name(name.clone()),
+        };
+        let output = self.method(&receiver, method, params, ops);
+        self.names.remove(&name);
+        let output = output?;
+        if output.as_ref().is_some_and(|ty| !ty.heap_storable()) {
+            return Err(at.error("actor operations may return only owned results"));
+        }
+        ops.extend([Op::DropLocal(slot), Op::Thread(ThreadOp::EndStageAccess)]);
+        Ok(output)
     }
 
     pub(super) fn actor_forget(

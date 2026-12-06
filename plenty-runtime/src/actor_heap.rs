@@ -1677,18 +1677,28 @@ type ActorEntry = unsafe extern "C" fn(*mut u8) -> *mut u8;
 struct StageLoan {
     state: usize,
     tag: usize,
+    stage: usize,
+    stage_tag: usize,
     borrowed: bool,
 }
 thread_local! {
-    static STAGE: std::cell::Cell<StageLoan> = const { std::cell::Cell::new(StageLoan { state: 0, tag: 0, borrowed: false }) };
+    static STAGE: std::cell::Cell<StageLoan> = const { std::cell::Cell::new(StageLoan { state: 0, tag: 0, stage: 0, stage_tag: 0, borrowed: false }) };
     static NATIVE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn dispatch(state: usize, tag: usize, body: impl FnOnce() -> i64) -> i64 {
+fn dispatch(
+    state: usize,
+    tag: usize,
+    stage: usize,
+    stage_tag: usize,
+    body: impl FnOnce() -> i64,
+) -> i64 {
     let old = STAGE.with(|slot| {
         slot.replace(StageLoan {
             state,
             tag,
+            stage,
+            stage_tag,
             borrowed: false,
         })
     });
@@ -1703,12 +1713,19 @@ fn dispatch(state: usize, tag: usize, body: impl FnOnce() -> i64) -> i64 {
 pub extern "C" fn plenty_actor_access(tag: usize) -> usize {
     STAGE.with(|slot| {
         let mut loan = slot.get();
-        if loan.tag != tag || loan.state == 0 || loan.borrowed {
+        let binding = if tag == loan.tag {
+            loan.state
+        } else if tag == loan.stage_tag {
+            loan.stage
+        } else {
+            0
+        };
+        if binding == 0 || loan.borrowed {
             crate::fail("invalid or reentrant actor context operation");
         }
         loan.borrowed = true;
         slot.set(loan);
-        loan.state
+        binding
     })
 }
 
@@ -1725,17 +1742,20 @@ pub extern "C" fn plenty_actor_native_leave() {
 /// Lend the stage only during this synchronous hook.
 ///
 /// # Safety
-/// The type tag identifies the borrowed stage state. The compiler's adapter
+/// Each nonzero binding points to exclusively borrowed state identified by its
+/// matching type tag for the duration of this dispatch. The compiler's adapter
 /// and storage share a layout and remain live until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn plenty_actor_bound(
+pub unsafe extern "C" fn plenty_actor_bound_with_operations(
     heap: i64,
     storage: *mut u8,
     entry: ActorEntry,
     state: usize,
     tag: usize,
+    stage: usize,
+    stage_tag: usize,
 ) -> i64 {
-    dispatch(state, tag, || unsafe {
+    dispatch(state, tag, stage, stage_tag, || unsafe {
         native::plenty_actor_run(heap, storage, entry)
     })
 }
