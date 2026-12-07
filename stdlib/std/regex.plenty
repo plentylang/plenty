@@ -5,7 +5,7 @@
 # are bounded by `Limits`. See book/src/design/stdlib/regex.md.
 # Syntax, semantics and the prefilter/fallback strategy follow the Rust regex
 # project (https://docs.rs/regex/1.12.3/regex/). Native byte substring search
-# uses memchr 2.8.0 (https://docs.rs/memchr/2.8.0/), MIT OR Unlicense; parsing,
+# uses memchr 2.8.4 (https://docs.rs/memchr/2.8.4/), MIT OR Unlicense; parsing,
 # extraction, matching policy and limits remain Plenty.
 import std.bytes
 from std.bytes import Bytes, BytesError

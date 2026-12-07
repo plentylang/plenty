@@ -416,12 +416,12 @@ x86-64 ELF files), so building the compiler needs no network:
 
 | Crate | Version | Licence |
 |---|---|---|
-| `rustls` | 0.23.46 | Apache-2.0, ISC, or MIT |
-| `rustls-webpki` | 0.103.15 | ISC |
-| `rustls-pki-types` | 1.15.1 | MIT or Apache-2.0 |
+| `rustls` | 0.23.48 | Apache-2.0, ISC, or MIT |
+| `rustls-webpki` | 0.103.17 | ISC |
+| `rustls-pki-types` | 1.16.0 | MIT or Apache-2.0 |
 | `ring` | 0.17.14 | Apache-2.0 and ISC, with OpenSSL and BoringSSL notices |
-| `untrusted`, `zeroize`, `once_cell` | 0.9.0, 1.9.1, 1.21.4 | ISC; MIT or Apache-2.0; MIT or Apache-2.0 |
-| `getrandom`, `libc` | 0.2.17, 0.2.186 | MIT or Apache-2.0 |
+| `untrusted`, `zeroize`, `once_cell` | 0.9.0, 1.9.2, 1.21.4 | ISC; MIT or Apache-2.0; MIT or Apache-2.0 |
+| `getrandom`, `libc` | 0.2.17, 0.2.191 | MIT or Apache-2.0 |
 
 <!-- contributors-only -->
 ring's C and assembly sources are compiled by `build.rs` with the system C
@@ -462,7 +462,7 @@ certificates and application protocols.
 
 - Windows trust anchor discovery uses the operating system’s [Crypt32 certificate stores](https://learn.microsoft.com/en-us/windows/win32/seccrypto/system-store-locations).
 
-- Wraps [rustls](https://github.com/rustls/rustls) 0.23.46 with the [ring](https://github.com/briansmith/ring) 0.17.14 crypto provider and [rustls-webpki](https://github.com/rustls/webpki) 0.103.15, vendored in the runtime; see [Supply](#supply) for licences.
+- Wraps [rustls](https://github.com/rustls/rustls) 0.23.48 with the [ring](https://github.com/briansmith/ring) 0.17.14 crypto provider and [rustls-webpki](https://github.com/rustls/webpki) 0.103.17, vendored in the runtime; see [Supply](#supply) for licences.
 - The CA bundle paths are drawn from the Linux list in Go's [`crypto/x509`](https://go.dev/src/crypto/x509/root_linux.go).
 
-- Uses [zeroize](https://github.com/RustCrypto/utils/tree/master/zeroize) 1.9.1 (MIT or Apache-2.0) to clear retained encoded private keys on normal destruction.
+- Uses [zeroize](https://github.com/RustCrypto/utils/tree/master/zeroize) 1.9.2 (MIT or Apache-2.0) to clear retained encoded private keys on normal destruction.

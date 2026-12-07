@@ -367,6 +367,10 @@ impl Plan {
     }
 
     fn settings(&self) -> Result<Settings, i64> {
+        #[allow(
+            deprecated,
+            reason = "Plenty uses rustls's ring provider, which does not offer post-quantum key exchange"
+        )]
         let mut provider = rustls::crypto::ring::default_provider();
         if !self.suites.is_empty() {
             provider.cipher_suites = self.suites.clone();

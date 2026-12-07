@@ -37,7 +37,7 @@ type Vendored = (
 );
 const VENDORED: &[Vendored] = &[
     (
-        "memchr-2.8.0",
+        "memchr-2.8.4",
         "memchr",
         "2021",
         &["std", "alloc"],
@@ -45,7 +45,7 @@ const VENDORED: &[Vendored] = &[
         &[],
     ),
     ("siphasher-1.0.4", "siphasher", "2018", &[], &[], &[]),
-    ("cfg-if-1.0.4", "cfg_if", "2018", &[], &[], &[]),
+    ("cfg-if-1.0.5", "cfg_if", "2018", &[], &[], &[]),
     (
         "typenum-1.20.1",
         "typenum",
@@ -55,7 +55,7 @@ const VENDORED: &[Vendored] = &[
         &[],
     ),
     ("cmov-0.5.4", "cmov", "2024", &[], &[], &[]),
-    ("ctutils-0.4.7", "ctutils", "2024", &[], &[], &["cmov"]),
+    ("ctutils-0.4.9", "ctutils", "2024", &[], &[], &["cmov"]),
     (
         "hybrid-array-0.4.15",
         "hybrid_array",
@@ -73,7 +73,7 @@ const VENDORED: &[Vendored] = &[
         &["hybrid_array"],
     ),
     (
-        "block-buffer-0.12.1",
+        "block-buffer-0.12.2",
         "block_buffer",
         "2024",
         &[],
@@ -89,7 +89,7 @@ const VENDORED: &[Vendored] = &[
         &[],
         &["common=crypto_common", "block_buffer", "ctutils"],
     ),
-    ("libc-0.2.186", "libc", "2021", &["std"], &[], &[]),
+    ("libc-0.2.191", "libc", "2021", &["std"], &[], &[]),
     (
         "cpufeatures-0.3.1",
         "cpufeatures",
@@ -99,7 +99,7 @@ const VENDORED: &[Vendored] = &[
         &["libc"],
     ),
     (
-        "sha2-0.11.1",
+        "sha2-0.11.3",
         "sha2",
         "2024",
         &[],
@@ -115,17 +115,17 @@ const VENDORED: &[Vendored] = &[
         &["cfg_if", "digest", "cpufeatures"],
     ),
     ("hmac-0.13.0", "hmac", "2024", &[], &[], &["digest"]),
-    ("arrayvec-0.7.8", "arrayvec", "2018", &[], &[], &[]),
+    ("arrayvec-0.7.9", "arrayvec", "2018", &[], &[], &[]),
     (
-        "constant_time_eq-0.4.2",
+        "constant_time_eq-0.6.2",
         "constant_time_eq",
-        "2024",
+        "2021",
         &[],
-        &[],
+        &["inline_asm_is_stable"],
         &[],
     ),
     (
-        "blake3-1.8.7",
+        "blake3-1.8.9",
         "blake3",
         "2024",
         &["pure"],
@@ -135,7 +135,7 @@ const VENDORED: &[Vendored] = &[
         &["arrayvec", "cfg_if", "constant_time_eq", "cpufeatures"],
     ),
     (
-        "zlib-rs-0.6.8",
+        "zlib-rs-0.6.9",
         "zlib_rs",
         "2021",
         // Cargo's `std` feature implies `rust-allocator`.
@@ -152,7 +152,7 @@ const VENDORED: &[Vendored] = &[
         &["cfg_if", "libc"],
     ),
     ("untrusted-0.9.0", "untrusted", "2018", &[], &[], &[]),
-    ("zeroize-1.9.1", "zeroize", "2024", &["alloc"], &[], &[]),
+    ("zeroize-1.9.2", "zeroize", "2024", &["alloc"], &[], &[]),
     (
         "once_cell-1.21.4",
         "once_cell",
@@ -170,7 +170,7 @@ const VENDORED: &[Vendored] = &[
         &["cfg_if", "getrandom", "untrusted", "libc"],
     ),
     (
-        "rustls-pki-types-1.15.1",
+        "rustls-pki-types-1.16.0",
         "rustls_pki_types",
         "2021",
         &["alloc", "default", "std"],
@@ -178,7 +178,7 @@ const VENDORED: &[Vendored] = &[
         &["zeroize"],
     ),
     (
-        "rustls-webpki-0.103.15",
+        "rustls-webpki-0.103.17",
         "webpki",
         "2021",
         &["alloc", "ring", "std"],
@@ -186,7 +186,7 @@ const VENDORED: &[Vendored] = &[
         &["pki_types=rustls_pki_types", "ring", "untrusted"],
     ),
     (
-        "rustls-0.23.46",
+        "rustls-0.23.48",
         "rustls",
         "2021",
         &["ring", "std", "tls12"],
@@ -523,6 +523,7 @@ fn compute_vendor_key() -> std::io::Result<String> {
 }
 
 fn compile_vendored(out: &Path, dir: &Path) {
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     for (path, name, edition, features, cfgs, externs) in VENDORED {
         let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap());
         rustc
@@ -540,10 +541,14 @@ fn compile_vendored(out: &Path, dir: &Path) {
         for feature in *features {
             rustc.args(["--cfg", &format!("feature=\"{feature}\"")]);
         }
-        for cfg in *cfgs {
-            if *name != "blake3" || std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86_64" {
-                rustc.args(["--cfg", cfg]);
-            }
+        let cfgs = match *name {
+            "blake3" if target_arch != "x86_64" => &[],
+            // Match upstream's inline assembly configuration on Plenty's supported architectures.
+            "constant_time_eq" if !matches!(target_arch.as_str(), "x86_64" | "aarch64") => &[],
+            _ => *cfgs,
+        };
+        for cfg in cfgs {
+            rustc.args(["--cfg", cfg]);
         }
         for name in *externs {
             rustc.arg(extern_arg(dir, name));

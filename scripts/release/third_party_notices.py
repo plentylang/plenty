@@ -46,9 +46,9 @@ COMPONENTS = {
 }
 # RustCrypto hybrid-array, ctutils and cmov are covered by Cargo metadata,
 # including their unmodified vendored copies used by SHA and HMAC.
-# memchr 2.8.0 is covered by Cargo metadata, including its unmodified
+# memchr 2.8.4 is covered by Cargo metadata, including its unmodified
 # vendored copy used for allocation-free regex and reverse byte substring searching.
-# BLAKE3 1.8.7 and its arrayvec, constant_time_eq and cpufeatures dependencies
+# BLAKE3 1.8.9 and its arrayvec, constant_time_eq and cpufeatures dependencies
 # are covered by Cargo metadata, including their unmodified vendored copies.
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE")
 REPO = Path(__file__).resolve().parents[2]

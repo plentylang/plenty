@@ -1,7 +1,7 @@
 # Contiguous native byte storage; invalid positions trap. Views hold owner loans.
 # Binary methods model Python bytes operations:
 # https://docs.python.org/3/library/stdtypes.html#bytes-and-bytearray-operations
-# Reverse search uses already-shipped memchr 2.8.0 (MIT OR Unlicense):
+# Reverse search uses already-shipped memchr 2.8.4 (MIT OR Unlicense):
 # its constant-space linear algorithm avoids quadratic searches.
 
 @copy

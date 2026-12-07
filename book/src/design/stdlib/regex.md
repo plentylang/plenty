@@ -316,4 +316,4 @@ the crate.
 - Syntax, match semantics and the prefilter/fallback strategy follow the Rust [`regex`](https://docs.rs/regex/1.12.3/regex/) crate 1.12.3.
 - Matching uses Rob Pike's virtual machine, as described by Russ Cox in ["Regular Expression Matching: the Virtual Machine Approach"](https://swtch.com/~rsc/regexp/regexp2.html) (2009).
 
-- Native byte substring search uses [`memchr`](https://docs.rs/memchr/2.8.0/) 2.8.0 (MIT OR Unlicense), including its SIMD implementations and portable fallbacks.
+- Native byte substring search uses [`memchr`](https://docs.rs/memchr/2.8.4/) 2.8.4 (MIT OR Unlicense), including its SIMD implementations and portable fallbacks.

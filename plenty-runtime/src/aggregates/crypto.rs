@@ -47,7 +47,7 @@ unsafe extern "C" fn destroy_blake3(pointer: *mut Header) {
 }
 
 unsafe fn scrub_blake3(slot: *mut Option<blake3::Hasher>) {
-    // SAFETY: the slot is exclusively writable. blake3 1.8.7's Hasher owns
+    // SAFETY: the slot is exclusively writable. blake3 1.8.9's Hasher owns
     // only inline values, including an ArrayVec of bytes, and no resources
     // requiring destruction. Volatile writes erase the entire stored state;
     // they cannot erase copies the upstream implementation made on the stack.
