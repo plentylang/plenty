@@ -1,4 +1,4 @@
-from std.actor import Address, Context, Mail, StageCounter, qualification_controller
+from std.actor import Address, Context, Mail, StageCounter, qualification_controller, qualification_stats
 from std.time import seconds
 import std.test
 
@@ -50,3 +50,68 @@ def restore() -> ():
 
 def main() -> ():
     qualification_controller[StopProbe](make_stop, fail_after, restore)
+    qualification_stats[StatsProbe](make_stats)
+
+pub class StatsProbe:
+    role: i64
+    down: i64
+    peer: Option[Address]
+    child: Option[Address]
+
+    pub def started(self: &mut StatsProbe, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.role == 0:
+            child = ctx.spawn_isolated(1, 32768).unwrap()
+            if not ctx.restart(child, 1, &seconds(60)):
+                return Err(AllocError.CapacityOverflow)
+            for tag in range(2, 5):
+                drop(ctx.spawn_isolated(tag, 32768).unwrap())
+        elif self.role == 1:
+            return Err(AllocError.CapacityOverflow)
+        elif self.role == 10:
+            self.peer = Some(ctx.address())
+            child = ctx.spawn(11, 32768).unwrap()
+            self.child = Some(child)
+            if not ctx.restart(child, 1, &seconds(60)):
+                return Err(AllocError.CapacityOverflow)
+        elif self.role == 11:
+            ctx.send(self.peer.unwrap(), 11).unwrap()
+        elif self.role == 5:
+            drop(ctx.spawn(6, 32768).unwrap())
+            ctx.stop()
+        else:
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut StatsProbe, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(11):
+                if self.role == 10:
+                    self.down = 1
+                    ctx.send(self.child.unwrap(), 11).unwrap()
+                    return Ok(())
+                return Err(AllocError.CapacityOverflow)
+            case Mail.Down(_, _, _):
+                self.down = self.down.wrapping_add(1)
+                if self.down == 4:
+                    ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[StatsProbe], AllocError]:
+        if tag == 11 and self.down == 1:
+            return Err(AllocError.CapacityOverflow)
+        match tag:
+            case 2:
+                return Err(AllocError.OutOfMemory)
+            case 3:
+                empty: Option[i64] = Nothing
+                drop(empty.unwrap())
+            case 4:
+                return Ok(Nothing)
+            case _:
+                pass
+        Ok(Some(StatsProbe(tag, 0, self.peer, Nothing)))
+
+def make_stats(role: i64) -> StatsProbe:
+    StatsProbe(role, 0, Nothing, Nothing)

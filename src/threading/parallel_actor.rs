@@ -270,6 +270,12 @@ def main() -> ():
             "pass",
         );
         check(&valid).unwrap();
+        let movable = valid.replace("qualification_only", "qualification_move_controller");
+        let reason = check(&movable).unwrap_err();
+        assert!(
+            reason.contains("executor and future handles cannot enter worker threads"),
+            "{reason}"
+        );
         check(&program(
             "",
             "std.bytes.Bytes",

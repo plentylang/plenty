@@ -964,6 +964,17 @@ class ParallelDirectory[M, E]:
     homes: list[ChildEndpoint]
     rebuilds: list[Option[Rebuild[E]]]
     clocks: WorkerClocks
+    stats: Stats
+
+    def record_exit(self: &mut ParallelDirectory[M, E], reason: &Exit[E]) -> ():
+        match reason:
+            case Exit.Stopped:
+                self.stats.stopped = count_event(self.stats.stopped)
+            case Exit.Failed(_):
+                self.stats.failed = count_event(self.stats.failed)
+            case Exit.Trapped(_):
+                self.stats.trapped = count_event(self.stats.trapped)
+
 
     def reserve(self: &mut ParallelDirectory[M, E]) -> Option[Placement]:
         if self.closing:
@@ -1015,9 +1026,13 @@ class ParallelDirectory[M, E]:
         key = event.key
         index = watch_slot(key)
         if index >= len(self.inboxes):
+            if key & io_event == 0:
+                self.stats.gone = count_event(self.stats.gone)
             return
         slot = &self.placements.slots[index]
         if slot.worker != home or not slot.published:
+            if key & io_event == 0:
+                self.stats.gone = count_event(self.stats.gone)
             return
         if key & io_event != 0:
             if u64(slot.generation) == ((key ^ io_event) >> 20u64) and self.ready.links[index].state == DispatchState.Waiting:
@@ -1025,6 +1040,7 @@ class ParallelDirectory[M, E]:
                 drop(self.ready.enqueue(home, index))
             return
         if (slot.generation & 4095u32) != watch_generation(key):
+            self.stats.gone = count_event(self.stats.gone)
             return
         actor = address(index, slot.generation)
         match &self.inboxes[index]:
@@ -1039,7 +1055,7 @@ class ParallelDirectory[M, E]:
             case Nothing:
                 return
         # A remote copier may have reserved the last apparently empty slot.
-        if self.begin(actor) < 0:
+        if self.begin_counted(actor) < 0:
             return
         match &mut self.inboxes[index]:
             case Some(box):
@@ -1096,6 +1112,7 @@ class ParallelDirectory[M, E]:
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
+            self.stats.started = count_event(self.stats.started)
             drop(self.ready.enqueue(worker, index))
         True
 
@@ -1310,6 +1327,14 @@ class ParallelDirectory[M, E]:
                     pass
         -1
 
+    def begin_counted(self: &mut ParallelDirectory[M, E], to: Address) -> i64:
+        key = self.begin(to)
+        if key == -1:
+            self.stats.gone = count_event(self.stats.gone)
+        elif key < 0:
+            self.stats.full = count_event(self.stats.full)
+        key
+
     def begin(self, to: Address) -> i64:
         target = self.key(to)
         if target < 0:
@@ -1462,7 +1487,7 @@ class ParallelOperations[M, E]:
     def send(self, to: Address, message: M) -> Result[(), Undelivered[M]]:
         mut key = -1
         with self.directory.lock() as slots:
-            key = slots.begin(to)
+            key = slots.begin_counted(to)
         if key == -1:
             return Err(Undelivered[M].Gone(message))
         if key < 0:
@@ -1522,10 +1547,11 @@ class ParallelOperations[M, E]:
         with self.directory.lock() as slots:
             owner = TurnTicket(actor, slots.key(actor))
             if owner.incarnation < 0 or slots.key(to) < 0:
+                slots.stats.gone = count_event(slots.stats.gone)
                 return Err(RequestError[M].Gone(message))
             if slots.clocks.free < 0:
                 return Err(RequestError[M].Capacity(message))
-            key = slots.begin(to)
+            key = slots.begin_counted(to)
             if key < 0:
                 return Err(RequestError[M].Full(message))
             target = TurnTicket(to, key)
@@ -1545,9 +1571,13 @@ class ParallelOperations[M, E]:
         with self.directory.lock() as slots:
             sender = TurnTicket(actor, slots.key(actor))
             if not slots.clocks.accepts(request, sender):
+                slots.stats.gone = count_event(slots.stats.gone)
                 return Err(Undelivered[M].Gone(message))
             target = slots.clocks.records[slot_of(request.key())].owner
-            if slots.begin(target.actor) < 0:
+            key = slots.begin_counted(target.actor)
+            if key == -1:
+                return Err(Undelivered[M].Gone(message))
+            if key < 0:
                 return Err(Undelivered[M].Full(message))
         self.deliver(sender, target, Delivery.Answer(request), message)
 
@@ -1599,6 +1629,11 @@ class ParallelOperations[M, E]:
                         slots.clocks.release(slot_of(request.key()))
                 case Delivery.Message:
                     pass
+            if not published:
+                if live:
+                    slots.stats.full = count_event(slots.stats.full)
+                else:
+                    slots.stats.gone = count_event(slots.stats.gone)
             if published:
                 index = slot_of(target.actor.key())
                 wake = slots.wake_ready(index)
@@ -1635,6 +1670,7 @@ class RootReservation[N, M, E]:
                 case InboxItem.Empty:
                     return Nothing
                 case InboxItem.Notice(index_of_notice):
+                    slots.stats.delivered = count_event(slots.stats.delivered)
                     record = &slots.clocks.records[index_of_notice]
                     key = address(index_of_notice, record.generation).key()
                     state = record.state
@@ -1655,6 +1691,7 @@ class RootReservation[N, M, E]:
                         return Some(Mail[M, E].Timer(Timer(key, tag)))
                     return Some(Mail[M, E].Reply(Request(key), Reply[M].Gone if state == ClockState.Gone else Reply[M].TimedOut))
                 case InboxItem.Down(down):
+                    slots.stats.delivered = count_event(slots.stats.delivered)
                     exit = slots.take_exit(down)
                     match &mut slots.inboxes[index]:
                         case Some(box):
@@ -1666,6 +1703,7 @@ class RootReservation[N, M, E]:
                             pass
                     return Some(Mail[M, E].Down(exit.child, exit.tag, exit.reason.unwrap()))
                 case InboxItem.Message:
+                    slots.stats.delivered = count_event(slots.stats.delivered)
                     match &mut slots.inboxes[index]:
                         case Some(box):
                             at = box.head
@@ -1705,9 +1743,22 @@ class RootReservation[N, M, E]:
             slots.ready.remove(self.place.worker, index)
             slots.placements.slots[index].published = False
             old = replace(slots.inboxes[index], Nothing)
+            match &old:
+                case Some(box):
+                    if not adopted:
+                        if box.live:
+                            slots.record_exit(&reason)
+                        elif parent.is_some():
+                            # An isolated constructor can fail before publication.
+                            slots.stats.started = count_event(slots.stats.started)
+                            slots.record_exit(&reason)
+                case Nothing:
+                    pass
             match parent:
                 case Some(link):
                     publish = slots.fence_exit(link, self.place)
+                    if not publish:
+                        slots.stats.lost = count_event(slots.stats.lost)
                 case Nothing:
                     pass
         if publish:
@@ -1735,6 +1786,7 @@ class RootReservation[N, M, E]:
                         slots.end_clocks(slots.inbox_key(request.place.actor))
                         inbox = replace(slots.inboxes[index], Nothing)
                         slots.ready.remove(request.place.worker, index)
+                        slots.stats.stopped = count_event(slots.stats.stopped)
                         slots.retire(request.place, False)
                     drop(inbox)
                     __actor_heap(op_worker_retire, request.heap)
@@ -1743,6 +1795,7 @@ class RootReservation[N, M, E]:
                     # Drop the potentially large payload outside the mutex.
                     mut retired: Option[ChildExit[E]] = Nothing
                     with self.directory.lock() as slots:
+                        slots.stats.lost = count_event(slots.stats.lost)
                         retired = Some(slots.take_exit(next))
                     next = retired.unwrap().following
             case Nothing:
@@ -1980,6 +2033,8 @@ class PinnedRoot[N, M, E]:
         mut pinned = False
         with self.lease.directory.lock() as slots:
             (old, pinned) = slots.replace_for_rebuild(request, box, policy.parent)
+            if old.is_some():
+                slots.record_exit(reason)
         if old.is_none():
             __actor_heap(op_worker_retire, fresh)
             return False
@@ -2047,6 +2102,20 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
     with operations.directory.lock() as slots:
         link = Some(ParentLink(TurnTicket(parent_address, slots.key(parent_address)), tag))
     result = __actor_bound(heap, run_spawn, &mut pending.root.operations, operations, &parent.node, tag, actor, ctx)
+    if original.is_some() and not isolated:
+        match &result:
+            case Ok(Err(_)) | Err(_):
+                # An ordinary rebuild error ends the parent. There is no
+                # second child exit to count or deliver for this incarnation.
+                with operations.directory.lock() as slots:
+                    match &mut slots.inboxes[slot_of(actor.key())]:
+                        case Some(box):
+                            box.live = False
+                        case Nothing:
+                            pass
+                    slots.stats.lost = count_event(slots.stats.lost)
+            case _:
+                pass
     match result:
         case Ok(Ok(Some(node))):
             pending.root.operations.stopping = False
@@ -2117,6 +2186,10 @@ def publish_child[N, M, E](child: PendingChild[N, M, E]) -> bool:
                     if routes.nodes[index].is_none() and slots.ready.links[index].state == DispatchState.Constructing and __actor_handoff(key, home.token, home.wake, home.selector) == 0:
                         match &mut slots.inboxes[index]:
                             case Some(box):
+                                if box.live:
+                                    slots.stats.restarted = count_event(slots.stats.restarted)
+                                else:
+                                    slots.stats.started = count_event(slots.stats.started)
                                 box.live = True
                             case Nothing:
                                 __trap("missing child inbox during handoff")
@@ -2554,7 +2627,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     records: list[WorkerClock] = []?
     mut clocks = WorkerClocks(records, -1, [-1 for _ in range(workers)]?)
     clocks.grow(NonNegative[i64].try_from(clock_capacity).unwrap())?
-    shared = Shared(Mutex(ParallelDirectory[M, E](False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
+    shared = Shared(Mutex(ParallelDirectory[M, E](False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks, Stats(0, 0, 0, 0, 0, 0, 0, 0, 0))))?
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     counters = Shared(AtomicCounters(0, []?))?
@@ -2688,6 +2761,10 @@ class ParallelStage[N, M, E]:
                     case Nothing:
                         pass
             return count
+
+    def stats(self) -> Stats:
+        with self.pool.control.directory.lock() as slots:
+            return slots.stats
 
     def heap_used(self, actor: Address) -> Option[i64]:
         with self.pool.control.directory.lock() as slots:
