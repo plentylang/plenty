@@ -36,3 +36,46 @@ pub def qualification_counters[N](make: Callable[[StageCounter], N], fail_after:
     deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
     workers.control.run(&deadline, &CancellationToken().unwrap()).unwrap()
     print(workers.control.counter_value(counter).unwrap(), workers.control.counter_value(original).unwrap(), workers.control.counter_value(foreign).is_none(), other.counter_value(foreign).unwrap(), heaps_live()).unwrap()
+
+# The public test helper also prints a diagnostic on builds without hooks.
+# A callback cannot write stderr. This fixture always links the native hook.
+pub def qualification_growth_fault(count: i64) -> ():
+    if not __test_fault(0, count, 0i32):
+        __trap("missing test allocation hook")
+
+def growth_workers_idle(slots: &ParallelDirectory[i64, AllocError]) -> bool:
+    return slots.barrier.running and slots.ready.links[1].state == DispatchState.Idle and slots.barrier.sleepers[0] >= 0 and slots.barrier.sleepers[1] >= 0
+
+def pause_idle_children(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], cancel: CancellationToken, deadline: Deadline) -> Result[(), LockError]:
+    fresh = CancellationToken().unwrap()
+    with cancel.cancel_on_exit():
+        with directory.lock_when(growth_workers_idle, &deadline, &fresh)? as slots:
+            pass
+    Ok(())
+
+pub def qualification_child_growth[N](parent: N) -> ():
+    control = parallel_control[N, i64, AllocError](2, 2).unwrap()
+    mut workers = start_workers(control, 1).unwrap()
+    drop(workers.control.start(parent, 32768, 2, 4096).unwrap())
+    limit = clock_now().wrapping_add(5000000000u64)
+    cancel = CancellationToken().unwrap()
+    with spawn(pause_idle_children, workers.control.directory.share(), cancel.share(), deadline_at(&instant_at(limit))).unwrap() as observer:
+        paused = match workers.control.run(&deadline_at(&instant_at(limit)), &cancel):
+            case Err(WaitError.Cancelled):
+                True
+            case _:
+                False
+        observer.join().unwrap()
+        if not paused:
+            __trap("expected a paused stage")
+    with workers.control.children.lock() as routes:
+        match &routes.nodes[1]:
+            case Some(child):
+                if child.fresh:
+                    __trap("child never dispatched")
+            case Nothing:
+                __trap("live child missing from transfer slot after growth refusal")
+    workers.control.worker_operations().send(address(1, 0u32), 42).unwrap()
+    workers.control.run(&deadline_at(&instant_at(limit)), &CancellationToken().unwrap()).unwrap()
+    if heaps_live() != 0:
+        __trap("child lost after worker dictionary growth refusal")

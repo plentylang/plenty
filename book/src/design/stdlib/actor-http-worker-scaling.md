@@ -63,7 +63,7 @@ The [paired trials and counters](../../assets/actor-http-pause-comparison.json) 
 
 Separate instrumented CPU runs counted entries to `plenty_mutex_wait` on the controller and yield returns from `plenty_actor_turn_with_operations`. One worker's controller wait calls fell from 515,813 to 264; four workers' fell from 283,504 to 121. Every configuration still yielded 402,192 times for 4,104 CPU requests including warmup. These counts include userspace condition rechecks. They do not measure time asleep in the kernel.
 
-Four workers still share the child transfer table. In a separate four-worker run, 206,626 of 316,597 entries to the mutex slow path came from `PinnedWorker.dispatch`, which takes and returns a child on each turn. The one-worker run had ten slow-path entries in total. User-space CPU samples at four workers also found 25% in the checkpoint function and 10% in context switching. Issue #1071 tracks keeping a published child on its home worker. The counts identify a source of contention; they do not assign a fraction of elapsed time to that lock.
+At this revision four workers still shared the child transfer table. In a separate four-worker run, 206,626 of 316,597 entries to the mutex slow path came from `PinnedWorker.dispatch`, which takes and returns a child on each turn. The one-worker run had ten slow-path entries in total. User-space CPU samples at four workers also found 25% in the checkpoint function and 10% in context switching. The [home-residency comparison](actor-http-home-residency.md) measures the subsequent fix for issue #1071. The counts identify a source of contention; they do not assign a fraction of elapsed time to that lock.
 
 ## Reproduction on GNU/Linux
 

@@ -1,0 +1,53 @@
+# Keeping a connection actor on its worker
+
+At the default 1,024-checkpoint budget, keeping a child on its home worker raised four-worker CPU-heavy HTTP throughput from **4,102 to 8,139 requests/s**. One worker also improved, from **1,844 to 2,485 requests/s**. Four workers therefore delivered **3.28×** the updated single worker's throughput, or 82% parallel efficiency. They consumed **3.70 cores** on average. Reaching 3.6× on this comparison would take about 8,946 requests/s. The separate serial scheduler handled 3,603 requests/s.
+
+## What changed
+
+Previously a connection's home fetched its actor from a stage-wide transfer table on every turn and returned it after every checkpoint suspension or completed callback. On this handler, a single HTTP request runs 100,000 dependent integer mixing steps and yields about 98 times. Different workers repeatedly acquired the same mutex to run unrelated actors.
+
+The constructor still publishes a new child in its preallocated transfer slot. The home takes the child on first dispatch. If it is still live at the end of that turn, the home reserves room in its own actor dictionary and moves it there. Subsequent turns borrow it in place. If reservation fails, the home returns the child to its transfer slot and can retry after another turn. Shutdown can find a child before its first dispatch, after a failed reservation, or in the home dictionary. The native regression refuses allocations on the child's home, observes the already-started child back in the slot, pauses the stage, then resumes it and verifies retirement.
+
+## Throughput and latency
+
+The [HTTP benchmark](actor-http-worker-scaling.md#workloads) ran eight persistent connections, 4,096 timed requests per trial, four paired repetitions, and the same four physical server cores in every row. Each pair randomized build order. The client verified all 262,144 timed responses and all 64 shutdown reports. Each parallel stage drained. Entries show medians. CPU usage includes the stage controller.
+
+| Workers | CPU-heavy req/s before → after | Server CPU/wall after | Mixed req/s before → after | Mixed fast p99 ms before → after |
+|---|---:|---:|---:|---:|
+| Serial | 3,612 → 3,603 | 0.98 | 11,699 → 11,656 | 0.44 → 0.43 |
+| 1 | 1,844 → 2,485 | 0.98 | 6,852 → 8,409 | 0.61 → 0.52 |
+| 2 | 3,267 → 4,732 | 1.92 | 11,899 → 16,076 | 0.38 → 0.33 |
+| 4 | 4,102 → 8,139 | 3.70 | 18,339 → 26,978 | 0.28 → 0.27 |
+
+## Separate stages and thread affinity
+
+A second experiment assigned exactly one physical core per worker, kept the eight clients and 8,192 total requests fixed, and used a single client event loop. An independent one-worker server on each core splits both the actor directory and the HTTP acceptor. Clients were distributed evenly across the processes before warmup. A third configuration retained one stage and pinned each worker thread to its own CPU after warmup. All rows used the updated build. Four repetitions were shuffled.
+
+| Workers | One stage, req/s | Same stage with per-thread affinity | Independent one-worker processes |
+|---|---:|---:|---:|
+| 1 | 2,419 | — | — |
+| 2 | 4,600 | 4,614 | 4,788 |
+| 4 | 7,835 | 7,828 | 10,000 |
+
+All four individually pinned trials fell inside the range of the four ordinary shared-stage trials. Separate processes used 3.88 cores versus 3.67 for the shared stage. More than one effect contributes to the difference: independent servers each have their own timers, mailboxes and completion-credit acceptor as well as a private scheduler. They also have fewer connections per stage and a separate process-wide runtime.
+
+## Where the remaining time goes
+
+In separate four-worker runs of 4,096 requests, slow-path mutex entries fell from **392,112 to 165,324**. The baseline recorded 256,716 entries in child dispatch. The updated build recorded zero there, 104,288 in ticket selection and 50,881 in turn completion and related turn operations. At one worker there were only thirteen slow entries before and five after.
+
+A second probe timed a pseudorandom one in 32 slow acquisitions with a monotonic clock, including spinning or sleeping within the acquisition. Each of four runs served 8,192 timed requests in about 1.04 seconds. Scaling the samples by 32 estimated **0.197–0.207 summed thread-seconds** in slow acquisitions per run. Ticket selection and turn operations accounted for 92.5–94.4% of sampled duration. The probe includes startup and shutdown, adds overhead, and excludes uncontended lock instructions, critical sections after acquisition and cache traffic elsewhere. Eliminating time spent waiting on those calls alone would recover only a fraction of the split-process advantage.
+
+To dilute HTTP work, another control increased the recurrence from 100,000 to 12,800,000 steps per request and reduced timed requests from 8,192 to 64. Both runs performed 819.2 million timed mixing steps. At budget 1,024, one worker served 23.75 long requests/s and four served 82.58 (3.48×), using 3.91 cores. Four independent processes served 93.90. With a budget larger than the entire handler the corresponding rates were 70.30, 243.84 and 279.73. The absolute cost of frequent yields is substantial even with one worker. Both the shared scheduler and HTTP's per-request coordination merit separate measurements. These loopback experiments use one x86-64 Linux host and closed-loop clients.
+
+## Reproduction
+
+The [raw trials and probe totals](../../assets/actor-http-home-residency.json) include executable hashes. The merged baseline was `558486b04`. Build the optimized `examples/actor_http_workers.plenty` separately on baseline and candidate using `--no-cache`. Use the [HTTP benchmark procedure](actor-http-worker-scaling.md#reproduction-on-gnulinux) for mixed and serial trials. For the isolation comparison run:
+
+```sh
+python3 -B examples/actor_http_worker_isolation.py /tmp/baseline /tmp/candidate \
+    --workers 1 2 4 --modes shared pinned processes --requests 8192 --repeats 4
+```
+
+Choose disjoint physical cores with `--server-cpus` and `--client-cpus`. The process controls count all workers against a common timed interval. For the long-handler control change the loop bound to `12800000` and the expected checksum to `967437777607157234u64`, build fresh executables with budgets 1,024 and 1,000,000,000, and run with `--requests 64 --workers 1 4 --modes shared processes`.
+
+In the raw data, `http` is the fixed-affinity comparison, `paired` scales the CPU set with worker count, and `affinity` compares thread pinning and separate processes. The `budgets` and `long` series vary the budget of the short and long handler respectively. The `sample` groups record calls, sampled calls and accumulated sampled nanoseconds, in that order. Rates and utilization in different series were measured independently.

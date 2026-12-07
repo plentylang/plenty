@@ -1,4 +1,4 @@
-from std.actor import Address, Context, Mail, StageCounter, qualification_counters
+from std.actor import Address, Context, Mail, StageCounter, qualification_counters, qualification_child_growth, qualification_growth_fault
 import std.test
 
 pub class Reader:
@@ -32,3 +32,30 @@ def restore() -> ():
 
 def main() -> ():
     qualification_counters[Reader](make, fail_after, restore)
+    qualification_child_growth[GrowthProbe](GrowthProbe(False))
+
+pub class GrowthProbe:
+    child: bool
+
+    pub def started(self: &mut GrowthProbe, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.child:
+            # The child's home has an empty dictionary. Refuse its first growth
+            # after this callback returns to the scheduler.
+            qualification_growth_fault(0)
+        else:
+            drop(ctx.spawn(1, 32768).unwrap())
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[GrowthProbe], AllocError]:
+        Ok(Some(GrowthProbe(True)))
+
+    pub def receive(self: &mut GrowthProbe, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(42):
+                qualification_growth_fault(-1)
+                ctx.stop()
+            case Mail.Down(_, _, _):
+                ctx.stop()
+            case _:
+                pass
+        Ok(())

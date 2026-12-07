@@ -1973,7 +1973,8 @@ enum ChildEndpoint:
     Closed
 
 # One preallocated slot per stage address. Only the registered home can
-# remove a published node. Constructors retain rollback until publication.
+# remove a published node. A live child normally stays in the home's roots
+# after its first turn. This slot also holds it if the home cannot grow roots.
 class ChildTransfers[N, M, E]:
     nodes: list[Option[PinnedRoot[N, M, E]]]
 
@@ -2111,6 +2112,7 @@ class PinnedWorker[N, M, E]:
             with self.shared.directory.lock() as slots:
                 slots.homes[self.home] = ChildEndpoint.Closed
         self.clear_children()
+        self.roots.clear()
 
     def clear_children(self: &mut PinnedWorker[N, M, E]) -> ():
         match &self.children:
@@ -2168,26 +2170,32 @@ class PinnedWorker[N, M, E]:
 
     def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket) -> PinnedOutcome:
         key = ticket.actor.key()
-        if self.children.is_some() and key not in self.roots:
-            index = slot_of(key)
-            match &self.children:
-                case Some(routes):
-                    mut taken: Option[PinnedRoot[N, M, E]] = Nothing
-                    with routes.lock() as state:
-                        taken = replace(state.nodes[index], Nothing)
-                    mut child = taken.unwrap()
-                    outcome = child.turn(&mut self.shared, ticket, &self.children)
-                    if outcome == PinnedOutcome.Complete or outcome == PinnedOutcome.Suspended:
+        match self.roots.get_mut(&key):
+            case Some(root):
+                outcome = root.turn(&mut self.shared, ticket, &self.children)
+                if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
+                    drop(self.roots.pop(&key))
+                return outcome
+            case Nothing:
+                pass
+        match &self.children:
+            case Some(routes):
+                index = slot_of(key)
+                taken = with routes.lock() as state:
+                    replace(state.nodes[index], Nothing)
+                mut child = taken.unwrap()
+                outcome = child.turn(&mut self.shared, ticket, &self.children)
+                if outcome == PinnedOutcome.Complete or outcome == PinnedOutcome.Suspended:
+                    # Reserve before moving the live node. Under memory pressure
+                    # the existing transfer slot remains an allocation-free home.
+                    if self.roots.reserve(1).is_ok():
+                        self.roots.insert(key, child).unwrap()
+                    else:
                         with routes.lock() as state:
                             state.nodes[index] = Some(child)
-                    return outcome
-                case Nothing:
-                    pass
-        root = self.roots.get_mut(&key).unwrap()
-        outcome = root.turn(&mut self.shared, ticket, &self.children)
-        if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
-            drop(self.roots.pop(&key))
-        outcome
+                return outcome
+            case Nothing:
+                __trap("missing pinned actor")
 
     # A worker enters this loop on its own scheduler stack after admitting its
     # roots. Even a worker with no roots participates in every run. Drop each

@@ -418,6 +418,7 @@
             - [Streaming actor HTTP](design/stdlib/actor-http-streaming.md)
             - [Actor HTTP qualification](design/stdlib/actor-http-qualification.md)
             - [Actor HTTP worker scaling](design/stdlib/actor-http-worker-scaling.md)
+                - [Keeping a connection actor on its worker](design/stdlib/actor-http-home-residency.md)
             - [Actor HTTP TLS comparison](design/stdlib/actor-http-tls-comparison.md)
         - [`std.alloc`](design/stdlib/alloc.md)
         - [`std.archive`](design/stdlib/archive.md)
