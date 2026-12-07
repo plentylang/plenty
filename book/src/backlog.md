@@ -360,6 +360,10 @@ scheduler services retained offers and credits under contention. The
 [completion and drain model](proposals/multicore-actors/qualification.md#http-completion-and-drain-model)
 checks the resulting handshake under explicit retry and deadline assumptions.
 
+For B85 parallel event handlers with allocating application messages, qualify
+the [reservation rollback case](proposals/multicore-actors/qualification.md#http-retry-triggers)
+where a full inbox rejects a retry and the occupying copy never publishes mail.
+
 The consistency milestones B88, B89, B91 and B93 are recorded in
 [completed work](completed-work/language-and-tooling.md#six-rules-for-a-consistent-core).
 

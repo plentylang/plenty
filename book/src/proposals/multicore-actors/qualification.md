@@ -42,6 +42,28 @@ The [HTTP qualification](../../design/stdlib/actor-http-qualification.md)
 records implementation evidence. The model abstracts the scheduler, timers,
 socket operations and resource reclamation.
 
+### HTTP retry triggers
+
+The companion model in `verification/tla/actors/http-retry` checks what
+schedules a new send after a full mailbox. With two clients, a one-slot
+acceptor and one slot per child, TLC explored 5,721 states under finite
+traffic. Both clients received credit even when the private timer pool
+refused retries. A self-Resume or existing ordinary mail can run the
+callback. When a reservation occupies the last slot, the model requires
+its producer to publish that mail.
+
+TLC explored 8,383 states with an external producer allowed to keep
+competing for the acceptor inbox. Retained work continued to get callbacks.
+One counterexample showed a sender repeatedly getting Full despite those
+callbacks. Another showed that a rolled-back reservation can leave a
+timer-exhausted client with no trigger at all. The finite-workload result
+assumes successful copying, live participants and weak scheduling fairness.
+It gives no wall-clock bound. Seven additional controls dropped or mishandled
+timers, Resume or eligible ordinary callbacks. One reproduced issue #1067:
+clearing the old Resume flag again in the live drive path erased the flag
+for a replacement Resume already queued by the retry.
+Run `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-retry`.
+
 ## Tests that distinguish the designs
 
 Use test-only barriers and scheduling hooks in the runtime. No production handler should acquire a user lock to participate in the harness. Run operations in both orders at each forced race. Model-check the small reserve/publish/retire and worker sleep/wake state machines independently of the stack-switching code; then exercise the actual generated Plenty program and native runtime.
