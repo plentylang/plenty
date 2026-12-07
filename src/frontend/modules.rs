@@ -80,7 +80,8 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../tests/fixtures/actor/tls_child_handoff/private.plenty"),
             include_str!("../../tests/fixtures/actor/pinned_dns/private.plenty"),
             include_str!("../../tests/fixtures/actor/tcp_write_pressure/private.plenty"),
-            include_str!("../../tests/fixtures/actor/counter_publication/private.plenty")
+            include_str!("../../tests/fixtures/actor/counter_publication/private.plenty"),
+            include_str!("../../tests/fixtures/actor/parallel_controller/private.plenty")
         ),
     ),
     #[cfg(not(test))]

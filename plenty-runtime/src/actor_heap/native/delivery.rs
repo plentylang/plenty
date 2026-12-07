@@ -164,6 +164,22 @@ pub(in crate::actor_heap) fn handoff(key: i64, worker: i64, wake: i64, selector:
     0
 }
 
+/// A paused controller may observe an open incarnation owned by another
+/// thread. Hold the lifetime lock through the load so reuse cannot switch
+/// the observation to a successor in the same physical slot.
+pub(super) fn used(key: i64) -> i64 {
+    if key < MAX_HEAPS as i64 {
+        return -1;
+    }
+    let slot = &SLOTS[(key % MAX_HEAPS as i64) as usize];
+    let life = slot.delivery.lock().unwrap();
+    if life.open && life.generation == key / MAX_HEAPS as i64 {
+        slot.used.load(Ordering::Relaxed) as i64
+    } else {
+        -1
+    }
+}
+
 pub(super) fn begin(key: i64) -> i64 {
     pin(key, true)
 }
@@ -406,10 +422,21 @@ mod tests {
         };
         assert!(race.key >= 0);
         assert_eq!(publish(old), -1);
+        let observing = Barrier::new(2);
         std::thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                WORKER.with(|worker| worker.set(true));
+                assert_eq!(operate(DELIVERY_USED, race.key), 0);
+                observing.wait();
+                while operate(DELIVERY_USED, race.key) >= 0 {
+                    std::thread::yield_now();
+                }
+            });
+            observing.wait();
             let sender = scope.spawn(|| {
                 WORKER.with(|worker| worker.set(true));
                 let source = create(4096);
+                assert_eq!(operate(DELIVERY_USED, race.key), 0);
                 let status = unsafe {
                     plenty_actor_run(
                         source,
@@ -424,11 +451,14 @@ mod tests {
             });
             race.step.wait();
             assert_eq!(operate(USED, old), 256);
+            assert_eq!(operate(DELIVERY_USED, race.key), 256);
             let owner_layout = Layout::from_size_align(128, 16).unwrap();
             let survivor = unsafe { heap_alloc(old as usize, owner_layout) };
             assert!(!survivor.is_null());
             unsafe { survivor.write(37) };
             assert_eq!(worker::retire(old), PINNED);
+            observer.join().unwrap();
+            assert_eq!(operate(DELIVERY_USED, race.key), -1);
             assert_eq!(worker::reap(), 1);
             assert!(begin(race.key) < 0);
             let fresh = create(4096);
@@ -448,6 +478,8 @@ mod tests {
             let reused = create(4096);
             assert_eq!(reused, old);
             let reuse_key = publish(reused);
+            assert_eq!(operate(DELIVERY_USED, race.key), -1);
+            assert_eq!(operate(DELIVERY_USED, reuse_key), 0);
             assert_ne!(reuse_key, race.key);
             assert!(begin(race.key) < 0);
             assert_eq!(begin(reuse_key), 0);

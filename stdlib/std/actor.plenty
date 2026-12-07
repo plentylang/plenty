@@ -31,6 +31,7 @@ const op_delivery_pin_exit: i64 = 26
 const op_prepare_workers: i64 = 27
 const op_worker_enter: i64 = 28
 const op_worker_leave: i64 = 29
+const op_delivery_used: i64 = 30
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -406,6 +407,9 @@ pub class Context[M, E]:
     # Asks the actor at `to` to stop. False when it has stopped or its
     # mailbox is full.
     pub def stop_actor(self: &mut Context[M, E], to: Address) -> bool:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            return __actor_operation(&mut witness, "stop_actor", to)
         __actor_operation(&mut self._witness, "stop_actor", to)
 
     # Reserves a child slot, a heap of `limit` bytes and a mailbox. After the
@@ -677,12 +681,15 @@ enum Delivery:
     Answer(Request)
 
 enum RemoteMail[M]:
+    Stop
     Payload(Delivery, M)
     Ready(Watch, Readiness)
 
 # Each published ring belongs to one physical heap incarnation. After close
 # its worker takes the whole ring back for destruction outside the stage lock.
 class RemoteInbox[M]:
+    # A provisional spawn can take mail before its constructor succeeds.
+    live: bool
     key: i64
     items: list[Option[RemoteMail[M]]]
     head: i64
@@ -881,6 +888,17 @@ class WorkerClocks:
     records: list[WorkerClock]
     free: i64
     earliest: list[i64]
+
+    def grow(self: &mut WorkerClocks, count: NonNegative[i64]) -> Result[(), AllocError]:
+        start = len(self.records)
+        if count.get() > 4294967296i64.wrapping_sub(start):
+            return Err(AllocError.CapacityOverflow)
+        self.records.reserve(count.get())?
+        empty = TurnTicket(address(0, 0u32), -1)
+        for offset in range(count.get()):
+            self.records.append(WorkerClock(0u32, ClockState.Unused, empty, empty, -1, 0u64, 0u64, 0, False, -1, -1, self.free)).unwrap()
+            self.free = start.wrapping_add(offset)
+        Ok(())
 
     def reserve(self: &mut WorkerClocks, owner: TurnTicket, receiver: TurnTicket, home: i64, due: u64) -> u64:
         index = self.free
@@ -1085,7 +1103,7 @@ class ParallelDirectory[M, E]:
         if key < 0:
             self.placements.slots[index].published = False
             return False
-        self.inboxes[index] = Some(RemoteInbox[M](key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False))
+        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -1457,6 +1475,25 @@ class ParallelOperations[M, E]:
     def increment(self: &mut ParallelOperations[M, E], key: StageCounter) -> bool:
         self.counters.increment(key)
 
+    # The ordinary ring includes copies still reserving room. Claim its
+    # credit under the directory lock, just as a copied message does.
+    def stop_actor(self, to: Address) -> bool:
+        with self.directory.lock() as slots:
+            if slots.begin(to) < 0:
+                return False
+            index = slot_of(to.key())
+            match &mut slots.inboxes[index]:
+                case Some(box):
+                    at = ring_at(box.head, box.count, len(box.items))
+                    box.items[at] = Some(RemoteMail[M].Stop)
+                    box.count = box.count.wrapping_add(1)
+                case Nothing:
+                    __trap("missing stop mailbox")
+            wake = slots.wake_ready(index)
+            __actor_heap(op_delivery_unreserve, 2 if wake else 1)
+        drop(__actor_heap(op_delivery_end, 0))
+        True
+
     def send(self, to: Address, message: M) -> Result[(), Undelivered[M]]:
         mut key = -1
         with self.directory.lock() as slots:
@@ -1675,6 +1712,8 @@ class RootReservation[N, M, E]:
                             box.prefer_notice = True
                             mail = replace(box.items[at], Nothing).unwrap()
                             match mail:
+                                case RemoteMail.Stop:
+                                    return Some(Mail[M, E].Stop)
                                 case RemoteMail.Ready(watch, readiness):
                                     return Some(Mail[M, E].Ready(watch, readiness))
                                 case RemoteMail.Payload(kind, value):
@@ -1843,6 +1882,11 @@ class PinnedRoot[N, M, E]:
                 case Nothing:
                     pass
             mail = Some(self.lease.pop().unwrap())
+            match &mail:
+                case Some(Mail.Stop):
+                    self.operations.stopping = True
+                case _:
+                    pass
         self.fresh = False
         if transfers.is_some():
             shared.settings = Some(self.settings)
@@ -1971,7 +2015,7 @@ class PinnedRoot[N, M, E]:
             return False
         key = __actor_heap(op_delivery_key, fresh)
         request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
-        box = RemoteInbox[M](key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False)
+        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False)
         mut old: Option[RemoteInbox[M]] = Nothing
         mut pinned = False
         with self.lease.directory.lock() as slots:
@@ -2111,6 +2155,11 @@ def publish_child[N, M, E](child: PendingChild[N, M, E]) -> bool:
                 case ChildEndpoint.Active(home):
                     key = slots.key(place.actor)
                     if routes.nodes[index].is_none() and slots.ready.links[index].state == DispatchState.Constructing and __actor_handoff(key, home.token, home.wake, home.selector) == 0:
+                        match &mut slots.inboxes[index]:
+                            case Some(box):
+                                box.live = True
+                            case Nothing:
+                                __trap("missing child inbox during handoff")
                         routes.nodes[index] = Some(pending.root)
                         slots.ready.links[index].state = DispatchState.Idle
                         drop(slots.ready.enqueue(place.worker, index))
@@ -2597,9 +2646,9 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     queues = WorkerQueues(changes.share(), [ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
     paused = Shared(Mutex(True))?
     barrier = RunBarrier(paused.share(), False, 0, Ok(()), [-1 for _ in range(workers)]?, changes.share())
-    empty = TurnTicket(address(0, 0u32), -1)
-    records = [WorkerClock(0u32, ClockState.Unused, empty, empty, -1, 0u64, 0u64, 0, False, -1, -1, i.wrapping_sub(1)) for i in range(clock_capacity)]?
-    clocks = WorkerClocks(records, clock_capacity.wrapping_sub(1), [-1 for _ in range(workers)]?)
+    records: list[WorkerClock] = []?
+    mut clocks = WorkerClocks(records, -1, [-1 for _ in range(workers)]?)
+    clocks.grow(NonNegative[i64].try_from(clock_capacity).unwrap())?
     shared = Shared(Mutex(ParallelDirectory[M, E](False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
@@ -2690,6 +2739,70 @@ def start_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Re
     for index in range(count.get()):
         workers.launch(index, events)?
     Ok(workers)
+
+# Controller facade used by the general-stage qualification fixture. The
+# constructor remains private pending native platform qualification.
+class ParallelStage[N, M, E]:
+    pool: OwnedWorkers[N, M, E]
+    mailbox: NonNegative[i64]
+    budget: Positive[i64]
+
+    def start(self: &mut ParallelStage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, RootAdmissionError[N]]:
+        if limit.get() > max_heap_limit:
+            __trap("std.actor.ParallelStage.start: limit is above max_heap_limit")
+        self.pool.control.start(node, limit.get(), self.mailbox, self.budget.get())
+
+    def send(self: &mut ParallelStage[N, M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
+        self.pool.control.worker_operations().send(to, message)
+
+    def stop_actor(self: &mut ParallelStage[N, M, E], to: Address) -> bool:
+        self.pool.control.worker_operations().stop_actor(to)
+
+    def run(self: &mut ParallelStage[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
+        self.pool.control.run(deadline, cancel)
+
+    def shutdown(self: &mut ParallelStage[N, M, E]) -> Result[(), WaitError]:
+        self.pool.control.shutdown()
+
+    def add_counter(self: &mut ParallelStage[N, M, E], initial: u64 = 0u64) -> Result[StageCounter, AllocError]:
+        self.pool.control.add_counter(initial)
+
+    def counter_value(self, handle: StageCounter) -> Option[u64]:
+        self.pool.control.counter_value(handle)
+
+    # Read only between epochs. A retired actor may still hold its slot
+    # for a parent's exit notification; its closed inbox is already gone.
+    def live(self) -> i64:
+        with self.pool.control.directory.lock() as slots:
+            mut count = 0
+            for entry in &slots.inboxes:
+                match entry:
+                    case Some(box):
+                        if box.live:
+                            count = count.wrapping_add(1)
+                    case Nothing:
+                        pass
+            return count
+
+    def heap_used(self, actor: Address) -> Option[i64]:
+        with self.pool.control.directory.lock() as slots:
+            key = slots.key(actor)
+            if key < 0:
+                return Nothing
+            used = __actor_heap(op_delivery_used, key)
+            return Some(used) if used >= 0 else Nothing
+
+    def add_timers(self, count: NonNegative[i64]) -> Result[(), AllocError]:
+        with self.pool.control.directory.lock() as slots:
+            return slots.clocks.grow(count)
+
+
+def parallel_stage[N, M, E](capacity: NonNegative[i64], mailbox: NonNegative[i64], events: Positive[i64], workers: Positive[i64], checkpoint_budget: Positive[i64] = default_checkpoint_budget) -> Result[ParallelStage[N, M, E], WorkerStartupError]:
+    if capacity.get() > max_capacity or events.get() > 64 or workers.get() > 1024:
+        return Err(WorkerStartupError.InvalidLimits)
+    control = parallel_control[N, M, E](capacity.get(), workers.get()).map_error(WorkerStartupError.Allocation)?
+    pool = start_workers(control, events.get())?
+    Ok(ParallelStage[N, M, E](pool, mailbox, checkpoint_budget))
 
 # Controller capability for the whole-request HTTP server. The loader grants
 # that module access only to these operations. The owning pool joins on drop.

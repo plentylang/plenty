@@ -115,10 +115,10 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
-                    (Ty::Class(c), "send" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    (Ty::Class(c), "send" | "stop_actor" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
@@ -396,17 +396,6 @@ def main() -> ():
                 ),
                 vec!["indirect", "getpid"],
             ),
-            (
-                program(
-                    "",
-                    "i64",
-                    "i64",
-                    "drop(ctx.stop_actor(ctx.address()))",
-                    "pass",
-                    "pass",
-                ),
-                vec!["stop_actor", "parallel workers"],
-            ),
         ] {
             let error = check(&src).unwrap_err();
             for text in needed {
@@ -583,6 +572,25 @@ def main() -> ():
             "pinned_dns",
             &["-Wl,--wrap=getaddrinfo,--wrap=socketpair", "-lresolv"],
             "True 0\n1 0\nTrue 0\n0 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn parallel_actor_controller_observes_and_reuses_workers() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/actor/parallel_controller");
+        check_worker_program(
+            &fixture,
+            crate::CompileOptions {
+                test_hooks: true,
+                ..Default::default()
+            },
+            "",
         );
     }
 

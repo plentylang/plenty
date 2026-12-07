@@ -1,0 +1,62 @@
+
+pub def qualification_controller[N](make: Callable[[Option[Address], StageCounter], N], fail_after: Callable[[u32], ()], restore: Callable[[], ()]) -> ():
+    for invalid in [(1048577, 1, 2), (2, 65, 2), (2, 1, 1025)].unwrap():
+        slots, events, homes = invalid
+        match parallel_stage[N, i64, AllocError](NonNegative[i64].try_from(slots).unwrap(), 1, Positive[i64].try_from(events).unwrap(), Positive[i64].try_from(homes).unwrap()):
+            case Err(WorkerStartupError.InvalidLimits):
+                pass
+            case _:
+                __trap("expected invalid limits before allocation")
+    mut workers = parallel_stage[N, i64, AllocError](2, 1, 1, 2).unwrap()
+    counter = workers.add_counter().unwrap()
+    workers.add_timers(1).unwrap()
+    left = workers.start(make(Nothing, counter), 32768).unwrap()
+    used = workers.heap_used(left).unwrap()
+    if used < 256:
+        __trap("controller did not observe the actor allocation")
+    # Keep one timer live while forcing list growth to fail and retry.
+    fail_after(0u32)
+    refused = workers.add_timers(128)
+    restore()
+    match refused:
+        case Err(AllocError.OutOfMemory):
+            pass
+        case _:
+            __trap("expected timer allocation refusal")
+    match workers.add_timers(4294967296):
+        case Err(AllocError.CapacityOverflow):
+            pass
+        case _:
+            __trap("timer index overflow")
+    workers.add_timers(2).unwrap()
+    workers.send(left, 7).unwrap()
+    right = workers.start(make(Some(left), counter), 32768).unwrap()
+    if workers.live() != 2 or not workers.stop_actor(right) or workers.stop_actor(right):
+        __trap("queued stop did not consume one mailbox slot")
+    deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
+    workers.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    if workers.counter_value(counter).unwrap() != 4u64 or workers.live() != 0:
+        __trap("stops did not run exactly once")
+    if workers.stop_actor(right) or workers.heap_used(left).is_some():
+        __trap("retired actor remained addressable")
+    # Fresh admission reuses the slot at a new generation and pre-admission
+    # refusal returns the original node even when both homes are occupied.
+    replacement = workers.start(make(Nothing, counter), 32768).unwrap()
+    other = workers.start(make(Nothing, counter), 32768).unwrap()
+    if workers.heap_used(left).is_some() or workers.heap_used(replacement).unwrap() < 256:
+        __trap("reused slot confused the controller observation")
+    match workers.send(left, 7):
+        case Err(Undelivered.Gone(7)):
+            pass
+        case _:
+            __trap("old actor received a message")
+    rejected = match workers.start(make(Nothing, counter), 32768):
+        case Err(RootAdmissionError.Rejected(node, StartError.Capacity)):
+            node
+        case _:
+            __trap("expected original root on refusal")
+    workers.shutdown().unwrap()
+    workers.shutdown().unwrap()
+    drop(workers.start(rejected, 32768).unwrap())
+    if workers.heap_used(other).is_some() or workers.live() != 1:
+        __trap("shutdown retained a prior actor")

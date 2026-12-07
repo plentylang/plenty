@@ -40,6 +40,14 @@ A worker finishes its claimed slice, including any synchronous message copy and 
 
 The generated regression holds a sender between copying and publication, requests cancellation, and keeps the sender’s own heap pinned as it retires. At return the send has committed, the sender’s heap has been reclaimed and the receiver has yet to handle the message. Further runs deliver it once, report an injected worker wait error, time out while idle, and accept a controller message that stops the final root. Another regression holds the final root’s physical heap past logical exit, cancels and then releases the pin. The controller returns cancellation with zero live heaps. A CPU-bound root paused at a checkpoint completes exactly 1,024 increments across both runs. The public stage and its constructor still use the serial scheduler.
 
+### General stage controller
+
+The private `parallel_stage` constructor checks stage capacity, worker count and selector batch size before allocation. The stage stores one mailbox size and checkpoint budget for all root and child admissions. Its controller observes heap bytes by revalidating the published incarnation under the native heap lifetime lock. A reused slot cannot report the replacement's bytes through an old address. Before admission, a rejected root returns its original node. If the worker command channel closes after accepting the node, the controller can report unavailability without returning ownership.
+
+Both controller and callback `stop_actor` reserve an ordinary mailbox slot, including copies already in flight. The home dispatches `Mail.Stop` to the node, then retires it when the callback completes. A full ring or stale address returns false. The controller can add timer records between runs. It reserves all storage before changing the free list, keeping existing timer indices valid across refused and successful growth.
+
+The `parallel_actor_controller_observes_and_reuses_workers` regression exercises two workers with one-entry inboxes on x86-64 GNU/Linux. It checks full and stale stop requests, callback delivery, live heap bytes before and after slot reuse, timer growth under allocation refusal, returned ownership on capacity failure, and repeated shutdown followed by admission. The general constructor remains private pending stage statistics and the [qualification gates](qualification.md#tests-that-distinguish-the-designs).
+
 ## Child construction on the parent worker
 
 The private dispatcher can hand a constructed node and its heap to a different home worker. The constructor opens the bounded mailbox before entering the hook. A message can fill that mailbox, but the child cannot take a turn yet. If the parent's node is still on its checkpointed stack, the scheduler retains the provisional child and retries after the parent returns.
