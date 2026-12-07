@@ -11,6 +11,14 @@ The [setup guide](../tutorial/00-setting-up.md) gives the archive installation s
 and the [installation reference](../design/toolchain/01-building/installing.md#requirements)
 maintains platform requirements and Linux linker packages.
 
+## Automatic Neovim indentation
+
+The [Neovim runtime](../design/toolchain/01-building/neovim.md#indentation)
+adds indentation for suite bodies, conditional clauses, match arms, and
+bracket continuations. Headless checks exercise typing and reindentation
+without syntax highlighting. When more than one enclosing suite could accept
+a clause, the script uses the current indentation as a hint.
+
 ## Newtype argument coercion
 
 Issue #1053 adds [`@coerce` on newtypes](../design/language/03-types/classes.md#newtype-argument-coercion).

@@ -1,7 +1,7 @@
 # Plenty for Neovim
 
 This runtime plugin detects `*.plenty`, `*.p`, `*.plentyi`, and `*.pi` files and provides syntax highlighting,
-four-space soft tabs, `#` comment support, and a configuration for the Plenty
+automatic indentation, four-space soft tabs, `#` comment support, and a configuration for the Plenty
 language server (`plenty lsp`) in `lsp/plenty.lua`.
 
 Add the runtime directory to `init.lua`, before enabling filetypes and syntax
@@ -9,7 +9,7 @@ Add the runtime directory to `init.lua`, before enabling filetypes and syntax
 
 ```lua
 vim.opt.runtimepath:prepend('/absolute/path/to/plenty/editors/nvim')
-vim.cmd('filetype plugin on')
+vim.cmd('filetype plugin indent on')
 vim.cmd('syntax enable')
 ```
 
@@ -24,7 +24,13 @@ Use one installation method. Restart Neovim and open `examples/classes.plenty`
 or a new `*.plenty` file. `:set filetype?` should report `plenty` and
 `:echo b:current_syntax` should report `plenty`. Highlight groups use the active
 colorscheme's standard colors. Users can override the `plenty*` highlight groups.
-For other indentation preferences, use an `after/ftplugin/plenty.vim` file.
+The indent script uses `shiftwidth` for suite bodies and bracket continuations,
+aligns closing brackets with their opening line, and aligns `elif`, `else`,
+and `case` with their enclosing constructs. A new line after `return`, `break`,
+or `continue` dedents one level, including after a multiline return. Use
+`Ctrl-T` or `Ctrl-D` in Insert mode to adjust a suggested level when nested
+suites make the intended dedent ambiguous. To override `indentexpr` or
+`indentkeys`, use `after/indent/plenty.vim`.
 
 The plugin registers these extensions with Neovim's native filetype detector so
 comment-leading source does not fall through to generic `conf` detection. If
@@ -66,14 +72,15 @@ Otherwise set the command first:
 a declaration and its docstring. The book's Neovim page covers nvim-cmp and
 Neovim 0.10.
 
-Run the regression checks from the repository root, the second with a built
-compiler:
+Run the regression checks from the repository root. The language server test
+requires a built compiler.
 
 ```sh
 nvim --headless -u NONE -i NONE -n -l editors/nvim/tests/highlighting.lua
+nvim --headless -u NONE -i NONE -n -l editors/nvim/tests/indentation.lua
 PLENTY_BIN=target/debug/plenty nvim --headless -u NONE -i NONE -n -l editors/nvim/tests/lsp.lua
 ```
 
 The tests use a separate Neovim process and do not load or modify user settings.
-`cargo test` runs the second one when `nvim` is installed. Validated with
+`cargo test` runs the language server test when `nvim` is installed. Validated with
 Neovim 0.12.6.

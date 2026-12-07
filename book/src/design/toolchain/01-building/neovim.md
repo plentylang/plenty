@@ -2,14 +2,15 @@
 
 The repository includes a runtime plugin in `editors/nvim`. It detects
 `*.plenty`, `*.p`, `*.plentyi`, and `*.pi` files, highlights source syntax using the active colorscheme, sets
-four-space soft tabs, supplies `#` comment formatting, and configures the
+four-space soft tabs, indents suites and multiline expressions, supplies `#`
+comment formatting, and configures the
 [language server](language-server.md) for Neovim's built-in LSP client.
 
 Add this to `init.lua`, replacing the path with your Plenty checkout:
 
 ```lua
 vim.opt.runtimepath:prepend('/absolute/path/to/plenty/editors/nvim')
-vim.cmd('filetype plugin on')
+vim.cmd('filetype plugin indent on')
 vim.cmd('syntax enable')
 ```
 
@@ -27,6 +28,17 @@ Single- and double-quoted strings stay on one line; triple-quoted strings span
 lines. See [source syntax](../../language/02-source/index.md). Highlighting
 uses regular expressions and does not perform semantic checks. Reserved words
 can be colored even when their construct is not implemented.
+
+## Indentation
+
+Neovim indents a new suite body or bracket continuation by one `shiftwidth`.
+A closing bracket at the start of a line aligns with the opening bracket's
+line. The indent script also aligns `elif`, `else`, and `case`, and ignores
+delimiters inside comments and strings. A new line after a complete `return`,
+`break`, or `continue` starts one level out. Use `Ctrl-T` or `Ctrl-D` in Insert
+mode when nested suites make the intended level ambiguous. Reindenting with
+`=` preserves the indentation of ordinary statements and the contents of
+multiline strings.
 
 ## Language server
 
