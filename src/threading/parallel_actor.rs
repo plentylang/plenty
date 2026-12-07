@@ -43,6 +43,21 @@ impl ParallelActor {
                                 }
                                 _ => false,
                             } => {}
+                    // Both Session variants own a Mutex<rustls::Connection>.
+                    // Actor constructors rebuild the borrowed configuration's
+                    // recipe in the current heap before storing the connection.
+                    Ty::Class(c)
+                        if node
+                            && match (c.name.as_ref(), c.get().fields.as_slice()) {
+                                ("std.tls.ServerConfig", [(handle, Ty::ByteStorage)]) => {
+                                    handle == "_handle"
+                                }
+                                (
+                                    "std.tls.Session",
+                                    [(handle, Ty::ByteStorage), (closed, Ty::Bool)],
+                                ) => handle == "_handle" && closed == "_closed",
+                                _ => false,
+                            } => {}
                     Ty::Str if !node => {}
                     Ty::Callable(_) if node => {} // worker check certifies candidate bodies
                     Ty::Range(t)
@@ -205,6 +220,25 @@ def main() -> ():
             diagnostic.contains("message") && diagnostic.contains("File"),
             "{diagnostic}"
         );
+        for name in ["Session", "ServerConfig"] {
+            let import = format!("from std.tls import {name}");
+            let mail = program(&import, "i64", name, "pass", "pass", "pass");
+            assert!(check(&mail).unwrap_err().contains("message._handle"));
+            let error =
+                program(&import, "i64", "i64", "pass", "pass", "pass").replace("AllocError", name);
+            assert!(check(&error).unwrap_err().contains("error._handle"));
+        }
+        for name in ["ClientConfig", "TrustRoots"] {
+            let source = program(
+                &format!("from std.tls import {name}"),
+                name,
+                "i64",
+                "pass",
+                "pass",
+                "pass",
+            );
+            assert!(check(&source).unwrap_err().contains("node.state._handle"));
+        }
         let buffer_mail = valid.replace("body: list[u8]", "body: std.bytes.Bytes");
         let diagnostic = check(&buffer_mail).unwrap_err();
         assert!(diagnostic.contains("message.body"), "{diagnostic}");
@@ -390,6 +424,34 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
+    fn parallel_actor_tls_child_handoff_and_rotation() {
+        use std::{fs, path::Path};
+
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fixture = tempfile::tempdir().unwrap();
+        for file in ["main.plenty", "hooks.plentyi", "threads.c"] {
+            fs::copy(
+                fixtures.join("actor/tls_child_handoff").join(file),
+                fixture.path().join(file),
+            )
+            .unwrap();
+        }
+        for pem in ["ca.pem", "leaf.pem", "leaf.key", "second.pem"] {
+            fs::copy(fixtures.join("tls").join(pem), fixture.path().join(pem)).unwrap();
+        }
+        run_worker_fixture_dir(
+            fixture.path(),
+            &["-Wl,--wrap=accept4,--wrap=close,--wrap=plenty_actor_heap"],
+            "True True\nTrue\nTrue\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
     fn parallel_actor_accepted_tcp_write_pressure() {
         run_worker_fixture(
             "tcp_write_pressure",
@@ -437,12 +499,21 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     fn run_worker_fixture(name: &str, link_flags: &[&str], expected: &str) {
-        use std::{path::Path, process::Command};
-
-        let dir = tempfile::tempdir().unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/actor")
             .join(name);
+        run_worker_fixture_dir(&fixture, link_flags, expected);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn run_worker_fixture_dir(fixture: &std::path::Path, link_flags: &[&str], expected: &str) {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
         let object = dir.path().join("threads.o");
         assert!(
             Command::new("cc")
@@ -460,7 +531,7 @@ def main() -> ():
                 .collect(),
             ..Default::default()
         };
-        check_worker_program(&fixture, options, expected);
+        check_worker_program(fixture, options, expected);
     }
 
     #[cfg(all(

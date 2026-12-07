@@ -1,0 +1,13 @@
+
+pub def qualification_tls_child[N](node: N, mode: i64) -> ():
+    control = parallel_control[N, i64, AllocError](4, 2).unwrap()
+    mut workers = start_workers(control, 2).unwrap()
+    drop(workers.control.start(node, 4194304, 4, 1000000).unwrap())
+    if mode == 2:
+        # The root's first turn publishes its child before start returns.
+        workers.control.shutdown().unwrap()
+    else:
+        deadline = deadline_at(&instant_at(clock_now().wrapping_add(10000000000u64)))
+        workers.control.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    if heaps_live() != 0 or heap_bytes_used() != 0:
+        __trap("TLS actors retained heap storage")

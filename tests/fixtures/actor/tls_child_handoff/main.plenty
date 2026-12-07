@@ -1,0 +1,137 @@
+import hooks
+import std.bytes
+import std.encoding
+import std.net
+import std.tls
+from std.actor import Address, Context, Exit, Mail, TrapKind, heaps_live, qualification_tls_child
+from std.actor.net import Limits, connection
+from std.actor.tls import TlsConnection, server
+from std.net import TcpListener, listen, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, milliseconds, monotonic_now, seconds
+from std.tls import ServerConfig, server_config
+
+const ca: str = include_str("ca.pem")
+const first: str = include_str("leaf.pem")
+const second: str = include_str("second.pem")
+const key: str = include_str("leaf.key")
+
+pub enum Node:
+    Parent(i64, Option[TcpListener], Option[ServerConfig], Option[Address])
+    Observer
+    Child(i64, i64, TlsConnection)
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Parent(mode, socket, config, observer):
+                listener = listen(&loopback_v4(0u16), 2).unwrap()
+                *config = Some(server_config(&first, &key).unwrap())
+                hooks.offer(0, listener.local_address().unwrap().port)
+                *socket = Some(listener)
+                drop(ctx.spawn_isolated(0, 4194304).unwrap())
+                if *mode == 0:
+                    # Child A takes the opposite home. The observer occupies
+                    # the parent's home so B will also take the opposite home.
+                    *observer = Some(ctx.spawn_isolated(2, 65536).unwrap())
+                    ctx.send(ctx.address(), 1).unwrap()
+            case Node.Child(mode, tag, tls):
+                hooks.started(*tag, ctx.address().key())
+                tls.start(ctx).unwrap()
+                if *mode == 1:
+                    hooks.armed_trap()
+                    missing: Option[i64] = Nothing
+                    drop(missing.unwrap())
+            case Node.Observer:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        if tag == 2:
+            return Ok(Some(Node.Observer))
+        match self:
+            case Node.Parent(mode, Some(listener), Some(config), _):
+                stream = listener.accept_now().unwrap()
+                limits = Limits(8192, 8192, milliseconds(0u32), milliseconds(0u32))
+                net = connection(stream, &limits)?
+                before = ctx.heap_used()
+                tls = server(net, config, 1024).unwrap()
+                hooks.built(tag, child.key(), before, ctx.heap_used())
+                return Ok(Some(Node.Child(*mode, tag, tls)))
+            case _:
+                return Ok(Nothing)
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Parent(_, Some(socket), config, observer):
+                match mail:
+                    case Mail.Message(1):
+                        *config = Some(server_config(&second, &key).unwrap())
+                        hooks.offer(1, socket.local_address().unwrap().port)
+                        drop(ctx.spawn_isolated(1, 4194304).unwrap())
+                        ctx.send((*observer).unwrap(), 1).unwrap()
+                        ctx.stop()
+                    case Mail.Down(_, _, Exit.Trapped(TrapKind.Unwrap)):
+                        hooks.trapped()
+                        ctx.stop()
+                    case _:
+                        pass
+            case Node.Observer:
+                match mail:
+                    case Mail.Message(1):
+                        # Same-home ordering puts this after physical parent
+                        # retirement. Clients have sent no ClientHello yet.
+                        hooks.release(heaps_live())
+                        ctx.stop()
+                    case _:
+                        pass
+            case Node.Child(_, tag, tls):
+                drop(tls.handle(&mail, ctx).unwrap())
+                if tls.established() and tls.available() == 1:
+                    if tls.forward(1, ctx).unwrap() == 1:
+                        tls.shutdown_write(ctx).unwrap()
+                        hooks.success(*tag)
+                if not tls.reading() and tls.pending() == 0:
+                    tls.close(ctx).unwrap()
+                    ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+def client(mode: i64, tag: i64) -> bool:
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+    port = hooks.port(tag)
+    mut tcp = std.net.connect(&loopback_v4(port), &deadline, &cancel).unwrap()
+    hooks.connected(tag)
+    mut bytes = std.bytes.with_capacity(1).unwrap()
+    bytes.resize(1, 0u8).unwrap()
+    if mode != 0:
+        return tcp.read_before(&mut bytes, 0, 1, &deadline, &cancel).unwrap() == 0
+    hooks.await_release()
+    config = std.tls.client_config(&std.tls.roots_from_pem(&ca).unwrap()).unwrap()
+    name = "localhost" if tag == 0 else "second.test"
+    mut tls = std.tls.connect(tcp, &config, &name, &deadline, &cancel).unwrap()
+    expected = first if tag == 0 else second
+    der = std.encoding.pem_decode(expected.as_bytes(), b"CERTIFICATE").unwrap()
+    leaf = tls.peer_certificate().unwrap().unwrap()
+    if leaf.to_list().unwrap() != der.to_list().unwrap():
+        return False
+    if tls.write_before(b"x", &deadline, &cancel).unwrap() != 1:
+        return False
+    echoed = tls.read_before(&mut bytes, 0, 1, &deadline, &cancel).unwrap() == 1 and bytes[0] == 120u8
+    ended = tls.read_before(&mut bytes, 0, 1, &deadline, &cancel).unwrap() == 0
+    tls.close_before(&deadline, &cancel).unwrap()
+    echoed and ended
+
+def main() -> ():
+    for mode in range(3):
+        hooks.setup(mode)
+        with spawn(client, mode, 0).unwrap() as a:
+            if mode == 0:
+                with spawn(client, mode, 1).unwrap() as b:
+                    qualification_tls_child(Node.Parent(mode, Nothing, Nothing, Nothing), mode)
+                    print(a.join(), b.join()).unwrap()
+            else:
+                qualification_tls_child(Node.Parent(mode, Nothing, Nothing, Nothing), mode)
+                print(a.join()).unwrap()
+        hooks.verify()

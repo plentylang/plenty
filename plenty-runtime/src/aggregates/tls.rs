@@ -85,6 +85,25 @@ struct Session {
     connection: Mutex<Connection>,
 }
 
+// Private pinned actor nodes may carry a ServerConfig or either Session
+// variant. Their storage prefixes always use the ordinary empty buffer.
+// Make a new native payload field or a thread-affine field require review.
+const _: fn(&Config, &Session) = |config, session| {
+    fn transferable<T: Send + Sync>(_: &T) {}
+    let Config {
+        storage: _,
+        settings,
+        recipe,
+    } = config;
+    let Session {
+        storage: _,
+        connection,
+    } = session;
+    transferable(settings);
+    transferable(recipe);
+    transferable(connection);
+};
+
 fn empty_storage(destroy: unsafe extern "C" fn(*mut Header)) -> Storage {
     Storage::ordinary(destroy, Vec::new())
 }
