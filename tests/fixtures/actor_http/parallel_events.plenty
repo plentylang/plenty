@@ -1,0 +1,77 @@
+import std.actor.http.server as server
+import std.bytes
+import std.http
+import std.net
+import std.tls
+from std.actor import Context, heap_bytes_used, heaps_live
+from std.bytes import Bytes
+from std.sync import CancellationToken
+
+type Payload = list[u8]
+
+pub class Echo:
+    pub data: Bytes
+    pub sent: i64
+    pub writing: bool
+    pub stopping: bool
+
+    def flush(self: &mut Echo, response: &mut server.Response) -> Result[(), server.ServerError | OverflowError[i64]]:
+        while self.sent < self.data.len():
+            count = response.write(&self.data[self.sent:])?
+            if count == 0:
+                return Ok(())
+            self.sent += count
+        response.finish()?
+        self.writing = False
+        self.data.clear()
+        Ok(())
+
+    pub def receive(self: &mut Echo, event: server.Event[Payload], response: &mut server.Response, ctx: &mut Context[server.Notice[Payload], server.ServerError]) -> Result[(), server.ServerError | std.bytes.BytesError | AllocError | OverflowError[i64]]:
+        match event:
+            case server.Event.Head(_, target):
+                self.stopping = target.path == "/stop"
+            case server.Event.Body(data):
+                self.data.extend(&data)?
+            case server.Event.End:
+                if self.stopping:
+                    response.shutdown_server()
+                    response.send_text(200, "stopping")?
+                else:
+                    payload = self.data.to_list()?
+                    self.data.clear()
+                    ctx.send(ctx.address(), server.Notice[Payload].Message(payload)).unwrap()
+            case server.Event.Message(data):
+                self.data = std.bytes.from_list(&data)?
+                self.sent = 0
+                self.writing = True
+                response.start(std.http.ResponseHead(1, 200, "OK", []?))?
+                self.flush(response)?
+            case server.Event.Writable:
+                if self.writing:
+                    self.flush(response)?
+            case _:
+                pass
+        Ok(())
+
+def factory() -> Result[Echo, AllocError]:
+    Ok(Echo(std.bytes.empty()?, 0, False, False))
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    mut config = server.config()
+    config.output_buffer = 256
+    config.pending_output = 1024
+    config.heap_limit = 4194304
+    stop = CancellationToken().unwrap()
+    report = if WITH_TLS:
+        tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+        server.serve_tls_events_parallel(listener, tls, factory, &config, &stop, 2).unwrap()
+    else:
+        server.serve_events_parallel(listener, factory, &config, &stop, 2).unwrap()
+    print("requests", report.requests).unwrap()
+    print("rejected", report.rejected).unwrap()
+    print("errors", report.protocol_errors).unwrap()
+    print("drained", report.drained).unwrap()
+    print("heaps", heaps_live()).unwrap()
+    print("heap_bytes", heap_bytes_used()).unwrap()

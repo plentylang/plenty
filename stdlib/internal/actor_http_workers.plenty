@@ -1,7 +1,7 @@
 
 # Part of std.actor.http.server. Only the standard module can construct the
 # actor controller; application callbacks receive their ordinary HTTP values.
-def pinned_root_live[N](actors: &std.actor.HttpWorkers[N, Notice[i64], ServerError], root: Address) -> bool:
+def pinned_root_live[N, M](actors: &std.actor.HttpWorkers[N, Notice[M], ServerError], root: Address) -> bool:
     actors.is_live(root)
 
 pub def serve_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
@@ -11,17 +11,32 @@ pub def serve_tls_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE]
     run_parallel[F, H, FE, HE](listener, Some(tls), factory, config, stop, workers)
 
 def run_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, tls: Option[ServerConfig], factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    slots, clocks = parallel_sizes(config, workers)?
+    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    run_pinned[SimpleFactory[F, H, FE, HE], Whole[H, HE], i64](listener, create, tls, config, stop, slots, clocks, workers)
+
+pub def serve_events_parallel[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    run_events_parallel[F, H, M, FE, HE](listener, Nothing, factory, config, stop, workers)
+
+pub def serve_tls_events_parallel[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    run_events_parallel[F, H, M, FE, HE](listener, Some(tls), factory, config, stop, workers)
+
+def run_events_parallel[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, tls: Option[ServerConfig], factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    slots, clocks = parallel_sizes(config, workers)?
+    create = StreamingFactory[F, H, FE](factory)
+    run_pinned[StreamingFactory[F, H, FE], H, M](listener, create, tls, config, stop, slots, clocks, workers)
+
+def parallel_sizes(config: &Config, workers: i64) -> Result[(i64, i64), ServerError]:
     slots, clocks = server_sizes(config)?
     if workers < 1 or workers > 1024:
         return Err(ServerError.InvalidConfig)
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    run_pinned[SimpleFactory[F, H, FE, HE], Whole[H, HE]](listener, create, tls, config, stop, slots, clocks, workers)
+    Ok((slots, clocks))
 
-def run_pinned[F, H](listener: TcpListener, create: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken, slots: i64, clocks: i64, workers: i64) -> Result[ParallelReport, ServerError]:
-    mut actors = network(std.actor.http_workers[Node[F, H], Notice[i64], ServerError](slots, workers, clocks))?
+def run_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken, slots: i64, clocks: i64, workers: i64) -> Result[ParallelReport, ServerError]:
+    mut actors = network(std.actor.http_workers[Node[F, H], Notice[M], ServerError](slots, workers, clocks))?
     counters = storage(admission_counters(&mut actors))?
     node = storage(acceptor_node[F, H](listener, create, tls, config, counters))?
     root = network(actors.start(node, config.checkpoint_budget.get()))?
-    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, config, stop, pinned_root_live[Node[F, H]]))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

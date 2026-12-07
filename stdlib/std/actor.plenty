@@ -703,6 +703,9 @@ class RemoteInbox[M]:
     notice_head: i64
     notice_tail: i64
     prefer_notice: bool
+    # Coalesced HTTP continuation for this physical incarnation. It survives
+    # a full ring whose reservations might all disappear on copy rollback.
+    http_retry: Option[Callable[[], M]]
 
 @copy
 class Supervision:
@@ -732,6 +735,7 @@ class Rebuild[E]:
 
 @copy
 enum InboxItem:
+    HttpRetry
     Empty
     Message
     Down(i64)
@@ -1103,7 +1107,7 @@ class ParallelDirectory[M, E]:
         if key < 0:
             self.placements.slots[index].published = False
             return False
-        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False))
+        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, Nothing))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -1113,6 +1117,7 @@ class ParallelDirectory[M, E]:
     # Fences are at most one bounded ring ahead of its reader. The head
     # cannot be passed, so equality remains exact across u64 wraparound.
     def next_item(self, box: &RemoteInbox[M]) -> InboxItem:
+        fallback = InboxItem.HttpRetry if box.http_retry.is_some() else InboxItem.Empty
         if box.notice_head >= 0 and box.prefer_notice:
             return InboxItem.Notice(box.notice_head)
         if box.down_head >= 0:
@@ -1121,12 +1126,12 @@ class ParallelDirectory[M, E]:
                     if exit.fence == box.read:
                         if exit.reason.is_some():
                             return InboxItem.Down(box.down_head)
-                        return InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else InboxItem.Empty
+                        return InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else fallback
                 case Nothing:
                     pass
         if box.count != 0:
             return InboxItem.Message
-        InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else InboxItem.Empty
+        InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else fallback
 
     def rebuild_ready(self, box: &RemoteInbox[M]) -> bool:
         if box.rebuild_head >= 0:
@@ -1506,6 +1511,21 @@ class ParallelOperations[M, E]:
         target = TurnTicket(to, key)
         self.deliver(target, target, Delivery.Message, message)
 
+    def arm_http_retry(self, actor: Address, make: Callable[[], M]) -> bool:
+        with self.directory.lock() as slots:
+            index = slot_of(actor.key())
+            if slots.key(actor) < 0:
+                return False
+            match &mut slots.inboxes[index]:
+                case Some(box):
+                    box.http_retry = Some(make)
+                case Nothing:
+                    return False
+            if slots.wake_ready(index):
+                home = slots.placements.slots[index].worker
+                slots.signal(home)
+            return True
+
     def start_timer(self, actor: Address, delay: u64, period: u64, tag: i64) -> Result[Timer, TimerError]:
         with self.directory.lock() as slots:
             owner = TurnTicket(actor, slots.key(actor))
@@ -1669,6 +1689,15 @@ class RootReservation[N, M, E]:
                 case Nothing:
                     pass
             match item:
+                case InboxItem.HttpRetry:
+                    match &mut slots.inboxes[index]:
+                        case Some(box):
+                            # Only the captureless HTTP Resume constructor may
+                            # enter this private slot. Consume it before dispatch.
+                            make = replace(box.http_retry, Nothing).unwrap()
+                            return Some(Mail[M, E].Message(make()))
+                        case Nothing:
+                            return Nothing
                 case InboxItem.Empty:
                     return Nothing
                 case InboxItem.Notice(index_of_notice):
@@ -2015,7 +2044,7 @@ class PinnedRoot[N, M, E]:
             return False
         key = __actor_heap(op_delivery_key, fresh)
         request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
-        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False)
+        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, Nothing)
         mut old: Option[RemoteInbox[M]] = Nothing
         mut pinned = False
         with self.lease.directory.lock() as slots:
@@ -2836,6 +2865,15 @@ class HttpWorkers[N, M, E]:
 
     def shutdown(self: &mut HttpWorkers[N, M, E]) -> Result[(), WaitError]:
         self.pool.control.shutdown()
+
+# Only the embedded HTTP server can request this private fallback. Serial
+# sends cannot encounter another actor's unpublished mailbox reservation.
+def http_retry[M, E](context: &mut Context[M, E], make: Callable[[], M]) -> bool:
+    if not context._parallel:
+        return False
+    mut witness: Option[ParallelOperations[M, E]] = Nothing
+    actor = context._identity
+    return __actor_operation(&mut witness, "arm_http_retry", actor, make)
 
 def http_workers[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpWorkers[N, M, E], AllocError | WaitError | StartError]:
     control = parallel_control[N, M, E](slots, homes, clocks)?

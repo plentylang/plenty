@@ -115,7 +115,7 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "arm_http_retry" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
                     (Ty::Class(c), "send" | "stop_actor" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
@@ -235,7 +235,7 @@ def main() -> ():
                 .unwrap();
             }
         }
-        for helper in ["HttpWorkers", "http_workers"] {
+        for helper in ["HttpWorkers", "http_workers", "http_retry"] {
             let src = format!("from std.actor import {helper}\ndef main() -> ():\n    pass\n");
             let why = check(&src).unwrap_err();
             assert!(why.contains("private") && why.contains(helper), "{why}");
@@ -544,21 +544,50 @@ def main() -> ():
     ))]
     #[test]
     fn parallel_actor_http_completion_credit_contention() {
+        check_http_source_fixture("http_credit", &[], "3 0 0 True 0 0\n3 0 0 True 0 0\n");
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn parallel_actor_http_retry_after_copy_rollback() {
+        check_http_source_fixture(
+            "http_rollback",
+            &["-Wl,--wrap=plenty_actor_heap"],
+            "1 0 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn check_http_source_fixture(name: &str, flags: &[&str], expected: &str) {
         use std::{fs, path::Path};
 
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let fixture = repo.join("tests/fixtures/actor/http_credit");
+        let fixture = repo.join("tests/fixtures/actor").join(name);
         let dir = tempfile::tempdir().unwrap();
         // Keep the observer in the HTTP module so it can inspect each
         // owner's private state immediately around the production callbacks.
         let mut source =
             fs::read_to_string(repo.join("stdlib/std/actor/http/server.plenty")).unwrap();
+        // This fixture runs a copy of the HTTP source outside the built-in
+        // module. Use its test-only bridge to the same reserved wake.
+        source = source.replace(
+            "std.actor.http_retry(",
+            "std.actor.qualification_http_retry(",
+        );
         source.push_str(&fs::read_to_string(fixture.join("probe.plenty")).unwrap());
         fs::write(dir.path().join("main.plenty"), source).unwrap();
         for file in ["threads.c", "hooks.plentyi"] {
             fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
         }
-        run_worker_fixture_dir(dir.path(), &[], "3 0 0 True 0 0\n3 0 0 True 0 0\n");
+        run_worker_fixture_dir(dir.path(), flags, expected);
     }
 
     #[cfg(all(

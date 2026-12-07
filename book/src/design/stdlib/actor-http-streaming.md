@@ -6,6 +6,17 @@ parts. They take the same listener, factory, configuration and stop token as
 the complete-request entry points, and return `Result[Report, ServerError]`.
 The TLS form additionally owns a `std.tls.ServerConfig`.
 
+Use `serve_events_parallel(listener, factory, &config, &stop, workers)` for
+plain TCP or `serve_tls_events_parallel(listener, tls, factory, &config, &stop, workers)`
+for HTTPS to distribute connections across workers. Both return
+`Result[ParallelReport, ServerError]` and use the [parallel worker limits,
+eligibility checks and drain report](actor-http-server.md#parallel-whole-requests).
+The compiler also checks that the application message type supports independent
+copy and cleanup on a worker. For example, a handler can send a byte list as
+`Notice[list[u8]].Message(payload)`. Sending can return `Undelivered.Full` when
+the destination mailbox or heap has insufficient room. The connection's home
+worker delivers its events in order and resumes any suspended callback.
+
 The factory creates one mutable `Handler[M, E]` per connection. Its callbacks
 and helper functions retain their own arithmetic contracts: include escaping
 integer arithmetic errors in their declared result errors, independently of the

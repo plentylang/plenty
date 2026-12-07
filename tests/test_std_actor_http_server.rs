@@ -561,6 +561,69 @@ finally:
     );
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_parallel_event_servers_stream_allocating_mail() {
+    let source = include_str!("fixtures/actor_http/parallel_events.plenty")
+        .replace("FIXTURES", &support::tls_fixtures());
+    for secure in ["False", "True"] {
+        let server = Server::start_program(&source.replace("WITH_TLS", secure));
+        let client = r#"import http.client, ssl, sys
+port = int(sys.argv[1])
+ctx = ssl.create_default_context(cafile=sys.argv[2])
+def connect():
+    if sys.argv[3] == 'True':
+        return http.client.HTTPSConnection('localhost', port, context=ctx, timeout=8)
+    return http.client.HTTPConnection('localhost', port, timeout=8)
+a, b = connect(), connect()
+try:
+    large = bytes(range(256)) * 240
+    a.request('POST', '/echo', body=large)
+    first = a.getresponse()
+    assert first.status == 200 and first.chunked
+    b.request('POST', '/echo', body=b'another connection')
+    assert b.getresponse().read() == b'another connection'
+    assert first.read() == large
+    a.request('POST', '/echo', body=b'keep-alive')
+    assert a.getresponse().read() == b'keep-alive'
+    b.close()
+    a.request('GET', '/stop', headers={'Connection': 'close'})
+    assert a.getresponse().read() == b'stopping'
+finally:
+    a.close()
+    b.close()
+"#;
+        let output = Command::new("python3")
+            .args([
+                "-c",
+                client,
+                &server.port.to_string(),
+                &format!("{}/ca.pem", support::tls_fixtures()),
+                secure,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "TLS={secure}: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            server.errors()
+        );
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "requests"), 4, "{summary}");
+        assert_eq!(counter(&summary, "rejected"), 0, "{summary}");
+        assert_eq!(counter(&summary, "errors"), 0, "{summary}");
+        assert!(
+            summary.lines().any(|line| line == "drained True"),
+            "{summary}"
+        );
+    }
+}
+
 fn exercise_tls_connections(server: &Server) {
     let mut silent = server.connect();
     let mut plaintext = server.connect();

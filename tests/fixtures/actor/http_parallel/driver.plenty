@@ -18,5 +18,5 @@ def lost_admission[F, H](closed: TcpListener, healthy: TcpListener, create: F, c
     # address even though a run cannot report an empty stage.
     stop = storage(CancellationToken())?
     stop.cancel()
-    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, config, &stop, pinned_root_live[Node[F, H]]))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, config, &stop, pinned_root_live[Node[F, H], i64]))?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))
