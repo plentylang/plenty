@@ -1,0 +1,14 @@
+@thread_safe
+pub extern def lookup_started() -> () = "pinned_dns_start"
+@thread_safe
+pub extern def lookup_returned() -> () = "pinned_dns_returned"
+@thread_safe
+pub extern def hold_query() -> () = "pinned_dns_hold"
+@thread_safe
+pub extern def observe() -> () = "pinned_dns_observe"
+@thread_safe
+pub extern def reply() -> () = "pinned_dns_reply"
+@thread_safe
+pub extern def release_abandoned() -> () = "pinned_dns_abandon"
+@thread_safe
+pub extern def verify_helper(abandon: bool) -> () = "pinned_dns_verify"

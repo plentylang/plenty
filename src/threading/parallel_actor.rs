@@ -404,6 +404,20 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
+    fn parallel_actor_parked_dns_completion_and_shutdown() {
+        run_worker_fixture(
+            "pinned_dns",
+            &["-Wl,--wrap=getaddrinfo,--wrap=socketpair", "-lresolv"],
+            "True 0\n1 0\nTrue 0\n0 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
     fn parallel_actor_workers_observe_counters_registered_between_runs() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/actor/counter_publication");
