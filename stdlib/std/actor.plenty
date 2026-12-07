@@ -761,7 +761,13 @@ class ReadyQueue:
     first: i64
     last: i64
 
+# Per-home invalidations are published under the directory mutex. A home
+# may dispatch already claimed tickets while its flag remains clear.
+class HomeChanges:
+    flags: list[Shared[Atomic[bool]]]
+
 class WorkerQueues:
+    changes: Shared[HomeChanges]
     homes: list[ReadyQueue]
     links: list[ReadyLink]
 
@@ -776,6 +782,7 @@ class WorkerQueues:
             queue.first = index
         self.links[index] = ReadyLink(previous, -1, DispatchState.Queued)
         queue.last = index
+        self.changes.flags[worker].store(True, Ordering.Release)
         True
 
     def remove(self: &mut WorkerQueues, worker: i64, index: i64) -> ():
@@ -813,8 +820,12 @@ class RunBarrier:
     # signalling and withdrawing the descriptor all hold the directory lock.
     sleepers: list[i64]
 
+    changes: Shared[HomeChanges]
+
     def set_running(self: &mut RunBarrier, running: bool) -> ():
         self.running = running
+        for flag in &self.changes.flags:
+            flag.store(True, Ordering.Release)
         with self.paused.lock() as value:
             *value = not running
 
@@ -1240,6 +1251,30 @@ class ParallelDirectory[M, E]:
             self.placements.release_slot(index)
         exit
 
+    # Import already published arrivals before a just-yielded actor. When
+    # the cache is full the overflow stays in the ordinary directory FIFO.
+    def fill(self: &mut ParallelDirectory[M, E], home: i64, local: &mut HomeTickets) -> ():
+        while local.count < len(local.items) and self.ready.homes[home].first >= 0:
+            ticket = self.take_queued(home, self.ready.homes[home].first)
+            local.append(ticket)
+        local.due = u64.wrapping_from(self.wait_deadline(home))
+        self.ready.changes.flags[home].store(self.ready.homes[home].first >= 0, Ordering.Release)
+
+    # Pause returns undispatched claims in front of later directory arrivals.
+    def return_claims(self: &mut ParallelDirectory[M, E], home: i64, local: &mut HomeTickets) -> ():
+        while local.count > 0:
+            local.count = local.count.wrapping_sub(1)
+            ticket = local.items[ring_at(local.head, local.count, len(local.items))]
+            index = slot_of(ticket.actor.key())
+            if self.key(ticket.actor) == ticket.incarnation and self.ready.links[index].state == DispatchState.Running:
+                first = self.ready.homes[home].first
+                self.ready.links[index] = ReadyLink(-1, first, DispatchState.Queued)
+                if first >= 0:
+                    self.ready.links[first].previous = index
+                else:
+                    self.ready.homes[home].last = index
+                self.ready.homes[home].first = index
+
     def take(self: &mut ParallelDirectory[M, E], worker: i64) -> Option[TurnTicket]:
         self.expire(worker)
         index = self.ready.homes[worker].first
@@ -1446,6 +1481,7 @@ class ParallelOperations[M, E]:
             slots.clocks.records[index].period = period
             slots.clocks.records[index].tag = tag
             slots.clocks.schedule(index, ClockState.Timer)
+            slots.ready.changes.flags[home].store(True, Ordering.Release)
             if slots.clocks.earliest[home] == index:
                 slots.signal(home)
             return Ok(Timer(handle, tag))
@@ -1553,6 +1589,7 @@ class ParallelOperations[M, E]:
                     if published:
                         slots.clocks.schedule(record, ClockState.Pending)
                         home = slots.clocks.records[record].home
+                        slots.ready.changes.flags[home].store(True, Ordering.Release)
                         if slots.clocks.earliest[home] == record:
                             slots.signal(home)
                     else:
@@ -1777,7 +1814,7 @@ class PinnedRoot[N, M, E]:
     settings: SpawnSettings
     requests: Option[list[SpawnRequest]]
 
-    def turn(self: &mut PinnedRoot[N, M, E], shared: &mut ParallelOperations[M, E], ticket: TurnTicket, transfers: &Option[Shared[Mutex[ChildTransfers[N, M, E]]]]) -> PinnedOutcome:
+    def turn(self: &mut PinnedRoot[N, M, E], shared: &mut ParallelOperations[M, E], ticket: TurnTicket, transfers: &Option[Shared[Mutex[ChildTransfers[N, M, E]]]], yielded: &mut bool) -> PinnedOutcome:
         mut mail: Option[Mail[M, E]] = Nothing
         if not self.fresh and __actor_heap(op_parked, self.heap) == 0:
             mut pending: Option[Rebuild[E]] = Nothing
@@ -1840,6 +1877,9 @@ class PinnedRoot[N, M, E]:
                     drop(self.finish(self.parent, Exit[E].Trapped(last_trap()), True))
                     return PinnedOutcome.Failed
         waiting = parked and __actor_heap(op_io_waiting, self.heap) == 1
+        if parked and not waiting:
+            *yielded = True
+            return PinnedOutcome.Suspended
         with shared.directory.lock() as slots:
             slots.finish(ticket, parked, waiting)
         PinnedOutcome.Suspended if parked else PinnedOutcome.Complete
@@ -2085,6 +2125,26 @@ def publish_child[N, M, E](child: PendingChild[N, M, E]) -> bool:
 
 # Only the home thread owns this table and enters a node. Directory tickets
 # identify roots by their full public address; admission precedes dispatch.
+# The home alone owns this bounded FIFO. Directory links remain Running
+# while a ticket belongs to it, so producers cannot enqueue a second copy.
+class HomeTickets:
+    items: array[TurnTicket, 8]
+    head: i64
+    count: i64
+    # Earlier installations invalidate the cache; a cancelled deadline may
+    # produce one harmless early recheck.
+    due: u64
+
+    def append(self: &mut HomeTickets, ticket: TurnTicket) -> ():
+        self.items[ring_at(self.head, self.count, len(self.items))] = ticket
+        self.count = self.count.wrapping_add(1)
+
+    def pop(self: &mut HomeTickets) -> TurnTicket:
+        ticket = self.items[self.head]
+        self.head = ring_at(self.head, 1, len(self.items))
+        self.count = self.count.wrapping_sub(1)
+        ticket
+
 class PinnedWorker[N, M, E]:
     home: i64
     shared: ParallelOperations[M, E]
@@ -2092,6 +2152,9 @@ class PinnedWorker[N, M, E]:
     selector: Selector
     poll_token: CancellationToken
     children: Option[Shared[Mutex[ChildTransfers[N, M, E]]]]
+
+    local: HomeTickets
+    changed: Shared[Atomic[bool]]
 
     def register_children(self: &mut PinnedWorker[N, M, E], transfers: Shared[Mutex[ChildTransfers[N, M, E]]]) -> bool:
         token = __actor_heap(op_worker_token, 0)
@@ -2168,11 +2231,27 @@ class PinnedWorker[N, M, E]:
         ticket = self.next_ticket(False)?
         Some((ticket.actor, self.dispatch(ticket)))
 
-    def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket) -> PinnedOutcome:
+    def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket, epoch: bool = False) -> PinnedOutcome:
+        mut yielded = False
+        outcome = self.dispatch_turn(ticket, &mut yielded)
+        if yielded:
+            if epoch and self.local.count < len(self.local.items) and not self.changed.load(Ordering.Acquire):
+                self.local.append(ticket)
+            else:
+                with self.shared.directory.lock() as slots:
+                    if epoch and slots.barrier.running:
+                        slots.fill(self.home, &mut self.local)
+                    if epoch and slots.barrier.running and self.local.count < len(self.local.items):
+                        self.local.append(ticket)
+                    else:
+                        slots.finish(ticket, True, False)
+        outcome
+
+    def dispatch_turn(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket, yielded: &mut bool) -> PinnedOutcome:
         key = ticket.actor.key()
         match self.roots.get_mut(&key):
             case Some(root):
-                outcome = root.turn(&mut self.shared, ticket, &self.children)
+                outcome = root.turn(&mut self.shared, ticket, &self.children, &mut *yielded)
                 if outcome == PinnedOutcome.Stopped or outcome == PinnedOutcome.Failed:
                     drop(self.roots.pop(&key))
                 return outcome
@@ -2184,7 +2263,7 @@ class PinnedWorker[N, M, E]:
                 taken = with routes.lock() as state:
                     replace(state.nodes[index], Nothing)
                 mut child = taken.unwrap()
-                outcome = child.turn(&mut self.shared, ticket, &self.children)
+                outcome = child.turn(&mut self.shared, ticket, &self.children, &mut *yielded)
                 if outcome == PinnedOutcome.Complete or outcome == PinnedOutcome.Suspended:
                     # Reserve before moving the live node. Under memory pressure
                     # the existing transfer slot remains an allocation-free home.
@@ -2235,7 +2314,7 @@ class PinnedWorker[N, M, E]:
         while True:
             match self.next_ticket(True):
                 case Some(ticket):
-                    drop(self.dispatch(ticket))
+                    drop(self.dispatch(ticket, True))
                 case Nothing:
                     with self.shared.directory.lock() as slots:
                         unchecked:
@@ -2263,8 +2342,9 @@ class PinnedWorker[N, M, E]:
         while True:
             pending = __actor_heap(op_worker_reap, 0)
             mut running = True
-            with self.shared.directory.lock() as slots:
-                running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+            if not epoch or self.local.count == 0 or self.changed.load(Ordering.Acquire):
+                with self.shared.directory.lock() as slots:
+                    running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
             if running:
                 match self.collect_events():
                     case Err(reason):
@@ -2275,19 +2355,29 @@ class PinnedWorker[N, M, E]:
                         continue
                     case Ok(_):
                         pass
+                if epoch and self.local.count > 0 and not self.changed.load(Ordering.Acquire) and (self.local.due == 0u64 or self.local.due > clock_now()):
+                    return Some(self.local.pop())
             mut deadline = 0
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
                 if running:
-                    match slots.take(self.home):
-                        case Some(ticket):
-                            return Some(ticket)
-                        case Nothing:
-                            if not epoch and slots.placements.loads[self.home] == 0:
-                                return Nothing
+                    if epoch:
+                        slots.expire(self.home)
+                        slots.fill(self.home, &mut self.local)
+                        if self.local.count > 0:
+                            return Some(self.local.pop())
+                    else:
+                        match slots.take(self.home):
+                            case Some(ticket):
+                                return Some(ticket)
+                            case Nothing:
+                                if slots.placements.loads[self.home] == 0:
+                                    return Nothing
                     deadline = slots.wait_deadline(self.home)
-                elif pending == 0:
-                    return Nothing
+                else:
+                    slots.return_claims(self.home, &mut self.local)
+                    if pending == 0:
+                        return Nothing
                 fd = slots.barrier.arm(self.home)
                 if fd < 0:
                     if not epoch:
@@ -2317,7 +2407,11 @@ class PinnedWorker[N, M, E]:
 def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64) -> Result[PinnedWorker[N, M, E], WaitError]:
     roots: dict[u64, PinnedRoot[N, M, E]] = dict[u64, PinnedRoot[N, M, E]]().map_error(StreamError.Allocation).map_error(WaitError.Stream)?
     token = CancellationToken().map_error(StreamError.Allocation).map_error(WaitError.Stream)?
-    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing))
+    changed = with ops.directory.lock() as slots:
+        slots.ready.changes.flags[home].share()
+    empty = TurnTicket(address(0, 0u32), -1)
+    tickets = array[TurnTicket, 8].filled(empty)
+    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing, HomeTickets(tickets, 0, 0, 0u64), changed))
 
 enum WorkerCommand[N, M, E]:
     Run(Shared[AtomicCounters])
@@ -2499,9 +2593,10 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     free = unchecked:
         [capacity - 1 - index for index in range(capacity)]?
     directory = ActorDirectory(slots, free, capacity, 0, [0 for _ in range(workers)]?, 0)
-    queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
+    changes = Shared(HomeChanges([Shared(Atomic[bool](True))? for _ in range(workers)]?))?
+    queues = WorkerQueues(changes.share(), [ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
     paused = Shared(Mutex(True))?
-    barrier = RunBarrier(paused.share(), False, 0, Ok(()), [-1 for _ in range(workers)]?)
+    barrier = RunBarrier(paused.share(), False, 0, Ok(()), [-1 for _ in range(workers)]?, changes.share())
     empty = TurnTicket(address(0, 0u32), -1)
     records = [WorkerClock(0u32, ClockState.Unused, empty, empty, -1, 0u64, 0u64, 0, False, -1, -1, i.wrapping_sub(1)) for i in range(clock_capacity)]?
     clocks = WorkerClocks(records, clock_capacity.wrapping_sub(1), [-1 for _ in range(workers)]?)

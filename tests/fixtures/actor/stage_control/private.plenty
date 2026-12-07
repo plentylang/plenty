@@ -241,11 +241,58 @@ def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N,
         turns = turns.wrapping_add(1)
     turns > 4 and stops == 2
 
+# Ten runnable roots overflow the eight local tickets. After the first
+# checkpoint, a pause must put the cached prefix ahead of the overflowing
+# suffix and the actor which just yielded. Resume exactly in FIFO order.
+def fair_epoch_worker[N](leases: list[RootReservation[N, i64, AllocError]], nodes: list[N], ops: ParallelOperations[i64, AllocError]) -> bool:
+    mut roots = leases
+    mut batch = nodes
+    mut worker = pinned_worker[N, i64, AllocError](0, ops, 1).unwrap()
+    mut order: list[u64] = [].unwrap()
+    for _ in range(8):
+        lease = roots.pop().unwrap()
+        order.append(lease.place.actor.key()).unwrap()
+        worker.admit(lease, batch.pop().unwrap(), 65536, 0, 64).unwrap()
+    with worker.shared.directory.lock() as slots:
+        slots.barrier.set_running(True)
+    mut turns = 0
+    while len(worker.roots) > 0:
+        ticket = worker.next_ticket(True).unwrap()
+        if ticket.actor.key() != order[turns % 10]:
+            return False
+        if turns == 0:
+            # Publication while this ticket is held must leave the cached
+            # seven peers first, and put both arrivals before its resume.
+            for _ in range(2):
+                lease = roots.pop().unwrap()
+                order.append(lease.place.actor.key()).unwrap()
+                worker.admit(lease, batch.pop().unwrap(), 65536, 0, 64).unwrap()
+        outcome = worker.dispatch(ticket, True)
+        if outcome == PinnedOutcome.Failed:
+            return False
+        turns = turns.wrapping_add(1)
+        if turns == 1:
+            with worker.shared.directory.lock() as slots:
+                slots.barrier.pause(Ok(()))
+            if worker.next_ticket(True).is_some() or worker.local.count != 0:
+                return False
+            with worker.shared.directory.lock() as slots:
+                slots.barrier.set_running(True)
+    turns > 20
+
 pub def qualification_fair[N](make: Callable[[StageCounter], N]) -> ():
     mut control = parallel_control[N, i64, AllocError](2, 1).unwrap()
     calls = control.add_counter(0u64).unwrap()
     with spawn(fair_worker, control.reserve().unwrap(), control.reserve().unwrap(), control.worker_operations(), make(calls), make(calls)).unwrap() as worker:
         print(worker.join(), control.counter_value(calls).unwrap(), heaps_live()).unwrap()
+    mut many = parallel_control[N, i64, AllocError](10, 1).unwrap()
+    total = many.add_counter(0u64).unwrap()
+    leases = [many.reserve().unwrap() for _ in range(10)].unwrap()
+    nodes = [make(total) for _ in range(10)].unwrap()
+    with spawn(fair_epoch_worker, leases, nodes, many.worker_operations()).unwrap() as worker:
+        if not worker.join() or many.counter_value(total).unwrap() != 10240u64 or heaps_live() != 0:
+            __trap("home ready FIFO lost order or a root across pause")
+
 
 # Return from the worker callback with a closed heap still pinned. The native
 # scope must finish retirement before the controller can join the thread.
