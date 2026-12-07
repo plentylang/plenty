@@ -25,6 +25,6 @@ def main() -> Result[(), AllocError | IoError | ParseError | std.net.NetError | 
     config.capacity = 16
     listener = std.net.listen(&std.net.loopback_v4(0u16), 32)?
     print("port", listener.local_address()?.port)?
-    report = server.qualification_serve_parallel(listener, factory, &config, &CancellationToken()?, workers)?
+    report = server.serve_parallel(listener, factory, &config, &CancellationToken()?, workers)?
     print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors, "drained", report.drained)?
     Ok(())

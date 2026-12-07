@@ -3,7 +3,7 @@
 HTTP/1.1 with one supervised actor per connection, over plain TCP or TLS.
 The server uses the [actor networking](actor-net.md), [actor TLS](actor-tls.md)
 and [resumable HTTP decoder](http-decoder.md) modules. Application callbacks
-run on one thread. A contained trap discards the connection's heap and closes
+run on one thread by default. Plain whole-request servers can opt into several pinned workers. A contained trap discards the connection's heap and closes
 its tracked sockets; admission and unrelated connections continue.
 
 The [qualification record](actor-http-qualification.md) separates tested
@@ -18,7 +18,7 @@ Both HTTP servers remain supported, with different execution contracts.
 |---|---|---|
 | Ordinary handlers | Sequential `Exchange` operations, shared handler | Complete bounded `Request`, mutable handler per connection |
 | Streaming | Sequential reads and writes on workers | Events, partial writes and explicit resumable state |
-| Scheduling | Bounded worker pool; idle heads wait off workers | One stage thread shares CPU time between connections at actor checkpoints |
+| Scheduling | Bounded worker pool; idle heads wait off workers | One thread by default, or explicit workers for plain whole requests. Each connection yields at actor checkpoints |
 | Contained failures | Returned errors; runtime traps end the process | Returned errors, handler traps and actor heap exhaustion |
 | Existing helpers | Router, uploads, files, WebSockets and SSE | HTTP framing and response primitives; application dispatch |
 
@@ -40,6 +40,7 @@ The simple entry points are:
 | Entry point | Contract |
 |---|---|
 | `serve(listener, factory, &config, &stop)` | Serve plain TCP until shutdown; returns `Result[Report, ServerError]` |
+| `serve_parallel(listener, factory, &config, &stop, workers)` | Serve plain TCP with an explicit worker count. Returns `Result[ParallelReport, ServerError]` |
 | `serve_tls(listener, tls, factory, &config, &stop)` | The same lifecycle using an owned `std.tls.ServerConfig` |
 | `config()` | Default configuration, without starting a server |
 
@@ -107,6 +108,33 @@ HTTP parse refusals use bounded lingering close so unread request bytes do not
 immediately turn a completed response into a TCP reset. Its private lingering
 state records only whether the 16 MiB drain threshold has been reached, not an
 unbounded byte total; transport consumption still uses the full available input.
+
+## Parallel whole requests
+
+`serve_parallel` dedicates `workers` OS threads to request processing. The calling
+thread controls runs and shutdown. Choose an `i64` from 1 to 1024. An out-of-range
+count returns `ServerError.InvalidConfig`. To base the count on CPU availability,
+read [`std.system.available_parallelism()`](system.md) and pass its `.get()` value after handling the error.
+The connection capacity and timer pool are shared across all workers. The server
+keeps one admission actor and pins each connection to its assigned worker for
+the connection's lifetime. Two connections can run handlers simultaneously.
+Requests on one keep-alive connection run in order.
+
+The compiler checks the concrete factory, handler, reachable callbacks and
+cleanup for worker execution, even with one worker. Named factory functions,
+owned byte buffers and ordinary numeric fields are supported. Calls to foreign
+code require [worker-safe declarations](../facilities/04-interop/trusted-declarations.md#worker-threads)
+as well as the actor blocking rules. Return `Err` from the handler for a
+recoverable application failure just as with `serve`.
+
+`ParallelReport` contains the stage-wide `requests`, `rejected` and
+`protocol_errors` counters, all `u64`, and `drained: bool`. A true
+`drained` means admission confirmed it had no connections left during drain. A false value means
+the grace period expired. In both cases each worker reclaims its actors and
+the controller joins all worker threads before returning. Setup failures and
+run errors also release acquired resources. Unsupported actor worker platforms
+return `ServerError.Actor(StartError.Unsupported)`. The loopback integration
+runs on x86-64 GNU/Linux. Native AArch64 qualification is outstanding.
 
 ## Errors, reports and shutdown
 
@@ -177,8 +205,8 @@ traps reclaim it without retaining retired configurations. Configuration rotatio
 and repeated fresh server lifecycles can therefore release old TLS configurations.
 Size connection heaps for the local certificate, key, trust-anchor and CRL graph;
 see [TLS memory ownership](actor-tls.md#memory).
-WebSocket upgrades, dedicated actor SSE helpers, blocking-work offload and
-multithreaded stages are not provided by this module.
+TLS and event handlers run on the serial stage. WebSocket upgrades, dedicated
+actor SSE helpers and blocking-work offload remain outside this module.
 
 ## Scheduler adapter
 

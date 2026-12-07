@@ -176,6 +176,78 @@ def main() -> ():
     }
 
     #[test]
+    fn public_parallel_http_checks_the_factory_and_handler() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.plenty");
+        std::fs::write(
+            dir.path().join("native.plentyi"),
+            "pub extern def read() -> i32 = \"getpid\"\n",
+        )
+        .unwrap();
+        let check = |source: &str| {
+            std::fs::write(&main, source).unwrap();
+            crate::check_file(&main, None).map_err(|why| why.to_string())
+        };
+        let template = r#"import native
+import std.net
+import std.actor.http.server as server
+from std.sync import CancellationToken
+pub class Handler:
+    pub value: i64
+    pub def handle(self: &mut Handler, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        response.send_text(200, "ok")
+def create() -> Result[Handler, server.ServerError]:
+    Ok(Handler(1))
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+    drop(server.serve_parallel(listener, create, &server.config(), &CancellationToken().unwrap(), 1))
+"#;
+        check(template).unwrap();
+        for (src, expected) in [
+            (
+                template
+                    .replace("value: i64", "value: str")
+                    .replace("Handler(1)", "Handler(\"state\")"),
+                "worker handoff",
+            ),
+            (
+                template.replace(
+                    "    Ok(Handler(1))",
+                    "    drop(native.read())\n    Ok(Handler(1))",
+                ),
+                "getpid",
+            ),
+            (
+                template.replace(
+                    "        response.send_text",
+                    "        drop(native.read())\n        response.send_text",
+                ),
+                "getpid",
+            ),
+        ] {
+            let why = check(&src).unwrap_err();
+            assert!(why.contains(expected), "{why}");
+            if expected == "getpid" {
+                check(
+                    &src.replace("serve_parallel", "serve")
+                        .replace("unwrap(), 1))", "unwrap()))"),
+                )
+                .unwrap();
+            }
+        }
+        for helper in ["HttpWorkers", "http_workers"] {
+            let src = format!("from std.actor import {helper}\ndef main() -> ():\n    pass\n");
+            let why = check(&src).unwrap_err();
+            assert!(why.contains("private") && why.contains(helper), "{why}");
+            let qualified = format!(
+                "import std.actor\nimport std.actor.http.server\ndef main() -> ():\n    drop(std.actor.{helper}[i64, i64, i64](1, 1, 1))\n"
+            );
+            let why = check(&qualified).unwrap_err();
+            assert!(why.contains("private") && why.contains(helper), "{why}");
+        }
+    }
+
+    #[test]
     fn parallel_actor_certifies_only_the_selected_instantiation() {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("main.plenty");
@@ -470,9 +542,9 @@ def main() -> ():
         run_worker_fixture(
             "http_parallel",
             &[
-                "-Wl,--wrap=accept4,--wrap=close,--wrap=send,--wrap=setsockopt,--wrap=plenty_actor_heap",
+                "-Wl,--wrap=accept4,--wrap=close,--wrap=send,--wrap=setsockopt,--wrap=plenty_actor_heap,--wrap=plenty_actor_handoff,--wrap=poll",
             ],
-            "2 0 0 True\n0 0\n1 0 0 False\n0 0\n0 0\nadmission stopped 0 0\n",
+            "2 0 0 True\n0 0\n1 0 0 False\n0 0\n0 0 0 False\n0 0\n2 0 0 True\n0 0\ninvalid workers 0 0\ninvalid workers 0 0\nadmission stopped 0 0\n",
         );
     }
 

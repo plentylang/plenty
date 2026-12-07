@@ -1,52 +1,22 @@
 
-pub class QualificationReport:
-    pub requests: u64
-    pub rejected: u64
-    pub protocol_errors: u64
-    pub drained: bool
-
-def parallel_root_live[N](actors: &std.actor.HttpQualificationStage[N, Notice[i64], ServerError], root: Address) -> bool:
-    actors.root_live(root)
-
-class HttpQualification[F, H]:
-    actors: std.actor.HttpQualificationStage[Node[F, H], Notice[i64], ServerError]
-    counters: AdmissionCounters
-    root: Address
-
-    def serve(self: &mut HttpQualification[F, H], config: &Config, stop: &CancellationToken) -> Result[QualificationReport, ServerError]:
-        drained = network(drive[std.actor.HttpQualificationStage[Node[F, H], Notice[i64], ServerError], i64](&mut self.actors, self.root, self.counters, config, stop, parallel_root_live[Node[F, H]]))?
-        network(self.actors.shutdown())?
-        Ok(QualificationReport(self.actors.counter_value(self.counters.requests).unwrap(), self.actors.counter_value(self.counters.rejected).unwrap(), self.actors.counter_value(self.counters.protocol_errors).unwrap(), drained))
-
-def start_http_qualification[F, H](listener: TcpListener, create: F, config: &Config, workers: i64) -> Result[HttpQualification[F, H], ServerError]:
+pub def qualification_lost_http_admission[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](closed: TcpListener, healthy: TcpListener, factory: F, config: &Config) -> Result[ParallelReport, ServerError]:
     slots, clocks = server_sizes(config)?
-    if workers < 1 or workers > 1024:
-        return Err(ServerError.InvalidConfig)
-    mut actors = network(std.actor.http_qualification_stage[Node[F, H], Notice[i64], ServerError](slots, workers, clocks))?
+    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    lost_admission[SimpleFactory[F, H, FE, HE], Whole[H, HE]](closed, healthy, create, config, slots, clocks)
+
+def lost_admission[F, H](closed: TcpListener, healthy: TcpListener, create: F, config: &Config, slots: i64, clocks: i64) -> Result[ParallelReport, ServerError]:
+    mut actors = network(std.actor.http_workers[Node[F, H], Notice[i64], ServerError](slots, 2, clocks))?
     counters = storage(admission_counters(&mut actors))?
-    node = storage(acceptor_node[F, H](listener, create, Nothing, config, counters))?
-    root = network(actors.start(node, config.checkpoint_budget.get()))?
-    Ok(HttpQualification[F, H](actors, counters, root))
-
-pub def qualification_serve_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[QualificationReport, ServerError]:
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    mut server = start_http_qualification[SimpleFactory[F, H, FE, HE], Whole[H, HE]](listener, create, config, workers)?
-    server.serve(config, stop)
-
-pub def qualification_shutdown_http_child[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config) -> Result[(), ServerError]:
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    mut server = start_http_qualification[SimpleFactory[F, H, FE, HE], Whole[H, HE]](listener, create, config, 2)?
-    until = network(deadline_after(&monotonic_now(), &seconds(10u32)))?
-    network(server.actors.admit_before_shutdown(&until, &storage(CancellationToken())?))
-
-pub def qualification_lost_http_admission[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](closed: TcpListener, healthy: TcpListener, factory: F, config: &Config) -> Result[QualificationReport, ServerError]:
-    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
-    mut server = start_http_qualification[SimpleFactory[F, H, FE, HE], Whole[H, HE]](closed, storage(copy(&create))?, config, 2)?
-    node = storage(acceptor_node[SimpleFactory[F, H, FE, HE], Whole[H, HE]](healthy, create, Nothing, config, server.counters))?
-    replacement = network(server.actors.start(node, config.checkpoint_budget.get()))?
-    server.actors.check_reused_slot(server.root, replacement)
-    # Keep a live actor in the reused slot so run cannot return empty. A
-    # stale-positive root check instead takes the forced-drain report path.
+    first = storage(acceptor_node[F, H](closed, storage(copy(&create))?, Nothing, config, counters))?
+    root = network(actors.start(first, config.checkpoint_budget.get()))?
+    next = storage(acceptor_node[F, H](healthy, create, Nothing, config, counters))?
+    replacement = network(actors.start(next, config.checkpoint_budget.get()))?
+    std.actor.qualification_check_http_slot(root, replacement)
+    if not actors.is_live(replacement):
+        return Err(ServerError.InvalidConfig)
+    # A live replacement forces drive to inspect the full original root
+    # address even though a run cannot report an empty stage.
     stop = storage(CancellationToken())?
     stop.cancel()
-    server.serve(config, &stop)
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, config, &stop, pinned_root_live[Node[F, H]]))?
+    Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

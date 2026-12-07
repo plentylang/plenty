@@ -2578,6 +2578,56 @@ def start_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Re
         workers.launch(index, events)?
     Ok(workers)
 
+# Controller capability for the whole-request HTTP server. The loader grants
+# that module access only to these operations. The owning pool joins on drop.
+class HttpWorkers[N, M, E]:
+    pool: OwnedWorkers[N, M, E]
+
+    def add_counter(self: &mut HttpWorkers[N, M, E]) -> Result[StageCounter, AllocError]:
+        self.pool.control.add_counter(0u64)
+
+    def counter_value(self, handle: StageCounter) -> Option[u64]:
+        self.pool.control.counter_value(handle)
+
+    def is_live(self, root: Address) -> bool:
+        with self.pool.control.directory.lock() as slots:
+            return slots.key(root) >= 0
+
+    def send(self: &mut HttpWorkers[N, M, E], to: Address, mail: M) -> Result[(), Undelivered[M]]:
+        self.pool.control.worker_operations().send(to, mail)
+
+    def start(self: &mut HttpWorkers[N, M, E], node: N, budget: i64) -> Result[Address, StartError | WaitError]:
+        match self.pool.control.start(node, 1048576, 16, budget):
+            case Ok(actor):
+                Ok(actor)
+            case Err(RootAdmissionError.Rejected(_, cause)):
+                Err(cause)
+            case Err(RootAdmissionError.Unavailable(_)):
+                Err(WaitError.Stream(StreamError.UnexpectedEof))
+
+    def run(self: &mut HttpWorkers[N, M, E], until: &Deadline, stop: &CancellationToken) -> Result[(), WaitError]:
+        self.pool.control.run(until, stop)
+
+    def shutdown(self: &mut HttpWorkers[N, M, E]) -> Result[(), WaitError]:
+        self.pool.control.shutdown()
+
+def http_workers[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpWorkers[N, M, E], AllocError | WaitError | StartError]:
+    control = parallel_control[N, M, E](slots, homes, clocks)?
+    match start_workers(control, 64):
+        case Ok(pool):
+            Ok(HttpWorkers[N, M, E](pool))
+        case Err(WorkerStartupError.Allocation(error)):
+            Err(error)
+        case Err(WorkerStartupError.Wait(error)):
+            Err(error)
+        case Err(WorkerStartupError.Unsupported):
+            Err(StartError.Unsupported)
+        case Err(WorkerStartupError.InvalidLimits):
+            Err(StartError.Capacity)
+        case Err(WorkerStartupError.WorkerStart(code)):
+            unchecked:
+                return Err(WaitError.Stream(classify(IoError.System(i32(code)))))
+
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.
 class WorkerOperations:

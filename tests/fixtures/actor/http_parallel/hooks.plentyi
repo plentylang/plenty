@@ -6,3 +6,9 @@ pub extern def fast_handler() -> () = "http_fast_handler"
 pub extern def created() -> () = "http_created"
 @thread_safe
 pub extern def verify() -> () = "http_verify"
+@thread_safe
+pub extern def overlap() -> () = "http_overlap"
+@thread_safe
+pub extern def wait_published() -> () = "http_wait_published"
+@thread_safe
+pub extern def cancelled() -> () = "http_cancelled"

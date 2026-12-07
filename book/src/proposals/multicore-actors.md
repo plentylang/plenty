@@ -1,6 +1,6 @@
 # Multicore actors
 
-**Proposed for B85.** Let one stage run independent actors simultaneously on a bounded number of OS threads. A server with one actor per connection should be able to use several CPUs while keeping per-connection heap limits, serialized handlers and contained traps. One CPU-bound actor still occupies at most one CPU. The [actor reference](../design/stdlib/actor.md) describes the shipped single-thread stage.
+**Proposed for B85.** Let one stage run independent actors simultaneously on a bounded number of OS threads. A server with one actor per connection should be able to use several CPUs while keeping per-connection heap limits, serialized handlers and contained traps. One CPU-bound actor still occupies at most one CPU. The [actor reference](../design/stdlib/actor.md) describes the public single-thread stage. [Plain whole-request HTTP](../design/stdlib/actor-http-server.md#parallel-whole-requests) now exposes an opt-in pinned worker count.
 
 ## What we can reuse
 
