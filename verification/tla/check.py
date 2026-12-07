@@ -14,6 +14,14 @@ JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 # Directory, module, and configs. Each negative control names the one check
 # it should break. TLC uses distinct exit codes for safety and liveness.
 MODELS = {
+    "actors/home-ready": ("HomeReady", {
+        "HomeReady": None,
+        "LateClear": ("PROPERTY", "PeerServed"),
+        "Prepend": ("PROPERTY", "PeerServed"),
+        "SkipImport": ("PROPERTY", "PeerServed"),
+        "MissMail": ("PROPERTY", "PeerServed"),
+        "MissPause": ("PROPERTY", "PauseCompletes"),
+    }),
     "actors/http-rollback": ("HttpRollback", {
         "Publishing": None,
         "Dedicated": None,

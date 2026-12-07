@@ -104,6 +104,16 @@ setup and tool pin are in `verification/tla/README.md`. These results cover the
 bounded protocol; the [worker regressions](evidence.md#worker-socket-readiness-and-timers)
 exercise selector and stack behavior.
 
+The candidate home-local queue model in `verification/tla/actors/home-ready`
+checks one indefinitely yielding CPU actor, one peer published from another
+worker and repeated controller pauses. TLC exhausted 79 distinct states.
+Checking incoming mail only when local work runs out starves the peer.
+Putting a checkpoint resume at the FIFO head can starve even an imported peer.
+After observing an empty local queue, omitting either the mail recheck or the
+pause recheck when arming the sleeper can strand that operation. Clearing a scheduling hint after another
+worker sets it can strand mail behind a CPU actor. These five
+schedules supply runtime regression cases for issue #1072.
+
 The mailbox model in `verification/tla/actors/mailbox-restart` puts two
 producers around one logical retirement or same-address replacement. TLC
 exhausted 1,899 states with a one-entry inbox for each incarnation. It checked

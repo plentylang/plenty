@@ -804,6 +804,10 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
+checks starvation under repeated checkpoint yields and publication or pause
+while a worker prepares to sleep (issue #1072).
+
 [Actors](../design/stdlib/actor.md) deliver supervised single-thread execution,
 per-actor heaps on x86-64 and AArch64 GNU/Linux, bounded copied-message mailboxes and trap
 containment (issue #536, local PR #657). Typed trap exits, heap-safe spawn
