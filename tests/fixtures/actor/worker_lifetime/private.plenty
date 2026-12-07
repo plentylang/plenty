@@ -1,0 +1,31 @@
+
+pub def qualification_lifetime[N](make: Callable[[i64], N], setup: Callable[[i64, i64, i64], ()], verify: Callable[[i64, i64], bool]) -> ():
+    # Refuse the first or third native thread, then the second home's
+    # wake descriptor or selector while its peer is serving commands.
+    setup(-1, -1, -1)
+    for events in [0, 65].unwrap():
+        match start_workers(parallel_control[N, i64, AllocError](2, 1).unwrap(), events):
+            case Err(WorkerStartupError.InvalidLimits):
+                print(verify(0, 0)).unwrap()
+            case _:
+                __trap("expected invalid event limit")
+    for step in range(4):
+        creates = 0 if step == 0 else (2 if step == 1 else -1)
+        setup(creates, 1 if step == 2 else -1, 1 if step == 3 else -1)
+        result = start_workers(parallel_control[N, i64, AllocError](2, 3).unwrap(), 1)
+        match result:
+            case Err(WorkerStartupError.WorkerStart(code)):
+                print("start", code, verify(creates if creates >= 0 else 3, 0)).unwrap()
+            case Err(WorkerStartupError.Wait(WaitError.Stream(StreamError.Io(IoError.System(code))))):
+                print("wait", code, verify(3, 0)).unwrap()
+            case _:
+                __trap("expected worker startup failure")
+    setup(-1, -1, -1)
+    mut workers = start_workers(parallel_control[N, i64, AllocError](2, 2).unwrap(), 2).unwrap()
+    for role in range(2):
+        drop(workers.control.admit(make(role), 32768, 1, 4096).unwrap())
+    deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
+    print(workers.control.run(&deadline, &CancellationToken().unwrap()).is_ok(), workers.control.shutdown().is_ok()).unwrap()
+    drop(workers.control.admit(make(2), 32768, 1, 4096).unwrap())
+    drop(workers)
+    print(verify(2, 3), heaps_live()).unwrap()

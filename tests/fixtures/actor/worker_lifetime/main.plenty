@@ -1,0 +1,25 @@
+import hooks
+from std.actor import Address, Context, Mail, qualification_lifetime
+
+pub class LifetimeNode:
+    role: i64
+
+    pub def started(self: &mut LifetimeNode, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        hooks.overlap(self.role)
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut LifetimeNode, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[LifetimeNode], AllocError]:
+        Ok(Nothing)
+
+    pub def __del__(self: &mut LifetimeNode) -> ():
+        hooks.lifetime_drop(self.role)
+
+def lifetime_node(role: i64) -> LifetimeNode:
+    LifetimeNode(role)
+
+def main() -> ():
+    qualification_lifetime[LifetimeNode](lifetime_node, hooks.setup_lifetime, hooks.verify_lifetime)

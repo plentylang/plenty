@@ -116,7 +116,6 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, process::Command};
 
     fn program(
         decls: &str,
@@ -284,9 +283,52 @@ def main() -> ():
     ))]
     #[test]
     fn parallel_actor_counters_across_pinned_callbacks() {
+        run_worker_fixture(
+            "stage_control",
+            "-Wl,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd",
+            concat!(
+                "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n",
+                "0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\nTrue 0\n",
+                "True 0\nTrue True True True 1 1\nTrue True True\nTrue 2 0\nTrue True True 1024 0\nTrue True True 0\n",
+                "True True\n2 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
+                "True True\n0 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
+                "True True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\n",
+                "True 6 4 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\n",
+                "True 20 0 1 0\nTrue 20 0 1 0\nTrue 20 2 1 0\nTrue 20 16 1 0\nTrue 4 0 0 0\nTrue 4 2 2 0\n",
+                "True 2 3 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 0 0\n",
+                "True 2 1 1 0\nTrue 2 1 1 0\nTrue 2 4 1 0\nTrue 2 1 1 0\n",
+                "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n",
+                "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\nTrue 0\nTrue 7 0\nTrue 7 0\nTrue True True 1\nTrue 4 0\nTrue 0\nTrue True 3 4 False\nTrue True True 6 0 True\nTrue True True True 5 5 30 0\nTrue True True True 0\n"
+            ),
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn parallel_actor_stage_owns_worker_lifetime() {
+        run_worker_fixture(
+            "worker_lifetime",
+            "-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=eventfd,--wrap=epoll_create1",
+            "True\nTrue\nstart 11 True\nstart 11 True\nstart 24 True\nwait 23 True\nTrue True\nTrue 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn run_worker_fixture(name: &str, wrap: &str, expected: &str) {
+        use std::{path::Path, process::Command};
+
         let dir = tempfile::tempdir().unwrap();
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actor/stage_control");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/actor")
+            .join(name);
         let object = dir.path().join("threads.o");
         assert!(
             Command::new("cc")
@@ -306,33 +348,14 @@ def main() -> ():
                 None,
                 &crate::CompileOptions {
                     optimize,
-                    link_args: vec![
-                        object.as_os_str().into(),
-                        "-Wl,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd".into(),
-                    ],
+                    link_args: vec![object.as_os_str().into(), wrap.into()],
                     ..Default::default()
                 },
             )
             .unwrap();
             let output = Command::new(&exe).output().unwrap();
             assert!(output.status.success(), "{output:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                concat!(
-                    "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n",
-                    "0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\nTrue 0\n",
-                    "True 0\nTrue True True True 1 1\nTrue True True\nTrue 2 0\nTrue True True 1024 0\nTrue True True 0\n",
-                    "True True\n2 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
-                    "True True\n0 0 True\nTrue True\n0 0 True\nTrue True\n0 0 True\n",
-                    "True True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\nTrue True\n0 True\n",
-                    "True 6 4 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\nTrue 20 1 1 0\n",
-                    "True 20 0 1 0\nTrue 20 0 1 0\nTrue 20 2 1 0\nTrue 20 16 1 0\nTrue 4 0 0 0\nTrue 4 2 2 0\n",
-                    "True 2 3 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 0 0\n",
-                    "True 2 1 1 0\nTrue 2 1 1 0\nTrue 2 4 1 0\nTrue 2 1 1 0\n",
-                    "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n",
-                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\nTrue 0\nTrue 7 0\nTrue 7 0\nTrue True True 1\nTrue 4 0\nTrue 0\nTrue True 3 4 False\nTrue True True 6 0 True\nTrue True True True 5 5 30 0\nTrue True True True 0\n"
-                )
-            );
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
         }
     }
 }

@@ -28,6 +28,9 @@ const op_worker_fd: i64 = 23
 const op_worker_signal: i64 = 24
 const op_worker_token: i64 = 25
 const op_delivery_pin_exit: i64 = 26
+const op_prepare_workers: i64 = 27
+const op_worker_enter: i64 = 28
+const op_worker_leave: i64 = 29
 const op_switch: i64 = 6
 const op_prepare: i64 = 7
 const op_trap_kind: i64 = 8
@@ -2464,6 +2467,91 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports, children))
+
+# The pool belongs exclusively to this stage. One long-lived job occupies
+# each OS thread until its command sender is dropped.
+enum WorkerStartupError:
+    InvalidLimits
+    Unsupported
+    Allocation(AllocError)
+    Wait(WaitError)
+    WorkerStart(i64)
+
+class OwnedWorkers[N, M, E]:
+    control: ParallelControl[N, M, E]
+    threads: ThreadPoolExecutor
+
+    def __del__(self: &mut OwnedWorkers[N, M, E]) -> ():
+        drop(self.control.shutdown())
+        self.control.ports.clear()
+        self.threads.shutdown()
+
+    def launch(self: &mut OwnedWorkers[N, M, E], index: i64, events: i64) -> Result[(), WorkerStartupError]:
+        ops = self.control.worker_operations().map_error(WorkerStartupError.Allocation)?
+        ready, started = channel[Result[(), WorkerStartupError]](1).map_error(WorkerStartupError.Allocation)?
+        driver = replace(self.control.ports[index].driver, Nothing).unwrap()
+        match self.threads.submit_nowait(owned_worker, index, events, ops, self.control.children.share(), driver, ready):
+            case Ok(future):
+                drop(future)
+            case Err(SubmitError.OutOfMemory(_)):
+                return Err(WorkerStartupError.Allocation(AllocError.OutOfMemory))
+            case Err(SubmitError.CapacityOverflow(_)):
+                return Err(WorkerStartupError.Allocation(AllocError.CapacityOverflow))
+            case Err(_):
+                __trap("private worker pool closed or full during startup")
+        match started.recv():
+            case Ok(result):
+                result
+            case Err(_):
+                __trap("actor worker exited without reporting startup")
+
+def owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), WorkerStartupError]]) -> ():
+    status = __actor_heap(op_worker_enter, 0)
+    if status < 0:
+        drop(ready.send_nowait(Err(WorkerStartupError.WorkerStart(0i64.wrapping_sub(status)))))
+        return
+    serve_owned_worker(index, events, ops, children, driver, ready)
+    drop(__actor_heap(op_worker_leave, 0))
+
+def serve_owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), WorkerStartupError]]) -> ():
+    mut home = match pinned_worker[N, M, E](index, ops, events):
+        case Ok(value):
+            value
+        case Err(WaitError.Stream(StreamError.Allocation(reason))):
+            drop(ready.send_nowait(Err(WorkerStartupError.Allocation(reason))))
+            return
+        case Err(reason):
+            drop(ready.send_nowait(Err(WorkerStartupError.Wait(reason))))
+            return
+    wake = __actor_heap(op_worker_fd, 0)
+    if wake < 0:
+        drop(ready.send_nowait(Err(WorkerStartupError.WorkerStart(0i64.wrapping_sub(wake)))))
+        return
+    if not home.register_children(children):
+        __trap("actor worker endpoint already registered")
+    if ready.send_nowait(Ok(())).is_ok():
+        home.serve(driver)
+
+def start_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Result[OwnedWorkers[N, M, E], WorkerStartupError]:
+    if events < 1 or events > 64:
+        return Err(WorkerStartupError.InvalidLimits)
+    prepared = __actor_heap(op_prepare_workers, 0)
+    if prepared == unsupported:
+        return Err(WorkerStartupError.Unsupported)
+    if prepared < 0:
+        return Err(WorkerStartupError.Allocation(AllocError.OutOfMemory))
+    count = Positive[i64].try_from(len(control.ports)).unwrap()
+    pool = match ThreadPoolExecutor(count, count):
+        case Ok(value):
+            value
+        case Err(PoolError.Allocation(reason)):
+            return Err(WorkerStartupError.Allocation(reason))
+        case Err(PoolError.Thread(ThreadError.System(code))):
+            return Err(WorkerStartupError.WorkerStart(i64(code)))
+    mut workers = OwnedWorkers[N, M, E](control, pool)
+    for index in range(count.get()):
+        workers.launch(index, events)?
+    Ok(workers)
 
 # Every dispatch binds this worker record. Its second binding supplies serial
 # mailbox operations or the private stage's atomic counters.

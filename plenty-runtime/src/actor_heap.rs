@@ -73,6 +73,9 @@ const WORKER_FD: i64 = 23;
 const WORKER_SIGNAL: i64 = 24;
 const WORKER_TOKEN: i64 = 25;
 const DELIVERY_PIN_EXIT: i64 = 26;
+const PREPARE_WORKERS: i64 = 27;
+const WORKER_ENTER: i64 = 28;
+const WORKER_LEAVE: i64 = 29;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -298,18 +301,30 @@ mod native {
         entry: unsafe extern "C" fn(i64) -> i64,
         input: i64,
     ) -> i64 {
+        if enter_worker() != 0 {
+            return -1;
+        }
+        // SAFETY: the native scheduler supplies the callback on its own OS thread.
+        let result = crate::stack_overflow::guarded(|| unsafe { entry(input) });
+        leave_worker();
+        result
+    }
+
+    // Executor threads already have an alternate signal stack. The private
+    // stage occupies each with one service loop until its command channel closes.
+    fn enter_worker() -> i64 {
         if BASE.load(Ordering::Acquire).is_null()
             || OWNER.load(Ordering::Acquire) == token()
             || WORKER.with(Cell::get)
             || !allocator_registration_allowed()
         {
-            return -1;
+            return -i64::from(libc::EPERM);
         }
         WORKER.with(|worker| worker.set(true));
-        // A fresh pthread has no alternate signal stack. Keep the fault
-        // reporter's stack live across every actor turn on this worker.
-        // SAFETY: the native scheduler supplies the callback on its own OS thread.
-        let result = crate::stack_overflow::guarded(|| unsafe { entry(input) });
+        0
+    }
+
+    fn leave_worker() {
         while worker::reap() > 0 {
             if worker::wait(None) != 0 {
                 crate::fail("actor worker retirement wait failed");
@@ -319,7 +334,6 @@ mod native {
             crate::fail("actor worker returned with live heaps");
         }
         WORKER.with(|worker| worker.set(false));
-        result
     }
 
     fn claim_owner(owner: &AtomicUsize, claimant: usize) -> bool {
@@ -1343,6 +1357,16 @@ mod native {
         if !cfg!(all(plenty_runtime_embedded, not(test))) && matches!(op, CREATE | PREPARE) {
             return UNSUPPORTED;
         }
+        if matches!(op, PREPARE_WORKERS | WORKER_ENTER) {
+            if !cfg!(all(plenty_runtime_embedded, target_env = "gnu", not(test))) {
+                return UNSUPPORTED;
+            }
+            return if op == PREPARE_WORKERS {
+                prepare()
+            } else {
+                enter_worker()
+            };
+        }
         if op == TRAP_KIND {
             return LAST_TRAP.with(Cell::get);
         }
@@ -1369,6 +1393,10 @@ mod native {
             DELIVERY_PIN_EXIT => delivery::pin(argument, false),
             DELIVERY_ROUTE => delivery::route(),
             DELIVERY_UNRESERVE => delivery::unreserve(argument),
+            WORKER_LEAVE if WORKER.with(Cell::get) => {
+                leave_worker();
+                0
+            }
             WORKER_TOKEN if WORKER.with(Cell::get) => i64::try_from(token()).unwrap_or(-1),
             WORKER_TOKEN => -1,
             WORKER_FD => worker::wake_fd().map_or_else(|code| -i64::from(code), i64::from),
@@ -1426,6 +1454,8 @@ mod native {
                     scope.spawn(|| {
                         assert_eq!(operate(CREATE, 4096), UNSUPPORTED);
                         assert_eq!(operate(PREPARE, 0), UNSUPPORTED);
+                        assert_eq!(operate(PREPARE_WORKERS, 0), UNSUPPORTED);
+                        assert_eq!(operate(WORKER_ENTER, 0), UNSUPPORTED);
                     });
                 }
             });
@@ -1711,7 +1741,7 @@ mod native {
 
     pub(super) fn operate(op: i64, _argument: i64) -> i64 {
         match op {
-            CREATE | PREPARE => UNSUPPORTED,
+            CREATE | PREPARE | PREPARE_WORKERS => UNSUPPORTED,
             USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | TRAP_KIND | STACK_RESERVED => 0,
             PARKED | IO_WAITING => 0,
             DISCARD | USED | SWITCH => -1,
