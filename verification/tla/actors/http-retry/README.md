@@ -66,7 +66,9 @@ its offer and now has no callback, timer or message. This five-state trace
 identifies exactly which guarantee is lost when a capacity reservation can
 disappear. Native delivery also reports Full if payload copying fails on a
 live target with spare capacity. Such a failure alone promises no future
-callback. The positive model covers the scalar `Notice[i64]` control arms
+callback. The [allocating-mail rollback model](../http-rollback/README.md) compares
+ordinary retries, a release watcher and a dedicated retry record under
+partial-copy rollback. The positive retry-trigger model here covers the scalar `Notice[i64]` control arms
 used by the private plain whole-request path under successful copying. It
 does not establish eventual service with trapped producers, failed payload
 copies, or independently missing worker wakes. The

@@ -353,9 +353,11 @@ B85 has [runtime evidence for HTTP completion credit under mailbox contention](p
 including the queued retry correction for issue #1067. Extend qualification to
 sustained mixed workloads.
 
-For B85 parallel event handlers with allocating application messages, qualify
-the [reservation rollback case](proposals/multicore-actors/qualification.md#http-retry-triggers)
-where a full inbox rejects a retry and the occupying copy never publishes mail.
+Before exposing B85 parallel event handlers with allocating mail, implement
+and qualify the [retry after reservation rollback](proposals/multicore-actors/qualification.md#allocating-application-mail-and-retry-after-rollback).
+Force partial copies to roll back after a refused self-Resume, then check
+one completion, worker wake, cancellation and release of the reserved retry
+record on teardown. The bounded protocol comparison is [recorded](completed-work/libraries.md#b85-actors).
 
 B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation.
 
