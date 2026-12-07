@@ -797,15 +797,26 @@ class TurnTicket:
     actor: Address
     incarnation: i64
 
+def epoch_paused(value: &bool) -> bool:
+    *value
+
 # Only the controlling thread opens an epoch. All configured home workers
 # acknowledge it once before the controller may open another one.
 class RunBarrier:
+    # Only epoch transitions take this mutex. Workers read running under the
+    # directory lock, so their ordinary turns never wake the controller.
+    paused: Shared[Mutex[bool]]
     running: bool
     active: i64
     result: Result[(), WaitError]
     # Borrowed eventfds, valid only across an owner's armed wait. Publishing,
     # signalling and withdrawing the descriptor all hold the directory lock.
     sleepers: list[i64]
+
+    def set_running(self: &mut RunBarrier, running: bool) -> ():
+        self.running = running
+        with self.paused.lock() as value:
+            *value = not running
 
     def wait_failed(self: &mut RunBarrier, status: i64) -> ():
         # The native wait returns a negated OS error number.
@@ -815,8 +826,8 @@ class RunBarrier:
 
     def pause(self: &mut RunBarrier, result: Result[(), WaitError]) -> ():
         if self.running:
-            self.running = False
             self.result = result
+            self.set_running(False)
             self.wake_sleepers()
 
     def arm(self: &mut RunBarrier, worker: i64) -> i64:
@@ -1747,9 +1758,6 @@ def copy_exit[E](reason: &Exit[E]) -> Exit[E]:
     __actor_heap(op_delivery_restore, 0)
     value
 
-def run_paused[M, E](state: &ParallelDirectory[M, E]) -> bool:
-    not state.barrier.running
-
 # The worker keeps one of these records for each admitted root. A dispatch
 # consumes at most one mailbox entry or resumes one saved activation.
 @copy
@@ -2224,8 +2232,8 @@ class PinnedWorker[N, M, E]:
                     with self.shared.directory.lock() as slots:
                         unchecked:
                             slots.barrier.active -= 1
-                        if slots.barrier.active == 0:
-                            slots.barrier.running = False
+                        if slots.barrier.active == 0 and slots.barrier.running:
+                            slots.barrier.set_running(False)
                     return
 
     def collect_events(self: &mut PinnedWorker[N, M, E]) -> Result[(), WaitError]:
@@ -2333,6 +2341,7 @@ def run_port[N, M, E]() -> Result[RunPort[N, M, E], AllocError]:
     Ok(RunPort[N, M, E](send, acks, Some(RunDriver[N, M, E](receive, ack)), False))
 
 class ParallelControl[N, M, E]:
+    paused: Shared[Mutex[bool]]
     directory: Shared[Mutex[ParallelDirectory[M, E]]]
     counters: Shared[AtomicCounters]
     ports: list[RunPort[N, M, E]]
@@ -2360,7 +2369,7 @@ class ParallelControl[N, M, E]:
             if deadline.expired(&monotonic_now()):
                 return Err(WaitError.TimedOut)
             slots.barrier.result = Ok(())
-            slots.barrier.running = True
+            slots.barrier.set_running(True)
             for port in &mut self.ports:
                 if port.commands.send_nowait(WorkerCommand[N, M, E].Run(self.counters.share())).is_err():
                     slots.barrier.pause(Err(WaitError.Stream(StreamError.UnexpectedEof)))
@@ -2448,7 +2457,7 @@ class ParallelControl[N, M, E]:
                 return Err(RootAdmissionError[N].Unavailable(Nothing))
 
     def wait_for_pause(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LockError]:
-        with self.directory.lock_when(run_paused, deadline, cancel)? as slots:
+        with self.paused.lock_when(epoch_paused, deadline, cancel)? as value:
             return Ok(())
 
     def reserve(self) -> Result[RootReservation[N, M, E], StartError]:
@@ -2483,7 +2492,8 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
         [capacity - 1 - index for index in range(capacity)]?
     directory = ActorDirectory(slots, free, capacity, 0, [0 for _ in range(workers)]?, 0)
     queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
-    barrier = RunBarrier(False, 0, Ok(()), [-1 for _ in range(workers)]?)
+    paused = Shared(Mutex(True))?
+    barrier = RunBarrier(paused.share(), False, 0, Ok(()), [-1 for _ in range(workers)]?)
     empty = TurnTicket(address(0, 0u32), -1)
     records = [WorkerClock(0u32, ClockState.Unused, empty, empty, -1, 0u64, 0u64, 0, False, -1, -1, i.wrapping_sub(1)) for i in range(clock_capacity)]?
     clocks = WorkerClocks(records, clock_capacity.wrapping_sub(1), [-1 for _ in range(workers)]?)
@@ -2491,7 +2501,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     counters = Shared(AtomicCounters(0, []?))?
-    Ok(ParallelControl[N, M, E](shared, counters, ports, children))
+    Ok(ParallelControl[N, M, E](paused, shared, counters, ports, children))
 
 # The pool belongs exclusively to this stage. One long-lived job occupies
 # each OS thread until its command sender is dropped.

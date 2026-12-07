@@ -359,7 +359,7 @@ Force partial copies to roll back after a refused self-Resume, then check
 one completion, worker wake, cancellation and release of the reserved retry
 record on teardown. The bounded protocol comparison is [recorded](completed-work/libraries.md#b85-actors).
 
-B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation.
+B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation. Investigate [per-turn child transfer contention](design/stdlib/actor-http-worker-scaling.md#controller-pause-notification-at-the-default-budget) (issue #1071).
 
 The consistency milestones B88, B89, B91 and B93 are recorded in
 [completed work](completed-work/language-and-tooling.md#six-rules-for-a-consistent-core).

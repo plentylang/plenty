@@ -5,6 +5,9 @@ def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations
     home.admit(lease, node, 65536, capacity, budget).unwrap()
     home.serve(driver)
 
+def run_paused[M, E](state: &ParallelDirectory[M, E]) -> bool:
+    not state.barrier.running
+
 def run_retiring(state: &ParallelDirectory[i64, AllocError]) -> bool:
     state.placements.loads[0] == 0 and state.barrier.sleepers[0] >= 0
 
@@ -100,6 +103,15 @@ def cancel_slice(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], c
     sync()
     Ok(())
 
+# Hold the hot directory until the controller has observed the published
+# pause. Waiting on the directory here would deadlock at the second barrier.
+def hold_paused_directory(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], sync: Callable[[], ()]) -> ():
+    with directory.lock() as slots:
+        slots.barrier.set_running(True)
+        slots.barrier.pause(Ok(()))
+        sync()
+        sync()
+
 pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], sync: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
     calls = control.add_counter(0u64).unwrap()
@@ -109,6 +121,22 @@ pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], syn
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
     never = deadline_at(&instant_at(u64.MAX))
+    # An already published pause survives until the controller waits. Starting
+    # another epoch must clear that notification before any owner can run.
+    with spawn(hold_paused_directory, control.directory.share(), sync).unwrap() as helper:
+        sync()
+        control.wait_for_pause(&never, &fresh).unwrap()
+        sync()
+        helper.join()
+    with control.directory.lock() as slots:
+        slots.barrier.set_running(True)
+    match control.wait_for_pause(&deadline_at(&instant_at(0u64)), &fresh):
+        case Err(LockError.TimedOut):
+            pass
+        case _:
+            __trap("stale pause notification")
+    with control.directory.lock() as slots:
+        slots.barrier.pause(Ok(()))
     with spawn(observation_worker, lease, ops, make(calls), driver, 64, 1).unwrap() as home, spawn(cancel_slice, control.directory.share(), cancel.share(), fresh.share(), sync).unwrap() as helper:
         paused = match control.run(&never, &cancel):
             case Err(WaitError.Cancelled):
