@@ -466,6 +466,22 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
+    fn parallel_actor_http_admission_and_drain() {
+        run_worker_fixture(
+            "http_parallel",
+            &[
+                "-Wl,--wrap=accept4,--wrap=close,--wrap=send,--wrap=setsockopt,--wrap=plenty_actor_heap",
+            ],
+            "2 0 0 True\n0 0\n1 0 0 False\n0 0\n0 0\nadmission stopped 0 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
     fn parallel_actor_parked_dns_completion_and_shutdown() {
         run_worker_fixture(
             "pinned_dns",
@@ -562,4 +578,30 @@ def main() -> ():
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
         }
     }
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+#[ignore = "manual HTTP measurement using two physical cores, loopback and ApacheBench"]
+fn measure_parallel_actor_http_workers() {
+    use std::{path::Path, process::Command};
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actor_http");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("http-server");
+    crate::compile_file_to_executable(&fixture.join("parallel_bench.plenty"), &exe, None).unwrap();
+    assert!(
+        Command::new("python3")
+            .arg("-B")
+            .arg(fixture.join("parallel_bench.py"))
+            .arg(exe)
+            .status()
+            .unwrap()
+            .success()
+    );
 }

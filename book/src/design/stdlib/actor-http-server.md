@@ -151,6 +151,8 @@ variant requires updating exhaustive matches over `Notice`.
 Cancel the external stop token, or call `Response.shutdown_server()` from an
 authorized application route, to start draining. Admission stops, idle
 connections close, and active responses get the configured grace period.
+Admission publishes a stage-owned completion signal after its last child exits.
+The driver also checks that the admission actor still exists between runs.
 The external driver then calls [stage shutdown](actor.md#actors-and-stages),
 even if application mailboxes or timers are full. Early error returns also
 drop the stage and reclaim its live heaps. Use [`std.signal.cancel_on`](signal.md#stopping-a-server)

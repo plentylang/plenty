@@ -438,12 +438,13 @@ class AdmissionCounters:
     rejected: StageCounter
     protocol_errors: StageCounter
     draining: StageCounter
+    drained: StageCounter
 
     def report[N, M, E](self, actors: &std.actor.Stage[N, M, E]) -> Report:
         return Report(actors.stats(), actors.counter_value(self.requests).unwrap(), actors.counter_value(self.rejected).unwrap(), actors.counter_value(self.protocol_errors).unwrap())
 
-def admission_counters[N, M, E](actors: &mut std.actor.Stage[N, M, E]) -> Result[AdmissionCounters, AllocError]:
-    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
+def admission_counters[S](actors: &mut S) -> Result[AdmissionCounters, AllocError]:
+    Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
 
 class Acceptor[F]:
     socket: TcpListener
@@ -546,16 +547,17 @@ class Acceptor[F]:
             case _:
                 pass
         self.flush_acknowledgements(context)
+        if self.draining:
+            match &self.children:
+                case Some(children):
+                    if len(children) == 0:
+                        # Releasing the empty admission list makes this a
+                        # one-time publication, even on repeated drain mail.
+                        self.children = Nothing
+                        context.increment(self.counters.drained)
+                case Nothing:
+                    pass
         Ok(())
-
-    def done(self) -> bool:
-        if not self.draining:
-            return False
-        match &self.children:
-            case Some(children):
-                len(children) == 0
-            case Nothing:
-                True
 
 class Client[F, H]:
     socket: Option[TcpStream]
@@ -1110,6 +1112,17 @@ pub def serve_tls_events[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, F
     network(run[StreamingFactory[F, H, FE], H, M](listener, create, Some(tls), config, stop))
 
 def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken) -> Result[Report, ServerError | AllocError | WaitError | std.actor.StageError | std.actor.StartError | RangeError]:
+    slots, timers = server_sizes(config)?
+    mut actors = std.actor.stage_with_budget[Node[F, H], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget)?
+    actors.add_timers(timers)?
+    counters = admission_counters(&mut actors)?
+    node = acceptor_node[F, H](listener, factory, tls, config, counters)?
+    root = actors.start(node, 1048576)?
+    drop(drive[std.actor.Stage[Node[F, H], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[Node[F, H], M])?)
+    actors.shutdown()
+    Ok(counters.report(&actors))
+
+def server_sizes(config: &Config) -> Result[(i64, i64), ServerError]:
     if config.capacity < 1 or config.capacity > 1000 or config.heap_limit < 262144 or config.heap_limit > std.actor.max_heap_limit:
         return Err(ServerError.InvalidConfig)
     if config.input_buffer < 64 or config.output_buffer < 64 or config.pending_output < 512:
@@ -1119,12 +1132,16 @@ def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], c
     # Validated capacity is 1..1000, so slots <= 1001 and timers <= 5008.
     sizes = unchecked:
         (config.capacity + 1, 5 * config.capacity + 8)
-    slots, timers = sizes
-    mut actors = std.actor.stage_with_budget[Node[F, H], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget)?
-    actors.add_timers(timers)?
-    counters = admission_counters(&mut actors)?
-    acceptor = Acceptor(factory=factory, socket=listener, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, acknowledgements=Nothing, resuming=False)
-    root = actors.start(Node[F, H](State[F, H].Accepting(acceptor)), 1048576)?
+    Ok(sizes)
+
+def acceptor_node[F, H](socket: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, counters: AdmissionCounters) -> Result[Node[F, H], AllocError]:
+    acceptor = Acceptor(factory=factory, socket=socket, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, acknowledgements=Nothing, resuming=False)
+    Ok(Node[F, H](State[F, H].Accepting(acceptor)))
+
+def serial_root_live[N, M](actors: &std.actor.Stage[N, Notice[M], ServerError], root: Address) -> bool:
+    actors.heap_used(root).is_some()
+
+def drive[S, M](actors: &mut S, root: Address, counters: AdmissionCounters, config: &Config, stop: &CancellationToken, root_live: Callable[[&S, Address], bool]) -> Result[bool, ServerError | AllocError | WaitError | RangeError]:
     never = CancellationToken()?
     mut stopping = False
     mut drain_until: Option[Deadline] = Nothing
@@ -1157,26 +1174,13 @@ def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], c
         stopping = stopping or actors.counter_value(counters.draining).unwrap() > 0u64
         if stopping:
             drop(actors.send(root, Notice[M].Drain))
-        mut done = False
-        match actors.node(root):
-            case Some(node):
-                match &node._state:
-                    case State.Accepting(acceptor):
-                        done = acceptor.done()
-                    case _:
-                        pass
-            case Nothing:
-                # A budgeted acceptor can still own its node on a suspended stack.
-                if actors.heap_used(root).is_none():
-                    return Err(ServerError.AdmissionStopped)
+        if not root_live(actors, root):
+            return Err(ServerError.AdmissionStopped)
+        if actors.counter_value(counters.drained).unwrap() > 0u64:
+            return Ok(True)
         if stopping and drain_until.is_none():
             drain_until = Some(deadline_after(&monotonic_now(), &config.drain_timeout)?)
-        if done:
-            break
-    # This runs outside all actors and cannot be defeated by full mailboxes,
-    # missing timers, or trapping destructors. Drop also handles early errors.
-    actors.shutdown()
-    Ok(counters.report(&actors))
+    Ok(False)
 
 
 def application[T, E](result: Result[T, E]) -> Result[T, ServerError]:

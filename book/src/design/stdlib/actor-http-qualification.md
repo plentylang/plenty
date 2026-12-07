@@ -63,6 +63,25 @@ The [refreshed TLS comparison](actor-http-tls-comparison.md) records current
 throughput, handshake latency, idle memory and trap recovery after issues
 #641 and #644; the original comparison below remains historical evidence.
 
+## One and two pinned actor workers
+
+The [private whole-request HTTP stage](../../proposals/multicore-actors/evidence.md#whole-request-http-admission-and-drain) served eight concurrent keep-alive clients on loopback. Each request ran 100,000 dependent integer mixing steps and returned HTTP 200 only for the expected checksum. Both configurations had the same two physical server cores, 16 connection slots, a 4 MiB child heap limit and a 1,024-checkpoint budget. Only the worker count changed.
+
+| Workers | Requests/s, median (range) | Wall time | Request p50 | Request p99 | Worker CPU time / wall time |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1,383 (1,361–1,388) | 2.97 s | 5.76 ms | 6.27 ms | 0.98 |
+| 2 | 1,888 (1,844–1,932) | 2.18 s | 3.93 ms | 8.62 ms | 1.35–1.46 |
+
+Two workers served **36.5% more requests per second**. Their combined CPU time exceeded wall time in all four trials, demonstrating overlapping execution on the worker threads. Tail latency increased. Wall time and latency columns give medians across the four runs per configuration. Each run served 4,096 measured requests, one checksum probe and one shutdown request. All eight final reports counted exactly 4,098 requests, zero rejections, zero protocol errors and a graceful drain.
+
+The optimized fixture ran on an AMD Ryzen 7 7840HS under x86-64 GNU/Linux 7.3.3. The server process had affinity to CPUs 0 and 2, the ApacheBench client to CPUs 8 and 10, with no inherited CPU quota. Each run started a fresh server. The worker order was 1, 2, 2, 1, repeated twice. The controller's CPU time is excluded from the worker ratio. This measurement covers a CPU-heavy plain HTTP handler. TLS, streaming handlers, higher worker counts and sustained deployment loads have separate qualification work.
+
+Reproduce on GNU/Linux with Python, ApacheBench and two physical server cores. Set `SERVER_CPUS` and `CLIENT_CPUS` to disjoint physical cores for the host. The fixture prints each run's timings, CPU time, memory, load and server report.
+
+```sh
+cargo test --locked --all-features --lib measure_parallel_actor_http_workers -- --ignored --nocapture
+```
+
 ## Recorded comparison
 
 These measurements predate the heap-local TLS configuration reconstruction for
