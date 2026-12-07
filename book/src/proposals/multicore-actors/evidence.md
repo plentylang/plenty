@@ -98,7 +98,15 @@ The `tcp_handoff` regression uses two pinned workers and a real loopback peer. E
 | Shutdown after publication and before dispatch | The child's home worker closes the stream. The child never enters `started`. |
 | The cleanup table is full | `accept_now` returns `HandleLimit` before the kernel accept. Releasing cleanup entries allows the same queued peer to complete the echo. |
 
-Every case ends with zero live actor heaps. The fixture registers its exit counter after starting the workers and registers a fresh one after shutdown. The same workers increment both during the corresponding runs. TLS session transfer, DNS completion, TCP write backpressure and HTTP admission remain qualification work.
+Every case ends with zero live actor heaps. The fixture registers its exit counter after starting the workers and registers a fresh one after shutdown. The same workers increment both during the corresponding runs. TLS session transfer, DNS completion and HTTP admission remain qualification work.
+
+### TCP write backpressure
+
+The `tcp_write_pressure` fixture exercises a saved `std.io.write_all` call on an accepted loopback stream. An isolated child owns the stream on a different worker from the acceptor. The child queues a message for an observer on its own worker, then offers 512 KiB with a position-dependent byte pattern. Small socket buffers and a peer that withholds reads produce a real short send followed by `EAGAIN`. The observer receives its message on the writer's OS thread before the write returns. The controller pauses the stage and checks that the writer's address and generation are still waiting on I/O.
+
+In one run the controller lets the peer drain and resumes the stage. The peer checks each byte through EOF, and the acceptor receives the child's normal exit. In a separate run the controller shuts down while the child is still parked. The writer never returns from `write_all`, and the peer receives exactly the prefix accepted by the kernel followed by EOF. Both cases check closure on the writer's home worker and zero live actor heaps.
+
+Run `cargo test --locked --all-features --lib parallel_actor_accepted_tcp_write_pressure` on GNU/Linux with loopback access. On x86-64, both the fast-compile and optimized executables passed 100 additional process runs each.
 
 ## Reusable shutdown on pinned workers
 

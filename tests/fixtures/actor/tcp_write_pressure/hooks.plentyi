@@ -1,0 +1,14 @@
+@thread_safe
+pub extern def connect_peer(port: u16) -> () = "pressure_connect"
+@thread_safe
+pub extern def begin_write() -> () = "pressure_begin_write"
+@thread_safe
+pub extern def end_write() -> () = "pressure_end_write"
+@thread_safe
+pub extern def observe_park(key: u64) -> () = "pressure_observe_park"
+@thread_safe
+pub extern def await_park() -> u64 = "pressure_await_park"
+@thread_safe
+pub extern def drain() -> () = "pressure_drain"
+@thread_safe
+pub extern def verify(abandon: bool) -> () = "pressure_verify"

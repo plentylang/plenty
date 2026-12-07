@@ -390,6 +390,20 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
+    fn parallel_actor_accepted_tcp_write_pressure() {
+        run_worker_fixture(
+            "tcp_write_pressure",
+            &["-Wl,--wrap=accept4,--wrap=send,--wrap=close"],
+            "True True 2\n0\nTrue True 2\n0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
     fn parallel_actor_workers_observe_counters_registered_between_runs() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/actor/counter_publication");
