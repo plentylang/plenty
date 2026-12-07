@@ -86,7 +86,8 @@ scenario, so a Gone credit target needs a separate lifetime or failure model.
 Root loss is a separate driver error. The scheduler, timer pool, real callback
 suspension, TLS, OS deadlines and socket/heap reclamation need runtime evidence. A fair send abstracts the
 private retry timer, self-Resume and subsequent callbacks that make another
-attempt possible. Lost wakes upstream of this HTTP protocol belong to the
+attempt possible. The [HTTP retry model](../http-retry/README.md) checks these
+triggers under finite and repeated contention. Lost wakes upstream of this HTTP protocol belong to the
 [worker wake model](../worker-wake/README.md).
 
 The [HTTP integration tests](../../../../tests/test_std_actor_http_server.rs)

@@ -10,6 +10,7 @@ mapping its actions to the code that must implement them.
 | [Actor mailbox restart](actors/mailbox-restart/README.md) | Two producers can copy across a receiver retirement or same-address replacement, with one mailbox entry per incarnation. |
 | [Pinned child handoff](actors/child-handoff/README.md) | Two workers transfer one admitted child and its cleanup authority across cancellation and shutdown, with one optional resource and one copy pin. |
 | [HTTP completion and drain](actors/http-completion/README.md) | Two admitted connections share a one-slot acceptor mailbox, retry credits to one-slot child mailboxes and drain up to three responses. |
+| [HTTP retry triggers](actors/http-retry/README.md) | Two clients, one-slot inboxes, private timers and self-Resume under finite and repeated contention. |
 
 ## Run the checks
 

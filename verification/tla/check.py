@@ -14,6 +14,19 @@ JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 # Directory, module, and configs. Each negative control names the one check
 # it should break. TLC uses distinct exit codes for safety and liveness.
 MODELS = {
+    "actors/http-retry": ("HttpRetry", {
+        "HttpRetry": None,
+        "Contention": None,
+        "SenderStarvation": ("PROPERTY", "Complete"),
+        "SkipDelivery": ("PROPERTY", "OfferService"),
+        "StaleTimerKey": ("INVARIANT", "NoOrphan"),
+        "LateClear": ("INVARIANT", "ResumeRecorded"),
+        "SkipFallback": ("INVARIANT", "NoOrphan"),
+        "SkipChildMail": ("INVARIANT", "NoOrphan"),
+        "SkipAcceptorResume": ("INVARIANT", "NoOrphan"),
+        "SkipParentMail": ("INVARIANT", "NoOrphan"),
+        "Rollback": ("INVARIANT", "NoOrphan"),
+    }),
     "actors/http-completion": ("HttpCompletion", {
         "HttpCompletion": None,
         "Deadline": None,
