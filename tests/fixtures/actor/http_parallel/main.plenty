@@ -1,0 +1,52 @@
+import hooks
+import std.actor.http.server as server
+import std.bytes
+import std.net
+from std.actor import heap_bytes_used, heaps_live
+from std.sync import CancellationToken
+from std.time import milliseconds, seconds
+
+pub class App:
+    pub def handle(self: &mut App, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        if request.target.path == "/slow":
+            mut bytes = std.bytes.with_capacity(1048576).unwrap()
+            bytes.resize(1048576, 90u8).unwrap()
+            response.send(200, "application/octet-stream", &bytes)?
+        else:
+            hooks.fast_handler()
+            response.shutdown_server()
+            response.send_text(200, "fast")?
+        Ok(())
+
+def factory() -> Result[App, server.ServerError]:
+    hooks.created()
+    Ok(App())
+
+def main() -> ():
+    mut config = server.config()
+    config.capacity = 2
+    config.output_buffer = 131072
+    config.pending_output = 1114112
+    config.heap_limit = 8388608
+    config.write_timeout = seconds(15u32)
+    config.drain_timeout = seconds(10u32)
+    for mode in range(3):
+        listener = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+        hooks.clients(listener.local_address().unwrap().port, mode)
+        if mode != 2:
+            if mode == 1:
+                config.drain_timeout = milliseconds(250u32)
+            report = server.qualification_serve_parallel(listener, factory, &config, &CancellationToken().unwrap(), 2).unwrap()
+            print(report.requests, report.rejected, report.protocol_errors, report.drained).unwrap()
+        else:
+            server.qualification_shutdown_http_child(listener, factory, &config).unwrap()
+        hooks.verify()
+        print(heaps_live(), heap_bytes_used()).unwrap()
+    mut closed = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+    closed.close().unwrap()
+    healthy = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+    match server.qualification_lost_http_admission(closed, healthy, factory, &config):
+        case Err(server.ServerError.AdmissionStopped):
+            print("admission stopped", heaps_live(), heap_bytes_used()).unwrap()
+        case _:
+            print("unexpected admission outcome").unwrap()

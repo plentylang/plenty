@@ -1,0 +1,30 @@
+# Fixed work per request. A data-dependent recurrence keeps the calculation observable.
+import std.actor.http.server as server
+import std.env
+import std.net
+from std.sync import CancellationToken
+
+pub class Work:
+    pub def handle(self: &mut Work, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        if request.target.path == "/stop":
+            response.shutdown_server()
+            return response.send_text(200, "stopping")
+        mut value = u64(len(request.target.path))
+        for _ in range(100000):
+            value = (value ^ (value >> 27u64)).wrapping_mul(2685821657736338717u64)
+        if value == 2551311666178121363u64:
+            return response.send_text(200, "verified")
+        response.send_text(400, "unknown workload")
+
+def factory() -> Result[Work, server.ServerError]:
+    Ok(Work())
+
+def main() -> Result[(), AllocError | IoError | ParseError | std.net.NetError | server.ServerError]:
+    workers = i64.parse(&std.env.get("WORKERS")?.unwrap_or("1"))?
+    mut config = server.config()
+    config.capacity = 16
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 32)?
+    print("port", listener.local_address()?.port)?
+    report = server.qualification_serve_parallel(listener, factory, &config, &CancellationToken()?, workers)?
+    print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors, "drained", report.drained)?
+    Ok(())

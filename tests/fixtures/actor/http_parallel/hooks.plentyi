@@ -1,0 +1,8 @@
+@thread_safe
+pub extern def clients(port: u16, mode: i64) -> () = "http_clients"
+@thread_safe
+pub extern def fast_handler() -> () = "http_fast_handler"
+@thread_safe
+pub extern def created() -> () = "http_created"
+@thread_safe
+pub extern def verify() -> () = "http_verify"

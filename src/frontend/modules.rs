@@ -76,6 +76,7 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../tests/fixtures/actor/worker_lifetime/private.plenty"),
             include_str!("../../tests/fixtures/actor/root_start/private.plenty"),
             include_str!("../../tests/fixtures/actor/tcp_handoff/private.plenty"),
+            include_str!("../../tests/fixtures/actor/http_parallel/stage.plenty"),
             include_str!("../../tests/fixtures/actor/tls_child_handoff/private.plenty"),
             include_str!("../../tests/fixtures/actor/pinned_dns/private.plenty"),
             include_str!("../../tests/fixtures/actor/tcp_write_pressure/private.plenty"),
@@ -92,6 +93,15 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.actor.tls",
         include_str!("../../stdlib/std/actor/tls.plenty"),
     ),
+    #[cfg(test)]
+    (
+        "std.actor.http.server",
+        concat!(
+            include_str!("../../stdlib/std/actor/http/server.plenty"),
+            include_str!("../../tests/fixtures/actor/http_parallel/driver.plenty")
+        ),
+    ),
+    #[cfg(not(test))]
     (
         "std.actor.http.server",
         include_str!("../../stdlib/std/actor/http/server.plenty"),
