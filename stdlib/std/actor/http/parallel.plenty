@@ -1,0 +1,21 @@
+
+# Part of std.actor.http.server. Only the standard module can construct the
+# actor controller; application callbacks receive their ordinary HTTP values.
+def pinned_root_live[N](actors: &std.actor.HttpWorkers[N, Notice[i64], ServerError], root: Address) -> bool:
+    actors.is_live(root)
+
+pub def serve_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    slots, clocks = server_sizes(config)?
+    if workers < 1 or workers > 1024:
+        return Err(ServerError.InvalidConfig)
+    create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    run_pinned[SimpleFactory[F, H, FE, HE], Whole[H, HE]](listener, create, config, stop, slots, clocks, workers)
+
+def run_pinned[F, H](listener: TcpListener, create: F, config: &Config, stop: &CancellationToken, slots: i64, clocks: i64, workers: i64) -> Result[ParallelReport, ServerError]:
+    mut actors = network(std.actor.http_workers[Node[F, H], Notice[i64], ServerError](slots, workers, clocks))?
+    counters = storage(admission_counters(&mut actors))?
+    node = storage(acceptor_node[F, H](listener, create, Nothing, config, counters))?
+    root = network(actors.start(node, config.checkpoint_budget.get()))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, config, stop, pinned_root_live[Node[F, H]]))?
+    network(actors.shutdown())?
+    Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

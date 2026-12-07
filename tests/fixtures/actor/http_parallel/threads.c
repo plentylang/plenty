@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -28,6 +29,14 @@ static int guard, target[2] = {-1, -1}, listener = -1, peer;
 static int mode, accepted, closed[2], starts[2], factories;
 static uint16_t port;
 static bool short_write, blocked, fast, listener_closed;
+// Worker startup is acknowledged sequentially. Home 1 owns the first child.
+static int homes, overlap_count, child_wake;
+static _Thread_local int home;
+static pthread_t overlap_home;
+static bool handed_off, published, cancelled, paused;
+extern int __real_poll(struct pollfd *, nfds_t, int);
+extern int64_t __real_plenty_actor_handoff(int64_t, int64_t, int64_t, int64_t);
+
 
 __attribute__((constructor)) static void init(void) {
     alarm(45);
@@ -41,7 +50,33 @@ __attribute__((constructor)) static void init(void) {
 
 int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
     int64_t result = __real_plenty_actor_heap(op, value);
-    if (op == 28 && result >= 0) worker = true;
+    if (op == 28 && result >= 0) {
+        worker = true;
+        pthread_mutex_lock(&lock);
+        home = homes++;
+        pthread_mutex_unlock(&lock);
+    }
+    if (mode == 2 && worker && home == 1 && op == 23) {
+        pthread_mutex_lock(&lock);
+        child_wake = (int)result;
+        pthread_mutex_unlock(&lock);
+    }
+    if (mode == 2 && op == 24) {
+        pthread_mutex_lock(&lock);
+        // Handoff, insertion and enqueue precede this notification under
+        // the directory lock. Keep it until the caller has cancelled.
+        if (value == child_wake && worker && home == 0 && handed_off && !published) {
+            published = true;
+            pthread_cond_broadcast(&changed);
+            while (!cancelled) pthread_cond_wait(&changed, &lock);
+        }
+        // The controller signals armed sleepers *after* pausing the epoch.
+        if (value == child_wake && !worker) {
+            paused = true;
+            pthread_cond_broadcast(&changed);
+        }
+        pthread_mutex_unlock(&lock);
+    }
     if (op == 29) worker = false;
     return result;
 }
@@ -59,6 +94,50 @@ static int connect_peer(bool slow) {
                                .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     assert(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
     return fd;
+}
+
+int64_t __wrap_plenty_actor_handoff(int64_t key, int64_t owner, int64_t wake, int64_t selector) {
+    int64_t result = __real_plenty_actor_handoff(key, owner, wake, selector);
+    if (mode == 2 && result == 0) {
+        pthread_mutex_lock(&lock);
+        assert(worker && home == 0 && accepted == 1);
+        assert(child_wake == wake);
+        handed_off = true;
+        pthread_mutex_unlock(&lock);
+    }
+    return result;
+}
+
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    if (mode == 2 && worker && home == 1 && count == 2 && fds[1].fd >= 0) {
+        pthread_mutex_lock(&lock);
+        // Connect only once this home is already outside the directory,
+        // waiting for work. Its ready ticket stays queued across pause.
+        // The controller can pause between publishing this sleeper and
+        // entering poll. Its eventfd signal remains latched in either order.
+        assert(child_wake == fds[0].fd);
+        if (!paused && peer < 0) peer = connect_peer(false);
+        while (!paused) pthread_cond_wait(&changed, &lock);
+        paused = false;
+        pthread_mutex_unlock(&lock);
+        int result;
+        do result = __real_poll(fds, count, timeout); while (result < 0 && errno == EINTR);
+        return result;
+    }
+    return __real_poll(fds, count, timeout);
+}
+
+void http_wait_published(void) {
+    pthread_mutex_lock(&lock);
+    while (!published) pthread_cond_wait(&changed, &lock);
+    pthread_mutex_unlock(&lock);
+}
+
+void http_cancelled(void) {
+    pthread_mutex_lock(&lock);
+    cancelled = true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
 }
 
 static ssize_t received(int fd, void *data, size_t count) {
@@ -107,6 +186,18 @@ static void response(int fd, size_t length, bool slow) {
 
 static void *exercise(void *unused) {
     (void)unused;
+    if (mode == 3) {
+        int first = connect_peer(false);
+        request(first, "overlap");
+        pthread_mutex_lock(&lock);
+        while (overlap_count == 0) pthread_cond_wait(&changed, &lock);
+        pthread_mutex_unlock(&lock);
+        int second = connect_peer(false);
+        request(second, "overlap");
+        response(first, 4, false);
+        response(second, 4, false);
+        return NULL;
+    }
     int slow = connect_peer(true);
     request(slow, "slow");
     pthread_mutex_lock(&lock);
@@ -141,10 +232,12 @@ void http_clients(uint16_t address, int64_t scenario) {
     mode = (int)scenario;
     accepted = factories = closed[0] = closed[1] = 0;
     starts[0] = starts[1] = 0;
-    listener = -1;
+    listener = peer = child_wake = -1;
+    homes = overlap_count = 0;
+    handed_off = published = cancelled = paused = false;
     short_write = blocked = fast = listener_closed = false;
     if (mode != 2) assert(pthread_create(&clients, NULL, exercise, NULL) == 0);
-    else peer = connect_peer(false);
+
 }
 
 int __wrap_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
@@ -197,6 +290,20 @@ ssize_t __wrap_send(int fd, const void *buf, size_t count, int flags) {
     return result;
 }
 
+void http_overlap(void) {
+    pthread_mutex_lock(&lock);
+    assert(worker && mode == 3 && overlap_count < 2);
+    if (overlap_count++ == 0) {
+        overlap_home = pthread_self();
+        pthread_cond_broadcast(&changed);
+        while (overlap_count != 2) pthread_cond_wait(&changed, &lock);
+    } else {
+        assert(!pthread_equal(overlap_home, pthread_self()));
+        pthread_cond_broadcast(&changed);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 void http_fast_handler(void) {
     pthread_mutex_lock(&lock);
     assert(worker && blocked && !fast && !pthread_equal(slow_home, pthread_self()));
@@ -237,12 +344,15 @@ int __wrap_close(int fd) {
 void http_verify(void) {
     if (mode != 2) {
         assert(pthread_join(clients, NULL) == 0);
-        assert(fast && short_write && blocked && accepted == 2 && factories == 2);
+        assert(accepted == 2 && factories == 2);
+        if (mode == 3) assert(overlap_count == 2);
+        else assert(fast && short_write && blocked);
     } else {
         char byte;
         assert(received(peer, &byte, 1) == 0 && __real_close(peer) == 0);
-        assert(accepted == 1 && factories == 0);
+        assert(published && cancelled && accepted == 1 && factories == 0);
     }
+    assert(homes == 2);
     assert(starts[0] == (mode != 2) && starts[1] == (mode != 2));
     assert(listener_closed && closed[0] == 1 && closed[1] == (mode != 2));
 }

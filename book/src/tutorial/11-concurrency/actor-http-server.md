@@ -61,7 +61,7 @@ def main() -> Result[(), SpawnError[()] | std.net.NetError | HandlerError | Visi
     port = listener.local_address()?.port
     stop = CancellationToken()?
     with spawn(visit, port, stop.share()).drop_job()? as task:
-        report = std.actor.http.server.serve(listener, make_counter, &std.actor.http.server.config(), &stop)?
+        report = std.actor.http.server.serve_parallel(listener, make_counter, &std.actor.http.server.config(), &stop, 2)?
         task.join()?
         print(report.requests)?
     Ok(())
@@ -71,6 +71,14 @@ def main() -> Result[(), SpawnError[()] | std.net.NetError | HandlerError | Visi
 200 2
 2
 ```
+
+The final argument to `serve_parallel` dedicates two workers to this server.
+A second connection can execute its handler while the first is running.
+The server keeps each connection on one worker, so the two requests over
+the same connection still see consecutive counts. Use `serve(listener, factory,
+&config, &stop)` for the single-threaded entry point. The
+[parallel serving contract](../../design/stdlib/actor-http-server.md#parallel-whole-requests)
+describes the worker checks and drain report.
 
 `make_counter` runs inside the new connection's heap. Two connections get
 different counters; the client here reuses one connection. The mutable

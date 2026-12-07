@@ -98,13 +98,17 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.actor.http.server",
         concat!(
             include_str!("../../stdlib/std/actor/http/server.plenty"),
+            include_str!("../../stdlib/std/actor/http/parallel.plenty"),
             include_str!("../../tests/fixtures/actor/http_parallel/driver.plenty")
         ),
     ),
     #[cfg(not(test))]
     (
         "std.actor.http.server",
-        include_str!("../../stdlib/std/actor/http/server.plenty"),
+        concat!(
+            include_str!("../../stdlib/std/actor/http/server.plenty"),
+            include_str!("../../stdlib/std/actor/http/parallel.plenty")
+        ),
     ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
     (
@@ -411,6 +415,8 @@ struct Import {
 struct Module {
     name: String,
     facility_exports: &'static [&'static str],
+    /// A compiler-owned HTTP source alone may use the pinned actor controller.
+    http_worker_consumer: Option<super::lexer::FileId>,
     functions: Vec<Function>,
     constants: HashSet<String>,
     declarations: Vec<TypeAlias>,
@@ -450,6 +456,7 @@ pub(super) struct Access {
 
 #[derive(Default)]
 pub(super) struct AccessMap {
+    http_worker_consumer: Option<super::lexer::FileId>,
     members: HashMap<(String, String), Access>,
     types: HashMap<String, Access>,
     enums: HashSet<String>,
@@ -1571,6 +1578,9 @@ impl Loader {
         let (mut module, at) = parse(&text, Some(&source.path()), name)?;
         if let ModuleSource::Standard(name) = &source {
             module.facility_exports = facility_exports(name);
+            if *name == "std.actor.http.server" {
+                module.http_worker_consumer = at.file;
+            }
         }
         if let ModuleSource::File(path) = &source {
             self.embed(path, package, &mut module)?;
@@ -3348,6 +3358,11 @@ fn resolve(
             dimension_bindings: Arc::clone(&bindings[i]),
             dimension_shadows: Arc::clone(&dimension_shadows),
         };
+        if m.http_worker_consumer.is_some() {
+            // Imports from the compiled-in actor module only. No constructor,
+            // type or worker operation is added to an application's namespace.
+            result.access.http_worker_consumer = m.http_worker_consumer;
+        }
         // Namespace imports so far, to check enclosing and nested bindings.
         let mut bound: Vec<(&Import, usize)> = Vec::new();
         for (index, (import, dependency)) in m.imports.iter().zip(deps).enumerate() {
@@ -3452,8 +3467,14 @@ fn resolve(
                 }
                 Arc::make_mut(&mut scope.imported).insert(import.binding.clone(), name.clone());
             } else {
-                Arc::make_mut(&mut scope.namespaces)
-                    .insert(import.binding.clone(), exports[*dependency].clone());
+                let mut visible = exports[*dependency].clone();
+                if m.http_worker_consumer.is_some() && import.module == "std.actor" {
+                    for helper in ["HttpWorkers", "http_workers"] {
+                        Arc::make_mut(&mut visible)
+                            .insert(helper.into(), qualified("std.actor", helper));
+                    }
+                }
+                Arc::make_mut(&mut scope.namespaces).insert(import.binding.clone(), visible);
             }
         }
         prelude_format_error(m, deps, &exports, &mut scope);
@@ -3814,6 +3835,16 @@ pub(super) fn check_member_at(
     // Quantity accepts coherent values through its constructor, but keeps its
     // representation private. The field parameter enforces the storage type.
     if class == "Quantity" && member == "__new__" {
+        return Ok(());
+    }
+    if class == "std.actor.HttpWorkers"
+        && context.file.is_some()
+        && context.file == access.http_worker_consumer
+        && matches!(
+            member,
+            "add_counter" | "counter_value" | "is_live" | "start" | "run" | "send" | "shutdown"
+        )
+    {
         return Ok(());
     }
     if let Some(rule) = access.members.get(&(class.into(), member.into()))

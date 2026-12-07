@@ -2,84 +2,32 @@
 # Test-build adapter for the HTTP driver. Worker nodes stay inaccessible
 # between epochs, including when a callback has a saved stack.
 pub class HttpQualificationStage[N, M, E]:
-    pool: OwnedWorkers[N, M, E]
+    stage: HttpWorkers[N, M, E]
 
     pub def add_counter(self: &mut HttpQualificationStage[N, M, E]) -> Result[StageCounter, AllocError]:
-        self.pool.control.add_counter(0u64)
+        self.stage.add_counter()
 
     pub def counter_value(self, handle: StageCounter) -> Option[u64]:
-        self.pool.control.counter_value(handle)
+        self.stage.counter_value(handle)
 
     pub def root_live(self, root: Address) -> bool:
-        with self.pool.control.directory.lock() as slots:
-            return slots.key(root) >= 0
-
-    pub def check_reused_slot(self, retired: Address, replacement: Address) -> ():
-        if slot_of(retired.key()) != slot_of(replacement.key()) or generation_of(retired.key()) == generation_of(replacement.key()) or not self.root_live(replacement):
-            __trap("expected a live replacement in the retired admission slot")
+        self.stage.is_live(root)
 
     pub def send(self: &mut HttpQualificationStage[N, M, E], to: Address, mail: M) -> Result[(), Undelivered[M]]:
-        self.pool.control.worker_operations().send(to, mail)
+        self.stage.send(to, mail)
 
     pub def start(self: &mut HttpQualificationStage[N, M, E], node: N, budget: i64) -> Result[Address, StartError | WaitError]:
-        match self.pool.control.start(node, 1048576, 16, budget):
-            case Ok(actor):
-                Ok(actor)
-            case Err(RootAdmissionError.Rejected(_, cause)):
-                Err(cause)
-            case Err(RootAdmissionError.Unavailable(_)):
-                Err(WaitError.Stream(StreamError.UnexpectedEof))
+        self.stage.start(node, budget)
 
     pub def run(self: &mut HttpQualificationStage[N, M, E], until: &Deadline, stop: &CancellationToken) -> Result[(), WaitError]:
-        self.pool.control.run(until, stop)
+        self.stage.run(until, stop)
 
     pub def shutdown(self: &mut HttpQualificationStage[N, M, E]) -> Result[(), WaitError]:
-        self.pool.control.shutdown()
-
-    # Give only the listener's home a run permit. The other registered
-    # home cannot start the child before the controller sends shutdown.
-    pub def admit_before_shutdown(self: &mut HttpQualificationStage[N, M, E], deadline: &Deadline, token: &CancellationToken) -> Result[(), WaitError]:
-        control = &mut self.pool.control
-        if not control.collect():
-            return Err(WaitError.Stream(StreamError.UnexpectedEof))
-        with control.directory.lock() as slots:
-            port = &mut control.ports[0]
-            if port.commands.send_nowait(WorkerCommand[N, M, E].Run(control.counters.share())).is_err():
-                return Err(WaitError.Stream(StreamError.UnexpectedEof))
-            port.ready = False
-            slots.barrier.running = True
-            slots.barrier.active = 1
-        published = http_wait_for_child(&control.directory, deadline, token).is_ok()
-        with control.directory.lock() as slots:
-            slots.barrier.pause(Ok(()))
-        if not control.collect():
-            return Err(WaitError.Stream(StreamError.UnexpectedEof))
-        if not published:
-            return Err(WaitError.TimedOut)
-        control.shutdown()
-
-def http_wait_for_child[M, E](directory: &Shared[Mutex[ParallelDirectory[M, E]]], deadline: &Deadline, token: &CancellationToken) -> Result[(), LockError]:
-    with directory.lock_when(http_child_published, deadline, token)? as slots:
-        return Ok(())
-
-def http_child_published[M, E](slots: &ParallelDirectory[M, E]) -> bool:
-    # The fresh stage assigns its listener slot 0 and its first child slot
-    # 1. Publication queues that child only after installing its home node.
-    slots.placements.occupied == 2 and slots.ready.links[1].state == DispatchState.Queued
+        self.stage.shutdown()
 
 pub def http_qualification_stage[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpQualificationStage[N, M, E], AllocError | WaitError | StartError]:
-    control = parallel_control[N, M, E](slots, homes, clocks)?
-    match start_workers(control, 64):
-        case Ok(pool):
-            Ok(HttpQualificationStage[N, M, E](pool))
-        case Err(WorkerStartupError.Allocation(error)):
-            Err(error)
-        case Err(WorkerStartupError.Wait(error)):
-            Err(error)
-        case Err(WorkerStartupError.Unsupported):
-            Err(StartError.Unsupported)
-        case Err(WorkerStartupError.InvalidLimits):
-            Err(StartError.Capacity)
-        case Err(WorkerStartupError.WorkerStart(code)):
-            unchecked:
-                return Err(WaitError.Stream(classify(IoError.System(i32(code)))))
+    Ok(HttpQualificationStage[N, M, E](http_workers[N, M, E](slots, homes, clocks)?))
+
+pub def qualification_check_http_slot(retired: Address, replacement: Address) -> ():
+    if slot_of(retired.key()) != slot_of(replacement.key()) or generation_of(retired.key()) == generation_of(replacement.key()):
+        __trap("expected a replacement in the retired admission slot")
