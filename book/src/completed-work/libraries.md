@@ -874,6 +874,8 @@ the stage. Its watches resume level-triggered delivery on the private wake
 
 The [B85 HTTP retry model](../proposals/multicore-actors/qualification.md#http-retry-triggers) checked delivery of retained offers and credits through actual timer, self-Resume and ordinary-mail callbacks. TLC exhausted 5,721 states with finite traffic and 8,383 with repeated contention. Separate counterexamples exposed sender starvation and loss of the last retry trigger on reservation rollback. A late flag-clear control reproduced issue #1067 after a live client queued a replacement Resume.
 
+The [HTTP worker scaling measurements](../design/stdlib/actor-http-worker-scaling.md) compare identical serial and pinned-worker handlers at one, two and four workers, using CPU-heavy and mixed workloads on x86-64 GNU/Linux.
+
 The [B85 HTTP completion and drain model](../proposals/multicore-actors/qualification.md#http-completion-and-drain-model) checked the handshake between two connections and one acceptor. TLC explored 2,792 fair-service states and 8,024 deadline states. Graceful return accounted for every flushed response and returned credit. Forced return preserved every count published before cutoff. Ten seeded faults produced counterexamples, including a repeated successful offer, a missing drain publication and forced shutdown without an expired deadline.
 
 The [B85 child handoff model](../proposals/multicore-actors/runtime.md#child-handoff-model-check) checked one cleanup owner across construction, publication and teardown. TLC exhausted 1,502 states and reproduced eight faults, including a final copy release waking the former constructor after shutdown had retired the child on its home.
