@@ -17,7 +17,10 @@ The [Neovim runtime](../design/toolchain/01-building/neovim.md#indentation)
 adds indentation for suite bodies, conditional clauses, match arms, and
 bracket continuations. Headless checks exercise typing and reindentation
 without syntax highlighting. When more than one enclosing suite could accept
-a clause, the script uses the current indentation as a hint.
+a clause, the script uses the current indentation as a hint. Issue #1070
+keeps Enter at the indentation of a standalone comment, including after a
+section heading outside a nested suite. Headless checks cover the cursor
+column and a second Enter across a blank line.
 
 ## Newtype argument coercion
 
