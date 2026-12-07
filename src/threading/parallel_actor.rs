@@ -482,6 +482,30 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
+    fn parallel_actor_http_completion_credit_contention() {
+        use std::{fs, path::Path};
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = repo.join("tests/fixtures/actor/http_credit");
+        let dir = tempfile::tempdir().unwrap();
+        // Keep the observer in the HTTP module so it can inspect each
+        // owner's private state immediately around the production callbacks.
+        let mut source =
+            fs::read_to_string(repo.join("stdlib/std/actor/http/server.plenty")).unwrap();
+        source.push_str(&fs::read_to_string(fixture.join("probe.plenty")).unwrap());
+        fs::write(dir.path().join("main.plenty"), source).unwrap();
+        for file in ["threads.c", "hooks.plentyi"] {
+            fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
+        }
+        run_worker_fixture_dir(dir.path(), &[], "3 0 0 True 0 0\n3 0 0 True 0 0\n");
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
     fn parallel_actor_parked_dns_completion_and_shutdown() {
         run_worker_fixture(
             "pinned_dns",

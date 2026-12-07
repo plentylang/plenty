@@ -1,0 +1,247 @@
+
+# Appended to the real HTTP module so the observer can examine each node's
+# private state on its own worker, immediately around its ordinary callbacks.
+import hooks
+import std.net
+
+const begin_pressure: i64 = 10
+const parent_filler: i64 = 11
+const child_filler: i64 = 12
+const second_request: bytes = b"GET /second HTTP/1.1\r\nHost: local\r\n\r\n"
+
+pub class App:
+    pub def handle(self: &mut App, request: Request, response: &mut Response) -> Result[(), ServerError]:
+        path = &request.target.path
+        if *path == "/first":
+            hooks.handled(1)
+            response.send(201, "text/plain", b"")
+        elif *path == "/other":
+            hooks.handled(2)
+            response.send(202, "text/plain", b"")
+        else:
+            hooks.check(*path == "/second", "unexpected request")
+            hooks.handled(3)
+            response.shutdown_server()
+            response.send(203, "text/plain", b"")
+
+def factory() -> Result[App, ServerError]:
+    Ok(App())
+
+def fill_ring(context: &mut Context[Notice[i64], ServerError], filler: i64) -> ():
+    # The HTTP stage admits all its nodes with 16 ordinary slots. Every
+    # send must commit before we test Full, and the owner is in this turn.
+    for _ in range(16):
+        context.send(context.address(), Notice[i64].Message(filler)).unwrap()
+    match context.send(context.address(), Notice[i64].Message(filler)):
+        case Err(std.actor.Undelivered.Full(_)):
+            pass
+        case _:
+            hooks.check(False, "expected sixteen occupied mailbox slots")
+
+def buffered[F, H](client: &Client[F, H]) -> bool:
+    match &client.wire:
+        case Some(wire):
+            return wire.available() == len(second_request) and wire.input().matches(wire.input_start(), second_request)
+        case Nothing:
+            False
+
+pub class Observed[F, H]:
+    node: Node[F, H]
+    role: i64
+    exhausted: bool
+    # First response only. Once credited the ordinary pipeline runs freely.
+    saw_refusal: bool
+    checked_rearm: bool
+    held_for_credit: bool
+    credited: bool
+    clocks: Option[list[Timer]]
+
+    pub def started(self: &mut Observed[F, H], ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        self.node.started(ctx)?
+        hooks.started(self.role)
+        if self.role == 0 and self.exhausted:
+            mut held = list[Timer].with_capacity(4).unwrap()
+            for tag in range(4):
+                held.append(ctx.after(&seconds(60u32), tag).unwrap()).unwrap()
+            self.clocks = Some(held)
+            match ctx.after(&seconds(60u32), 91):
+                case Err(TimerError.Capacity):
+                    pass
+                case _:
+                    hooks.check(False, "clock table must already be occupied")
+        if self.role == 2:
+            match &self.node._state:
+                case State.Serving(client):
+                    ctx.send(client.parent, Notice[i64].Message(begin_pressure)).unwrap()
+                case _:
+                    pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Notice[i64], ServerError]) -> Result[Option[Observed[F, H]], ServerError]:
+        match self.node.spawn(tag, child, ctx)?:
+            case Some(node):
+                role = hooks.admitted(child.key())
+                Ok(Some(Observed[F, H](node, role, self.exhausted, False, False, False, False, Nothing)))
+            case Nothing:
+                Ok(Nothing)
+
+    pub def receive(self: &mut Observed[F, H], mail: Mail[Notice[i64], ServerError], ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        mut retry_turn = False
+        mut retry_while_full = False
+        mut filler_turn = False
+        mut peer_credit = False
+        match &self.node._state:
+            case State.Accepting(_):
+                match &mail:
+                    case Mail.Message(Notice.Message(begin)):
+                        if *begin == begin_pressure:
+                            fill_ring(ctx, parent_filler)
+                            hooks.hold_parent()
+                            match replace(self.clocks, Nothing):
+                                case Some(timers):
+                                    for timer in timers:
+                                        hooks.check(ctx.cancel(timer), "release occupied clock")
+                                case Nothing:
+                                    pass
+                        elif *begin == parent_filler:
+                            hooks.parent_dequeued()
+                    case Mail.Message(Notice.CompletedBy(child)):
+                        hooks.before_credit(child.key())
+                    case _:
+                        pass
+            case State.Serving(client):
+                match &mail:
+                    case Mail.Message(Notice.Completed):
+                        hooks.check(client.awaiting, "unexpected or duplicate completion credit")
+                        if self.role == 1 and self.credited:
+                            hooks.final_credit()
+                    case _:
+                        pass
+                if self.role == 1 and not self.credited:
+                    match &mail:
+                        case Mail.Timer(timer):
+                            match client.retry:
+                                case Some(armed):
+                                    retry_turn = timer.key() == armed.key() and timer.tag() == -2
+                                case Nothing:
+                                    pass
+                        case Mail.Message(Notice.Resume):
+                            retry_turn = self.saw_refusal and self.exhausted and client.completing and client.resuming and client.retry.is_none()
+                        case Mail.Message(Notice.Message(value)):
+                            filler_turn = *value == child_filler and client.awaiting
+                        case Mail.Message(Notice.Completed):
+                            hooks.check(client.awaiting and buffered(client), "credit must reach the waiting first response")
+                            hooks.credit_received()
+                            self.credited = True
+                        case _:
+                            pass
+                    if retry_turn and self.exhausted and not self.checked_rearm:
+                        retry_turn = False
+                        retry_while_full = True
+                    if retry_turn:
+                        # Keep this exact retry callback on the stack until
+                        # the parent has consumed all sixteen committed fills.
+                        hooks.before_retry()
+                if self.role == 2 and client.awaiting:
+                    match &mail:
+                        case Mail.Message(Notice.Completed):
+                            peer_credit = True
+                        case _:
+                            pass
+        self.node.receive(mail, ctx)?
+        match &self.node._state:
+            case State.Accepting(acceptor):
+                match &acceptor.acknowledgements:
+                    case Some(pending):
+                        for child in pending:
+                            hooks.retained(child.key())
+                    case Nothing:
+                        pass
+            case State.Serving(client):
+                if self.role == 1 and not self.credited:
+                    if client.completing and not self.saw_refusal:
+                        hooks.check(not client.shutdown_pending and not client.awaiting and buffered(client), "blocked CompletedBy with the pipeline buffered")
+                        hooks.check(client.retry.is_some() != self.exhausted, "observed the associated retry timer")
+                        if self.exhausted:
+                            hooks.check(client.resuming, "exhaustion queued an ordinary Resume")
+                        self.saw_refusal = True
+                        hooks.outbound_refused()
+                    if retry_while_full:
+                        hooks.check(client.completing and client.retry.is_none() and client.resuming, "replacement Resume lost its queued flag while admission remained full")
+                        self.checked_rearm = True
+                    if retry_turn:
+                        hooks.check(self.saw_refusal and client.awaiting and not client.completing and client.retry.is_none(), "this retry callback must publish CompletedBy")
+                        hooks.check(not self.held_for_credit and buffered(client), "pipeline advanced before credit")
+                        self.held_for_credit = True
+                        fill_ring(ctx, child_filler)
+                        hooks.hold_child()
+                    if filler_turn:
+                        hooks.check(client.awaiting and buffered(client), "filler callback must leave the decoder waiting")
+                        hooks.waiting_turn()
+                if peer_credit:
+                    hooks.peer_credited()
+        Ok(())
+
+def check_response(stream: &mut std.io.BufReader[TcpStream], code: i64) -> ():
+    head = std.http.read_response(stream, &std.http.limits()).unwrap().unwrap()
+    hooks.check(head.status == code, "unexpected response status")
+
+def peers(port: u16, pause: CancellationToken) -> ():
+    deadline = deadline_after(&monotonic_now(), &seconds(25u32)).unwrap()
+    token = CancellationToken().unwrap()
+    mut first = std.net.connect(&std.net.loopback_v4(port), &deadline, &token).unwrap()
+    hooks.wait_first()
+    mut second = std.net.connect(&std.net.loopback_v4(port), &deadline, &token).unwrap()
+    hooks.wait_parent()
+    drop(std.io.write_all(&mut first, b"GET /first HTTP/1.1\r\nHost: local\r\n\r\nGET /second HTTP/1.1\r\nHost: local\r\n\r\n").unwrap())
+    mut primary = std.io.buffered_reader(first, 4096).unwrap()
+    check_response(&mut primary, 201)
+    hooks.wait_retained()
+    drop(std.io.write_all(&mut second, b"GET /other HTTP/1.1\r\nHost: local\r\n\r\n").unwrap())
+    mut other = std.io.buffered_reader(second, 4096).unwrap()
+    check_response(&mut other, 202)
+    hooks.peer_response()
+    check_response(&mut primary, 203)
+    pause.cancel()
+
+def live[N](stage: &std.actor.HttpQualificationStage[N, Notice[i64], ServerError], root: Address) -> bool:
+    stage.root_live(root)
+
+def exercise[F, H](create: F, exhausted: bool) -> ():
+    hooks.begin()
+    mut settings = config()
+    settings.capacity = 2
+    settings.checkpoint_budget = 1000000
+    settings.idle_timeout = seconds(0u32)
+    settings.head_timeout = seconds(0u32)
+    settings.body_timeout = seconds(0u32)
+    settings.response_timeout = seconds(0u32)
+    settings.write_timeout = seconds(0u32)
+    # The exhausted case occupies all four clocks until the fallback runs.
+    # Normal draining can then use them for lingering-close timers.
+    mut actors = std.actor.http_qualification_stage[Observed[F, H], Notice[i64], ServerError](3, 2, 4).unwrap()
+    counters = admission_counters(&mut actors).unwrap()
+    socket = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+    port = socket.local_address().unwrap().port
+    node = acceptor_node[F, H](socket, create, Nothing, &settings, counters).unwrap()
+    root = actors.start(Observed[F, H](node, 0, exhausted, False, False, False, False, Nothing), 1000000).unwrap()
+    pause = CancellationToken().unwrap()
+    with spawn(peers, port, pause.share()).unwrap() as clients:
+        until = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
+        # Run one bounded epoch for the gated callbacks before switching to
+        # the driver's short observation epochs for normal drain.
+        match actors.run(&until, &pause):
+            case Err(WaitError.Cancelled):
+                pass
+            case _:
+                hooks.check(False, "expected pause after the pipelined response")
+        drop(clients.join())
+    drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &settings, &CancellationToken().unwrap(), live[Observed[F, H]]).unwrap()
+    actors.shutdown().unwrap()
+    print(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
+    hooks.verify()
+
+def main() -> ():
+    for mode in range(2):
+        create = SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError](factory, std.http.limits())
+        exercise[SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError], Whole[App, ServerError]](create, mode == 1)

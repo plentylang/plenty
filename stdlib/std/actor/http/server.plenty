@@ -663,6 +663,7 @@ class Client[F, H]:
     def receive[M](self: &mut Client[F, H], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match &mail:
             case Mail.Message(Notice.Resume):
+                # Consume this wake before flush_control can queue its replacement.
                 self.resuming = False
             case Mail.Message(Notice.Completed):
                 if self.awaiting:
@@ -733,9 +734,7 @@ class Client[F, H]:
                             pass
                     if timer.tag() >= 0 and not events.mine:
                         self.call(&mut handler, Event[M].Actor(Mail[Notice[M], ServerError].Timer(timer)), &mut reply, context)?
-                case Mail.Message(Notice.Resume):
-                    self.resuming = False
-                case Mail.Message(Notice.Completed):
+                case Mail.Message(Notice.Resume) | Mail.Message(Notice.Completed):
                     pass
                 case Mail.Message(Notice.Message(message)):
                     self.call(&mut handler, Event[M].Message(message), &mut reply, context)?
