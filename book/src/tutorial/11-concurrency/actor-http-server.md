@@ -100,7 +100,8 @@ The complete request body is bounded by protocol limits and the actor heap.
 A whole response must fit the configured output queue. Use the
 [event interface](../../design/stdlib/actor-http-streaming.md) for larger
 streams or multi-step nonblocking work: retain progress, handle short writes,
-and resume when output becomes writable.
+and resume when output becomes writable. The `serve_events_parallel` and
+`serve_tls_events_parallel` variants take the same explicit worker count.
 
 Use the [worker server](http-server.md) when sequential handlers and its
 routing/application helpers suit the service. Use the actor server when
