@@ -78,7 +78,7 @@ The server keeps each connection on one worker, so the two requests over
 the same connection still see consecutive counts. Use `serve(listener, factory,
 &config, &stop)` for the single-threaded entry point. The
 [parallel serving contract](../../design/stdlib/actor-http-server.md#parallel-whole-requests)
-describes the worker checks and drain report.
+describes the worker checks and drain report. To serve HTTPS with the same handler, pass an owned TLS server configuration immediately after the listener in `serve_tls_parallel(listener, tls, factory, &config, &stop, workers)`.
 
 `make_counter` runs inside the new connection's heap. Two connections get
 different counters; the client here reuses one connection. The mutable

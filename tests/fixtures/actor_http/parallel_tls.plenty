@@ -1,0 +1,36 @@
+import std.actor.http.server as server
+import std.net
+import std.time
+import std.tls
+from std.actor import heap_bytes_used, heaps_live
+from std.sync import CancellationToken
+
+pub class App:
+    pub def handle(self: &mut App, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        if request.target.path == "/trap":
+            absent: Option[i64] = Nothing
+            absent.unwrap()
+        elif request.target.path == "/stop":
+            response.shutdown_server()
+            response.send_text(200, "stopping")?
+        else:
+            response.send_text(200, "home")?
+        Ok(())
+
+def factory() -> Result[App, server.ServerError]:
+    Ok(App())
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 32).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    config_tls = std.tls.server_config(&read_text("FIXTURES/leaf.pem").unwrap(), &read_text("FIXTURES/leaf.key").unwrap()).unwrap()
+    mut config = server.config()
+    config.capacity = 2
+    config.handshake_timeout = std.time.milliseconds(500u32)
+    stop = CancellationToken().unwrap()
+    report = server.serve_tls_parallel(listener, config_tls, factory, &config, &stop, 2).unwrap()
+    print("requests", report.requests).unwrap()
+    print("rejected", report.rejected).unwrap()
+    print("drained", report.drained).unwrap()
+    print("heaps", heaps_live()).unwrap()
+    print("heap_bytes", heap_bytes_used()).unwrap()

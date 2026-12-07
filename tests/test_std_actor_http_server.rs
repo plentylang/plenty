@@ -31,7 +31,11 @@ impl Server {
             let equal = start + source[start..end].find(" = ").unwrap();
             source.replace_range(equal + 3..end, value);
         }
-        let (dir, executable) = support::build_file(&source);
+        Self::start_program(&source)
+    }
+
+    fn start_program(source: &str) -> Self {
+        let (dir, executable) = support::build_file(source);
         let stderr = dir.path().join("stderr");
         let mut child = Command::new(executable)
             .stdin(Stdio::piped())
@@ -487,6 +491,77 @@ fn actor_http_streaming_retries_short_writes_and_finishes_during_drain() {
 #[test]
 fn actor_http_tls_handshake_timeouts_and_close_notify() {
     let server = Server::start(SIMPLE, &[("secure", "True"), ("timeout_ms", "500u32")]);
+    exercise_tls_connections(&server);
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 4);
+    assert_eq!(counter(&summary, "trapped"), 8);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_https_parallel_contains_traps_and_drains() {
+    let source = include_str!("fixtures/actor_http/parallel_tls.plenty")
+        .replace("FIXTURES", &support::tls_fixtures());
+    let server = Server::start_program(&source);
+    exercise_tls_connections(&server);
+    // Two live sessions fill the stage-wide limit. Refusing a third handshake
+    // must leave both admitted connections usable.
+    let probe = r#"import http.client, ssl, sys
+ctx = ssl.create_default_context(cafile=sys.argv[2])
+def connect():
+    return http.client.HTTPSConnection("localhost", int(sys.argv[1]), timeout=5, context=ctx)
+def check(peer):
+    peer.request("GET", "/")
+    response = peer.getresponse()
+    assert response.status == 200 and response.read() == b"home"
+a, b, excess = connect(), connect(), connect()
+try:
+    check(a)
+    check(b)
+    try:
+        excess.connect()
+    except (ssl.SSLEOFError, ConnectionResetError):
+        pass
+    else:
+        raise AssertionError("excess handshake succeeded")
+    check(a)
+    check(b)
+    b.close()
+    a.request("GET", "/stop", headers={"Connection": "close"})
+    response = a.getresponse()
+    assert response.status == 200 and response.read() == b"stopping"
+finally:
+    for peer in (a, b, excess):
+        peer.close()
+"#;
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            probe,
+            &server.port.to_string(),
+            &format!("{}/ca.pem", support::tls_fixtures()),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 9);
+    assert_eq!(counter(&summary, "rejected"), 1);
+    assert!(
+        summary.lines().any(|line| line == "drained True"),
+        "{summary}"
+    );
+}
+
+fn exercise_tls_connections(server: &Server) {
     let mut silent = server.connect();
     let mut plaintext = server.connect();
     plaintext
@@ -543,9 +618,6 @@ fn actor_http_tls_handshake_timeouts_and_close_notify() {
             "TLS descriptors leaked across traps"
         );
     }
-    let summary = server.finish();
-    assert_eq!(counter(&summary, "requests"), 4);
-    assert_eq!(counter(&summary, "trapped"), 8);
 }
 
 #[test]
