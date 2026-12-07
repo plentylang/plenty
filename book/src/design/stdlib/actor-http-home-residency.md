@@ -44,6 +44,61 @@ A follow-up prototype polled the selector before taking the directory lock, comb
 
 To dilute HTTP work, another control increased the recurrence from 100,000 to 12,800,000 steps per request and reduced timed requests from 8,192 to 64. Both runs performed 819.2 million timed mixing steps. At budget 1,024, one worker served 23.75 long requests/s and four served 82.58 (3.48×), using 3.91 cores. Four independent processes served 93.90. With a budget larger than the entire handler the corresponding rates were 70.30, 243.84 and 279.73. The absolute cost of frequent yields is substantial even with one worker. Both the shared scheduler and HTTP's per-request coordination merit separate measurements. These loopback experiments use one x86-64 Linux host and closed-loop clients.
 
+## Home-local checkpoint queues
+
+A running pinned worker retains up to eight dispatch tickets in FIFO order.
+The directory marks each ticket as claimed while the worker holds it. Another
+worker can publish mail to that actor without giving it a second turn. A
+checkpoint appends its continuation behind the work already waiting on its
+home. If more tickets are ready than fit locally, the directory keeps the
+overflow in its existing queue. The scheduler allocates no storage per turn.
+
+The home still reaps deferred heaps, polls its selector and checks its earliest
+timer before dispatch. Ready publication, timer installation and epoch changes
+set a per-home atomic flag under the directory mutex. The home checks the flag
+before dispatching from the local queue. Under the same mutex it imports new
+work, records the earliest deadline and clears the flag when the directory
+queue is empty. On pause it returns the undispatched prefix ahead of later
+arrivals. An idle home still checks for work and arms its durable wake under
+the directory mutex. The regression inserts two arrivals while the home holds
+one ticket for dispatch and seven locally. It pauses after the checkpoint
+and checks all ten actors keep their order on resume.
+
+With four physical cores, the local queue served **9,135 CPU-heavy requests/s**
+against **2,394** on one pinned worker (3.82× throughput, 95% parallel
+efficiency). Four workers used 3.69 cores on average. The serial scheduler
+in the same build served 3,321 requests/s. The four-worker CPU rate ranged
+from 9,108 to 9,207 across four repetitions, compared with 7,794 to 7,862
+for the baseline.
+
+| Workers | CPU-heavy req/s before → after | Server CPU/wall after | Mixed req/s before → after | Mixed fast p99 ms before → after |
+|---|---:|---:|---:|---:|
+| Serial | 3,329 → 3,321 | 0.98 | 11,252 → 11,228 | 0.456 → 0.434 |
+| 1 | 2,347 → 2,394 | 0.98 | 8,164 → 8,222 | 0.516 → 0.530 |
+| 2 | 4,497 → 4,760 | 1.92 | 15,583 → 16,260 | 0.318 → 0.302 |
+| 4 | 7,834 → 9,135 | 3.69 | 25,912 → 29,181 | 0.292 → 0.235 |
+
+On the four-worker CPU workload, per-worker CPU/wall was 0.87, 0.89, 0.89
+and 0.96 (medians ordered by utilization in each trial). Increasing the loop
+to 12,800,000 steps per request dilutes the HTTP admission and completion
+overhead. The updated server handled 24.16 long requests/s at one worker,
+92.14 at four workers in one stage, and 92.42 across four one-worker
+processes (three repetitions). A development variant that checked the
+directory on every turn with any outstanding timer gave essentially equal
+four-worker CPU throughput to its baseline (8,016 versus 8,021). Caching
+the earliest deadline lets the common case stay local even when a connection
+has an idle or response timer armed.
+
+The [raw queue measurements](../../assets/actor-http-home-queue.json)
+record executable hashes, trial order, per-thread CPU and latency. Follow the
+[benchmark procedure](actor-http-worker-scaling.md#reproduction-on-gnulinux)
+on the baseline `5307cb70a` and the queue implementation. Each of four
+repetitions shuffled worker count and workload, then shuffled the two builds
+within each pair. The runner verified 262,144 timed requests and 64 server
+reports across the 64 short-handler trials. The long-handler control used
+the [isolation procedure](#reproduction) with 64 requests per trial. All measurements
+used one x86-64 GNU/Linux host.
+
 ## Reproduction
 
 The [raw trials and probe totals](../../assets/actor-http-home-residency.json) include executable hashes. The merged baseline was `558486b04`. Build the optimized `examples/actor_http_workers.plenty` separately on baseline and candidate using `--no-cache`. Use the [HTTP benchmark procedure](actor-http-worker-scaling.md#reproduction-on-gnulinux) for mixed and serial trials. For the isolation comparison run:
