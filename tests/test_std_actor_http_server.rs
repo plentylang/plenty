@@ -1246,11 +1246,21 @@ fn actor_http_completed_responses_survive_handler_errors() {
     assert_eq!(counter(&summary, "lost"), 0, "{summary}");
 }
 
+/// Standalone probes splice their own declarations into the HTTP module source.
+/// Only the embedded module can call the private pinned retry operation. The
+/// serial branch of that operation returns false before touching any actor state.
+pub(super) fn serial_probe_source() -> String {
+    let source = include_str!("../stdlib/std/actor/http/server.plenty");
+    let private_call = "std.actor.http_retry(context, resume)";
+    assert_eq!(source.matches(private_call).count(), 1);
+    source.replacen(private_call, "False", 1)
+}
+
 fn acknowledgement_probe(entry: &str) -> String {
     // Compile the actual module with a same-module probe for its private state.
     let source = format!(
         "{}\n{}\ndef main() -> ():\n    {entry}()\n",
-        include_str!("../stdlib/std/actor/http/server.plenty"),
+        serial_probe_source(),
         include_str!("fixtures/actor_http/acknowledgements.plenty"),
     );
     let (_dir, executable) = support::build_file(&source);
@@ -1305,7 +1315,7 @@ fn arithmetic_probe(source: &str, optimize: bool) -> String {
 fn actor_http_server_arithmetic_representation_boundaries() {
     let source = format!(
         "{}\n{}",
-        include_str!("../stdlib/std/actor/http/server.plenty"),
+        serial_probe_source(),
         include_str!("fixtures/actor_http/arithmetic.plenty"),
     );
     for optimize in [false, true] {
