@@ -1,5 +1,5 @@
 
-def spawning_worker[N](home: i64, root: Option[RootReservation[N, i64, list[i64]]], node: Option[N], operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], driver: RunDriver) -> ():
+def spawning_worker[N](home: i64, root: Option[RootReservation[N, i64, list[i64]]], node: Option[N], operations: ParallelOperations[i64, list[i64]], routes: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], driver: RunDriver[N, i64, list[i64]]) -> ():
     mut worker = pinned_worker[N, i64, list[i64]](home, operations, 1).unwrap()
     if not worker.register_children(routes):
         return

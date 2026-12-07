@@ -1332,35 +1332,39 @@ def main() -> Result[(), IoError]:
 #[test]
 fn mailbox_rebase_preserves_all_linked_down_fences() {
     let actor = include_str!("../stdlib/std/actor.plenty");
-    let method = actor
+    let (_, state_and_stage) = actor.split_once("class StageState[M, E]:").unwrap();
+    let (state, stage) = state_and_stage
+        .split_once("pub class Stage[N, M, E]:")
+        .unwrap();
+    let method = state
         .split("    def rebase_mail(")
         .nth(1)
         .unwrap()
         .split("    def enqueue(")
         .next()
         .unwrap();
-    let push = actor
+    let push = state
         .split("    def push(")
         .nth(1)
         .unwrap()
         .split("    # Rebase every fence")
         .next()
         .unwrap();
-    let clear = actor
+    let clear = stage
         .split("    def clear(")
         .nth(1)
         .unwrap()
         .split("    def free(")
         .next()
         .unwrap();
-    let unlink = actor
+    let unlink = stage
         .split("    def unlink_down(")
         .nth(1)
         .unwrap()
         .split("    # Returns a zombie")
         .next()
         .unwrap();
-    let bury = actor
+    let bury = stage
         .split("    def bury(")
         .nth(1)
         .unwrap()

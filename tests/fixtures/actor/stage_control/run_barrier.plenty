@@ -1,6 +1,6 @@
 
 # Appended to std.actor by the generated worker qualification tests.
-def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64, AllocError], node: N, driver: RunDriver, budget: i64, capacity: NonNegative[i64]) -> ():
+def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64, AllocError], node: N, driver: RunDriver[N, i64, AllocError], budget: i64, capacity: NonNegative[i64]) -> ():
     mut home = pinned_worker[N, i64, AllocError](lease.place.worker, operations, 1).unwrap()
     home.admit(lease, node, 65536, capacity, budget).unwrap()
     home.serve(driver)

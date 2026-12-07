@@ -1,0 +1,110 @@
+
+def shutdown_home[N](lease: RootReservation[N, i64, AllocError], ops: ParallelOperations[i64, AllocError], routes: Shared[Mutex[ChildTransfers[N, i64, AllocError]]], driver: RunDriver[N, i64, AllocError], node: N) -> ():
+    mut home = pinned_worker[N, i64, AllocError](lease.place.worker, ops, 2).unwrap()
+    if home.register_children(routes):
+        home.admit(lease, node, 131072, 1 if home.home == 0 else 2, 65536).unwrap()
+        home.serve(driver)
+
+def shutdown_parked(slots: &ParallelDirectory[i64, AllocError]) -> bool:
+    slots.barrier.running and slots.placements.occupied == 5 and slots.ready.links[0].state == DispatchState.Waiting and slots.barrier.sleepers[0] >= 0 and slots.barrier.sleepers[1] >= 0
+
+def pause_shutdown(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], cancel: CancellationToken, fresh: CancellationToken, deadline: Deadline) -> Result[(), LockError]:
+    with cancel.cancel_on_exit():
+        with directory.lock_when(shutdown_parked, &deadline, &fresh)? as slots:
+            pass
+    Ok(())
+
+def shutdown_copy(ops: ParallelOperations[i64, AllocError], dest: Address, arm: Callable[[], ()]) -> bool:
+    arm()
+    match ops.send(dest, 8080):
+        case Err(Undelivered.Gone(8080)):
+            return True
+        case _:
+            return False
+
+def shutdown_retired(slots: &ParallelDirectory[i64, AllocError]) -> bool:
+    slots.closing and slots.placements.occupied == 0
+
+def wait_for_shutdown_pin(directory: &Shared[Mutex[ParallelDirectory[i64, AllocError]]], cancel: &CancellationToken, deadline: &Deadline) -> Result[bool, LockError]:
+    with directory.lock_when(shutdown_retired, deadline, cancel)? as slots:
+        return Ok(heaps_live() > 0)
+
+def free_shutdown_copy(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], cancel: CancellationToken, deadline: Deadline, sync: Callable[[], ()]) -> Result[bool, LockError]:
+    pinned = wait_for_shutdown_pin(&directory, &cancel, &deadline)
+    # Release the sender even if the retirement deadline expired.
+    sync()
+    pinned
+
+pub def qualification_shutdown[N](make: Callable[[i64, StageCounter, Address], N], drops: Callable[[], i64], port_free: Callable[[], bool], sync: Callable[[], ()], arm: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, i64, AllocError](5, 2, 3).unwrap()
+    checks = control.counters.add(0u64).unwrap()
+    a = control.reserve().unwrap()
+    b = control.reserve().unwrap()
+    reader = a.place.actor
+    peer = b.place.actor
+    unused = control.reserve().unwrap()
+    unused_address = unused.place.actor
+    driver = replace(control.ports[0].driver, Nothing).unwrap()
+    second = replace(control.ports[1].driver, Nothing).unwrap()
+    cancel = CancellationToken().unwrap()
+    fresh = CancellationToken().unwrap()
+    limit = clock_now().wrapping_add(5000000000u64)
+    deadline = deadline_at(&instant_at(limit))
+    ops = control.worker_operations().unwrap()
+    with spawn(shutdown_home, a, control.worker_operations().unwrap(), control.children.share(), driver, make(0, checks, peer)).unwrap() as left, spawn(shutdown_home, b, control.worker_operations().unwrap(), control.children.share(), second, make(1, checks, reader)).unwrap() as right:
+        with spawn(pause_shutdown, control.directory.share(), cancel.share(), fresh.share(), deadline_at(&instant_at(limit))).unwrap() as helper:
+            paused = match control.run(&deadline, &cancel):
+                case Err(WaitError.Cancelled):
+                    True
+                case _:
+                    False
+            print(paused, helper.join().is_ok(), control.counters.read(checks).unwrap(), heaps_live(), port_free()).unwrap()
+        with spawn(shutdown_copy, control.worker_operations().unwrap(), peer, arm).unwrap() as sender:
+            sync()
+            with spawn(free_shutdown_copy, control.directory.share(), fresh.share(), deadline_at(&instant_at(limit)), sync).unwrap() as helper:
+                ok = control.shutdown().is_ok()
+                print(ok, helper.join().unwrap(), sender.join(), drops(), heaps_live(), port_free()).unwrap()
+        again = control.shutdown().is_ok()
+        # Force heap admission to fail before the node is installed, then
+        # retry with that exact node and a valid heap limit.
+        original = match control.admit(make(3, checks, peer), 0, 1, 65536):
+            case Err(RootAdmissionError.Rejected(node, StartError.Heaps)):
+                node
+            case _:
+                __trap("expected refused root")
+        next = control.admit(original, 131072, 1, 65536).unwrap()
+        stale = match ops.send(reader, 7):
+            case Err(Undelivered.Gone(7)):
+                True
+            case _:
+                False
+        drop(unused)
+        ok = control.run(&deadline, &fresh).is_ok()
+        with control.directory.lock() as slots:
+            print(again, stale, next != reader and next != peer and next != unused_address, ok, control.counters.read(checks).unwrap(), slots.placements.available, drops(), heaps_live()).unwrap()
+        drop(control)
+        left.join()
+        right.join()
+
+def empty_shutdown_home[N](ops: ParallelOperations[i64, AllocError], driver: RunDriver[N, i64, AllocError]) -> ():
+    mut home = pinned_worker[N, i64, AllocError](1, ops, 1).unwrap()
+    home.serve(driver)
+
+pub def qualification_partial_shutdown[N](make: Callable[[StageCounter], N]) -> ():
+    mut control = parallel_control[N, i64, AllocError](2, 2).unwrap()
+    node = make(control.counters.add(0u64).unwrap())
+    first = replace(control.ports[0].driver, Nothing).unwrap()
+    with spawn(observation_worker, control.reserve().unwrap(), control.worker_operations().unwrap(), node, first, 256, 1).unwrap() as home:
+        incomplete = match control.shutdown():
+            case Err(WaitError.Stream(StreamError.UnexpectedEof)):
+                True
+            case _:
+                False
+        held = control.reserve().is_err()
+        driver = replace(control.ports[1].driver, Nothing).unwrap()
+        with spawn(empty_shutdown_home, control.worker_operations().unwrap(), driver).unwrap() as late:
+            retry = control.shutdown().is_ok()
+            print(incomplete, held, retry, control.reserve().is_ok(), heaps_live()).unwrap()
+            drop(control)
+            late.join()
+        home.join()

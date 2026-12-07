@@ -1,3 +1,4 @@
+from std.actor import qualification_partial_shutdown, qualification_shutdown
 import hooks
 import std.bytes
 from std.net import bind_udp, loopback_v4
@@ -690,6 +691,59 @@ def wake_socket() -> ():
     deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
     drop(socket.send_to(b"X", &loopback_v4(hooks.published_port()), &deadline, &CancellationToken().unwrap()).unwrap())
 
+pub class ShutdownNode:
+    role: i64
+    checks: StageCounter
+    peer: Address
+    owner: u64
+
+    def __del__(self) -> ():
+        hooks.shutdown_drop(self.role, self.owner)
+        if self.role == 1:
+            missing: Option[i64] = Nothing
+            drop(missing.unwrap())
+
+    pub def started(self: &mut ShutdownNode, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        self.owner = hooks.thread_id()
+        drop(ctx.increment(self.checks))
+        if self.role == 0:
+            drop(ctx.spawn(7, 32768).unwrap())
+            drop(ctx.after(&seconds(60), 10).unwrap())
+            drop(ctx.request(self.peer, 41, &seconds(60)).unwrap())
+            ctx.send(ctx.address(), 99).unwrap()
+            mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+            hooks.publish_port(socket.local_address().unwrap().port)
+            drop(ctx.watch(&socket, Interest.Write).unwrap())
+            mut data = std.bytes.with_capacity(1)?
+            data.resize(1, 0u8)?
+            deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+            drop(socket.receive_from(&mut data, 0, 1, &deadline, &CancellationToken()?).unwrap())
+        elif self.role == 1 or self.role == 3:
+            if self.role == 3:
+                for i in range(3):
+                    drop(ctx.after(&seconds(60), i).unwrap())
+            drop(ctx.spawn(2 if self.role == 1 else 4, 32768).unwrap())
+        elif self.role == 4:
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut ShutdownNode, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Down(_, 4, Exit.Stopped):
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[ShutdownNode], AllocError]:
+        Ok(Some(ShutdownNode(tag, self.checks, child, 0u64)))
+
+def shutdown_port_free() -> bool:
+    bind_udp(&loopback_v4(hooks.published_port())).is_ok()
+
+def shutdown_node(role: i64, checks: StageCounter, peer: Address) -> ShutdownNode:
+    ShutdownNode(role, checks, peer, 0u64)
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -713,3 +767,5 @@ def main() -> ():
     qualification_worker_clocks[Dialog]()
     qualification_worker_io[WorkerSocket](worker_socket, hooks.overlap, wake_socket)
     qualification_busy_socket[WorkerSocket](worker_socket, wake_socket)
+    qualification_shutdown[ShutdownNode](shutdown_node, hooks.shutdown_drops, shutdown_port_free, hooks.overlap, hooks.arm)
+    qualification_partial_shutdown[Busy](busy)

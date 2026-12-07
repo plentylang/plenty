@@ -26,3 +26,9 @@ pub extern def published_port() -> u16 = "control_published_port"
 pub extern def stop_enqueued() -> bool = "control_stop_enqueued"
 @thread_safe
 pub extern def mark_stop_enqueued() -> () = "control_mark_stop_enqueued"
+@thread_safe
+pub extern def thread_id() -> u64 = "control_thread_id"
+@thread_safe
+pub extern def shutdown_drop(role: i64, owner: u64) -> () = "control_shutdown_drop"
+@thread_safe
+pub extern def shutdown_drops() -> i64 = "control_shutdown_drops"

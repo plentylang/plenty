@@ -156,3 +156,12 @@ uint16_t control_published_port(void) { return atomic_load(&port); }
 static _Atomic uint8_t stop_enqueued;
 uint8_t control_stop_enqueued(void) { return atomic_load(&stop_enqueued); }
 void control_mark_stop_enqueued(void) { atomic_store(&stop_enqueued, 1); }
+
+static _Atomic unsigned dropped_roles;
+uint64_t control_thread_id(void) { return (uintptr_t)pthread_self(); }
+void control_shutdown_drop(int64_t role, uint64_t owner) {
+    assert(owner == control_thread_id() && role > 0 && role < 5);
+    unsigned bit = 1u << role;
+    assert(!(atomic_fetch_or(&dropped_roles, bit) & bit));
+}
+int64_t control_shutdown_drops(void) { return atomic_load(&dropped_roles); }

@@ -330,7 +330,7 @@ def main() -> ():
                     "True 2 3 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 0 0\n",
                     "True 2 1 1 0\nTrue 2 1 1 0\nTrue 2 4 1 0\nTrue 2 1 1 0\n",
                     "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n",
-                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\nTrue 0\nTrue 7 0\nTrue 7 0\nTrue True True 1\nTrue 4 0\nTrue 0\n"
+                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\nTrue 0\nTrue 7 0\nTrue 7 0\nTrue True True 1\nTrue 4 0\nTrue 0\nTrue True 3 4 False\nTrue True True 6 0 True\nTrue True True True 5 5 30 0\nTrue True True True 0\n"
                 )
             );
         }
