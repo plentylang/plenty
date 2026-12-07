@@ -353,10 +353,6 @@ B85 has [runtime evidence for HTTP completion credit under mailbox contention](p
 including the queued retry correction for issue #1067. Extend qualification to
 sustained mixed workloads.
 
-Qualify end-to-end B85 parallel event and streaming serving with allocating
-application mail. The [reserved retry and rollback regression](proposals/multicore-actors/evidence.md#http-control-retry-after-allocating-mail-rolls-back)
-covers completion and return-credit pressure independently of the HTTP wire.
-
 B85's [general stage controller](proposals/multicore-actors/evidence.md#general-stage-controller) now supports stop delivery, timer growth and paused heap observations. Complete stage-wide statistics, controller thread-affinity checks, resource and platform qualification before exposing the general constructor.
 
 B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation. Include the [home-local checkpoint queue](design/stdlib/actor-http-home-residency.md#home-local-checkpoint-queues) in those comparisons across worker counts and traffic mixes. Exercise the remaining [modelled starvation and pre-sleep races](proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) under forced runtime schedules.
