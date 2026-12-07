@@ -54,6 +54,10 @@ end
 -- Keep the context after each line. Bracket and suite stacks share their
 -- unchanged tails, so editing near the cursor only invalidates the suffix.
 local function advance(previous, line, indent)
+  if not previous.quote and not previous.bracket and line:match('^%s*#') then
+    -- A comment can mark where the author wants to resume typing.
+    return vim.tbl_extend('force', previous, { comment_indent = indent })
+  end
   local code, quote = code_on_line(line, previous.quote)
   if code == '' and quote == previous.quote then
     return previous
@@ -168,6 +172,9 @@ function M.get()
     return context.indent + width
   end
   if line == '' then
+    if context.comment_indent then
+      return context.comment_indent
+    end
     if context.terminal then
       return math.max(0, context.indent - width)
     end

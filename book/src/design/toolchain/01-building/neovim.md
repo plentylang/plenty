@@ -34,7 +34,9 @@ can be colored even when their construct is not implemented.
 Neovim indents a new suite body or bracket continuation by one `shiftwidth`.
 A closing bracket at the start of a line aligns with the opening bracket's
 line. The indent script also aligns `elif`, `else`, and `case`, and ignores
-delimiters inside comments and strings. A new line after a complete `return`,
+delimiters inside comments and strings. Outside a pending suite or bracket
+continuation, a new line after a standalone comment follows the comment's
+indentation. A new line after a complete `return`,
 `break`, or `continue` starts one level out. Use `Ctrl-T` or `Ctrl-D` in Insert
 mode when nested suites make the intended level ambiguous. Reindenting with
 `=` preserves the indentation of ordinary statements and the contents of

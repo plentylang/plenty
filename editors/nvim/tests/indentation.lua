@@ -80,7 +80,25 @@ edit('3Goagain()<Esc>')
 expect({
   'def f() -> ():', '    value = f"{{ [ # : }}"', '    # comment ending in (',
   '    again()', '    done()', '    again()',
-}, 'opening a line after a comment uses the preceding code')
+}, 'opening a line after a comment keeps its indent')
+
+open({
+  'def f() -> ():', '    for rule in rules:', '        equations.append(rule)?',
+  '', '    ############################################################', '    # Solve the equations',
+})
+edit('GA<CR><Cmd>let g:first_column = col(".")<CR><CR>solve()<Esc>')
+assert(vim.g.first_column == 5, 'Enter after an outdented comment should place the cursor at column 5')
+expect({
+  'def f() -> ():', '    for rule in rules:', '        equations.append(rule)?',
+  '', '    ############################################################', '    # Solve the equations',
+  '', '    solve()',
+}, 'another Enter after a blank line keeps the comment indentation')
+
+open({'def f() -> ():', '    if ready:', '    # comment before the suite body'})
+edit('GA<CR>work()<Esc>')
+expect({
+  'def f() -> ():', '    if ready:', '    # comment before the suite body', '        work()',
+}, 'a pending suite body takes precedence over comment indentation')
 
 open({'def f() -> ():', '    text = """[', '  preserve this:', '        )', '  """', '    done()'})
 edit('gg=G')
