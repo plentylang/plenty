@@ -1,0 +1,12 @@
+@thread_safe
+pub extern def begin() -> () = "rollback_begin"
+@thread_safe
+pub extern def arm(group: i64) -> () = "rollback_arm"
+@thread_safe
+pub extern def fill(group: i64) -> () = "rollback_fill"
+@thread_safe
+pub extern def release(group: i64) -> () = "rollback_release"
+@thread_safe
+pub extern def finished(group: i64) -> () = "rollback_finished"
+@thread_safe
+pub extern def check(ok: bool, label: &str as utf8) -> () = "rollback_check"

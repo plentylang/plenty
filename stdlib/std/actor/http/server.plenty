@@ -452,6 +452,20 @@ class AdmissionCounters:
 def admission_counters[S](actors: &mut S) -> Result[AdmissionCounters, AllocError]:
     Ok(AdmissionCounters(actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?, actors.add_counter()?))
 
+# A normal continuation respects mailbox order. When reservations fill its
+# ring a parallel home needs an independent wake if all those copies abort.
+def resume_notice[M]() -> Notice[M]:
+    Notice[M].Resume
+
+def schedule_resume[M](context: &mut Context[Notice[M], ServerError]) -> bool:
+    match context.send(context.address(), Notice[M].Resume):
+        case Ok(_):
+            True
+        case Err(std.actor.Undelivered.Full(_)):
+            std.actor.http_retry(context, resume_notice[M])
+        case Err(std.actor.Undelivered.Gone(_)):
+            False
+
 class Acceptor[F]:
     socket: TcpListener
     factory: F
@@ -486,11 +500,7 @@ class Acceptor[F]:
                     if index < len(pending):
                         pending[index] = last
                 if len(pending) > 0 and not self.resuming:
-                    match context.send(context.address(), Notice[M].Resume):
-                        case Ok(_):
-                            self.resuming = True
-                        case Err(_):
-                            pass
+                    self.resuming = schedule_resume(context)
             case Nothing:
                 pass
 
@@ -615,13 +625,7 @@ class Client[F, H]:
 
     def resume[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if not self.resuming and self.retry.is_none() and not self.awaiting:
-            # A bounded continuation yields without a timer. A full mailbox
-            # already makes this actor runnable, so it needs no extra wakeup.
-            match context.send(context.address(), Notice[M].Resume):
-                case Ok(_):
-                    self.resuming = True
-                case Err(_):
-                    pass
+            self.resuming = schedule_resume(context)
         Ok(())
 
     def has_control(self) -> bool:
