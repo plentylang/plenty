@@ -174,13 +174,6 @@ mod native {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
-    fn adopted(fd: i32, ty: &'static Type) -> Result<u128, Error> {
-        // SAFETY: `fd` is a fresh descriptor that nothing else owns.
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        crate::files::adopt_socket(std::fs::File::from(owned), ty)
-    }
-
     /// Creates a socket for `kind` and binds, listens or starts connecting.
     /// A connection that is still in progress is success: the caller waits
     /// for the socket to become writable, then calls `finish_connect`.
@@ -251,16 +244,19 @@ mod native {
 
     #[cfg(target_os = "linux")]
     fn accept(fd: i32, ty: &'static Type) -> Result<u128, Error> {
-        // SAFETY: a listening descriptor; the peer address is not requested.
-        let accepted = checked(unsafe {
-            accept4(
-                fd,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                SOCK_NONBLOCK | SOCK_CLOEXEC,
-            )
-        })?;
-        adopted(accepted, ty)
+        crate::files::prepare_accepted_socket(ty, || {
+            // SAFETY: a listening descriptor; the peer address is not requested.
+            let accepted = checked(unsafe {
+                accept4(
+                    fd,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    SOCK_NONBLOCK | SOCK_CLOEXEC,
+                )
+            })?;
+            // SAFETY: accept4 returned a fresh descriptor.
+            Ok(unsafe { std::fs::File::from_raw_fd(accepted) })
+        })
     }
 
     /// Reports a failed connection attempt without changing descriptor mode.

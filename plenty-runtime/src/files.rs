@@ -210,18 +210,27 @@ pub(crate) fn prepare(
         Ok(file) => file,
         Err(error) => {
             // SAFETY: this allocation has not been initialized yet.
-            unsafe {
-                memory::free::<File, u8>(pointer, 0);
-            }
+            unsafe { memory::free::<File, u8>(pointer, 0) };
             return Err(error);
         }
     };
     // SAFETY: fresh storage has the exact File layout and no prior value.
     unsafe {
         pointer.write(File {
+            file: Some(file),
+            ..File::empty(ty, readable)
+        })
+    };
+    crate::actor_heap::track_file(pointer);
+    Ok(pointer as u128)
+}
+
+impl File {
+    fn empty(ty: &'static Type, readable: bool) -> Self {
+        Self {
             header: Header::new(destroy),
             ty,
-            file: Some(file),
+            file: None,
             #[cfg(all(windows, target_pointer_width = "64"))]
             network: None,
             writable: !readable,
@@ -229,10 +238,47 @@ pub(crate) fn prepare(
             actor_watch_owner: ActorWatchOwner::default(),
             skip_lf: false,
             pipe: !readable,
-        });
+        }
     }
-    crate::actor_heap::track_file(pointer);
-    Ok(pointer as u128)
+}
+
+/// Reserve the actor cleanup entry before removing a connection from the listen queue.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) fn prepare_accepted_socket(
+    ty: &'static Type,
+    accept: impl FnOnce() -> Result<std::fs::File, Error>,
+) -> Result<u128, Error> {
+    // Outside actor heaps an empty queue is an allocation-free WouldBlock.
+    if !crate::actor_heap::file_cleanup_required() {
+        return adopt_socket(accept()?, ty);
+    }
+    let pointer = memory::try_allocate::<File, u8>(0)?;
+    // SAFETY: a registered owner must be valid for abandonment even before accept.
+    unsafe {
+        pointer.write(File {
+            writable: true,
+            pipe: true,
+            ..File::empty(ty, true)
+        })
+    };
+    let result = if crate::actor_heap::track_file(pointer) {
+        accept()
+    } else {
+        Err(std::io::Error::from_raw_os_error(libc::EMFILE).into())
+    };
+    match result {
+        Ok(file) => {
+            // SAFETY: this worker still owns the unpublished handle.
+            unsafe { (*pointer).file = Some(file) };
+            Ok(pointer as u128)
+        }
+        Err(error) => {
+            // SAFETY: the initialized owner holds no descriptor. Destroy
+            // also releases the cleanup entry if the syscall failed.
+            unsafe { destroy(pointer.cast()) };
+            Err(error)
+        }
+    }
 }
 
 /// A separately owned, close-on-exec copy sharing the open file description.

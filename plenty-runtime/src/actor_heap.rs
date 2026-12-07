@@ -102,6 +102,8 @@ const UNSUPPORTED: i64 = -4;
     feature = "allocation-checks"
 ))]
 pub(crate) use native::Router;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use native::file_cleanup_required;
 #[cfg(feature = "allocation-checks")]
 pub(crate) use native::in_heap;
 pub(crate) use native::{
@@ -996,8 +998,12 @@ mod native {
         }
     }
 
-    pub(crate) fn track_file(file: *mut crate::files::File) {
-        track_descriptor(DescriptorOwner::File(file));
+    pub(crate) fn file_cleanup_required() -> bool {
+        current() != 0
+    }
+
+    pub(crate) fn track_file(file: *mut crate::files::File) -> bool {
+        track_descriptor(DescriptorOwner::File(file))
     }
     pub(crate) fn untrack_file(file: *mut crate::files::File) {
         untrack_descriptor(file.cast());
@@ -1719,7 +1725,13 @@ mod native {
 
     pub(crate) fn abandon_arena_call() {}
 
-    pub(crate) fn track_file(_: *mut crate::files::File) {}
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub(crate) fn file_cleanup_required() -> bool {
+        false
+    }
+    pub(crate) fn track_file(_: *mut crate::files::File) -> bool {
+        true
+    }
     pub(crate) fn untrack_file(_: *mut crate::files::File) {}
     pub(crate) fn track_token(_: *mut crate::control::Token) -> bool {
         true

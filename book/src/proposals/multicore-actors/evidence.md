@@ -44,7 +44,7 @@ The parent worker calls the ordinary spawn hook with the child heap current. A d
 
 The generated `stage_control/child_handoff.plenty` fixture forces early mail into a one-entry ring on two OS threads. A successful hook calls `Context.stop`; the child still starts and processes its queued mail, as the [spawn hook contract](../../design/stdlib/actor.md#the-spawn-hook) requires. The fixture also covers a parked parent, `Nothing`, a heap-backed error, a contained trap and worker exit on either side of publication. The home observes an empty queue before either a successful handoff or a declined hook. In both cases its wake survives the interval before entering the kernel wait. A destructor checks its thread and the test counts its calls. The native last-pin regression keeps a delivery pin across the transfer, exits the constructor thread, then releases the pin while the home is waiting to reclaim the heap.
 
-This fixture supplies both reservations directly. The [handler admission regression](#child-requests-from-handlers) exercises the same handoff from a running actor. The transferable node types still exclude socket and TLS owners.
+This fixture supplies both reservations directly. The [handler admission regression](#child-requests-from-handlers) exercises the same handoff from a running actor. The [accepted TCP stream regression](#accepted-tcp-streams-on-pinned-workers) extends this path to TCP nodes. TLS session ownership still needs qualification.
 
 ## Child requests from handlers
 
@@ -80,7 +80,23 @@ Each home worker polls its selector before taking a runnable ticket. When its qu
 
 One-shots, repeating timers and requests share the stage's bounded clock table. A repeating timer can be scheduled for its next period while one notice waits for delivery. Missed periods coalesce. Cancelling removes any outstanding notice. Reclaiming the actor also releases its clocks, including when a supervised replacement keeps the same address.
 
-The generated `stage_control` fixture runs two workers on x86-64 GNU/Linux. One registers a writable UDP watch and parks in a read on the same socket. The other waits for that home to arm its poll, then sends a byte from a timer callback. The reader resumes with an ordinary message or a queued watch occupying its one-slot mailbox. A separate test cancels the stage while the read is parked, sends between runs and verifies the saved read, pending timer and ordinary mail on resume. A single-home test makes a socket readable while a CPU-bound peer is runnable and checks that the reader gets a turn within two dispatches. The clock fixture checks cancellation of queued ticks, coalescing, exhaustion and stale handles after heap replacement. The handoff fixture checks the typed constructor error. Qualifying accepted streams and actor-owned TLS objects across handoff and running the fixtures on native AArch64 remain part of [multicore qualification](qualification.md).
+The generated `stage_control` fixture runs two workers on x86-64 GNU/Linux. One registers a writable UDP watch and parks in a read on the same socket. The other waits for that home to arm its poll, then sends a byte from a timer callback. The reader resumes with an ordinary message or a queued watch occupying its one-slot mailbox. A separate test cancels the stage while the read is parked, sends between runs and verifies the saved read, pending timer and ordinary mail on resume. A single-home test makes a socket readable while a CPU-bound peer is runnable and checks that the reader gets a turn within two dispatches. The clock fixture checks cancellation of queued ticks, coalescing, exhaustion and stale handles after heap replacement. The handoff fixture checks the typed constructor error. The [TCP handoff regression](#accepted-tcp-streams-on-pinned-workers) covers accepted streams. Actor-owned TLS handoff and native AArch64 runs remain part of [multicore qualification](qualification.md).
+
+## Accepted TCP streams on pinned workers
+
+A private parallel actor node can own a `TcpListener` or `TcpStream`. The compiler recognizes the two standard-library layouts during node handoff. Messages and errors still require an independent copy. The parent creates the listener in its first turn. Its isolated spawn hook calls `accept_now` while the provisional child heap is active. The accepted stream's cleanup entry follows that heap when the hook publishes it. The child can then register its read watch on its assigned worker.
+
+The `tcp_handoff` regression uses two pinned workers and a real loopback peer. Each accepted stream gets the same descriptor number. The fixture records the worker that closes it, counts closes and checks the peer's EOF.
+
+| Scenario | Expected observation |
+|---|---|
+| The hook accepts and traps | The constructor worker closes the stream. The parent receives the tagged trapped exit. |
+| The child traps in `started` | The other worker closes the stream. The parent receives the tagged trapped exit. |
+| The child starts a read watch | The home worker receives readiness, echoes a byte, removes the watch and closes on normal retirement. |
+| Shutdown after publication and before dispatch | The child's home worker closes the stream. The child never enters `started`. |
+| The cleanup table is full | `accept_now` returns `HandleLimit` before the kernel accept. Releasing cleanup entries allows the same queued peer to complete the echo. |
+
+Every case ends with zero live actor heaps. The fixture registers its exit counter before starting the workers. Each worker snapshots the counter table at startup, so a counter added afterward is invisible to its callbacks (issue #1066). TLS session transfer, DNS completion, TCP write backpressure and HTTP admission remain qualification work.
 
 ## Reusable shutdown on pinned workers
 

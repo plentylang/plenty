@@ -1,0 +1,94 @@
+import hooks
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, StageCounter, TrapKind, qualification_tcp_handoff
+from std.io import StreamError
+from std.net import NetError, TcpListener, TcpStream, listen, loopback_v4
+from std.ready import Interest, Selector, WaitError, selector
+
+pub enum Node:
+    Parent(i64, StageCounter, Option[TcpListener])
+    Child(i64, TcpStream)
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Parent(mode, _, holder):
+                socket = listen(&loopback_v4(0u16), 1).unwrap()
+                hooks.queue_peer(socket.local_address().unwrap().port, *mode)
+                *holder = Some(socket)
+                drop(ctx.spawn_isolated(*mode, 4194304).unwrap())
+            case Node.Child(mode, stream):
+                hooks.child_started()
+                if *mode == 1:
+                    trap_here()
+                drop(ctx.watch(stream, Interest.Read).unwrap())
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        match self:
+            case Node.Parent(_, _, Some(socket)):
+                if tag == 4:
+                    # Keep the listen queue intact while every cleanup slot is
+                    # occupied, then accept the same peer once capacity returns.
+                    mut holders = list[Selector].with_capacity(4096)?
+                    for _ in range(4096):
+                        match selector(1):
+                            case Ok(owner):
+                                holders.append(owner)?
+                            case Err(WaitError.Stream(StreamError.Io(IoError.System(24)))):
+                                # A low OS descriptor ceiling can be reached first.
+                                break
+                            case _:
+                                return Err(AllocError.CapacityOverflow)
+                    match socket.accept_now():
+                        case Err(NetError.HandleLimit):
+                            pass
+                        case _:
+                            return Err(AllocError.CapacityOverflow)
+                    drop(holders)
+                stream = socket.accept_now().unwrap()
+                if tag == 0:
+                    trap_here()
+                return Ok(Some(Node.Child(tag, stream)))
+            case _:
+                Ok(Nothing)
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Child(_, stream):
+                match mail:
+                    case Mail.Ready(_, event):
+                        if event.readable:
+                            mut byte = std.bytes.with_capacity(1)?
+                            byte.resize(1, 0u8)?
+                            if stream.read_now(&mut byte, 0, 1).unwrap() == 1 and byte[0] == 88u8:
+                                drop(stream.write_now(b"X").unwrap())
+                                ctx.unwatch(stream).unwrap()
+                                ctx.stop()
+                    case _:
+                        pass
+            case Node.Parent(mode, downs, _):
+                match mail:
+                    case Mail.Down(_, tag, reason):
+                        correct = match reason:
+                            case Exit.Trapped(TrapKind.Unwrap):
+                                tag == 0 or tag == 1
+                            case Exit.Stopped:
+                                tag == 2 or tag == 4
+                            case _:
+                                False
+                        if tag == *mode and correct:
+                            drop(ctx.increment(*downs))
+                        ctx.stop()
+                    case _:
+                        pass
+        Ok(())
+
+def trap_here() -> ():
+    absent: Option[i64] = Nothing
+    drop(absent.unwrap())
+
+def parent(mode: i64, downs: StageCounter) -> Node:
+    Node.Parent(mode, downs, Nothing)
+
+def main() -> ():
+    qualification_tcp_handoff[Node](parent, hooks.verify)

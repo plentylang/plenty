@@ -134,7 +134,7 @@ Both distinctions survive the network-error wrappers in
   reset before it was accepted is skipped.
 - At the descriptor limit, `accept` returns `HandleLimit` and the connection
   stays queued: once the server closes a descriptor, the next `accept` takes
-  it. A server can back off or shed idle connections instead of failing.
+  it. On Linux an actor also needs a free descriptor cleanup entry. If all entries are occupied, `accept_now` and `accept` return the same `HandleLimit` and leave the connection queued. A server can back off or shed idle connections instead of failing.
 - Linux queues up to `backlog` + 1 unaccepted connections (measured on
   loopback for backlogs 1, 2, 8 and 64). Further connection attempts are
   dropped, not refused, so `connect` waits until its deadline and returns

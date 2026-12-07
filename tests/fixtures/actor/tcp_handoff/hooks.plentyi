@@ -1,0 +1,6 @@
+@thread_safe
+pub extern def queue_peer(port: u16, mode: i64) -> () = "handoff_queue_peer"
+@thread_safe
+pub extern def child_started() -> () = "handoff_child_started"
+@thread_safe
+pub extern def verify(mode: i64) -> () = "handoff_verify"

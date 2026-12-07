@@ -30,6 +30,19 @@ impl ParallelActor {
                         if node
                             && c.name.as_ref() == crate::frontend::BYTES_CLASS
                             && matches!(c.get().fields.as_slice(), [(_, Ty::ByteStorage)]) => {}
+                    // The pinned actor heap carries the cleanup entry for an
+                    // accepted stream. Admit only the audited std.net layouts.
+                    Ty::Class(c)
+                        if node
+                            && match (c.name.as_ref(), c.get().fields.as_slice()) {
+                                ("std.net.TcpListener", [(field, Ty::File)]) => field == "_file",
+                                ("std.net.TcpStream", [(field, Ty::Class(stream))]) => {
+                                    field == "_stream"
+                                        && stream.name.as_ref() == "std.io.FileStream"
+                                        && matches!(stream.get().fields.as_slice(), [(name, Ty::File)] if name == "file")
+                                }
+                                _ => false,
+                            } => {}
                     Ty::Str if !node => {}
                     Ty::Callable(_) if node => {} // worker check certifies candidate bodies
                     Ty::Range(t)
@@ -179,6 +192,19 @@ def main() -> ():
             "pass",
         ))
         .unwrap();
+        let socket_mail = program(
+            "from std.net import TcpStream",
+            "i64",
+            "TcpStream",
+            "pass",
+            "pass",
+            "pass",
+        );
+        let diagnostic = check(&socket_mail).unwrap_err();
+        assert!(
+            diagnostic.contains("message") && diagnostic.contains("File"),
+            "{diagnostic}"
+        );
         let buffer_mail = valid.replace("body: list[u8]", "body: std.bytes.Bytes");
         let diagnostic = check(&buffer_mail).unwrap_err();
         assert!(diagnostic.contains("message.body"), "{diagnostic}");
@@ -204,6 +230,17 @@ def main() -> ():
             (
                 program("", "File", "i64", "pass", "pass", "pass"),
                 vec!["node.state", "File"],
+            ),
+            (
+                program(
+                    "from std.io import FileStream",
+                    "FileStream",
+                    "i64",
+                    "pass",
+                    "pass",
+                    "pass",
+                ),
+                vec!["node.state.file", "File"],
             ),
             (
                 program(
@@ -330,6 +367,20 @@ def main() -> ():
             "root_start",
             &[],
             "True True\nTrue 1 3\nTrue 2 3\nTrue 3 3\nTrue\nTrue 0 0 1\nTrue 1024 2 1 3 0\n4 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn parallel_actor_accepted_tcp_handoff() {
+        run_worker_fixture(
+            "tcp_handoff",
+            &["-Wl,--wrap=accept4,--wrap=close"],
+            "True 0\nTrue 0\nTrue 0\nTrue 0\nTrue 0\n",
         );
     }
 

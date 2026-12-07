@@ -689,7 +689,7 @@ actor heaps and are neither limited nor freed by a trap.
 - Restart is one-for-one: a child's restart does not stop or restart its
   siblings, and the parent is not stopped when the restart limit is reached.
 - The process can track 4096 actor-owned descriptors for contained cleanup.
-  Files opened beyond this limit can stay open after a trap. A token that
+  On Linux, accepting a TCP connection needs a free cleanup entry. A full table returns `NetError.HandleLimit` and leaves the peer queued. The [pinned-worker TCP regression](../../proposals/multicore-actors/evidence.md#accepted-tcp-streams-on-pinned-workers) exercises this limit. Other files opened beyond the limit can stay open after a trap. A token that
   cannot register its wake descriptor uses bounded cancellation checks.
 - A stage holds at most `max_capacity` (1,048,576) actors, since a watch key
   holds a 20-bit slot.
