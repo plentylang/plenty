@@ -357,6 +357,8 @@ For B85 parallel event handlers with allocating application messages, qualify
 the [reservation rollback case](proposals/multicore-actors/qualification.md#http-retry-triggers)
 where a full inbox rejects a retry and the occupying copy never publishes mail.
 
+B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation.
+
 The consistency milestones B88, B89, B91 and B93 are recorded in
 [completed work](completed-work/language-and-tooling.md#six-rules-for-a-consistent-core).
 

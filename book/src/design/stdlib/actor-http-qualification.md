@@ -63,6 +63,8 @@ The [refreshed TLS comparison](actor-http-tls-comparison.md) records current
 throughput, handshake latency, idle memory and trap recovery after issues
 #641 and #644; the original comparison below remains historical evidence.
 
+The [public worker scaling measurements](actor-http-worker-scaling.md) compare serial, one, two and four workers with CPU-heavy and mixed requests.
+
 ## One and two pinned actor workers
 
 The [private whole-request HTTP stage](../../proposals/multicore-actors/evidence.md#whole-request-http-admission-and-drain) served eight concurrent keep-alive clients on loopback. Each request ran 100,000 dependent integer mixing steps and returned HTTP 200 only for the expected checksum. Both configurations had the same two physical server cores, 16 connection slots, a 4 MiB child heap limit and a 1,024-checkpoint budget. Only the worker count changed.
