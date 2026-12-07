@@ -137,7 +137,9 @@ acknowledge it before starting another request. A full admission mailbox uses
 a private 1 ms retry timer instead of runnable retries on every scheduling
 round. Live application messages and timers continue to dispatch while it
 waits; retirement retains pending completion and shutdown control. If the
-shared timer pool is exhausted, runnable retries preserve control delivery.
+shared timer pool is exhausted, the connection keeps at most one runnable
+retry queued. If that retry finds admission full again, its replacement stays
+marked as queued until the connection consumes it.
 Admission retains at most one pending acknowledgement per connection and retries
 it when the child's mailbox is full. This bounds the added queue by `capacity`;
 the stage reserves one additional timer record per connection. Phase deadlines
