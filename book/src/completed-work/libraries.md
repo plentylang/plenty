@@ -872,6 +872,8 @@ parked reader can keep an explicit write watch without repeatedly waking
 the stage. Its watches resume level-triggered delivery on the private wake
 (issue #1063).
 
+The [B85 HTTP completion and drain model](../proposals/multicore-actors/qualification.md#http-completion-and-drain-model) checked the handshake between two connections and one acceptor. TLC explored 2,792 fair-service states and 8,024 deadline states. Graceful return accounted for every flushed response and returned credit. Forced return preserved every count published before cutoff. Ten seeded faults produced counterexamples, including a repeated successful offer, a missing drain publication and forced shutdown without an expired deadline.
+
 The [B85 child handoff model](../proposals/multicore-actors/runtime.md#child-handoff-model-check) checked one cleanup owner across construction, publication and teardown. TLC exhausted 1,502 states and reproduced eight faults, including a final copy release waking the former constructor after shutdown had retired the child on its home.
 
 The [B85 mailbox model check](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) exercised two producers and one retirement or same-address restart. TLC exhausted 1,899 states and reproduced each of five seeded failures, including loss of a replacement's mailbox credit and a missed wake after the old heap's final pin.

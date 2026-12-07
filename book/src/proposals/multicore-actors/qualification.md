@@ -20,6 +20,28 @@ The [delivery and construction experiments](evidence.md) record the forced sched
 
 Keep blocking file/library work under the separate [blocking-work proposal](../actor-blocking-work.md). Multicore execution neither makes a blocking call cooperatively suspend nor supplies permission for an actor to create arbitrary threads.
 
+## HTTP completion and drain model
+
+A connection can flush a response before admission counts it, and admission
+can count it before the connection receives its credit. The bounded model in
+`verification/tla/actors/http-completion` follows two admitted connections
+across both boundaries. They compete for one admission mailbox slot and each
+has one inbox slot. One connection can reuse its decoder for a pipelined
+request. The model checks one outstanding credit per connection, exact
+counting at admission, and credit receipt before decoder reuse or retirement.
+
+TLC explored 2,792 states with fair transport, actor turns and mailbox retries.
+Every flushed response received its credit and a requested drain returned
+after admission observed both exits and published its drained counter. With only deadline progress assumed, TLC
+explored 8,024 states. Forced return preserved the published count even when
+an actor stopped making progress. Ten negative controls exercised lost offers
+and credits on Full, duplicate successful sends, early decoder reuse, early,
+repeated or missing drain publication, and incorrect return or report. Run
+`python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-completion`.
+The [HTTP qualification](../../design/stdlib/actor-http-qualification.md)
+records implementation evidence. The model abstracts the scheduler, timers,
+socket operations and resource reclamation.
+
 ## Tests that distinguish the designs
 
 Use test-only barriers and scheduling hooks in the runtime. No production handler should acquire a user lock to participate in the harness. Run operations in both orders at each forced race. Model-check the small reserve/publish/retire and worker sleep/wake state machines independently of the stack-switching code; then exercise the actual generated Plenty program and native runtime.

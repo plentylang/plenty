@@ -355,6 +355,11 @@ with a real connection published just before pause and shut down before its
 first dispatch. Account for the admitted connection and check that its home
 closes the socket once.
 
+B85 parallel HTTP qualification still needs runtime evidence that the worker
+scheduler services retained offers and credits under contention. The
+[completion and drain model](proposals/multicore-actors/qualification.md#http-completion-and-drain-model)
+checks the resulting handshake under explicit retry and deadline assumptions.
+
 The consistency milestones B88, B89, B91 and B93 are recorded in
 [completed work](completed-work/language-and-tooling.md#six-rules-for-a-consistent-core).
 
