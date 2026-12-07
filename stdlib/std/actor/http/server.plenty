@@ -454,15 +454,12 @@ def admission_counters[S](actors: &mut S) -> Result[AdmissionCounters, AllocErro
 
 # A normal continuation respects mailbox order. When reservations fill its
 # ring a parallel home needs an independent wake if all those copies abort.
-def resume_notice[M]() -> Notice[M]:
-    Notice[M].Resume
-
 def schedule_resume[M](context: &mut Context[Notice[M], ServerError]) -> bool:
     match context.send(context.address(), Notice[M].Resume):
         case Ok(_):
             True
-        case Err(std.actor.Undelivered.Full(_)):
-            std.actor.http_retry(context, resume_notice[M])
+        case Err(std.actor.Undelivered.Full(resume)):
+            std.actor.http_retry(context, resume)
         case Err(std.actor.Undelivered.Gone(_)):
             False
 

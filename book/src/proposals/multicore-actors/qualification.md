@@ -84,9 +84,10 @@ and weak scheduling fairness. The ordinary publishing baseline checked 610
 states. Run `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-rollback`.
 
 The public event servers use serial actors. Plain parallel whole-request
-serving uses scalar control mail. Allocating parallel event handlers still
-need a runtime implementation and pressure tests for the retry mechanism,
-with resource accounting, stale timer delivery and teardown.
+serving uses scalar control mail. The [runtime retry regression](evidence.md#http-control-retry-after-allocating-mail-rolls-back)
+covers reservation-only pressure, mixed publication, stale continuation
+delivery and slot reuse across shutdown. The production record becomes eligible
+at the end of the arming callback, with no timer expiration needed.
 
 ## Tests that distinguish the designs
 

@@ -179,7 +179,12 @@ round. Live application messages and timers continue to dispatch while it
 waits; retirement retains pending completion and shutdown control. If the
 shared timer pool is exhausted, the connection keeps at most one runnable
 retry queued. If that retry finds admission full again, its replacement stays
-marked as queued until the connection consumes it.
+marked as queued until the connection consumes it. On a parallel stage, a
+refused self-send can also mean other workers have reserved every mailbox
+slot for copies that may fail. Each actor has one private continuation slot
+that lets the connection or acceptor retry even if every copy rolls back.
+The home worker serves eligible ordinary mail first and clears the private
+slot before invoking its callback.
 Admission retains at most one pending acknowledgement per connection and retries
 it when the child's mailbox is full. This bounds the added queue by `capacity`;
 the stage reserves one additional timer record per connection. Phase deadlines
