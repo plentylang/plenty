@@ -73,7 +73,8 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../tests/fixtures/actor/stage_control/requests.plenty"),
             include_str!("../../tests/fixtures/actor/stage_control/readiness.plenty"),
             include_str!("../../tests/fixtures/actor/stage_control/shutdown.plenty"),
-            include_str!("../../tests/fixtures/actor/worker_lifetime/private.plenty")
+            include_str!("../../tests/fixtures/actor/worker_lifetime/private.plenty"),
+            include_str!("../../tests/fixtures/actor/root_start/private.plenty")
         ),
     ),
     #[cfg(not(test))]

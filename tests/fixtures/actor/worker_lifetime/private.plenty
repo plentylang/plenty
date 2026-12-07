@@ -23,9 +23,9 @@ pub def qualification_lifetime[N](make: Callable[[i64], N], setup: Callable[[i64
     setup(-1, -1, -1)
     mut workers = start_workers(parallel_control[N, i64, AllocError](2, 2).unwrap(), 2).unwrap()
     for role in range(2):
-        drop(workers.control.admit(make(role), 32768, 1, 4096).unwrap())
+        drop(workers.control.start(make(role), 32768, 1, 4096).unwrap())
     deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
     print(workers.control.run(&deadline, &CancellationToken().unwrap()).is_ok(), workers.control.shutdown().is_ok()).unwrap()
-    drop(workers.control.admit(make(2), 32768, 1, 4096).unwrap())
+    drop(workers.control.start(make(2), 32768, 1, 4096).unwrap())
     drop(workers)
     print(verify(2, 3), heaps_live()).unwrap()

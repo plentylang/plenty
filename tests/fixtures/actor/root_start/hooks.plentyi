@@ -1,0 +1,6 @@
+@thread_safe
+pub extern def observe(peer: bool) -> () = "root_start_observe"
+@thread_safe
+pub extern def publish_port(port: u16) -> () = "root_start_publish_port"
+@thread_safe
+pub extern def port() -> u16 = "root_start_port"

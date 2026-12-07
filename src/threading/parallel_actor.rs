@@ -285,7 +285,9 @@ def main() -> ():
     fn parallel_actor_counters_across_pinned_callbacks() {
         run_worker_fixture(
             "stage_control",
-            "-Wl,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd",
+            &[
+                "-Wl,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd",
+            ],
             concat!(
                 "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n",
                 "0 0 0\n0 0 0\nTrue 0 0 0\nTrue 2048 0\nTrue 1 -5 0\nTrue 0\n",
@@ -312,7 +314,7 @@ def main() -> ():
     fn parallel_actor_stage_owns_worker_lifetime() {
         run_worker_fixture(
             "worker_lifetime",
-            "-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=eventfd,--wrap=epoll_create1",
+            &["-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=eventfd,--wrap=epoll_create1"],
             "True\nTrue\nstart 11 True\nstart 11 True\nstart 24 True\nwait 23 True\nTrue True\nTrue 0\n",
         );
     }
@@ -322,7 +324,21 @@ def main() -> ():
         target_env = "gnu",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    fn run_worker_fixture(name: &str, wrap: &str, expected: &str) {
+    #[test]
+    fn parallel_actor_start_runs_only_the_new_roots_first_turn() {
+        run_worker_fixture(
+            "root_start",
+            &[],
+            "True True\nTrue 1 3\nTrue 2 3\nTrue 3 3\nTrue\nTrue 0 0 1\nTrue 1024 2 1 3 0\n4 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn run_worker_fixture(name: &str, link_flags: &[&str], expected: &str) {
         use std::{path::Path, process::Command};
 
         let dir = tempfile::tempdir().unwrap();
@@ -348,7 +364,9 @@ def main() -> ():
                 None,
                 &crate::CompileOptions {
                     optimize,
-                    link_args: vec![object.as_os_str().into(), wrap.into()],
+                    link_args: std::iter::once(object.as_os_str().into())
+                        .chain(link_flags.iter().map(Into::into))
+                        .collect(),
                     ..Default::default()
                 },
             )

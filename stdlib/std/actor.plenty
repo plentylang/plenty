@@ -1240,10 +1240,15 @@ class ParallelDirectory[M, E]:
         index = self.ready.homes[worker].first
         if index < 0:
             return Nothing
+        return Some(self.take_queued(worker, index))
+
+    # The home worker alone claims a queued slot. Root start selects the
+    # freshly admitted slot directly, leaving its runnable peers in order.
+    def take_queued(self: &mut ParallelDirectory[M, E], worker: i64, index: i64) -> TurnTicket:
         self.ready.remove(worker, index)
         self.ready.links[index].state = DispatchState.Running
         actor = address(index, self.placements.slots[index].generation)
-        Some(TurnTicket(actor, self.key(actor)))
+        TurnTicket(actor, self.key(actor))
 
     # Recheck committed mail under the publication lock before becoming idle.
     def finish(self: &mut ParallelDirectory[M, E], ticket: TurnTicket, resume: bool, waiting: bool) -> ():
@@ -2147,6 +2152,14 @@ class PinnedWorker[N, M, E]:
         mut rejected = self.roots.pop(&key).unwrap()
         Err((replace(rejected.node, Nothing).unwrap(), cause))
 
+    def start(self: &mut PinnedWorker[N, M, E], lease: RootReservation[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[(), (N, StartError)]:
+        index = slot_of(lease.place.actor.key())
+        self.admit(lease, node, limit, capacity, budget)?
+        ticket = with self.shared.directory.lock() as slots:
+            slots.take_queued(self.home, index)
+        drop(self.dispatch(ticket))
+        Ok(())
+
     def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
         ticket = self.next_ticket(False)?
         Some((ticket.actor, self.dispatch(ticket)))
@@ -2187,8 +2200,8 @@ class PinnedWorker[N, M, E]:
                     if not self.clear():
                         return
                     result = Ok(())
-                case Ok(WorkerCommand.Admit(lease, node, limit, capacity, budget)):
-                    result = self.admit(lease, node, limit, capacity, budget)
+                case Ok(WorkerCommand.Start(lease, node, limit, capacity, budget)):
+                    result = self.start(lease, node, limit, capacity, budget)
                 case Err(_):
                     return
 
@@ -2293,7 +2306,7 @@ def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64
 enum WorkerCommand[N, M, E]:
     Run
     Shutdown
-    Admit(RootReservation[N, M, E], N, i64, NonNegative[i64], i64)
+    Start(RootReservation[N, M, E], N, i64, NonNegative[i64], i64)
 
 enum RootAdmissionError[N]:
     Rejected(N, StartError)
@@ -2390,9 +2403,9 @@ class ParallelControl[N, M, E]:
             slots.closing = False
         Ok(())
 
-    # Install a root on its owner between runs. Its first callback is a run
-    # ticket. The owner returns the original node on allocation refusal.
-    def admit(self: &mut ParallelControl[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[Address, RootAdmissionError[N]]:
+    # The owner acknowledges after the first slice, even if the root has
+    # stopped. Only pre-admission refusal returns the original node.
+    def start(self: &mut ParallelControl[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[Address, RootAdmissionError[N]]:
         if not self.collect():
             return Err(RootAdmissionError[N].Unavailable(Some(node)))
         mut place: Option[Placement] = Nothing
@@ -2408,7 +2421,7 @@ class ParallelControl[N, M, E]:
         lease = RootReservation[N, M, E](self.directory.share(), reserved)
         actor = lease.place.actor
         port = &mut self.ports[lease.place.worker]
-        command = WorkerCommand[N, M, E].Admit(lease, node, limit, capacity, budget)
+        command = WorkerCommand[N, M, E].Start(lease, node, limit, capacity, budget)
         match port.commands.send_nowait(command):
             case Err(error):
                 returned = match error:
@@ -2417,7 +2430,7 @@ class ParallelControl[N, M, E]:
                     case SendError.Full(value):
                         value
                 match returned:
-                    case WorkerCommand.Admit(_, original, _, _, _):
+                    case WorkerCommand.Start(_, original, _, _, _):
                         return Err(RootAdmissionError[N].Unavailable(Some(original)))
                     case _:
                         __trap("unexpected worker command")

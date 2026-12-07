@@ -1,0 +1,63 @@
+
+
+@copy
+pub enum RootStartRole:
+    Peer
+    Stop
+    Fail
+    Trap
+    Checkpoint
+    Reader
+    Parent
+    Child
+
+pub def qualification_root_start[N](make: Callable[[RootStartRole, StageCounter], N], wake_reader: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, i64, AllocError](6, 2).unwrap()
+    messages = control.counters.add(0u64).unwrap()
+    starts = control.counters.add(0u64).unwrap()
+    iterations = control.counters.add(0u64).unwrap()
+    reads = control.counters.add(0u64).unwrap()
+    family = control.counters.add(0u64).unwrap()
+    ops = control.worker_operations().unwrap()
+    mut workers = start_workers(control, 2).unwrap()
+    reader = workers.control.start(make(RootStartRole.Reader, reads), 65536, 1, 65536).unwrap()
+    waiting = with workers.control.directory.lock() as slots:
+        slots.ready.links[slot_of(reader.key())].state == DispatchState.Waiting
+    pause_at = deadline_at(&instant_at(clock_now().wrapping_add(25000000u64)))
+    paused = match workers.control.run(&pause_at, &CancellationToken().unwrap()):
+        case Err(WaitError.TimedOut):
+            True
+        case _:
+            False
+    print(waiting, paused).unwrap()
+    wake_reader()
+
+    # Leave an older runnable peer on each worker.
+    for _ in range(2):
+        drop(workers.control.start(make(RootStartRole.Peer, messages), 65536, 1, 65536).unwrap())
+    for role in [RootStartRole.Stop, RootStartRole.Fail, RootStartRole.Trap].unwrap():
+        stopped = workers.control.start(make(role, starts), 65536, 1, 65536).unwrap()
+        gone = match ops.send(stopped, 42):
+            case Err(Undelivered.Gone(42)):
+                True
+            case _:
+                False
+        print(gone, workers.control.counters.read(starts).unwrap(), heaps_live()).unwrap()
+
+    drop(workers.control.start(make(RootStartRole.Checkpoint, iterations), 65536, 1, 64).unwrap())
+    progress = workers.control.counters.read(iterations).unwrap()
+    print(progress > 0u64 and progress < 1024u64).unwrap()
+
+    # Start another root after the parked socket is readable. Its child may
+    # be constructed in the parent's first turn, but gets no dispatch yet.
+    drop(workers.control.start(make(RootStartRole.Parent, family), 65536, 1, 65536).unwrap())
+    print(workers.control.counters.read(iterations).unwrap() == progress, workers.control.counters.read(messages).unwrap(), workers.control.counters.read(reads).unwrap(), workers.control.counters.read(family).unwrap()).unwrap()
+    original = match workers.control.start(make(RootStartRole.Stop, starts), 65536, 1, 65536):
+        case Err(RootAdmissionError.Rejected(node, StartError.Capacity)):
+            node
+        case _:
+            __trap("expected original root on capacity refusal")
+    deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
+    print(workers.control.run(&deadline, &CancellationToken().unwrap()).is_ok(), workers.control.counters.read(iterations).unwrap(), workers.control.counters.read(messages).unwrap(), workers.control.counters.read(reads).unwrap(), workers.control.counters.read(family).unwrap(), heaps_live()).unwrap()
+    drop(workers.control.start(original, 65536, 1, 65536).unwrap())
+    print(workers.control.counters.read(starts).unwrap(), heaps_live()).unwrap()

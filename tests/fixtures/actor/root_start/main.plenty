@@ -1,0 +1,64 @@
+import hooks
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, RootStartRole, StageCounter, qualification_root_start
+from std.net import bind_udp, loopback_v4
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Root:
+    role: RootStartRole
+    count: StageCounter
+
+    pub def started(self: &mut Root, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        hooks.observe(self.role == RootStartRole.Peer)
+        if self.role == RootStartRole.Peer:
+            ctx.send(ctx.address(), 42).unwrap()
+        elif self.role == RootStartRole.Checkpoint:
+            for _ in range(1024):
+                drop(ctx.increment(self.count))
+            ctx.stop()
+        elif self.role == RootStartRole.Reader:
+            mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+            hooks.publish_port(socket.local_address().unwrap().port)
+            mut data = std.bytes.with_capacity(1)?
+            data.resize(1, 0u8)?
+            deadline = deadline_after(&monotonic_now(), &seconds(10)).unwrap()
+            packet = socket.receive_from(&mut data, 0, 1, &deadline, &CancellationToken()?).unwrap()
+            if packet.stored == 1 and data[0] == 88u8:
+                drop(ctx.increment(self.count))
+            ctx.stop()
+        elif self.role == RootStartRole.Parent:
+            drop(ctx.spawn(7, 32768).unwrap())
+        else:
+            drop(ctx.increment(self.count))
+            if self.role == RootStartRole.Fail:
+                return Err(AllocError.CapacityOverflow)
+            if self.role == RootStartRole.Trap:
+                empty: Option[i64] = Nothing
+                drop(empty.unwrap())
+            ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Root, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(42) | Mail.Down(_, 7, Exit.Stopped):
+                drop(ctx.increment(self.count))
+                ctx.stop()
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Root], AllocError]:
+        drop(ctx.increment(self.count))
+        Ok(Some(Root(RootStartRole.Child, self.count)))
+
+def make(role: RootStartRole, count: StageCounter) -> Root:
+    Root(role, count)
+
+def wake_reader() -> ():
+    mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
+    drop(socket.send_to(b"X", &loopback_v4(hooks.port()), &deadline, &CancellationToken().unwrap()).unwrap())
+
+def main() -> ():
+    qualification_root_start[Root](make, wake_reader)

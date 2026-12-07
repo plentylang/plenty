@@ -5,11 +5,13 @@ pub class LifetimeNode:
     role: i64
 
     pub def started(self: &mut LifetimeNode, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        hooks.overlap(self.role)
-        ctx.stop()
+        if self.role < 2:
+            ctx.send(ctx.address(), self.role).unwrap()
         Ok(())
 
     pub def receive(self: &mut LifetimeNode, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        hooks.overlap(self.role)
+        ctx.stop()
         Ok(())
 
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[LifetimeNode], AllocError]:
