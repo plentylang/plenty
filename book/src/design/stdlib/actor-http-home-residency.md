@@ -1,6 +1,7 @@
 # Keeping a connection actor on its worker
 
-At the default 1,024-checkpoint budget, keeping a child on its home worker raised four-worker CPU-heavy HTTP throughput from **4,102 to 8,139 requests/s**. One worker also improved, from **1,844 to 2,485 requests/s**. Four workers therefore delivered **3.28×** the updated single worker's throughput, or 82% parallel efficiency. They consumed **3.70 cores** on average. Reaching 3.6× on this comparison would take about 8,946 requests/s. The separate serial scheduler handled 3,603 requests/s.
+At the default 1,024-checkpoint budget, keeping a child on its home worker raised four-worker CPU-heavy HTTP throughput from **4,222 to 7,928 requests/s**. One worker also improved, from **1,910 to 2,413 requests/s**. Four workers therefore delivered **3.29×** the updated single worker's throughput, or 82% parallel efficiency. They consumed **3.71 cores** on average. Reaching 3.6× on this comparison would take about 8,687 requests/s. The separate serial scheduler handled 3,387 requests/s.
+
 
 ## What changed
 
@@ -14,10 +15,12 @@ The [HTTP benchmark](actor-http-worker-scaling.md#workloads) ran eight persisten
 
 | Workers | CPU-heavy req/s before → after | Server CPU/wall after | Mixed req/s before → after | Mixed fast p99 ms before → after |
 |---|---:|---:|---:|---:|
-| Serial | 3,612 → 3,603 | 0.98 | 11,699 → 11,656 | 0.44 → 0.43 |
-| 1 | 1,844 → 2,485 | 0.98 | 6,852 → 8,409 | 0.61 → 0.52 |
-| 2 | 3,267 → 4,732 | 1.92 | 11,899 → 16,076 | 0.38 → 0.33 |
-| 4 | 4,102 → 8,139 | 3.70 | 18,339 → 26,978 | 0.28 → 0.27 |
+| Serial | 3,686 → 3,387 | 0.98 | 11,954 → 11,296 | 0.42 → 0.44 |
+| 1 | 1,910 → 2,413 | 0.98 | 7,036 → 8,343 | 0.59 → 0.50 |
+| 2 | 3,338 → 4,506 | 1.92 | 11,656 → 15,670 | 0.44 → 0.31 |
+| 4 | 4,222 → 7,928 | 3.71 | 18,530 → 26,356 | 0.27 → 0.26 |
+
+These rows compare merged `main` with the signed implementation at `fd78173a8`. The two builds' serial CPU rates differed by 8.1%. An earlier development build measured 8,139 req/s with four workers and 2,485 with one, also about 3.28×. The isolation and profiling experiments below used that earlier build.
 
 ## Separate stages and thread affinity
 
@@ -37,6 +40,8 @@ In separate four-worker runs of 4,096 requests, slow-path mutex entries fell fro
 
 A second probe timed a pseudorandom one in 32 slow acquisitions with a monotonic clock, including spinning or sleeping within the acquisition. Each of four runs served 8,192 timed requests in about 1.04 seconds. Scaling the samples by 32 estimated **0.197–0.207 summed thread-seconds** in slow acquisitions per run. Ticket selection and turn operations accounted for 92.5–94.4% of sampled duration. The probe includes startup and shutdown, adds overhead, and excludes uncontended lock instructions, critical sections after acquisition and cache traffic elsewhere. Eliminating time spent waiting on those calls alone would recover only a fraction of the split-process advantage.
 
+A follow-up prototype polled the selector before taking the directory lock, combining event publication, epoch validation and ticket selection under one lock. Four paired repetitions measured 8,027 → 8,005 CPU-heavy requests/s with four workers and 2,459 → 2,314 with one. Mixed four-worker throughput was 26,216 → 26,527. Serial CPU throughput also varied by 8% between the executables. The experiment gave no absolute four-worker CPU gain. The production dispatcher retains the original pause and poll ordering. Local issue #1072 contains the prototype patch.
+
 To dilute HTTP work, another control increased the recurrence from 100,000 to 12,800,000 steps per request and reduced timed requests from 8,192 to 64. Both runs performed 819.2 million timed mixing steps. At budget 1,024, one worker served 23.75 long requests/s and four served 82.58 (3.48×), using 3.91 cores. Four independent processes served 93.90. With a budget larger than the entire handler the corresponding rates were 70.30, 243.84 and 279.73. The absolute cost of frequent yields is substantial even with one worker. Both the shared scheduler and HTTP's per-request coordination merit separate measurements. These loopback experiments use one x86-64 Linux host and closed-loop clients.
 
 ## Reproduction
@@ -50,4 +55,4 @@ python3 -B examples/actor_http_worker_isolation.py /tmp/baseline /tmp/candidate 
 
 Choose disjoint physical cores with `--server-cpus` and `--client-cpus`. The process controls count all workers against a common timed interval. For the long-handler control change the loop bound to `12800000` and the expected checksum to `967437777607157234u64`, build fresh executables with budgets 1,024 and 1,000,000,000, and run with `--requests 64 --workers 1 4 --modes shared processes`.
 
-In the raw data, `http` is the fixed-affinity comparison, `paired` scales the CPU set with worker count, and `affinity` compares thread pinning and separate processes. The `budgets` and `long` series vary the budget of the short and long handler respectively. The `sample` groups record calls, sampled calls and accumulated sampled nanoseconds, in that order. Rates and utilization in different series were measured independently.
+In the raw data, `verified` is the signed implementation comparison, `http` is the earlier development build, `poll` is the selector-order experiment, `paired` scales the CPU set with worker count, and `affinity` compares thread pinning and separate processes. The `budgets` and `long` series vary the budget of the short and long handler respectively. The `sample` groups record calls, sampled calls and accumulated sampled nanoseconds, in that order. Rates and utilization in different series were measured independently.
