@@ -1,0 +1,24 @@
+@thread_safe
+pub extern def setup(mode: i64) -> () = "handoff_setup"
+@thread_safe
+pub extern def offer(tag: i64, port: u16) -> () = "handoff_offer"
+@thread_safe
+pub extern def port(tag: i64) -> u16 = "handoff_port"
+@thread_safe
+pub extern def connected(tag: i64) -> () = "handoff_connected"
+@thread_safe
+pub extern def built(tag: i64, address: u64, before: i64, after: i64) -> () = "handoff_built"
+@thread_safe
+pub extern def started(tag: i64, address: u64) -> () = "handoff_started"
+@thread_safe
+pub extern def release(live: i64) -> () = "handoff_release"
+@thread_safe
+pub extern def await_release() -> () = "handoff_await_release"
+@thread_safe
+pub extern def success(tag: i64) -> () = "handoff_success"
+@thread_safe
+pub extern def armed_trap() -> () = "handoff_armed_trap"
+@thread_safe
+pub extern def trapped() -> () = "handoff_trapped"
+@thread_safe
+pub extern def verify() -> () = "handoff_verify"
