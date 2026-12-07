@@ -218,7 +218,7 @@ def main() -> Result[(), Error | IoError]:
     print(before_start, short, blocked, complete, unchanged, empty)?
     Ok(())
 "#,
-        include_str!("../stdlib/std/actor/http/server.plenty"),
+        super::test_std_actor_http_server::serial_probe_source(),
     );
     for optimize in [false, true] {
         let dir = tempfile::tempdir().unwrap();
