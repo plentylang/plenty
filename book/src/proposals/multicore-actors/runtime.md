@@ -40,6 +40,23 @@ Retirement first closes an incarnation to publication. It can drain committed en
 - **Requests.** Answer publication, timeout and receiver retirement contend for one pending record. Only one commits the terminal outcome. Reserve before copying, revalidate on commit, and return the original on a losing or full reply. A full reply attempt leaves a still-live request pending. Timeout and gone delivery use the existing reserved record, independently of mailbox room; discard the record when its requester dies. Keep periodic tick coalescing and alternation between due events and mailbox work.
 - **Ready work.** Maintain at most one runnable ticket per slot and incarnation. Each worker gives runnable peers a turn per round and polls readiness between rounds under CPU load. Set the ready bit and signal after publication; before sleeping, arm the wake and recheck runnable work, timers and the pause epoch. A durable wake (for example an eventfd registered in the selector) closes the check-to-sleep race. Wake an idle worker when a remote operation advances its earliest timer. Keep stage statistics and stage-scoped counters saturating at their existing limits; concurrent increments must not overwrite each other. Process heap and stack totals are shared observations across stages.
 
+## Child handoff model check
+
+The TLA+ model in `verification/tla/actors/child-handoff` checks the cleanup
+boundary between a parent worker and its child's home. A cancellation during
+the synchronous hook can still be followed by successful publication before
+the parent worker acknowledges pause. The home then owns cleanup, including
+when shutdown precedes the child's first turn. A copy pinned before handoff
+must signal the new owner if it releases the last pin on the closed heap.
+
+TLC exhausted 1,502 states with one child, one copy pin and one optional
+tracked resource. Eight independent controls exposed publication before the hook returned a
+node, premature or lost dispatch, duplicate cleanup authority, early pause or shutdown acknowledgement,
+a wake sent to the former owner, and an omitted close. The
+[child construction regression](evidence.md#child-construction-on-the-parent-worker)
+and [accepted TCP fixture](evidence.md#accepted-tcp-streams-on-pinned-workers)
+exercise native ownership and cleanup with the generated program.
+
 ## I/O, observation and teardown
 
 Keep the actor's public watch group and retained activation's private wait on the home selector. Route a private wake directly to the parked continuation, even with a full mailbox. Preserve the existing one-batch collection and muting of explicit watches during a private wait, re-enable them when it wakes, and retain events already collected if a later group fails. Polling, timer expiry and cancellation use the original absolute deadline. Validate internal notifications against the full incarnation and wait registration before resuming; preserve the documented behavior of already queued public watch keys on descriptor reuse. Removing the old registration and retiring buffered events precede reusing its internal identity.

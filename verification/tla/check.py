@@ -26,6 +26,17 @@ MODELS = {
         "EarlyDiscard": ("INVARIANT", "HeapProtected"),
         "LostLastWake": ("PROPERTY", "OwnerReclaims"),
     }),
+    "actors/child-handoff": ("ChildHandoff", {
+        "ChildHandoff": None,
+        "LostTicket": ("PROPERTY", "FirstTurnServed"),
+        "EarlyPublish": ("INVARIANT", "HookBeforeHandoff"),
+        "EarlyTicket": ("INVARIANT", "DispatchSafe"),
+        "DuplicateRoot": ("INVARIANT", "OneCustodian"),
+        "HookAck": ("INVARIANT", "AckSafe"),
+        "LostOwnerWake": ("PROPERTY", "FailureReclaims"),
+        "ClearAck": ("INVARIANT", "AckSafe"),
+        "LeakResource": ("INVARIANT", "Disposal"),
+    }),
 }
 
 

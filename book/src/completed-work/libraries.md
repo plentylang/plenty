@@ -872,6 +872,8 @@ parked reader can keep an explicit write watch without repeatedly waking
 the stage. Its watches resume level-triggered delivery on the private wake
 (issue #1063).
 
+The [B85 child handoff model](../proposals/multicore-actors/runtime.md#child-handoff-model-check) checked one cleanup owner across construction, publication and teardown. TLC exhausted 1,502 states and reproduced eight faults, including a final copy release waking the former constructor after shutdown had retired the child on its home.
+
 The [B85 mailbox model check](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) exercised two producers and one retirement or same-address restart. TLC exhausted 1,899 states and reproduced each of five seeded failures, including loss of a replacement's mailbox credit and a missed wake after the old heap's final pin.
 
 The [worker-wake model check](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) exercises two pinned workers across mail publication, socket readiness and pause. TLC exhausted 835 states with the durable wake and reproduced stranded peer mail when the signal was reduced to a pulse.
