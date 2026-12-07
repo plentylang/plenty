@@ -48,6 +48,23 @@ Each trial uses a new server and one warmup request per connection. Timing start
 
 All modes use one listener, 16 connection slots for the entire server, a 1 MiB admission heap, a 4 MiB limit per child and a 1,024-checkpoint budget. Eight connected clients and one acceptor occupy nine actor slots during the workload. Keep-alive permits 10,000 requests per connection. The serial case uses `serve`. The pinned configurations use `serve_parallel` with an explicit worker count. Each uses the same optimized executable and application handler.
 
+## Controller pause notification at the default budget
+
+Issue #1069 isolated the controller's pause notification from the mutex protecting worker queues. The controller now sleeps on a flag changed only at epoch boundaries. The [pause protocol](../../proposals/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) still collects every worker's acknowledgement. Actor placement and the 1,024-checkpoint budget were identical in both builds.
+
+The [paired trials and counters](../../assets/actor-http-pause-comparison.json) use the same host, affinity, workload and capacities as the comparison above. The baseline was commit `2ba5f7869`. Each of four repetitions shuffled the workload and worker count, then ran both optimized builds in random order for each pair. The table gives median throughput and, for mixed requests, the median of each trial's fast-response p99. All 262,144 timed responses and all 64 shutdown reports passed. The serial control also varied between builds.
+
+| Workers | CPU-heavy req/s before → after | Mixed req/s before → after | Mixed fast p99 ms before → after |
+|---|---:|---:|---:|
+| Serial | 3,361 → 3,574 | 11,182 → 11,614 | 0.43 → 0.41 |
+| 1 | 1,424 → 1,857 | 5,237 → 6,857 | 0.80 → 0.60 |
+| 2 | 2,134 → 3,257 | 8,866 → 11,560 | 0.49 → 0.51 |
+| 4 | 3,151 → 4,047 | 13,720 → 18,240 | 0.54 → 0.28 |
+
+Separate instrumented CPU runs counted entries to `plenty_mutex_wait` on the controller and yield returns from `plenty_actor_turn_with_operations`. One worker's controller wait calls fell from 515,813 to 264; four workers' fell from 283,504 to 121. Every configuration still yielded 402,192 times for 4,104 CPU requests including warmup. These counts include userspace condition rechecks. They do not measure time asleep in the kernel.
+
+Four workers still share the child transfer table. In a separate four-worker run, 206,626 of 316,597 entries to the mutex slow path came from `PinnedWorker.dispatch`, which takes and returns a child on each turn. The one-worker run had ten slow-path entries in total. User-space CPU samples at four workers also found 25% in the checkpoint function and 10% in context switching. Issue #1071 tracks keeping a published child on its home worker. The counts identify a source of contention; they do not assign a fraction of elapsed time to that lock.
+
 ## Reproduction on GNU/Linux
 
 The final production compiler and standard library were built from commit `6fd8476d2` (local PR #1619). Use a checkout containing that public API and the benchmark sources.
