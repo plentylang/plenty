@@ -8,14 +8,14 @@ def pause_socket(cancel: CancellationToken, sync: Callable[[], ()]) -> ():
 pub def qualification_worker_io[N](make: Callable[[Address, bool, i64, StageCounter], N], sync: Callable[[], ()], wake: Callable[[], ()]) -> ():
     for mode in range(3):
         mut control = parallel_control[N, i64, AllocError](2, 2, 1).unwrap()
-        checks = control.counters.add(0u64).unwrap()
+        checks = control.add_counter(0u64).unwrap()
         left = control.reserve().unwrap()
         right = control.reserve().unwrap()
         reader = left.place.actor
         writer = right.place.actor
         a = replace(control.ports[0].driver, Nothing).unwrap()
         b = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(writer, True, mode, checks), a, 65536, 1).unwrap() as reading, spawn(observation_worker, right, control.worker_operations().unwrap(), make(reader, False, mode, checks), b, 65536, 1).unwrap() as writing:
+        with spawn(observation_worker, left, control.worker_operations(), make(writer, True, mode, checks), a, 65536, 1).unwrap() as reading, spawn(observation_worker, right, control.worker_operations(), make(reader, False, mode, checks), b, 65536, 1).unwrap() as writing:
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
             if mode == 2:
                 cancel = CancellationToken().unwrap()
@@ -29,9 +29,9 @@ pub def qualification_worker_io[N](make: Callable[[Address, bool, i64, StageCoun
                     helper.join()
                 wake()  # The datagram becomes readable between run epochs.
                 with control.directory.lock() as slots:
-                    print(paused, slots.ready.links[slot_of(reader.key())].state == DispatchState.Waiting, slots.clocks.records[0].noticed, control.counters.read(checks).unwrap()).unwrap()
+                    print(paused, slots.ready.links[slot_of(reader.key())].state == DispatchState.Waiting, slots.clocks.records[0].noticed, control.counter_value(checks).unwrap()).unwrap()
             ok = control.run(&deadline, &CancellationToken().unwrap()).is_ok()
-            print(ok, control.counters.read(checks).unwrap(), heaps_live()).unwrap()
+            print(ok, control.counter_value(checks).unwrap(), heaps_live()).unwrap()
             drop(control)
             reading.join()
             writing.join()
@@ -43,7 +43,7 @@ pub def qualification_worker_clocks[N]() -> ():
     owner = control.reserve().unwrap()
     peer = control.reserve().unwrap()
     who = owner.place.actor
-    ops = control.worker_operations().unwrap()
+    ops = control.worker_operations()
     heap = __actor_heap(op_create, 8192)
     owner.open(owner.place.worker, heap, 1).unwrap()
     repeating = ops.start_timer(who, 0u64, 1u64, 10).unwrap()
@@ -91,7 +91,7 @@ def busy_socket_home[N](control: ParallelControl[N, i64, AllocError], make: Call
     b = control.reserve().unwrap()
     reader = a.place.actor
     busy = b.place.actor
-    mut worker = pinned_worker[N, i64, AllocError](0, control.worker_operations().unwrap(), 1).unwrap()
+    mut worker = pinned_worker[N, i64, AllocError](0, control.worker_operations(), 1).unwrap()
     worker.admit(a, make(busy, True, 3, checks), 65536, 1, 65536).unwrap()
     worker.admit(b, make(reader, False, 3, checks), 65536, 1, 4).unwrap()
     (first, _) = worker.step().unwrap()
@@ -104,10 +104,10 @@ def busy_socket_home[N](control: ParallelControl[N, i64, AllocError], make: Call
             early = True
     while len(worker.roots) > 0:
         drop(worker.step().unwrap())
-    first == reader and second == busy and sliced == PinnedOutcome.Suspended and early and control.counters.read(checks).unwrap() == 4u64
+    first == reader and second == busy and sliced == PinnedOutcome.Suspended and early and control.counter_value(checks).unwrap() == 4u64
 
 pub def qualification_busy_socket[N](make: Callable[[Address, bool, i64, StageCounter], N], wake: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](2, 1, 1).unwrap()
-    checks = control.counters.add(0u64).unwrap()
+    checks = control.add_counter(0u64).unwrap()
     with spawn(busy_socket_home, control, make, wake, checks).unwrap() as home:
         print(home.join(), heaps_live()).unwrap()

@@ -88,10 +88,10 @@ def construction_home[N](shared: ParallelOperations[i64, list[i64]], transfers: 
 pub def qualification_construction[N](make: Callable[[StageCounter], N], sync: Callable[[], ()], arm: Callable[[], ()], drops: Callable[[], i64]) -> ():
     for mode in range(6):
         mut control = parallel_control[N, i64, list[i64]](2, 2).unwrap()
-        calls = control.counters.add(0u64).unwrap()
+        calls = control.add_counter(0u64).unwrap()
         lease = control.reserve().unwrap()
         child = control.reserve().unwrap()
         address = child.place.actor
-        with spawn(construction_parent, lease, child, control.worker_operations().unwrap(), control.children.share(), make(calls), mode, sync).unwrap() as a, spawn(construction_home, control.worker_operations().unwrap(), control.children.share(), address, mode, sync, arm).unwrap() as b:
+        with spawn(construction_parent, lease, child, control.worker_operations(), control.children.share(), make(calls), mode, sync).unwrap() as a, spawn(construction_home, control.worker_operations(), control.children.share(), address, mode, sync, arm).unwrap() as b:
             print(a.join(), b.join()).unwrap()
-        print(control.counters.read(calls).unwrap(), heaps_live(), control.reserve().is_ok() and drops() == (1 if mode == 0 or mode >= 4 else 0)).unwrap()
+        print(control.counter_value(calls).unwrap(), heaps_live(), control.reserve().is_ok() and drops() == (1 if mode == 0 or mode >= 4 else 0)).unwrap()

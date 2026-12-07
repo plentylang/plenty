@@ -45,9 +45,9 @@ pub def qualification_pair[N, M, E](make: Callable[[StageCounter, StageCounter, 
         return
     mut control = parallel_control[N, M, E](2, 2).unwrap()
     mut other = parallel_control[N, M, E](0, 1).unwrap()
-    foreign = other.counters.add(0u64).unwrap()
-    calls = control.counters.add(0u64).unwrap()
-    saturated = control.counters.add(18446744073709551614u64).unwrap()
+    foreign = other.add_counter(0u64).unwrap()
+    calls = control.add_counter(0u64).unwrap()
+    saturated = control.add_counter(18446744073709551614u64).unwrap()
     for round in range(2):
         a = control.reserve().unwrap()
         b = control.reserve().unwrap()
@@ -57,15 +57,15 @@ pub def qualification_pair[N, M, E](make: Callable[[StageCounter, StageCounter, 
         right = b.place.actor
         if left.key() == right.key() or left.key() >> 32u64 != u64(round) or right.key() >> 32u64 != u64(round):
             return
-        ops_a = control.worker_operations().unwrap()
-        ops_b = control.worker_operations().unwrap()
+        ops_a = control.worker_operations()
+        ops_b = control.worker_operations()
         with spawn(qualification_run, a, ops_a, make(calls, saturated, foreign, left, right), 0).unwrap() as first, spawn(qualification_run, b, ops_b, make(calls, saturated, foreign, right, left), 1).unwrap() as second:
             print(first.join(), second.join()).unwrap()
-        print(control.counters.read(calls).unwrap(), control.counters.read(saturated).unwrap(), other.counters.read(foreign).unwrap(), heaps_live()).unwrap()
+        print(control.counter_value(calls).unwrap(), control.counter_value(saturated).unwrap(), other.counter_value(foreign).unwrap(), heaps_live()).unwrap()
 
 # Force replacement after the producer finishes copying but before it can
 # publish. The test linker wrapper pauses only the armed worker at restore.
-def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], leaves: i64, sync: Callable[[], ()]) -> i64:
+def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], local: ParallelOperations[list[list[i64]], AllocError], leaves: i64, sync: Callable[[], ()]) -> i64:
     old = __actor_heap(op_create, 8192)
     if not lease.open(lease.place.worker, old, 1).unwrap():
         return 1
@@ -92,7 +92,6 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     sync()
     __actor_heap(op_delivery_end, 0)
-    local = ParallelOperations[list[list[i64]], AllocError](lease.directory.share(), AtomicCounters(0, [].unwrap()), Nothing, Nothing)
     ticket = directory_turn(&local, lease.place.worker).unwrap()
     with lease.directory.lock() as slots:
         slots.finish(old_ticket, False, True)
@@ -177,8 +176,8 @@ pub def qualification_restart_race[N](sync: Callable[[], ()], arm: Callable[[], 
     for leaves in [2, 40].unwrap():
         lease = control.reserve().unwrap()
         address = lease.place.actor
-        sending = control.worker_operations().unwrap()
-        with spawn(race_receiver, lease, leaves, sync).unwrap() as home, spawn(race_sender, sending, address, leaves, sync, arm).unwrap() as sender:
+        sending = control.worker_operations()
+        with spawn(race_receiver, lease, control.worker_operations(), leaves, sync).unwrap() as home, spawn(race_sender, sending, address, leaves, sync, arm).unwrap() as sender:
             print(home.join(), sender.join(), heaps_live()).unwrap()
 
 # Read dynamic text only after its sender's heap has been discarded.
@@ -211,8 +210,8 @@ pub def qualification_text[N](sync: Callable[[], ()], arm: Callable[[], ()], suf
     control = parallel_control[N, str, AllocError](1, 1).unwrap()
     lease = control.reserve().unwrap()
     dest = lease.place.actor
-    ops = control.worker_operations().unwrap()
-    with spawn(text_receiver, lease, control.worker_operations().unwrap(), sync, arm).unwrap() as home:
+    ops = control.worker_operations()
+    with spawn(text_receiver, lease, control.worker_operations(), sync, arm).unwrap() as home:
         sync()
         source = __actor_heap(op_create, 8192)
         previous = __actor_heap(op_switch, source)
@@ -244,9 +243,9 @@ def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N,
 
 pub def qualification_fair[N](make: Callable[[StageCounter], N]) -> ():
     mut control = parallel_control[N, i64, AllocError](2, 1).unwrap()
-    calls = control.counters.add(0u64).unwrap()
-    with spawn(fair_worker, control.reserve().unwrap(), control.reserve().unwrap(), control.worker_operations().unwrap(), make(calls), make(calls)).unwrap() as worker:
-        print(worker.join(), control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+    calls = control.add_counter(0u64).unwrap()
+    with spawn(fair_worker, control.reserve().unwrap(), control.reserve().unwrap(), control.worker_operations(), make(calls), make(calls)).unwrap() as worker:
+        print(worker.join(), control.counter_value(calls).unwrap(), heaps_live()).unwrap()
 
 # Return from the worker callback with a closed heap still pinned. The native
 # scope must finish retirement before the controller can join the thread.
@@ -279,7 +278,7 @@ pub def qualification_exit[N](sync: Callable[[], ()]) -> ():
 # Refuse the new home worker's eventfd after it has installed its local root.
 # The same worker and stage can immediately admit the next generation.
 def retry_worker[N](control: ParallelControl[N, str, AllocError], first: N, second: N, fail_wake: Callable[[], ()]) -> bool:
-    mut home = pinned_worker[N, str, AllocError](0, control.worker_operations().unwrap(), 1).unwrap()
+    mut home = pinned_worker[N, str, AllocError](0, control.worker_operations(), 1).unwrap()
     failed = control.reserve().unwrap()
     old = failed.place.actor
     fail_wake()

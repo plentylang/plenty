@@ -98,6 +98,6 @@ pub def qualification_child_exits[N](make: Callable[[Address, Address, i64], N],
         if mode == 0:
             sibling = Some(control.reserve().unwrap())
         node = make(lease.place.actor, child.place.actor, mode)
-        with spawn(exit_parent, lease, child, sibling, control.worker_operations().unwrap(), control.children.share(), node, mode, sync).unwrap() as a, spawn(exit_home, control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as b:
+        with spawn(exit_parent, lease, child, sibling, control.worker_operations(), control.children.share(), node, mode, sync).unwrap() as a, spawn(exit_home, control.worker_operations(), control.children.share(), mode, sync).unwrap() as b:
             print(a.join(), b.join()).unwrap()
         print(heaps_live(), control.reserve().is_ok()).unwrap()

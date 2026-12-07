@@ -37,7 +37,7 @@ def free_shutdown_copy(directory: Shared[Mutex[ParallelDirectory[i64, AllocError
 
 pub def qualification_shutdown[N](make: Callable[[i64, StageCounter, Address], N], drops: Callable[[], i64], port_free: Callable[[], bool], sync: Callable[[], ()], arm: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](5, 2, 3).unwrap()
-    checks = control.counters.add(0u64).unwrap()
+    checks = control.add_counter(0u64).unwrap()
     a = control.reserve().unwrap()
     b = control.reserve().unwrap()
     reader = a.place.actor
@@ -50,16 +50,16 @@ pub def qualification_shutdown[N](make: Callable[[i64, StageCounter, Address], N
     fresh = CancellationToken().unwrap()
     limit = clock_now().wrapping_add(5000000000u64)
     deadline = deadline_at(&instant_at(limit))
-    ops = control.worker_operations().unwrap()
-    with spawn(shutdown_home, a, control.worker_operations().unwrap(), control.children.share(), driver, make(0, checks, peer)).unwrap() as left, spawn(shutdown_home, b, control.worker_operations().unwrap(), control.children.share(), second, make(1, checks, reader)).unwrap() as right:
+    ops = control.worker_operations()
+    with spawn(shutdown_home, a, control.worker_operations(), control.children.share(), driver, make(0, checks, peer)).unwrap() as left, spawn(shutdown_home, b, control.worker_operations(), control.children.share(), second, make(1, checks, reader)).unwrap() as right:
         with spawn(pause_shutdown, control.directory.share(), cancel.share(), fresh.share(), deadline_at(&instant_at(limit))).unwrap() as helper:
             paused = match control.run(&deadline, &cancel):
                 case Err(WaitError.Cancelled):
                     True
                 case _:
                     False
-            print(paused, helper.join().is_ok(), control.counters.read(checks).unwrap(), heaps_live(), port_free()).unwrap()
-        with spawn(shutdown_copy, control.worker_operations().unwrap(), peer, arm).unwrap() as sender:
+            print(paused, helper.join().is_ok(), control.counter_value(checks).unwrap(), heaps_live(), port_free()).unwrap()
+        with spawn(shutdown_copy, control.worker_operations(), peer, arm).unwrap() as sender:
             sync()
             with spawn(free_shutdown_copy, control.directory.share(), fresh.share(), deadline_at(&instant_at(limit)), sync).unwrap() as helper:
                 ok = control.shutdown().is_ok()
@@ -81,7 +81,7 @@ pub def qualification_shutdown[N](make: Callable[[i64, StageCounter, Address], N
         drop(unused)
         ok = control.run(&deadline, &fresh).is_ok()
         with control.directory.lock() as slots:
-            print(again, stale, next != reader and next != peer and next != unused_address, ok, control.counters.read(checks).unwrap(), slots.placements.available, drops(), heaps_live()).unwrap()
+            print(again, stale, next != reader and next != peer and next != unused_address, ok, control.counter_value(checks).unwrap(), slots.placements.available, drops(), heaps_live()).unwrap()
         drop(control)
         left.join()
         right.join()
@@ -92,9 +92,9 @@ def empty_shutdown_home[N](ops: ParallelOperations[i64, AllocError], driver: Run
 
 pub def qualification_partial_shutdown[N](make: Callable[[StageCounter], N]) -> ():
     mut control = parallel_control[N, i64, AllocError](2, 2).unwrap()
-    node = make(control.counters.add(0u64).unwrap())
+    node = make(control.add_counter(0u64).unwrap())
     first = replace(control.ports[0].driver, Nothing).unwrap()
-    with spawn(observation_worker, control.reserve().unwrap(), control.worker_operations().unwrap(), node, first, 256, 1).unwrap() as home:
+    with spawn(observation_worker, control.reserve().unwrap(), control.worker_operations(), node, first, 256, 1).unwrap() as home:
         incomplete = match control.shutdown():
             case Err(WaitError.Stream(StreamError.UnexpectedEof)):
                 True
@@ -102,7 +102,7 @@ pub def qualification_partial_shutdown[N](make: Callable[[StageCounter], N]) -> 
                 False
         held = control.reserve().is_err()
         driver = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(empty_shutdown_home, control.worker_operations().unwrap(), driver).unwrap() as late:
+        with spawn(empty_shutdown_home, control.worker_operations(), driver).unwrap() as late:
             retry = control.shutdown().is_ok()
             print(incomplete, held, retry, control.reserve().is_ok(), heaps_live()).unwrap()
             drop(control)

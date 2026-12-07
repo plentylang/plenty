@@ -389,6 +389,25 @@ def main() -> ():
         target_env = "gnu",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
+    #[test]
+    fn parallel_actor_workers_observe_counters_registered_between_runs() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/actor/counter_publication");
+        check_worker_program(
+            &fixture,
+            crate::CompileOptions {
+                test_hooks: true,
+                ..Default::default()
+            },
+            "42 4 True 7 0\n",
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn run_worker_fixture(name: &str, link_flags: &[&str], expected: &str) {
         use std::{path::Path, process::Command};
 
@@ -407,19 +426,36 @@ def main() -> ():
                 .unwrap()
                 .success()
         );
+        let options = crate::CompileOptions {
+            link_args: std::iter::once(object.as_os_str().into())
+                .chain(link_flags.iter().map(Into::into))
+                .collect(),
+            ..Default::default()
+        };
+        check_worker_program(&fixture, options, expected);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn check_worker_program(
+        fixture: &std::path::Path,
+        mut options: crate::CompileOptions,
+        expected: &str,
+    ) {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
         for optimize in [false, true] {
+            options.optimize = optimize;
             let exe = dir.path().join("actors");
             crate::compile_file_to_executable_with_options(
                 &fixture.join("main.plenty"),
                 &exe,
                 None,
-                &crate::CompileOptions {
-                    optimize,
-                    link_args: std::iter::once(object.as_os_str().into())
-                        .chain(link_flags.iter().map(Into::into))
-                        .collect(),
-                    ..Default::default()
-                },
+                &options,
             )
             .unwrap();
             let output = Command::new(&exe).output().unwrap();

@@ -1,0 +1,34 @@
+from std.actor import Address, Context, Mail, StageCounter, qualification_counters
+import std.test
+
+pub class Reader:
+    original: StageCounter
+
+    pub def started(self: &mut Reader, ctx: &mut Context[StageCounter, AllocError]) -> Result[(), AllocError]:
+        drop(ctx.increment(self.original))
+        Ok(())
+
+    pub def receive(self: &mut Reader, mail: Mail[StageCounter, AllocError], ctx: &mut Context[StageCounter, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(key):
+                if ctx.increment(key):
+                    drop(ctx.increment(self.original))
+                    ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[StageCounter, AllocError]) -> Result[Option[Reader], AllocError]:
+        Ok(Nothing)
+
+def make(key: StageCounter) -> Reader:
+    Reader(key)
+
+def fail_after(budget: u32) -> ():
+    std.test.fail_allocations_after(budget).unwrap()
+
+def restore() -> ():
+    std.test.restore_allocations().unwrap()
+
+def main() -> ():
+    qualification_counters[Reader](make, fail_after, restore)

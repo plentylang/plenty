@@ -19,18 +19,18 @@ pub def qualification_rebuild[N](make: Callable[[StageCounter, StageCounter, i64
 def qualify_spawns[N](make: Callable[[StageCounter, StageCounter, i64], N], cases: i64, rebuild: bool) -> ():
     for mode in range(cases):
         mut control = parallel_control[N, i64, list[i64]](2 if rebuild else (6 if mode == 0 else 20), 2).unwrap()
-        hooks = control.counters.add(0u64).unwrap()
-        exits = control.counters.add(0u64).unwrap()
+        hooks = control.add_counter(0u64).unwrap()
+        exits = control.add_counter(0u64).unwrap()
         lease = control.reserve().unwrap()
         a = replace(control.ports[0].driver, Nothing).unwrap()
         b = replace(control.ports[1].driver, Nothing).unwrap()
         empty: Option[RootReservation[N, i64, list[i64]]] = Nothing
         no_node: Option[N] = Nothing
-        with spawn(spawning_worker, 0, Some(lease), Some(make(hooks, exits, mode)), control.worker_operations().unwrap(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations().unwrap(), control.children.share(), b).unwrap() as right:
+        with spawn(spawning_worker, 0, Some(lease), Some(make(hooks, exits, mode)), control.worker_operations(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations(), control.children.share(), b).unwrap() as right:
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(2000000000u64)))
             ok = control.run(&deadline, &CancellationToken().unwrap()).is_ok()
             with control.directory.lock() as slots:
-                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()
+                print(ok, slots.placements.available, control.counter_value(hooks).unwrap(), control.counter_value(exits).unwrap(), heaps_live()).unwrap()
             drop(control)
             left.join()
             right.join()
@@ -58,12 +58,12 @@ def spawn_slices[N](first: RootReservation[N, i64, list[i64]], second: RootReser
 pub def qualification_spawn_slices[N](make: Callable[[StageCounter, StageCounter, i64], N]) -> ():
     for mode in range(2):
         mut control = parallel_control[N, i64, list[i64]](4, 1).unwrap()
-        hooks = control.counters.add(0u64).unwrap()
-        exits = control.counters.add(0u64).unwrap()
-        with spawn(spawn_slices, control.reserve().unwrap(), control.reserve().unwrap(), make(hooks, exits, 8), make(hooks, exits, 8), control.worker_operations().unwrap(), control.children.share(), mode == 1).unwrap() as task:
+        hooks = control.add_counter(0u64).unwrap()
+        exits = control.add_counter(0u64).unwrap()
+        with spawn(spawn_slices, control.reserve().unwrap(), control.reserve().unwrap(), make(hooks, exits, 8), make(hooks, exits, 8), control.worker_operations(), control.children.share(), mode == 1).unwrap() as task:
             ok = task.join()
             with control.directory.lock() as slots:
-                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()
+                print(ok, slots.placements.available, control.counter_value(hooks).unwrap(), control.counter_value(exits).unwrap(), heaps_live()).unwrap()
 
 # Keep the old physical heap pinned while the child home replaces it. The
 # parent is stopped at a checkpoint after telling that child to fail.
@@ -132,9 +132,9 @@ def rebuild_home[N](operations: ParallelOperations[i64, list[i64]], routes: Shar
 pub def qualification_parked_rebuild[N](make: Callable[[StageCounter, StageCounter, i64], N], sync: Callable[[], ()]) -> ():
     for mode in range(9, 12):
         mut control = parallel_control[N, i64, list[i64]](2, 2).unwrap()
-        hooks = control.counters.add(0u64).unwrap()
-        exits = control.counters.add(0u64).unwrap()
-        with spawn(rebuild_parent, control.reserve().unwrap(), make(hooks, exits, mode), control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as a, spawn(rebuild_home, control.worker_operations().unwrap(), control.children.share(), mode, sync).unwrap() as b:
+        hooks = control.add_counter(0u64).unwrap()
+        exits = control.add_counter(0u64).unwrap()
+        with spawn(rebuild_parent, control.reserve().unwrap(), make(hooks, exits, mode), control.worker_operations(), control.children.share(), mode, sync).unwrap() as a, spawn(rebuild_home, control.worker_operations(), control.children.share(), mode, sync).unwrap() as b:
             ok = a.join() and b.join()
             with control.directory.lock() as slots:
-                print(ok, slots.placements.available, control.counters.read(hooks).unwrap(), control.counters.read(exits).unwrap(), heaps_live()).unwrap()
+                print(ok, slots.placements.available, control.counter_value(hooks).unwrap(), control.counter_value(exits).unwrap(), heaps_live()).unwrap()

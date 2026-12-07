@@ -570,18 +570,12 @@ class AtomicCounters:
     scope: i64
     cells: list[Shared[Atomic[u64]]]
 
-    def add(self: &mut AtomicCounters, initial: u64) -> Result[StageCounter, AllocError]:
-        self.scope = counter_scope(self.scope)?
-        index = len(self.cells)
-        self.cells.append(Shared(Atomic[u64](initial))?)?
-        Ok(StageCounter(self.scope, index))
-
     def read(self, key: StageCounter) -> Option[u64]:
         if not key.valid(self.scope, len(self.cells)):
             return Nothing
         Some(self.cells[key._index].load(Ordering.Relaxed))
 
-    def increment(self: &mut AtomicCounters, key: StageCounter) -> bool:
+    def increment(self, key: StageCounter) -> bool:
         if not key.valid(self.scope, len(self.cells)):
             return False
         cell = &self.cells[key._index]
@@ -1328,7 +1322,7 @@ def admit_frame(actor: Address, limit: i64, frame: i64, budget: i64, fd: i64) ->
 
 class ParallelOperations[M, E]:
     directory: Shared[Mutex[ParallelDirectory[M, E]]]
-    counters: AtomicCounters
+    counters: Shared[AtomicCounters]
 
     settings: Option[SpawnSettings]
     requests: Option[list[SpawnRequest]]
@@ -2188,20 +2182,26 @@ class PinnedWorker[N, M, E]:
         outcome
 
     # A worker enters this loop on its own scheduler stack after admitting its
-    # roots. Even a worker with no roots participates in every run.
+    # roots. Even a worker with no roots participates in every run. Drop each
+    # command's counter table before acknowledging so idle homes cannot retain
+    # a different superseded table per worker.
     def serve(self: &mut PinnedWorker[N, M, E], driver: RunDriver[N, M, E]) -> ():
         mut result: Result[(), (N, StartError)] = Ok(())
         while driver.ack.send_nowait(result).is_ok():
             match driver.commands.recv():
-                case Ok(WorkerCommand.Run):
+                case Ok(WorkerCommand.Run(counters)):
+                    previous = replace(self.shared.counters, counters)
                     self.drive_epoch()
+                    self.shared.counters = previous
                     result = Ok(())
                 case Ok(WorkerCommand.Shutdown):
                     if not self.clear():
                         return
                     result = Ok(())
-                case Ok(WorkerCommand.Start(lease, node, limit, capacity, budget)):
+                case Ok(WorkerCommand.Start(lease, node, limit, capacity, budget, counters)):
+                    previous = replace(self.shared.counters, counters)
                     result = self.start(lease, node, limit, capacity, budget)
+                    self.shared.counters = previous
                 case Err(_):
                     return
 
@@ -2304,9 +2304,9 @@ def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64
     Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing))
 
 enum WorkerCommand[N, M, E]:
-    Run
+    Run(Shared[AtomicCounters])
     Shutdown
-    Start(RootReservation[N, M, E], N, i64, NonNegative[i64], i64)
+    Start(RootReservation[N, M, E], N, i64, NonNegative[i64], i64, Shared[AtomicCounters])
 
 enum RootAdmissionError[N]:
     Rejected(N, StartError)
@@ -2334,7 +2334,7 @@ def run_port[N, M, E]() -> Result[RunPort[N, M, E], AllocError]:
 
 class ParallelControl[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M, E]]]
-    counters: AtomicCounters
+    counters: Shared[AtomicCounters]
     ports: list[RunPort[N, M, E]]
     children: Shared[Mutex[ChildTransfers[N, M, E]]]
 
@@ -2362,7 +2362,7 @@ class ParallelControl[N, M, E]:
             slots.barrier.result = Ok(())
             slots.barrier.running = True
             for port in &mut self.ports:
-                if port.commands.send_nowait(WorkerCommand[N, M, E].Run).is_err():
+                if port.commands.send_nowait(WorkerCommand[N, M, E].Run(self.counters.share())).is_err():
                     slots.barrier.pause(Err(WaitError.Stream(StreamError.UnexpectedEof)))
                     break
                 port.ready = False
@@ -2421,7 +2421,7 @@ class ParallelControl[N, M, E]:
         lease = RootReservation[N, M, E](self.directory.share(), reserved)
         actor = lease.place.actor
         port = &mut self.ports[lease.place.worker]
-        command = WorkerCommand[N, M, E].Start(lease, node, limit, capacity, budget)
+        command = WorkerCommand[N, M, E].Start(lease, node, limit, capacity, budget, self.counters.share())
         match port.commands.send_nowait(command):
             case Err(error):
                 returned = match error:
@@ -2430,7 +2430,7 @@ class ParallelControl[N, M, E]:
                     case SendError.Full(value):
                         value
                 match returned:
-                    case WorkerCommand.Start(_, original, _, _, _):
+                    case WorkerCommand.Start(_, original, _, _, _, _):
                         return Err(RootAdmissionError[N].Unavailable(Some(original)))
                     case _:
                         __trap("unexpected worker command")
@@ -2458,10 +2458,21 @@ class ParallelControl[N, M, E]:
         reserved = place.ok_or(StartError.Capacity)?
         Ok(RootReservation[N, M, E](self.directory.share(), reserved))
 
-    def worker_operations(self) -> Result[ParallelOperations[M, E], AllocError]:
-        # Each worker owns its list and shares only the cells and directory.
-        counters = AtomicCounters(self.counters.scope, copy(&self.counters.cells)?)
-        Ok(ParallelOperations[M, E](self.directory.share(), counters, Nothing, Nothing))
+    # Published tables are immutable. Reuse the cells so existing handles
+    # keep their counts even while a worker still owns an older table.
+    def add_counter(self: &mut ParallelControl[N, M, E], initial: u64) -> Result[StageCounter, AllocError]:
+        scope = counter_scope(self.counters.scope)?
+        index = len(self.counters.cells)
+        mut cells = copy(&self.counters.cells)?
+        cells.append(Shared(Atomic[u64](initial))?)?
+        self.counters = Shared(AtomicCounters(scope, cells))?
+        Ok(StageCounter(scope, index))
+
+    def counter_value(self, key: StageCounter) -> Option[u64]:
+        self.counters.read(key)
+
+    def worker_operations(self) -> ParallelOperations[M, E]:
+        ParallelOperations[M, E](self.directory.share(), self.counters.share(), Nothing, Nothing)
 
 def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 = 0) -> Result[ParallelControl[N, M, E], AllocError]:
     qualify_parallel[N, M, E]()
@@ -2479,7 +2490,8 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     shared = Shared(Mutex(ParallelDirectory[M, E](False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
-    Ok(ParallelControl[N, M, E](shared, AtomicCounters(0, []?), ports, children))
+    counters = Shared(AtomicCounters(0, []?))?
+    Ok(ParallelControl[N, M, E](shared, counters, ports, children))
 
 # The pool belongs exclusively to this stage. One long-lived job occupies
 # each OS thread until its command sender is dropped.
@@ -2500,7 +2512,7 @@ class OwnedWorkers[N, M, E]:
         self.threads.shutdown()
 
     def launch(self: &mut OwnedWorkers[N, M, E], index: i64, events: i64) -> Result[(), WorkerStartupError]:
-        ops = self.control.worker_operations().map_error(WorkerStartupError.Allocation)?
+        ops = self.control.worker_operations()
         ready, started = channel[Result[(), WorkerStartupError]](1).map_error(WorkerStartupError.Allocation)?
         driver = replace(self.control.ports[index].driver, Nothing).unwrap()
         match self.threads.submit_nowait(owned_worker, index, events, ops, self.control.children.share(), driver, ready):

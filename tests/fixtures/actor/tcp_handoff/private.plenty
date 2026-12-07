@@ -2,11 +2,11 @@
 # A root's first turn finishes the hook before start returns. Its child
 # cannot enter started until run, so shutdown hits the published node.
 pub def qualification_tcp_handoff[N](make: Callable[[i64, StageCounter], N], verify: Callable[[i64], ()]) -> ():
-    mut control = parallel_control[N, i64, AllocError](2, 2).unwrap()
-    downs = control.counters.add(0u64).unwrap()
+    control = parallel_control[N, i64, AllocError](2, 2).unwrap()
     mut workers = start_workers(control, 2).unwrap()
+    mut downs = workers.control.add_counter(0u64).unwrap()
     for mode in range(5):
-        before = workers.control.counters.read(downs).unwrap()
+        before = workers.control.counter_value(downs).unwrap()
         drop(workers.control.start(make(mode, downs), 65536, 1, 1000000).unwrap())
         if mode == 3:
             workers.control.shutdown().unwrap()
@@ -14,5 +14,7 @@ pub def qualification_tcp_handoff[N](make: Callable[[i64, StageCounter], N], ver
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
             workers.control.run(&deadline, &CancellationToken().unwrap()).unwrap()
         expected = before if mode == 3 else before.wrapping_add(1u64)
-        print(workers.control.counters.read(downs).unwrap() == expected, heaps_live()).unwrap()
+        print(workers.control.counter_value(downs).unwrap() == expected, heaps_live()).unwrap()
         verify(mode)
+        if mode == 3:
+            downs = workers.control.add_counter(17u64).unwrap()

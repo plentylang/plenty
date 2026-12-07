@@ -4,14 +4,14 @@
 pub def qualification_requests[N](make: Callable[[Address, bool, i64, StageCounter], N], sync: Callable[[], ()]) -> ():
     for mode in range(4):
         mut control = parallel_control[N, i64, AllocError](2, 2, 1).unwrap()
-        checks = control.counters.add(0u64).unwrap()
+        checks = control.add_counter(0u64).unwrap()
         left = control.reserve().unwrap()
         right = control.reserve().unwrap()
         owner = left.place.actor
         peer = right.place.actor
         a = replace(control.ports[0].driver, Nothing).unwrap()
         b = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(peer, True, mode, checks), a, 65536, 1).unwrap() as requester, spawn(observation_worker, right, control.worker_operations().unwrap(), make(owner, False, mode, checks), b, 65536, 2).unwrap() as receiver:
+        with spawn(observation_worker, left, control.worker_operations(), make(peer, True, mode, checks), a, 65536, 1).unwrap() as requester, spawn(observation_worker, right, control.worker_operations(), make(owner, False, mode, checks), b, 65536, 2).unwrap() as receiver:
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
             cancel = CancellationToken().unwrap()
             mut paused = False
@@ -29,7 +29,7 @@ pub def qualification_requests[N](make: Callable[[Address, bool, i64, StageCount
                     paused = paused and record.state == ClockState.Pending and record.due <= clock_now()
             result = control.run(&deadline, &CancellationToken().unwrap())
             with control.directory.lock() as slots:
-                print(result.is_ok(), paused, control.counters.read(checks).unwrap(), slots.clocks.free, heaps_live()).unwrap()
+                print(result.is_ok(), paused, control.counter_value(checks).unwrap(), slots.clocks.free, heaps_live()).unwrap()
             drop(control)
             requester.join()
             receiver.join()
@@ -61,9 +61,9 @@ def request_race[N](control: ParallelControl[N, list[list[i64]], AllocError], mo
     mut right = __actor_heap(op_create, 8192)
     if not owner.open(owner.place.worker, left, 1).unwrap() or not peer.open(peer.place.worker, right, 1).unwrap():
         return False
-    ops = control.worker_operations().unwrap()
+    ops = control.worker_operations()
     if mode != 0:
-        with spawn(held_request, control.worker_operations().unwrap(), source, dest, arm).unwrap() as sender:
+        with spawn(held_request, control.worker_operations(), source, dest, arm).unwrap() as sender:
             sync()
             if mode == 1:
                 peer.close()
@@ -118,7 +118,7 @@ def request_race[N](control: ParallelControl[N, list[list[i64]], AllocError], mo
                 return False
         case _:
             return False
-    with spawn(held_answer, control.worker_operations().unwrap(), dest, first, arm).unwrap() as sender:
+    with spawn(held_answer, control.worker_operations(), dest, first, arm).unwrap() as sender:
         sync()
         mut valid = True
         if mode == 0:
@@ -190,16 +190,16 @@ pub def qualification_request_races[N](sync: Callable[[], ()], arm: Callable[[],
 
 pub def qualification_request_rebuild[N](make: Callable[[StageCounter], N]) -> ():
     mut control = parallel_control[N, i64, list[i64]](2, 2, 1).unwrap()
-    checks = control.counters.add(0u64).unwrap()
+    checks = control.add_counter(0u64).unwrap()
     lease = control.reserve().unwrap()
     a = replace(control.ports[0].driver, Nothing).unwrap()
     b = replace(control.ports[1].driver, Nothing).unwrap()
     empty: Option[RootReservation[N, i64, list[i64]]] = Nothing
     no_node: Option[N] = Nothing
-    with spawn(spawning_worker, 0, Some(lease), Some(make(checks)), control.worker_operations().unwrap(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations().unwrap(), control.children.share(), b).unwrap() as right:
+    with spawn(spawning_worker, 0, Some(lease), Some(make(checks)), control.worker_operations(), control.children.share(), a).unwrap() as left, spawn(spawning_worker, 1, empty, no_node, control.worker_operations(), control.children.share(), b).unwrap() as right:
         deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
         ok = control.run(&deadline, &CancellationToken().unwrap()).is_ok()
-        print(ok, control.counters.read(checks).unwrap(), heaps_live()).unwrap()
+        print(ok, control.counter_value(checks).unwrap(), heaps_live()).unwrap()
         drop(control)
         left.join()
         right.join()
@@ -234,8 +234,8 @@ pub def qualification_earlier_request[N](sync: Callable[[], ()], arm: Callable[[
     source = owner.place.actor
     heap = __actor_heap(op_create, 8192)
     peer.open(peer.place.worker, heap, 2).unwrap()
-    ops = control.worker_operations().unwrap()
-    with spawn(waiting_requester, owner, control.worker_operations().unwrap(), sync, arm).unwrap() as waiting:
+    ops = control.worker_operations()
+    with spawn(waiting_requester, owner, control.worker_operations(), sync, arm).unwrap() as waiting:
         sync()
         first = ops.request(source, peer.place.actor, 1, u64.MAX).unwrap()
         sync()

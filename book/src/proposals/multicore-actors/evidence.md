@@ -10,7 +10,9 @@ The compiler checks a concrete node, message and error type and the specialized 
 
 The regression `parallel_actor_counters_across_pinned_callbacks` reserves two roots in **one** controller. Test-only worker startup admits each on a dedicated OS thread. Both must enter their guarded callbacks before either passes a barrier. The callbacks verify their assigned addresses, increment a shared counter 4,096 times each, saturate a second counter, reject a foreign handle and stop independently. A finite checkpoint budget forces suspension and resumption. A second pair reuses the slots with new generations. The controller checks both totals and zero live heaps after each pair. A separate transition check exercises duplicate and wrong-worker publication, stale reservations and generation exhaustion.
 
-This exercises worker-local stop and stage-wide counter publication. Supervision, pause, network readiness and public parallel stage admission still require the [scheduling qualification](qualification.md#tests-that-distinguish-the-designs).
+The controller can register counters between runs. It builds a new table of handles to the existing atomic cells and the new cell, then publishes the table only after every allocation succeeds. Registration takes time and temporary space proportional to the number of registered counters. Each root-start or run command carries one reference to the current table. The home installs it before entering actor code, including when resuming a suspended turn. An increment uses the worker’s table and the cell’s saturating atomic update without allocation or a registry lock.
+
+The `counter_publication` regression starts two roots, refuses each successive allocation during registration, then mails the successful handle to both roots. Their first run rejects a foreign handle at the same index as an existing counter and updates both the existing and new counters. The [root-start regression](#starting-one-root-on-its-worker) also uses counters added while a reader is parked.
 
 ## Cross-worker mailbox delivery
 
@@ -96,7 +98,7 @@ The `tcp_handoff` regression uses two pinned workers and a real loopback peer. E
 | Shutdown after publication and before dispatch | The child's home worker closes the stream. The child never enters `started`. |
 | The cleanup table is full | `accept_now` returns `HandleLimit` before the kernel accept. Releasing cleanup entries allows the same queued peer to complete the echo. |
 
-Every case ends with zero live actor heaps. The fixture registers its exit counter before starting the workers. Each worker snapshots the counter table at startup, so a counter added afterward is invisible to its callbacks (issue #1066). TLS session transfer, DNS completion, TCP write backpressure and HTTP admission remain qualification work.
+Every case ends with zero live actor heaps. The fixture registers its exit counter after starting the workers and registers a fresh one after shutdown. The same workers increment both during the corresponding runs. TLS session transfer, DNS completion, TCP write backpressure and HTTP admission remain qualification work.
 
 ## Reusable shutdown on pinned workers
 

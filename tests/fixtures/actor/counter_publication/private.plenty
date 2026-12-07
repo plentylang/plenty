@@ -1,0 +1,38 @@
+
+# Start both roots before registering the counter they receive in the mail.
+# No later Start command can refresh either home before Run.
+pub def qualification_counters[N](make: Callable[[StageCounter], N], fail_after: Callable[[u32], ()], restore: Callable[[], ()]) -> ():
+    mut control = parallel_control[N, StageCounter, AllocError](2, 2).unwrap()
+    mut other = stage[N, StageCounter, AllocError](1, 1, 1).unwrap()
+    foreign = other.add_counter(7u64).unwrap()
+    original = control.add_counter(0u64).unwrap()
+    ops = control.worker_operations()
+    mut workers = start_workers(control, 1).unwrap()
+    left = workers.control.start(make(original), 32768, 2, 4096).unwrap()
+    right = workers.control.start(make(original), 32768, 2, 4096).unwrap()
+
+    # Refuse each successive allocation until the whole registration fits.
+    # A failed attempt must neither consume an index nor replace the old cells.
+    mut published: Option[StageCounter] = Nothing
+    for budget in range(32):
+        fail_after(u32(budget))
+        result = workers.control.add_counter(40u64)
+        restore()
+        match result:
+            case Ok(key):
+                if budget == 0 or key._index != original._index.wrapping_add(1):
+                    __trap("unexpected counter publication")
+                published = Some(key)
+                break
+            case Err(AllocError.OutOfMemory):
+                if workers.control.counter_value(original).unwrap() != 2u64:
+                    __trap("lost existing counter")
+            case _:
+                __trap("unexpected counter error")
+    counter = published.unwrap()
+    for dest in [left, right].unwrap():
+        ops.send(dest, foreign).unwrap()
+        ops.send(dest, counter).unwrap()
+    deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
+    workers.control.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    print(workers.control.counter_value(counter).unwrap(), workers.control.counter_value(original).unwrap(), workers.control.counter_value(foreign).is_none(), other.counter_value(foreign).unwrap(), heaps_live()).unwrap()

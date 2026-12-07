@@ -876,6 +876,8 @@ The [multicore actor proposal](../proposals/multicore-actors.md) specifies how t
 
 [Starting a root on the private stage](../proposals/multicore-actors/evidence.md#starting-one-root-on-its-worker) now runs its first slice on its assigned worker before returning. Other actors remain paused, including children constructed in that slice. The [accepted TCP handoff regression](../proposals/multicore-actors/evidence.md#accepted-tcp-streams-on-pinned-workers) checks a watched echo and exactly one close on the owning worker across trap, shutdown and descriptor reuse.
 
+The private controller now publishes [counters registered between runs](../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) to existing workers, including on stage reuse after shutdown (issue #1066).
+
 ## Standard-library argument and error contracts
 
 B92's allocation/error-type work (local PR #804) gives std domain errors an

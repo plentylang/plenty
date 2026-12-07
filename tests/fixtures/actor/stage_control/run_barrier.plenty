@@ -30,7 +30,7 @@ def cancel_copy(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], se
 
 pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter], N], sync: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](2, 2).unwrap()
-    calls = control.counters.add(0u64).unwrap()
+    calls = control.add_counter(0u64).unwrap()
     sender = control.reserve().unwrap()
     receiver = control.reserve().unwrap()
     source = sender.place.actor
@@ -38,8 +38,8 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
     never = deadline_at(&instant_at(u64.MAX))
-    first = control.worker_operations().unwrap()
-    second = control.worker_operations().unwrap()
+    first = control.worker_operations()
+    second = control.worker_operations()
     left = replace(control.ports[0].driver, Nothing).unwrap()
     # The first owner is ready while the second driver is still held by the
     # controller. A retry must retain the first acknowledgement.
@@ -49,7 +49,7 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
                 True
             case _:
                 False
-        print(incomplete, control.counters.read(calls).unwrap()).unwrap()
+        print(incomplete, control.counter_value(calls).unwrap()).unwrap()
         right = replace(control.ports[1].driver, Nothing).unwrap()
         with spawn(observation_worker, receiver, second, make(source, False, calls), right, 65536, 1).unwrap() as b, spawn(cancel_copy, control.directory.share(), source, cancel.share(), fresh.share(), sync).unwrap() as helper:
             paused = match control.run(&never, &cancel):
@@ -67,7 +67,7 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
                     True
                 case _:
                     False
-            print(paused, cancelled_again, timed, helper.join().unwrap(), control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+            print(paused, cancelled_again, timed, helper.join().unwrap(), control.counter_value(calls).unwrap(), heaps_live()).unwrap()
             failed = match control.run(&never, &fresh):
                 case Err(WaitError.Stream(cause)):
                     cause == classify(IoError.System(5i32))
@@ -80,10 +80,10 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
                     True
                 case _:
                     False
-            mailed = control.worker_operations().unwrap().send(dest, 74).is_ok()
+            mailed = control.worker_operations().send(dest, 74).is_ok()
             print(failed, idle_timeout, mailed).unwrap()
             finished = control.run(&never, &fresh).is_ok()
-            print(finished, control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+            print(finished, control.counter_value(calls).unwrap(), heaps_live()).unwrap()
             drop(control)
             b.join()
         a.join()
@@ -102,9 +102,9 @@ def cancel_slice(directory: Shared[Mutex[ParallelDirectory[i64, AllocError]]], c
 
 pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], sync: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
-    calls = control.counters.add(0u64).unwrap()
+    calls = control.add_counter(0u64).unwrap()
     lease = control.reserve().unwrap()
-    ops = control.worker_operations().unwrap()
+    ops = control.worker_operations()
     driver = replace(control.ports[0].driver, Nothing).unwrap()
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
@@ -115,10 +115,10 @@ pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], syn
                 True
             case _:
                 False
-        progress = control.counters.read(calls).unwrap()
+        progress = control.counter_value(calls).unwrap()
         helper.join().unwrap()
         done = control.run(&never, &fresh).is_ok()
-        print(paused, progress > 0u64 and progress < 1024u64, done, control.counters.read(calls).unwrap(), heaps_live()).unwrap()
+        print(paused, progress > 0u64 and progress < 1024u64, done, control.counter_value(calls).unwrap(), heaps_live()).unwrap()
         drop(control)
         home.join()
 
@@ -142,10 +142,10 @@ def cancel_last_retirement(directory: Shared[Mutex[ParallelDirectory[i64, AllocE
 
 pub def qualification_last_retirement[N](make: Callable[[StageCounter], N], sync: Callable[[], ()]) -> ():
     mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
-    calls = control.counters.add(0u64).unwrap()
+    calls = control.add_counter(0u64).unwrap()
     lease = control.reserve().unwrap()
     source = lease.place.actor
-    ops = control.worker_operations().unwrap()
+    ops = control.worker_operations()
     driver = replace(control.ports[0].driver, Nothing).unwrap()
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
