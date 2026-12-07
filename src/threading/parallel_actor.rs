@@ -239,7 +239,9 @@ def main() -> ():
             let src = format!("from std.actor import {helper}\ndef main() -> ():\n    pass\n");
             let why = check(&src).unwrap_err();
             assert!(why.contains("private") && why.contains(helper), "{why}");
-            let qualified = format!("import std.actor\nimport std.actor.http.server\ndef main() -> ():\n    drop(std.actor.{helper}[i64, i64, i64](1, 1, 1))\n");
+            let qualified = format!(
+                "import std.actor\nimport std.actor.http.server\ndef main() -> ():\n    drop(std.actor.{helper}[i64, i64, i64](1, 1, 1))\n"
+            );
             let why = check(&qualified).unwrap_err();
             assert!(why.contains("private") && why.contains(helper), "{why}");
         }

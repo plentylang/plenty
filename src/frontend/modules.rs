@@ -98,7 +98,7 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.actor.http.server",
         concat!(
             include_str!("../../stdlib/std/actor/http/server.plenty"),
-            include_str!("../../stdlib/std/actor/http/parallel.plenty"),
+            include_str!("../../stdlib/internal/actor_http_workers.plenty"),
             include_str!("../../tests/fixtures/actor/http_parallel/driver.plenty")
         ),
     ),
@@ -107,7 +107,7 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
         "std.actor.http.server",
         concat!(
             include_str!("../../stdlib/std/actor/http/server.plenty"),
-            include_str!("../../stdlib/std/actor/http/parallel.plenty")
+            include_str!("../../stdlib/internal/actor_http_workers.plenty")
         ),
     ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
