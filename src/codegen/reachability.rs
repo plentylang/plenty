@@ -377,19 +377,20 @@ mod tests {
         // Expose only the fixture's no-runtime entry, without manufacturing
         // definitions for any import. The bodies use the production pipeline.
         let entry = product.object.symbol_id(b"__plenty_fn_main").unwrap();
-        product.object.symbol_mut(entry).scope = object::SymbolScope::Linkage;
+        product.object.symbol_mut(entry).scope = cranelift_object::object::SymbolScope::Linkage;
         product.emit().unwrap()
     }
 
     fn coff_link(bytes: &[u8]) -> std::process::Output {
+        use cranelift_object::object as object_writer;
         use object::{Object, ObjectSection, ObjectSymbol};
         let object = object::File::parse(bytes).unwrap();
-        let mut runtime = object::write::Object::new(
-            object::BinaryFormat::Coff,
-            object::Architecture::X86_64,
-            object::Endianness::Little,
+        let mut runtime = object_writer::write::Object::new(
+            object_writer::BinaryFormat::Coff,
+            object_writer::Architecture::X86_64,
+            object_writer::Endianness::Little,
         );
-        let text = runtime.section_id(object::write::StandardSection::Text);
+        let text = runtime.section_id(object_writer::write::StandardSection::Text);
         runtime.set_section_data(text, vec![0xc3], 1);
         // The production pipeline declares the packaged runtime's symbols even
         // when no body refers to them. Supply only those declarations for this
@@ -407,15 +408,15 @@ mod tests {
                         == object::RelocationTarget::Symbol(symbol.index()))),
                 "COFF fixture unexpectedly calls runtime symbol {name}"
             );
-            runtime.add_symbol(object::write::Symbol {
+            runtime.add_symbol(object_writer::write::Symbol {
                 name: name.as_bytes().to_vec(),
                 value: 0,
                 size: 1,
-                kind: object::SymbolKind::Text,
-                scope: object::SymbolScope::Linkage,
+                kind: object_writer::SymbolKind::Text,
+                scope: object_writer::SymbolScope::Linkage,
                 weak: false,
-                section: object::write::SymbolSection::Section(text),
-                flags: object::SymbolFlags::None,
+                section: object_writer::write::SymbolSection::Section(text),
+                flags: object_writer::SymbolFlags::None,
             });
         }
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());

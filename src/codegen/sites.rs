@@ -196,7 +196,9 @@ pub(super) struct Placed {
 impl Placed {
     /// Define offset aliases in the same read-only section as the source table.
     pub(super) fn resolve(self, product: &mut cranelift_object::ObjectProduct) -> Result<()> {
-        use cranelift_object::object::{SymbolFlags, SymbolScope, macho, write::SymbolSection};
+        use cranelift_object::object::{
+            BinaryFormat, SymbolFlags, SymbolScope, macho, write::SymbolSection,
+        };
         let Some(table) = self.table else {
             return Ok(());
         };
@@ -205,7 +207,7 @@ impl Placed {
             return Err("the source-site table has no section".into());
         };
         let base = table.value;
-        let macho = product.object.format() == object::BinaryFormat::MachO;
+        let macho = product.object.format() == BinaryFormat::MachO;
         for (alias, offset) in self.aliases {
             let symbol = product.data_symbol(alias);
             let symbol = product.object.symbol_mut(symbol);

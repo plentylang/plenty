@@ -232,7 +232,7 @@ impl Output {
 
     #[cfg_attr(feature = "profile", hotpath::measure)]
     pub(super) fn finish(mut self) -> Result<cranelift_object::ObjectProduct> {
-        use cranelift_object::object::{FileFlags, elf};
+        use cranelift_object::object::{BinaryFormat, FileFlags, elf};
         if let Some(cache) = &self.cache {
             cache.finish();
         }
@@ -254,7 +254,7 @@ impl Output {
         // GNU ld honours SHF_GNU_RETAIN, which keeps a library's interface
         // section through `--gc-sections`, only in GNU OSABI objects, as GNU
         // as marks them. Cranelift writes the System V OSABI.
-        if product.object.format() == object::BinaryFormat::Elf
+        if product.object.format() == BinaryFormat::Elf
             && matches!(product.object.flags, FileFlags::None)
         {
             product.object.flags = FileFlags::Elf {

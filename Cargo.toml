@@ -24,7 +24,7 @@ profile = ["dep:hotpath", "hotpath/hotpath"]
 profile-alloc = ["profile", "hotpath/hotpath-alloc"]
 
 [dev-dependencies]
-rstest = "0.28.0"
+rstest = "0.29.1"
 regex = "1.12.3"
 # Exercise both Linux ISA baselines without shipping an extra native backend.
 cranelift-codegen = { git = "https://github.com/plentylang/wasmtime", branch = "fork", features = ["arm64", "x86"] }
@@ -35,7 +35,7 @@ cranelift-native = { git = "https://github.com/plentylang/wasmtime", branch = "f
 
 [dependencies]
 log = "0.4.22"
-pretty_env_logger = "0.5.0"
+pretty_env_logger = "0.6.0"
 # AOT backend (§11.1, §12.3). Cranelift is pure-Rust, no system deps.
 # `cranelift-codegen` lowers Cranelift IR (CLIF) to machine code;
 # `cranelift-frontend` is the IR builder; `cranelift-module` manages a
@@ -49,11 +49,12 @@ cranelift-module = { git = "https://github.com/plentylang/wasmtime", branch = "f
 cranelift-object = { git = "https://github.com/plentylang/wasmtime", branch = "fork" }
 target-lexicon = "0.13"
 tempfile = "3.27.0"
-object = { version = "0.40.0", default-features = false, features = ["read_core", "elf", "archive", "std", "macho", "coff", "pe"] }
+# Read object files; use cranelift_object::object when editing Cranelift output.
+object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "archive", "std", "macho", "coff", "pe"] }
 sha2 = { version = "0.11.1", default-features = false }
 # JSON for the language server (`plenty lsp`, issue #155). Pinned: serde and
 # its derive are already built for Cranelift, so this adds one crate.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The compiler binaries' global allocator (issue #315). With glibc malloc,
 # threads building functions in parallel wait on each other's arena locks:
 # a warm-cache build on 16 threads made about 95,000 context switches and
@@ -67,7 +68,7 @@ mimalloc = { version = "0.1.52", default-features = false, features = ["v2", "no
 rustc-hash = "2.1.2"
 # Compiler phase profiler, compiled only with the `profile` feature. Pinned:
 # its report formats may change between releases.
-hotpath = { version = "=0.31.2", optional = true, default-features = false }
+hotpath = { version = "=0.33.3", optional = true, default-features = false }
 # x86-64 decoder and AT&T formatter for `--dump asm` (issue #360). Cranelift's
 # own listing (`set_disasm`) has no byte offsets and prints pseudo-instructions
 # rather than the final encoding; its `disas` feature would build the C
