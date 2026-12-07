@@ -8,10 +8,11 @@ import math
 import os
 from pathlib import Path
 import platform
+import ssl
 import statistics
 import time
 
-from http_server_bench import Server, cpu_seconds, status_fields
+from http_server_bench import TLS_FIXTURES, Server, cpu_seconds, status_fields
 
 CLIENTS = 8
 CASES = ("cpu", "mixed")
@@ -78,8 +79,12 @@ async def load(server, workload, count):
 
     try:
         # Keep the same eight connections open between warmup and the timed interval.
+        tls_args = {}
+        if server.tls:
+            tls_args = dict(ssl=ssl.create_default_context(cafile=TLS_FIXTURES / "ca.pem"),
+                            server_hostname="localhost")
         for _ in range(CLIENTS):
-            reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+            reader, writer = await asyncio.open_connection("127.0.0.1", server.port, **tls_args)
             streams.append((reader, writer))
             await request(reader, writer, "cpu")
         descriptors = len(list(Path(f"/proc/{pid}/fd").iterdir()))
@@ -116,8 +121,9 @@ async def load(server, workload, count):
         await asyncio.gather(*(writer.wait_closed() for _, writer in streams))
 
 
-def measure(executable, affinity, workers, workload, count):
-    with Server(executable, {"WORKERS": str(workers)}, False, cpus=affinity) as server:
+def measure(executable, affinity, workers, workload, count, tls=False):
+    env = {"WORKERS": str(workers), "ACTOR_BENCH_TLS": "1" if tls else "0"}
+    with Server(executable, env, tls, cpus=affinity) as server:
         row = asyncio.run(asyncio.wait_for(load(server, workload, count), timeout=120))
         # One warmup request per connection plus the /stop response.
         report = server.stop()
@@ -159,6 +165,8 @@ def summarize(path):
     rows = [record for record in records if "workload" in record]
     if not headers or not rows:
         raise ValueError("no measurements")
+    if len({header.get("tls", False) for header in headers}) != 1:
+        raise ValueError("incompatible measurements: TLS")
     for key in ("executable_sha256", "client_cpus", "server_cpus", "clients", "requests"):
         if any(header[key] != headers[0][key] for header in headers):
             raise ValueError(f"incompatible measurements: {key}")
@@ -193,6 +201,7 @@ def summarize(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="server executable, or JSON lines for --summarize")
+    parser.add_argument("--tls", action="store_true", help="use certificate-verified HTTPS")
     parser.add_argument("--summarize", action="store_true")
     parser.add_argument("--server-cpus", default="0,2,4,6", help="comma-separated logical CPUs")
     parser.add_argument("--client-cpus", default="8,10,12,14", help="comma-separated logical CPUs")
@@ -218,7 +227,7 @@ def main():
     print(json.dumps(dict(system=platform.platform(), cpu_model=cpu_model, executable_sha256=binary,
                           started=datetime.now(timezone.utc).isoformat(), affinity=sorted(available), server_cpus=sorted(servers),
                           client_cpus=sorted(clients), cpu_max=quota(), load=os.getloadavg(), clients=CLIENTS,
-                          requests=args.requests, repeats=args.repeats, capacity=16, admission_heap_bytes=1048576,
+                          requests=args.requests, repeats=args.repeats, tls=args.tls, capacity=16, admission_heap_bytes=1048576,
                           child_heap_bytes=4194304, checkpoint_budget=1024, keep_alive_limit=10000)), flush=True)
     # Rotate which scheduler runs first and alternate which workload runs first.
     for index in range(args.repeats):
@@ -226,7 +235,7 @@ def main():
         ordering = args.workers[start:] + args.workers[:start]
         for workers in ordering:
             for case in (CASES if index % 2 == 0 else reversed(CASES)):
-                row = measure(args.path.resolve(), args.server_cpus, workers, case, args.requests)
+                row = measure(args.path.resolve(), args.server_cpus, workers, case, args.requests, args.tls)
                 print(json.dumps(dict(repetition=index + 1, **row)), flush=True)
 
 

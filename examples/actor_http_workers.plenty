@@ -1,6 +1,7 @@
 import std.actor.http.server as server
 import std.env
 import std.net
+import std.tls
 from std.sync import CancellationToken
 
 pub class Work:
@@ -25,7 +26,7 @@ pub class Work:
 def factory() -> Result[Work, server.ServerError]:
     Ok(Work())
 
-def main() -> Result[(), IoError | ParseError | AllocError | std.net.NetError | server.ServerError]:
+def main() -> Result[(), IoError | ParseError | AllocError | std.net.NetError | server.ServerError | std.tls.TlsError]:
     workers = i64.parse(&std.env.get("WORKERS")?.unwrap_or("0"))?
     mut config = server.config()
     config.capacity = 16
@@ -35,7 +36,17 @@ def main() -> Result[(), IoError | ParseError | AllocError | std.net.NetError | 
     listener = std.net.listen(&std.net.loopback_v4(0u16), 32)?
     print("port", listener.local_address()?.port)?
     stop = CancellationToken()?
-    if workers == 0:
+    if std.env.get("ACTOR_BENCH_TLS")?.unwrap_or("0") == "1":
+        cert = std.env.get("CERT")?.ok_or(IoError.InvalidInput)?
+        key = std.env.get("KEY")?.ok_or(IoError.InvalidInput)?
+        tls = std.tls.server_config(&read_text(&cert)?, &read_text(&key)?)?
+        if workers == 0:
+            report = server.serve_tls(listener, tls, factory, &config, &stop)?
+            print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors)?
+        else:
+            report = server.serve_tls_parallel(listener, tls, factory, &config, &stop, workers)?
+            print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors, "drained", report.drained)?
+    elif workers == 0:
         report = server.serve(listener, factory, &config, &stop)?
         print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors)?
     else:

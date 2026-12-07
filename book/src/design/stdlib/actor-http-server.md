@@ -41,6 +41,7 @@ The simple entry points are:
 |---|---|
 | `serve(listener, factory, &config, &stop)` | Serve plain TCP until shutdown; returns `Result[Report, ServerError]` |
 | `serve_parallel(listener, factory, &config, &stop, workers)` | Serve plain TCP with an explicit worker count. Returns `Result[ParallelReport, ServerError]` |
+| `serve_tls_parallel(listener, tls, factory, &config, &stop, workers)` | Serve whole requests over TLS on an explicit worker count. Returns `Result[ParallelReport, ServerError]` |
 | `serve_tls(listener, tls, factory, &config, &stop)` | The same lifecycle using an owned `std.tls.ServerConfig` |
 | `config()` | Default configuration, without starting a server |
 
@@ -111,14 +112,16 @@ unbounded byte total; transport consumption still uses the full available input.
 
 ## Parallel whole requests
 
-`serve_parallel` dedicates `workers` OS threads to request processing. The calling
+`serve_parallel` and `serve_tls_parallel` each dedicate `workers` OS threads to request processing. The calling
 thread controls runs and shutdown. Choose an `i64` from 1 to 1024. An out-of-range
 count returns `ServerError.InvalidConfig`. To base the count on CPU availability,
 read [`std.system.available_parallelism()`](system.md) and pass its `.get()` value after handling the error.
 The connection capacity and timer pool are shared across all workers. The server
 keeps one admission actor and pins each connection to its assigned worker for
 the connection's lifetime. Two connections can run handlers simultaneously.
-Requests on one keep-alive connection run in order.
+Requests on one keep-alive connection run in order. With TLS, pass an owned
+`std.tls.ServerConfig` after the listener. Each connection owns its TLS session
+and performs its handshake, reads, writes and close on its home worker.
 
 The compiler checks the concrete factory, handler, reachable callbacks and
 cleanup for worker execution, even with one worker. Named factory functions,
@@ -135,6 +138,15 @@ the controller joins all worker threads before returning. Setup failures and
 run errors also release acquired resources. Unsupported actor worker platforms
 return `ServerError.Actor(StartError.Unsupported)`. The loopback integration
 runs on x86-64 GNU/Linux. Native AArch64 qualification is outstanding.
+
+For a reproducible TLS load check, compile `examples/actor_http_workers.plenty`
+and run `python3 examples/actor_http_workers.py EXE --tls --workers 4 --repeats 1 --requests 65536`.
+Eight persistent clients verify the test certificate and every response. On
+x86-64 GNU/Linux, both the CPU-heavy and mixed runs counted 65,545 completions
+(including warmup and shutdown), zero refusals, zero protocol errors and a
+completed drain. The two-worker regression separately fills a two-connection
+limit, checks that a third handshake is refused, then sends more requests over
+both admitted sessions.
 
 ## Errors, reports and shutdown
 
@@ -205,7 +217,7 @@ traps reclaim it without retaining retired configurations. Configuration rotatio
 and repeated fresh server lifecycles can therefore release old TLS configurations.
 Size connection heaps for the local certificate, key, trust-anchor and CRL graph;
 see [TLS memory ownership](actor-tls.md#memory).
-TLS and event handlers run on the serial stage. WebSocket upgrades, dedicated
+Event handlers run on the serial stage. WebSocket upgrades, dedicated
 actor SSE helpers and blocking-work offload remain outside this module.
 
 ## Scheduler adapter
