@@ -359,6 +359,8 @@ Force partial copies to roll back after a refused self-Resume, then check
 one completion, worker wake, cancellation and release of the reserved retry
 record on teardown. The bounded protocol comparison is [recorded](completed-work/libraries.md#b85-actors).
 
+B85's [general stage controller](proposals/multicore-actors/evidence.md#general-stage-controller) now supports stop delivery, timer growth and paused heap observations. Complete stage-wide statistics, controller thread-affinity checks, resource and platform qualification before exposing the general constructor.
+
 B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation. Measure a home-local ready queue against the [remaining directory contention](design/stdlib/actor-http-home-residency.md#where-the-remaining-time-goes) (issue #1072), including wakeup ordering, fairness and mixed fast-request latency.
 
 The consistency milestones B88, B89, B91 and B93 are recorded in

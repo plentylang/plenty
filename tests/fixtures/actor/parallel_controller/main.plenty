@@ -1,0 +1,52 @@
+from std.actor import Address, Context, Mail, StageCounter, qualification_controller
+from std.time import seconds
+import std.test
+
+pub class StopProbe:
+    peer: Option[Address]
+    counter: StageCounter
+    data: Option[list[i64]]
+
+    pub def started(self: &mut StopProbe, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match self.peer:
+            case Some(peer):
+                # The controller filled the other home's mailbox before Start.
+                if ctx.stop_actor(peer):
+                    return Err(AllocError.CapacityOverflow)
+                timer = ctx.after(&seconds(60), 2).unwrap()
+                if not ctx.cancel(timer):
+                    return Err(AllocError.CapacityOverflow)
+                drop(ctx.increment(self.counter))
+            case Nothing:
+                self.data = Some([0 for _ in range(32)]?)
+                drop(ctx.after(&seconds(60), 1).unwrap())
+        Ok(())
+
+    pub def receive(self: &mut StopProbe, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(7):
+                # Dequeuing this message made exactly one slot available.
+                if not ctx.stop_actor(ctx.address()):
+                    return Err(AllocError.CapacityOverflow)
+                drop(ctx.increment(self.counter))
+            case Mail.Stop:
+                # The stage retires us after this callback even without ctx.stop().
+                drop(ctx.increment(self.counter))
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[StopProbe], AllocError]:
+        Ok(Nothing)
+
+def make_stop(peer: Option[Address], counter: StageCounter) -> StopProbe:
+    StopProbe(peer, counter, Nothing)
+
+def fail_after(budget: u32) -> ():
+    std.test.fail_allocations_after(budget).unwrap()
+
+def restore() -> ():
+    std.test.restore_allocations().unwrap()
+
+def main() -> ():
+    qualification_controller[StopProbe](make_stop, fail_after, restore)
