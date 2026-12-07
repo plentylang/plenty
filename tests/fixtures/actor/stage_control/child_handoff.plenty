@@ -81,7 +81,7 @@ def construction_home[N](shared: ParallelOperations[i64, list[i64]], transfers: 
             return registered and sent and full and quiet and empty
         (_, first) = home.step().unwrap()
         # A live child stays on its home across turns and leaves on retirement.
-        resident = address.key() in home.roots
+        mut resident = address.key() in home.roots
         with transfers.lock() as routes:
             resident = resident and routes.nodes[slot_of(address.key())].is_none()
         (_, last) = home.step().unwrap()
