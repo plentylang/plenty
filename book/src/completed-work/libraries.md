@@ -872,6 +872,8 @@ parked reader can keep an explicit write watch without repeatedly waking
 the stage. Its watches resume level-triggered delivery on the private wake
 (issue #1063).
 
+The [B85 allocating mail rollback model](../proposals/multicore-actors/qualification.md#allocating-application-mail-and-retry-after-rollback) reproduced a stranded completion in both directions after two partial copies rolled back. TLC checked a dedicated one-shot retry across 4,280 states, including temporary copy refusal with spare capacity. The release-watcher alternative required atomic subscription and capacity-only refusal. Runtime qualification of allocating parallel HTTP event handlers remains open.
+
 The [B85 HTTP retry model](../proposals/multicore-actors/qualification.md#http-retry-triggers) checked delivery of retained offers and credits through actual timer, self-Resume and ordinary-mail callbacks. TLC exhausted 5,721 states with finite traffic and 8,383 with repeated contention. Separate counterexamples exposed sender starvation and loss of the last retry trigger on reservation rollback. A late flag-clear control reproduced issue #1067 after a live client queued a replacement Resume.
 
 The [B85 HTTP completion and drain model](../proposals/multicore-actors/qualification.md#http-completion-and-drain-model) checked the handshake between two connections and one acceptor. TLC explored 2,792 fair-service states and 8,024 deadline states. Graceful return accounted for every flushed response and returned credit. Forced return preserved every count published before cutoff. Ten seeded faults produced counterexamples, including a repeated successful offer, a missing drain publication and forced shutdown without an expired deadline.

@@ -64,6 +64,30 @@ clearing the old Resume flag again in the live drive path erased the flag
 for a replacement Resume already queued by the retry.
 Run `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-retry`.
 
+### Allocating application mail and retry after rollback
+
+A completion offer or return credit can outlive every entry that made its
+local mailbox appear full. In `verification/tla/actors/http-rollback`, two
+producers each reserve a slot and allocate part of an application payload.
+The client (after shared timer exhaustion) or acceptor cannot enqueue Resume.
+If both copies roll back, the ordinary protocol leaves the retained operation
+with no scheduled callback. Each role has a nine-state counterexample.
+
+An atomic subscription to capacity release recovered across 1,078 states
+when Full meant capacity pressure. It missed a refused copy with spare room,
+which has no later reservation release. A proposed one-shot retry record
+reserved per actor at admission bypasses both the ordinary inbox and the
+application timer pool. The home consumes it before dispatch and rechecks
+the current obligation. TLC checked 4,280 states with rollback and transient
+copy refusal. Both roles reached exactly one receipt under finite interference
+and weak scheduling fairness. The ordinary publishing baseline checked 610
+states. Run `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-rollback`.
+
+The public event servers use serial actors. Plain parallel whole-request
+serving uses scalar control mail. Allocating parallel event handlers still
+need a runtime implementation and pressure tests for the retry mechanism,
+with resource accounting, stale timer delivery and teardown.
+
 ## Tests that distinguish the designs
 
 Use test-only barriers and scheduling hooks in the runtime. No production handler should acquire a user lock to participate in the harness. Run operations in both orders at each forced race. Model-check the small reserve/publish/retire and worker sleep/wake state machines independently of the stack-switching code; then exercise the actual generated Plenty program and native runtime.
