@@ -10,9 +10,10 @@ pub class Node:
 
     pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
         if self.role == DnsRole.Resolver:
-            hooks.lookup_started()
             deadline = deadline_after(&monotonic_now(), &seconds(15)).unwrap()
-            result = resolve("pinned.plenty.test.", 8123u16, &deadline, &CancellationToken()?)
+            cancel = CancellationToken()?
+            hooks.lookup_started()
+            result = resolve("pinned.plenty.test.", 8123u16, &deadline, &cancel)
             hooks.lookup_returned()
             addresses = result.unwrap()
             if len(addresses) == 1 and addresses[0].ip == IpAddress.V4(0xc000022au32) and addresses[0].port == 8123u16:

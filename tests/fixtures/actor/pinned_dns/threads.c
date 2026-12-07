@@ -3,8 +3,8 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <netdb.h>
 #include <nss.h>
 #include <pthread.h>
@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 extern int __real_getaddrinfo(const char *, const char *, const struct addrinfo *, struct addrinfo **);
@@ -22,7 +23,9 @@ static pthread_key_t helper_marker;
 static sem_t helper_exit;
 static pthread_t home;
 static struct sockaddr_in server, client;
-static int server_fd, ends[2];
+enum { READER = 1, WRITER = 2 };
+static int server_fd, writer_fd;
+static struct stat sockets[2];
 static _Thread_local bool capture_pair;
 static uint8_t packet[512];
 static size_t query_len;
@@ -54,7 +57,7 @@ __attribute__((constructor)) static void setup(void) {
 void pinned_dns_start(void) {
     home = pthread_self();
     capture_pair = true;
-    ends[0] = ends[1] = -1;
+    writer_fd = -1;
     query_len = 0;
     observed = replied = returned = false;
 }
@@ -68,7 +71,11 @@ int __wrap_socketpair(int domain, int type, int protocol, int pair[2]) {
     int result = __real_socketpair(domain, type, protocol, pair);
     if (capture_pair && result == 0 && domain == AF_UNIX && (type & SOCK_STREAM)) {
         capture_pair = false;
-        memcpy(ends, pair, sizeof(ends));
+        writer_fd = pair[1];
+        for (int i = 0; i < 2; ++i) {
+            assert(fstat(pair[i], &sockets[i]) == 0 && S_ISSOCK(sockets[i].st_mode));
+        }
+        assert(sockets[0].st_ino != sockets[1].st_ino);
     }
     return result;
 }
@@ -92,6 +99,36 @@ int __wrap_getaddrinfo(const char *name, const char *service, const struct addri
     return __real_getaddrinfo(name, service, &ipv4, result);
 }
 
+// Linux can reuse a closed descriptor number while the stage and libc helper
+// continue running. Match the original socket objects across all open fds so
+// a recycled number is harmless and a leaked duplicate is still detected.
+static unsigned open_endpoints(void) {
+    assert(writer_fd >= 0);
+    DIR *fds = opendir("/proc/self/fd");
+    assert(fds);
+    unsigned found = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(fds);
+        if (!entry) {
+            assert(errno == 0);
+            break;
+        }
+        if (entry->d_name[0] == '.') continue;
+        struct stat st;
+        if (fstatat(dirfd(fds), entry->d_name, &st, 0) < 0) {
+            assert(errno == ENOENT);  // An unrelated fd closed during the scan.
+            continue;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (st.st_dev == sockets[i].st_dev && st.st_ino == sockets[i].st_ino)
+                found |= 1U << i;
+        }
+    }
+    assert(closedir(fds) == 0);
+    return found;
+}
+
 void pinned_dns_hold(void) {
     socklen_t len = sizeof(client);
     ssize_t n;
@@ -101,6 +138,7 @@ void pinned_dns_hold(void) {
     assert(n == (ssize_t)(12 + sizeof(question) - 1));
     assert(memcmp(packet + 12, question, sizeof(question) - 1) == 0);
     query_len = (size_t)n;
+    assert(open_endpoints() == (READER | WRITER));
 }
 
 void pinned_dns_observe(void) {
@@ -125,16 +163,12 @@ void pinned_dns_reply(void) {
     replied = true;
 }
 
-static void assert_closed(int fd) {
-    assert(fd >= 0 && fcntl(fd, F_GETFD) < 0 && errno == EBADF);
-}
-
 void pinned_dns_abandon(void) {
     // The resolver is still waiting for a UDP reply. Its output socket
     // sees EOF as soon as shutdown releases the actor's suspended read.
-    assert_closed(ends[0]);
+    assert(open_endpoints() == WRITER);
     char byte;
-    assert(recv(ends[1], &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0);
+    assert(recv(writer_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0);
     pinned_dns_reply();
 }
 
@@ -142,6 +176,5 @@ void pinned_dns_verify(bool abandon) {
     int result;
     do { result = sem_wait(&helper_exit); } while (result < 0 && errno == EINTR);
     assert(result == 0 && observed && replied && returned == !abandon);
-    assert_closed(ends[0]);
-    assert_closed(ends[1]);
+    assert(open_endpoints() == 0);
 }
