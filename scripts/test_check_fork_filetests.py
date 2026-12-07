@@ -63,22 +63,32 @@ class ForkCheckTests(unittest.TestCase):
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 args = argparse.Namespace(output=root, wasmtime=root, regalloc2=root)
+                def snapshot(repo, revision, destination):
+                    destination.mkdir()
+                    if destination.name == 'regalloc2':
+                        (destination / 'Cargo.toml').write_text('[package]\nversion = "0.15.4"\n')
                 def run(command, cwd, env, log):
                     self.assertNotIn('CRANELIFT_TEST_BLESS', env)
                     self.assertNotIn('--bless', command)
                     if log.name.endswith('tree.log'):
                         suffix = f' ({cwd.parent / "regalloc2"})' if log.name.startswith('plenty') else ''
-                        log.write_text('regalloc2 v0.15.2' + suffix + '\n')
+                        version = '0.15.4' if suffix else '0.15.2'
+                        log.write_text(f'regalloc2 v{version}{suffix}\n')
                     if log.name.endswith('test.log'):
                         return baseline_exit if log.name.startswith('registry') else patched_exit
                     return 0
-                with patch.object(check, 'snapshot'), patch.object(check.shutil, 'copyfile'), \
+                with patch.object(check, 'snapshot', side_effect=snapshot), patch.object(check.shutil, 'copyfile'), \
                         patch.object(check, 'run_logged', side_effect=run):
                     self.assertEqual(check.check(args), expected)
                 reports = list(root.glob('run-*/summary.json'))
                 report = json.loads(reports[0].read_text())
                 self.assertEqual(len(report['runs']), 2)
-                self.assertIn('test_exit', report['runs'][1])
+                baseline, patched = report['runs']
+                self.assertEqual(baseline['commands'][0][:2], ['cargo', 'tree'])
+                self.assertEqual(patched['commands'][0][3:],
+                                 ['update', '--offline', '-p', 'regalloc2', '--precise', '0.15.4'])
+                self.assertEqual(patched['commands'][1][3], 'tree')
+                self.assertIn('test_exit', patched)
 
 
 if __name__ == '__main__':

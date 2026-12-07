@@ -91,6 +91,8 @@ def check(args):
         allocator = report / "regalloc2"
         snapshot(args.wasmtime, pins["wasmtime"], source)
         snapshot(args.regalloc2, pins["regalloc2"], allocator)
+        allocator_manifest = tomllib.loads((allocator / "Cargo.toml").read_text())
+        allocator_version = allocator_manifest["package"]["version"]
         env = check_environment()
         env["CARGO_TARGET_DIR"] = str(report / "build")
         # Separate target directory from the main compiler and ordinary fork builds.
@@ -105,9 +107,14 @@ def check(args):
                              "cranelift-codegen/x86"]
             test = [str(Path(env["CARGO_TARGET_DIR"]) / "debug/clif-util"), "test",
                     "cranelift/filetests/filetests/isa/x64"]
-            run = {"allocator": name, "commands": [tree, build, test]}
+            phases = [("tree", tree), ("build", build), ("test", test)]
+            if patch:
+                # Cargo can keep a compatible registry version from the existing lockfile.
+                update = cargo + ["update", "--offline", "-p", "regalloc2", "--precise", allocator_version]
+                phases.insert(0, ("update", update))
+            run = {"allocator": name, "commands": [command for _, command in phases]}
             summary["runs"].append(run)
-            for phase, command in [("tree", tree), ("build", build), ("test", test)]:
+            for phase, command in phases:
                 print(f"{name}: {phase}", flush=True)
                 run[phase + "_exit"] = run_logged(command, source, env,
                                                   report / f"{name}-{phase}.log")

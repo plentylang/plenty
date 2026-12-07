@@ -242,24 +242,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -267,8 +267,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "serde",
  "serde_derive",
@@ -277,8 +277,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -306,8 +306,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -317,21 +317,21 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 
 [[package]]
 name = "cranelift-control"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -341,8 +341,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -353,13 +353,13 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 
 [[package]]
 name = "cranelift-module"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -369,8 +369,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-native"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -380,8 +380,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-object"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -395,8 +395,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.137.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "0.138.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 
 [[package]]
 name = "crc32fast"
@@ -1082,8 +1082,8 @@ dependencies = [
 
 [[package]]
 name = "regalloc2"
-version = "0.15.2"
-source = "git+https://github.com/plentylang/regalloc2?branch=fork#b2dc24bb703c3bcd7e781e58e70aa4ff6d5b70d1"
+version = "0.15.4"
+source = "git+https://github.com/plentylang/regalloc2?branch=fork#bd4f0c9784c04ee5e515653b4302c0f33e9102cd"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -1594,8 +1594,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "50.0.0"
-source = "git+https://github.com/plentylang/wasmtime?branch=fork#8a6a6cbbf383ee1999202e16264ddf8b4568d903"
+version = "51.0.1"
+source = "git+https://github.com/plentylang/wasmtime?branch=fork#09c02019b01deb59dcdc3adc4756921744d1f6a1"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",

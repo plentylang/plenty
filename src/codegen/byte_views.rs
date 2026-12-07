@@ -94,7 +94,7 @@ impl Lowerer<'_, '_> {
         };
         let (literal, _) = self.pop_typed(Ty::ByteStr)?;
         // The data is never written, so repeated reads share one load.
-        let flags = MemFlagsData::trusted().with_readonly();
+        let flags = MemFlagsData::trusted().with_readonly(true);
         let rows = |lower: &mut Self| lower.bcx.ins().iadd_imm_s(literal, 32);
         // Iteration's index runs from zero to below the literal's length.
         if let (CollectionOp::IterGet(_), Some(index)) = (operation, index) {
