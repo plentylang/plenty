@@ -517,7 +517,9 @@ pub(super) fn protect_symbols(
     exports: &[crate::exports::Export],
     interface: &crate::exports::Interface,
 ) -> Result<()> {
-    if product.object.format() != object::BinaryFormat::Elf {
+    use cranelift_object::object::{BinaryFormat, SymbolFlags, elf};
+
+    if product.object.format() != BinaryFormat::Elf {
         return Ok(());
     }
     for name in exports
@@ -534,8 +536,8 @@ pub(super) fn protect_symbols(
             .object
             .symbol_id(name.as_bytes())
             .ok_or_else(|| format!("missing library ABI symbol `{name}`"))?;
-        if let object::SymbolFlags::Elf { st_other, .. } = product.object.symbol_flags_mut(id) {
-            *st_other = st_other.with_visibility(object::elf::STV_PROTECTED);
+        if let SymbolFlags::Elf { st_other, .. } = product.object.symbol_flags_mut(id) {
+            *st_other = st_other.with_visibility(elf::STV_PROTECTED);
         }
     }
     Ok(())

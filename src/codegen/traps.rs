@@ -271,7 +271,9 @@ impl Placed {
     /// stays in `.rodata` and is never touched unless a check fails.
     pub(super) fn relocate(self, product: &mut cranelift_object::ObjectProduct) -> Result<()> {
         use cranelift_object::object::write::{Relocation, SymbolSection};
-        use cranelift_object::object::{RelocationEncoding, RelocationFlags, RelocationKind};
+        use cranelift_object::object::{
+            BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind,
+        };
         let table_symbol = product.data_symbol(self.data);
         let table = product.object.symbol(table_symbol);
         let SymbolSection::Section(section) = table.section else {
@@ -290,7 +292,7 @@ impl Placed {
             .map(|(field, function, offset)| (field, product.function_symbol(function), offset));
         let relocations: Vec<_> = sites.into_iter().chain(addresses).collect();
         for (field, symbol, addend) in relocations {
-            if product.object.format() == object::BinaryFormat::MachO {
+            if product.object.format() == BinaryFormat::MachO {
                 // The automatic relative-data translation uses an `ltmp`
                 // section symbol. Apple's linker does not retain that label
                 // as an atom for SUBTRACTOR relocations. Anchor the difference

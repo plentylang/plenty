@@ -9,6 +9,7 @@ fn contract(name: &str) -> String {
 }
 
 fn object(sections: &[(&str, &[u8])]) -> Vec<u8> {
+    use cranelift_object::object;
     let mut object = object::write::Object::new(
         object::BinaryFormat::Elf,
         if cfg!(target_arch = "aarch64") {

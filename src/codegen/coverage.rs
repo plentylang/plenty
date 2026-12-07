@@ -136,7 +136,7 @@ pub(super) struct Placed {
 
 impl Placed {
     pub(super) fn resolve(self, product: &mut cranelift_object::ObjectProduct) -> Result<()> {
-        use cranelift_object::object::{SymbolScope, macho, write::SymbolSection};
+        use cranelift_object::object::{SymbolFlags, SymbolScope, macho, write::SymbolSection};
         let Some(table) = self.table else {
             return Ok(());
         };
@@ -154,9 +154,7 @@ impl Placed {
             symbol.scope = SymbolScope::Compilation;
             // These addresses designate slices of one array. They must not
             // create independently movable/dead-strippable Mach-O atoms.
-            if let object::SymbolFlags::MachO { n_desc, .. } =
-                product.object.symbol_flags_mut(alias)
-            {
+            if let SymbolFlags::MachO { n_desc, .. } = product.object.symbol_flags_mut(alias) {
                 *n_desc |= macho::N_ALT_ENTRY;
             }
         }

@@ -135,8 +135,8 @@ impl Folds {
 
     /// Point each folded function's symbol at the code it shares.
     pub(super) fn resolve(self, product: &mut ObjectProduct) -> Result<()> {
-        use cranelift_object::object::{SymbolFlags, macho};
-        let macho = product.object.format() == object::BinaryFormat::MachO;
+        use cranelift_object::object::{BinaryFormat, SymbolFlags, macho};
+        let macho = product.object.format() == BinaryFormat::MachO;
         for (id, into) in self.aliases {
             let target = product.object.symbol(product.function_symbol(into));
             let (section, value, size) = (target.section, target.value, target.size);
