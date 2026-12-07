@@ -98,7 +98,7 @@ The `tcp_handoff` regression uses two pinned workers and a real loopback peer. E
 | Shutdown after publication and before dispatch | The child's home worker closes the stream. The child never enters `started`. |
 | The cleanup table is full | `accept_now` returns `HandleLimit` before the kernel accept. Releasing cleanup entries allows the same queued peer to complete the echo. |
 
-Every case ends with zero live actor heaps. The fixture registers its exit counter after starting the workers and registers a fresh one after shutdown. The same workers increment both during the corresponding runs. TLS session transfer, DNS completion and HTTP admission remain qualification work.
+Every case ends with zero live actor heaps. The fixture registers its exit counter after starting the workers and registers a fresh one after shutdown. The same workers increment both during the corresponding runs. TLS session transfer and HTTP admission remain qualification work.
 
 ### TCP write backpressure
 
@@ -107,6 +107,14 @@ The `tcp_write_pressure` fixture exercises a saved `std.io.write_all` call on an
 In one run the controller lets the peer drain and resumes the stage. The peer checks each byte through EOF, and the acceptor receives the child's normal exit. In a separate run the controller shuts down while the child is still parked. The writer never returns from `write_all`, and the peer receives exactly the prefix accepted by the kernel followed by EOF. Both cases check closure on the writer's home worker and zero live actor heaps.
 
 Run `cargo test --locked --all-features --lib parallel_actor_accepted_tcp_write_pressure` on GNU/Linux with loopback access. On x86-64, both the fast-compile and optimized executables passed 100 additional process runs each.
+
+## DNS completion on pinned workers
+
+The `pinned_dns` regression calls [`std.net.resolve`](../../design/stdlib/net.md#name-lookup) inside a pinned actor's first turn. A detached native helper runs GNU libc's `getaddrinfo`. The test directs one IPv4 query for a nonnumeric name to its own loopback UDP responder. The responder receives the question and withholds its reply until the fixture has checked that the actor is parked on its private selector. The resolver configuration is local to the test process.
+
+In the completion case, a different actor handles a message on the resolver actor's OS thread and sends the DNS reply. The original actor returns from `resolve` exactly once on its home thread. It separately checks the expected address and requested port. In the shutdown case, a peer starts on the same thread while the query is outstanding. Shutdown reclaims every actor heap and closes the actor's end of the reply socketpair before the UDP responder can answer. The fixture observes EOF at the helper's end, then releases the late DNS reply and waits for the helper to exit. The abandoned callback never returns from `resolve`, including with an error. Both cases check closure of the two runtime socketpair descriptors and zero live actor heaps. The platform resolver can continue running after actor shutdown until its own reply or timeout.
+
+Run `cargo test --locked --all-features --lib parallel_actor_parked_dns_completion_and_shutdown` on GNU/Linux with loopback access.
 
 ## Reusable shutdown on pinned workers
 

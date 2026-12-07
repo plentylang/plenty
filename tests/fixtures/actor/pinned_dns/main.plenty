@@ -1,0 +1,46 @@
+import hooks
+from std.actor import Address, Context, DnsRole, Mail, StageCounter, qualification_pinned_dns
+from std.net import IpAddress, resolve
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Node:
+    role: DnsRole
+    completions: StageCounter
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.role == DnsRole.Resolver:
+            hooks.lookup_started()
+            deadline = deadline_after(&monotonic_now(), &seconds(15)).unwrap()
+            result = resolve("pinned.plenty.test.", 8123u16, &deadline, &CancellationToken()?)
+            hooks.lookup_returned()
+            addresses = result.unwrap()
+            if len(addresses) == 1 and addresses[0].ip == IpAddress.V4(0xc000022au32) and addresses[0].port == 8123u16:
+                drop(ctx.increment(self.completions))
+            ctx.stop()
+        elif self.role == DnsRole.Hold:
+            hooks.observe()
+            ctx.stop()
+        else:
+            ctx.send(ctx.address(), 1).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(1):
+                if self.role == DnsRole.Reply:
+                    hooks.observe()
+                    hooks.reply()
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Nothing)
+
+def make(role: DnsRole, completions: StageCounter) -> Node:
+    Node(role, completions)
+
+def main() -> ():
+    qualification_pinned_dns[Node](make, hooks.hold_query, hooks.release_abandoned, hooks.verify_helper)
