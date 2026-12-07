@@ -7,6 +7,7 @@ mapping its actions to the code that must implement them.
 | Model | Protocol and bounds |
 |---|---|
 | [Actor worker wake](actors/worker-wake/README.md) | Two pinned workers, one parked writer, one local peer, one remote sender and repeated pauses. |
+| [Actor mailbox restart](actors/mailbox-restart/README.md) | Two producers can copy across a receiver retirement or same-address replacement, with one mailbox entry per incarnation. |
 
 ## Run the checks
 
@@ -28,7 +29,7 @@ and a 512 MiB Java heap. To run one model, append its directory name, such as
 counterexample states.
 
 The command succeeds when each positive configuration finishes exploration
-and each negative control produces its expected temporal counterexample.
+and each negative control produces its expected counterexample.
 It exits with an error on an unexpected pass, an invariant violation in a
 liveness control, a parse error or a tool failure.
 
@@ -42,7 +43,7 @@ liveness control, a parse error or a tool failure.
    corresponding implementation, or identify the evidence still needed.
 3. Include a positive configuration and a small change that should break a
    specific property. Register the module and cases in `MODELS` in
-   [check.py](check.py). The runner's temporal negative controls put their single
+   [check.py](check.py). A safety control names the expected invariant. TLC identifies its failure in the trace. Temporal controls put their single
    named `PROPERTY` on the last line of the configuration. TLC 2.19 reports
    temporal failures collectively, so one property identifies the failed claim.
 4. Run the suite and record the bounds, distinct-state count and interpretation

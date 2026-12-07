@@ -11,10 +11,21 @@ ROOT = Path(__file__).resolve().parent
 # Official tla2tools.jar release asset, v1.7.4. See README.md for acquisition.
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
-# Directory, module, and configs. A named temporal property is a negative
-# control: the correct result is TLC's counterexample for that property.
+# Directory, module, and configs. Each negative control names the one check
+# it should break. TLC uses distinct exit codes for safety and liveness.
 MODELS = {
-    "actors/worker-wake": ("WorkerWake", {"WorkerWake": None, "LostWake": "StrandedPeerServed"}),
+    "actors/worker-wake": ("WorkerWake", {
+        "WorkerWake": None,
+        "LostWake": ("PROPERTY", "StrandedPeerServed"),
+    }),
+    "actors/mailbox-restart": ("MailboxRestart", {
+        "MailboxRestart": None,
+        "StalePublish": ("INVARIANT", "PayloadIncarnation"),
+        "StealCredit": ("INVARIANT", "CreditsOwned"),
+        "WrongRollback": ("INVARIANT", "JournalOwned"),
+        "EarlyDiscard": ("INVARIANT", "HeapProtected"),
+        "LostLastWake": ("PROPERTY", "OwnerReclaims"),
+    }),
 }
 
 
@@ -22,14 +33,15 @@ def check(jar, model):
     module, configs = MODELS[model]
     for config, violation in configs.items():
         print(f"Checking {model}/{config}.cfg", flush=True)
-        # TLC 2.19 reports temporal violations collectively. A negative config
-        # ends with its single PROPERTY so another failure cannot pass the check.
-        if violation:
+        # TLC 2.19 reports temporal violations collectively. A temporal negative
+        # config ends with its single PROPERTY so another failure cannot pass.
+        if violation and violation[0] == "PROPERTY":
+            name = violation[1]
             config_text = (ROOT / model / f"{config}.cfg").read_text()
             lines = [line.strip() for line in config_text.splitlines() if line.strip()]
             properties = [line for line in lines if line.split()[0] in {"PROPERTY", "PROPERTIES"}]
-            if properties != [f"PROPERTY {violation}"] or lines[-1] != properties[0]:
-                sys.exit(f"{config}: place the sole PROPERTY {violation} on the last line")
+            if properties != [f"PROPERTY {name}"] or lines[-1] != properties[0]:
+                sys.exit(f"{config}: place the sole PROPERTY {name} on the last line")
         with tempfile.TemporaryDirectory(prefix="plenty-tlc-") as metadata:
             command = [
                 "java", f"-Djava.io.tmpdir={metadata}", "-Xmx512m", "-XX:+UseParallelGC",
@@ -43,17 +55,25 @@ def check(jar, model):
         print(result.stdout, end="")
         if violation is None:
             ok = result.returncode == 0 and "Model checking completed. No error" in result.stdout
-        else:
+        elif violation[0] == "INVARIANT":
+            ok = (
+                result.returncode == 12
+                and f"Error: Invariant {violation[1]} is violated." in result.stdout
+                and "Error: The behavior up to this point is:" in result.stdout
+            )
+        elif violation[0] == "PROPERTY":
             ok = (
                 result.returncode == 13  # TLC liveness violation
                 and "Temporal properties were violated." in result.stdout
                 and "The following behavior constitutes a counter-example:" in result.stdout
             )
+        else:
+            sys.exit(f"{config}: unknown expected check {violation[0]!r}")
         if not ok:
-            expected = f"a counterexample to {violation}" if violation else "a complete clean check"
+            expected = f"a counterexample to {violation[1]}" if violation else "a complete clean check"
             sys.exit(f"{config}: expected {expected}, TLC exited {result.returncode}")
         if violation:
-            print(f"{config}: reproduced the expected {violation} counterexample")
+            print(f"{config}: reproduced the expected {violation[1]} counterexample")
 
 
 def main():

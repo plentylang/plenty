@@ -30,11 +30,21 @@ TLC exhausted 835 distinct states with durable wakes. It checked exclusive
 dispatch, stable pause acknowledgements and eventual service under weak worker
 fairness when the stage stays running. Turning the mail wake into a pulse
 produced a counterexample: publication happens after the home arms its wait
-and before it enters poll, stranding the peer's queued mail. Run both cases
+and before it enters poll, stranding the peer's queued mail. Run the registered cases
 with `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR`. The suite
 setup and tool pin are in `verification/tla/README.md`. These results cover the
 bounded protocol; the [worker regressions](evidence.md#worker-socket-readiness-and-timers)
 exercise selector and stack behavior.
+
+The mailbox model in `verification/tla/actors/mailbox-restart` puts two
+producers around one logical retirement or same-address replacement. TLC
+exhausted 1,899 states with a one-entry inbox for each incarnation. It checked
+that stale copies cannot publish or take the fresh credit, rollback uses the
+pinned heap, and a quiet owner eventually reclaims it. Five controls reproduced
+stale publication, stolen credit, wrong-heap rollback, premature discard and
+a lost final-pin wake. Run this model by appending `actors/mailbox-restart` to
+the suite command. The [delivery regression](evidence.md#cross-worker-mailbox-delivery)
+exercises the generated copy and native allocator.
 
 | Scenario | Required observation |
 |---|---|
