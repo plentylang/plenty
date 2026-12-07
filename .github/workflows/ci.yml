@@ -95,6 +95,11 @@ jobs:
       FN_CACHE_PREFIX: plenty-fn-Linux-${{ matrix.runner }}-shard-${{ matrix.shard }}-of-4-
     steps:
       - uses: actions/checkout@v4
+      - name: Record native ARM actor qualification environment
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          echo "Architecture: $(uname -m)"
+          echo "Page size (bytes): $(getconf PAGESIZE)"
       - name: Install mold and ccache
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold ccache
       # .cargo/config.toml points COMPILER_PATH at /usr/libexec/mold; without

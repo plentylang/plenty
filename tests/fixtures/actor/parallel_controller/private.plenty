@@ -60,3 +60,50 @@ pub def qualification_controller[N](make: Callable[[Option[Address], StageCounte
     drop(workers.start(rejected, 32768).unwrap())
     if workers.heap_used(other).is_some() or workers.live() != 1:
         __trap("shutdown retained a prior actor")
+
+# Drive both controllers with the same application and lifetime schedule.
+def exercise_stats[S, N](actors: &mut S, make: Callable[[i64], N]) -> Stats:
+    parent = actors.start(make(0), 65536).unwrap()
+    actors.send(parent, 7).unwrap()
+    match actors.send(parent, 8):
+        case Err(Undelivered.Full(8)):
+            pass
+        case _:
+            __trap("expected a full ordinary mailbox")
+    deadline = deadline_at(&instant_at(clock_now().wrapping_add(5000000000u64)))
+    actors.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    match actors.send(parent, 7):
+        case Err(Undelivered.Gone(7)):
+            pass
+        case _:
+            __trap("stale send did not report Gone")
+    drop(actors.start(make(5), 65536).unwrap())
+    actors.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    # Ordinary reconstruction fails after the child's first failure. The
+    # parent takes the new failure; the child's abandoned exit is lost.
+    drop(actors.start(make(10), 65536).unwrap())
+    actors.run(&deadline, &CancellationToken().unwrap()).unwrap()
+    actors.stats()
+
+pub def qualification_stats[N](make: Callable[[i64], N]) -> ():
+    mut serial = stage_with_budget[N, i64, AllocError](8, 1, 1, 65536).unwrap()
+    reference = exercise_stats[Stage[N, i64, AllocError], N](&mut serial, make)
+    mut workers = parallel_stage[N, i64, AllocError](8, 1, 1, 2, 65536).unwrap()
+    result = exercise_stats[ParallelStage[N, i64, AllocError], N](&mut workers, make)
+    if reference != Stats(9, 4, 5, 1, 1, 7, 1, 1, 2) or reference != result:
+        print(reference.started, reference.stopped, reference.failed, reference.trapped, reference.restarted, reference.delivered, reference.full, reference.gone, reference.lost).unwrap()
+        print(result.started, result.stopped, result.failed, result.trapped, result.restarted, result.delivered, result.full, result.gone, result.lost).unwrap()
+        __trap("parallel statistics differ from serial")
+
+# Instantiated only by the negative compiler check. The stage owns an executor
+# and must remain on the controller that created it, even inside another class.
+class ControllerOwner[N, M, E]:
+    stage: ParallelStage[N, M, E]
+
+def drop_stage[N, M, E](owner: ControllerOwner[N, M, E]) -> ():
+    drop(owner)
+
+pub def qualification_move_controller[N, M, E]() -> ():
+    actors = parallel_stage[N, M, E](1, 1, 1, 1).unwrap()
+    with spawn(drop_stage, ControllerOwner[N, M, E](actors)).unwrap() as task:
+        drop(task.join())
