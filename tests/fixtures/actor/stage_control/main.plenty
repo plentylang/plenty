@@ -508,6 +508,11 @@ pub class Dialog:
             self.pending = Some(ctx.request(self.peer, 41, &milliseconds(0 if self.mode == 2 else (10 if self.mode == 3 else 2000))).unwrap())
             if self.mode == 2:
                 hooks.arm_slice()
+        elif self.mode == 2:
+            # Leave both the original request and the post-timeout stop in the
+            # inbox. Checkpoints still let this home acknowledge the pause.
+            while not hooks.stop_enqueued():
+                pass
         Ok(())
 
     pub def receive(self: &mut Dialog, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
@@ -537,6 +542,8 @@ pub class Dialog:
                         drop(ctx.increment(self.checks))
                 if self.mode != 1:
                     ctx.send(self.peer, 0).unwrap()
+                    if self.mode == 2:
+                        hooks.mark_stop_enqueued()
                 ctx.stop()
             case Mail.Message(0):
                 ctx.stop()

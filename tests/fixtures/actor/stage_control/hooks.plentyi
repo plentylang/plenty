@@ -22,3 +22,7 @@ pub extern def await_socket_poll() -> () = "control_await_socket_poll"
 pub extern def publish_port(port: u16) -> () = "control_publish_port"
 @thread_safe
 pub extern def published_port() -> u16 = "control_published_port"
+@thread_safe
+pub extern def stop_enqueued() -> bool = "control_stop_enqueued"
+@thread_safe
+pub extern def mark_stop_enqueued() -> () = "control_mark_stop_enqueued"

@@ -152,3 +152,7 @@ int64_t control_child_drops(void) {
 static _Atomic uint16_t port;
 void control_publish_port(uint16_t value) { atomic_store(&port, value); }
 uint16_t control_published_port(void) { return atomic_load(&port); }
+
+static _Atomic uint8_t stop_enqueued;
+uint8_t control_stop_enqueued(void) { return atomic_load(&stop_enqueued); }
+void control_mark_stop_enqueued(void) { atomic_store(&stop_enqueued, 1); }

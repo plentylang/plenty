@@ -1,8 +1,8 @@
 
 # Appended to std.actor by the generated worker qualification tests.
-def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64, AllocError], node: N, driver: RunDriver, budget: i64) -> ():
+def observation_worker[N](lease: RootReservation[N, i64, AllocError], operations: ParallelOperations[i64, AllocError], node: N, driver: RunDriver, budget: i64, capacity: NonNegative[i64]) -> ():
     mut home = pinned_worker[N, i64, AllocError](lease.place.worker, operations, 1).unwrap()
-    home.admit(lease, node, 65536, 1, budget).unwrap()
+    home.admit(lease, node, 65536, capacity, budget).unwrap()
     home.serve(driver)
 
 def run_retiring(state: &ParallelDirectory[i64, AllocError]) -> bool:
@@ -43,7 +43,7 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
     left = replace(control.ports[0].driver, Nothing).unwrap()
     # The first owner is ready while the second driver is still held by the
     # controller. A retry must retain the first acknowledgement.
-    with spawn(observation_worker, sender, first, make(dest, True, calls), left, 65536).unwrap() as a:
+    with spawn(observation_worker, sender, first, make(dest, True, calls), left, 65536, 1).unwrap() as a:
         incomplete = match control.run(&never, &fresh):
             case Err(WaitError.Stream(StreamError.UnexpectedEof)):
                 True
@@ -51,7 +51,7 @@ pub def qualification_observation[N](make: Callable[[Address, bool, StageCounter
                 False
         print(incomplete, control.counters.read(calls).unwrap()).unwrap()
         right = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(observation_worker, receiver, second, make(source, False, calls), right, 65536).unwrap() as b, spawn(cancel_copy, control.directory.share(), source, cancel.share(), fresh.share(), sync).unwrap() as helper:
+        with spawn(observation_worker, receiver, second, make(source, False, calls), right, 65536, 1).unwrap() as b, spawn(cancel_copy, control.directory.share(), source, cancel.share(), fresh.share(), sync).unwrap() as helper:
             paused = match control.run(&never, &cancel):
                 case Err(WaitError.Cancelled):
                     True
@@ -109,7 +109,7 @@ pub def qualification_checkpoint_pause[N](make: Callable[[StageCounter], N], syn
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
     never = deadline_at(&instant_at(u64.MAX))
-    with spawn(observation_worker, lease, ops, make(calls), driver, 64).unwrap() as home, spawn(cancel_slice, control.directory.share(), cancel.share(), fresh.share(), sync).unwrap() as helper:
+    with spawn(observation_worker, lease, ops, make(calls), driver, 64, 1).unwrap() as home, spawn(cancel_slice, control.directory.share(), cancel.share(), fresh.share(), sync).unwrap() as helper:
         paused = match control.run(&never, &cancel):
             case Err(WaitError.Cancelled):
                 True
@@ -150,7 +150,7 @@ pub def qualification_last_retirement[N](make: Callable[[StageCounter], N], sync
     cancel = CancellationToken().unwrap()
     fresh = CancellationToken().unwrap()
     never = deadline_at(&instant_at(u64.MAX))
-    with spawn(observation_worker, lease, ops, make(calls), driver, 256).unwrap() as home:
+    with spawn(observation_worker, lease, ops, make(calls), driver, 256, 1).unwrap() as home:
         if not control.collect():
             drop(control)
             home.join()

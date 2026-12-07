@@ -15,7 +15,7 @@ pub def qualification_worker_io[N](make: Callable[[Address, bool, i64, StageCoun
         writer = right.place.actor
         a = replace(control.ports[0].driver, Nothing).unwrap()
         b = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(writer, True, mode, checks), a, 65536).unwrap() as reading, spawn(observation_worker, right, control.worker_operations().unwrap(), make(reader, False, mode, checks), b, 65536).unwrap() as writing:
+        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(writer, True, mode, checks), a, 65536, 1).unwrap() as reading, spawn(observation_worker, right, control.worker_operations().unwrap(), make(reader, False, mode, checks), b, 65536, 1).unwrap() as writing:
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
             if mode == 2:
                 cancel = CancellationToken().unwrap()

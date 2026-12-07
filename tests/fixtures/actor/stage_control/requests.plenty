@@ -11,7 +11,7 @@ pub def qualification_requests[N](make: Callable[[Address, bool, i64, StageCount
         peer = right.place.actor
         a = replace(control.ports[0].driver, Nothing).unwrap()
         b = replace(control.ports[1].driver, Nothing).unwrap()
-        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(peer, True, mode, checks), a, 65536).unwrap() as requester, spawn(observation_worker, right, control.worker_operations().unwrap(), make(owner, False, mode, checks), b, 65536).unwrap() as receiver:
+        with spawn(observation_worker, left, control.worker_operations().unwrap(), make(peer, True, mode, checks), a, 65536, 1).unwrap() as requester, spawn(observation_worker, right, control.worker_operations().unwrap(), make(owner, False, mode, checks), b, 65536, 2).unwrap() as receiver:
             deadline = deadline_at(&instant_at(clock_now().wrapping_add(3000000000u64)))
             cancel = CancellationToken().unwrap()
             mut paused = False
