@@ -3592,7 +3592,7 @@ operation_entries! {
 }
 // `std.ready`.
 operation_entries! {
-    419 420 421 422 423
+    419 420 421 422 423 427 428
 }
 // `std.tls`.
 operation_entries! {
@@ -3868,7 +3868,7 @@ pub(crate) unsafe fn operation(
             out.write(process::spawn_call(operands, descriptor, op == 503));
             return;
         }
-        if (419..424).contains(&op) {
+        if matches!(op, 419..=423 | 427 | 428) {
             let operands = read_operands::<5>(op, args);
             out.write(readiness::call(op, operands, descriptor));
             return;

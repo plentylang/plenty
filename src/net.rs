@@ -32,6 +32,8 @@ pub enum NetOp {
     ErrorClass,
     ReadNow,
     WriteNow,
+    ActorWatch,
+    WorkerWait,
 }
 
 impl NetOp {
@@ -53,6 +55,8 @@ impl NetOp {
             "__ready_watch" => Self::SelectorWatch,
             "__ready_select" => Self::Select,
             "__net_error_class" => Self::ErrorClass,
+            "__ready_actor_watch" => Self::ActorWatch,
+            "__ready_worker_wait" => Self::WorkerWait,
             "__ready_number" => Self::ReadyNumber,
             _ => return None,
         })
@@ -95,6 +99,8 @@ impl NetOp {
                 vec![Ty::ByteStorage, Ty::File, Ty::U64, Ty::CancellationToken],
                 Ty::I64,
             ),
+            Self::ActorWatch => (vec![Ty::File, Ty::U64, Ty::U8], Ty::I64),
+            Self::WorkerWait => (vec![Ty::File, Ty::U64], Ty::I64),
             // The handle's descriptor number, which selector keys can hold to
             // tell handles apart.
             Self::ReadyNumber => (vec![Ty::File], Ty::I64),
@@ -120,6 +126,8 @@ impl NetOp {
             | Self::Resolve
             | Self::ReadyWait
             | Self::SelectorOpen
+            | Self::ActorWatch
+            | Self::WorkerWait
             | Self::ReadyNumber
             | Self::ErrorClass => false,
         }
@@ -146,6 +154,8 @@ impl NetOp {
             | Self::SelectorOpen
             | Self::SelectorWatch
             | Self::Select
+            | Self::ActorWatch
+            | Self::WorkerWait
             | Self::ReadyNumber => Effect::Handle,
         }
     }

@@ -222,6 +222,7 @@ fn never_blocks(op: &CollectionOp) -> bool {
                     | NetOp::ReadyNumber
                     | NetOp::SetOption
                     | NetOp::SelectorOpen
+                    | NetOp::ActorWatch
                     | NetOp::SelectorWatch
             )
     )

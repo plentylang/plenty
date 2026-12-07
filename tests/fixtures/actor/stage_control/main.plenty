@@ -1,4 +1,11 @@
 import hooks
+import std.bytes
+from std.net import bind_udp, loopback_v4
+from std.io import StreamError
+from std.ready import Interest, WaitError
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now
+from std.actor import qualification_busy_socket, Watch, Timer, TimerError, qualification_worker_io, qualification_worker_clocks
 from std.time import seconds, milliseconds
 from std.actor import Address, Context, Request, Reply, qualification_earlier_request, qualification_request_rebuild, qualification_request_races, qualification_requests, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
@@ -161,6 +168,13 @@ pub class Family:
 
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, list[i64]]) -> Result[Option[Family], list[i64]]:
         hooks.constructor_thread()
+        if tag == 0:
+            socket = bind_udp(&loopback_v4(0u16)).unwrap()
+            match ctx.watch(&socket, Interest.Read):
+                case Err(WaitError.Stream(StreamError.Io(IoError.Unsupported))):
+                    pass
+                case _:
+                    return Err([0].unwrap())
         ctx.stop()
         words = copy(&self.data).unwrap()
         if child.key() != ctx.address().key() or ctx.heap_used() <= 0:
@@ -579,6 +593,96 @@ pub class RequestFamily:
 def request_family(checks: StageCounter) -> RequestFamily:
     RequestFamily(checks, Nothing, Nothing)
 
+pub class WorkerSocket:
+    peer: Address
+    reader: bool
+    mode: i64
+    checks: StageCounter
+    watched: Option[Watch]
+    port: u16
+
+    pub def started(self: &mut WorkerSocket, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.reader:
+            mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+            self.watched = Some(ctx.watch(&socket, Interest.Read).unwrap())
+            ctx.unwatch(&socket).unwrap()
+            if ctx.watch(&socket, Interest.Write).unwrap().key() == self.watched.unwrap().key():
+                drop(ctx.increment(self.checks))
+            if self.mode != 0:
+                ctx.send(ctx.address(), -1).unwrap()
+            mut data = std.bytes.with_capacity(1)?
+            data.resize(1, 0u8)?
+            deadline = deadline_after(&monotonic_now(), &seconds(2)).unwrap()
+            cancel = CancellationToken()?
+            mut pending: Option[Timer] = Nothing
+            if self.mode >= 2:
+                hooks.publish_port(socket.local_address().unwrap().port)
+                pending = Some(ctx.after(&milliseconds(0), 19).unwrap())
+            else:
+                ctx.send(self.peer, i64(socket.local_address().unwrap().port)).unwrap()
+            if self.mode != 3:
+                hooks.await_socket_poll()
+            packet = socket.receive_from(&mut data, 0, 1, &deadline, &cancel).unwrap()
+            if packet.stored == 1 and data[0] == 88u8:
+                drop(ctx.increment(self.checks))
+            ctx.unwatch(&socket).unwrap()
+            if pending.is_some() and ctx.cancel(pending.unwrap()):
+                drop(ctx.increment(self.checks))
+        elif self.mode == 3:
+            for _ in range(256):
+                self.port = self.port.wrapping_add(1u16)
+        Ok(())
+
+    pub def receive(self: &mut WorkerSocket, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(-1):
+                if self.mode != 0:
+                    drop(ctx.increment(self.checks))
+                ctx.send(self.peer, 0).unwrap()
+                ctx.stop()
+            case Mail.Ready(watch, readiness):
+                if self.mode == 0 and readiness.writable and watch.key() == self.watched.unwrap().key():
+                    drop(ctx.increment(self.checks))
+                ctx.send(self.peer, 0).unwrap()
+                ctx.stop()
+            case Mail.Message(0):
+                ctx.stop()
+            case Mail.Message(port):
+                hooks.overlap()
+                self.port = u16(port)
+                match ctx.every(&milliseconds(0), 0):
+                    case Err(TimerError.Range):
+                        drop(ctx.increment(self.checks))
+                    case _:
+                        pass
+                drop(ctx.after(&milliseconds(1), 17).unwrap())
+                if ctx.every(&seconds(60), 15).is_err():
+                    drop(ctx.increment(self.checks))
+            case Mail.Timer(timer):
+                if timer.tag() == 17:
+                    if not ctx.cancel(timer):
+                        drop(ctx.increment(self.checks))
+                    drop(ctx.every(&milliseconds(2), 18).unwrap())
+                elif timer.tag() == 18 and ctx.cancel(timer):
+                    mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+                    deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
+                    if socket.send_to(b"X", &loopback_v4(self.port), &deadline, &CancellationToken()?).unwrap() == 1:
+                        drop(ctx.increment(self.checks))
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[WorkerSocket], AllocError]:
+        Ok(Nothing)
+
+def worker_socket(peer: Address, reader: bool, mode: i64, checks: StageCounter) -> WorkerSocket:
+    WorkerSocket(peer, reader, mode, checks, Nothing, 0u16)
+
+def wake_socket() -> ():
+    mut socket = bind_udp(&loopback_v4(0u16)).unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(1)).unwrap()
+    drop(socket.send_to(b"X", &loopback_v4(hooks.published_port()), &deadline, &CancellationToken().unwrap()).unwrap())
+
 def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
@@ -599,3 +703,6 @@ def main() -> ():
     qualification_request_races[Runner](hooks.overlap, hooks.arm)
     qualification_request_rebuild[RequestFamily](request_family)
     qualification_earlier_request[Dialog](hooks.overlap, hooks.arm)
+    qualification_worker_clocks[Dialog]()
+    qualification_worker_io[WorkerSocket](worker_socket, hooks.overlap, wake_socket)
+    qualification_busy_socket[WorkerSocket](worker_socket, wake_socket)

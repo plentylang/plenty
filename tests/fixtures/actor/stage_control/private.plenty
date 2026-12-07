@@ -5,7 +5,7 @@ pub def qualification_only[N, M, E]() -> ():
     qualify_parallel[N, M, E]()
 
 def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M, E], node: N, worker: i64) -> i64:
-    mut home = PinnedWorker[N, M, E](worker, operations, {}.unwrap(), selector(1).unwrap(), Nothing)
+    mut home = pinned_worker[N, M, E](worker, operations, 1).unwrap()
     home.admit(lease, node, 65536, 2, 256).unwrap()
     mut resumed = False
     while True:
@@ -93,7 +93,7 @@ def race_receiver[N](lease: RootReservation[N, list[list[i64]], AllocError], lea
     sync()
     __actor_heap(op_delivery_end, 0)
     local = ParallelOperations[list[list[i64]], AllocError](lease.directory.share(), AtomicCounters(0, [].unwrap()), Nothing, Nothing)
-    ticket = local.next_turn(lease.place.worker).unwrap()
+    ticket = directory_turn(&local, lease.place.worker).unwrap()
     with lease.directory.lock() as slots:
         slots.finish(old_ticket, False, True)
         if slots.ready.links[slot_of(ticket.actor.key())].state != DispatchState.Running:
@@ -190,7 +190,7 @@ def text_receiver[N](lease: RootReservation[N, str, AllocError], shared: Paralle
         started = slots.take(lease.place.worker).unwrap()
         slots.finish(started, False, False)
     arm()
-    ticket = shared.next_turn(lease.place.worker).unwrap()
+    ticket = directory_turn(&shared, lease.place.worker).unwrap()
     if ticket.actor.key() != lease.place.actor.key():
         return 6
     sync()
@@ -226,7 +226,7 @@ pub def qualification_text[N](sync: Callable[[], ()], arm: Callable[[], ()], suf
 
 # Both CPU-bound roots must get a checkpoint slice before either gets two.
 def fair_worker[N](a: RootReservation[N, i64, AllocError], b: RootReservation[N, i64, AllocError], shared: ParallelOperations[i64, AllocError], left: N, right: N) -> bool:
-    mut home = PinnedWorker[N, i64, AllocError](0, shared, {}.unwrap(), selector(2).unwrap(), Nothing)
+    mut home = pinned_worker[N, i64, AllocError](0, shared, 2).unwrap()
     first = a.place.actor.key()
     second = b.place.actor.key()
     home.admit(a, left, 65536, 0, 64).unwrap()
@@ -279,7 +279,7 @@ pub def qualification_exit[N](sync: Callable[[], ()]) -> ():
 # Refuse the new home worker's eventfd after it has installed its local root.
 # The same worker and stage can immediately admit the next generation.
 def retry_worker[N](control: ParallelControl[N, str, AllocError], first: N, second: N, fail_wake: Callable[[], ()]) -> bool:
-    mut home = PinnedWorker[N, str, AllocError](0, control.worker_operations().unwrap(), {}.unwrap(), selector(1).unwrap(), Nothing)
+    mut home = pinned_worker[N, str, AllocError](0, control.worker_operations().unwrap(), 1).unwrap()
     failed = control.reserve().unwrap()
     old = failed.place.actor
     fail_wake()
@@ -299,3 +299,22 @@ pub def qualification_wake_failure[N](first: N, second: N, fail_wake: Callable[[
     control = parallel_control[N, str, AllocError](1, 1).unwrap()
     with spawn(retry_worker, control, first, second, fail_wake).unwrap() as worker:
         print(worker.join(), heaps_live()).unwrap()
+
+# The eventfd retains a publication between the empty check and poll.
+def directory_turn[M, E](operations: &ParallelOperations[M, E], worker: i64) -> Option[TurnTicket]:
+    while True:
+        __actor_heap(op_worker_reap, 0)
+        mut deadline = 0
+        with operations.directory.lock() as slots:
+            match slots.take(worker):
+                case Some(ticket):
+                    return Some(ticket)
+                case Nothing:
+                    if slots.placements.loads[worker] == 0 or slots.barrier.arm(worker) < 0:
+                        return Nothing
+                    deadline = slots.wait_deadline(worker)
+        status = __actor_heap(op_worker_wait, deadline)
+        with operations.directory.lock() as slots:
+            slots.barrier.sleepers[worker] = -1
+        if status < 0:
+            return Nothing

@@ -1136,6 +1136,14 @@ mod native {
     #[cfg(target_env = "gnu")]
     pub(super) use delivery::handoff;
 
+    #[cfg(target_env = "gnu")]
+    pub(crate) fn wait_selector(selector: i32, deadline: u64) -> i64 {
+        if !WORKER.with(Cell::get) {
+            return -i64::from(libc::ENOTSUP);
+        }
+        worker::poll((deadline != 0).then_some(deadline), selector)
+    }
+
     fn live(heap: i64) -> Option<usize> {
         let index = usize::try_from(heap).ok().filter(|&i| i < MAX_HEAPS)?;
         owns(index).then_some(index)
@@ -1717,7 +1725,14 @@ mod native {
     target_env = "gnu",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub(crate) use native::activation::{actor_watch, expand_event};
+pub(crate) use native::activation::{actor_watch, current_selector, expand_event};
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) use native::wait_selector;
 
 /// Called after an actor's immediate readiness probe found nothing. An
 /// unretained hook or a target without stacks must never enter a blocking poll.

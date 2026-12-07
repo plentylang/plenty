@@ -162,6 +162,14 @@ pub extern "C" fn plenty_actor_parked(heap: i64) -> i64 {
     i64::from(parked(heap))
 }
 
+/// Construction has no selector until the new home takes ownership.
+pub(crate) fn current_selector() -> Option<i32> {
+    let heap = current().checked_sub(1)?;
+    // SAFETY: record returns only an activation owned by this thread.
+    let fd = unsafe { record(heap as i64).as_ref() }?.selector;
+    (fd >= 0).then_some(fd)
+}
+
 pub(super) fn bind_home(heap: i64, selector: i32) -> bool {
     let actor = record(heap);
     // SAFETY: record returns only this worker's activation. A completed

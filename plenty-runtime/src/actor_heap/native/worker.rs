@@ -48,27 +48,41 @@ pub(super) fn signal(fd: RawFd) {
 }
 
 pub(super) fn wait(deadline: Option<u64>) -> i64 {
+    poll(deadline, -1)
+}
+
+/// Negative selector descriptors are ignored by poll during retirement.
+pub(super) fn poll(deadline: Option<u64>, selector: RawFd) -> i64 {
     let fd = match wake_fd() {
         Ok(fd) => fd,
         Err(code) => return -i64::from(code),
     };
-    let mut watch = libc::pollfd {
+    let mut watches = [fd, selector].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
-    };
+    });
     loop {
         // Recompute after EINTR or a capped wait using std.time's origin.
         let timeout = deadline.map_or(-1, |due| {
             let remaining = due.saturating_sub(crate::time::monotonic());
             i32::try_from(remaining.div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
-        // SAFETY: one live pollfd and one initialized eight-byte buffer.
-        let ready = unsafe { libc::poll(&raw mut watch, 1, timeout) };
+        // SAFETY: the owner holds both descriptors throughout the poll.
+        let ready = unsafe { libc::poll(watches.as_mut_ptr(), watches.len() as _, timeout) };
         if ready == 0 {
             return 0; // Scheduler rechecks expiration, including capped waits.
         }
         if ready > 0 {
+            if watches
+                .iter()
+                .any(|entry| entry.revents & libc::POLLNVAL != 0)
+            {
+                return -i64::from(libc::EBADF);
+            }
+            if watches[0].revents == 0 {
+                return 0; // The owner collects the selector batch between turns.
+            }
             let mut count = 0u64;
             if unsafe { libc::read(fd, (&raw mut count).cast(), 8) } == 8 {
                 return 0;

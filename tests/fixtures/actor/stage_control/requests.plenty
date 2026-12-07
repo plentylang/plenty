@@ -26,7 +26,7 @@ pub def qualification_requests[N](make: Callable[[Address, bool, i64, StageCount
                     helper.join().unwrap()
                 with control.directory.lock() as slots:
                     record = &slots.clocks.records[0]
-                    paused = paused and record.state == RequestState.Pending and record.due <= clock_now()
+                    paused = paused and record.state == ClockState.Pending and record.due <= clock_now()
             result = control.run(&deadline, &CancellationToken().unwrap())
             with control.directory.lock() as slots:
                 print(result.is_ok(), paused, control.counters.read(checks).unwrap(), slots.clocks.free, heaps_live()).unwrap()
@@ -216,7 +216,7 @@ def waiting_requester[N](lease: RootReservation[N, i64, AllocError], ops: Parall
     sync()
     sync()
     arm()
-    ticket = ops.next_turn(lease.place.worker).unwrap()
+    ticket = directory_turn(&ops, lease.place.worker).unwrap()
     mut valid = ticket.actor == lease.place.actor
     match lease.pop():
         case Some(Mail.Reply(_, Reply.TimedOut)):

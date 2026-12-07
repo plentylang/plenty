@@ -16,3 +16,9 @@ pub extern def child_drop(rollback: bool) -> () = "control_child_drop"
 pub extern def child_drops() -> i64 = "control_child_drops"
 @thread_safe
 pub extern def fail_child_admission() -> () = "control_fail_child_admission"
+@thread_safe
+pub extern def await_socket_poll() -> () = "control_await_socket_poll"
+@thread_safe
+pub extern def publish_port(port: u16) -> () = "control_publish_port"
+@thread_safe
+pub extern def published_port() -> u16 = "control_published_port"

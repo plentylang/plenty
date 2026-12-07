@@ -87,10 +87,10 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
-                    (Ty::Class(c), "send" | "spawn" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    (Ty::Class(c), "send" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
@@ -308,7 +308,7 @@ def main() -> ():
                     optimize,
                     link_args: vec![
                         object.as_os_str().into(),
-                        "-Wl,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd".into(),
+                        "-Wl,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd".into(),
                     ],
                     ..Default::default()
                 },
@@ -330,7 +330,7 @@ def main() -> ():
                     "True 2 3 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 1 0\nTrue 2 2 0 0\n",
                     "True 2 1 1 0\nTrue 2 1 1 0\nTrue 2 4 1 0\nTrue 2 1 1 0\n",
                     "True 2 2 1 0\nTrue 2 1 0 0\nTrue 2 1 0 0\n",
-                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\n"
+                    "True False 2 0 0\nTrue False 1 0 0\nTrue True 1 0 0\nTrue False 1 0 0\nTrue 0\nTrue 0\nTrue 0\nTrue 3 0\nTrue -1 0\nTrue 0\nTrue 7 0\nTrue 7 0\nTrue True True 1\nTrue 4 0\nTrue 0\n"
                 )
             );
         }

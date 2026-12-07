@@ -4,7 +4,7 @@
 # heap and mailboxes are bounded. See book/src/design/stdlib/actor.md.
 from std.atomic import Atomic, Ordering
 from std.io import StreamError, classify
-from std.ready import Interest, Readiness, Selector, WaitError, Watchable, selector
+from std.ready import Event, Interest, Readiness, Selector, WaitError, Watchable, selector
 from std.sync import CancellationToken, LockError, Mutex
 from std.time import Deadline, Duration, deadline_at, instant_at, monotonic_now
 
@@ -450,16 +450,33 @@ pub class Context[M, E]:
 
     # Delivers `Mail.Timer` once, after `delay`.
     pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            actor = self._identity
+            nanos = delay.as_nanoseconds()
+            once = 0u64
+            return __actor_operation(&mut witness, "start_timer", actor, nanos, once, tag)
         __actor_operation(&mut self._witness, "after", delay, tag)
 
     # Delivers `Mail.Timer` every `period`, starting one period from now. A
     # tick that is still undelivered when the next falls due absorbs it.
     pub def every(self: &mut Context[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            actor = self._identity
+            nanos = period.as_nanoseconds()
+            if nanos == 0u64:
+                return Err(TimerError.Range)
+            return __actor_operation(&mut witness, "start_timer", actor, nanos, nanos, tag)
         __actor_operation(&mut self._witness, "every", period, tag)
 
     # Stops one of the running actor's timers. No `Mail.Timer` for it is
     # delivered afterwards. False when it has already ended.
     pub def cancel(self: &mut Context[M, E], timer: Timer) -> bool:
+        if self._parallel:
+            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            actor = self._identity
+            return __actor_operation(&mut witness, "cancel_timer", actor, timer)
         __actor_operation(&mut self._witness, "cancel", timer)
 
     # Copies `message` into the receiver's heap and queues it as
@@ -490,12 +507,28 @@ pub class Context[M, E]:
     # `Mail.Ready(watch, readiness)`. Watching a watched handle changes its
     # interest and returns the same `Watch`. Registering allocates nothing.
     pub def watch[H: Watchable](self: &mut Context[M, E], handle: &H, interest: Interest) -> Result[Watch, WaitError]:
+        if self._parallel:
+            file = handle.descriptor()
+            number = __ready_number(file).map_error(classify).map_error(WaitError.Stream)?
+            key = watch_key(number, slot_of(self._identity.key()), generation_of(self._identity.key()))
+            bits = match interest:
+                case Interest.Read:
+                    1u8
+                case Interest.Write:
+                    2u8
+                case Interest.ReadWrite:
+                    3u8
+            drop(__ready_actor_watch(file, key, bits).map_error(classify).map_error(WaitError.Stream)?)
+            return Ok(Watch(key))
         __actor_operation(&mut self._witness, "watch", handle, interest)
 
     # Stops delivering the handle's readiness. A handle that is not watched
     # is not an error; readiness already queued is still delivered. Closing
     # a handle also stops it.
     pub def unwatch[H: Watchable](self: &mut Context[M, E], handle: &H) -> Result[(), WaitError]:
+        if self._parallel:
+            drop(__ready_actor_watch(handle.descriptor(), 0u64, 0u8).map_error(classify).map_error(WaitError.Stream)?)
+            return Ok(())
         __actor_operation(&mut self._witness, "unwatch", handle)
 
 # Serial stages keep ordinary integers. Only parallel stages allocate atomic cells.
@@ -646,9 +679,9 @@ enum Delivery:
     Request(Request)
     Answer(Request)
 
-class RemoteMail[M]:
-    kind: Delivery
-    value: M
+enum RemoteMail[M]:
+    Payload(Delivery, M)
+    Ready(Watch, Readiness)
 
 # Each published ring belongs to one physical heap incarnation. After close
 # its worker takes the whole ring back for destruction outside the stage lock.
@@ -800,31 +833,37 @@ class RunBarrier:
                 __actor_heap(op_worker_signal, *fd)
 
 @copy
-enum RequestState:
+enum ClockState:
+    Timer
+    Tick
     Unused
     Copying
     Pending
     TimedOut
     Gone
 
-class PendingRequest:
+class WorkerClock:
     generation: u32
-    state: RequestState
+    state: ClockState
     owner: TurnTicket
     receiver: TurnTicket
     home: i64
     due: u64
+    period: u64
+    tag: i64
+    noticed: bool
+    notice_next: i64
     previous: i64
     following: i64
 
-# A pending record is on its owner's home deadline list. After timeout or
-# receiver exit the same storage links into the owner's FIFO of notices.
-class RequestTable:
-    records: list[PendingRequest]
+# Requests and timers share a bounded free list. A repeating timer can be
+# on its home's deadline list and its owner's notice queue at the same time.
+class WorkerClocks:
+    records: list[WorkerClock]
     free: i64
     earliest: list[i64]
 
-    def reserve(self: &mut RequestTable, owner: TurnTicket, receiver: TurnTicket, home: i64, due: u64) -> Request:
+    def reserve(self: &mut WorkerClocks, owner: TurnTicket, receiver: TurnTicket, home: i64, due: u64) -> u64:
         index = self.free
         record = &mut self.records[index]
         self.free = record.following
@@ -832,10 +871,12 @@ class RequestTable:
         record.receiver = receiver
         record.home = home
         record.due = due
-        record.state = RequestState.Copying
-        Request(address(index, record.generation).key())
+        record.period = 0u64
+        record.noticed = False
+        record.state = ClockState.Copying
+        address(index, record.generation).key()
 
-    def schedule(self: &mut RequestTable, index: i64) -> ():
+    def schedule(self: &mut WorkerClocks, index: i64, state: ClockState) -> ():
         home = self.records[index].home
         due = self.records[index].due
         mut next = self.earliest[home]
@@ -851,9 +892,9 @@ class RequestTable:
             self.records[next].previous = index
         self.records[index].previous = prev
         self.records[index].following = next
-        self.records[index].state = RequestState.Pending
+        self.records[index].state = state
 
-    def unschedule(self: &mut RequestTable, index: i64) -> ():
+    def unschedule(self: &mut WorkerClocks, index: i64) -> ():
         prev = self.records[index].previous
         next = self.records[index].following
         if prev < 0:
@@ -864,14 +905,14 @@ class RequestTable:
         if next >= 0:
             self.records[next].previous = prev
 
-    def release(self: &mut RequestTable, index: i64) -> ():
+    def release(self: &mut WorkerClocks, index: i64) -> ():
         state = self.records[index].state
-        if state == RequestState.Pending:
+        if state == ClockState.Pending or state == ClockState.Timer:
             self.unschedule(index)
         record = &mut self.records[index]
-        record.state = RequestState.Unused
+        record.state = ClockState.Unused
         # A failed admission never exposed this generation to either actor.
-        if state != RequestState.Copying:
+        if state != ClockState.Copying:
             match next_generation(record.generation):
                 case Some(generation):
                     record.generation = generation
@@ -885,7 +926,7 @@ class RequestTable:
         if index >= len(self.records):
             return False
         record = &self.records[index]
-        record.state == RequestState.Pending and record.generation == generation_of(request.key()) and record.receiver == receiver
+        record.state == ClockState.Pending and record.generation == generation_of(request.key()) and record.receiver == receiver
 
 class ParallelDirectory[M, E]:
     placements: ActorDirectory
@@ -895,45 +936,89 @@ class ParallelDirectory[M, E]:
     barrier: RunBarrier
     homes: list[ChildEndpoint]
     rebuilds: list[Option[Rebuild[E]]]
-    clocks: RequestTable
+    clocks: WorkerClocks
 
     def signal(self, home: i64) -> ():
         fd = self.barrier.sleepers[home]
         if fd >= 0:
             drop(__actor_heap(op_worker_signal, fd))
 
-    def notice(self: &mut ParallelDirectory[M, E], index: i64, state: RequestState) -> ():
+    def notice(self: &mut ParallelDirectory[M, E], index: i64, state: ClockState) -> ():
         self.clocks.unschedule(index)
         record = &mut self.clocks.records[index]
         record.state = state
-        record.following = -1
+        record.notice_next = -1
+        record.noticed = True
         owner = slot_of(record.owner.actor.key())
         home = record.home
         match &mut self.inboxes[owner]:
             case Some(box):
                 if box.notice_tail >= 0:
-                    self.clocks.records[box.notice_tail].following = index
+                    self.clocks.records[box.notice_tail].notice_next = index
                 else:
                     box.notice_head = index
                 box.notice_tail = index
             case Nothing:
-                __trap("missing request owner")
+                __trap("missing clock owner")
         if self.wake_ready(owner):
             self.signal(home)
 
     # Called under the same lock as detaching or replacing an inbox. A copy
     # in flight still owns its provisional record and revalidates both ends.
-    def end_requests(self: &mut ParallelDirectory[M, E], key: i64) -> ():
+    def end_clocks(self: &mut ParallelDirectory[M, E], key: i64) -> ():
         if key < 0:
             return
         for index in range(len(self.clocks.records)):
             record = &self.clocks.records[index]
             state = record.state
-            if state == RequestState.Pending or state == RequestState.Gone or state == RequestState.TimedOut:
+            if state != ClockState.Unused and state != ClockState.Copying:
                 if record.owner.incarnation == key:
                     self.clocks.release(index)
-                elif state == RequestState.Pending and record.receiver.incarnation == key:
-                    self.notice(index, RequestState.Gone)
+                elif state == ClockState.Pending and record.receiver.incarnation == key:
+                    self.notice(index, ClockState.Gone)
+
+    # Only the home reads this selector, and it consumes the entire batch
+    # before dispatch can retire, replace or re-park one of its activations.
+    def event(self: &mut ParallelDirectory[M, E], home: i64, event: Event) -> ():
+        key = event.key
+        index = watch_slot(key)
+        if index >= len(self.inboxes):
+            return
+        slot = &self.placements.slots[index]
+        if slot.worker != home or not slot.published:
+            return
+        if key & io_event != 0:
+            if u64(slot.generation) == ((key ^ io_event) >> 20u64) and self.ready.links[index].state == DispatchState.Waiting:
+                self.ready.links[index].state = DispatchState.Idle
+                drop(self.ready.enqueue(home, index))
+            return
+        if (slot.generation & 4095u32) != watch_generation(key):
+            return
+        actor = address(index, slot.generation)
+        match &self.inboxes[index]:
+            case Some(box):
+                for offset in range(box.count):
+                    match &box.items[ring_at(box.head, offset, len(box.items))]:
+                        case Some(RemoteMail.Ready(watch, _)):
+                            if watch.key() == key:
+                                return
+                        case _:
+                            pass
+            case Nothing:
+                return
+        # A remote copier may have reserved the last apparently empty slot.
+        if self.begin(actor) < 0:
+            return
+        match &mut self.inboxes[index]:
+            case Some(box):
+                at = ring_at(box.head, box.count, len(box.items))
+                box.items[at] = Some(RemoteMail[M].Ready(Watch(key), event.readiness))
+                box.count = box.count.wrapping_add(1)
+            case Nothing:
+                pass
+        drop(self.wake_ready(index))
+        __actor_heap(op_delivery_unreserve, 1)
+        drop(__actor_heap(op_delivery_end, 0))
 
     def expire(self: &mut ParallelDirectory[M, E], home: i64) -> ():
         if self.clocks.earliest[home] < 0:
@@ -943,7 +1028,21 @@ class ParallelDirectory[M, E]:
             index = self.clocks.earliest[home]
             if self.clocks.records[index].due > now:
                 return
-            self.notice(index, RequestState.TimedOut)
+            record = &self.clocks.records[index]
+            if record.state == ClockState.Pending:
+                self.notice(index, ClockState.TimedOut)
+            else:
+                period = record.period
+                due = record.due
+                if record.noticed:
+                    self.clocks.unschedule(index)
+                else:
+                    self.notice(index, ClockState.Tick)
+                if period > 0u64 and now < u64.MAX:
+                    self.clocks.records[index].due = repeat_due(due, period, now)
+                    self.clocks.schedule(index, ClockState.Timer)
+                else:
+                    self.clocks.records[index].state = ClockState.Tick
 
     def wait_deadline(self, home: i64) -> i64:
         index = self.clocks.earliest[home]
@@ -1037,7 +1136,7 @@ class ParallelDirectory[M, E]:
         policy.consume(now)
         mut inbox = replacement
         inbox.supervision = Some(policy)
-        self.end_requests(self.key(request.place.actor))
+        self.end_clocks(self.key(request.place.actor))
         old = replace(self.inboxes[index], Some(inbox))
         self.ready.remove(request.place.worker, index)
         self.ready.links[index].state = DispatchState.Constructing
@@ -1310,6 +1409,50 @@ class ParallelOperations[M, E]:
         target = TurnTicket(to, key)
         self.deliver(target, target, Delivery.Message, message)
 
+    def start_timer(self, actor: Address, delay: u64, period: u64, tag: i64) -> Result[Timer, TimerError]:
+        with self.directory.lock() as slots:
+            owner = TurnTicket(actor, slots.key(actor))
+            if slots.clocks.free < 0 or owner.incarnation < 0:
+                return Err(TimerError.Capacity)
+            due = timer_due(clock_now(), delay)?
+            home = slots.placements.slots[slot_of(actor.key())].worker
+            handle = slots.clocks.reserve(owner, owner, home, due)
+            index = slot_of(handle)
+            slots.clocks.records[index].period = period
+            slots.clocks.records[index].tag = tag
+            slots.clocks.schedule(index, ClockState.Timer)
+            if slots.clocks.earliest[home] == index:
+                slots.signal(home)
+            return Ok(Timer(handle, tag))
+
+    def cancel_timer(self, actor: Address, timer: Timer) -> bool:
+        with self.directory.lock() as slots:
+            index = slot_of(timer.key())
+            if index >= len(slots.clocks.records):
+                return False
+            record = &slots.clocks.records[index]
+            if (record.state != ClockState.Timer and record.state != ClockState.Tick) or record.generation != generation_of(timer.key()) or record.owner != TurnTicket(actor, slots.key(actor)):
+                return False
+            if record.noticed:
+                following = record.notice_next
+                match &mut slots.inboxes[slot_of(actor.key())]:
+                    case Some(box):
+                        mut prev = -1
+                        mut at = box.notice_head
+                        while at != index:
+                            prev = at
+                            at = slots.clocks.records[at].notice_next
+                        if prev < 0:
+                            box.notice_head = following
+                        else:
+                            slots.clocks.records[prev].notice_next = following
+                        if box.notice_tail == index:
+                            box.notice_tail = prev
+                    case Nothing:
+                        return False
+            slots.clocks.release(index)
+            return True
+
     def request(self, actor: Address, to: Address, message: M, delay: u64) -> Result[Request, RequestError[M]]:
         mut owner = TurnTicket(actor, -1)
         mut target = TurnTicket(to, -1)
@@ -1325,7 +1468,7 @@ class ParallelOperations[M, E]:
                 return Err(RequestError[M].Full(message))
             target = TurnTicket(to, key)
             home = slots.placements.slots[slot_of(actor.key())].worker
-            handle = slots.clocks.reserve(owner, target, home, request_due(clock_now(), delay))
+            handle = Request(slots.clocks.reserve(owner, target, home, request_due(clock_now(), delay)))
         match self.deliver(owner, target, Delivery.Request(handle), message):
             case Ok(_):
                 return Ok(handle)
@@ -1374,7 +1517,7 @@ class ParallelOperations[M, E]:
                     case Some(box):
                         at = ring_at(box.head, box.count, len(box.items))
                         value = replace(copied.value, Nothing).unwrap()
-                        box.items[at] = Some(RemoteMail[M](kind, value))
+                        box.items[at] = Some(RemoteMail[M].Payload(kind, value))
                         box.count = box.count.wrapping_add(1)
                         published = True
                     case Nothing:
@@ -1383,7 +1526,7 @@ class ParallelOperations[M, E]:
                 case Delivery.Request(request):
                     record = slot_of(request.key())
                     if published:
-                        slots.clocks.schedule(record)
+                        slots.clocks.schedule(record, ClockState.Pending)
                         home = slots.clocks.records[record].home
                         if slots.clocks.earliest[home] == record:
                             slots.signal(home)
@@ -1405,25 +1548,6 @@ class ParallelOperations[M, E]:
         if live:
             return Err(Undelivered[M].Full(message))
         Err(Undelivered[M].Gone(message))
-
-    # The eventfd retains a publication between the empty check and poll.
-    def next_turn(self, worker: i64) -> Option[TurnTicket]:
-        while True:
-            __actor_heap(op_worker_reap, 0)
-            mut deadline = 0
-            with self.directory.lock() as slots:
-                match slots.take(worker):
-                    case Some(ticket):
-                        return Some(ticket)
-                    case Nothing:
-                        if slots.placements.loads[worker] == 0 or slots.barrier.arm(worker) < 0:
-                            return Nothing
-                        deadline = slots.wait_deadline(worker)
-            status = __actor_heap(op_worker_wait, deadline)
-            with self.directory.lock() as slots:
-                slots.barrier.sleepers[worker] = -1
-            if status < 0:
-                return Nothing
 
 class RootReservation[N, M, E]:
     directory: Shared[Mutex[ParallelDirectory[M, E]]]
@@ -1448,18 +1572,24 @@ class RootReservation[N, M, E]:
                     return Nothing
                 case InboxItem.Notice(index_of_notice):
                     record = &slots.clocks.records[index_of_notice]
-                    request = Request(address(index_of_notice, record.generation).key())
-                    gone = record.state == RequestState.Gone
+                    key = address(index_of_notice, record.generation).key()
+                    state = record.state
+                    tag = record.tag
+                    following = record.notice_next
+                    slots.clocks.records[index_of_notice].noticed = False
                     match &mut slots.inboxes[index]:
                         case Some(box):
                             box.prefer_notice = False
-                            box.notice_head = record.following
+                            box.notice_head = following
                             if box.notice_head < 0:
                                 box.notice_tail = -1
                         case Nothing:
                             pass
-                    slots.clocks.release(index_of_notice)
-                    return Some(Mail[M, E].Reply(request, Reply[M].Gone if gone else Reply[M].TimedOut))
+                    if state != ClockState.Timer:
+                        slots.clocks.release(index_of_notice)
+                    if state == ClockState.Timer or state == ClockState.Tick:
+                        return Some(Mail[M, E].Timer(Timer(key, tag)))
+                    return Some(Mail[M, E].Reply(Request(key), Reply[M].Gone if state == ClockState.Gone else Reply[M].TimedOut))
                 case InboxItem.Down(down):
                     exit = slots.take_exit(down)
                     match &mut slots.inboxes[index]:
@@ -1480,13 +1610,17 @@ class RootReservation[N, M, E]:
                             box.read = box.read.wrapping_add(1u64)
                             box.prefer_notice = True
                             mail = replace(box.items[at], Nothing).unwrap()
-                            match mail.kind:
-                                case Delivery.Message:
-                                    return Some(Mail[M, E].Message(mail.value))
-                                case Delivery.Request(request):
-                                    return Some(Mail[M, E].Request(request, mail.value))
-                                case Delivery.Answer(request):
-                                    return Some(Mail[M, E].Reply(request, Reply[M].Answer(mail.value)))
+                            match mail:
+                                case RemoteMail.Ready(watch, readiness):
+                                    return Some(Mail[M, E].Ready(watch, readiness))
+                                case RemoteMail.Payload(kind, value):
+                                    match kind:
+                                        case Delivery.Message:
+                                            return Some(Mail[M, E].Message(value))
+                                        case Delivery.Request(request):
+                                            return Some(Mail[M, E].Request(request, value))
+                                        case Delivery.Answer(request):
+                                            return Some(Mail[M, E].Reply(request, Reply[M].Answer(value)))
                         case Nothing:
                             pass
         Nothing
@@ -1501,7 +1635,7 @@ class RootReservation[N, M, E]:
         with self.directory.lock() as slots:
             if not slots.placements.matches(self.place):
                 return
-            slots.end_requests(slots.key(self.place.actor))
+            slots.end_clocks(slots.key(self.place.actor))
             slots.ready.remove(self.place.worker, index)
             slots.placements.slots[index].published = False
             old = replace(slots.inboxes[index], Nothing)
@@ -1532,7 +1666,7 @@ class RootReservation[N, M, E]:
                     mut inbox: Option[RemoteInbox[M]] = Nothing
                     with self.directory.lock() as slots:
                         index = slot_of(request.place.actor.key())
-                        slots.end_requests(slots.key(request.place.actor))
+                        slots.end_clocks(slots.key(request.place.actor))
                         inbox = replace(slots.inboxes[index], Nothing)
                         slots.ready.remove(request.place.worker, index)
                         slots.retire(request.place, False)
@@ -1931,6 +2065,7 @@ class PinnedWorker[N, M, E]:
     shared: ParallelOperations[M, E]
     roots: dict[u64, PinnedRoot[N, M, E]]
     selector: Selector
+    poll_token: CancellationToken
     children: Option[Shared[Mutex[ChildTransfers[N, M, E]]]]
 
     def register_children(self: &mut PinnedWorker[N, M, E], transfers: Shared[Mutex[ChildTransfers[N, M, E]]]) -> bool:
@@ -1990,7 +2125,7 @@ class PinnedWorker[N, M, E]:
                 return Err(StartError.Mailbox)
 
     def step(self: &mut PinnedWorker[N, M, E]) -> Option[(Address, PinnedOutcome)]:
-        ticket = self.shared.next_turn(self.home)?
+        ticket = self.next_ticket(False)?
         Some((ticket.actor, self.dispatch(ticket)))
 
     def dispatch(self: &mut PinnedWorker[N, M, E], ticket: TurnTicket) -> PinnedOutcome:
@@ -2026,33 +2161,91 @@ class PinnedWorker[N, M, E]:
 
     def drive_epoch(self: &mut PinnedWorker[N, M, E]) -> ():
         while True:
-            pending = __actor_heap(op_worker_reap, 0)
-            mut turn: Option[TurnTicket] = Nothing
-            mut deadline = 0
-            with self.shared.directory.lock() as slots:
-                if slots.barrier.running and slots.placements.occupied > 0:
-                    turn = slots.take(self.home)
-                    deadline = slots.wait_deadline(self.home)
-                elif pending == 0:
-                    unchecked:
-                        slots.barrier.active -= 1
-                    if slots.barrier.active == 0:
-                        slots.barrier.running = False
-                    return
-                if turn.is_none():
-                    fd = slots.barrier.arm(self.home)
-                    if fd < 0:
-                        slots.barrier.wait_failed(fd)
-                        continue
-            match turn:
+            match self.next_ticket(True):
                 case Some(ticket):
                     drop(self.dispatch(ticket))
                 case Nothing:
-                    status = __actor_heap(op_worker_wait, deadline)
                     with self.shared.directory.lock() as slots:
-                        slots.barrier.sleepers[self.home] = -1
-                        if status < 0:
-                            slots.barrier.wait_failed(status)
+                        unchecked:
+                            slots.barrier.active -= 1
+                        if slots.barrier.active == 0:
+                            slots.barrier.running = False
+                    return
+
+    def collect_events(self: &mut PinnedWorker[N, M, E]) -> Result[(), WaitError]:
+        immediate = deadline_at(&instant_at(0u64))
+        count = match self.selector.wait(&immediate, &self.poll_token):
+            case Ok(value):
+                value
+            case Err(WaitError.TimedOut):
+                return Ok(())
+            case Err(reason):
+                return Err(reason)
+        for position in range(count):
+            event = self.selector.event(position)?
+            with self.shared.directory.lock() as slots:
+                slots.event(self.home, event)
+        Ok(())
+
+    def next_ticket(self: &mut PinnedWorker[N, M, E], epoch: bool) -> Option[TurnTicket]:
+        while True:
+            pending = __actor_heap(op_worker_reap, 0)
+            mut running = True
+            with self.shared.directory.lock() as slots:
+                running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+            if running:
+                match self.collect_events():
+                    case Err(reason):
+                        if not epoch:
+                            return Nothing
+                        with self.shared.directory.lock() as slots:
+                            slots.barrier.pause(Err(reason))
+                        continue
+                    case Ok(_):
+                        pass
+            mut deadline = 0
+            with self.shared.directory.lock() as slots:
+                running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
+                if running:
+                    match slots.take(self.home):
+                        case Some(ticket):
+                            return Some(ticket)
+                        case Nothing:
+                            if not epoch and slots.placements.loads[self.home] == 0:
+                                return Nothing
+                    deadline = slots.wait_deadline(self.home)
+                elif pending == 0:
+                    return Nothing
+                fd = slots.barrier.arm(self.home)
+                if fd < 0:
+                    if not epoch:
+                        return Nothing
+                    slots.barrier.wait_failed(fd)
+                    continue
+            # While paused only the final release of a physical heap matters.
+            # A ready socket must not spin the worker or resume its actor.
+            if running:
+                result = __ready_worker_wait(self.selector.descriptor(), u64.wrapping_from(deadline))
+                with self.shared.directory.lock() as slots:
+                    slots.barrier.sleepers[self.home] = -1
+                    match result:
+                        case Err(error):
+                            if not epoch:
+                                return Nothing
+                            slots.barrier.pause(Err(WaitError.Stream(classify(error))))
+                        case Ok(_):
+                            pass
+            else:
+                status = __actor_heap(op_worker_wait, 0)
+                with self.shared.directory.lock() as slots:
+                    slots.barrier.sleepers[self.home] = -1
+                    if status < 0:
+                        slots.barrier.wait_failed(status)
+
+def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64) -> Result[PinnedWorker[N, M, E], WaitError]:
+    roots: dict[u64, PinnedRoot[N, M, E]] = dict[u64, PinnedRoot[N, M, E]]().map_error(StreamError.Allocation).map_error(WaitError.Stream)?
+    token = CancellationToken().map_error(StreamError.Allocation).map_error(WaitError.Stream)?
+    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing))
 
 # The worker keeps the receiving end of its run permits and the sending end
 # of its acknowledgements. Disconnecting either end releases its peer.
@@ -2138,9 +2331,9 @@ class ParallelControl[N, M, E]:
         counters = AtomicCounters(self.counters.scope, copy(&self.counters.cells)?)
         Ok(ParallelOperations[M, E](self.directory.share(), counters, Nothing, Nothing))
 
-def parallel_control[N, M, E](capacity: i64, workers: i64, request_capacity: i64 = 0) -> Result[ParallelControl[N, M, E], AllocError]:
+def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 = 0) -> Result[ParallelControl[N, M, E], AllocError]:
     qualify_parallel[N, M, E]()
-    if capacity < 0 or capacity > max_capacity or workers < 1 or workers > 1024 or request_capacity < 0 or request_capacity > 4294967296:
+    if capacity < 0 or capacity > max_capacity or workers < 1 or workers > 1024 or clock_capacity < 0 or clock_capacity > 4294967296:
         return Err(AllocError.CapacityOverflow)
     slots = [DirectorySlot(0u32, -1, False) for _ in range(capacity)]?
     free = unchecked:
@@ -2149,8 +2342,8 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, request_capacity: i64
     queues = WorkerQueues([ReadyQueue(-1, -1) for _ in range(workers)]?, [ReadyLink(-1, -1, DispatchState.Idle) for _ in range(capacity)]?)
     barrier = RunBarrier(False, 0, Ok(()), [-1 for _ in range(workers)]?)
     empty = TurnTicket(address(0, 0u32), -1)
-    records = [PendingRequest(0u32, RequestState.Unused, empty, empty, -1, 0u64, -1, i.wrapping_sub(1)) for i in range(request_capacity)]?
-    clocks = RequestTable(records, request_capacity.wrapping_sub(1), [-1 for _ in range(workers)]?)
+    records = [WorkerClock(0u32, ClockState.Unused, empty, empty, -1, 0u64, 0u64, 0, False, -1, -1, i.wrapping_sub(1)) for i in range(clock_capacity)]?
+    clocks = WorkerClocks(records, clock_capacity.wrapping_sub(1), [-1 for _ in range(workers)]?)
     shared = Shared(Mutex(ParallelDirectory[M, E](directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
     ports = [run_port()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?

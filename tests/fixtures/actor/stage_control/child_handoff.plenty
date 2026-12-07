@@ -3,7 +3,7 @@
 # only mailbox slot before its parent is allowed to enter the synchronous hook.
 def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: RootReservation[N, i64, list[i64]], shared: ParallelOperations[i64, list[i64]], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], node: N, mode: i64, sync: Callable[[], ()]) -> bool:
     key = lease.place.actor.key()
-    mut parent = PinnedWorker[N, i64, list[i64]](0, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    mut parent = pinned_worker[N, i64, list[i64]](0, shared, 1).unwrap()
     parent.admit(lease, node, 65536, 1, 2 if mode == 0 else 65536).unwrap()
     (_, turn) = parent.step().unwrap()
     mut incarnation = -1
@@ -55,7 +55,7 @@ def construction_parent[N](lease: RootReservation[N, i64, list[i64]], child: Roo
     correct and completed and pinned
 
 def construction_home[N](shared: ParallelOperations[i64, list[i64]], transfers: Shared[Mutex[ChildTransfers[N, i64, list[i64]]]], address: Address, mode: i64, sync: Callable[[], ()], arm: Callable[[], ()]) -> bool:
-    mut home = PinnedWorker[N, i64, list[i64]](1, shared, {}.unwrap(), selector(1).unwrap(), Nothing)
+    mut home = pinned_worker[N, i64, list[i64]](1, shared, 1).unwrap()
     registered = home.register_children(transfers)
     sync()
     sync()

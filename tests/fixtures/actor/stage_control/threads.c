@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -56,6 +57,29 @@ void control_arm_slice(void) {
 static _Thread_local int fail_wait;
 void control_fail_wait(void) {
     fail_wait = 1;
+}
+
+void control_await_socket_poll(void) {
+    armed = 3;
+}
+
+extern int __real_poll(struct pollfd *, nfds_t, int);
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    if (armed == 1 && count == 2 && fds[1].fd >= 0) {
+        armed = 0;
+        control_overlap();
+        control_overlap();
+    }
+    if (armed == 3 && count == 2 && fds[1].fd >= 0) {
+        armed = 0;
+        control_overlap();
+    }
+    if (fail_wait && count == 2 && fds[1].fd >= 0) {
+        fail_wait = 0;
+        errno = EIO;
+        return -1;
+    }
+    return __real_poll(fds, count, timeout);
 }
 
 extern int64_t __real_plenty_actor_heap(int64_t, int64_t);
@@ -124,3 +148,7 @@ void control_child_drop(uint8_t rollback) {
 int64_t control_child_drops(void) {
     return atomic_exchange(&child_drops, 0);
 }
+
+static _Atomic uint16_t port;
+void control_publish_port(uint16_t value) { atomic_store(&port, value); }
+uint16_t control_published_port(void) { return atomic_load(&port); }

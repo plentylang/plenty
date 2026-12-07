@@ -40,6 +40,7 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
         Time(TimeOp::Sleep) => "__time_sleep",
         Time(TimeOp::WallSeconds | TimeOp::WallNanoseconds | TimeOp::Monotonic) => return None,
         Net(NetOp::ReadyWait) => return None,
+        Net(NetOp::WorkerWait) => "__ready_worker_wait",
         Net(NetOp::Select) => "__ready_select",
         // DNS runs on a separate resolver thread. The receiver is used with
         // a readiness watch and the same one-attempt read as TCP.
@@ -54,6 +55,7 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
             | NetOp::ReceiveFrom
             | NetOp::Resolve
             | NetOp::SelectorOpen
+            | NetOp::ActorWatch
             | NetOp::SelectorWatch
             | NetOp::ReadyNumber
             | NetOp::ErrorClass

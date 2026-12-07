@@ -250,6 +250,39 @@ mod native {
                     let out = (*(a as *mut Storage)).as_mut_slice();
                     select(out, selector, c as u64, d)
                 }
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                427 => {
+                    let selector =
+                        crate::actor_heap::current_selector().ok_or(Kind::Unsupported)?;
+                    let target = file(a)?;
+                    crate::actor_heap::actor_watch(
+                        selector,
+                        &(*(a as *const crate::files::File)).actor_watch_owner,
+                        c as u8,
+                        |fd, bits| control(fd, target, b as u64, bits),
+                    )
+                    .ok_or(Kind::Unsupported)?
+                }
+                #[cfg(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                428 => {
+                    let status = crate::actor_heap::wait_selector(file(a)?, b as u64);
+                    if status < 0 {
+                        Err(std::io::Error::from_raw_os_error(-status as i32).into())
+                    } else {
+                        Ok(0)
+                    }
+                }
+                #[cfg(not(all(
+                    target_env = "gnu",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
+                427 | 428 => Err(Kind::Unsupported.into()),
                 423 => Ok(file(a)? as u128),
                 _ => crate::fail("invalid readiness operation"),
             }
