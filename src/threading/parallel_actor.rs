@@ -578,9 +578,12 @@ def main() -> ():
             fs::read_to_string(repo.join("stdlib/std/actor/http/server.plenty")).unwrap();
         // This fixture runs a copy of the HTTP source outside the built-in
         // module. Use its test-only bridge to the same reserved wake.
-        source = source.replace(
-            "std.actor.http_retry(",
-            "std.actor.qualification_http_retry(",
+        let private_call = "std.actor.http_retry(context, resume)";
+        assert_eq!(source.matches(private_call).count(), 1);
+        source = source.replacen(
+            private_call,
+            "std.actor.qualification_http_retry(context, resume)",
+            1,
         );
         source.push_str(&fs::read_to_string(fixture.join("probe.plenty")).unwrap());
         fs::write(dir.path().join("main.plenty"), source).unwrap();
