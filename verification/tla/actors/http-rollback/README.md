@@ -80,22 +80,20 @@ is a scalar enum arm, so this check does not imply Resume allocates.
 | [Replay](Replay.cfg) | A stale due callback blindly issues a second send after an ordinary turn already sent it. `ExactlyOnce` fails. |
 | [GhostMail](GhostMail.cfg) | An aborted allocating payload appears as ordinary mail. `CopyOwnership` fails. |
 
-## Exposure and implementation gate
+## Runtime mapping
 
-The public generic event-serving functions use a serial stage, where one
-actor cannot interleave with another actor's synchronous payload copy. The
-parallel plain whole-request path uses `Notice[i64]`. Its scalar HTTP control
-arms do not carry an allocating application value. Real cross-worker partial
-copy rollback is exercised by the [actor delivery regressions](../../../../book/src/proposals/multicore-actors/evidence.md#cross-worker-mailbox-delivery).
-This model establishes a design gap for parallel HTTP event handlers that
-allow allocating application mail. It does not reproduce a defect in the
-public event server or the scalar parallel plain path.
+The [HTTP rollback regression](../../../../book/src/proposals/multicore-actors/evidence.md#http-control-retry-after-allocating-mail-rolls-back)
+uses a seventeenth physical mailbox cell as the dedicated record owned by an HTTP actor incarnation.
+Unlike a separate expiring timer, this continuation becomes eligible when the
+arming actor finishes its turn. This folds `BackupDue` into the end-of-turn
+readiness check. `RootReservation.pop` consumes the reserved message before callback
+dispatch. Every eligible normal item takes priority and can progress the same
+obligation first. A stale continuation then runs the usual HTTP control checks.
 
-Before admitting such parallel handlers, exercise the selected retry mechanism
-with real partial copies, an exhausted timer pool and an outstanding credit
-in each direction. With a 16-slot inbox, the reservation-only schedule needs
-all 16 slots occupied by reservations and no independently eligible ordinary
-mail or timers. Include mixed publication/abort, repeated rearm, stale
-delivery after completion, cancellation, forced shutdown, incarnation reuse,
-and an idle worker receiving a due record. Admission must account for the
-record before exposing the actor and teardown must release it on its home.
+The regression uses the full sixteen-slot inbox with every slot held by an
+in-flight allocating copy, including a run with independent rollback of all
+sixteen reservations in both directions. It also mixes successful publication
+with rollback and cancels and shuts down with a record pending. The controller
+reuses that address slot for a new actor and verifies that the old record is
+gone. Run `cargo test --locked --lib parallel_actor_http_retry_after_copy_rollback`
+on GNU/Linux with loopback access.

@@ -12,6 +12,7 @@ pub class UnusedHandler:
 pub class Observed:
     node: Node[i64, UnusedHandler]
     turns: i64
+    mixed: bool
 
     pub def started(self: &mut Observed, ctx: &mut Context[Notice[Rows], ServerError]) -> Result[(), ServerError]:
         # Start directly in the post-response control state. Ordinary timers
@@ -49,7 +50,9 @@ pub class Observed:
                             hooks.check(False, "duplicate completion")
                         hooks.fill(2)
                     case Mail.Message(Notice.Resume):
-                        pass
+                        hooks.check(self.turns == 2 or (self.mixed and self.turns == 4) or (not self.mixed and self.turns == 3), "unexpected acceptor retry")
+                    case Mail.Message(Notice.Message(rows)):
+                        hooks.check(self.mixed and self.turns == 3 and rows[0][0] == 2, "unexpected committed mail")
                     case _:
                         hooks.check(False, "unexpected admission mail")
         self.node.receive(mail, ctx)?
@@ -70,21 +73,29 @@ pub class Observed:
                 else:
                     match &acceptor.acknowledgements:
                         case Some(pending):
-                            hooks.check(not acceptor.resuming and len(pending) == 0, "credit still outstanding")
+                            hooks.check(len(pending) == 0, "credit still outstanding")
+                            hooks.check(acceptor.resuming == (self.mixed and self.turns == 3), "stale wake cleared at wrong time")
                         case Nothing:
                             hooks.check(False, "missing credit list")
-                    ctx.stop()
+                    if not acceptor.resuming:
+                        ctx.stop()
         Ok(())
 
-def producer(endpoint: std.actor.HttpQualificationSender[Notice[Rows], ServerError], actor: Address, group: i64, depth: i64) -> ():
+def producer(endpoint: std.actor.HttpQualificationSender[Notice[Rows], ServerError], actor: Address, group: i64, depth: i64, commit_one: bool) -> ():
     if depth > 0:
         tail = depth.wrapping_sub(1)
-        with spawn(producer, endpoint.share(), actor, group, tail).unwrap() as sibling:
-            producer(endpoint, actor, group, tail)
+        with spawn(producer, endpoint.share(), actor, group, tail, False).unwrap() as sibling:
+            producer(endpoint, actor, group, tail, commit_one)
             drop(sibling.join())
         return
     # The outer list and small first row fit. The second row exceeds the
     # 1 MiB receiver limit, forcing rollback of the copied prefix.
+    if commit_one:
+        rows = [[group].unwrap()].unwrap()
+        hooks.arm(group)
+        endpoint.send(actor, Notice[Rows].Message(rows)).unwrap()
+        hooks.finished(group)
+        return
     rows = [[group].unwrap(), [i for i in range(150000)].unwrap()].unwrap()
     hooks.arm(group)
     match endpoint.send(actor, Notice[Rows].Message(rows)):
@@ -95,22 +106,74 @@ def producer(endpoint: std.actor.HttpQualificationSender[Notice[Rows], ServerErr
             hooks.check(False, "expected copy rollback")
     hooks.finished(group)
 
-def main() -> ():
+def exercise(mixed: bool) -> ():
     hooks.begin()
     mut actors = std.actor.http_qualification_stage[Observed, Notice[Rows], ServerError](2, 2, 0).unwrap()
     counters = admission_counters(&mut actors).unwrap()
     listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
     parent = acceptor_node[i64, UnusedHandler](listener, 0, Nothing, &config(), counters).unwrap()
-    root = actors.start(Observed(parent, 0), 1000000).unwrap()
+    root = actors.start(Observed(parent, 0, mixed), 1000000).unwrap()
     client = Client[i64, UnusedHandler](Nothing, 0, config(), Nothing, root, Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, True, False, True, Nothing, Nothing, False)
-    child = actors.start(Observed(Node[i64, UnusedHandler](State[i64, UnusedHandler].Serving(client)), 0), 1000000).unwrap()
+    child = actors.start(Observed(Node[i64, UnusedHandler](State[i64, UnusedHandler].Serving(client)), 0, mixed), 1000000).unwrap()
     actors.send(child, Notice[Rows].Resume).unwrap()
     send = std.actor.http_qualification_sender(&actors)
-    with spawn(producer, send.share(), root, 0, 4).unwrap() as parent_fill, spawn(producer, send.share(), child, 1, 4).unwrap() as child_fill, spawn(producer, send, root, 2, 4).unwrap() as second_fill:
+    with spawn(producer, send.share(), root, 0, 4, False).unwrap() as parent_fill, spawn(producer, send.share(), child, 1, 4, False).unwrap() as child_fill, spawn(producer, send, root, 2, 4, mixed).unwrap() as second_fill:
         until = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
         actors.run(&until, &CancellationToken().unwrap()).unwrap()
         drop(parent_fill.join())
         drop(child_fill.join())
         drop(second_fill.join())
     actors.shutdown().unwrap()
-    print(actors.counter_value(counters.requests).unwrap(), std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
+    hooks.check(actors.counter_value(counters.requests).unwrap() == 1u64, "completion counted more than once")
+    hooks.check(std.actor.heaps_live() == 0 and std.actor.heap_bytes_used() == 0, "rollback leaked an actor heap")
+
+# Shutdown an incarnation after arming a backup in its first slice. Starting
+# a replacement in the same slot must leave it idle until ordinary mail.
+pub class Pending:
+    arm: bool
+    pub def started(self: &mut Pending, ctx: &mut Context[i64, ServerError]) -> Result[(), ServerError]:
+        if self.arm:
+            hooks.check(std.actor.qualification_http_retry(ctx, 99), "failed to reserve teardown wake")
+        Ok(())
+
+    pub def receive(self: &mut Pending, mail: Mail[i64, ServerError], ctx: &mut Context[i64, ServerError]) -> Result[(), ServerError]:
+        match mail:
+            case Mail.Message(3):
+                ctx.stop()
+            case _:
+                hooks.check(False, "replacement received retired retry")
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, ServerError]) -> Result[Option[Pending], ServerError]:
+        Ok(Nothing)
+
+def teardown() -> ():
+    mut actors = std.actor.http_qualification_stage[Pending, i64, ServerError](1, 1, 0).unwrap()
+    old = actors.start(Pending(True), 1000000).unwrap()
+    stopped = CancellationToken().unwrap()
+    stopped.cancel()
+    until = deadline_after(&monotonic_now(), &seconds(5u32)).unwrap()
+    match actors.run(&until, &stopped):
+        case Err(WaitError.Cancelled):
+            pass
+        case _:
+            hooks.check(False, "pending retry crossed cancelled run")
+    actors.shutdown().unwrap()
+    fresh = actors.start(Pending(False), 1000000).unwrap()
+    std.actor.qualification_check_http_slot(old, fresh)
+    # The fresh stage has no external work: a stale side slot would run now.
+    brief = deadline_after(&monotonic_now(), &milliseconds(10u32)).unwrap()
+    match actors.run(&brief, &CancellationToken().unwrap()):
+        case Err(WaitError.TimedOut):
+            pass
+        case _:
+            hooks.check(False, "replacement did not stay idle")
+    actors.send(fresh, 3).unwrap()
+    actors.run(&until, &CancellationToken().unwrap()).unwrap()
+    actors.shutdown().unwrap()
+
+def main() -> ():
+    exercise(False)
+    exercise(True)
+    teardown()
+    print(1, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
