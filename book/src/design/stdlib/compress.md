@@ -239,7 +239,7 @@ installed compiler needs neither the sources nor a Rust toolchain:
 
 | Crate | Version | Licence | Maintainer |
 |---|---|---|---|
-| `zlib-rs` | 0.6.8 | Zlib | Trifecta Tech Foundation, as part of `zlib-rs` / `libz-rs-sys` |
+| `zlib-rs` | 0.6.9 | Zlib | Trifecta Tech Foundation, as part of `zlib-rs` / `libz-rs-sys` |
 
 `zlib-rs` has no dependencies. It is a Rust port of zlib with zlib-ng's
 optimisations, and reports allocation failure as an error rather than
@@ -276,4 +276,4 @@ through their own runtime entry symbols, so a program that does not use
 
 ## Acknowledgements
 
-- Wraps [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.8, vendored in the runtime (Zlib).
+- Wraps [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.9, vendored in the runtime (Zlib).

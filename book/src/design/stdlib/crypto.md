@@ -194,7 +194,7 @@ installed compiler needs neither the sources nor a Rust toolchain:
 
 | Crate | Version | Licence |
 |---|---|---|
-| `sha2` | 0.11.1 | MIT or Apache-2.0 |
+| `sha2` | 0.11.3 | MIT or Apache-2.0 |
 | `sha1` | 0.11.0 | MIT or Apache-2.0 |
 | `hmac` | 0.13.0 | MIT or Apache-2.0 |
 | `subtle` | 2.6.1 | BSD-3-Clause |
@@ -234,9 +234,9 @@ finished-state errors keep their existing contracts.
 
 ## Acknowledgements
 
-- Wraps the BLAKE3 team's [`blake3`](https://github.com/BLAKE3-team/BLAKE3) 1.8.7 (CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception), with [dependency credits](crypto-blake3.md#acknowledgements).
+- Wraps the BLAKE3 team's [`blake3`](https://github.com/BLAKE3-team/BLAKE3) 1.8.9 (CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception), with [dependency credits](crypto-blake3.md#acknowledgements).
 
-- Wraps RustCrypto [`sha2`](https://github.com/RustCrypto/hashes) 0.11.1 for SHA-2 hashes (MIT OR Apache-2.0), vendored in the runtime.
+- Wraps RustCrypto [`sha2`](https://github.com/RustCrypto/hashes) 0.11.3 for SHA-2 hashes (MIT OR Apache-2.0), vendored in the runtime.
 
 - Wraps RustCrypto [`sha1`](https://github.com/RustCrypto/hashes) 0.11.0 for SHA-1 hashes (MIT OR Apache-2.0), vendored in the runtime.
 
