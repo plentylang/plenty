@@ -172,8 +172,48 @@ def teardown() -> ():
     actors.run(&until, &CancellationToken().unwrap()).unwrap()
     actors.shutdown().unwrap()
 
+# The seventeenth physical cell holds a retry while the sixteen ordinary
+# entries wrap around it. Stop consumes the ordinary credit just released
+# by the first message and follows all fifteen older messages.
+pub class WrappedStop:
+    next_message: i64
+    stops: StageCounter
+
+    pub def started(self: &mut WrappedStop, ctx: &mut Context[i64, ServerError]) -> Result[(), ServerError]:
+        hooks.check(std.actor.qualification_http_retry(ctx, 99), "could not arm retry")
+        Ok(())
+
+    pub def receive(self: &mut WrappedStop, mail: Mail[i64, ServerError], ctx: &mut Context[i64, ServerError]) -> Result[(), ServerError]:
+        match mail:
+            case Mail.Message(value):
+                hooks.check(value == self.next_message and value < 16, "ordinary ring lost its order")
+                if value == 0:
+                    hooks.check(ctx.stop_actor(ctx.address()), "could not append wrapped Stop")
+                self.next_message = self.next_message.wrapping_add(1)
+            case Mail.Stop:
+                hooks.check(self.next_message == 16, "Stop bypassed older ordinary mail")
+                hooks.check(ctx.increment(self.stops), "could not count Stop")
+            case _:
+                hooks.check(False, "unexpected mailbox entry")
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, ServerError]) -> Result[Option[WrappedStop], ServerError]:
+        Ok(Nothing)
+
+def wrapped_stop() -> ():
+    mut actors = std.actor.http_qualification_stage[WrappedStop, i64, ServerError](1, 1, 0).unwrap()
+    stops = actors.add_counter().unwrap()
+    root = actors.start(WrappedStop(0, stops), 1000000).unwrap()
+    for value in range(16):
+        actors.send(root, value).unwrap()
+    until = deadline_after(&monotonic_now(), &seconds(5u32)).unwrap()
+    actors.run(&until, &CancellationToken().unwrap()).unwrap()
+    hooks.check(actors.counter_value(stops).unwrap() == 1u64, "wrapped Stop went missing")
+    actors.shutdown().unwrap()
+
 def main() -> ():
     exercise(False)
     exercise(True)
     teardown()
+    wrapped_stop()
     print(1, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
