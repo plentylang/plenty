@@ -1,0 +1,50 @@
+# TLA+ models for Plenty
+
+Use this suite when changing concurrency protocols whose correctness depends on
+event order. Each model lives with its finite TLC configurations and a guide
+mapping its actions to the code that must implement them.
+
+| Model | Protocol and bounds |
+|---|---|
+| [Actor worker wake](actors/worker-wake/README.md) | Two pinned workers, one parked writer, one local peer, one remote sender and repeated pauses. |
+
+## Run the checks
+
+Install Java on your path (tested with OpenJDK 25) and Python 3. Obtain the
+official TLA+ Tools 1.7.4 jar once. For example, from the repository root:
+
+```sh
+curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools-1.7.4.jar
+python3 verification/tla/check.py --jar /tmp/tla2tools-1.7.4.jar
+```
+
+The runner verifies the jar's SHA-256 before starting TLC 2.19, then runs the
+registered cases offline. Each invocation gets its own temporary directory for
+TLC's extracted modules and state graph. TLC 2.19 needs permission to open a
+Java RMI socket even for a single local checker worker. The default checker
+runs breadth-first with one worker, a fixed fingerprint polynomial and seed,
+and a 512 MiB Java heap. To run one model, append its directory name, such as
+`actors/worker-wake`. Redirect stdout to retain the complete results and
+counterexample states.
+
+The command succeeds when each positive configuration finishes exploration
+and each negative control produces its expected temporal counterexample.
+It exits with an error on an unexpected pass, an invariant violation in a
+liveness control, a parse error or a tool failure.
+
+## Add a model
+
+1. Give the protocol its own directory, TLA+ module and TLC configurations.
+   Bound the participants, pending events and resources explicitly. Keep
+   interleavings at the lock, publication and native wait boundaries visible.
+2. Describe the implementation mapping, safety properties, fairness assumptions
+   and omissions in the model's README. Name the runtime test that exercises the
+   corresponding implementation, or identify the evidence still needed.
+3. Include a positive configuration and a small change that should break a
+   specific property. Register the module and cases in `MODELS` in
+   [check.py](check.py). The runner's temporal negative controls put their single
+   named `PROPERTY` on the last line of the configuration. TLC 2.19 reports
+   temporal failures collectively, so one property identifies the failed claim.
+4. Run the suite and record the bounds, distinct-state count and interpretation
+   of the counterexample. Update the source mapping when the implementation's
+   ordering changes. Counts are evidence for a particular model revision.

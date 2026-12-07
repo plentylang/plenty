@@ -1,0 +1,81 @@
+"""Run the repository's bounded TLA+ qualification cases with pinned TLC."""
+
+import argparse
+import hashlib
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+# Official tla2tools.jar release asset, v1.7.4. See README.md for acquisition.
+JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+# Directory, module, and configs. A named temporal property is a negative
+# control: the correct result is TLC's counterexample for that property.
+MODELS = {
+    "actors/worker-wake": ("WorkerWake", {"WorkerWake": None, "LostWake": "StrandedPeerServed"}),
+}
+
+
+def check(jar, model):
+    module, configs = MODELS[model]
+    for config, violation in configs.items():
+        print(f"Checking {model}/{config}.cfg", flush=True)
+        # TLC 2.19 reports temporal violations collectively. A negative config
+        # ends with its single PROPERTY so another failure cannot pass the check.
+        if violation:
+            config_text = (ROOT / model / f"{config}.cfg").read_text()
+            lines = [line.strip() for line in config_text.splitlines() if line.strip()]
+            properties = [line for line in lines if line.split()[0] in {"PROPERTY", "PROPERTIES"}]
+            if properties != [f"PROPERTY {violation}"] or lines[-1] != properties[0]:
+                sys.exit(f"{config}: place the sole PROPERTY {violation} on the last line")
+        with tempfile.TemporaryDirectory(prefix="plenty-tlc-") as metadata:
+            command = [
+                "java", f"-Djava.io.tmpdir={metadata}", "-Xmx512m", "-XX:+UseParallelGC",
+                "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "1",
+                "-metadir", metadata, "-config", f"{config}.cfg", f"{module}.tla",
+            ]
+            result = subprocess.run(
+                command, cwd=ROOT / model, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+        print(result.stdout, end="")
+        if violation is None:
+            ok = result.returncode == 0 and "Model checking completed. No error" in result.stdout
+        else:
+            ok = (
+                result.returncode == 13  # TLC liveness violation
+                and "Temporal properties were violated." in result.stdout
+                and "The following behavior constitutes a counter-example:" in result.stdout
+            )
+        if not ok:
+            expected = f"a counterexample to {violation}" if violation else "a complete clean check"
+            sys.exit(f"{config}: expected {expected}, TLC exited {result.returncode}")
+        if violation:
+            print(f"{config}: reproduced the expected {violation} counterexample")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", required=True, type=Path, help="official 1.7.4 tla2tools.jar")
+    parser.add_argument(
+        "models", nargs="*", metavar="MODEL",
+        help=f"defaults to all registered models: {', '.join(MODELS)}",
+    )
+    args = parser.parse_args()
+    for model in args.models:
+        if model not in MODELS:
+            parser.error(f"unknown model {model!r}; choose from {', '.join(MODELS)}")
+    jar = args.jar.resolve()
+    try:
+        if hashlib.sha256(jar.read_bytes()).hexdigest() != JAR_SHA256:
+            parser.exit(1, f"{jar}: SHA-256 differs from the pinned TLA+ Tools 1.7.4 release\n")
+        for model in args.models or MODELS:
+            check(jar, model)
+    except OSError as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

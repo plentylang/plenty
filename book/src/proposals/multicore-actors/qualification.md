@@ -24,6 +24,18 @@ Keep blocking file/library work under the separate [blocking-work proposal](../a
 
 Use test-only barriers and scheduling hooks in the runtime. No production handler should acquire a user lock to participate in the harness. Run operations in both orders at each forced race. Model-check the small reserve/publish/retire and worker sleep/wake state machines independently of the stack-switching code; then exercise the actual generated Plenty program and native runtime.
 
+The executable TLA+ worker-wake model in `verification/tla/actors/worker-wake`
+places a parked writer and an idle peer on one home and a sender on the other.
+TLC exhausted 835 distinct states with durable wakes. It checked exclusive
+dispatch, stable pause acknowledgements and eventual service under weak worker
+fairness when the stage stays running. Turning the mail wake into a pulse
+produced a counterexample: publication happens after the home arms its wait
+and before it enters poll, stranding the peer's queued mail. Run both cases
+with `python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR`. The suite
+setup and tool pin are in `verification/tla/README.md`. These results cover the
+bounded protocol; the [worker regressions](evidence.md#worker-socket-readiness-and-timers)
+exercise selector and stack behavior.
+
 | Scenario | Required observation |
 |---|---|
 | Two CPU-bound actors, two available CPUs | Both enter live callbacks on different OS threads before either may finish. A nonblocking test probe records overlap, distinct thread IDs, and stable identity across repeated checkpoint and socket resumes. A watchdog fails an accidentally serial implementation. Concurrent-entry count for any single actor is at most one. |
