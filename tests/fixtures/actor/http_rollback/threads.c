@@ -19,7 +19,11 @@ void rollback_check(bool ok, const char *label, int64_t size) {
     }
 }
 
-void rollback_begin(void) { alarm(40); }
+void rollback_begin(void) {
+    alarm(40);
+    for (int i = 0; i < groups; ++i)
+        started[i] = holding[i] = released[i] = ended[i] = 0;
+}
 
 void rollback_arm(int64_t group) {
     pthread_mutex_lock(&lock);

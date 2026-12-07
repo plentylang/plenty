@@ -32,8 +32,8 @@ pub def qualification_check_http_slot(retired: Address, replacement: Address) ->
     if slot_of(retired.key()) != slot_of(replacement.key()) or generation_of(retired.key()) == generation_of(replacement.key()):
         __trap("expected a replacement in the retired admission slot")
 
-pub def qualification_http_retry[M, E](context: &mut Context[M, E], make: Callable[[], M]) -> bool:
-    http_retry(context, make)
+pub def qualification_http_retry[M, E](context: &mut Context[M, E], resume: M) -> bool:
+    http_retry(context, resume)
 
 # Owned producer endpoint for holding real independent copies at the
 # publication boundary while the HTTP stage runs.

@@ -154,6 +154,42 @@ For the return credit, the connection fills its own mailbox before admission can
 
 Run `cargo test --locked --workspace --all-features --lib parallel_actor_http_completion_credit_contention` on GNU/Linux with loopback access. The hooks run only in the fixture, around the original HTTP node callbacks. The [completion model](qualification.md#http-completion-and-drain-model) records its retry and progress assumptions separately.
 
+### HTTP control retry after allocating mail rolls back
+
+A pinned connection that cannot put its own `Resume` into the ordinary inbox can
+retain the scalar message in a reserved cell of its physical inbox. The acceptor uses the same
+fallback for a refused return credit. Admission allocates sixteen ordinary cells and one private
+cell for the refused `Notice.Resume`. Repeated arming coalesces. The owner arms while
+executing a callback. At the end of the turn, the scheduler sees the pending
+record before the worker can sleep. Published ordinary mail and eligible
+internal notices have priority. The owner removes the message under the directory
+mutex before dispatching the
+same HTTP callback used by an ordinary `Resume`. Retirement drops the record
+with the inbox. The [TLA+ comparison](qualification.md#allocating-application-mail-and-retry-after-rollback)
+explains why waiting for the last reservation to disappear is insufficient.
+
+The `http_rollback` fixture starts the production connection and acceptor
+callbacks with a completed response outstanding, two pinned homes and zero
+shared clocks. Sixteen sender threads reserve the connection's entire inbox,
+and sixteen reserve the acceptor's. Each sender copies a nested list whose
+second row is larger than the receiver's 1 MiB heap. The fixture pauses the
+senders after the copy attempt and before unreserving. With no ordinary mail
+available, the connection and then the acceptor must each consume and rearm
+their backup while both the destination and their own inbox are full. Releasing
+the reservations returns the original messages to their senders. Admission
+counts one response and the connection receives its credit.
+
+Another run lets one of the acceptor's sixteen reservations publish a small
+application message. This earlier ordinary turn returns the credit. Its
+already-armed retry then runs and finds no obligation. A lifecycle case cancels
+a run with a pending record, shuts down, reuses the address slot and verifies
+the new generation stays idle until ordinary mail arrives. All cases release
+their actor heaps. Run
+`cargo test --locked --lib parallel_actor_http_retry_after_copy_rollback`
+on GNU/Linux with loopback access. The fixture enters the HTTP callbacks
+directly at completion. The [socket pressure fixture](#http-completion-credit-under-mailbox-contention)
+covers the surrounding HTTP exchange.
+
 ## Reusable shutdown on pinned workers
 
 The private controller closes admission on every home before it sends a shutdown command. In-flight copies recheck their destination and return the original message if shutdown has started. Each owner discards deferred construction, mail, clocks and child records. An idle node's destructor runs on its worker under trap containment. A parked activation is abandoned with its heap, including its private socket registration. Workers acknowledge only after the last copy pin releases their retired heaps. They keep their selectors, control channels and child endpoints for another run.

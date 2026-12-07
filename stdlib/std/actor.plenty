@@ -703,9 +703,16 @@ class RemoteInbox[M]:
     notice_head: i64
     notice_tail: i64
     prefer_notice: bool
-    # Coalesced HTTP continuation for this physical incarnation. It survives
-    # a full ring whose reservations might all disappear on copy rollback.
-    http_retry: Option[Callable[[], M]]
+    # The first capacity cells form the ordinary ring. HTTP stages reserve
+    # one additional physical cell at items[capacity] for a scalar Resume.
+    capacity: i64
+
+    def fallback(self) -> InboxItem:
+        if self.notice_head >= 0:
+            return InboxItem.Notice(self.notice_head)
+        if self.capacity < len(self.items) and self.items[self.capacity].is_some():
+            return InboxItem.HttpRetry
+        InboxItem.Empty
 
 @copy
 class Supervision:
@@ -970,6 +977,7 @@ class WorkerClocks:
         record.state == ClockState.Pending and record.generation == generation_of(request.key()) and record.receiver == receiver
 
 class ParallelDirectory[M, E]:
+    http_retry_slot: bool
     closing: bool
     placements: ActorDirectory
     inboxes: list[Option[RemoteInbox[M]]]
@@ -1045,7 +1053,7 @@ class ParallelDirectory[M, E]:
         match &self.inboxes[index]:
             case Some(box):
                 for offset in range(box.count):
-                    match &box.items[ring_at(box.head, offset, len(box.items))]:
+                    match &box.items[ring_at(box.head, offset, box.capacity)]:
                         case Some(RemoteMail.Ready(watch, _)):
                             if watch.key() == key:
                                 return
@@ -1058,7 +1066,7 @@ class ParallelDirectory[M, E]:
             return
         match &mut self.inboxes[index]:
             case Some(box):
-                at = ring_at(box.head, box.count, len(box.items))
+                at = ring_at(box.head, box.count, box.capacity)
                 box.items[at] = Some(RemoteMail[M].Ready(Watch(key), event.readiness))
                 box.count = box.count.wrapping_add(1)
             case Nothing:
@@ -1107,7 +1115,9 @@ class ParallelDirectory[M, E]:
         if key < 0:
             self.placements.slots[index].published = False
             return False
-        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, Nothing))
+        # HttpWorkers provisions a seventeenth physical cell for each inbox.
+        capacity = len(items).wrapping_sub(1) if self.http_retry_slot else len(items)
+        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -1117,7 +1127,6 @@ class ParallelDirectory[M, E]:
     # Fences are at most one bounded ring ahead of its reader. The head
     # cannot be passed, so equality remains exact across u64 wraparound.
     def next_item(self, box: &RemoteInbox[M]) -> InboxItem:
-        fallback = InboxItem.HttpRetry if box.http_retry.is_some() else InboxItem.Empty
         if box.notice_head >= 0 and box.prefer_notice:
             return InboxItem.Notice(box.notice_head)
         if box.down_head >= 0:
@@ -1126,12 +1135,12 @@ class ParallelDirectory[M, E]:
                     if exit.fence == box.read:
                         if exit.reason.is_some():
                             return InboxItem.Down(box.down_head)
-                        return InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else fallback
+                        return box.fallback()
                 case Nothing:
                     pass
         if box.count != 0:
             return InboxItem.Message
-        InboxItem.Notice(box.notice_head) if box.notice_head >= 0 else fallback
+        box.fallback()
 
     def rebuild_ready(self, box: &RemoteInbox[M]) -> bool:
         if box.rebuild_head >= 0:
@@ -1356,7 +1365,7 @@ class ParallelDirectory[M, E]:
             return -1
         match &self.inboxes[slot_of(to._key)]:
             case Some(box):
-                room = len(box.items).wrapping_sub(box.count)
+                room = box.capacity.wrapping_sub(box.count)
                 if room != 0:
                     reserved = __actor_heap(op_delivery_begin, target)
                     if reserved >= 0:
@@ -1511,20 +1520,22 @@ class ParallelOperations[M, E]:
         target = TurnTicket(to, key)
         self.deliver(target, target, Delivery.Message, message)
 
-    def arm_http_retry(self, actor: Address, make: Callable[[], M]) -> bool:
+    def arm_http_retry(self, actor: Address, resume: M) -> bool:
         with self.directory.lock() as slots:
             index = slot_of(actor.key())
             if slots.key(actor) < 0:
                 return False
             match &mut slots.inboxes[index]:
                 case Some(box):
-                    box.http_retry = Some(make)
+                    # Arming is synchronous in the owner's current callback.
+                    # finish() will see the record before the home can idle.
+                    if box.capacity >= len(box.items):
+                        return False
+                    if box.items[box.capacity].is_none():
+                        box.items[box.capacity] = Some(RemoteMail[M].Payload(Delivery.Message, resume))
+                    return True
                 case Nothing:
                     return False
-            if slots.wake_ready(index):
-                home = slots.placements.slots[index].worker
-                slots.signal(home)
-            return True
 
     def start_timer(self, actor: Address, delay: u64, period: u64, tag: i64) -> Result[Timer, TimerError]:
         with self.directory.lock() as slots:
@@ -1633,7 +1644,7 @@ class ParallelOperations[M, E]:
             if live and copied.value.is_some():
                 match &mut slots.inboxes[slot_of(target.actor.key())]:
                     case Some(box):
-                        at = ring_at(box.head, box.count, len(box.items))
+                        at = ring_at(box.head, box.count, box.capacity)
                         value = replace(copied.value, Nothing).unwrap()
                         box.items[at] = Some(RemoteMail[M].Payload(kind, value))
                         box.count = box.count.wrapping_add(1)
@@ -1692,10 +1703,12 @@ class RootReservation[N, M, E]:
                 case InboxItem.HttpRetry:
                     match &mut slots.inboxes[index]:
                         case Some(box):
-                            # Only the captureless HTTP Resume constructor may
-                            # enter this private slot. Consume it before dispatch.
-                            make = replace(box.http_retry, Nothing).unwrap()
-                            return Some(Mail[M, E].Message(make()))
+                            # Consume the reserved scalar before entering the callback.
+                            match replace(box.items[box.capacity], Nothing):
+                                case Some(RemoteMail.Payload(Delivery.Message, resume)):
+                                    return Some(Mail[M, E].Message(resume))
+                                case _:
+                                    __trap("missing HTTP continuation")
                         case Nothing:
                             return Nothing
                 case InboxItem.Empty:
@@ -1735,7 +1748,7 @@ class RootReservation[N, M, E]:
                     match &mut slots.inboxes[index]:
                         case Some(box):
                             at = box.head
-                            box.head = ring_at(at, 1, len(box.items))
+                            box.head = ring_at(at, 1, box.capacity)
                             box.count = box.count.wrapping_sub(1)
                             box.read = box.read.wrapping_add(1u64)
                             box.prefer_notice = True
@@ -2020,10 +2033,12 @@ class PinnedRoot[N, M, E]:
         place = self.lease.place
         index = slot_of(place.actor.key())
         mut selected: Option[Supervision] = Nothing
+        mut capacity = 0
         with self.lease.directory.lock() as slots:
             match &slots.inboxes[index]:
                 case Some(box):
                     selected = box.supervision
+                    capacity = box.capacity
                 case Nothing:
                     pass
             match selected:
@@ -2044,7 +2059,7 @@ class PinnedRoot[N, M, E]:
             return False
         key = __actor_heap(op_delivery_key, fresh)
         request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
-        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, Nothing)
+        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity)
         mut old: Option[RemoteInbox[M]] = Nothing
         mut pinned = False
         with self.lease.directory.lock() as slots:
@@ -2678,7 +2693,7 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     records: list[WorkerClock] = []?
     mut clocks = WorkerClocks(records, -1, [-1 for _ in range(workers)]?)
     clocks.grow(NonNegative[i64].try_from(clock_capacity).unwrap())?
-    shared = Shared(Mutex(ParallelDirectory[M, E](False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
+    shared = Shared(Mutex(ParallelDirectory[M, E](False, False, directory, [Nothing for _ in range(capacity)]?, [Nothing for _ in range(capacity)]?, queues, barrier, [ChildEndpoint.Unregistered for _ in range(workers)]?, [Nothing for _ in range(capacity)]?, clocks)))?
     ports = [run_port[N, M, E]()? for _ in range(workers)]?
     children = Shared(Mutex(ChildTransfers[N, M, E]([Nothing for _ in range(capacity)]?)))?
     counters = Shared(AtomicCounters(0, []?))?
@@ -2852,7 +2867,7 @@ class HttpWorkers[N, M, E]:
         self.pool.control.worker_operations().send(to, mail)
 
     def start(self: &mut HttpWorkers[N, M, E], node: N, budget: i64) -> Result[Address, StartError | WaitError]:
-        match self.pool.control.start(node, 1048576, 16, budget):
+        match self.pool.control.start(node, 1048576, 17, budget):
             case Ok(actor):
                 Ok(actor)
             case Err(RootAdmissionError.Rejected(_, cause)):
@@ -2868,15 +2883,17 @@ class HttpWorkers[N, M, E]:
 
 # Only the embedded HTTP server can request this private fallback. Serial
 # sends cannot encounter another actor's unpublished mailbox reservation.
-def http_retry[M, E](context: &mut Context[M, E], make: Callable[[], M]) -> bool:
+def http_retry[M, E](context: &mut Context[M, E], resume: M) -> bool:
     if not context._parallel:
         return False
     mut witness: Option[ParallelOperations[M, E]] = Nothing
     actor = context._identity
-    return __actor_operation(&mut witness, "arm_http_retry", actor, make)
+    return __actor_operation(&mut witness, "arm_http_retry", actor, resume)
 
 def http_workers[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpWorkers[N, M, E], AllocError | WaitError | StartError]:
     control = parallel_control[N, M, E](slots, homes, clocks)?
+    with control.directory.lock() as directory:
+        directory.http_retry_slot = True
     match start_workers(control, 64):
         case Ok(pool):
             Ok(HttpWorkers[N, M, E](pool))
