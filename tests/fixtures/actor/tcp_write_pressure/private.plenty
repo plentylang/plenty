@@ -1,0 +1,42 @@
+
+def cancel_after_writer_parks(cancel: CancellationToken, await_park: Callable[[], u64]) -> u64:
+    key = await_park()
+    cancel.cancel()
+    key
+
+def drain_tcp_peer(drain: Callable[[], ()]) -> ():
+    drain()
+
+# Least-loaded placement puts the first root and the isolated child on one
+# worker, with the accepting root on the other. The observer unlocks the
+# controller only after the writer's nonblocking send has reached EAGAIN.
+pub def qualification_tcp_write_pressure[N](make: Callable[[Option[Address]], N], await_park: Callable[[], u64], drain: Callable[[], ()], verify: Callable[[bool], ()]) -> ():
+    for abandon in [False, True].unwrap():
+        mut workers = start_workers(parallel_control[N, u64, AllocError](3, 2).unwrap(), 2).unwrap()
+        observer = workers.control.start(make(Nothing), 65536, 1, 1000000000).unwrap()
+        drop(workers.control.start(make(Some(observer)), 65536, 1, 1000000000).unwrap())
+        cancel = CancellationToken().unwrap()
+        deadline = deadline_at(&instant_at(clock_now().wrapping_add(10000000000u64)))
+        mut paused = False
+        mut key = 0u64
+        with spawn(cancel_after_writer_parks, cancel.share(), await_park).unwrap() as waiter:
+            paused = match workers.control.run(&deadline, &cancel):
+                case Err(WaitError.Cancelled):
+                    True
+                case _:
+                    False
+            key = waiter.join()
+        parked = with workers.control.directory.lock() as slots:
+            index = slot_of(key)
+            slots.placements.slots[index].generation == generation_of(key) and slots.ready.links[index].state == DispatchState.Waiting
+        print(paused, parked, heaps_live()).unwrap()
+        if abandon:
+            workers.control.shutdown().unwrap()
+            drain()
+        else:
+            with spawn(drain_tcp_peer, drain).unwrap() as reader:
+                resume_by = deadline_at(&instant_at(clock_now().wrapping_add(10000000000u64)))
+                workers.control.run(&resume_by, &CancellationToken().unwrap()).unwrap()
+                reader.join()
+        verify(abandon)
+        print(heaps_live()).unwrap()

@@ -1,0 +1,68 @@
+import hooks
+import std.bytes
+from std.actor import Address, Context, Exit, Mail, qualification_tcp_write_pressure
+from std.io import write_all
+from std.net import TcpListener, TcpStream, listen, loopback_v4
+
+pub enum Node:
+    Observer
+    Acceptor(Address, Option[TcpListener])
+    Writer(Address, TcpStream)
+
+    pub def started(self: &mut Node, ctx: &mut Context[u64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Acceptor(_, holder):
+                listener = listen(&loopback_v4(0u16), 1).unwrap()
+                hooks.connect_peer(listener.local_address().unwrap().port)
+                *holder = Some(listener)
+                drop(ctx.spawn_isolated(1, 4194304).unwrap())
+            case Node.Writer(observer, stream):
+                size = 524288
+                mut data = std.bytes.with_capacity(size)?
+                data.resize(size, 0u8)?
+                for i in range(size):
+                    data.set(i, u8((i ^ (i >> 8) ^ (i >> 16)) & 255))
+                hooks.begin_write()
+                ctx.send(*observer, ctx.address().key()).unwrap()
+                write_all(stream, &data).unwrap()
+                hooks.end_write()
+                ctx.stop()
+            case Node.Observer:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[u64, AllocError]) -> Result[Option[Node], AllocError]:
+        match self:
+            case Node.Acceptor(observer, Some(listener)):
+                Ok(Some(Node.Writer(*observer, listener.accept_now().unwrap())))
+            case _:
+                Ok(Nothing)
+
+    pub def receive(self: &mut Node, mail: Mail[u64, AllocError], ctx: &mut Context[u64, AllocError]) -> Result[(), AllocError]:
+        match self:
+            case Node.Observer:
+                match mail:
+                    case Mail.Message(key):
+                        hooks.observe_park(key)
+                        ctx.stop()
+                    case _:
+                        pass
+            case Node.Acceptor(_, _):
+                match mail:
+                    case Mail.Down(_, 1, Exit.Stopped):
+                        ctx.stop()
+                    case _:
+                        pass
+            case Node.Writer(_, _):
+                pass
+        Ok(())
+
+def make(observer: Option[Address]) -> Node:
+    match observer:
+        case Some(peer):
+            Node.Acceptor(peer, Nothing)
+        case Nothing:
+            Node.Observer
+
+def main() -> ():
+    qualification_tcp_write_pressure[Node](make, hooks.await_park, hooks.drain, hooks.verify)
