@@ -31,3 +31,24 @@ pub def http_qualification_stage[N, M, E](slots: i64, homes: i64, clocks: i64) -
 pub def qualification_check_http_slot(retired: Address, replacement: Address) -> ():
     if slot_of(retired.key()) != slot_of(replacement.key()) or generation_of(retired.key()) == generation_of(replacement.key()):
         __trap("expected a replacement in the retired admission slot")
+
+pub def qualification_http_retry[M, E](context: &mut Context[M, E], make: Callable[[], M]) -> bool:
+    http_retry(context, make)
+
+# Owned producer endpoint for holding real independent copies at the
+# publication boundary while the HTTP stage runs.
+pub class HttpQualificationSender[M, E]:
+    operations: ParallelOperations[M, E]
+
+    pub def share(self) -> HttpQualificationSender[M, E]:
+        HttpQualificationSender[M, E](ParallelOperations[M, E](self.operations.directory.share(), self.operations.counters.share(), Nothing, Nothing))
+
+    pub def send(self, to: Address, mail: M) -> Result[(), Undelivered[M]]:
+        if __actor_heap(op_worker_enter, 0) < 0:
+            __trap("test producer could not enter an actor worker")
+        result = self.operations.send(to, mail)
+        drop(__actor_heap(op_worker_leave, 0))
+        result
+
+pub def http_qualification_sender[N, M, E](stage: &HttpQualificationStage[N, M, E]) -> HttpQualificationSender[M, E]:
+    HttpQualificationSender[M, E](stage.stage.pool.control.worker_operations())

@@ -3469,7 +3469,7 @@ fn resolve(
             } else {
                 let mut visible = exports[*dependency].clone();
                 if m.http_worker_consumer.is_some() && import.module == "std.actor" {
-                    for helper in ["HttpWorkers", "http_workers"] {
+                    for helper in ["HttpWorkers", "http_workers", "http_retry"] {
                         Arc::make_mut(&mut visible)
                             .insert(helper.into(), qualified("std.actor", helper));
                     }
