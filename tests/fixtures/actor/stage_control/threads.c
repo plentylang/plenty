@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -44,6 +45,36 @@ void control_overlap(void) {
     assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
 }
 
+enum gate { OFF, YIELDING, RETAINED, BEFORE_ARM, AFTER_ARM, MUST_NOT_SLEEP, OBSERVED };
+static _Thread_local enum gate boundary;
+
+void control_arm_boundary(int64_t mode) {
+    assert(boundary == OFF && mode >= 0 && mode <= 3);
+    boundary = (enum gate)(YIELDING + mode);
+}
+
+static void publish_at_gate(enum gate next) {
+    boundary = next;
+    control_overlap();
+    control_overlap();
+}
+
+void control_finish_boundary(void) {
+    assert(boundary == MUST_NOT_SLEEP || boundary == OBSERVED);
+    boundary = OFF;
+}
+
+extern int __real_ppoll(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *);
+int __wrap_ppoll(struct pollfd *fds, nfds_t count, const struct timespec *timeout, const sigset_t *mask) {
+    int result = __real_ppoll(fds, count, timeout, mask);
+    if (boundary == BEFORE_ARM) {
+        // next_ticket's immediate selector probe has found no events.
+        assert(count == 2 && timeout && timeout->tv_sec == 0 && timeout->tv_nsec == 0 && result == 0);
+        publish_at_gate(MUST_NOT_SLEEP);
+    }
+    return result;
+}
+
 static _Thread_local int armed;
 
 void control_arm(void) {
@@ -65,6 +96,16 @@ void control_await_socket_poll(void) {
 
 extern int __real_poll(struct pollfd *, nfds_t, int);
 int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    assert(boundary != MUST_NOT_SLEEP);
+    if (boundary == AFTER_ARM) {
+        assert(count == 2 && fds[1].fd >= 0 && timeout == -1);
+        assert(__real_poll(fds, count, 0) == 0);
+        publish_at_gate(OBSERVED);
+        // A signal sent before the kernel wait must already be readable.
+        int result = __real_poll(fds, count, 0);
+        assert(result == 1 && (fds[0].revents & POLLIN));
+        return result;
+    }
     if (armed == 1 && count == 2 && fds[1].fd >= 0) {
         armed = 0;
         control_overlap();
@@ -96,6 +137,11 @@ int64_t __wrap_plenty_actor_heap(int64_t op, int64_t value) {
         control_overlap();
     }
     int64_t result = __real_plenty_actor_heap(op, value);
+    if ((boundary == YIELDING && op == 13 && result == 0) ||
+        (boundary == RETAINED && op == 22)) {
+        // The native suspension check, or the next scheduler iteration.
+        publish_at_gate(OFF);
+    }
     if (armed == 1 && op == 17) { // copy finished; commit has not acquired the directory
         armed = 0;
         control_overlap();
