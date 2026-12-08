@@ -1,9 +1,5 @@
 
-# Appended only in compiler unit tests. The production API does not expose
-# prototype stages. The test drivers enter the private worker dispatcher.
-pub def qualification_only[N, M, E]() -> ():
-    qualify_parallel[N, M, E]()
-
+# Appended only in compiler unit tests to exercise the internal worker dispatcher.
 def qualification_run[N, M, E](lease: RootReservation[N, M, E], operations: ParallelOperations[M, E], node: N, worker: i64) -> i64:
     mut home = pinned_worker[N, M, E](worker, operations, 1).unwrap()
     home.admit(lease, node, 65536, 2, 256).unwrap()

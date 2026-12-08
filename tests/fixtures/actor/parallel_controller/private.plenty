@@ -3,7 +3,7 @@ pub def qualification_controller[N](make: Callable[[Option[Address], StageCounte
     for invalid in [(1048577, 1, 2), (2, 65, 2), (2, 1, 1025)].unwrap():
         slots, events, homes = invalid
         match parallel_stage[N, i64, AllocError](NonNegative[i64].try_from(slots).unwrap(), 1, Positive[i64].try_from(events).unwrap(), Positive[i64].try_from(homes).unwrap()):
-            case Err(WorkerStartupError.InvalidLimits):
+            case Err(ParallelStageError.InvalidLimits):
                 pass
             case _:
                 __trap("expected invalid limits before allocation")
@@ -51,7 +51,7 @@ pub def qualification_controller[N](make: Callable[[Option[Address], StageCounte
         case _:
             __trap("old actor received a message")
     rejected = match workers.start(make(Nothing, counter), 32768):
-        case Err(RootAdmissionError.Rejected(node, StartError.Capacity)):
+        case Err(ParallelStartError.Rejected(node, StartError.Capacity)):
             node
         case _:
             __trap("expected original root on refusal")
@@ -94,16 +94,3 @@ pub def qualification_stats[N](make: Callable[[i64], N]) -> ():
         print(reference.started, reference.stopped, reference.failed, reference.trapped, reference.restarted, reference.delivered, reference.full, reference.gone, reference.lost).unwrap()
         print(result.started, result.stopped, result.failed, result.trapped, result.restarted, result.delivered, result.full, result.gone, result.lost).unwrap()
         __trap("parallel statistics differ from serial")
-
-# Instantiated only by the negative compiler check. The stage owns an executor
-# and must remain on the controller that created it, even inside another class.
-class ControllerOwner[N, M, E]:
-    stage: ParallelStage[N, M, E]
-
-def drop_stage[N, M, E](owner: ControllerOwner[N, M, E]) -> ():
-    drop(owner)
-
-pub def qualification_move_controller[N, M, E]() -> ():
-    actors = parallel_stage[N, M, E](1, 1, 1, 1).unwrap()
-    with spawn(drop_stage, ControllerOwner[N, M, E](actors)).unwrap() as task:
-        drop(task.join())

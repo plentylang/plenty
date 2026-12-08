@@ -53,7 +53,7 @@ pub def qualification_root_start[N](make: Callable[[RootStartRole, StageCounter]
     drop(workers.control.start(make(RootStartRole.Parent, family), 65536, 1, 65536).unwrap())
     print(workers.control.counter_value(iterations).unwrap() == progress, workers.control.counter_value(messages).unwrap(), workers.control.counter_value(reads).unwrap(), workers.control.counter_value(family).unwrap()).unwrap()
     original = match workers.control.start(make(RootStartRole.Stop, starts), 65536, 1, 65536):
-        case Err(RootAdmissionError.Rejected(node, StartError.Capacity)):
+        case Err(ParallelStartError.Rejected(node, StartError.Capacity)):
             node
         case _:
             __trap("expected original root on capacity refusal")

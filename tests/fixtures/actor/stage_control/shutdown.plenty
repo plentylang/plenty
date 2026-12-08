@@ -68,7 +68,7 @@ pub def qualification_shutdown[N](make: Callable[[i64, StageCounter, Address], N
         # Force heap admission to fail before the node is installed, then
         # retry with that exact node and a valid heap limit.
         original = match control.start(make(3, checks, peer), 0, 1, 65536):
-            case Err(RootAdmissionError.Rejected(node, StartError.Heaps)):
+            case Err(ParallelStartError.Rejected(node, StartError.Heaps)):
                 node
             case _:
                 __trap("expected refused root")

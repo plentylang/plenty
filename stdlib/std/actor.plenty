@@ -1,4 +1,4 @@
-# Supervised actors on one thread. Every actor owns a heap: its handlers
+# Supervised actors on serial or pinned-worker stages. Every actor owns a heap: its handlers
 # allocate there, a trap discards the heap and closes its files, and the
 # actor's parent receives the exit. Messages are copied into the receiver's
 # heap and mailboxes are bounded. See book/src/design/stdlib/actor.md.
@@ -226,7 +226,7 @@ pub enum StageError:
 
 @copy
 pub enum StartError:
-    # This target has no actor heaps; only x86-64 Linux does.
+    # This runtime has no actor heaps.
     Unsupported
     # The stage has no free slot, or a handler made `max_spawns` requests.
     Capacity
@@ -2585,7 +2585,9 @@ enum WorkerCommand[N, M, E]:
     Shutdown
     Start(RootReservation[N, M, E], N, i64, NonNegative[i64], i64, Shared[AtomicCounters])
 
-enum RootAdmissionError[N]:
+# Admission refusal or loss of the worker command channel. An unavailable
+# worker returns the node only when ownership had not been transferred.
+pub enum ParallelStartError[N]:
     Rejected(N, StartError)
     Unavailable(Option[N])
 
@@ -2683,19 +2685,19 @@ class ParallelControl[N, M, E]:
 
     # The owner acknowledges after the first slice, even if the root has
     # stopped. Only pre-admission refusal returns the original node.
-    def start(self: &mut ParallelControl[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[Address, RootAdmissionError[N]]:
+    def start(self: &mut ParallelControl[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[Address, ParallelStartError[N]]:
         if not self.collect():
-            return Err(RootAdmissionError[N].Unavailable(Some(node)))
+            return Err(ParallelStartError[N].Unavailable(Some(node)))
         mut place: Option[Placement] = Nothing
         with self.directory.lock() as slots:
             if slots.closing:
-                return Err(RootAdmissionError[N].Unavailable(Some(node)))
+                return Err(ParallelStartError[N].Unavailable(Some(node)))
             place = slots.reserve()
         reserved = match place:
             case Some(value):
                 value
             case Nothing:
-                return Err(RootAdmissionError[N].Rejected(node, StartError.Capacity))
+                return Err(ParallelStartError[N].Rejected(node, StartError.Capacity))
         lease = RootReservation[N, M, E](self.directory.share(), reserved)
         actor = lease.place.actor
         port = &mut self.ports[lease.place.worker]
@@ -2709,7 +2711,7 @@ class ParallelControl[N, M, E]:
                         value
                 match returned:
                     case WorkerCommand.Start(_, original, _, _, _, _):
-                        return Err(RootAdmissionError[N].Unavailable(Some(original)))
+                        return Err(ParallelStartError[N].Unavailable(Some(original)))
                     case _:
                         __trap("unexpected worker command")
             case Ok(_):
@@ -2721,9 +2723,9 @@ class ParallelControl[N, M, E]:
                     case Ok(_):
                         return Ok(actor)
                     case Err((original, cause)):
-                        return Err(RootAdmissionError[N].Rejected(original, cause))
+                        return Err(ParallelStartError[N].Rejected(original, cause))
             case Err(_):
-                return Err(RootAdmissionError[N].Unavailable(Nothing))
+                return Err(ParallelStartError[N].Unavailable(Nothing))
 
     def wait_for_pause(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), LockError]:
         with self.paused.lock_when(epoch_paused, deadline, cancel)? as value:
@@ -2773,15 +2775,16 @@ def parallel_control[N, M, E](capacity: i64, workers: i64, clock_capacity: i64 =
     counters = Shared(AtomicCounters(0, []?))?
     Ok(ParallelControl[N, M, E](paused, shared, counters, ports, children))
 
-# The pool belongs exclusively to this stage. One long-lived job occupies
-# each OS thread until its command sender is dropped.
-enum WorkerStartupError:
+# Failure while allocating a stage or starting one of its native workers.
+@copy
+pub enum ParallelStageError:
     InvalidLimits
     Unsupported
     Allocation(AllocError)
     Wait(WaitError)
     WorkerStart(i64)
 
+# Each OS thread serves one stage until its command sender is dropped.
 class OwnedWorkers[N, M, E]:
     control: ParallelControl[N, M, E]
     threads: ThreadPoolExecutor
@@ -2791,17 +2794,17 @@ class OwnedWorkers[N, M, E]:
         self.control.ports.clear()
         self.threads.shutdown()
 
-    def launch(self: &mut OwnedWorkers[N, M, E], index: i64, events: i64) -> Result[(), WorkerStartupError]:
+    def launch(self: &mut OwnedWorkers[N, M, E], index: i64, events: i64) -> Result[(), ParallelStageError]:
         ops = self.control.worker_operations()
-        ready, started = channel[Result[(), WorkerStartupError]](1).map_error(WorkerStartupError.Allocation)?
+        ready, started = channel[Result[(), ParallelStageError]](1).map_error(ParallelStageError.Allocation)?
         driver = replace(self.control.ports[index].driver, Nothing).unwrap()
         match self.threads.submit_nowait(owned_worker, index, events, ops, self.control.children.share(), driver, ready):
             case Ok(future):
                 drop(future)
             case Err(SubmitError.OutOfMemory(_)):
-                return Err(WorkerStartupError.Allocation(AllocError.OutOfMemory))
+                return Err(ParallelStageError.Allocation(AllocError.OutOfMemory))
             case Err(SubmitError.CapacityOverflow(_)):
-                return Err(WorkerStartupError.Allocation(AllocError.CapacityOverflow))
+                return Err(ParallelStageError.Allocation(AllocError.CapacityOverflow))
             case Err(_):
                 __trap("private worker pool closed or full during startup")
         match started.recv():
@@ -2810,87 +2813,93 @@ class OwnedWorkers[N, M, E]:
             case Err(_):
                 __trap("actor worker exited without reporting startup")
 
-def owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), WorkerStartupError]]) -> ():
+def owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), ParallelStageError]]) -> ():
     status = __actor_heap(op_worker_enter, 0)
     if status < 0:
-        drop(ready.send_nowait(Err(WorkerStartupError.WorkerStart(0i64.wrapping_sub(status)))))
+        drop(ready.send_nowait(Err(ParallelStageError.WorkerStart(0i64.wrapping_sub(status)))))
         return
     serve_owned_worker(index, events, ops, children, driver, ready)
     drop(__actor_heap(op_worker_leave, 0))
 
-def serve_owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), WorkerStartupError]]) -> ():
+def serve_owned_worker[N, M, E](index: i64, events: i64, ops: ParallelOperations[M, E], children: Shared[Mutex[ChildTransfers[N, M, E]]], driver: RunDriver[N, M, E], ready: Sender[Result[(), ParallelStageError]]) -> ():
     mut home = match pinned_worker[N, M, E](index, ops, events):
         case Ok(value):
             value
         case Err(WaitError.Stream(StreamError.Allocation(reason))):
-            drop(ready.send_nowait(Err(WorkerStartupError.Allocation(reason))))
+            drop(ready.send_nowait(Err(ParallelStageError.Allocation(reason))))
             return
         case Err(reason):
-            drop(ready.send_nowait(Err(WorkerStartupError.Wait(reason))))
+            drop(ready.send_nowait(Err(ParallelStageError.Wait(reason))))
             return
     wake = __actor_heap(op_worker_fd, 0)
     if wake < 0:
-        drop(ready.send_nowait(Err(WorkerStartupError.WorkerStart(0i64.wrapping_sub(wake)))))
+        drop(ready.send_nowait(Err(ParallelStageError.WorkerStart(0i64.wrapping_sub(wake)))))
         return
     if not home.register_children(children):
         __trap("actor worker endpoint already registered")
     if ready.send_nowait(Ok(())).is_ok():
         home.serve(driver)
 
-def start_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Result[OwnedWorkers[N, M, E], WorkerStartupError]:
+def start_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Result[OwnedWorkers[N, M, E], ParallelStageError]:
     if events < 1 or events > 64:
-        return Err(WorkerStartupError.InvalidLimits)
+        return Err(ParallelStageError.InvalidLimits)
+    prepare_worker_runtime()?
+    launch_workers(control, events)
+
+def prepare_worker_runtime() -> Result[(), ParallelStageError]:
     prepared = __actor_heap(op_prepare_workers, 0)
     if prepared == unsupported:
-        return Err(WorkerStartupError.Unsupported)
+        return Err(ParallelStageError.Unsupported)
     if prepared < 0:
-        return Err(WorkerStartupError.Allocation(AllocError.OutOfMemory))
+        return Err(ParallelStageError.Allocation(AllocError.OutOfMemory))
+    Ok(())
+
+def launch_workers[N, M, E](control: ParallelControl[N, M, E], events: i64) -> Result[OwnedWorkers[N, M, E], ParallelStageError]:
     count = Positive[i64].try_from(len(control.ports)).unwrap()
     pool = match ThreadPoolExecutor(count, count):
         case Ok(value):
             value
         case Err(PoolError.Allocation(reason)):
-            return Err(WorkerStartupError.Allocation(reason))
+            return Err(ParallelStageError.Allocation(reason))
         case Err(PoolError.Thread(ThreadError.System(code))):
-            return Err(WorkerStartupError.WorkerStart(i64(code)))
+            return Err(ParallelStageError.WorkerStart(i64(code)))
     mut workers = OwnedWorkers[N, M, E](control, pool)
     for index in range(count.get()):
         workers.launch(index, events)?
     Ok(workers)
 
-# Controller facade used by the general-stage qualification fixture. The
-# constructor remains private pending native platform qualification.
-class ParallelStage[N, M, E]:
+# A controller-thread handle to a fixed number of pinned actor workers.
+pub class ParallelStage[N, M, E]:
     pool: OwnedWorkers[N, M, E]
     mailbox: NonNegative[i64]
     budget: Positive[i64]
 
-    def start(self: &mut ParallelStage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, RootAdmissionError[N]]:
+    pub def start(self: &mut ParallelStage[N, M, E], node: N, limit: Positive[i64] __max(67108864)) -> Result[Address, ParallelStartError[N]]:
         if limit.get() > max_heap_limit:
             __trap("std.actor.ParallelStage.start: limit is above max_heap_limit")
         self.pool.control.start(node, limit.get(), self.mailbox, self.budget.get())
 
-    def send(self: &mut ParallelStage[N, M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
+    pub def send(self: &mut ParallelStage[N, M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
         self.pool.control.worker_operations().send(to, message)
 
-    def stop_actor(self: &mut ParallelStage[N, M, E], to: Address) -> bool:
+    pub def stop_actor(self: &mut ParallelStage[N, M, E], to: Address) -> bool:
         self.pool.control.worker_operations().stop_actor(to)
 
-    def run(self: &mut ParallelStage[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
+    pub def run(self: &mut ParallelStage[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
         self.pool.control.run(deadline, cancel)
 
-    def shutdown(self: &mut ParallelStage[N, M, E]) -> Result[(), WaitError]:
+    pub def shutdown(self: &mut ParallelStage[N, M, E]) -> Result[(), WaitError]:
         self.pool.control.shutdown()
 
-    def add_counter(self: &mut ParallelStage[N, M, E], initial: u64 = 0u64) -> Result[StageCounter, AllocError]:
+    pub def add_counter(self: &mut ParallelStage[N, M, E], initial: u64 = 0u64) -> Result[StageCounter, AllocError]:
         self.pool.control.add_counter(initial)
 
-    def counter_value(self, handle: StageCounter) -> Option[u64]:
+    pub def counter_value(self, handle: StageCounter) -> Option[u64]:
         self.pool.control.counter_value(handle)
 
     # Read only between epochs. A retired actor may still hold its slot
     # for a parent's exit notification; its closed inbox is already gone.
-    def live(self) -> i64:
+    pub def live(self) -> i64:
         with self.pool.control.directory.lock() as slots:
             mut count = 0
             for entry in &slots.inboxes:
@@ -2902,11 +2911,11 @@ class ParallelStage[N, M, E]:
                         pass
             return count
 
-    def stats(self) -> Stats:
+    pub def stats(self) -> Stats:
         with self.pool.control.directory.lock() as slots:
             return slots.stats
 
-    def heap_used(self, actor: Address) -> Option[i64]:
+    pub def heap_used(self, actor: Address) -> Option[i64]:
         with self.pool.control.directory.lock() as slots:
             key = slots.key(actor)
             if key < 0:
@@ -2914,16 +2923,17 @@ class ParallelStage[N, M, E]:
             used = __actor_heap(op_delivery_used, key)
             return Some(used) if used >= 0 else Nothing
 
-    def add_timers(self, count: NonNegative[i64]) -> Result[(), AllocError]:
+    pub def add_timers(self, count: NonNegative[i64]) -> Result[(), AllocError]:
         with self.pool.control.directory.lock() as slots:
             return slots.clocks.grow(count)
 
 
-def parallel_stage[N, M, E](capacity: NonNegative[i64], mailbox: NonNegative[i64], events: Positive[i64], workers: Positive[i64], checkpoint_budget: Positive[i64] = default_checkpoint_budget) -> Result[ParallelStage[N, M, E], WorkerStartupError]:
+pub def parallel_stage[N, M, E](capacity: NonNegative[i64], mailbox: NonNegative[i64], events: Positive[i64], workers: Positive[i64], checkpoint_budget: Positive[i64] = default_checkpoint_budget) -> Result[ParallelStage[N, M, E], ParallelStageError]:
     if capacity.get() > max_capacity or events.get() > 64 or workers.get() > 1024:
-        return Err(WorkerStartupError.InvalidLimits)
-    control = parallel_control[N, M, E](capacity.get(), workers.get()).map_error(WorkerStartupError.Allocation)?
-    pool = start_workers(control, events.get())?
+        return Err(ParallelStageError.InvalidLimits)
+    prepare_worker_runtime()?
+    control = parallel_control[N, M, E](capacity.get(), workers.get()).map_error(ParallelStageError.Allocation)?
+    pool = launch_workers(control, events.get())?
     Ok(ParallelStage[N, M, E](pool, mailbox, checkpoint_budget))
 
 # Controller capability for the whole-request HTTP server. The loader grants
@@ -2948,9 +2958,9 @@ class HttpWorkers[N, M, E]:
         match self.pool.control.start(node, 1048576, 17, budget):
             case Ok(actor):
                 Ok(actor)
-            case Err(RootAdmissionError.Rejected(_, cause)):
+            case Err(ParallelStartError.Rejected(_, cause)):
                 Err(cause)
-            case Err(RootAdmissionError.Unavailable(_)):
+            case Err(ParallelStartError.Unavailable(_)):
                 Err(WaitError.Stream(StreamError.UnexpectedEof))
 
     def run(self: &mut HttpWorkers[N, M, E], until: &Deadline, stop: &CancellationToken) -> Result[(), WaitError]:
@@ -2975,15 +2985,15 @@ def http_workers[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpWor
     match start_workers(control, 64):
         case Ok(pool):
             Ok(HttpWorkers[N, M, E](pool))
-        case Err(WorkerStartupError.Allocation(error)):
+        case Err(ParallelStageError.Allocation(error)):
             Err(error)
-        case Err(WorkerStartupError.Wait(error)):
+        case Err(ParallelStageError.Wait(error)):
             Err(error)
-        case Err(WorkerStartupError.Unsupported):
+        case Err(ParallelStageError.Unsupported):
             Err(StartError.Unsupported)
-        case Err(WorkerStartupError.InvalidLimits):
+        case Err(ParallelStageError.InvalidLimits):
             Err(StartError.Capacity)
-        case Err(WorkerStartupError.WorkerStart(code)):
+        case Err(ParallelStageError.WorkerStart(code)):
             unchecked:
                 return Err(WaitError.Stream(classify(IoError.System(i32(code)))))
 

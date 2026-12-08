@@ -1,6 +1,6 @@
 # `std.actor`
 
-Supervised actors on one thread. Every actor owns a heap: its handlers
+Supervised actors on a serial stage or a [parallel stage](#parallel-stages) with a fixed number of workers. Every actor owns a heap: its handlers
 allocate there, and a trap in a handler discards that heap, closes the files
 the actor opened, and tells the actor's parent. The rest of the program keeps
 running. Messages are copied into the receiver's heap, mailboxes are bounded
@@ -174,7 +174,7 @@ wrapped in the operation's usual error type. An immediate operation such as
 
 ## Actors and stages
 
-A stage runs one actor at a time. On x86-64 and AArch64 GNU/Linux, a
+A serial stage runs one actor at a time. On x86-64 and AArch64 GNU/Linux, a
 `started` or `receive` handler can yield inside an ordinary Plenty loop or
 nested call. The compiler inserts checkpoints at function entries and loop
 cycles. Each stage has a positive checkpoint budget, set at construction and
@@ -382,6 +382,25 @@ memory. The key includes the handle's descriptor number and the
 actor's slot. A closed handle's number can be reused by a later
 handle, which then has the same key; readiness already queued for the closed
 one can reach the new one, and its nonblocking calls return `WouldBlock`.
+
+## Parallel stages
+
+`parallel_stage[N, M, E](capacity, mailbox, events, workers, checkpoint_budget = default_checkpoint_budget)` creates a `ParallelStage[N, M, E]`. Each worker is a dedicated OS thread with its own scheduler. New actors go to a least-loaded worker and stay there through checkpoints, socket waits and restarts. Two actors can run at the same time. One actor processes one callback at a time. Ordering between actors on different workers depends on scheduling.
+
+Capacity and mailbox size accept nonnegative counts. Capacity bounds all live and reserved actors together and cannot exceed 1,048,576. The mailbox count applies to each actor. The readiness batch is 1–64 events per worker, workers is 1–1,024, and the checkpoint budget is positive. Pass [`std.system.available_parallelism()`](system.md) to choose a count based on the process’s CPU allowance. Each worker uses a thread, selector and wake descriptor even with no actors.
+
+The constructor returns `ParallelStageError.InvalidLimits` for counts above the supported ceilings, `Allocation(AllocError)` for allocation failure, `Wait(WaitError)` for selector setup failure, `WorkerStart(code)` for a native worker startup failure, or `Unsupported` on an unsupported runtime. A failed constructor cleans up workers already started.
+
+| Controller operation | Result and ownership |
+| --- | --- |
+| `start(node, heap_limit)` | Returns an `Address` after running the new root’s first slice on its worker. `ParallelStartError.Rejected(node, cause)` returns the unstarted node with its `StartError`. `Unavailable(Some(node))` returns the node when it could not be handed to the worker. `Unavailable(Nothing)` means the worker took ownership and its acknowledgement was lost. |
+| `send(to, message)`, `stop_actor(to)` | Send copies the message into the receiver’s heap. `Undelivered.Full(message)` and `Undelivered.Gone(message)` return the source value. A stop request takes an ordinary mailbox slot and returns a boolean. |
+| `run(&deadline, &cancel)` | Dispatch on all workers until the stage empties or the deadline, cancellation or a selector error requests a pause. A `WaitError` is returned after workers acknowledge the pause. Resume outstanding work with another call. |
+| `add_timers(count)`, `add_counter(initial = 0u64)`, `counter_value(handle)` | Timer and request slots and counter handles are stage-wide. Growing either table can return `AllocError`. Counter reads return `Option[u64]`. |
+| `live()`, `stats()`, `heap_used(address)` | Read a paused stage from its controller. Heap usage returns `Nothing` for a retired address. Use messages to obtain owned snapshots of application state. |
+| `shutdown()` | Releases actor resources on their home workers and can return `WaitError`. Repeated calls are safe. Subsequent roots can reuse the same workers. Dropping the stage joins the threads. |
+
+Create parallel stages on the application thread that controls the process-wide actor heap reservation. Each stage handle stays on that thread. An address belongs to its stage. Passing it to an unrelated stage can name an unrelated actor with the same slot and generation. The compiler checks the concrete node, message and error types and reachable callback and cleanup code at construction. Node state must be safe to hand to its worker. Mail and errors must be independently copyable across worker heaps. For example, a node may hold `std.bytes.Bytes`, but a message carrying mutable byte data uses `list[u8]`. Owned text in a message is duplicated into the receiver’s heap. Nested references, shared mutable handles and worker-unsafe foreign calls fail these checks. Serial stages keep their existing type rules. [Run independent actors on two workers](../../tutorial/11-concurrency/parallel-actors.md) shows a complete example.
 
 ## Arithmetic limits
 
@@ -676,7 +695,7 @@ actor heaps and are neither limited nor freed by a trap.
 
 ## Limits
 
-- Public stages run on the thread that creates the first actor heap. Heap
+- Serial stages run on the thread that creates the first actor heap. Heap
   operations from other application threads fail. Starting a thread in a
   handler traps the actor, since the thread could outlive the heap holding
   its task. The [native ownership probe](../../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery)

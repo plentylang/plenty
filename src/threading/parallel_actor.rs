@@ -156,7 +156,7 @@ mod tests {
         format!(
             r#"import native
 import std.bytes
-from std.actor import Address, Context, Mail, qualification_only, stage
+from std.actor import Address, Context, Mail, ParallelStage, parallel_stage, stage
 {decls}
 pub class Node:
     state: {field}
@@ -170,7 +170,7 @@ pub class Node:
         {hook}
         Ok(Nothing)
 def main() -> ():
-    qualification_only[Node, {mail}, AllocError]()
+    drop(parallel_stage[Node, {mail}, AllocError](2, 1, 1, 2))
 "#
         )
     }
@@ -270,7 +270,19 @@ def main() -> ():
             "pass",
         );
         check(&valid).unwrap();
-        let movable = valid.replace("qualification_only", "qualification_move_controller");
+        let (definitions, _) = valid.split_once("def main()").unwrap();
+        let movable = format!(
+            "{definitions}{}",
+            r#"class ControllerOwner:
+    stage: ParallelStage[Node, Payload, AllocError]
+def drop_stage(owner: ControllerOwner) -> ():
+    drop(owner)
+def main() -> ():
+    actors = parallel_stage[Node, Payload, AllocError](2, 1, 1, 2).unwrap()
+    with spawn(drop_stage, ControllerOwner(actors)).unwrap() as task:
+        drop(task.join())
+"#
+        );
         let reason = check(&movable).unwrap_err();
         assert!(
             reason.contains("executor and future handles cannot enter worker threads"),
@@ -408,8 +420,8 @@ def main() -> ():
                 assert!(error.contains(text), "{text}: {error}");
             }
             let serial = src
-                .replace("qualification_only[Node,", "drop(stage[Node,")
-                .replace(", AllocError]()\n", ", AllocError](1, 1, 1))\n");
+                .replace("drop(parallel_stage[Node,", "drop(stage[Node,")
+                .replace("](2, 1, 1, 2))", "](1, 1, 1))");
             check(&serial).unwrap();
         }
     }

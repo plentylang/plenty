@@ -1,6 +1,6 @@
 # Multicore actors
 
-**Proposed for B85.** Let one stage run independent actors simultaneously on a bounded number of OS threads. A server with one actor per connection should be able to use several CPUs while keeping per-connection heap limits, serialized handlers and contained traps. One CPU-bound actor still occupies at most one CPU. The [actor reference](../design/stdlib/actor.md) describes the public single-thread stage. [Plain whole-request HTTP](../design/stdlib/actor-http-server.md#parallel-whole-requests) now exposes an opt-in pinned worker count.
+**B85 design.** A parallel stage runs independent actors simultaneously on a bounded number of OS threads. A server with one actor per connection should be able to use several CPUs while keeping per-connection heap limits, serialized handlers and contained traps. One CPU-bound actor still occupies at most one CPU. The [actor reference](../design/stdlib/actor.md) describes serial and explicitly sized parallel stages. [Plain whole-request HTTP](../design/stdlib/actor-http-server.md#parallel-whole-requests) now exposes an opt-in pinned worker count.
 
 ## What we can reuse
 
@@ -18,7 +18,7 @@ The [two implementation spikes](multicore-actors/evidence.md) narrow the first p
 
 ## Public interface and compatibility
 
-Add an opt-in constructor and a distinct owning type in `std.actor`. Proposed spelling:
+The [parallel stage interface](../design/stdlib/actor.md#parallel-stages) provides an opt-in constructor and a distinct owning type in `std.actor`.
 
 ```text
 parallel_stage[N, M, E](
@@ -31,7 +31,7 @@ parallel_stage[N, M, E](
 
 - `capacity` bounds actors across the stage, `mailbox` bounds entries per actor, and `events` bounds the readiness batch **per worker**. Keep the existing slot ceiling and heap limits. Cap workers at 1,024 (the process heap-slot ceiling), require 1–64 events per worker, and check products before allocating. Report invalid configuration via `ParallelStageError.InvalidLimits`, allocation via `Allocation(AllocError)`, selector setup via `Wait(WaitError)`, unsupported targets via `Unsupported`, and worker startup via `WorkerStart(code: i64)` carrying the native error. Start all requested workers or unwind and join those already created. No silent reduction.
 - Keep the existing `started`, `receive`, `spawn`, `Context[M, E]`, `Address`, mail, timer, request and exit interfaces. The stage handle is exclusive to its controlling thread. Addresses remain stage-local and usable on every worker within their stage. Giving workers independent stage namespaces would break parent/child communication.
-- Expose `start`, `send`, `stop_actor`, `run(&deadline, &cancel)`, `add_timers`, counter operations, `live`, `stats`, `heap_used` and idempotent `shutdown`. Match their stage semantics with one ownership improvement: parallel `start(node, limit)` returns `Result[Address, ParallelStartError[N]]`; pre-admission failure returns `Rejected(node, StartError)`. On admission, transfer the node once to its worker and run the first turn of `started` there before returning the address, even if the actor yields, parks or terminates on that turn. Only that root gets a turn during `start`. As today, resources the root already owned before admission lie outside its heap; put trap-sensitive construction inside `started`.
+- Expose `start`, `send`, `stop_actor`, `run(&deadline, &cancel)`, `add_timers`, counter operations, `live`, `stats`, `heap_used` and idempotent `shutdown`. Match their stage semantics with one ownership improvement: parallel `start(node, limit)` returns `Result[Address, ParallelStartError[N]]`; pre-admission refusal returns `Rejected(node, StartError)`. If the worker command channel fails, `Unavailable(Some(node))` returns the unsent node and `Unavailable(Nothing)` records loss of the acknowledgement after transfer. On admission, transfer the node once to its worker and run the first turn of `started` there before returning the address, even if the actor yields, parks or terminates on that turn. Only that root gets a turn during `start`. As today, resources the root already owned before admission lie outside its heap; put trap-sensitive construction inside `started`.
 - Provide observations only once all workers have paused. Stage counters and heap usage cover common server observations. Omit the borrowed `Stage.node` accessor on the parallel type: pausing prevents concurrent mutation but does not make an arbitrary node safe to inspect or drop on the controller thread. Applications can request an owned observation as a message. The serial stage keeps its existing borrow.
 - Parallel workers run only during `run` and explicit lifecycle operations. On deadline, cancellation or selector failure, `run` wakes every worker, waits for all active turns to reach a safe suspension or return, then gives the controller exclusive access again. A later `run` resumes outstanding work. A deadline requests this pause; an uninterruptible native section can delay the return as it can today. A natural successful return requires no live actors or pending admissions.
 

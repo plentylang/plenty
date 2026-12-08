@@ -15,7 +15,7 @@ toolchain and locked native dependencies.
 
 | Module | Contents | Error type |
 |---|---|---|
-| [`std.actor`](actor.md) | Supervised single-thread actors with isolated heaps, bounded mailboxes, timers, request-reply and restart | `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
+| [`std.actor`](actor.md) | Supervised serial and parallel actors with isolated heaps, bounded mailboxes, timers, request-reply and restart | `ParallelStageError`, `ParallelStartError[N]`, `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
 | [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, deadlines and draining | `ServerError` |

@@ -261,6 +261,7 @@
         - [Run a pipeline on a pool](tutorial/11-concurrency/parallel-pipelines.md)
         - [Receive from either channel](tutorial/11-concurrency/channel-selection.md)
         - [Serve a TCP connection](tutorial/11-concurrency/tcp-sockets.md)
+        - [Run independent actors on two workers](tutorial/11-concurrency/parallel-actors.md)
         - [Share a socket helper with an actor](tutorial/11-concurrency/actor-socket-helpers.md)
         - [Encrypt a TCP connection](tutorial/11-concurrency/tls-streams.md)
         - [Verify clients and choose a protocol](tutorial/11-concurrency/mutual-tls.md)
