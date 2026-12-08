@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <dirent.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -13,7 +15,22 @@ extern int __real_pthread_create(pthread_t *, const pthread_attr_t *,
                                  thread_entry, void *);
 static pthread_barrier_t overlap;
 
+static _Thread_local volatile sig_atomic_t host_signal_seen;
+
+static void host_signal(int signal, siginfo_t *info, void *context) {
+    stack_t stack;
+    if (signal == SIGILL && info->si_code == SI_TKILL && context &&
+        sigaltstack(NULL, &stack) == 0 && (stack.ss_flags & SS_ONSTACK)) {
+        host_signal_seen = 1;
+    }
+}
+
 __attribute__((constructor)) static void setup(void) {
+    struct sigaction action = {0};
+    action.sa_sigaction = host_signal;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    assert(sigaction(SIGILL, &action, NULL) == 0);
     alarm(20);
     assert(pthread_barrier_init(&overlap, NULL, 2) == 0);
 }
@@ -67,11 +84,25 @@ int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     return status;
 }
 
-void control_overlap(int64_t role) {
+uint8_t control_overlap(int64_t role) {
     assert(role >= 0 && role < 2);
     homes[role] = pthread_self();
+    assert(!pthread_equal(controller, homes[role]));
+    pthread_attr_t attr;
+    void *base;
+    size_t size;
+    assert(pthread_getattr_np(pthread_self(), &attr) == 0);
+    assert(pthread_attr_getstack(&attr, &base, &size) == 0);
+    assert(pthread_attr_destroy(&attr) == 0);
+    // The callback frame is on the actor stack, outside the home pthread's stack.
+    uintptr_t frame = (uintptr_t)&attr;
+    assert(frame < (uintptr_t)base || frame - (uintptr_t)base >= size);
+    assert(!host_signal_seen);
+    assert(raise(SIGILL) == 0);
+    assert(host_signal_seen);
     int result = pthread_barrier_wait(&overlap);
     assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+    return role == 0 && getenv("PLENTY_TEST_PINNED_STACK_OVERFLOW") != NULL;
 }
 
 extern int __real_eventfd(unsigned, int);

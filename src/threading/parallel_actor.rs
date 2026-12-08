@@ -465,11 +465,27 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
-    fn parallel_actor_stage_owns_worker_lifetime() {
-        run_worker_fixture(
-            "worker_lifetime",
+    fn parallel_actor_worker_lifetime_guard_and_host_signal() {
+        use std::{os::unix::process::ExitStatusExt, path::Path, process::Command};
+
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/actor/worker_lifetime");
+        run_worker_fixture_dir(
+            &fixture,
             &["-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=eventfd,--wrap=epoll_create1"],
-            "True\nTrue\nstart 11 True\nstart 11 True\nstart 24 True\nwait 23 True\nTrue True\nTrue 0\n",
+            |exe| {
+                expect_worker_output(
+                    "True\nTrue\nstart 11 True\nstart 11 True\nstart 24 True\nwait 23 True\nTrue True\nTrue 0\n",
+                )(exe);
+                let output = Command::new("sh")
+                    .args(["-c", r#"ulimit -c 0; exec "$1""#, "actor-guard"])
+                    .arg(exe)
+                    .env("PLENTY_TEST_PINNED_STACK_OVERFLOW", "1")
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.signal(), Some(6), "{output:?}");
+                assert_eq!(output.stderr, b"error: stack overflow\n", "{output:?}");
+            },
         );
     }
 
@@ -525,7 +541,7 @@ def main() -> ():
         run_worker_fixture_dir(
             fixture.path(),
             &["-Wl,--wrap=accept4,--wrap=close,--wrap=plenty_actor_heap"],
-            "True True\nTrue\nTrue\n",
+            expect_worker_output("True True\nTrue\nTrue\n"),
         );
     }
 
@@ -612,7 +628,7 @@ def main() -> ():
         for file in ["threads.c", "hooks.plentyi"] {
             fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
         }
-        run_worker_fixture_dir(dir.path(), flags, expected);
+        run_worker_fixture_dir(dir.path(), flags, expect_worker_output(expected));
     }
 
     #[cfg(all(
@@ -644,7 +660,7 @@ def main() -> ():
                 test_hooks: true,
                 ..Default::default()
             },
-            "",
+            expect_worker_output(""),
         );
     }
 
@@ -663,7 +679,7 @@ def main() -> ():
                 test_hooks: true,
                 ..Default::default()
             },
-            "42 4 True 7 0\n",
+            expect_worker_output("42 4 True 7 0\n"),
         );
     }
 
@@ -676,7 +692,7 @@ def main() -> ():
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/actor")
             .join(name);
-        run_worker_fixture_dir(&fixture, link_flags, expected);
+        run_worker_fixture_dir(&fixture, link_flags, expect_worker_output(expected));
     }
 
     #[cfg(all(
@@ -684,7 +700,11 @@ def main() -> ():
         target_env = "gnu",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    fn run_worker_fixture_dir(fixture: &std::path::Path, link_flags: &[&str], expected: &str) {
+    fn run_worker_fixture_dir(
+        fixture: &std::path::Path,
+        link_flags: &[&str],
+        check: impl Fn(&std::path::Path),
+    ) {
         use std::process::Command;
 
         let dir = tempfile::tempdir().unwrap();
@@ -705,7 +725,7 @@ def main() -> ():
                 .collect(),
             ..Default::default()
         };
-        check_worker_program(fixture, options, expected);
+        check_worker_program(fixture, options, check);
     }
 
     #[cfg(all(
@@ -716,10 +736,8 @@ def main() -> ():
     fn check_worker_program(
         fixture: &std::path::Path,
         mut options: crate::CompileOptions,
-        expected: &str,
+        check: impl Fn(&std::path::Path),
     ) {
-        use std::process::Command;
-
         let dir = tempfile::tempdir().unwrap();
         for optimize in [false, true] {
             options.optimize = optimize;
@@ -731,7 +749,18 @@ def main() -> ():
                 &options,
             )
             .unwrap();
-            let output = Command::new(&exe).output().unwrap();
+            check(&exe);
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn expect_worker_output(expected: &str) -> impl Fn(&std::path::Path) + '_ {
+        move |exe| {
+            let output = std::process::Command::new(exe).output().unwrap();
             assert!(output.status.success(), "{output:?}");
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
         }
