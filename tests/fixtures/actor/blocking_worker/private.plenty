@@ -17,5 +17,11 @@ def qualification_blocking_invoke[E](frame: u64, worker: Callable[[Bytes, &Deadl
         case Ok(body):
             __trap("worker returned unexpected success")
 
+pub def qualification_format[E](hint: Option[E]) -> u64:
+    __actor_blocking_format(hint)
+
+pub def qualification_formats[E, F](first: Option[E], second: Option[F]) -> (u64, u64):
+    (__actor_blocking_format(first), __actor_blocking_format(second))
+
 pub def qualification_blocking[E](worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], launch: Callable[[u64, u64], ()]) -> ():
     launch(__actor_blocking_entry(qualification_blocking_invoke[E]), __actor_blocking_code(worker))

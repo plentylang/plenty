@@ -694,7 +694,7 @@ def main() -> ():
     ))]
     #[test]
     fn blocking_worker_native_trampoline() {
-        run_worker_fixture("blocking_worker", &[], "ok\n");
+        run_worker_fixture("blocking_worker", &[], "True True\n");
     }
 
     #[cfg(all(

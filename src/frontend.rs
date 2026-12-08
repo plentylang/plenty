@@ -2968,8 +2968,13 @@ impl Lower<'_> {
                         ops.push(Op::Thread(ThreadOp::Admit));
                         Ok(Some(Ty::I64))
                     }
-                    "__actor_blocking_format" | "__actor_blocking_pack" | "__actor_blocking_unpack" | "__actor_blocking_token" => self.actor_blocking_value(name,args,&e.at,ops),
-                    "__actor_blocking_entry" | "__actor_blocking_code" => self.actor_blocking_function(name, args, &e.at, ops),
+                    "__actor_blocking_format" | "__actor_blocking_pack"
+                    | "__actor_blocking_unpack" | "__actor_blocking_token" => {
+                        self.actor_blocking_value(name, args, &e.at, ops)
+                    }
+                    "__actor_blocking_entry" | "__actor_blocking_code" => {
+                        self.actor_blocking_function(name, args, &e.at, ops)
+                    }
                     "__actor_parallel_check" => self.actor_parallel_check(args, &e.at, ops),
                     "__actor_operation" => self.actor_operation(args, &e.at, ops),
                     _ => self.actor_run(name, args, &e.at, ops),

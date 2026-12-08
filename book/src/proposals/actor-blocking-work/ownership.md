@@ -1,7 +1,7 @@
 # Blocking-work ownership and failure
 
 This accompanies the proposed [actor blocking-work API](../actor-blocking-work.md).
-The [native pool](runtime.md#native-pool) implements the registry and worker allocation domains. The [stage API](../../design/stdlib/actor-blocking.md) adds typed worker certification, incarnation-scoped completion mail and deadline-aware shutdown.
+The compiler certifies the worker boundary described here. The [native pool](runtime.md#native-pool) owns the job registry and enforces worker allocation limits. The [stage API](../../design/stdlib/actor-blocking.md) delivers incarnation-scoped completion mail and supports deadline-aware shutdown.
 
 ## Three allocation domains
 
@@ -43,7 +43,10 @@ signature `(Bytes, &Deadline, &CancellationToken) -> Result[Bytes, E]`.
 The native entry receives two machine words, an invocation frame and the Plenty
 function address. Only the worker turn receives the frame. The compiler checks
 the adapter and every possible target of the thin function value, including
-transitive callees and destructors. It rejects native operations outside the
+transitive callees and destructors. When a function value is forwarded, the
+checker considers every address-taken function of that signature in the program.
+An unrelated function with the same signature can therefore rule out a submission.
+The checker rejects native operations outside the
 audited job allocation paths. The file-read primitive `read_text`, basic owned
 byte operations, deadlines and cancellation are covered. An ordinary foreign
 worker-thread declaration alone cannot establish recoverable allocation failure.
