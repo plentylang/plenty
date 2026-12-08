@@ -22,6 +22,15 @@ keeps Enter at the indentation of a standalone comment, including after a
 section heading outside a nested suite. Headless checks cover the cursor
 column and a second Enter across a blank line.
 
+## Nested matches on a compiler worker stack
+
+Issue #1068 reduces the frontend stack used to lower nested matches.
+Pattern validation and decision-tree construction finish before the compiler
+lowers the case bodies. The existing regression test compiles 62 levels of
+nested matches on a 2 MiB worker stack using an unoptimized generic x86-64
+compiler with its cache disabled, then checks the executable's output. The
+language's nesting limit is unchanged.
+
 ## Newtype argument coercion
 
 Issue #1053 adds [`@coerce` on newtypes](../design/language/03-types/classes.md#newtype-argument-coercion).

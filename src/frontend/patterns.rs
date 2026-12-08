@@ -1299,6 +1299,15 @@ fn class_text(t: &Nominal<ClassType>, fields: &[String]) -> String {
     format!("{owner}({})", fields.join(", "))
 }
 
+/// Validated decision tree and the rows and bindings needed to lower its cases.
+struct CompiledPatterns {
+    tree: Tree,
+    rows: Vec<Checked>,
+    arms: Vec<usize>,
+    spans: Vec<std::ops::Range<usize>>,
+    bindings: Vec<Vec<(String, Ty)>>,
+}
+
 /// How the matched value is held for the whole statement.
 pub(super) struct Subject {
     pub(super) source: u8,
@@ -1943,16 +1952,18 @@ impl Lower<'_> {
         }
     }
 
-    pub(super) fn match_patterns(
-        &mut self,
+    /// Validate the cases and build their decision tree before lowering any
+    /// body, so nested matches do not keep the validation frame live.
+    #[inline(never)]
+    fn compile_patterns(
+        &self,
         value: &Expr,
         cases: &[enums::Case],
         matched: &Ty,
-        subject: Subject,
-        tail: &Tail,
-        ops: &mut Vec<Op>,
-    ) -> Result<BlockResult> {
+        subject: &Subject,
+    ) -> Result<CompiledPatterns> {
         let mut checked = Vec::with_capacity(cases.len());
+        let mut bindings = Vec::with_capacity(cases.len());
         for case in cases {
             let mut bound = Vec::new();
             let pattern = self.check_pattern(&case.pattern, matched, true, &mut bound)?;
@@ -1974,7 +1985,8 @@ impl Lower<'_> {
                     "residual member pattern `{name}: {target}` requires an owned match: a reference to {matched} cannot be narrowed to {target}; match the value itself, or bind `_ as {name}` to borrow the whole sum"
                 )));
             }
-            checked.push((pattern, bound));
+            checked.push(pattern);
+            bindings.push(bound);
         }
         // One row per `|` combination; `arms[row]` is its case.
         let mut rows = Vec::new();
@@ -1983,7 +1995,7 @@ impl Lower<'_> {
         let mut spans = Vec::with_capacity(cases.len());
         let mut tokens = Vec::new();
         let mut written = Vec::with_capacity(cases.len());
-        for (arm, ((pattern, _), case)) in checked.iter().zip(cases).enumerate() {
+        for (arm, (pattern, case)) in checked.iter().zip(cases).enumerate() {
             let first = tokens.len();
             let alternatives = pattern.alternatives(&mut tokens).ok_or_else(|| {
                 case.at.error(format!(
@@ -2056,7 +2068,7 @@ impl Lower<'_> {
                 "unreachable case"
             }));
         }
-        for (arm, (pattern, _)) in checked.iter().enumerate() {
+        for (arm, pattern) in checked.iter().enumerate() {
             let Checked::Residual {
                 at,
                 name,
@@ -2103,16 +2115,42 @@ impl Lower<'_> {
                 .error(format!("non-exhaustive match; missing {missing}")));
         }
 
+        Ok(CompiledPatterns {
+            tree,
+            rows,
+            arms,
+            spans,
+            bindings,
+        })
+    }
+
+    pub(super) fn match_patterns(
+        &mut self,
+        value: &Expr,
+        cases: &[enums::Case],
+        matched: &Ty,
+        subject: Subject,
+        tail: &Tail,
+        ops: &mut Vec<Op>,
+    ) -> Result<BlockResult> {
+        let CompiledPatterns {
+            tree,
+            rows,
+            arms,
+            spans,
+            bindings,
+        } = self.compile_patterns(value, cases, matched, &subject)?;
+
         let mut leaves = vec![0; cases.len()];
         tree.leaves(&mut leaves, &arms);
         // A body reached from one place is lowered there. Otherwise the tests
         // select a case number first, so each body is still lowered once.
         let indexed = leaves.iter().any(|&count| count > 1);
         // Which alternative matched decides how its bindings are filled.
-        let alternative = if checked
+        let alternative = if bindings
             .iter()
             .zip(&spans)
-            .any(|((_, bound), span)| span.len() > 1 && !bound.is_empty())
+            .any(|(bound, span)| span.len() > 1 && !bound.is_empty())
         {
             let slot = self.slot(Ty::I64, &value.at)?;
             // Every path stores before reading, but ownership analysis joins
@@ -2138,7 +2176,7 @@ impl Lower<'_> {
             self.names = saved.clone();
             let case_start = self.locals.len();
             let mut body = Vec::new();
-            let bound = &checked[arm].1;
+            let bound = &bindings[arm];
             let mut slots = HashMap::default();
             for (name, ty) in bound {
                 let ty = match subject.borrowed {
@@ -2204,7 +2242,7 @@ impl Lower<'_> {
         let choose = |row: usize| {
             let span = &spans[arms[row]];
             alternative
-                .filter(|_| span.len() > 1 && !checked[arms[row]].1.is_empty())
+                .filter(|_| span.len() > 1 && !bindings[arms[row]].is_empty())
                 .into_iter()
                 .flat_map(move |slot| {
                     [
