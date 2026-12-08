@@ -47,6 +47,10 @@ announce a job to its home and deliver its reserved mail to the owning actor.
 The stage must drain the registry after a wake and arrange a continuation
 when it reaches its per-turn limit.
 
+## Pinned completion model
+
+The bounded TLA+ model in `verification/tla/actors/blocking-completion` follows a terminal job from native publication to its consuming callback. The home samples its publication epoch before scanning and retains a continuation when a bounded scan fills. A parked home also needs its durable eventfd signal. Collecting a job sets a directory hint. Dispatch looks up the current attachment and actor incarnation in the registry, so a hint surviving retirement cannot deliver the old owner's job to its replacement. The model checks one-shot mail and take, timeout followed by late return, and eventual observation given continued home and callback service. The [delivery record](../../completed-work/libraries.md#b85-actors) describes the checked bounds.
+
 ## Runtime division
 
 Implement policy, limits and the HTTP adapter examples in Plenty where practical.
