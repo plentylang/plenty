@@ -1,0 +1,79 @@
+import std.actor
+import std.bytes
+import std.http
+import std.http.client as client
+import std.net
+from std.actor import Address, Context, Mail, StageCounter
+from std.actor.blocking import BlockingError, CloseMode, Job, Limits, Pool, PoolKey, open_pool
+from std.bytes import Bytes
+from std.http.client import FetchError
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+def fetch(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Result[Bytes, FetchError]:
+    mut url = "http://ORIGIN/small"
+    if input.len() == 0:
+        url = "http://ORIGIN/large"
+    via: Option[std.net.SocketAddress] = Nothing
+    client.numeric_get(&url, &via, &std.http.limits(), 0, deadline, token)
+
+pub class Probe:
+    pool: PoolKey
+    job: Option[Job[FetchError]]
+    large: bool
+    outcome: StageCounter
+
+    pub def started(self: &mut Probe, ctx: &mut Context[i64, FetchError]) -> Result[(), FetchError]:
+        mut input = std.bytes.empty().unwrap()
+        if not self.large:
+            input.push(1u8).unwrap()
+        deadline = deadline_after(&monotonic_now(), &seconds(4u32)).unwrap()
+        self.job = Some(ctx.submit_blocking(self.pool, fetch, input, &deadline).unwrap())
+        Ok(())
+
+    pub def receive(self: &mut Probe, mail: Mail[i64, FetchError], ctx: &mut Context[i64, FetchError]) -> Result[(), FetchError]:
+        match mail:
+            case Mail.Blocking(id):
+                mut job = replace(self.job, Nothing).unwrap()
+                if job.id() != id:
+                    return Err(FetchError.Protocol)
+                match ctx.take_blocking(&mut job):
+                    case Err(BlockingError.Allocation(AllocError.OutOfMemory)):
+                        drop(ctx.increment(self.outcome))
+                    case Ok(Some(Ok(body))):
+                        mut expected = 1
+                        if self.large:
+                            expected = 12000
+                        if body.len() != expected or body[0] != 113u8 or body[-1] != 113u8:
+                            return Err(FetchError.Protocol)
+                        drop(ctx.increment(self.outcome))
+                        drop(ctx.increment(self.outcome))
+                    case _:
+                        return Err(FetchError.Protocol)
+                ctx.stop()
+            case _:
+                return Err(FetchError.Protocol)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, FetchError]) -> Result[Option[Probe], FetchError]:
+        Ok(Nothing)
+
+def attempt(pool: &Pool, large: bool, cancel: &CancellationToken) -> u64:
+    mut actors = std.actor.stage[Probe, i64, FetchError](1, 0, 1).unwrap()
+    key = actors.attach_blocking(pool).unwrap()
+    count = actors.add_counter().unwrap()
+    drop(actors.start(Probe(key, Nothing, large, count), 131072).unwrap())
+    actors.run(&deadline_after(&monotonic_now(), &seconds(5u32)).unwrap(), cancel).unwrap()
+    answer = actors.counter_value(count).unwrap()
+    actors.shutdown()
+    answer
+
+def main() -> ():
+    stop = CancellationToken().unwrap()
+    for budget in [64, 4096, 8192, 16384, 32768, 49152, 65536, 98304, 131072, 262144, 1048576].unwrap():
+        pool = open_pool(&Limits(1, 1, 8, 12000, budget)).unwrap()
+        big = attempt(&pool, True, &stop)
+        small = attempt(&pool, False, &stop)
+        print(budget, big, small).unwrap()
+        pool.close(CloseMode.Drain).unwrap()
+        pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &stop).unwrap()

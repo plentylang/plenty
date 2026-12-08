@@ -293,6 +293,40 @@ sent to the proxy as `Proxy-Authorization`, on `CONNECT` for a tunnel, and
 never to an origin. Nothing is read from the environment: `HTTP_PROXY` and
 `NO_PROXY` are ignored.
 
+## Numeric GET for blocking workers
+
+`numeric_get(url, proxy, limits, redirects, deadline, cancel)` opens a fresh
+connection per hop and returns the decoded body of a successful (2xx) GET as
+`Result[Bytes, FetchError]`. Pass a borrowed `strview` URL, a borrowed
+`Option[std.net.SocketAddress]`, borrowed HTTP `Limits`, a `NonNegative[i64]`
+redirect count, and the worker's borrowed `Deadline` and `CancellationToken`.
+Every hop uses plain `http` and a numeric IPv4 or bracketed IPv6 origin. The
+forward proxy, when present, receives a canonical numeric absolute URL. An
+origin or redirect containing a hostname fails before a connection to that
+hop or a request to the proxy. The adapter opens sockets directly and shares
+no connections or counters between jobs.
+
+The caller's deadline covers the entire redirect chain and body. Response
+lines, heads, header counts and decoded bodies use the ordinary HTTP limits.
+Up to 16 informational responses may precede the final response on each hop.
+A redirect with `Location` consumes one hop, including same-origin, relative
+and scheme-relative redirects. A zero hop allowance returns `RedirectLimit`
+at the first such response. The adapter sends no credentials.
+
+`FetchError` has fieldless variants suitable for crossing the blocking pool.
+
+| Variant | Cause |
+| --- | --- |
+| `InvalidTarget`, `InvalidLimits` | Invalid, nonnumeric or unsupported URL, or an invalid HTTP line/head limit |
+| `RedirectLimit`, `ResponseLimit` | Too many redirects or a response exceeds a framing limit |
+| `TimedOut`, `Cancelled` | The deadline passed or the token was signalled |
+| `Network`, `Protocol`, `Status` | Socket failure, malformed/incomplete HTTP, or a final response outside 2xx |
+| `Allocation` | A fallible allocation failed. Worker-budget refusal is reported as an outer [pool allocation error](actor-blocking.md#closing-and-failure-boundaries). |
+
+The [actor fetch service](../../tutorial/11-concurrency/actor-http-fetch.md)
+shows how to set independent worker and output budgets and serve another
+connection while an origin stalls.
+
 ## Configuration
 
 `config()` returns a `Config` with every field public:

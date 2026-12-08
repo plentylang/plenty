@@ -1492,3 +1492,175 @@ fn actor_http_serves_other_connections_during_a_blocking_file_read() {
         }
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn actor_http_numeric_fetch_preserves_health_under_saturation_and_upstream_failure() {
+    let upstream = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = upstream.local_addr().unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let source = include_str!("../examples/actor_http_fetch.plenty")
+        .replace("127.0.0.1:18080", &address.to_string());
+    let source = format!(
+        "import std.actor\n{}\n{}",
+        source.replace("def main() ->", "def serve() ->"),
+        r#"def main() -> ():
+    serve().unwrap()
+    print("heaps", std.actor.heaps_live()).unwrap()
+    print("heap_bytes", std.actor.heap_bytes_used()).unwrap()
+"#
+    );
+    let server = Server::start_program(&source);
+    let begin = |server: &Server| {
+        let mut client = server.connect();
+        client
+            .get_mut()
+            .write_all(b"GET /fetch HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        client
+    };
+    let accept = || {
+        let deadline = Instant::now() + WAIT;
+        let conn = loop {
+            match upstream.accept() {
+                Ok((conn, _)) => break conn,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(error) => panic!("upstream accept: {error}"),
+            }
+        };
+        conn.set_read_timeout(Some(WAIT)).unwrap();
+        let mut reader = BufReader::new(conn);
+        let mut head = String::new();
+        loop {
+            let start = head.len();
+            assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+            if &head[start..] == "\r\n" {
+                break;
+            }
+        }
+        assert!(head.starts_with("GET /resource HTTP/1.1\r\n"), "{head}");
+        reader.into_inner()
+    };
+    let mut pending = begin(&server);
+    let mut peer = accept();
+    assert_eq!(server.ask("/health").body, b"healthy");
+    assert_eq!(server.ask("/fetch").status, 503);
+    peer.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n0\r\n\r\n")
+        .unwrap();
+    assert_eq!(response(&mut pending, false).body, b"data");
+    let mut failed = begin(&server);
+    accept()
+        .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    assert_eq!(response(&mut failed, false).status, 502);
+    let mut timed = begin(&server);
+    let stalled = accept();
+    assert_eq!(response(&mut timed, false).status, 504);
+    drop(stalled);
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    assert!(server.finish().lines().any(|line| line == "drained True"));
+
+    // Exercise shutdown from a fresh pool so a timed-out job in its return
+    // path cannot race admission of the job we expect to be cancelled.
+    // Give that fetch a deadline longer than the socket read timeout. Only
+    // cancellation can release it in time for the EOF assertion below.
+    let server = Server::start_program(&source.replace("&seconds(2u32)", "&seconds(60u32)"));
+    let mut pending = begin(&server);
+    let mut stalled = accept();
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    let stopped = response(&mut pending, false);
+    assert_eq!(stopped.status, 503);
+    assert_eq!(stopped.body, b"stopping");
+    let mut end = [0u8; 1];
+    assert_eq!(stalled.read(&mut end).unwrap(), 0);
+    assert!(server.finish().lines().any(|line| line == "drained True"));
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn numeric_fetch_budget_refusals_leave_the_worker_available() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let program = include_str!("fixtures/actor_http/numeric_fetch_budget.plenty")
+        .replace("ORIGIN", &listener.local_addr().unwrap().to_string());
+    let (_dir, exe) = support::build_file(&program);
+    listener.set_nonblocking(true).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let output = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let mut peer = match listener.accept() {
+                    Ok((socket, _)) => BufReader::new(socket),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("budget origin accept: {error}"),
+                };
+                peer.get_ref().set_read_timeout(Some(WAIT)).unwrap();
+                let mut line = String::new();
+                // A worker can exhaust its budget before it writes the request.
+                if peer.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let count = if line.starts_with("GET /large ") {
+                    12000
+                } else {
+                    1
+                };
+                loop {
+                    line.clear();
+                    if peer.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let msg = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {count}\r\n\r\n{}",
+                    "q".repeat(count)
+                );
+                // A refusal during parsing or body collection can close this socket.
+                let _ = peer.get_mut().write_all(msg.as_bytes());
+            }
+        });
+        let result = Command::new(exe).output();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        result.unwrap()
+    });
+    assert!(output.status.success(), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    let outcomes: Vec<_> = report
+        .lines()
+        .map(|line| {
+            let values: Vec<_> = line
+                .split_whitespace()
+                .map(|s| s.parse::<u64>().unwrap())
+                .collect();
+            assert_eq!(values.len(), 3, "{report}");
+            (values[1], values[2])
+        })
+        .collect();
+    assert_eq!(outcomes.first(), Some(&(1, 1)), "{report}");
+    assert_eq!(outcomes.last(), Some(&(2, 2)), "{report}");
+    assert!(
+        outcomes.contains(&(1, 2)),
+        "no successful reuse after budget refusal: {report}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .all(|(large, small)| (1..=2).contains(large) && (1..=2).contains(small)),
+        "{report}"
+    );
+}

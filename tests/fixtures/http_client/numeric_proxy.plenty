@@ -1,0 +1,43 @@
+import std.http
+import std.http.client as client
+import std.net
+import std.time
+from std.sync import CancellationToken
+from std.net import SocketAddress
+from std.time import Deadline, deadline_after, monotonic_now, milliseconds, seconds
+
+def visit(url: &strview, via: &Option[SocketAddress], deadline: &Deadline, token: &CancellationToken) -> ():
+    mut limits = std.http.limits()
+    limits.max_body = 3
+    match client.numeric_get(url, via, &limits, 1, deadline, token):
+        case Ok(body):
+            print(body.to_text().unwrap()).unwrap()
+        case Err(cause):
+            print(cause).unwrap()
+
+def cancel_after(token: CancellationToken) -> ():
+    std.time.sleep(&milliseconds(300u32))
+    token.cancel()
+
+def main() -> ():
+    proxy: Option[SocketAddress] = Some(std.net.loopback_v4(PROXY_PORT))
+    due = deadline_after(&monotonic_now(), &seconds(8u32)).unwrap()
+    token = CancellationToken().unwrap()
+    stopped = CancellationToken().unwrap()
+    stopped.cancel()
+    visit("invalid", &proxy, &due, &stopped)
+    visit("invalid", &proxy, &std.time.deadline_at(&monotonic_now()), &token)
+    visit("http://localhost/initial", &proxy, &due, &token)
+    visit("https://127.0.0.1/secure", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/relative", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/ipv6", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/name", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/loop", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/large", &proxy, &due, &token)
+    visit("http://127.0.0.1:8080/broken", &proxy, &due, &token)
+    short = deadline_after(&monotonic_now(), &milliseconds(150u32)).unwrap()
+    visit("http://127.0.0.1:8080/timeout", &proxy, &short, &token)
+    cancel = CancellationToken().unwrap()
+    with spawn(cancel_after, cancel.share()).drop_job().unwrap() as timer:
+        visit("http://127.0.0.1:8080/cancel", &proxy, &due, &cancel)
+        timer.join()

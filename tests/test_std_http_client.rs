@@ -1540,3 +1540,105 @@ def main() -> Result[(), std.bytes.BytesError | ClientError | RangeError | Alloc
         &"True 1\n".repeat(15),
     );
 }
+
+#[test]
+fn numeric_fetch_validates_redirect_destinations_before_forwarding() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let source = include_str!("fixtures/http_client/numeric_proxy.plenty").replace(
+        "PROXY_PORT",
+        &format!("{}u16", listener.local_addr().unwrap().port()),
+    );
+    let (_dir, exe) = support::build_file(&source);
+    listener.set_nonblocking(true).unwrap();
+    let process = std::thread::spawn(move || Command::new(exe).output().unwrap());
+    let mut held = Vec::new();
+    let wait = Duration::from_secs(8);
+    let deadline = Instant::now() + wait;
+    let mut requests = Vec::new();
+    while !process.is_finished() {
+        let conn = match listener.accept() {
+            Ok((socket, _)) => socket,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            Err(error) => panic!("forward proxy: {error}"),
+        };
+        conn.set_read_timeout(Some(wait)).unwrap();
+        let mut reader = BufReader::new(conn);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let url = line.split_whitespace().nth(1).unwrap().to_string();
+        let authority = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let mut host = String::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Host: ") {
+                host = value.trim().to_owned();
+            }
+        }
+        assert_eq!(host, authority);
+        let path = url.rsplit('/').next().unwrap();
+        let reply = match path {
+            "relative" => "HTTP/1.1 302 Moved\r\nLocation: /ok\r\n\r\n",
+            "ipv6" => "HTTP/1.1 307 Moved\r\nLocation: http://[::1]:8081/ok\r\n\r\n",
+            "name" => "HTTP/1.1 302 Moved\r\nLocation: //localhost/no-dns\r\n\r\n",
+            "loop" => "HTTP/1.1 302 Moved\r\nLocation: /loop\r\n\r\n",
+            "large" => "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd",
+            "broken" => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n",
+            "ok" => {
+                "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            }
+            "timeout" | "cancel" => "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n!",
+            _ => panic!("unexpected proxy request: {url}"),
+        };
+        reader.get_mut().write_all(reply.as_bytes()).unwrap();
+        if matches!(path, "timeout" | "cancel") {
+            held.push(reader);
+        }
+        requests.push(url);
+    }
+    let output = process.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let expected = [
+        "Cancelled",
+        "TimedOut",
+        "InvalidTarget",
+        "InvalidTarget",
+        "ok",
+        "ok",
+        "InvalidTarget",
+        "RedirectLimit",
+        "ResponseLimit",
+        "Protocol",
+        "TimedOut",
+        "Cancelled",
+    ];
+    let result = String::from_utf8(output.stdout).unwrap();
+    let actual: Vec<_> = result
+        .lines()
+        .map(|line| line.trim_start_matches("std.http.client.FetchError."))
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(requests.len(), 11, "{requests:?}");
+    assert!(
+        requests.iter().any(|url| url == "http://[::1]:8081/ok"),
+        "{requests:?}"
+    );
+}

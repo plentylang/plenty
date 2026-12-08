@@ -87,3 +87,7 @@ stack overflow or native crash can terminate the process. Use a separate
 process for work that requires crash containment. See the [native pool
 contract](../../proposals/actor-blocking-work/runtime.md#native-pool) for
 resource accounting and supported targets.
+
+The [numeric HTTP GET adapter](http-client.md#numeric-get-for-blocking-workers)
+accepts the worker deadline and token, with a fieldless error type and bounded
+response framing. Each submitted fetch has its own worker allocation budget.

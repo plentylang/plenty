@@ -1,0 +1,119 @@
+import std.actor.http.server as server
+import std.bytes
+import std.http
+import std.http.client as client
+import std.net
+from std.actor import Context, Mail
+from std.actor.blocking import BlockingError, CloseMode, Job, Limits, PoolKey, open_pool
+from std.actor.http.server import Event, Notice, Response, ServerError
+from std.bytes import Bytes, BytesError
+from std.http.client import FetchError
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+type HandlerError = ServerError | AllocError
+
+# Service configuration. A request can select this resource, never the upstream host.
+const upstream: str = "http://127.0.0.1:18080/resource"
+
+def fetch(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, FetchError]:
+    url = match input.to_text():
+        case Ok(text):
+            text
+        case Err(BytesError.Allocation(_)):
+            return Err(FetchError.Allocation)
+        case Err(BytesError.InvalidUtf8):
+            return Err(FetchError.InvalidTarget)
+    via: Option[std.net.SocketAddress] = Nothing
+    mut limits = std.http.limits()
+    limits.max_body = 16384
+    client.numeric_get(&url, &via, &limits, 2, deadline, cancel)
+
+@copy
+pub enum Route:
+    Fetch
+    Health
+    Stop
+    Missing
+
+pub class Handler:
+    pool: PoolKey
+    route: Route
+    job: Option[Job[FetchError]]
+
+    pub def receive(self: &mut Handler, event: Event[i64], response: &mut Response, ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), HandlerError]:
+        match event:
+            case Event.Head(_, target):
+                self.route = match target.path:
+                    case "/fetch":
+                        Route.Fetch
+                    case "/health":
+                        Route.Health
+                    case "/stop":
+                        Route.Stop
+                    case _:
+                        Route.Missing
+            case Event.End:
+                if self.route == Route.Fetch:
+                    due = deadline_after(&monotonic_now(), &seconds(2u32)).unwrap()
+                    match ctx.submit_blocking(self.pool, fetch, std.bytes.from_text(upstream)?, &due):
+                        case Ok(job):
+                            self.job = Some(job)
+                        case Err(failure):
+                            match failure.reason:
+                                case BlockingError.Capacity:
+                                    response.send_text(503, "busy")?
+                                case _:
+                                    response.send_text(503, "worker unavailable")?
+                elif self.route == Route.Health:
+                    response.send_text(200, "healthy")?
+                elif self.route == Route.Stop:
+                    response.shutdown_server()
+                    response.send_text(200, "stopping")?
+                else:
+                    response.send_text(404, "unknown endpoint")?
+            case Event.Stopping:
+                match replace(self.job, Nothing):
+                    case Some(job):
+                        drop(job)
+                        response.send_text(503, "stopping")?
+                    case Nothing:
+                        pass
+            case Event.Actor(Mail.Blocking(id)):
+                match &self.job:
+                    case Some(active):
+                        if active.id() != id:
+                            return Ok(())
+                    case Nothing:
+                        return Ok(())
+                mut job = replace(self.job, Nothing).unwrap()
+                match ctx.take_blocking(&mut job):
+                    case Ok(Some(Ok(bytes))):
+                        response.send(200, "application/octet-stream", &bytes[:])?
+                    case Ok(Some(Err(FetchError.TimedOut))) | Err(BlockingError.TimedOut):
+                        response.send_text(504, "upstream timed out")?
+                    case Err(BlockingError.Allocation(_)) | Ok(Some(Err(FetchError.Allocation))):
+                        response.send_text(503, "worker allocation refused")?
+                    case Ok(Some(Err(_))):
+                        response.send_text(502, "upstream failed")?
+                    case _:
+                        response.send_text(503, "worker unavailable")?
+            case _:
+                pass
+        Ok(())
+
+def factory(key: PoolKey) -> Result[Handler, HandlerError]:
+    Ok(Handler(key, Route.Missing, Nothing))
+
+def main() -> Result[(), IoError | AllocError | BlockingError | ServerError | RangeError | std.net.NetError]:
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16)?
+    port = listener.local_address()?.port
+    stop = CancellationToken()?
+    pool = open_pool(&Limits(1, 1, 8192, 16384, 1048576))?
+    config = server.config()
+    print(port)?
+    report = server.serve_events_parallel_with_pool(listener, factory, &config, &stop, 2, &pool)?
+    pool.close(CloseMode.Drain)?
+    pool.wait(&deadline_after(&monotonic_now(), &seconds(4u32))?, &stop)?
+    print("drained", report.drained)?
+    Ok(())
