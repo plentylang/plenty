@@ -34,6 +34,7 @@ pub(super) struct Parser {
     pub(super) type_depth: usize,
     bound_type_depth: usize,
     pub(super) standard: bool,
+    pub(super) blocking_interface: bool,
     /// Blocks and expressions open around the one being parsed.
     pub(super) depth: usize,
     /// Level of the deepest node in the expression being parsed. An operator
@@ -84,6 +85,7 @@ impl Parser {
             type_depth: 0,
             bound_type_depth: 0,
             standard: false,
+            blocking_interface: false,
             depth: 0,
             deepest: 0,
             formats: false,
@@ -772,7 +774,11 @@ impl Parser {
                 });
                 None
             } else if let Kind::Text(ref symbol_name) = symbol.kind {
-                if !(foreign && foreign::loader_symbol(symbol_name)) {
+                if !(foreign
+                    && (foreign::loader_symbol(symbol_name)
+                        || (self.blocking_interface
+                            && symbol_name.starts_with("plenty_blocking_"))))
+                {
                     foreign::check_symbol(symbol_name, &symbol)?;
                 }
                 Some(symbol_name.to_string())

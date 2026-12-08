@@ -115,10 +115,10 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "arm_http_retry" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "blocking_route" | "arm_http_retry" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
-                    (Ty::Class(c), "send" | "stop_actor" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    (Ty::Class(c), "send" | "stop_actor" | "blocking_route" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"
@@ -599,6 +599,62 @@ def main() -> ():
         );
     }
 
+    #[test]
+    fn blocking_worker_checks_reachable_code_and_error_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = repo.join("tests/fixtures/actor/blocking_worker");
+        std::fs::write(
+            dir.path().join("hooks.plentyi"),
+            format!(
+                "{}\npub extern def unqualified() -> i32 = \"getpid\"\n",
+                std::fs::read_to_string(fixture.join("hooks.plentyi")).unwrap()
+            ),
+        )
+        .unwrap();
+        let source = std::fs::read_to_string(fixture.join("main.plenty")).unwrap();
+        let path = dir.path().join("main.plenty");
+        let check = |source: &str| {
+            std::fs::write(&path, source).unwrap();
+            crate::check_file(&path, None).map_err(|why| why.to_string())
+        };
+        check(&source).unwrap();
+        for (program, expected) in [
+            (
+                source.replace("    First", "    First(i64)"),
+                "fieldless enum",
+            ),
+            (
+                source
+                    .replace(
+                        "def respond",
+                        "def forbidden() -> ():\n    drop(hooks.unqualified())\n\ndef respond",
+                    )
+                    .replace("    if input", "    forbidden()\n    if input"),
+                "getpid",
+            ),
+            (
+                source
+                    .replace(
+                        "def respond",
+                        "from std.actor import heaps_live\n\ndef respond",
+                    )
+                    .replace("    if input", "    drop(heaps_live())\n    if input"),
+                "actor and thread operations",
+            ),
+            (
+                source.replace(
+                    "    qualification_blocking[Outcome](respond, hooks.launch)",
+                    "    drop(__actor_blocking_code(respond))",
+                ),
+                "reserved",
+            ),
+        ] {
+            let why = check(&program).unwrap_err();
+            assert!(why.contains(expected), "{why}");
+        }
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_env = "gnu",
@@ -629,6 +685,16 @@ def main() -> ():
             fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
         }
         run_worker_fixture_dir(dir.path(), flags, expect_worker_output(expected));
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn blocking_worker_native_trampoline() {
+        run_worker_fixture("blocking_worker", &[], "True True\n");
     }
 
     #[cfg(all(

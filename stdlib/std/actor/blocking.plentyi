@@ -1,0 +1,286 @@
+# Work submitted from an actor is copied into a bounded native registry.
+# Native threads, eventfds and per-job allocation budgets require runtime support.
+import std.bytes
+from std.bytes import Bytes
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_at, instant_at
+
+@thread_safe
+@may_block
+extern def raw_open(workers: i64, jobs: i64, input: i64, output: i64, scratch: i64) -> i64 = "plenty_blocking_open"
+@thread_safe
+extern def raw_attach(p: u64) -> i64 = "plenty_blocking_attach"
+@thread_safe
+extern def raw_detach(p: u64, a: u64) -> i64 = "plenty_blocking_detach"
+@thread_safe
+@may_block
+extern def raw_close(p: u64, cancel: i64) -> i64 = "plenty_blocking_close"
+@thread_safe
+@may_block
+extern def raw_drop(p: u64) -> i64 = "plenty_blocking_drop"
+@thread_safe
+extern def raw_watch(p: u64, a: u64, selector_fd: i64, key: u64) -> i64 = "plenty_blocking_watch"
+@thread_safe
+extern def raw_clear_fd(p: u64) -> i64 = "plenty_blocking_clear_fd"
+@thread_safe
+@may_block
+extern def raw_wait_poll(p: u64, deadline: u64, duration: u64) -> i64 = "plenty_blocking_wait_poll"
+@thread_safe
+extern def raw_submit(p: u64, a: u64, actor: u64, inc: u64, home: i64, wake_fd: i64, adapter: u64, worker: u64, fmt: u64, deadline: u64, source: &[u8] as strided) -> i64 = "plenty_blocking_submit"
+@thread_safe
+extern def actor_home_epoch(wake_fd: i64) -> u64 = "plenty_blocking_home_epoch"
+@thread_safe
+extern def raw_notice(p: u64, a: u64, home: i64) -> i64 = "plenty_blocking_notice"
+@thread_safe
+extern def raw_notice_actor(p: u64, a: u64, id: u64) -> u64 = "plenty_blocking_notice_actor"
+@thread_safe
+extern def raw_notice_inc(p: u64, a: u64, id: u64) -> u64 = "plenty_blocking_notice_inc"
+@thread_safe
+extern def raw_mail(p: u64, a: u64, actor: u64, inc: u64) -> i64 = "plenty_blocking_mail"
+@thread_safe
+extern def raw_has_mail(p: u64, a: u64, actor: u64, inc: u64) -> i64 = "plenty_blocking_has_mail"
+@thread_safe
+extern def raw_peek(p: u64, a: u64, actor: u64, inc: u64, id: u64, fmt: u64) -> i64 = "plenty_blocking_peek"
+@thread_safe
+extern def raw_size(p: u64, a: u64, actor: u64, inc: u64, id: u64, fmt: u64) -> i64 = "plenty_blocking_size"
+@thread_safe
+extern def raw_take(p: u64, a: u64, actor: u64, inc: u64, id: u64, fmt: u64, dest: &mut [u8] as strided) -> i64 = "plenty_blocking_take"
+@thread_safe
+extern def raw_abandon(p: u64, a: u64, actor: u64, inc: u64, id: u64, fmt: u64) -> i64 = "plenty_blocking_abandon"
+@thread_safe
+extern def raw_retire(p: u64, a: u64, actor: u64, inc: u64) -> i64 = "plenty_blocking_retire"
+@thread_safe
+extern def raw_input_len(frame: u64) -> i64 = "plenty_blocking_input_len"
+@thread_safe
+extern def raw_input_copy(frame: u64, dest: &mut [u8] as strided) -> i64 = "plenty_blocking_input_copy"
+@thread_safe
+extern def raw_publish_storage(frame: u64, kind: i64, source: &[u8] as strided) -> () = "plenty_blocking_publish_storage"
+@thread_safe
+extern def raw_publish_error(frame: u64, tag: u64) -> () = "plenty_blocking_publish_error"
+@thread_safe
+extern def raw_deadline(frame: u64) -> u64 = "plenty_blocking_deadline"
+
+@copy
+pub class Limits:
+    pub max_workers: i64
+    pub max_jobs: i64
+    pub max_input_bytes: i64
+    pub max_output_bytes: i64
+    pub max_worker_bytes: i64
+
+@copy
+pub enum BlockingError:
+    Closed
+    Capacity
+    InvalidJob
+    TimedOut
+    Cancelled
+    LimitExceeded
+    Allocation(AllocError)
+    InvalidLimits
+    Unsupported
+    Thread
+    System
+
+pub class BlockingSubmitError:
+    pub reason: BlockingError
+    pub input: Bytes
+
+def reason(code: i64) -> BlockingError:
+    match code:
+        case -1:
+            BlockingError.Closed
+        case -2:
+            BlockingError.Capacity
+        case -3:
+            BlockingError.InvalidJob
+        case -4:
+            BlockingError.TimedOut
+        case -5:
+            BlockingError.Cancelled
+        case -6:
+            BlockingError.LimitExceeded
+        case -7:
+            BlockingError.Allocation(AllocError.OutOfMemory)
+        case -8:
+            BlockingError.Allocation(AllocError.CapacityOverflow)
+        case -9:
+            BlockingError.InvalidLimits
+        case -12:
+            BlockingError.Unsupported
+        case -10:
+            BlockingError.Thread
+        case _:
+            BlockingError.System
+
+def status(code: i64) -> Result[(), BlockingError]:
+    if code < 0:
+        return Err(reason(code))
+    Ok(())
+
+pub enum CloseMode:
+    Drain
+    Cancel
+
+pub class Pool:
+    _pool: u64
+
+    def __del__(self) -> ():
+        drop(raw_drop(self._pool))
+
+    pub def close(self, mode: CloseMode) -> Result[(), BlockingError]:
+        status(raw_close(self._pool, 1 if mode == CloseMode.Cancel else 0))
+
+    pub def wait(self, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), BlockingError]:
+        due = deadline.remaining(&instant_at(0u64)).as_nanoseconds()
+        while True:
+            if cancel.is_cancelled():
+                return Err(BlockingError.Cancelled)
+            result = raw_wait_poll(self._pool, due, 1000000u64)
+            if result != 1:
+                return status(result)
+
+pub def open_pool(limits: &Limits) -> Result[Pool, BlockingError]:
+    id = raw_open(limits.max_workers, limits.max_jobs, limits.max_input_bytes, limits.max_output_bytes, limits.max_worker_bytes)
+    if id < 0:
+        return Err(reason(id))
+    Ok(Pool(u64(id)))
+
+@copy
+pub class PoolKey:
+    _pool: u64
+    _attachment: u64
+
+@copy
+pub class JobId:
+    _pool: PoolKey
+    _id: u64
+
+pub class Job[E]:
+    _identity: JobId
+    _actor: u64
+    _inc: u64
+    _format: u64
+    _active: bool
+
+    pub def id(self) -> JobId:
+        self._identity
+
+    def __del__(self) -> ():
+        if self._active:
+            key = self._identity._pool
+            drop(raw_abandon(key._pool, key._attachment, self._actor, self._inc, self._identity._id, self._format))
+
+def actor_attach(pool: &Pool, selector_fd: i64, event: u64) -> Result[PoolKey, BlockingError]:
+    id = raw_attach(pool._pool)
+    if id < 0:
+        return Err(reason(id))
+    key = PoolKey(pool._pool, u64(id))
+    if selector_fd >= 0:
+        result = raw_watch(key._pool, key._attachment, selector_fd, event)
+        if result < 0:
+            actor_detach(key)
+            return Err(reason(result))
+    Ok(key)
+
+def actor_detach(key: PoolKey) -> ():
+    drop(raw_detach(key._pool, key._attachment))
+
+def actor_retire(key: PoolKey, actor: u64, incarnation: u64) -> ():
+    drop(raw_retire(key._pool, key._attachment, actor, incarnation))
+
+def actor_clear(key: PoolKey) -> ():
+    drop(raw_clear_fd(key._pool))
+
+def actor_notice(key: PoolKey, home: i64) -> Option[(u64, u64)]:
+    id = raw_notice(key._pool, key._attachment, home)
+    if id <= 0:
+        return Nothing
+    Some((raw_notice_actor(key._pool, key._attachment, u64(id)), raw_notice_inc(key._pool, key._attachment, u64(id))))
+
+def actor_mail(key: PoolKey, actor: u64, incarnation: u64) -> Option[JobId]:
+    id = raw_mail(key._pool, key._attachment, actor, incarnation)
+    if id <= 0:
+        return Nothing
+    Some(JobId(key, u64(id)))
+
+def actor_has_mail(key: PoolKey, actor: u64, incarnation: u64) -> bool:
+    raw_has_mail(key._pool, key._attachment, actor, incarnation) > 0
+
+def sized(size: i64) -> Result[Bytes, AllocError]:
+    mut buffer = std.bytes.with_capacity(size)?
+    buffer.resize(size, 0u8)?
+    Ok(buffer)
+
+def invoke[E](frame: u64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]]) -> ():
+    mut input = match sized(raw_input_len(frame)):
+        case Ok(buffer):
+            buffer
+        case Err(_):
+            raw_publish_storage(frame, 2, b"")
+            return
+    if raw_input_copy(frame, &mut input[:]) != 0:
+        raw_publish_storage(frame, 2, b"")
+        return
+    deadline = deadline_at(&instant_at(raw_deadline(frame)))
+    token = __actor_blocking_token(frame)
+    match worker(input, &deadline, &token):
+        case Ok(output):
+            raw_publish_storage(frame, 0, &output[:])
+        case Err(error):
+            raw_publish_error(frame, __actor_blocking_pack(error))
+
+def actor_submit[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], input: Bytes, deadline: &Deadline) -> Result[Job[E], BlockingSubmitError]:
+    hint: Option[E] = Nothing
+    fmt = __actor_blocking_format(hint)
+    due = deadline.remaining(&instant_at(0u64)).as_nanoseconds()
+    id = raw_submit(key._pool, key._attachment, actor, inc, home, wake_fd, __actor_blocking_entry(invoke[E]), __actor_blocking_code(worker), fmt, due, &input[:])
+    if id < 0:
+        return Err(BlockingSubmitError(reason(id), input))
+    Ok(Job[E](JobId(key, u64(id)), actor, inc, fmt, True))
+
+def actor_abandon[E](job: &mut Job[E], actor: u64, inc: u64) -> Result[(), BlockingError]:
+    if not job._active or job._actor != actor or job._inc != inc:
+        return Err(BlockingError.InvalidJob)
+    key = job._identity._pool
+    status(raw_abandon(key._pool, key._attachment, actor, inc, job._identity._id, job._format))?
+    job._active = False
+    Ok(())
+
+def actor_take[E](job: &mut Job[E], actor: u64, inc: u64) -> Result[Option[Result[Bytes, E]], BlockingError]:
+    if not job._active or job._actor != actor or job._inc != inc:
+        return Err(BlockingError.InvalidJob)
+    key = job._identity._pool
+    id = job._identity._id
+    kind = raw_peek(key._pool, key._attachment, actor, inc, id, job._format)
+    if kind == 0:
+        return Ok(Nothing)
+    if kind < 0:
+        drop(actor_abandon(job, actor, inc))
+        return Err(reason(kind))
+    size = raw_size(key._pool, key._attachment, actor, inc, id, job._format)
+    if size < 0 or (kind == 2 and size != 8):
+        drop(actor_abandon(job, actor, inc))
+        return Err(BlockingError.InvalidJob)
+    mut buffer = match sized(size):
+        case Ok(buffer):
+            buffer
+        case Err(error):
+            drop(actor_abandon(job, actor, inc))
+            return Err(BlockingError.Allocation(error))
+    result = raw_take(key._pool, key._attachment, actor, inc, id, job._format, &mut buffer[:])
+    job._active = False
+    if result < 0:
+        return Err(reason(result))
+    if result == 1:
+        return Ok(Some(Ok(buffer)))
+    if result != 2 or size != 8:
+        return Err(BlockingError.InvalidJob)
+    mut tag = 0u64
+    for i in range(8):
+        tag |= u64(buffer.get(i)) << u64(i * 8)
+    hint: Option[E] = Nothing
+    Ok(Some(Err(__actor_blocking_unpack(tag, hint))))
+
+def actor_job_pool[E](job: &Job[E]) -> PoolKey:
+    job._identity._pool

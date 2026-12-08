@@ -1,7 +1,7 @@
 # Blocking-work ownership and failure
 
 This accompanies the proposed [actor blocking-work API](../actor-blocking-work.md).
-None of these contracts are implemented yet.
+The compiler certifies the worker boundary described here. The [native pool](runtime.md#native-pool) owns the job registry and enforces worker allocation limits. The [stage API](../../design/stdlib/actor-blocking.md) delivers incarnation-scoped completion mail and supports deadline-aware shutdown.
 
 ## Three allocation domains
 
@@ -13,7 +13,7 @@ it to workers. The copy is explicit in the contract and bounded by
 cancellation state, wake handles and error storage must likewise contain no
 pointers into an actor heap.
 
-Workers use ordinary thread-owned allocations under a proposed per-job
+Workers use ordinary thread-owned allocations under a per-job
 allocation budget, never the actor heap table. The worker creates its own client,
 TLS configuration, request strings and any foreign handles. Native code must
 not temporarily switch a background thread into an actor's heap. The existing
@@ -37,6 +37,25 @@ thread stacks are outside this allocator budget and must be documented, bounded
 where the wrapped API permits, and included in qualification measurements.
 
 ## Eligibility and API capability
+
+The compiler's private worker adapter accepts a capture-free function with the
+signature `(Bytes, &Deadline, &CancellationToken) -> Result[Bytes, E]`.
+The native entry receives two machine words, an invocation frame and the Plenty
+function address. Only the worker turn receives the frame. The compiler checks
+the adapter and every possible target of the thin function value, including
+transitive callees and destructors. When a function value is forwarded, the
+checker considers every address-taken function of that signature in the program.
+An unrelated function with the same signature can therefore rule out a submission.
+The checker rejects native operations outside the
+audited job allocation paths. The file-read primitive `read_text`, basic owned
+byte operations, deadlines and cancellation are covered. An ordinary foreign
+worker-thread declaration alone cannot establish recoverable allocation failure.
+
+The initial error transfer accepts fieldless enums such as `AllocError`. The
+worker publishes the variant ordinal. The receiver checks the nominal type
+identity and the valid range before reconstructing the error. A native regression
+calls a Plenty function through this adapter from a pthread in both compiler
+modes. Broader typed errors require bounded encoders and decoders.
 
 The first version uses capture-free named functions. Apply the existing
 [worker eligibility checks](../../design/facilities/03-concurrency/index.md)

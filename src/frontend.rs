@@ -18,6 +18,7 @@ use crate::op::{
 };
 use crate::threading::ThreadOp;
 use crate::value::{Heap, Value};
+mod actor_blocking;
 mod allocator_storage;
 mod annotations;
 mod atomic;
@@ -764,6 +765,12 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_admit"
                 | "__actor_handoff"
                 | "__actor_operation"
+                | "__actor_blocking_entry"
+                | "__actor_blocking_code"
+                | "__actor_blocking_format"
+                | "__actor_blocking_pack"
+                | "__actor_blocking_unpack"
+                | "__actor_blocking_token"
                 | "__actor_parallel_check"
                 | "__actor_run"
                 | "__actor_forget"
@@ -2914,6 +2921,12 @@ impl Lower<'_> {
                     | "__actor_admit"
                     | "__actor_handoff"
                     | "__actor_operation"
+                    | "__actor_blocking_entry"
+                    | "__actor_blocking_code"
+                    | "__actor_blocking_format"
+                    | "__actor_blocking_pack"
+                    | "__actor_blocking_unpack"
+                    | "__actor_blocking_token"
                     | "__actor_parallel_check"
             ) && !self.names.contains_key(name)
                 && !self.sigs.contains_key(name)
@@ -2954,6 +2967,13 @@ impl Lower<'_> {
                         }
                         ops.push(Op::Thread(ThreadOp::Admit));
                         Ok(Some(Ty::I64))
+                    }
+                    "__actor_blocking_format" | "__actor_blocking_pack"
+                    | "__actor_blocking_unpack" | "__actor_blocking_token" => {
+                        self.actor_blocking_value(name, args, &e.at, ops)
+                    }
+                    "__actor_blocking_entry" | "__actor_blocking_code" => {
+                        self.actor_blocking_function(name, args, &e.at, ops)
                     }
                     "__actor_parallel_check" => self.actor_parallel_check(args, &e.at, ops),
                     "__actor_operation" => self.actor_operation(args, &e.at, ops),

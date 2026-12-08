@@ -643,7 +643,9 @@ mod native {
             }
             match current() {
                 // SAFETY: as GlobalAlloc requires of the caller.
-                0 => unsafe { system::alloc(layout) },
+                0 => crate::blocking::budget::allocate(layout.size(), || unsafe {
+                    system::alloc(layout)
+                }),
                 // SAFETY: CURRENT names a heap this thread owns or pins.
                 current => unsafe { heap_alloc(current - 1, layout) },
             }
@@ -656,7 +658,11 @@ mod native {
             } else {
                 match current() {
                     // SAFETY: as GlobalAlloc requires; keeps calloc's fresh pages.
-                    0 => return unsafe { system::alloc_zeroed(layout) },
+                    0 => {
+                        return crate::blocking::budget::allocate(layout.size(), || unsafe {
+                            system::alloc_zeroed(layout)
+                        });
+                    }
                     // SAFETY: as in `alloc`.
                     current => unsafe { heap_alloc(current - 1, layout) },
                 }
@@ -711,7 +717,9 @@ mod native {
                 // Memory allocated outside every heap stays outside, even when
                 // a handler grows it: the actor does not own it.
                 // SAFETY: as GlobalAlloc requires of the caller.
-                return unsafe { system::realloc(pointer, old, size) };
+                return crate::blocking::budget::allocate(size, || unsafe {
+                    system::realloc(pointer, old, size)
+                });
             };
             let Ok(new) = Layout::from_size_align(size, old.align()) else {
                 return std::ptr::null_mut();

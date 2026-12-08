@@ -4,6 +4,49 @@ This records implementation guidance for the proposed
 [actor blocking-work API](../actor-blocking-work.md), not a second work queue.
 B85 in the [backlog](../../backlog.md) owns scheduling and outstanding scope.
 
+## Native pool
+
+The private Linux x86-64 and AArch64 implementation allocates a fixed
+job table at open, starts a fixed number of native workers, and starts one
+additional deadline-monitor thread. The monitor wakes on changes in the job
+table and at its earliest pending deadline. It can notify the stage while all
+workers remain blocked. Opening unwinds a partially started pool by waking and
+joining its threads. Other targets report unsupported.
+
+Each accepted job gets a generation that the pool never reuses. Pool and
+attachment identities are also unique. The registry checks the attachment,
+actor address, incarnation and concrete error format on claim or abandonment.
+It copies input before publication and keeps a slot reserved while input is
+being prepared, the worker is running, a result awaits its actor or the result
+is being copied. A preparation records the owner before the copy starts.
+Retirement invalidates that reservation while retaining its capacity until the
+copy returns, so a delayed admission cannot publish work for a retired actor. Clearing a timeout notification does not release the slot of
+a still-running job. Dropping the outer owner cancels and joins its workers.
+A stage attachment can keep the registry and its event descriptor alive until
+it detaches. An old numeric handle fails validation after the registry closes.
+
+The worker allocation budget counts the sum of successful allocation and
+reallocation requests during the invocation. A realloc spends the full new
+request. Freeing memory does not replenish the budget. A refused allocation
+leaves the old buffer valid and produces an infrastructure allocation error on
+return from a fallible worker. The independent completion copy has its own
+output limit. Native-library allocations that bypass the Plenty allocator,
+kernel resources and OS thread stacks require separate budgets. A global
+allocator cannot distinguish a fallible request from a Rust library's
+abort-on-failure request. Compiler eligibility must therefore restrict native
+calls to audited fallible paths before user code is admitted. The file-read
+path is tested in a subprocess at 13 budgets from 1 to 65,536 bytes, with an
+existing file and a missing path. A fatal user trap retains ordinary native
+worker behavior.
+
+Selector wakeups can coalesce. A single pool event descriptor wakes a serial
+selector. Pinned submissions can additionally retain a duplicate of their
+home's nonblocking wake descriptor. The registry stores the notice and its
+pending delivery independently of those signals. It exposes separate steps to
+announce a job to its home and deliver its reserved mail to the owning actor.
+The stage must drain the registry after a wake and arrange a continuation
+when it reaches its per-turn limit.
+
 ## Runtime division
 
 Implement policy, limits and the HTTP adapter examples in Plenty where practical.

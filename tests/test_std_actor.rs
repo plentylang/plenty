@@ -7,6 +7,183 @@ use std::net::{Shutdown, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_jobs_deliver_typed_results_under_a_worker_allocation_limit() {
+    let source = include_str!("fixtures/actor/blocking_pool/main.plenty");
+    let (dir, executable) = support::build_file(source);
+    std::fs::write(dir.path().join("blocking-job-input.txt"), vec![b'x'; 65536]).unwrap();
+    let output = support::output_within(
+        Command::new(executable).current_dir(dir.path()),
+        &[],
+        Duration::from_secs(15),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n3\n");
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_completion_reaches_a_ready_peer_behind_eight_parked_owners() {
+    let source = include_str!("fixtures/actor/blocking_parked/main.plenty");
+    let (dir, executable) = support::build_file(source);
+    support::assert_success(
+        Command::new("mkfifo")
+            .arg(dir.path().join("blocking-gate.fifo"))
+            .output()
+            .unwrap(),
+    );
+    let output = support::output_within(
+        Command::new(executable).current_dir(dir.path()),
+        &[],
+        Duration::from_secs(30),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n9\n1\n9\n");
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_completion_reaches_a_continuously_busy_pinned_home() {
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use rustix::io::Errno;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source = include_str!("fixtures/actor/blocking_busy/main.plenty")
+        .replace("PORT", &listener.local_addr().unwrap().port().to_string());
+    let (dir, executable) = support::build_file(&source);
+    let fifo = dir.path().join("blocking-gate.fifo");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let limit = Duration::from_secs(15);
+    let output = std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            support::output_within(Command::new(executable).current_dir(dir.path()), &[], limit)
+        });
+        let until = Instant::now() + limit;
+        let accept = || loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_read_timeout(Some(limit)).unwrap();
+                    break socket;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < until, "actor did not connect");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("actor connection failed: {error}"),
+            }
+        };
+        let mut owner = accept();
+        let mut peers = [accept(), accept()];
+        let mut signal = [0];
+        for peer in &mut peers {
+            peer.read_exact(&mut signal).unwrap();
+            assert_eq!(signal, *b"r");
+        }
+        let mut writer = loop {
+            match open(&fifo, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+                Ok(fd) => break std::fs::File::from(fd),
+                Err(Errno::NXIO) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("blocking worker did not open FIFO: {error}"),
+            }
+        };
+        writer.write_all(b"go").unwrap();
+        drop(writer);
+        owner.read_exact(&mut signal).unwrap();
+        assert_eq!(signal, *b"d");
+        for peer in &mut peers {
+            peer.write_all(b"s").unwrap();
+        }
+        run.join().unwrap()
+    });
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n");
+}
+
+#[test]
+fn blocking_pool_and_job_identities_are_opaque() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("offload.Pool(1u64)", "Pool.__new__` is private"),
+        ("offload.PoolKey(1u64, 2u64)", "PoolKey.__new__` is private"),
+        (
+            "offload.JobId(offload.PoolKey(1u64, 2u64), 1u64)",
+            "JobId.__new__` is private",
+        ),
+        (
+            "offload.Job[AllocError](offload.JobId(offload.PoolKey(1u64, 2u64), 1u64), 1u64, 1u64, 1u64, True)",
+            "Job.__new__` is private",
+        ),
+        (
+            "offload.raw_attach(1u64)",
+            "private or is not a declared export",
+        ),
+        (
+            "offload.actor_clear(0u64)",
+            "private or is not a declared export",
+        ),
+    ];
+    for (expression, message) in cases {
+        let source = format!(
+            "import std.actor.blocking as offload\n\ndef main() -> ():\n    _ = {expression}\n"
+        );
+        let path = support::write_main(dir.path(), &source);
+        let error = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    std::fs::write(
+        dir.path().join("forged.plentyi"),
+        "pub extern def read(frame: u64) -> i64 = \"plenty_blocking_input_len\"\n",
+    )
+    .unwrap();
+    let path = support::write_main(
+        dir.path(),
+        "import forged\n\ndef main() -> ():\n    _ = forged.read(0u64)\n",
+    );
+    let error = plenty::check_file(&path, None).unwrap_err().to_string();
+    assert!(
+        error.contains("reserved main/plenty_ namespaces"),
+        "{error}"
+    );
+}
+
+#[test]
+fn blocking_pool_admin_stays_on_controller_and_job_is_affine() {
+    let source = include_str!("fixtures/actor/blocking_pool/main.plenty");
+    let in_callback = source.replacen(
+        "        self.submit(ctx)",
+        "        drop(open_pool(&Limits(1, 1, 1, 1, 1)))\n        self.submit(ctx)",
+        1,
+    );
+    let error = support::check_file_error(&in_callback);
+    assert!(
+        error.contains("actor callback may block its stage"),
+        "{error}"
+    );
+    assert!(error.contains("plenty_blocking_open"), "{error}");
+
+    let copy_job = source.replace("self.job = Some(job)", "drop(copy(&job).unwrap())");
+    let error = support::check_file_error(&copy_job);
+    assert!(error.contains("this resource cannot be copied"), "{error}");
+}
+
 /// One acceptor and one actor per connection; see the example's header.
 const ECHO_SERVER: &str = include_str!("../examples/actor_echo.plenty");
 
@@ -1405,6 +1582,9 @@ class StageState[M, E]:
     _boxes: list[ProbeMailbox[M, E]]
     _free: list[i64]
     _stats: Stats
+    # This mailbox-only stage has no attached blocking pools or jobs.
+    def retire_jobs(self: &mut StageState[M, E], index: i64) -> ():
+        pass
     def rebase_mail({method}
     def push({push}
     def enqueue(self: &mut StageState[M, E], index: i64) -> ():

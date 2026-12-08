@@ -1,0 +1,100 @@
+import std.actor
+import std.bytes
+from std.actor import Address, Context, Mail, StageCounter
+from std.actor.blocking import BlockingError, CloseMode, Job, Limits, PoolKey, open_pool
+from std.bytes import Bytes
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+pub enum Fault:
+    Rejected
+    Budget
+    Unexpected
+
+def work(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Result[Bytes, Fault]:
+    if token.is_cancelled() or deadline.expired(&monotonic_now()):
+        return Err(Fault.Unexpected)
+    if input.len() == 1:
+        return Err(Fault.Rejected)
+    if input.len() == 2:
+        match read_text("blocking-job-input.txt"):
+            case Err(IoError.Data(DataError.Allocation(AllocError.OutOfMemory))):
+                return Err(Fault.Budget)
+            case Err(_):
+                return Err(Fault.Unexpected)
+            case Ok(_):
+                return Err(Fault.Unexpected)
+    Ok(input)
+
+pub class Node:
+    pool: PoolKey
+    count: StageCounter
+    job: Option[Job[Fault]]
+    request: i64
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, Fault]) -> Result[(), Fault]:
+        self.submit(ctx)
+
+    def submit(self: &mut Node, ctx: &mut Context[i64, Fault]) -> Result[(), Fault]:
+        due = deadline_after(&monotonic_now(), &seconds(4u32)).unwrap()
+        mut bytes = std.bytes.with_capacity(3).unwrap()
+        bytes.resize(self.request, 42u8).unwrap()
+        match ctx.submit_blocking(self.pool, work, bytes, &due):
+            case Ok(job):
+                self.job = Some(job)
+            case Err(_):
+                return Err(Fault.Unexpected)
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, Fault], ctx: &mut Context[i64, Fault]) -> Result[(), Fault]:
+        match mail:
+            case Mail.Blocking(id):
+                mut job = replace(self.job, Nothing).unwrap()
+                if id != job.id():
+                    return Err(Fault.Unexpected)
+                match ctx.take_blocking(&mut job):
+                    case Ok(Some(Err(Fault.Rejected))):
+                        if self.request != 1:
+                            return Err(Fault.Unexpected)
+                    case Err(BlockingError.Allocation(AllocError.OutOfMemory)):
+                        if self.request != 2:
+                            return Err(Fault.Unexpected)
+                    case Ok(Some(Ok(bytes))):
+                        if self.request != 3 or bytes.len() != 3 or bytes.get(0) != 42u8:
+                            return Err(Fault.Unexpected)
+                    case _:
+                        return Err(Fault.Unexpected)
+                drop(ctx.increment(self.count))
+                if self.request == 3:
+                    ctx.stop()
+                else:
+                    self.request = self.request.wrapping_add(1)
+                    self.submit(ctx)?
+            case _:
+                return Err(Fault.Unexpected)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, Fault]) -> Result[Option[Node], Fault]:
+        Ok(Nothing)
+
+def main() -> ():
+    # No ordinary mailbox slots or user timer records. Three distinct results
+    # must wake the stage and reach the actor through the reserved path.
+    pool = open_pool(&Limits(1, 1, 8, 8, 4096)).unwrap()
+    cancel = CancellationToken().unwrap()
+    mut serial = std.actor.stage[Node, i64, Fault](1, 0, 1).unwrap()
+    key = serial.attach_blocking(&pool).unwrap()
+    calls = serial.add_counter().unwrap()
+    drop(serial.start(Node(key, calls, Nothing, 1), 65536).unwrap())
+    serial.run(&deadline_after(&monotonic_now(), &seconds(5u32)).unwrap(), &cancel).unwrap()
+    print(serial.counter_value(calls).unwrap()).unwrap()
+    serial.shutdown()
+    mut pinned = std.actor.parallel_stage[Node, i64, Fault](1, 0, 1, 2).unwrap()
+    pinned_key = pinned.attach_blocking(&pool).unwrap()
+    pinned_calls = pinned.add_counter().unwrap()
+    drop(pinned.start(Node(pinned_key, pinned_calls, Nothing, 1), 65536).unwrap())
+    pinned.run(&deadline_after(&monotonic_now(), &seconds(5u32)).unwrap(), &cancel).unwrap()
+    print(pinned.counter_value(pinned_calls).unwrap()).unwrap()
+    pinned.shutdown().unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &cancel).unwrap()

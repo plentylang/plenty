@@ -1,0 +1,102 @@
+import std.actor
+import std.bytes
+from std.actor import Address, Context, Mail, StageCounter
+from std.actor.blocking import CloseMode, Job, Limits, PoolKey, open_pool
+from std.bytes import Bytes
+from std.net import TcpStream, connect, listen, loopback_v4
+from std.ready import WaitError
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds
+
+def work(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Result[Bytes, AllocError]:
+    if input.len() == 1:
+        match read_text("blocking-gate.fifo"):
+            case Err(_):
+                return Err(AllocError.OutOfMemory)
+            case Ok(_):
+                pass
+    Ok(input)
+
+pub class Node:
+    stream: TcpStream
+    position: i64
+    key: PoolKey
+    submitted: StageCounter
+    received: StageCounter
+    job: Option[Job[AllocError]]
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        mut input = std.bytes.with_capacity(1)?
+        if self.position == 0:
+            input.resize(1, 0u8)?
+        job_deadline = deadline_after(&monotonic_now(), &seconds(20u32)).unwrap()
+        self.job = Some(ctx.submit_blocking(self.key, work, input, &job_deadline).unwrap())
+        drop(ctx.increment(self.submitted))
+        if self.position < 8:
+            mut byte = std.bytes.with_capacity(1)?
+            byte.resize(1, 0u8)?
+            self.stream.read(&mut byte, 0, 1).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Blocking(id):
+                mut job = replace(self.job, Nothing).unwrap()
+                if job.id() != id:
+                    return Err(AllocError.OutOfMemory)
+                drop(ctx.take_blocking(&mut job).unwrap().unwrap().unwrap())
+                drop(ctx.increment(self.received))
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Nothing)
+
+def pause[S](stage: &mut S, token: &CancellationToken) -> ():
+    short = deadline_after(&monotonic_now(), &milliseconds(150u32)).unwrap()
+    match stage.run(&short, token):
+        case Err(WaitError.TimedOut):
+            pass
+        case _:
+            print("unexpected run outcome").unwrap()
+
+def exercise[S](stage: &mut S) -> ():
+    pool = open_pool(&Limits(1, 9, 8, 8, 65536)).unwrap()
+    key = stage.attach_blocking(&pool).unwrap()
+    submitted = stage.add_counter().unwrap()
+    received = stage.add_counter().unwrap()
+    token = CancellationToken().unwrap()
+    listener = listen(&loopback_v4(0u16), 16).unwrap()
+    addr = listener.local_address().unwrap()
+    long = deadline_after(&monotonic_now(), &seconds(20u32)).unwrap()
+    mut peers: list[TcpStream] = [].unwrap()
+    for i in range(9):
+        peers.append(connect(&addr, &long, &token).unwrap()).unwrap()
+        socket = listener.accept(&long, &token).unwrap()
+        drop(stage.start(Node(socket, i, key, submitted, received, Nothing), 131072).unwrap())
+        # Establish the native generation order independently of scheduler order.
+        if i == 0 or i == 7 or i == 8:
+            pause(stage, &token)
+            if stage.counter_value(submitted).unwrap() != u64(i + 1):
+                print("missing admission").unwrap()
+    # Every notification must already exist when the scheduler runs again.
+    write_text("blocking-gate.fifo", "go").unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&long, &token).unwrap()
+    pause(stage, &token)
+    print(stage.counter_value(received).unwrap()).unwrap()
+    for peer in &mut peers:
+        peer.write(b"x").unwrap()
+    stage.run(&long, &token).unwrap()
+    print(stage.counter_value(received).unwrap()).unwrap()
+
+def main() -> ():
+    mut serial = std.actor.stage[Node, i64, AllocError](9, 1, 1).unwrap()
+    exercise(&mut serial)
+    serial.shutdown()
+    # One pinned home receives all nine notices from the same pool.
+    mut pinned = std.actor.parallel_stage[Node, i64, AllocError](9, 1, 1, 1).unwrap()
+    exercise(&mut pinned)
+    pinned.shutdown().unwrap()

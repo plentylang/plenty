@@ -1,0 +1,83 @@
+import std.actor
+import std.bytes
+from std.actor import Address, Context, Mail, StageCounter
+from std.actor.blocking import CloseMode, Job, Limits, PoolKey, open_pool
+from std.bytes import Bytes
+from std.net import NetError, TcpStream, connect, loopback_v4
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+def work(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Result[Bytes, AllocError]:
+    match read_text("blocking-gate.fifo"):
+        case Ok(text):
+            if text == "go":
+                return Ok(input)
+        case Err(_):
+            pass
+    Err(AllocError.OutOfMemory)
+
+pub class Node:
+    stream: TcpStream
+    role: i64
+    key: PoolKey
+    completed: StageCounter
+    job: Option[Job[AllocError]]
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        if self.role == 0:
+            due = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
+            self.job = Some(ctx.submit_blocking(self.key, work, std.bytes.from_text("x")?, &due).unwrap())
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Blocking(id):
+                mut job = replace(self.job, Nothing).unwrap()
+                if id != job.id():
+                    return Err(AllocError.OutOfMemory)
+                bytes = ctx.take_blocking(&mut job).unwrap().unwrap().unwrap()
+                if bytes.len() != 1 or bytes.get(0) != 120u8:
+                    return Err(AllocError.OutOfMemory)
+                self.stream.write_now(b"d").unwrap()
+            case Mail.Message(1):
+                # Tell the harness this handler is running, then stay runnable
+                # until the owner has received and checked the result.
+                self.stream.write_now(b"r").unwrap()
+                mut byte = std.bytes.with_capacity(1)?
+                byte.resize(1, 0u8)?
+                while True:
+                    match self.stream.read_now(&mut byte, 0, 1):
+                        case Err(NetError.WouldBlock):
+                            pass
+                        case Ok(1):
+                            if byte.get(0) != 115u8:
+                                return Err(AllocError.OutOfMemory)
+                            break
+                        case _:
+                            return Err(AllocError.OutOfMemory)
+            case _:
+                return Err(AllocError.OutOfMemory)
+        drop(ctx.increment(self.completed))
+        ctx.stop()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    pool = open_pool(&Limits(1, 1, 8, 8, 65536)).unwrap()
+    mut stage = std.actor.parallel_stage[Node, i64, AllocError](3, 1, 1, 1, checkpoint_budget=64).unwrap()
+    key = stage.attach_blocking(&pool).unwrap()
+    completed = stage.add_counter().unwrap()
+    due = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
+    cancel = CancellationToken().unwrap()
+    for role in range(3):
+        stream = connect(&loopback_v4(PORTu16), &due, &cancel).unwrap()
+        addr = stage.start(Node(stream, role, key, completed, Nothing), 65536).unwrap()
+        if role != 0:
+            stage.send(addr, 1).unwrap()
+    stage.run(&due, &cancel).unwrap()
+    print(stage.counter_value(completed).unwrap()).unwrap()
+    stage.shutdown().unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&due, &cancel).unwrap()

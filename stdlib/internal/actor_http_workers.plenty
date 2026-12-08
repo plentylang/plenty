@@ -26,6 +26,19 @@ def run_events_parallel[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE
     create = StreamingFactory[F, H, FE](factory)
     run_pinned[StreamingFactory[F, H, FE], H, M](listener, create, tls, config, stop, slots, clocks, workers)
 
+pub def serve_events_parallel_with_pool[F: Callable[[PoolKey], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64, pool: &Pool) -> Result[ParallelReport, ServerError]:
+    run_parallel_with_pool[F, H, M, FE](listener, Nothing, factory, config, stop, workers, pool)
+
+pub def serve_tls_events_parallel_with_pool[F: Callable[[PoolKey], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken, workers: i64, pool: &Pool) -> Result[ParallelReport, ServerError]:
+    run_parallel_with_pool[F, H, M, FE](listener, Some(tls), factory, config, stop, workers, pool)
+
+def run_parallel_with_pool[F, H, M, FE](listener: TcpListener, tls: Option[ServerConfig], factory: F, config: &Config, stop: &CancellationToken, workers: i64, pool: &Pool) -> Result[ParallelReport, ServerError]:
+    slots, clocks = parallel_sizes(config, workers)?
+    mut actors = network(std.actor.http_workers[Node[PoolFactory[F, H, FE], H], Notice[M], ServerError](slots, workers, clocks))?
+    key = actors.attach_blocking(pool).map_error(ServerError.Blocking)?
+    create = PoolFactory[F, H, FE](factory, key)
+    run_attached_pinned[PoolFactory[F, H, FE], H, M](listener, create, tls, config, stop, &mut actors)
+
 def parallel_sizes(config: &Config, workers: i64) -> Result[(i64, i64), ServerError]:
     slots, clocks = server_sizes(config)?
     if workers < 1 or workers > 1024:
@@ -34,9 +47,12 @@ def parallel_sizes(config: &Config, workers: i64) -> Result[(i64, i64), ServerEr
 
 def run_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken, slots: i64, clocks: i64, workers: i64) -> Result[ParallelReport, ServerError]:
     mut actors = network(std.actor.http_workers[Node[F, H], Notice[M], ServerError](slots, workers, clocks))?
-    counters = storage(admission_counters(&mut actors))?
+    run_attached_pinned[F, H, M](listener, create, tls, config, stop, &mut actors)
+
+def run_attached_pinned[F, H, M](listener: TcpListener, create: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken, actors: &mut std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError]) -> Result[ParallelReport, ServerError]:
+    counters = storage(admission_counters(actors))?
     node = storage(acceptor_node[F, H](listener, create, tls, config, counters))?
     root = network(actors.start(node, config.checkpoint_budget.get()))?
-    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
+    drained = network(drive[std.actor.HttpWorkers[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, pinned_root_live[Node[F, H], M]))?
     network(actors.shutdown())?
     Ok(ParallelReport(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.rejected).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained))

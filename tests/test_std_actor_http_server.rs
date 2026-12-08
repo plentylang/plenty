@@ -1426,3 +1426,69 @@ def main() -> Result[(), IoError | AllocError]:
         );
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_serves_other_connections_during_a_blocking_file_read() {
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use rustix::io::Errno;
+
+    for pinned in [false, true] {
+        let fixture = tempfile::tempdir().unwrap();
+        let fifo = fixture.path().join("input");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        let handler = include_str!("fixtures/actor_http/blocking_file.plenty")
+            .replace("FIFO_PATH", fifo.to_str().unwrap())
+            .replace("USE_PINNED", if pinned { "True" } else { "False" });
+        let server = Server::start_program(&handler);
+        let mut waiting = server.connect();
+        waiting
+            .get_mut()
+            .write_all(b"GET /file HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+            .unwrap();
+
+        // A nonblocking writer can open only after the worker has reached the
+        // reader's open. Until we send data and close, read_text cannot see EOF.
+        let deadline = Instant::now() + WAIT;
+        let mut upstream = loop {
+            match open(
+                &fifo,
+                OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => break std::fs::File::from(fd),
+                Err(Errno::NXIO) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(error) => panic!("worker failed to open FIFO: {error}: {}", server.errors()),
+            }
+        };
+        let health = server.ask("/health");
+        assert_eq!(health.status, 200);
+        assert_eq!(health.body, b"healthy");
+        let excess = server.ask("/file");
+        assert_eq!(excess.status, 503);
+        assert_eq!(excess.body, b"busy");
+        upstream.write_all(b"upstream released").unwrap();
+        drop(upstream);
+        let completed = response(&mut waiting, false);
+        assert_eq!(completed.status, 200);
+        assert_eq!(completed.body, b"upstream released");
+        assert_eq!(server.ask("/stop").body, b"stopping");
+        let summary = server.finish();
+        assert_eq!(counter(&summary, "errors"), 0, "{summary}");
+        if pinned {
+            assert!(
+                summary.lines().any(|line| line == "drained True"),
+                "{summary}"
+            );
+        } else {
+            assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
+            assert_eq!(counter(&summary, "failed"), 0, "{summary}");
+        }
+    }
+}
