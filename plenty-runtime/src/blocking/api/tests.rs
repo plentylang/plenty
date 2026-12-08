@@ -425,7 +425,27 @@ fn monitor_times_out_a_running_job_without_releasing_its_slot() {
         started: Barrier::new(2),
         finish: Barrier::new(2),
     };
-    let job = submit(p, a, blocked, (&raw const gate) as usize, &[]);
+    let home = wake::create().unwrap();
+    let fd = i64::from(home.as_raw_fd());
+    let seen = plenty_blocking_home_epoch(fd);
+    let job = unsafe {
+        plenty_blocking_submit(
+            p,
+            a,
+            3,
+            7,
+            0,
+            fd,
+            blocked,
+            (&raw const gate) as usize,
+            1,
+            u64::MAX,
+            std::ptr::null(),
+            0,
+            1,
+        )
+    };
+    assert!(job > 0);
     gate.started.wait();
     {
         let mut state = lock(&pool.state);
@@ -434,6 +454,7 @@ fn monitor_times_out_a_running_job_without_releasing_its_slot() {
         pool.changed();
     }
     assert_eq!(wait_notice(p, a), job);
+    assert_ne!(plenty_blocking_home_epoch(fd), seen);
     assert_eq!(plenty_blocking_peek(p, a, 3, 7, job as u64, 1), -4);
     assert_eq!(
         unsafe { plenty_blocking_take(p, a, 3, 7, job as u64, 1, std::ptr::null_mut(), 0, 1) },

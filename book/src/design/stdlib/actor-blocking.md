@@ -24,6 +24,12 @@ pools. Stage shutdown detaches them and cancels outstanding jobs.
 A stage can attach a pool again after shutdown. The new attachment gets a
 different key.
 
+On a pinned stage, a worker checks for new completions with an atomic load
+at each checkpoint. It can take cached local work and refill its ready queue
+without inspecting idle pools. A new completion wakes the owning worker
+and prompts it to inspect the attached pools. A full batch keeps that scan
+pending for a later checkpoint so another runnable actor can take its turn.
+
 ## Submitting and receiving
 
 A worker must be a named function with the signature

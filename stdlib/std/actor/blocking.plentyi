@@ -28,6 +28,8 @@ extern def raw_wait_poll(p: u64, deadline: u64, duration: u64) -> i64 = "plenty_
 @thread_safe
 extern def raw_submit(p: u64, a: u64, actor: u64, inc: u64, home: i64, wake_fd: i64, adapter: u64, worker: u64, fmt: u64, deadline: u64, source: &[u8] as strided) -> i64 = "plenty_blocking_submit"
 @thread_safe
+extern def actor_home_epoch(wake_fd: i64) -> u64 = "plenty_blocking_home_epoch"
+@thread_safe
 extern def raw_notice(p: u64, a: u64, home: i64) -> i64 = "plenty_blocking_notice"
 @thread_safe
 extern def raw_notice_actor(p: u64, a: u64, id: u64) -> u64 = "plenty_blocking_notice_actor"

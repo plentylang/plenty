@@ -3501,6 +3501,7 @@ fn resolve(
                         "actor_detach",
                         "actor_clear",
                         "actor_notice",
+                        "actor_home_epoch",
                         "actor_mail",
                         "actor_has_mail",
                         "actor_retire",

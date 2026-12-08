@@ -2467,7 +2467,9 @@ class PinnedWorker[N, M, E]:
 
     local: HomeTickets
     changed: Shared[Atomic[bool]]
-    blocking_enabled: bool
+    blocking_fd: i64
+    blocking_epoch: u64
+    blocking_rescan: bool
 
     def register_children(self: &mut PinnedWorker[N, M, E], transfers: Shared[Mutex[ChildTransfers[N, M, E]]]) -> bool:
         token = __actor_heap(op_worker_token, 0)
@@ -2624,8 +2626,12 @@ class PinnedWorker[N, M, E]:
         True
 
     def drive_epoch(self: &mut PinnedWorker[N, M, E]) -> ():
-        self.blocking_enabled = with self.shared.directory.lock() as slots:
-            len(slots.pools) > 0
+        self.blocking_fd = with self.shared.directory.lock() as slots:
+            if len(slots.pools) > 0:
+                __actor_heap(op_worker_fd, 0)
+            else:
+                -1
+        self.blocking_rescan = self.blocking_fd >= 0
         while True:
             match self.next_ticket(True):
                 case Some(ticket):
@@ -2656,6 +2662,13 @@ class PinnedWorker[N, M, E]:
     def next_ticket(self: &mut PinnedWorker[N, M, E], epoch: bool) -> Option[TurnTicket]:
         while True:
             pending = __actor_heap(op_worker_reap, 0)
+            # A change after this sample remains visible at the next
+            # checkpoint. The durable home eventfd also covers a racing park.
+            observed = if epoch and self.blocking_fd >= 0:
+                offload.actor_home_epoch(self.blocking_fd)
+            else:
+                0u64
+            scan = not epoch or self.blocking_rescan or self.blocking_epoch != observed
             mut running = True
             if not epoch or self.local.count == 0 or self.changed.load(Ordering.Acquire):
                 with self.shared.directory.lock() as slots:
@@ -2670,13 +2683,15 @@ class PinnedWorker[N, M, E]:
                         continue
                     case Ok(_):
                         pass
-                if epoch and not self.blocking_enabled and self.local.count > 0 and not self.changed.load(Ordering.Acquire) and (self.local.due == 0u64 or self.local.due > clock_now()):
+                if epoch and not scan and self.local.count > 0 and not self.changed.load(Ordering.Acquire) and (self.local.due == 0u64 or self.local.due > clock_now()):
                     return Some(self.local.pop())
             mut deadline = 0
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
                 if running:
-                    more_jobs = slots.collect_blocking(self.home)
+                    if scan:
+                        self.blocking_epoch = observed
+                        self.blocking_rescan = slots.collect_blocking(self.home)
                     if epoch:
                         slots.expire(self.home)
                         slots.fill(self.home, &mut self.local)
@@ -2689,7 +2704,7 @@ class PinnedWorker[N, M, E]:
                             case Nothing:
                                 if slots.placements.loads[self.home] == 0:
                                     return Nothing
-                    if more_jobs:
+                    if self.blocking_rescan:
                         continue
                     deadline = slots.wait_deadline(self.home)
                 else:
@@ -2729,7 +2744,7 @@ def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64
         slots.ready.changes.flags[home].share()
     empty = TurnTicket(address(0, 0u32), -1)
     tickets = array[TurnTicket, 8].filled(empty)
-    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing, HomeTickets(tickets, 0, 0, 0u64), changed, False))
+    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing, HomeTickets(tickets, 0, 0, 0u64), changed, -1, 0u64, False))
 
 enum WorkerCommand[N, M, E]:
     Run(Shared[AtomicCounters])

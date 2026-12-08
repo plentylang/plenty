@@ -19,7 +19,7 @@ pub(crate) struct JobId {
 pub(super) struct Route {
     pub owner: Owner,
     pub home: i64,
-    pub wake: Option<std::os::fd::OwnedFd>,
+    pub wake: Option<super::wake::Home>,
 }
 
 pub(super) struct Run {
@@ -52,7 +52,7 @@ struct Job {
     id: JobId,
     owner: Owner,
     home: i64,
-    wake: Option<std::os::fd::OwnedFd>,
+    wake: Option<super::wake::Home>,
     format: usize,
     deadline: u64,
     token: Cancel,
@@ -186,12 +186,12 @@ impl Registry {
                 *slot = None;
             }
         } else if job.outcome.is_none() {
-            job.signal();
             job.outcome = Some(if now >= job.deadline {
                 Err(Error::TimedOut)
             } else {
                 outcome
             });
+            job.signal();
         }
     }
 
@@ -203,8 +203,8 @@ impl Registry {
         if matches!(job.phase, Phase::Queued(_)) {
             job.phase = Phase::Finished;
         }
-        job.signal();
         job.outcome = Some(Err(reason));
+        job.signal();
     }
 
     pub fn expire(&mut self, now: u64) -> (Option<u64>, bool) {
@@ -335,9 +335,8 @@ impl Registry {
 
 impl Job {
     fn signal(&self) {
-        use std::os::fd::AsRawFd;
-        if let Some(fd) = &self.wake {
-            super::wake::signal(fd.as_raw_fd());
+        if let Some(home) = &self.wake {
+            home.publish();
         }
     }
 }

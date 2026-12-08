@@ -815,6 +815,51 @@ two-worker pinned server answer a healthy request and return 503 for a second
 file request while the single job slot is occupied. Closing the writer
 completes the original response with the bytes read from the FIFO.
 
+Pinned workers with an attached idle pool now take cached local tickets
+without locking the directory or the pool registry at every checkpoint
+(issue #1075). A busy-home regression releases a real FIFO read while two
+actors take turns on the same core. Both callbacks stay runnable until the
+third actor receives its completion. A separate timeout test checks that the
+deadline monitor publishes a change while the native call remains blocked.
+
+On x86-64 GNU/Linux, 32 actors each completed the same eight-million-step
+checksum. Both modes opened an idle pool before timing. Each worker count
+and budget ran two warm-up pairs and 14 measured pairs, alternating the order
+of the attached and unattached runs. The table gives the percentage change in
+median elapsed time on attaching the pool. The process had one or two physical cores available to match its worker count.
+
+| Checkpoint budget | Workers | Before | With publication counter |
+|---:|---:|---:|---:|
+| 1,024 | 1 | +3.47% | +0.61% |
+| 1,024 | 2 | +4.29% | −0.07% |
+| 64 | 1 | +5.33% | +0.25% |
+| 64 | 2 | +8.77% | −0.37% |
+
+At the default budget the two-worker median was 458.46 ms without attachment
+and 458.15 ms with it. An instrumented run counted two registry lookups in
+250,020 checkpoint samples, one initial lookup per home. A separate busy-home run kept both peers spinning for 100 ms after the owner
+claimed a real result. The terminal notice and its end-of-batch check were
+the last registry calls, with over 10,000 more checkpoint samples.
+
+A separate default-budget comparison ran after the concurrent pressure soak
+ended. It interleaved old and new binaries and both attachment modes across
+one, two and four physical cores, with two warm-ups and 12 measured runs
+per configuration. The table gives median elapsed times for the attached pool.
+
+| Workers | Before | With publication counter |
+|---:|---:|---:|
+| 1 | 852.77 ms | 830.88 ms |
+| 2 | 436.56 ms | 439.13 ms |
+| 4 | 213.40 ms | 205.58 ms |
+
+Four-worker speedup against one worker was 4.00× before and 4.04× after.
+On four cores, attachment added 4.45% before the change and 0.15% after
+it. With the new scheduler and four workers, the median ratio of whole-process
+CPU time to elapsed time was 3.77 cores. All 168 measured and warm-up
+processes returned 32 correct checksums. These measurements cover pinned
+CPU callbacks on x86-64 GNU/Linux. The [HTTP pressure measurements](../design/stdlib/actor-http-resource-pressure.md)
+use server workloads and separate qualification runs.
+
 The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
 preallocates bounded job records and starts native workers plus a deadline
 monitor. It preserves independent output until claimed, times out blocked

@@ -50,6 +50,73 @@ fn blocking_completion_reaches_a_ready_peer_behind_eight_parked_owners() {
     assert_eq!(output.stdout, b"1\n9\n1\n9\n");
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_completion_reaches_a_continuously_busy_pinned_home() {
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use rustix::io::Errno;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source = include_str!("fixtures/actor/blocking_busy/main.plenty")
+        .replace("PORT", &listener.local_addr().unwrap().port().to_string());
+    let (dir, executable) = support::build_file(&source);
+    let fifo = dir.path().join("blocking-gate.fifo");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let limit = Duration::from_secs(15);
+    let output = std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            support::output_within(Command::new(executable).current_dir(dir.path()), &[], limit)
+        });
+        let until = Instant::now() + limit;
+        let accept = || loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_read_timeout(Some(limit)).unwrap();
+                    break socket;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < until, "actor did not connect");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("actor connection failed: {error}"),
+            }
+        };
+        let mut owner = accept();
+        let mut peers = [accept(), accept()];
+        let mut signal = [0];
+        for peer in &mut peers {
+            peer.read_exact(&mut signal).unwrap();
+            assert_eq!(signal, *b"r");
+        }
+        let mut writer = loop {
+            match open(&fifo, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+                Ok(fd) => break std::fs::File::from(fd),
+                Err(Errno::NXIO) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("blocking worker did not open FIFO: {error}"),
+            }
+        };
+        writer.write_all(b"go").unwrap();
+        drop(writer);
+        owner.read_exact(&mut signal).unwrap();
+        assert_eq!(signal, *b"d");
+        for peer in &mut peers {
+            peer.write_all(b"s").unwrap();
+        }
+        run.join().unwrap()
+    });
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n");
+}
+
 #[test]
 fn blocking_pool_and_job_identities_are_opaque() {
     let dir = tempfile::tempdir().unwrap();

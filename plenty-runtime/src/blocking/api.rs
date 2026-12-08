@@ -153,7 +153,7 @@ unsafe extern "C" fn plenty_blocking_submit(
                     route: Route {
                         owner,
                         home,
-                        wake: wake::retain(wake_fd)?,
+                        wake: wake::Home::retain(wake_fd)?,
                     },
                     format: fmt,
                     deadline,
@@ -197,6 +197,11 @@ fn with_jobs<T>(
     let mut state = lock(&pool.state);
     attached(&state, a)?;
     f(&mut state.jobs)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn plenty_blocking_home_epoch(wake_fd: i64) -> u64 {
+    wake::epoch(wake_fd as i32)
 }
 
 #[unsafe(no_mangle)]

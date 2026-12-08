@@ -17,6 +17,7 @@ stubs! { *const u8, std::ptr::null();
 
 stubs! { u64, 0;
     plenty_blocking_deadline(*mut c_void);
+    plenty_blocking_home_epoch(i64);
     plenty_blocking_notice_actor(u64, u64, u64);
     plenty_blocking_notice_inc(u64, u64, u64);
 }
