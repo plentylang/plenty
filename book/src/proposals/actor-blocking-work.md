@@ -4,7 +4,16 @@ The [standard library](../design/stdlib/actor-blocking.md) implements
 bounded worker pools for serial and pinned actors and event HTTP servers.
 The initial compiler audit covers blocking whole-file reads and a restricted
 set of worker operations. Blocking HTTP clients and database drivers require
-additional allocation and effect audits. Priorities and
+additional allocation and effect audits. The existing HTTP client constructs a
+mutex-protected idle connection pool and shared counters, even with no idle
+connections configured. Hostname resolution can also launch a separate thread
+whose resolver allocations lie outside the worker budget. For plain HTTP, a
+connector restricted to numeric endpoints would remove that path if the same
+restriction covers proxies and redirects. Its reachable connection, framing
+and body-reading operations still need an allocation audit under refusal,
+timeout and cancellation. The adapter must explicitly map the payload-bearing
+client errors into the fieldless error variants it returns. TLS has additional
+native dependencies to qualify. Priorities and
 remaining scope live in the [backlog](../backlog.md). The companion pages cover
 [ownership and failure](actor-blocking-work/ownership.md) and
 [runtime integration and qualification](actor-blocking-work/runtime.md).

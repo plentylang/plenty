@@ -293,6 +293,9 @@ continue to follow the configured restart policy.
 | `Stage.heap_used(actor)` | `Option[i64]`: bytes in the actor's heap, `Nothing` once it has stopped |
 | `Stage.add_timers(count)` | `Result[(), AllocError]`: allocates `count` more records for timers and pending requests; a stage starts with none |
 | `Context.address()` | The running actor's `Address` |
+| `Stage.attach_blocking(&pool)`, `ParallelStage.attach_blocking(&pool)` | Attaches the pool and returns its stage-scoped key. See [blocking pools](actor-blocking.md). |
+| `Context.submit_blocking(key, worker, bytes, &deadline)` | Submits an owned input and returns a typed job handle. A refusal returns the original input. |
+| `Context.take_blocking(&mut job)`, `Context.abandon_blocking(&mut job)` | Takes the result if ready or abandons a job owned by this actor. |
 | `Context.send(to, message)` | `Result[(), Undelivered[M]]` |
 | `Context.stop()` | Stops the running actor after this handler returns |
 | `Context.stop_actor(to)` | As `Stage.stop_actor` |
@@ -318,7 +321,7 @@ continue to follow the configured restart policy.
 | Type | Values |
 |---|---|
 | `Address` | A slot and a generation. A stopped actor's address is never reused; `key()` returns it as `u64` |
-| `Mail[M, E]` | `Message(M)`, `Ready(Watch, Readiness)`, `Down(Address, i64, Exit[E])` (the child, its spawn tag, its exit), `Stop`, `Timer(Timer)`, `Request(Request, M)`, `Reply(Request, Reply[M])` |
+| `Mail[M, E]` | `Message(M)`, `Ready(Watch, Readiness)`, `Down(Address, i64, Exit[E])` (the child, its spawn tag, its exit), `Stop`, `Timer(Timer)`, `Request(Request, M)`, `Reply(Request, Reply[M])`, `Blocking(JobId)` |
 | `Timer` | `tag()`, and `key()` as `u64` |
 | `Watch` | `key()` as `u64`, to tell watched handles apart; copyable |
 | `Request` | `key()` as `u64`, to match a reply to its request |

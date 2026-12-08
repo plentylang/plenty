@@ -11,6 +11,9 @@ Serial stages and pinned stages on GNU/Linux use the same API.
 max_worker_bytes))` returns `Result[Pool, BlockingError]`. All sizes are
 `i64`. Workers, jobs and worker bytes must be positive. Input and output
 limits can be zero. A typed worker error needs eight output bytes.
+Opening the pool starts `max_workers` job threads and one deadline monitor.
+Invalid limits return `BlockingError.InvalidLimits`. On targets without the
+native pool, opening it returns `BlockingError.Unsupported`.
 The registry counts queued, running, completed and abandoned-running jobs.
 A running job retains its slot until it physically exits.
 
