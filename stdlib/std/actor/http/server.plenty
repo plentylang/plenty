@@ -17,6 +17,7 @@ import std.bytes
 import std.http
 import std.io
 import std.http.server
+from std.actor.blocking import BlockingError, Pool, PoolKey
 from std.bytes import Bytes, BytesError
 from std.http import Framing, HttpError, Limits, RequestHead, RequestTarget, ResponseHead
 from std.time import Deadline, Duration, seconds
@@ -25,6 +26,7 @@ from std.time import Deadline, Duration, seconds
 pub enum ServerError:
     InvalidConfig
     AdmissionStopped
+    Blocking(BlockingError)
     Allocation(AllocError)
     Bytes(BytesError)
     Http(HttpError)
@@ -1050,6 +1052,13 @@ class StreamingFactory[F, H, E]:
     pub def create(self) -> Result[H, E]:
         self.factory()
 
+class PoolFactory[F, H, E]:
+    pub factory: F
+    pub pool: PoolKey
+
+    pub def create(self) -> Result[H, E]:
+        self.factory(self.pool)
+
 class SimpleFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
@@ -1117,16 +1126,32 @@ pub def serve_tls_events[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, F
     create = StreamingFactory[F, H, FE](factory)
     network(run[StreamingFactory[F, H, FE], H, M](listener, create, Some(tls), config, stop))
 
+pub def serve_events_with_pool[F: Callable[[PoolKey], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, pool: &Pool) -> Result[Report, ServerError]:
+    run_events_with_pool[F, H, M, FE](listener, Nothing, factory, config, stop, pool)
+
+pub def serve_tls_events_with_pool[F: Callable[[PoolKey], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken, pool: &Pool) -> Result[Report, ServerError]:
+    run_events_with_pool[F, H, M, FE](listener, Some(tls), factory, config, stop, pool)
+
+def run_events_with_pool[F, H, M, FE](listener: TcpListener, tls: Option[ServerConfig], factory: F, config: &Config, stop: &CancellationToken, pool: &Pool) -> Result[Report, ServerError]:
+    slots, timers = server_sizes(config)?
+    mut actors = network(std.actor.stage_with_budget[Node[PoolFactory[F, H, FE], H], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget))?
+    key = actors.attach_blocking(pool).map_error(ServerError.Blocking)?
+    create = PoolFactory[F, H, FE](factory, key)
+    network(run_serial[PoolFactory[F, H, FE], H, M](listener, create, tls, config, stop, timers, &mut actors))
+
 def run[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken) -> Result[Report, ServerError | AllocError | WaitError | std.actor.StageError | std.actor.StartError | RangeError]:
     slots, timers = server_sizes(config)?
     mut actors = std.actor.stage_with_budget[Node[F, H], Notice[M], ServerError](slots, 16, 64, config.checkpoint_budget)?
+    run_serial[F, H, M](listener, factory, tls, config, stop, timers, &mut actors)
+
+def run_serial[F, H, M](listener: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, stop: &CancellationToken, timers: i64, actors: &mut std.actor.Stage[Node[F, H], Notice[M], ServerError]) -> Result[Report, ServerError | AllocError | WaitError | std.actor.StartError | RangeError]:
     actors.add_timers(timers)?
-    counters = admission_counters(&mut actors)?
+    counters = admission_counters(actors)?
     node = acceptor_node[F, H](listener, factory, tls, config, counters)?
     root = actors.start(node, 1048576)?
-    drop(drive[std.actor.Stage[Node[F, H], Notice[M], ServerError], M](&mut actors, root, counters, config, stop, serial_root_live[Node[F, H], M])?)
+    drop(drive[std.actor.Stage[Node[F, H], Notice[M], ServerError], M](actors, root, counters, config, stop, serial_root_live[Node[F, H], M])?)
     actors.shutdown()
-    Ok(counters.report(&actors))
+    Ok(counters.report(actors))
 
 def server_sizes(config: &Config) -> Result[(i64, i64), ServerError]:
     if config.capacity < 1 or config.capacity > 1000 or config.heap_limit < 262144 or config.heap_limit > std.actor.max_heap_limit:

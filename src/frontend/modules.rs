@@ -112,6 +112,10 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
             include_str!("../../stdlib/internal/actor_http_workers.plenty")
         ),
     ),
+    (
+        "std.actor.blocking",
+        include_str!("../../stdlib/std/actor/blocking.plentyi"),
+    ),
     ("std.simd", include_str!("../../stdlib/std/simd.plenty")),
     (
         "std.fs.lock",
@@ -316,7 +320,8 @@ impl ModuleSource {
             Self::Standard(name) => {
                 // Engine facades and the allocator experiment use trusted C
                 // declarations. The latter keeps raw storage private to std.
-                let extension = if *name == "std.experimental.alloc"
+                let extension = if *name == "std.actor.blocking"
+                    || *name == "std.experimental.alloc"
                     || *name == "std.alloc"
                     || *name == "std.bigint"
                     || crate::toolchain::gui::Backend::for_module(name).is_some()
@@ -417,6 +422,7 @@ struct Import {
 struct Module {
     name: String,
     facility_exports: &'static [&'static str],
+    actor_blocking_consumer: bool,
     /// A compiler-owned HTTP source alone may use the pinned actor controller.
     http_worker_consumer: Option<super::lexer::FileId>,
     functions: Vec<Function>,
@@ -684,10 +690,20 @@ const LOOKAHEAD: usize = 1;
 
 #[cfg_attr(feature = "profile", hotpath::measure)]
 fn parse(source: &str, path: Option<&Path>, name: String) -> Result<(Module, Token)> {
-    if let Some(parsed) = parse_buffered(source, path, name.clone(), LOOKAHEAD)? {
+    parse_module(source, path, name, false)
+}
+
+fn parse_module(
+    source: &str,
+    path: Option<&Path>,
+    name: String,
+    blocking_interface: bool,
+) -> Result<(Module, Token)> {
+    if let Some(parsed) = parse_buffered(source, path, name.clone(), LOOKAHEAD, blocking_interface)?
+    {
         return Ok(parsed);
     }
-    let parsed = parse_buffered(source, path, name, usize::MAX)?;
+    let parsed = parse_buffered(source, path, name, usize::MAX, blocking_interface)?;
     Ok(parsed.expect("a parser holding the whole module has every token"))
 }
 
@@ -699,6 +715,7 @@ fn parse_buffered(
     path: Option<&Path>,
     name: String,
     lookahead: usize,
+    blocking_interface: bool,
 ) -> Result<Option<(Module, Token)>> {
     // Lexical errors are positioned in the module without its path.
     let located = |e: Box<dyn Error>| -> Box<dyn Error> {
@@ -718,6 +735,7 @@ fn parse_buffered(
     let mut parser =
         Parser::new(path.map(|p| FileId::intern(&p.to_string_lossy().as_ref().into())));
     parser.standard = name.starts_with("std.");
+    parser.blocking_interface = blocking_interface;
     let parsed = parse_items(&mut parser, &mut lexer, path, name, lookahead, &located);
     if parser.starved.get() {
         return Ok(None);
@@ -1577,8 +1595,14 @@ impl Loader {
             matches!(source, ModuleSource::Standard(_)),
             &text,
         );
-        let (mut module, at) = parse(&text, Some(&source.path()), name)?;
+        let (mut module, at) = parse_module(
+            &text,
+            Some(&source.path()),
+            name,
+            matches!(source, ModuleSource::Standard("std.actor.blocking")),
+        )?;
         if let ModuleSource::Standard(name) = &source {
+            module.actor_blocking_consumer = *name == "std.actor";
             module.facility_exports = facility_exports(name);
             if *name == "std.actor.http.server" {
                 module.http_worker_consumer = at.file;
@@ -3470,6 +3494,24 @@ fn resolve(
                 Arc::make_mut(&mut scope.imported).insert(import.binding.clone(), name.clone());
             } else {
                 let mut visible = exports[*dependency].clone();
+                if m.actor_blocking_consumer && import.module == "std.actor.blocking" {
+                    for helper in [
+                        "actor_attach",
+                        "actor_detach",
+                        "actor_clear",
+                        "actor_notice",
+                        "actor_mail",
+                        "actor_has_mail",
+                        "actor_retire",
+                        "actor_submit",
+                        "actor_take",
+                        "actor_abandon",
+                        "actor_job_pool",
+                    ] {
+                        Arc::make_mut(&mut visible)
+                            .insert(helper.into(), qualified("std.actor.blocking", helper));
+                    }
+                }
                 if m.http_worker_consumer.is_some() && import.module == "std.actor" {
                     for helper in ["HttpWorkers", "http_workers", "http_retry"] {
                         Arc::make_mut(&mut visible)
@@ -3844,7 +3886,14 @@ pub(super) fn check_member_at(
         && context.file == access.http_worker_consumer
         && matches!(
             member,
-            "add_counter" | "counter_value" | "is_live" | "start" | "run" | "send" | "shutdown"
+            "attach_blocking"
+                | "add_counter"
+                | "counter_value"
+                | "is_live"
+                | "start"
+                | "run"
+                | "send"
+                | "shutdown"
         )
     {
         return Ok(());
@@ -4100,7 +4149,7 @@ mod tests {
     /// What a parse produced, as far as two parses of one module can differ.
     /// None when the parser asked for a token it was not holding.
     fn outcome(source: &str, lookahead: usize) -> Option<std::result::Result<Vec<String>, String>> {
-        match parse_buffered(source, None, "m".into(), lookahead) {
+        match parse_buffered(source, None, "m".into(), lookahead, false) {
             Ok(None) => None,
             Ok(Some((module, _))) => Some(Ok(module
                 .functions
