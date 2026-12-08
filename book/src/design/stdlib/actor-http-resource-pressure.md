@@ -49,6 +49,14 @@ A third process ran four workers through the same four modes, with two uninterru
 
 The two-minute stages accounted for **14,709,826 responses**, 12 admission refusals and 1,190 protocol errors. They contained 1,190 traps, handled 1,190 actor-local allocation refusals, timed out 1,190 partial request heads and recovered 16 backpressured responses. All four stages drained and restored the process descriptor, thread and actor resource baselines.
 
+## Short native ARM matrix
+
+The manual **Native ARM actor qualification** workflow runs on `ubuntu-24.04-arm`. Once the workflow is present on the hosted default branch, select it in Actions, choose **Run workflow**, and select the revision to exercise. The run uses one, two, then four server cores as guest capacity permits. Each count starts one process and checks fifteen seconds of mixed traffic in each of the four HTTP/HTTPS whole-request and event modes. Each completed stage must satisfy the same accounting, slow-reader and teardown checks as the local pressure driver.
+
+The same job measures the optimized CPU-heavy HTTP fixture with eight keep-alive connections, 8,192 checked requests per trial and three passes with alternating worker order. It retains raw throughput, latency, worker CPU time, client CPU time and the median speedup relative to one worker. Select **actor-arm-qualification** in the run's artifacts to obtain the reports, runner topology, revision, page size and cgroup quota. A failed run can leave partial reports. Check both job success and the matrix status before recording four-core evidence.
+
+The driver selects one available logical CPU per guest core. With spare cores it puts clients on a separate set. On an exactly four-core runner the clients share the fourth server core during the four-worker row, which can lower measured scaling. The raw rows identify shared CPUs. A smaller guest still runs its available counts. The summary records `incomplete-four-core` when fewer than four cores were selected or the effective cgroup CPU quota was below four or unknown. A run on one guest page size qualifies only that configuration. These short trials complement the longer deployment workload.
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.

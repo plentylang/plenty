@@ -1,0 +1,47 @@
+name: Native ARM actor qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record native runner
+        run: |
+          test "$(uname -m)" = aarch64
+          mkdir -p artifacts
+          lscpu > artifacts/lscpu.txt
+          uname -a > artifacts/kernel.txt
+          getconf PAGESIZE > artifacts/page-size.txt
+          git rev-parse HEAD > artifacts/revision.txt
+      - name: Install build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+      - run: scripts/ci_check_mold.sh
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: stable-${{ runner.arch }}
+          cache-bin: "false"
+          save-if: "false"
+      - name: Build optimized qualification programs
+        run: |
+          cargo build --locked --bin plenty
+          target/debug/plenty --no-cache --compile tests/fixtures/actor_http/resource_pressure.plenty -o "$RUNNER_TEMP/actor-pressure"
+          target/debug/plenty --no-cache --compile examples/actor_http_workers.plenty -o "$RUNNER_TEMP/actor-workers"
+      - name: Exercise mixed pressure and measure CPU scaling
+        run: |
+          set -o pipefail
+          python3 -B tests/fixtures/actor_http/hosted_matrix.py "$RUNNER_TEMP/actor-pressure" "$RUNNER_TEMP/actor-workers" artifacts/matrix 2>&1 | tee artifacts/matrix.log
+      - name: Upload qualification evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: actor-arm-qualification-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts
+          retention-days: 30
