@@ -1515,6 +1515,9 @@ class StageState[M, E]:
     _boxes: list[ProbeMailbox[M, E]]
     _free: list[i64]
     _stats: Stats
+    # This mailbox-only stage has no attached blocking pools or jobs.
+    def retire_jobs(self: &mut StageState[M, E], index: i64) -> ():
+        pass
     def rebase_mail({method}
     def push({push}
     def enqueue(self: &mut StageState[M, E], index: i64) -> ():
