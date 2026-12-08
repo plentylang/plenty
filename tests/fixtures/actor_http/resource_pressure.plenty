@@ -1,0 +1,102 @@
+import std.actor
+import std.actor.http.server as server
+import std.bytes
+import std.env
+import std.net
+import std.time
+import std.tls
+from std.sync import CancellationToken
+
+# Exercise identical application outcomes through the two public handler APIs.
+def route(path: &str) -> i64:
+    match path:
+        case "/cpu":
+            1
+        case "/oom":
+            2
+        case "/trap":
+            3
+        case "/slow":
+            5
+        case "/stop":
+            4
+        case _:
+            0
+
+def reply(kind: i64, response: &mut server.Response) -> Result[(), server.ServerError]:
+    match kind:
+        case 1:
+            mut value = 4u64
+            for _ in range(100000):
+                value = (value ^ (value >> 27u64)).wrapping_mul(2685821657736338717u64)
+            if value == 2551311666178121363u64:
+                return response.send_text(200, "verified")
+            response.send_text(500, "incorrect checksum")
+        case 2:
+            mut data = std.bytes.empty().map_error(server.ServerError.Allocation)?
+            match data.resize(67108864, 1u8):
+                case Err(AllocError.OutOfMemory):
+                    response.send_text(503, "actor heap limit")
+                case _:
+                    response.send_text(500, "unexpected allocation outcome")
+        case 3:
+            absent: Option[i64] = Nothing
+            absent.unwrap()
+            Ok(())
+        case 5:
+            mut body = std.bytes.empty().map_error(server.ServerError.Allocation)?
+            body.resize(6291456, 120u8).map_error(server.ServerError.Allocation)?
+            response.send(200, "application/octet-stream", &body)
+        case 4:
+            response.shutdown_server()
+            response.send_text(200, "stopping")
+        case _:
+            response.send_text(200, "fast")
+
+pub class Work:
+    pub kind: i64
+
+    pub def handle(self: &mut Work, request: server.Request, response: &mut server.Response) -> Result[(), server.ServerError]:
+        reply(route(&request.target.path), response)
+
+    pub def receive(self: &mut Work, event: server.Event[i64], response: &mut server.Response, ctx: &mut std.actor.Context[server.Notice[i64], server.ServerError]) -> Result[(), server.ServerError]:
+        match event:
+            case server.Event.Head(_, target):
+                self.kind = route(&target.path)
+            case server.Event.End:
+                return reply(self.kind, response)
+            case _:
+                pass
+        Ok(())
+
+def make() -> Result[Work, server.ServerError]:
+    Ok(Work(0))
+
+def main() -> ():
+    workers = i64.parse(&std.env.get("WORKERS").unwrap().unwrap()).unwrap()
+    cert = read_text(&std.env.get("CERT").unwrap().unwrap()).unwrap()
+    key = read_text(&std.env.get("KEY").unwrap().unwrap()).unwrap()
+    print("ready").unwrap()
+    while Some(command) = input().unwrap():
+        listener = std.net.listen(&std.net.loopback_v4(0u16), 32).unwrap()
+        print("port", listener.local_address().unwrap().port).unwrap()
+        mut config = server.config()
+        config.capacity = 12
+        config.heap_limit = 33554432
+        config.pending_output = 6356992
+        config.max_requests = 1000000
+        config.head_timeout = std.time.milliseconds(400u32)
+        config.handshake_timeout = std.time.milliseconds(400u32)
+        stop = CancellationToken().unwrap()
+        report = match command:
+            case "http":
+                server.serve_parallel(listener, make, &config, &stop, workers).unwrap()
+            case "https":
+                tls = std.tls.server_config(&cert, &key).unwrap()
+                server.serve_tls_parallel(listener, tls, make, &config, &stop, workers).unwrap()
+            case "events":
+                server.serve_events_parallel(listener, make, &config, &stop, workers).unwrap()
+            case _:
+                tls = std.tls.server_config(&cert, &key).unwrap()
+                server.serve_tls_events_parallel(listener, tls, make, &config, &stop, workers).unwrap()
+        print("report", report.requests, report.rejected, report.protocol_errors, report.drained, std.actor.heaps_live(), std.actor.heap_bytes_used(), std.actor.heap_bytes_committed(), std.actor.stack_bytes_reserved()).unwrap()

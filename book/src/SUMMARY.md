@@ -417,6 +417,7 @@
         - [`std.actor.http.server`](design/stdlib/actor-http-server.md)
             - [Streaming actor HTTP](design/stdlib/actor-http-streaming.md)
             - [Actor HTTP qualification](design/stdlib/actor-http-qualification.md)
+            - [Multicore HTTP resource pressure](design/stdlib/actor-http-resource-pressure.md)
             - [Actor HTTP worker scaling](design/stdlib/actor-http-worker-scaling.md)
                 - [Keeping a connection actor on its worker](design/stdlib/actor-http-home-residency.md)
             - [Actor HTTP TLS comparison](design/stdlib/actor-http-tls-comparison.md)

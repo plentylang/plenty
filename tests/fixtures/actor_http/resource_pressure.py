@@ -1,0 +1,259 @@
+"""Run repeated in-process HTTP actor stages on Linux. Compile resource_pressure.plenty first."""
+
+import argparse
+import asyncio
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
+from actor_http_workers import latency_ms, request
+from http_server_bench import TLS_FIXTURES, cpu_seconds, status_fields, tls_env
+
+
+def resources(pid):
+    fields = status_fields(pid)
+    return dict(fds=len(list(Path(f"/proc/{pid}/fd").iterdir())),
+                threads=int(fields["Threads"]), rss_kib=int(fields["VmRSS"].split()[0]))
+
+
+async def close(writer):
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+
+
+async def response(reader):
+    head = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
+    status = int(head[0].split()[1])
+    fields = dict(line.lower().split(b":", 1) for line in head[1:] if line)
+    return status, await reader.readexactly(int(fields[b"content-length"]))
+
+
+async def exercise(port, tls, seconds, pid):
+    tls_args = dict(ssl=tls, server_hostname="localhost") if tls else {}
+
+    async def connect():
+        return await asyncio.open_connection("127.0.0.1", port, **tls_args)
+
+    counts = Counter()
+    peak = resources(pid)
+
+    # Every successful response proves this slot was admitted before probing overflow.
+    gates = []
+    try:
+        for _ in range(12):
+            reader, writer = await connect()
+            gates.append(writer)
+            await request(reader, writer, "fast")
+            counts["fast"] += 1
+        for field, value in resources(pid).items():
+            peak[field] = max(peak[field], value)
+        for _ in range(3):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                if await reader.read(1):
+                    raise RuntimeError("saturated stage sent unexpected data")
+                counts["refused"] += 1
+            finally:
+                await close(writer)
+    finally:
+        await asyncio.gather(*(close(w) for w in gates))
+    # Acquire enough fresh slots for the mixed workload after retiring the
+    # saturated stage's clients. Count each transient refusal against the
+    # admission report. Never retry a malformed or incorrect HTTP response.
+    streams = []
+    try:
+        async with asyncio.timeout(5):
+            while len(streams) < 8:
+                writer = None
+                try:
+                    reader, writer = await connect()
+                    await request(reader, writer, "fast")
+                except (ConnectionResetError, BrokenPipeError, ssl.SSLEOFError, asyncio.IncompleteReadError):
+                    if writer:
+                        await close(writer)
+                    counts["retirement_refusal"] += 1
+                    await asyncio.sleep(.01)
+                    continue
+                counts["admitted_after_pressure"] += 1
+                streams.append((reader, writer))
+    except BaseException:
+        await asyncio.gather(*(close(w) for _, w in streams))
+        raise
+    for _, writer in streams[6:]:
+        await close(writer)
+
+    samples = {"fast": [], "cpu": []}
+    started = time.monotonic()
+    stop_at = started + seconds
+
+    async def client(index):
+        reader, writer = streams[index]
+        try:
+            while time.monotonic() < stop_at:
+                name = "cpu" if index % 8 == 0 else "fast"
+                before = time.monotonic_ns()
+                await request(reader, writer, name)
+                samples[name].append(time.monotonic_ns() - before)
+                counts[name] += 1
+                index += 1
+        finally:
+            await close(writer)
+
+    async def faults():
+        while time.monotonic() < stop_at:
+            reader, writer = await connect()
+            try:
+                writer.write(b"GET /oom HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                if await response(reader) != (503, b"actor heap limit"):
+                    raise RuntimeError("actor heap refusal was not handled")
+                counts["oom"] += 1
+                await request(reader, writer, "fast")
+                counts["recovered"] += 1
+                writer.write(b"GET /trap HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                if await reader.read(1):
+                    raise RuntimeError("trapping actor returned a response")
+                counts["trap"] += 1
+            finally:
+                await close(writer)
+            reader, writer = await connect()
+            try:
+                writer.write(b"GET /fast HTTP/1.1\r\nHost: localhost\r\n")
+                if (await response(reader))[0] != 408:
+                    raise RuntimeError("partial request did not time out")
+                counts["stalled"] += 1
+            finally:
+                await close(writer)
+            reader, writer = await connect()
+            try:
+                writer.write(b"GET / HTTP/1.1\r\nBroken Header\r\n\r\n")
+                if (await response(reader))[0] != 400:
+                    raise RuntimeError("malformed request was not refused")
+                counts["malformed"] += 1
+            finally:
+                await close(writer)
+
+    async def slow_reader():
+        # A small receive window and a body larger than Linux's send-buffer
+        # ceiling force the established sender into TCP zero-window probing.
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+        sock.setblocking(False)
+        try:
+            await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", port))
+            peer_port = sock.getsockname()[1]
+            reader, writer = await asyncio.open_connection(sock=sock, limit=4096, **tls_args)
+        except BaseException:
+            sock.close()
+            raise
+        try:
+            writer.write(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            await writer.drain()
+            for _ in range(150):
+                entries = Path("/proc/net/tcp").read_text().splitlines()[1:]
+                for entry in entries:
+                    fields = entry.split()
+                    local, remote = (int(field.split(":")[1], 16) for field in fields[1:3])
+                    if (local, remote) == (port, peer_port) and fields[5].startswith("04:"):
+                        if int(fields[4].split(":")[0], 16) > 0:
+                            break
+                else:
+                    await asyncio.sleep(.02)
+                    continue
+                break
+            else:
+                raise RuntimeError("sender never entered zero-window probing")
+            # Establish another client after the slow socket is confirmed blocked.
+            other, healthy = await connect()
+            try:
+                await request(other, healthy, "fast")
+                counts["during_write_stall"] += 1
+            finally:
+                await close(healthy)
+            code, body = await response(reader)
+            if code != 200 or body != b"x" * 6291456:
+                raise RuntimeError("resumed slow response differs")
+            counts["slow"] += 1
+        finally:
+            await close(writer)
+
+    async def monitor():
+        while time.monotonic() < stop_at:
+            for field, value in resources(pid).items():
+                peak[field] = max(peak[field], value)
+            await asyncio.sleep(.1)
+
+    before_cpu = cpu_seconds(pid)
+    await asyncio.gather(*(client(i) for i in range(6)), faults(), slow_reader(), monitor())
+    cpu = cpu_seconds(pid) - before_cpu
+    reader, writer = await connect()
+    try:
+        writer.write(b"GET /stop HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        if await response(reader) != (200, b"stopping"):
+            raise RuntimeError("shutdown failed")
+        counts["stop"] += 1
+    finally:
+        await close(writer)
+    return counts, {k: latency_ms(v) for k, v in samples.items()}, peak, cpu
+
+
+async def run(args):
+    env = dict(os.environ, WORKERS=str(args.workers), **tls_env())
+    child = await asyncio.create_subprocess_exec(str(args.executable.resolve()), env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    try:
+        if await asyncio.wait_for(child.stdout.readline(), 10) != b"ready\n":
+            raise RuntimeError("server did not start")
+        if args.server_cpus:
+            os.sched_setaffinity(child.pid, {int(cpu) for cpu in args.server_cpus.split(",")})
+        baseline = resources(child.pid)
+        tls = ssl.create_default_context(cafile=TLS_FIXTURES / "ca.pem")
+        for epoch in range(args.rounds):
+            for mode in ("http", "https", "events", "tls-events"):
+                async with asyncio.timeout(args.seconds + 25):
+                    child.stdin.write((mode + "\n").encode())
+                    line = (await child.stdout.readline()).split()
+                    if len(line) != 2 or line[0] != b"port":
+                        raise RuntimeError(f"missing listener: {line}")
+                    counts, latency, peak, cpu = await exercise(int(line[1]),
+                        tls if mode in ("https", "tls-events") else None, args.seconds, child.pid)
+                    report = (await child.stdout.readline()).decode().strip()
+                    refused = counts["refused"] + counts["retirement_refusal"]
+                    completed = sum(counts.values()) - counts["trap"] - refused
+                    expected = f'report {completed} {refused} {counts["malformed"]} True 0 0 0 0'
+                    if report != expected:
+                        raise RuntimeError(f"{mode}: expected {expected}, got {report}, clients {counts}")
+                    end = resources(child.pid)
+                    if any(end[k] != baseline[k] for k in ("fds", "threads")):
+                        raise RuntimeError(f"unreleased resources: {end} from {baseline}")
+                    print(json.dumps(dict(epoch=epoch, mode=mode, workers=args.workers,
+                        seconds=args.seconds, counts=counts, report=report, latency_ms=latency,
+                        cpu_seconds=cpu, baseline=baseline, peak=peak, after=end)), flush=True)
+        child.stdin.close()
+        if await asyncio.wait_for(child.wait(), 10):
+            raise RuntimeError("server exited unsuccessfully")
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--server-cpus", help="comma-separated physical CPU numbers for the server")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--seconds", type=int, default=15)
+    options = parser.parse_args()
+    if min(options.workers, options.rounds, options.seconds) < 1:
+        parser.error("workers, rounds and seconds must be positive")
+    asyncio.run(run(options))
