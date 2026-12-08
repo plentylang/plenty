@@ -2,7 +2,7 @@
 
 One home worker runs a CPU actor that may yield forever. A remote publisher can
 make one peer runnable at any time. The controller may pause and resume the
-home repeatedly. This isolates two boundaries in a candidate queue design for
+home repeatedly. This isolates two boundaries in the pinned queue design for
 issue #1072: servicing remote arrivals while local CPU work stays ready, and
 registering for wakeup after the local queue empties.
 
@@ -15,13 +15,14 @@ registering for wakeup after the local queue empties.
 | `Arm`, `Wait`, `Wake` | Recheck both the incoming queue and the run flag atomically with publishing the sleeper. Wait and consume the durable signal in separate steps. |
 | `Resume` | Restart only after the home acknowledges. A claimed slice can complete during a pause request, and the local queue survives the pause. |
 
-The current `PinnedWorker.next_ticket` in `stdlib/std/actor.plenty` takes the
-directory lock to select work and arm the waiter. The home-local queue is a
-candidate replacement. This abstraction merges the pause check, import and
-dispatch claim into one ordering point. An implementation which splits those
-operations must establish equivalent ownership and pause ordering. The
-[worker-wake model](../worker-wake/README.md) separately covers a real
-two-home pause and selector readiness.
+The implemented worker retains up to eight tickets. Its checkpoint fast path
+appends to the home FIFO after acquiring the hint. Only the directory-locked
+fill clears the hint, under the same mutex used by publishers. An empty home
+rechecks the run state and incoming work while holding that mutex and registers
+its wake descriptor before unlocking. The [native scheduler regression](../../../../book/src/proposals/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration)
+forces publication on either side of requeue and of sleeper registration.
+The [worker-wake model](../worker-wake/README.md) separately covers a two-home
+pause and selector readiness.
 
 `Conserved` counts the CPU activation and published peer ticket across the
 local queue and active slice. The only fairness premise is weak fairness of
@@ -36,7 +37,7 @@ Run the suite from the checkout with
 The correct protocol exhausted 79 distinct states. Each negative control
 breaks one ordering decision.
 
-| Control | Counterexample to reproduce in a scheduler regression |
+| Control | Counterexample reproduced by the model |
 |---|---|
 | `LateClear` | Read a clean hint, publish a peer, then clear the hint using the stale observation. The CPU actor can monopolise the home indefinitely. |
 | `SkipImport` | Publish to an active home. Its CPU actor keeps yielding to itself, so the incoming peer never reaches the local queue. |

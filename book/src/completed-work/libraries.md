@@ -808,7 +808,7 @@ The [pinned stack and signal regression](../proposals/multicore-actors/qualifica
 
 The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
 checks starvation under repeated checkpoint yields and publication or pause
-while a worker prepares to sleep (issue #1072).
+while a worker prepares to sleep (issue #1072). Its [native regression](../proposals/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration) forces publication and pause against a live pinned scheduler and caught all five seeded faults.
 
 [Actors](../design/stdlib/actor.md) deliver supervised single-thread execution,
 per-actor heaps on x86-64 and AArch64 GNU/Linux, bounded copied-message mailboxes and trap

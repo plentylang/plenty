@@ -32,3 +32,8 @@ pub extern def thread_id() -> u64 = "control_thread_id"
 pub extern def shutdown_drop(role: i64, owner: u64) -> () = "control_shutdown_drop"
 @thread_safe
 pub extern def shutdown_drops() -> i64 = "control_shutdown_drops"
+
+@thread_safe
+pub extern def arm_boundary(mode: i64) -> () = "control_arm_boundary"
+@thread_safe
+pub extern def finish_boundary() -> () = "control_finish_boundary"

@@ -1,0 +1,92 @@
+
+# A single home owns both actors. A second OS thread publishes through the
+# normal send path while the CPU actor's real activation is suspended.
+def active_boundary[N](cpu: RootReservation[N, i64, AllocError], peer: RootReservation[N, i64, AllocError], ops: ParallelOperations[i64, AllocError], make: Callable[[], N], after_finish: bool, arm: Callable[[i64], ()]) -> ():
+    mut home = pinned_worker[N, i64, AllocError](0, ops, 1).unwrap()
+    cpu_addr = cpu.place.actor
+    peer_addr = peer.place.actor
+    home.start(cpu, make(), 65536, 1, 64).unwrap()
+    home.start(peer, make(), 65536, 1, 65536).unwrap()
+    with home.shared.directory.lock() as slots:
+        slots.barrier.set_running(True)
+    home.shared.send(cpu_addr, 1).unwrap()
+    first = home.next_ticket(True).unwrap()
+    if first.actor != cpu_addr or home.dispatch(first, True) != PinnedOutcome.Suspended:
+        __trap("CPU actor did not yield")
+    second = home.next_ticket(True).unwrap()
+    if second.actor != cpu_addr or home.changed.load(Ordering.Acquire):
+        __trap("expected a clean local CPU turn")
+    if not after_finish:
+        arm(0)
+    if home.dispatch(second, True) != PinnedOutcome.Suspended:
+        __trap("CPU actor finished before publication")
+    if after_finish:
+        # The CPU is already at the FIFO tail. Publish before its next claim.
+        arm(1)
+        prefix = home.next_ticket(True).unwrap()
+        if prefix.actor != cpu_addr or home.dispatch(prefix, True) != PinnedOutcome.Suspended:
+            __trap("lost the older local CPU ticket")
+    arrival = home.next_ticket(True).unwrap()
+    if arrival.actor != peer_addr or home.dispatch(arrival, True) != PinnedOutcome.Stopped:
+        __trap("CPU resumed ahead of published peer")
+    if home.next_ticket(True).unwrap().actor != cpu_addr:
+        __trap("lost the yielded CPU ticket")
+    if not home.clear():
+        __trap("could not retire CPU activation")
+
+def idle_boundary[N](lease: RootReservation[N, i64, AllocError], ops: ParallelOperations[i64, AllocError], node: N, armed: bool, pause: bool, arm: Callable[[i64], ()], finish: Callable[[], ()]) -> ():
+    mut home = pinned_worker[N, i64, AllocError](0, ops, 1).unwrap()
+    actor = lease.place.actor
+    home.start(lease, node, 65536, 1, 65536).unwrap()
+    with home.shared.directory.lock() as slots:
+        slots.barrier.set_running(True)
+        slots.barrier.active = 1
+    arm(3 if armed else 2)
+    if pause:
+        home.drive_epoch()
+        finish()
+        with home.shared.directory.lock() as slots:
+            if slots.barrier.running or slots.barrier.active != 0:
+                __trap("missing home pause acknowledgement")
+    else:
+        ready = home.next_ticket(True).unwrap()
+        finish()
+        if ready.actor != actor or home.dispatch(ready, True) != PinnedOutcome.Stopped:
+            __trap("missing mail after sleep boundary")
+    if not home.clear():
+        __trap("could not retire idle actor")
+
+pub def qualification_home_ready[N](make: Callable[[], N], arm: Callable[[i64], ()], finish: Callable[[], ()], sync: Callable[[], ()]) -> ():
+    for after_finish in [False, True].unwrap():
+        mut control = parallel_control[N, i64, AllocError](2, 1).unwrap()
+        cpu = control.reserve().unwrap()
+        peer = control.reserve().unwrap()
+        dest = peer.place.actor
+        remote = control.worker_operations()
+        with spawn(active_boundary, cpu, peer, control.worker_operations(), make, after_finish, arm).unwrap() as home:
+            sync()
+            with control.directory.lock() as slots:
+                if slots.barrier.sleepers[0] >= 0 or slots.ready.changes.flags[0].load(Ordering.Acquire):
+                    __trap("expected a clean active home")
+            remote.send(dest, 0).unwrap()
+            sync()
+            home.join()
+    for armed in [False, True].unwrap():
+        for pause in [False, True].unwrap():
+            mut control = parallel_control[N, i64, AllocError](1, 1).unwrap()
+            lease = control.reserve().unwrap()
+            dest = lease.place.actor
+            remote = control.worker_operations()
+            with spawn(idle_boundary, lease, control.worker_operations(), make(), armed, pause, arm, finish).unwrap() as home:
+                sync()
+                with control.directory.lock() as slots:
+                    if (slots.barrier.sleepers[0] >= 0) != armed:
+                        __trap("wrong side of sleeper registration")
+                    if pause:
+                        slots.barrier.pause(Ok(()))
+                if not pause:
+                    remote.send(dest, 0).unwrap()
+                sync()
+                home.join()
+    if heaps_live() != 0:
+        __trap("scheduler boundary retained an actor heap")
