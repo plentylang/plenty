@@ -353,7 +353,7 @@ B85 has [runtime evidence for HTTP completion credit under mailbox contention](p
 including the queued retry correction for issue #1067. Extend qualification to
 sustained mixed workloads.
 
-B85's [general stage controller](proposals/multicore-actors/evidence.md#general-stage-controller) now supports stop delivery, timer growth, paused heap observations and stage-wide statistics. Complete native resource and platform qualification before exposing the general constructor.
+B85's [general stage controller](proposals/multicore-actors/evidence.md#general-stage-controller) now supports stop delivery, timer growth, paused heap observations and stage-wide statistics. Complete native resource and platform qualification before exposing the general constructor, including recording [pinned guard and host-signal results](proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) for native AArch64 and the supported page sizes.
 
 B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. Extend this comparison to sustained deployment loads, slow peers, faults and saturation. Include the [home-local checkpoint queue](design/stdlib/actor-http-home-residency.md#home-local-checkpoint-queues) in those comparisons across worker counts and traffic mixes. Exercise the remaining [modelled starvation and pre-sleep races](proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) under forced runtime schedules.
 

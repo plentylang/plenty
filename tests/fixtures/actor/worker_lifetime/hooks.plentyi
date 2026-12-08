@@ -1,5 +1,5 @@
 @thread_safe
-pub extern def overlap(role: i64) -> () = "control_overlap"
+pub extern def overlap(role: i64) -> bool = "control_overlap"
 @thread_safe
 pub extern def setup_lifetime(create_after: i64, wake_after: i64, selector_after: i64) -> () = "control_setup_lifetime"
 @thread_safe
