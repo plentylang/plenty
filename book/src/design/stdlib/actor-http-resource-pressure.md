@@ -55,6 +55,24 @@ The long-run driver rotates each healthy client's TCP or verified TLS connection
 
 Every healthy response contributes to the latency histograms. They count requests in at most 32 buckets per doubling of the duration and use fewer than 2,048 counters per path, independent of request count. The reported p50 and p99 are upper bounds for the nearest-rank quantiles, with at most 3.125% bucket rounding. The earlier short-run tables used individual timing samples.
 
+On 2026-12-08 two optimized whole-request servers at revision `ce9e43e46` ran concurrently for 7,200 seconds on an AMD Ryzen 7 7840HS, x86-64 GNU/Linux with 4 KiB pages. The server binary had SHA-256 `ede4727addee6cd4dea83e2ce954203331b4144123aa19854e3fff201df58c26`. Driver revision `29faef8e6` supplied the measurement and drain checks. Each server used two pinned workers on separate physical cores. Each client driver used a third core. The commands in [Reproduction](#reproduction) specify the affinity and offered load.
+
+| Protocol | Completed responses | Handled actor OOMs | Contained traps | Partial heads (408) | Malformed (400) | Recovered slow reads | Verified keep-alive replacements |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| HTTP | 103,321,678 | 17,868 | 17,868 | 17,868 | 17,868 | 240 | 25,198 |
+| Verified HTTPS | 101,002,677 | 17,703 | 17,703 | 17,703 | 17,703 | 240 | 24,633 |
+
+Each handled actor OOM returned 503 and its connection then served a healthy request. Clients independently reconciled all **204,324,355 completed responses** with both server reports. Each server also refused three connections during the initial saturation probe. Both stages reported a successful drain and zero live actor heaps, used heap bytes, committed heap bytes and reserved stack bytes. Both native processes exited with status zero after the controllers closed their input.
+
+| Protocol | Fast p50 / p99 (ms) | CPU request p50 / p99 (ms) | Peak RSS in each hour (KiB) | Live RSS at 7,200 s (KiB) | Drained RSS (KiB) |
+|---|---:|---:|---:|---:|---:|
+| HTTP | 0.152 / 1.082 | 1.967 / 4.457 | 19,176 | 6,740 | 5,820 |
+| Verified HTTPS | 0.164 / 1.213 | 1.901 / 4.457 | 19,756 | 7,252 | 6,200 |
+
+Latency upper bounds are rounded up to the nearest microsecond. Each server produced 1,440 five-second RSS windows. The maximum in the second hour matched the first. Each server started with three descriptors and one thread, peaked at 35 descriptors and three threads, and returned to the starting counts in the first post-drain observation. The production traffic mix and event-handler deployment soak remain separate qualifications.
+
+An earlier attempt on the same host stopped after 29 minutes. At the last checkpoint, healthy clients had completed 17,483,564 timed HTTP requests and 16,432,424 timed HTTPS requests. An established HTTP client then received EOF and an HTTPS write failed with a broken pipe. Both stages failed qualification. Around the failure the host had exhausted its 39 GiB of swap and was spending much of each ten-second interval stalled on memory. Those logs did not capture the servers' native exit status. The retry kept the same admission, protocol, connection and shutdown checks and added host pressure and exit status to the driver log.
+
 ## Observing joined workers on Linux
 
 A successful `pthread_join` can precede the joined task disappearing from Linux procfs. In one native pressure run the first post-drain observation saw an extra runnable task with flags `0x40004c` (`PF_EXITING` set). Four milliseconds later only the controller remained. The descriptor count was three in both observations (issue #1074).
@@ -84,4 +102,4 @@ taskset -c 8 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/acto
 taskset -c 10 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 4,6 --workers 2 --rounds 1 --modes https --seconds 7200 --keepalive-requests 4096 --progress-seconds 60 >https.jsonl 2>https.log
 ```
 
-The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, and current server and driver process resources. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Longer deployment soaks and native AArch64 measurements remain open.
+The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, current server and driver process resources, and host memory, CPU and I/O pressure. On stage failure the driver records the server status before cleanup. It also reports the final exit code and whether it terminated the child. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Deployment traffic, multi-hour event-handler soaks and native AArch64 measurements have separate qualification scopes.
