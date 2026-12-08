@@ -12,8 +12,37 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
-from actor_http_workers import latency_ms, request
+from actor_http_workers import request
 from http_server_bench import TLS_FIXTURES, cpu_seconds, status_fields, tls_env
+
+
+class LatencyHistogram:
+    """Up to 32 buckets per doubling, with quantiles reported as upper bounds."""
+
+    def __init__(self):
+        self.buckets = Counter()
+        self.count = 0
+
+    def add(self, ns):
+        # Keep small integer values exact. At larger values, discard all but
+        # six high bits. A signed 64-bit duration needs fewer than 2,048 bins.
+        if not 0 <= ns < 1 << 63:
+            raise ValueError(f"invalid latency: {ns}")
+        shift = max(0, ns.bit_length() - 6)
+        upper = (((ns >> shift) + 1) << shift) - 1
+        self.buckets[upper] += 1
+        self.count += 1
+
+    def summary(self):
+        result = {"count": self.count}
+        seen = 0
+        for upper, n in sorted(self.buckets.items()):
+            seen += n
+            for percentile in (50, 99):
+                key = f"p{percentile}_ms"
+                if key not in result and 100 * seen >= percentile * self.count:
+                    result[key] = upper / 1e6
+        return result
 
 
 def resources(pid):
@@ -37,7 +66,7 @@ async def response(reader):
     return status, await reader.readexactly(int(fields[b"content-length"]))
 
 
-async def exercise(port, tls, seconds, pid):
+async def exercise(port, tls, seconds, pid, keepalive, progress_seconds, mode):
     tls_args = dict(ssl=tls, server_hostname="localhost") if tls else {}
 
     async def connect():
@@ -69,10 +98,9 @@ async def exercise(port, tls, seconds, pid):
     # Acquire enough fresh slots for the mixed workload after retiring the
     # saturated stage's clients. Count each transient refusal against the
     # admission report. Never retry a malformed or incorrect HTTP response.
-    streams = []
-    try:
+    async def verified_connection(counter):
         async with asyncio.timeout(5):
-            while len(streams) < 8:
+            while True:
                 writer = None
                 try:
                     reader, writer = await connect()
@@ -83,28 +111,39 @@ async def exercise(port, tls, seconds, pid):
                     counts["retirement_refusal"] += 1
                     await asyncio.sleep(.01)
                     continue
-                counts["admitted_after_pressure"] += 1
-                streams.append((reader, writer))
+                counts[counter] += 1
+                return reader, writer
+
+    streams = []
+    try:
+        for _ in range(8):
+            streams.append(await verified_connection("admitted_after_pressure"))
     except BaseException:
         await asyncio.gather(*(close(w) for _, w in streams))
         raise
     for _, writer in streams[6:]:
         await close(writer)
 
-    samples = {"fast": [], "cpu": []}
+    samples = {"fast": LatencyHistogram(), "cpu": LatencyHistogram()}
     started = time.monotonic()
     stop_at = started + seconds
 
     async def client(index):
         reader, writer = streams[index]
+        remaining = keepalive
         try:
             while time.monotonic() < stop_at:
+                if remaining == 0:
+                    await close(writer)
+                    reader, writer = await verified_connection("turnover_probe")
+                    remaining = keepalive
                 name = "cpu" if index % 8 == 0 else "fast"
                 before = time.monotonic_ns()
                 await request(reader, writer, name)
-                samples[name].append(time.monotonic_ns() - before)
+                samples[name].add(time.monotonic_ns() - before)
                 counts[name] += 1
                 index += 1
+                remaining -= 1
         finally:
             await close(writer)
 
@@ -195,6 +234,7 @@ async def exercise(port, tls, seconds, pid):
     rss_windows = []
 
     async def monitor():
+        next_progress = started + progress_seconds
         while time.monotonic() < stop_at:
             current = resources(pid)
             for field, value in current.items():
@@ -206,12 +246,18 @@ async def exercise(port, tls, seconds, pid):
             else:
                 rss_windows[-1]["peak"] = max(rss_windows[-1]["peak"], rss)
                 rss_windows[-1]["last"] = rss
+            now = time.monotonic()
+            if progress_seconds and now >= next_progress:
+                print("progress", json.dumps(dict(mode=mode, elapsed_s=int(now - started),
+                    counts=counts, server=current, peak=peak, driver=resources(os.getpid()),
+                    latency_ms={k: v.summary() for k, v in samples.items()})), file=sys.stderr, flush=True)
+                next_progress += progress_seconds
             await asyncio.sleep(.1)
 
     before_cpu = cpu_seconds(pid)
     await asyncio.gather(*(client(i) for i in range(6)), faults(), slow_readers(), monitor())
     cpu = cpu_seconds(pid) - before_cpu
-    if not counts["trap"] or not counts["slow"] or not all(samples.values()):
+    if not counts["trap"] or not counts["slow"] or not all(v.count for v in samples.values()):
         raise RuntimeError(f"incomplete fault or healthy workload: {counts}")
     reader, writer = await connect()
     try:
@@ -221,7 +267,7 @@ async def exercise(port, tls, seconds, pid):
         counts["stop"] += 1
     finally:
         await close(writer)
-    return counts, {k: latency_ms(v) for k, v in samples.items()}, peak, cpu, rss_windows
+    return counts, {k: v.summary() for k, v in samples.items()}, peak, cpu, rss_windows
 
 
 async def run(args):
@@ -236,14 +282,15 @@ async def run(args):
         baseline = resources(child.pid)
         tls = ssl.create_default_context(cafile=TLS_FIXTURES / "ca.pem")
         for epoch in range(args.rounds):
-            for mode in ("http", "https", "events", "tls-events"):
+            for mode in args.modes:
                 async with asyncio.timeout(args.seconds + 25):
                     child.stdin.write((mode + "\n").encode())
                     line = (await child.stdout.readline()).split()
                     if len(line) != 2 or line[0] != b"port":
                         raise RuntimeError(f"missing listener: {line}")
                     counts, latency, peak, cpu, rss_windows = await exercise(int(line[1]),
-                        tls if mode in ("https", "tls-events") else None, args.seconds, child.pid)
+                        tls if mode in ("https", "tls-events") else None, args.seconds, child.pid,
+                        args.keepalive_requests, args.progress_seconds, mode)
                     report = (await child.stdout.readline()).decode().strip()
                     refused = counts["refused"] + counts["retirement_refusal"]
                     completed = sum(counts.values()) - counts["trap"] - refused
@@ -254,7 +301,7 @@ async def run(args):
                     if any(end[k] != baseline[k] for k in ("fds", "threads")):
                         raise RuntimeError(f"unreleased resources: {end} from {baseline}")
                     print(json.dumps(dict(epoch=epoch, mode=mode, workers=args.workers,
-                        seconds=args.seconds, counts=counts, report=report, latency_ms=latency,
+                        seconds=args.seconds, keepalive_requests=args.keepalive_requests, counts=counts, report=report, latency_ms=latency,
                         cpu_seconds=cpu, baseline=baseline, peak=peak, after=end,
                         rss_windows_kib=rss_windows)), flush=True)
         child.stdin.close()
@@ -271,9 +318,17 @@ if __name__ == "__main__":
     parser.add_argument("executable", type=Path)
     parser.add_argument("--server-cpus", help="comma-separated physical CPU numbers for the server")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--modes", nargs="+", choices=("http", "https", "events", "tls-events"),
+                        default=("http", "https", "events", "tls-events"))
+    parser.add_argument("--keepalive-requests", type=int, default=999998,
+                        help="rotate each healthy client after this many measured requests")
+    parser.add_argument("--progress-seconds", type=int, default=0,
+                        help="emit interim process metrics and counters to stderr (0 disables)")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seconds", type=int, default=15)
     options = parser.parse_args()
     if min(options.workers, options.rounds, options.seconds) < 1:
         parser.error("workers, rounds and seconds must be positive")
+    if not 1 <= options.keepalive_requests < 999999 or options.progress_seconds < 0:
+        parser.error("keepalive requests must be 1..999998 and progress interval nonnegative")
     asyncio.run(run(options))
