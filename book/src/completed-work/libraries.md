@@ -804,6 +804,8 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+The [pinned stack and signal regression](../proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) checks host signal delivery on two actor workers and process-level guard exhaustion on a pinned actor. The native AArch64 shards exercise the same regression as x86-64.
+
 The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
 checks starvation under repeated checkpoint yields and publication or pause
 while a worker prepares to sleep (issue #1072).

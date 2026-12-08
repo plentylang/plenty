@@ -1,6 +1,12 @@
 import hooks
 from std.actor import Address, Context, Mail, qualification_lifetime
 
+def depth(frames: i64) -> i64:
+    if frames == 0:
+        return 0
+    unchecked:
+        1 + depth(frames - 1)
+
 pub class LifetimeNode:
     role: i64
 
@@ -10,7 +16,8 @@ pub class LifetimeNode:
         Ok(())
 
     pub def receive(self: &mut LifetimeNode, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
-        hooks.overlap(self.role)
+        if hooks.overlap(self.role):
+            self.role = depth(100000000)
         ctx.stop()
         Ok(())
 
