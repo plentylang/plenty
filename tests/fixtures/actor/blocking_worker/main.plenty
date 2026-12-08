@@ -1,5 +1,6 @@
 import hooks
-from std.actor import qualification_blocking
+import std.bytes
+from std.actor import qualification_blocking, qualification_format, qualification_formats
 from std.bytes import Bytes
 from std.time import Deadline
 from std.sync import CancellationToken
@@ -8,8 +9,16 @@ enum Outcome:
     First
     Second
 
+enum Other:
+    First
+    Second
+
 def respond(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Result[Bytes, Outcome]:
-    drop(read_text("/dev/null"))
+    match read_text("/dev/null"):
+        case Ok(text):
+            drop(std.bytes.from_text(&text))
+        case Err(_):
+            pass
     if input.len() == 7 and not token.is_cancelled():
         Err(Outcome.Second)
     else:
@@ -17,4 +26,5 @@ def respond(input: Bytes, deadline: &Deadline, token: &CancellationToken) -> Res
 
 def main() -> ():
     qualification_blocking[Outcome](respond, hooks.launch)
-    print("ok").unwrap()
+    first, other = qualification_formats[Outcome, Other](Nothing, Nothing)
+    print(first == qualification_format[Outcome](Nothing), first != other).unwrap()
