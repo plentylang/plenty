@@ -152,8 +152,23 @@ fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
         input: Vec::new(),
     };
     let enqueue = |registry: &mut super::super::registry::Registry| {
+        let index = registry.prepare(owner, 10, 5).unwrap();
         registry
-            .submit(call(), Cancel::new().unwrap(), owner, 0, None, 1, 10, 5)
+            .commit(
+                index,
+                Ok(Submission {
+                    call: call(),
+                    token: Cancel::new().unwrap(),
+                    route: Route {
+                        owner,
+                        home: 0,
+                        wake: None,
+                    },
+                    format: 1,
+                    deadline: 10,
+                }),
+                5,
+            )
             .unwrap()
     };
     let id = enqueue(&mut registry);
@@ -306,4 +321,202 @@ fn detached_selector_and_busy_home_receive_durable_independent_wakes() {
         unsafe { libc::epoll_wait(selector.as_raw_fd(), &raw mut event, 1, 0) },
         0
     );
+}
+
+#[test]
+fn repeated_pool_lifetimes_restore_process_threads_and_descriptors() {
+    const CHILD: &str = "PLENTY_OFFLOAD_RESOURCE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","blocking::api::tests::repeated_pool_lifetimes_restore_process_threads_and_descriptors"])
+            .env(CHILD,"1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let count = |path| std::fs::read_dir(path).unwrap().count();
+    let cycle = || {
+        let (p, a) = open(2, 2);
+        let id = submit(p, a, echo, 0, b"release");
+        assert_eq!(wait_notice(p, a), id);
+        assert_eq!(plenty_blocking_abandon(p, a, 3, 7, id as u64, 1), 0);
+        close(p, a);
+    };
+    cycle();
+    let thread_ids = || {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .map(|task| task.unwrap().file_name())
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let threads = thread_ids();
+    let fds = count("/proc/self/fd");
+    for _ in 0..40 {
+        cycle();
+    }
+    assert_eq!(count("/proc/self/fd"), fds);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !thread_ids().is_subset(&threads) && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(
+        thread_ids().is_subset(&threads),
+        "joined workers remained in the process"
+    );
+}
+
+#[test]
+fn retirement_invalidates_admission_paused_during_snapshot() {
+    let (p, a) = open(1, 1);
+    let pool = pool::get(p).unwrap();
+    let owner = Owner {
+        attachment: a,
+        actor: 3,
+        incarnation: 7,
+    };
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let admission = scope.spawn(|| {
+            admit(&pool, owner, u64::MAX, || {
+                barrier.wait();
+                barrier.wait();
+                Ok(Submission {
+                    call: Call {
+                        entry: echo,
+                        worker: 0,
+                        input: copy(b"stale")?,
+                    },
+                    token: Cancel::new()?,
+                    route: Route {
+                        owner,
+                        home: 0,
+                        wake: None,
+                    },
+                    format: 1,
+                    deadline: u64::MAX,
+                })
+            })
+        });
+        barrier.wait();
+        assert_eq!(plenty_blocking_retire(p, a, 3, 7), 0);
+        assert!(matches!(
+            lock(&pool.state).jobs.prepare(
+                Owner {
+                    incarnation: 8,
+                    ..owner
+                },
+                u64::MAX,
+                0
+            ),
+            Err(Error::Capacity)
+        ));
+        barrier.wait();
+        assert!(matches!(admission.join().unwrap(), Err(Error::InvalidJob)));
+    });
+    let accepted = submit(p, a, echo, 0, b"new");
+    assert_eq!(wait_notice(p, a), accepted);
+    close(p, a);
+}
+
+#[test]
+fn monitor_times_out_a_running_job_without_releasing_its_slot() {
+    let (p, a) = open(1, 1);
+    let pool = pool::get(p).unwrap();
+    let gate = Gate {
+        started: Barrier::new(2),
+        finish: Barrier::new(2),
+    };
+    let job = submit(p, a, blocked, (&raw const gate) as usize, &[]);
+    gate.started.wait();
+    {
+        let mut state = lock(&pool.state);
+        let id = state.jobs.locate(job as u64).unwrap();
+        state.jobs.set_deadline(id, crate::time::monotonic());
+        pool.changed();
+    }
+    assert_eq!(wait_notice(p, a), job);
+    assert_eq!(plenty_blocking_peek(p, a, 3, 7, job as u64, 1), -4);
+    assert_eq!(
+        unsafe { plenty_blocking_take(p, a, 3, 7, job as u64, 1, std::ptr::null_mut(), 0, 1) },
+        -4
+    );
+    assert_eq!(submit(p, a, echo, 0, &[]), -2);
+    gate.finish.wait();
+    assert_eq!(plenty_blocking_close(p, 0), 0);
+    let token = Cancel::new().unwrap();
+    assert_eq!(
+        unsafe { plenty_blocking_wait(p, u64::MAX, token.0.as_ptr()) },
+        0
+    );
+    assert_eq!(plenty_blocking_notice(p, a, 0), 0);
+    close(p, a);
+}
+
+#[test]
+fn reusing_a_low_slot_does_not_starve_older_ready_messages() {
+    let (p, a) = open(1, 2);
+    let pool = pool::get(p).unwrap();
+    let drained = || {
+        let mut state = lock(&pool.state);
+        while !state.jobs.drained() {
+            state = pool.completed.wait(state).unwrap();
+        }
+    };
+    let first = submit(p, a, echo, 0, &[]);
+    let second = submit(p, a, echo, 0, &[]);
+    drained();
+    assert_eq!(plenty_blocking_notice(p, a, 0), first);
+    assert_eq!(plenty_blocking_mail(p, a, 3, 7), first);
+    assert_eq!(plenty_blocking_abandon(p, a, 3, 7, first as u64, 1), 0);
+    let third = submit(p, a, echo, 0, &[]);
+    drained();
+    assert_eq!(plenty_blocking_notice(p, a, 0), second);
+    assert_eq!(plenty_blocking_notice(p, a, 0), third);
+    assert_eq!(plenty_blocking_mail(p, a, 3, 7), second);
+    assert_eq!(plenty_blocking_mail(p, a, 3, 7), third);
+    close(p, a);
+}
+
+#[cfg(feature = "allocation-checks")]
+#[test]
+fn refused_snapshot_and_completion_allocations_leave_capacity_reusable() {
+    unsafe extern "C" fn fail_output(frame: *mut c_void, _: usize) {
+        crate::accounting::fail_after(Some(0));
+        unsafe { plenty_blocking_publish_error(frame, 42) };
+        crate::accounting::fail_after(None);
+    }
+    let (p, a) = open(1, 1);
+    let bytes = b"original input";
+    for successes in [0, 1] {
+        crate::accounting::fail_after(Some(successes));
+        let status = submit(p, a, echo, 0, bytes);
+        crate::accounting::fail_after(None);
+        assert_eq!(status, -7);
+        assert_eq!(plenty_blocking_notice(p, a, 0), 0);
+    }
+    let id = submit(p, a, fail_output, 0, bytes);
+    assert_eq!(wait_notice(p, a), id);
+    assert_eq!(plenty_blocking_peek(p, a, 3, 7, id as u64, 1), -7);
+    assert_eq!(plenty_blocking_abandon(p, a, 3, 7, id as u64, 1), 0);
+    let next = submit(p, a, echo, 0, bytes);
+    assert!(next > id);
+    assert_eq!(wait_notice(p, a), next);
+    let mut result = [0u8; 14];
+    assert_eq!(
+        unsafe {
+            plenty_blocking_take(
+                p,
+                a,
+                3,
+                7,
+                next as u64,
+                1,
+                result.as_mut_ptr(),
+                result.len(),
+                1,
+            )
+        },
+        1
+    );
+    assert_eq!(&result[..], bytes);
+    close(p, a);
 }

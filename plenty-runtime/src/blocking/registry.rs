@@ -16,11 +16,30 @@ pub(crate) struct JobId {
     pub generation: u64,
 }
 
+pub(super) struct Route {
+    pub owner: Owner,
+    pub home: i64,
+    pub wake: Option<std::os::fd::OwnedFd>,
+}
+
 pub(super) struct Run {
     pub id: JobId,
     pub call: Call,
     pub token: Cancel,
     pub deadline: u64,
+}
+
+pub(super) struct Submission {
+    pub call: Call,
+    pub token: Cancel,
+    pub route: Route,
+    pub format: usize,
+    pub deadline: u64,
+}
+
+struct Preparation {
+    owner: Owner,
+    retired: bool,
 }
 
 enum Phase {
@@ -47,6 +66,7 @@ struct Job {
 
 pub(super) struct Registry {
     jobs: Vec<Option<Job>>,
+    preparing: Vec<Option<Preparation>>,
     next: u64,
     pub closed: bool,
 }
@@ -56,24 +76,18 @@ impl Registry {
         let mut jobs = Vec::new();
         memory::try_reserve(&mut jobs, limits.jobs)?;
         jobs.resize_with(limits.jobs, || None);
+        let mut preparing = Vec::new();
+        memory::try_reserve(&mut preparing, limits.jobs)?;
+        preparing.resize_with(limits.jobs, || None);
         Ok(Self {
             jobs,
+            preparing,
             next: 1,
             closed: false,
         })
     }
 
-    pub fn submit(
-        &mut self,
-        call: Call,
-        token: Cancel,
-        owner: Owner,
-        home: i64,
-        wake: Option<std::os::fd::OwnedFd>,
-        format: usize,
-        deadline: u64,
-        now: u64,
-    ) -> Result<JobId, Error> {
+    pub fn prepare(&mut self, owner: Owner, deadline: u64, now: u64) -> Result<usize, Error> {
         if self.closed {
             return Err(Error::Closed);
         }
@@ -83,8 +97,42 @@ impl Registry {
         let index = self
             .jobs
             .iter()
-            .position(Option::is_none)
+            .zip(&self.preparing)
+            .position(|(job, prep)| job.is_none() && prep.is_none())
             .ok_or(Error::Capacity)?;
+        self.preparing[index] = Some(Preparation {
+            owner,
+            retired: false,
+        });
+        Ok(index)
+    }
+
+    pub fn commit(
+        &mut self,
+        index: usize,
+        submission: Result<Submission, Error>,
+        now: u64,
+    ) -> Result<JobId, Error> {
+        let reservation = self.preparing[index]
+            .take()
+            .expect("admission owns its reservation");
+        if reservation.retired {
+            return Err(Error::InvalidJob);
+        }
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        let Submission {
+            call,
+            token,
+            route,
+            format,
+            deadline,
+        } = submission?;
+        debug_assert_eq!(reservation.owner, route.owner);
+        if now >= deadline {
+            return Err(Error::TimedOut);
+        }
         let generation = self.next;
         if generation > i64::MAX as u64 {
             return Err(Error::Capacity);
@@ -93,9 +141,9 @@ impl Registry {
         let id = JobId { index, generation };
         self.jobs[index] = Some(Job {
             id,
-            owner,
-            home,
-            wake,
+            owner: route.owner,
+            home: route.home,
+            wake: route.wake,
             format,
             deadline,
             token,
@@ -245,6 +293,11 @@ impl Registry {
     }
 
     pub fn retire(&mut self, owner: impl Fn(Owner) -> bool) {
+        for reservation in self.preparing.iter_mut().flatten() {
+            if owner(reservation.owner) {
+                reservation.retired = true;
+            }
+        }
         for slot in &mut self.jobs {
             if slot.as_ref().is_some_and(|j| j.waiter && owner(j.owner)) {
                 Self::remove_waiter(slot);
@@ -257,20 +310,26 @@ impl Registry {
             .jobs
             .iter_mut()
             .flatten()
-            .find(|j| j.home == home && j.waiter && j.outcome.is_some() && !j.notified)?;
+            .filter(|j| j.home == home && j.waiter && j.outcome.is_some() && !j.notified)
+            .min_by_key(|j| j.id.generation)?;
         job.notified = true;
         Some((job.owner, job.id))
     }
 
-    pub fn free(&self) -> usize {
-        self.jobs.iter().filter(|j| j.is_none()).count()
+    #[cfg(test)]
+    pub fn set_deadline(&mut self, id: JobId, deadline: u64) {
+        let job = self.jobs[id.index].as_mut().unwrap();
+        assert_eq!(job.id, id);
+        job.deadline = deadline;
     }
 
     pub fn drained(&self) -> bool {
-        self.jobs
-            .iter()
-            .flatten()
-            .all(|j| matches!(j.phase, Phase::Finished))
+        self.preparing.iter().all(Option::is_none)
+            && self
+                .jobs
+                .iter()
+                .flatten()
+                .all(|j| matches!(j.phase, Phase::Finished))
     }
 }
 
@@ -318,7 +377,8 @@ impl Registry {
             .jobs
             .iter_mut()
             .flatten()
-            .find(|job| job.owner == owner && job.waiter && job.notified && !job.delivered)?;
+            .filter(|job| job.owner == owner && job.waiter && job.notified && !job.delivered)
+            .min_by_key(|job| job.id.generation)?;
         if consume {
             job.delivered = true;
         }
