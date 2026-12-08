@@ -64,8 +64,9 @@ pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
                     | crate::collection::Query::BytesRowsMut,
                 )
                 | CollectionOp::Trap
-                // OfStr borrows a live text slot and packs its pointer and length.
-                | CollectionOp::TextView(crate::text::TextViewOp::OfStr)
+                // Both text views borrow the original slot. Bytes reuses the
+                // packed pointer and length without a runtime call.
+                | CollectionOp::TextView(crate::text::TextViewOp::OfStr | crate::text::TextViewOp::Bytes)
                 | CollectionOp::ReadText
                 | CollectionOp::Time(_)
                 | CollectionOp::ViewNew(..)
