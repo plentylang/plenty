@@ -1,10 +1,10 @@
 # Blocking work for actors
 
-Status: **Native pool implemented; actor API proposed.** The private runtime
-provides a bounded worker pool and independently owned completions. The
-[runtime contract](actor-blocking-work/runtime.md#native-pool) records its
-tested behavior. Actor programs cannot submit blocking jobs through the
-standard library yet. Priorities and
+The [standard library](../design/stdlib/actor-blocking.md) implements
+bounded worker pools for serial and pinned actors and event HTTP servers.
+The initial compiler audit covers blocking whole-file reads and a restricted
+set of worker operations. Blocking HTTP clients and database drivers require
+additional allocation and effect audits. Priorities and
 remaining scope live in the [backlog](../backlog.md). The companion pages cover
 [ownership and failure](actor-blocking-work/ownership.md) and
 [runtime integration and qualification](actor-blocking-work/runtime.md).

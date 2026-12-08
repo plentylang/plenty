@@ -115,10 +115,10 @@ pub(super) fn check_operations(name: &str, function: &CompiledFn) -> Result<(), 
             if !matches!((state, operation.as_str()),
                 (Ty::Class(c), "stop" | "increment") if c.name.as_ref() == "std.actor.WorkerOperations")
                 && !matches!((state, operation.as_str()),
-                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "arm_http_retry" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
+                    (Ty::Class(c), "increment" | "send" | "stop_actor" | "blocking_route" | "arm_http_retry" | "start_timer" | "cancel_timer" | "request_child" | "supervise" | "request" | "reply") if c.name.starts_with("std.actor.ParallelOperations["))
                 && !matches!((state, operation.as_str()),
                     // Context selects these bindings only on serial turns.
-                    (Ty::Class(c), "send" | "stop_actor" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
+                    (Ty::Class(c), "send" | "stop_actor" | "blocking_route" | "spawn" | "watch" | "unwatch" | "after" | "every" | "cancel" | "spawn_isolated" | "restart" | "request" | "reply") if function.origins.standard_library && c.name.starts_with("std.actor.StageState[")) =>
         {
             error = Some(format!(
                 "actor operation `{operation}` does not yet support parallel workers"

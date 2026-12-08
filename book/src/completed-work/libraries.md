@@ -804,6 +804,13 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+The [blocking pool API](../design/stdlib/actor-blocking.md) connects a bounded
+native job registry to serial actors, pinned homes and event HTTP/HTTPS
+servers. Completion delivery uses reserved job records, including for actors
+with zero ordinary mailbox capacity and no timers. Each callback validates
+its attachment and physical incarnation before claiming a typed result.
+Stage teardown retires its jobs without joining uncooperative workers.
+
 The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
 preallocates bounded job records and starts native workers plus a deadline
 monitor. It preserves independent output until claimed, times out blocked

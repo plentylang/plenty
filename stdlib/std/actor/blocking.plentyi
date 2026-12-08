@@ -1,6 +1,6 @@
 # Work submitted from an actor is copied into a bounded native registry.
 # Native threads, eventfds and per-job allocation budgets require runtime support.
-import std.bytes as bytes
+import std.bytes
 from std.bytes import Bytes
 from std.sync import CancellationToken
 from std.time import Deadline, deadline_at, instant_at
@@ -13,6 +13,7 @@ extern def raw_attach(p: u64) -> i64 = "plenty_blocking_attach"
 @thread_safe
 extern def raw_detach(p: u64, a: u64) -> i64 = "plenty_blocking_detach"
 @thread_safe
+@may_block
 extern def raw_close(p: u64, cancel: i64) -> i64 = "plenty_blocking_close"
 @thread_safe
 @may_block
@@ -79,7 +80,7 @@ pub enum BlockingError:
     Thread
     System
 
-pub class SubmitError:
+pub class BlockingSubmitError:
     pub reason: BlockingError
     pub input: Bytes
 
@@ -136,7 +137,6 @@ pub class Pool:
             result = raw_wait_poll(self._pool, due, 1000000u64)
             if result != 1:
                 return status(result)
-        Ok(())
 
 pub def open_pool(limits: &Limits) -> Result[Pool, BlockingError]:
     id = raw_open(limits.max_workers, limits.max_jobs, limits.max_input_bytes, limits.max_output_bytes, limits.max_worker_bytes)
@@ -206,7 +206,7 @@ def actor_has_mail(key: PoolKey, actor: u64, incarnation: u64) -> bool:
     raw_has_mail(key._pool, key._attachment, actor, incarnation) > 0
 
 def sized(size: i64) -> Result[Bytes, AllocError]:
-    mut buffer = bytes.with_capacity(size)?
+    mut buffer = std.bytes.with_capacity(size)?
     buffer.resize(size, 0u8)?
     Ok(buffer)
 
@@ -228,13 +228,13 @@ def invoke[E](frame: u64, worker: Callable[[Bytes, &Deadline, &CancellationToken
         case Err(error):
             raw_publish_error(frame, __actor_blocking_pack(error))
 
-def actor_submit[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], input: Bytes, deadline: &Deadline) -> Result[Job[E], SubmitError]:
+def actor_submit[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], input: Bytes, deadline: &Deadline) -> Result[Job[E], BlockingSubmitError]:
     hint: Option[E] = Nothing
     fmt = __actor_blocking_format(hint)
     due = deadline.remaining(&instant_at(0u64)).as_nanoseconds()
     id = raw_submit(key._pool, key._attachment, actor, inc, home, wake_fd, __actor_blocking_entry(invoke[E]), __actor_blocking_code(worker), fmt, due, &input[:])
     if id < 0:
-        return Err(SubmitError(reason(id), input))
+        return Err(BlockingSubmitError(reason(id), input))
     Ok(Job[E](JobId(key, u64(id)), actor, inc, fmt, True))
 
 def actor_abandon[E](job: &mut Job[E], actor: u64, inc: u64) -> Result[(), BlockingError]:

@@ -7,6 +7,8 @@ running. Messages are copied into the receiver's heap, mailboxes are bounded
 and allocated when the actor starts, and a send that cannot be delivered
 returns the message.
 
+Attach a [blocking pool](actor-blocking.md) when a handler needs a bounded native worker to run an audited blocking operation.
+
 Implemented targets: x86-64 and AArch64 GNU/Linux. Elsewhere `supported()` is
 `False` and starting an actor returns `StartError.Unsupported`. The ARM heap
 and AAPCS64 recovery path are part of [ARM qualification](../../development/linux-aarch64.md);

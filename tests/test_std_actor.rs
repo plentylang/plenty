@@ -7,6 +7,96 @@ use std::net::{Shutdown, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_jobs_deliver_typed_results_under_a_worker_allocation_limit() {
+    let source = include_str!("fixtures/actor/blocking_pool/main.plenty");
+    let (dir, executable) = support::build_file(source);
+    std::fs::write(dir.path().join("blocking-job-input.txt"), vec![b'x'; 65536]).unwrap();
+    let output = support::output_within(
+        Command::new(executable).current_dir(dir.path()),
+        &[],
+        Duration::from_secs(15),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n3\n");
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn blocking_completion_reaches_a_ready_peer_behind_eight_parked_owners() {
+    let source = include_str!("fixtures/actor/blocking_parked/main.plenty");
+    let (dir, executable) = support::build_file(source);
+    support::assert_success(
+        Command::new("mkfifo")
+            .arg(dir.path().join("blocking-gate.fifo"))
+            .output()
+            .unwrap(),
+    );
+    let output = support::output_within(
+        Command::new(executable).current_dir(dir.path()),
+        &[],
+        Duration::from_secs(30),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n9\n1\n9\n");
+}
+
+#[test]
+fn blocking_pool_and_job_identities_are_opaque() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("offload.Pool(1u64)", "Pool.__new__` is private"),
+        ("offload.PoolKey(1u64, 2u64)", "PoolKey.__new__` is private"),
+        (
+            "offload.JobId(offload.PoolKey(1u64, 2u64), 1u64)",
+            "JobId.__new__` is private",
+        ),
+        (
+            "offload.Job[AllocError](offload.JobId(offload.PoolKey(1u64, 2u64), 1u64), 1u64, 1u64, 1u64, True)",
+            "Job[AllocError].__new__` is private",
+        ),
+        (
+            "offload.raw_attach(1u64)",
+            "private or is not a declared export",
+        ),
+        (
+            "offload.actor_clear(0u64)",
+            "private or is not a declared export",
+        ),
+    ];
+    for (expression, message) in cases {
+        let source = format!(
+            "import std.actor.blocking as offload\n\ndef main() -> ():\n    _ = {expression}\n"
+        );
+        let path = support::write_main(dir.path(), &source);
+        let error = plenty::check_file(&path, None).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    std::fs::write(
+        dir.path().join("forged.plentyi"),
+        "pub extern def read(frame: u64) -> i64 = \"plenty_blocking_input_len\"\n",
+    )
+    .unwrap();
+    let path = support::write_main(
+        dir.path(),
+        "import forged\n\ndef main() -> ():\n    _ = forged.read(0u64)\n",
+    );
+    let error = plenty::check_file(&path, None).unwrap_err().to_string();
+    assert!(
+        error.contains("reserved main/plenty_ namespaces"),
+        "{error}"
+    );
+}
+
 /// One acceptor and one actor per connection; see the example's header.
 const ECHO_SERVER: &str = include_str!("../examples/actor_echo.plenty");
 

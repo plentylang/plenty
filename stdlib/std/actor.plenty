@@ -344,6 +344,7 @@ class Mailbox[M, E]:
     blocking_scope: i64
     blocking_pending: bool
     blocking_turn: bool
+    blocking_cursor: i64
 
 # A timer or a pending request. Records live outside every actor heap, are
 # allocated by `Stage.add_timers`, and are linked by index, so handlers use
@@ -395,15 +396,16 @@ pub class Context[M, E]:
         __actor_operation(&mut self._operations, "increment", counter)
 
     def blocking_route(self: &mut Context[M, E], pool: offload.PoolKey) -> (i64, i64, i64):
+        actor = self._identity
         if self._parallel:
             mut witness: Option[ParallelOperations[M, E]] = Nothing
-            return __actor_operation(&mut witness, "blocking_route", self._identity, pool)
-        __actor_operation(&mut self._witness, "blocking_route", self._identity, pool)
+            return __actor_operation(&mut witness, "blocking_route", actor, pool)
+        __actor_operation(&mut self._witness, "blocking_route", actor, pool)
 
-    pub def submit_blocking[T](self: &mut Context[M, E], pool: offload.PoolKey, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, T]], input: Bytes, deadline: &Deadline) -> Result[offload.Job[T], offload.SubmitError]:
+    pub def submit_blocking[T](self: &mut Context[M, E], pool: offload.PoolKey, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, T]], input: Bytes, deadline: &Deadline) -> Result[offload.Job[T], offload.BlockingSubmitError]:
         inc, home, fd = self.blocking_route(pool)
         if inc < 0:
-            return Err(offload.SubmitError(offload.BlockingError.InvalidJob, input))
+            return Err(offload.BlockingSubmitError(offload.BlockingError.InvalidJob, input))
         offload.actor_submit[T](pool, self._identity._key, u64(inc), home, fd, worker, input, deadline)
 
     pub def take_blocking[T](self: &mut Context[M, E], job: &mut offload.Job[T]) -> Result[Option[Result[Bytes, T]], offload.BlockingError]:
@@ -738,14 +740,15 @@ class RemoteInbox[M]:
     capacity: i64
     blocking_pending: bool
     blocking_turn: bool
+    blocking_cursor: i64
 
     def fallback(self) -> InboxItem:
-        if self.blocking_pending:
-            return InboxItem.Blocking
         if self.notice_head >= 0:
             return InboxItem.Notice(self.notice_head)
         if self.capacity < len(self.items) and self.items[self.capacity].is_some():
             return InboxItem.HttpRetry
+        if self.blocking_pending:
+            return InboxItem.Blocking
         InboxItem.Empty
 
 @copy
@@ -1025,13 +1028,17 @@ class ParallelDirectory[M, E]:
     clocks: WorkerClocks
     stats: Stats
 
-    def collect_blocking(self: &mut ParallelDirectory[M, E], home: i64) -> ():
-        for pool in &self.pools:
-            for _ in range(8):
+    def collect_blocking(self: &mut ParallelDirectory[M, E], home: i64) -> bool:
+        mut full = False
+        for index_of_pool in range(len(self.pools)):
+            pool = self.pools[index_of_pool]
+            for position in range(8):
                 match offload.actor_notice(pool, home):
                     case Nothing:
                         break
                     case Some((actor, inc)):
+                        if position == 7:
+                            full = True
                         key = self.key(Address(actor))
                         if key >= 0 and u64(key) == inc:
                             index = slot_of(actor)
@@ -1041,12 +1048,13 @@ class ParallelDirectory[M, E]:
                                 case Nothing:
                                     pass
                             drop(self.wake_ready(index))
+        return full
 
     def retire_jobs(self, actor: Address) -> ():
         inc = self.inbox_key(actor)
         if inc >= 0:
             for pool in &self.pools:
-                offload.actor_retire(pool, actor.key(), u64(inc))
+                offload.actor_retire(*pool, actor.key(), u64(inc))
 
     def record_exit(self: &mut ParallelDirectory[M, E], reason: &Exit[E]) -> ():
         match reason:
@@ -1192,7 +1200,7 @@ class ParallelDirectory[M, E]:
             return False
         # HttpWorkers provisions a seventeenth physical cell for each inbox.
         capacity = len(items).wrapping_sub(1) if self.http_retry_slot else len(items)
-        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True))
+        self.inboxes[index] = Some(RemoteInbox[M](not constructing, key, items, 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0))
         if constructing:
             self.ready.links[index].state = DispatchState.Constructing
         else:
@@ -1498,18 +1506,23 @@ def attach_pool(pools: &mut list[offload.PoolKey], pool: &offload.Pool, selector
 
 def detach_pools(pools: &mut list[offload.PoolKey]) -> ():
     for pool in &pools:
-        offload.actor_detach(pool)
+        offload.actor_detach(*pool)
     pools.clear()
 
-def pool_mail(pools: &list[offload.PoolKey], actor: u64, inc: i64) -> (Option[offload.JobId], bool):
+def pool_mail(pools: &list[offload.PoolKey], actor: u64, inc: i64, cursor: i64) -> (Option[offload.JobId], bool, i64):
     mut result: Option[offload.JobId] = Nothing
     mut more = False
-    for pool in &pools:
+    mut following = cursor
+    for position in range(len(pools)):
+        index = ring_at(cursor, position, len(pools))
+        pool = pools[index]
         if result.is_none():
             result = offload.actor_mail(pool, actor, u64(inc))
+            if result.is_some():
+                following = ring_at(index, 1, len(pools))
         if offload.actor_has_mail(pool, actor, u64(inc)):
             more = True
-    (result, more)
+    (result, more, following)
 
 class ParallelOperations[M, E]:
     directory: Shared[Mutex[ParallelDirectory[M, E]]]
@@ -1842,9 +1855,15 @@ class RootReservation[N, M, E]:
             match item:
                 case InboxItem.Blocking:
                     key = slots.key(self.place.actor)
-                    mail, more = pool_mail(&slots.pools, self.place.actor.key(), key)
+                    cursor = match &slots.inboxes[index]:
+                        case Some(box):
+                            box.blocking_cursor
+                        case Nothing:
+                            return Nothing
+                    mail, more, following = pool_mail(&slots.pools, self.place.actor.key(), key, cursor)
                     match &mut slots.inboxes[index]:
                         case Some(box):
+                            box.blocking_cursor = following
                             box.blocking_pending = more
                             box.blocking_turn = False
                         case Nothing:
@@ -2239,7 +2258,7 @@ class PinnedRoot[N, M, E]:
             return False
         key = __actor_heap(op_delivery_key, fresh)
         request = SpawnRequest(place, fresh, WorkerOperations(StageCounters(0, cells.unwrap()), False), policy.parent.tag, policy.isolated)
-        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True)
+        box = RemoteInbox[M](True, key, storage.unwrap(), 0, 0, 0u64, -1, -1, Nothing, -1, -1, -1, -1, False, capacity, False, True, 0)
         mut old: Option[RemoteInbox[M]] = Nothing
         mut pinned = False
         with self.lease.directory.lock() as slots:
@@ -2657,7 +2676,7 @@ class PinnedWorker[N, M, E]:
             with self.shared.directory.lock() as slots:
                 running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
                 if running:
-                    slots.collect_blocking(self.home)
+                    more_jobs = slots.collect_blocking(self.home)
                     if epoch:
                         slots.expire(self.home)
                         slots.fill(self.home, &mut self.local)
@@ -2670,6 +2689,8 @@ class PinnedWorker[N, M, E]:
                             case Nothing:
                                 if slots.placements.loads[self.home] == 0:
                                     return Nothing
+                    if more_jobs:
+                        continue
                     deadline = slots.wait_deadline(self.home)
                 else:
                     slots.return_claims(self.home, &mut self.local)
@@ -3187,26 +3208,32 @@ class StageState[M, E]:
             box.blocking_scope = __actor_heap(op_counter_scope, 0)
         (box.blocking_scope, 0, -1)
 
-    def collect_blocking(self: &mut StageState[M, E]) -> ():
-        for pool in &self.pools:
+    def collect_blocking(self: &mut StageState[M, E]) -> bool:
+        mut full = False
+        for index_of_pool in range(len(self.pools)):
+            pool = self.pools[index_of_pool]
             offload.actor_clear(pool)
-            for _ in range(8):
+            for position in range(8):
                 match offload.actor_notice(pool, 0):
                     case Nothing:
                         break
                     case Some((actor, inc)):
+                        if position == 7:
+                            full = True
                         if self.accepts(actor):
                             index = slot_of(actor)
                             if self._boxes[index].blocking_scope >= 0 and u64(self._boxes[index].blocking_scope) == inc:
                                 self._boxes[index].blocking_pending = True
                                 self.enqueue(index)
+        return full
 
     def retire_jobs(self: &mut StageState[M, E], index: i64) -> ():
         box = &mut self._boxes[index]
         if box.blocking_scope >= 0:
             for pool in &self.pools:
-                offload.actor_retire(pool, address(index, box.generation).key(), u64(box.blocking_scope))
+                offload.actor_retire(*pool, address(index, box.generation).key(), u64(box.blocking_scope))
         box.blocking_scope = -1
+        box.blocking_cursor = 0
         box.blocking_pending = False
         box.blocking_turn = True
 
@@ -3857,7 +3884,7 @@ pub class Stage[N, M, E]:
     # deadline passes or `cancel` is cancelled first.
     pub def run(self: &mut Stage[N, M, E], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), WaitError]:
         while self._live > 0:
-            self._context.collect_blocking()
+            more_jobs = self._context.collect_blocking()
             if deadline.expired(&monotonic_now()):
                 return Err(WaitError.TimedOut)
             if self._context._order_count > 0:
@@ -3866,6 +3893,10 @@ pub class Stage[N, M, E]:
                 self.round()
                 # Collect readiness without waiting while mail is queued.
                 self.poll(&deadline_at(&monotonic_now()), cancel, False)?
+            elif more_jobs:
+                # Eight notices may all belong to parked or retired owners.
+                # Continue scanning before arming an already-drained eventfd.
+                continue
             elif self._context._order_count > 0:
                 due = instant_at(self._context.order_due(0))
                 if deadline.expired(&due):
@@ -3944,7 +3975,8 @@ pub class Stage[N, M, E]:
             self.begin(index)
             return
         if box.blocking_pending and (box.blocking_turn or (box.count == 0 and box.notice_head < 0 and box.down_head < 0)):
-            mail, more = pool_mail(&self._context.pools, address(index, box.generation).key(), box.blocking_scope)
+            mail, more, following = pool_mail(&self._context.pools, address(index, box.generation).key(), box.blocking_scope, box.blocking_cursor)
+            box.blocking_cursor = following
             box.blocking_pending = more
             match mail:
                 case Some(id):
@@ -4520,7 +4552,7 @@ def stage_with[N, M, E](capacity: i64, mailbox: i64, ready: Selector, checkpoint
     nodes: list[Option[N]] = [Nothing for _ in range(capacity)]?
     mut boxes: list[Mailbox[M, E]] = []?
     for _ in range(capacity):
-        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, False, -1, -1, -1, Nothing, -1, False, True))?
+        boxes.append(Mailbox[M, E](0u32, -1, 0u64, False, False, False, 0, False, []?, 0, 0, False, Nothing, 0u64, -1, -1, -1, -1, -1, -1, -1, False, 0, 0, 0, 0u64, 0u64, 0, False, 0u64, 0u64, 0u64, -1, -1, False, False, -1, -1, -1, Nothing, -1, False, True, 0))?
     # Popped from the end, so slot 0 is used first.
     # stage validated 0 <= capacity <= max_capacity; index < capacity.
     free: list[i64] = unchecked:

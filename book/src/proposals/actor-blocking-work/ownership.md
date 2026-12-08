@@ -1,7 +1,7 @@
 # Blocking-work ownership and failure
 
 This accompanies the proposed [actor blocking-work API](../actor-blocking-work.md).
-The [native pool](runtime.md#native-pool) implements the registry and worker allocation domains. Actor delivery also requires compiler and stage integration.
+The [native pool](runtime.md#native-pool) implements the registry and worker allocation domains. The [stage API](../../design/stdlib/actor-blocking.md) adds typed worker certification, incarnation-scoped completion mail and deadline-aware shutdown.
 
 ## Three allocation domains
 
@@ -13,7 +13,7 @@ it to workers. The copy is explicit in the contract and bounded by
 cancellation state, wake handles and error storage must likewise contain no
 pointers into an actor heap.
 
-Workers use ordinary thread-owned allocations under a proposed per-job
+Workers use ordinary thread-owned allocations under a per-job
 allocation budget, never the actor heap table. The worker creates its own client,
 TLS configuration, request strings and any foreign handles. Native code must
 not temporarily switch a background thread into an actor's heap. The existing

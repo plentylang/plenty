@@ -18,6 +18,7 @@ toolchain and locked native dependencies.
 | [`std.actor`](actor.md) | Supervised serial and parallel actors with isolated heaps, bounded mailboxes, timers, request-reply and restart | `ParallelStageError`, `ParallelStartError[N]`, `StartError`, `Undelivered[M]`, `TimerError`, `RequestError[M]` |
 | [`std.actor.net`](actor-net.md) | Actor-per-connection TCP with admission limits, backpressure, deadlines and nonblocking lookup | `NetError`, `TimerError`, `BytesError` |
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
+| [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
 | [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, deadlines and draining | `ServerError` |
 | [`std.alloc`](alloc.md) | System and custom allocators for collections, copies, slices, set algebra, boxes and byte blocks, plus allocation-free layouts | `AllocError`, `BoxError[T]`, `LayoutError`, `RegistrationError[P]` |
 | [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
