@@ -49,6 +49,12 @@ A third process ran four workers through the same four modes, with two uninterru
 
 The two-minute stages accounted for **14,709,826 responses**, 12 admission refusals and 1,190 protocol errors. They contained 1,190 traps, handled 1,190 actor-local allocation refusals, timed out 1,190 partial request heads and recovered 16 backpressured responses. All four stages drained and restored the process descriptor, thread and actor resource baselines.
 
+## Two-hour whole-request pressure
+
+The long-run driver rotates each healthy client's TCP or verified TLS connection after 4,096 timed requests, checks a fast response on the replacement, and includes that extra response in the admission report. This keeps all six clients active across the fixture's one-million-request connection limit. The fault and slow-reader clients continue on their original schedules.
+
+Every healthy response contributes to the latency histograms. They count requests in at most 32 buckets per doubling of the duration and use fewer than 2,048 counters per path, independent of request count. The reported p50 and p99 are upper bounds for the nearest-rank quantiles, with at most 3.125% bucket rounding. The earlier short-run tables used individual timing samples.
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.
@@ -60,4 +66,11 @@ taskset -c 8,10,12,14 python3 -B tests/fixtures/actor_http/resource_pressure.py 
 taskset -c 8,10,12,14 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 0,2,4,6 --workers 4 --rounds 1 --seconds 120
 ```
 
-The driver emits a JSON record per stage. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Longer deployment soaks and native AArch64 measurements remain open.
+For two simultaneous long runs, give each server two separate physical cores and each client a different physical core. The commands below run in separate terminals. Each starts a fresh process for one uninterrupted two-hour stage. Adjust CPU numbers to the host topology.
+
+```sh
+taskset -c 8 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 0,2 --workers 2 --rounds 1 --modes http --seconds 7200 --keepalive-requests 4096 --progress-seconds 60 >http.jsonl 2>http.log
+taskset -c 10 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 4,6 --workers 2 --rounds 1 --modes https --seconds 7200 --keepalive-requests 4096 --progress-seconds 60 >https.jsonl 2>https.log
+```
+
+The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, and current server and driver process resources. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Longer deployment soaks and native AArch64 measurements remain open.
