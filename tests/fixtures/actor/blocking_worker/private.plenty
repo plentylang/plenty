@@ -1,11 +1,11 @@
 
-from std.bytes import Bytes, from_bytes
+import std.bytes as probe_bytes
 
 # Called by the native fixture with a frame and a separately retained code word.
-def qualification_blocking_invoke[E](frame: u64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]]) -> ():
+def qualification_blocking_invoke[E](frame: u64, worker: Callable[[probe_bytes.Bytes, &Deadline, &CancellationToken], Result[probe_bytes.Bytes, E]]) -> ():
     deadline = deadline_at(&instant_at(frame))
     token = CancellationToken().unwrap()
-    match worker(from_bytes(b"payload").unwrap(), &deadline, &token):
+    match worker(probe_bytes.from_bytes(b"payload").unwrap(), &deadline, &token):
         case Err(reason):
             hint: Option[E] = Nothing
             tag = __actor_blocking_pack(reason)
@@ -23,5 +23,5 @@ pub def qualification_format[E](hint: Option[E]) -> u64:
 pub def qualification_formats[E, F](first: Option[E], second: Option[F]) -> (u64, u64):
     (__actor_blocking_format(first), __actor_blocking_format(second))
 
-pub def qualification_blocking[E](worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], launch: Callable[[u64, u64], ()]) -> ():
+pub def qualification_blocking[E](worker: Callable[[probe_bytes.Bytes, &Deadline, &CancellationToken], Result[probe_bytes.Bytes, E]], launch: Callable[[u64, u64], ()]) -> ():
     launch(__actor_blocking_entry(qualification_blocking_invoke[E]), __actor_blocking_code(worker))
