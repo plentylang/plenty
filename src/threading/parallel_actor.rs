@@ -599,6 +599,62 @@ def main() -> ():
         );
     }
 
+    #[test]
+    fn blocking_worker_checks_reachable_code_and_error_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = repo.join("tests/fixtures/actor/blocking_worker");
+        std::fs::write(
+            dir.path().join("hooks.plentyi"),
+            format!(
+                "{}\npub extern def unqualified() -> i32 = \"getpid\"\n",
+                std::fs::read_to_string(fixture.join("hooks.plentyi")).unwrap()
+            ),
+        )
+        .unwrap();
+        let source = std::fs::read_to_string(fixture.join("main.plenty")).unwrap();
+        let path = dir.path().join("main.plenty");
+        let check = |source: &str| {
+            std::fs::write(&path, source).unwrap();
+            crate::check_file(&path, None).map_err(|why| why.to_string())
+        };
+        check(&source).unwrap();
+        for (program, expected) in [
+            (
+                source.replace("    First", "    First(i64)"),
+                "fieldless enum",
+            ),
+            (
+                source
+                    .replace(
+                        "def respond",
+                        "def forbidden() -> ():\n    drop(hooks.unqualified())\n\ndef respond",
+                    )
+                    .replace("    if input", "    forbidden()\n    if input"),
+                "getpid",
+            ),
+            (
+                source
+                    .replace(
+                        "def respond",
+                        "from std.actor import heaps_live\n\ndef respond",
+                    )
+                    .replace("    if input", "    drop(heaps_live())\n    if input"),
+                "actor and thread operations",
+            ),
+            (
+                source.replace(
+                    "    qualification_blocking[Outcome](respond, hooks.launch)",
+                    "    drop(__actor_blocking_code(respond))",
+                ),
+                "reserved",
+            ),
+        ] {
+            let why = check(&program).unwrap_err();
+            assert!(why.contains(expected), "{why}");
+        }
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_env = "gnu",
@@ -629,6 +685,16 @@ def main() -> ():
             fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
         }
         run_worker_fixture_dir(dir.path(), flags, expect_worker_output(expected));
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn blocking_worker_native_trampoline() {
+        run_worker_fixture("blocking_worker", &[], "ok\n");
     }
 
     #[cfg(all(

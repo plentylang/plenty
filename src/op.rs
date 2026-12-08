@@ -551,6 +551,9 @@ impl Ty {
                     work.push(((**k).clone(), holder.clone()));
                     work.push(((**v).clone(), holder));
                 }
+                Self::Class(t) if t.name.as_ref() == "std.actor.blocking.Pool" => {
+                    return Some((ty.clone(), holder));
+                }
                 Self::Class(t)
                     if matches!(
                         &*t.name,

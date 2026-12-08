@@ -283,7 +283,13 @@ impl<'a> Graph<'a> {
                 | Op::ClosureNew(_)
                 | Op::BoxedCallableNew(..)
                 | Op::ProtocolBoxNew(..)
-                | Op::Thread(super::ThreadOp::Start(..))
+                | Op::Thread(
+                    super::ThreadOp::BlockingDecode(_)
+                    | super::ThreadOp::BlockingFormat(_)
+                    | super::ThreadOp::BlockingEntry(_)
+                    | super::ThreadOp::BlockingCode(_)
+                    | super::ThreadOp::Start(..),
+                )
                 | Op::Class(crate::record::ClassOp::ArmDrop(_)) => {}
                 Op::Call(n) | Op::TailCall(n) => {
                     if let Some(callee) = self.names.get(n.as_str()) {

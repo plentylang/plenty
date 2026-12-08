@@ -9,35 +9,88 @@ const RETAINED_STACKS: bool = cfg!(all(
     any(target_arch = "aarch64", target_arch = "x86_64")
 ));
 
-/// Declare one adapter per scoped task's entry, in name order.
+/// Declare each required thread entry once, including the native ABI bridge
+/// for blocking workers. Keep a single traversal of ordinary programs.
 pub(super) fn declare_adapters(
     ops: &[Op],
     workers: usize,
     module: &mut ObjectModule,
     runtime: &mut Runtime,
-) -> Result<Vec<(Arc<Task>, FuncId)>> {
-    // An adapter's name identifies its task, so any one start of it will do.
-    let tasks: std::collections::BTreeMap<_, _> =
+) -> Result<Vec<Job>> {
+    enum Entry {
+        Scoped(Arc<Task>, bool),
+        Blocking(String),
+    }
+    let entries: std::collections::BTreeMap<_, _> =
         crate::threading::find(ops, workers, |op| match op {
             Op::Thread(ThreadOp::Start(task, _, _) | ThreadOp::Run(task)) => {
-                Some((task.adapter.clone(), (task.clone(), false)))
+                Some((task.adapter.clone(), Entry::Scoped(task.clone(), false)))
             }
             Op::Thread(ThreadOp::Dispatch(task, _, retained)) => {
-                Some((task.adapter.clone(), (task.clone(), *retained)))
+                Some((task.adapter.clone(), Entry::Scoped(task.clone(), *retained)))
+            }
+            Op::Thread(ThreadOp::BlockingEntry(name)) => {
+                Some((blocking_symbol(name), Entry::Blocking(name.clone())))
             }
             _ => None,
         })
         .into_iter()
         .collect();
     let mut declared = Vec::new();
-    for (name, (task, retained)) in tasks {
-        runtime.actor_budgets |= retained && RETAINED_STACKS;
-        let id =
-            module.declare_function(&name, Linkage::Local, &signature(module.make_signature()))?;
+    for (name, entry) in entries {
+        let sig = match &entry {
+            Entry::Scoped(_, retained) => {
+                runtime.actor_budgets |= *retained && RETAINED_STACKS;
+                signature(module.make_signature())
+            }
+            Entry::Blocking(_) => blocking_signature(module.make_signature()),
+        };
+        let id = module.declare_function(&name, Linkage::Local, &sig)?;
         runtime.thread_adapters.insert(name, id);
-        declared.push((task, id));
+        declared.push(match entry {
+            Entry::Scoped(task, _) => Job::Thread(task, id),
+            Entry::Blocking(name) => Job::BlockingEntry(name, id),
+        });
     }
     Ok(declared)
+}
+
+fn blocking_symbol(name: &str) -> String {
+    format!("__plenty_blocking_entry_{name}")
+}
+
+fn blocking_signature(mut sig: Signature) -> Signature {
+    sig.params
+        .extend([AbiParam::new(PTR_TY), AbiParam::new(PTR_TY)]);
+    sig
+}
+
+pub(super) fn build_blocking_entry(
+    name: &str,
+    id: FuncId,
+    functions: &HashMap<String, UserFn>,
+    out: &mut Worker,
+) -> Result<()> {
+    let mut module = out.symbols();
+    let mut func = Function::with_name_signature(
+        UserFuncName::user(0, id.as_u32()),
+        blocking_signature(module.make_signature()),
+    );
+    let mut b = FunctionBuilder::new(&mut func, &mut out.builder);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    b.seal_block(entry);
+    let args = b.block_params(entry).to_vec();
+    let callee = module.declare_func_in_func(
+        functions.get(name).ok_or("missing blocking entry body")?.id,
+        b.func,
+    );
+    b.ins().call(callee, &args);
+    b.ins().return_(&[]);
+    b.finalize(crate::codegen::FRONTEND);
+    out.define(id, func, module);
+    Ok(())
 }
 
 fn signature(mut signature: Signature) -> Signature {
@@ -293,6 +346,38 @@ impl Lowerer<'_, '_> {
             }
             ThreadOp::Forget(ty) => {
                 self.pop_typed(ty.clone())?;
+            }
+            ThreadOp::BlockingDecode(e) => {
+                let (tag, _) = self.pop_typed(Ty::U64)?;
+                let invalid = self.bcx.ins().icmp_imm_s(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    tag,
+                    e.get().variants.len() as i64,
+                );
+                self.trap_if(invalid, TrapKind::CastRange)?;
+                let zero = self.bcx.ins().iconst(types::I64, 0);
+                let value = self.bcx.ins().iconcat(zero, tag);
+                self.stack.push((value, Ty::Enum(e.clone())));
+            }
+            ThreadOp::BlockingFormat(ty) => {
+                // Nominal type metadata is shared by all uses of the same E.
+                let address = self.stage_tag(ty);
+                self.stack.push((address, Ty::U64));
+            }
+            ThreadOp::BlockingToken => {
+                let (frame, _) = self.pop_typed(Ty::U64)?;
+                let token = self.actor_native("plenty_blocking_token_owned", &[frame])?;
+                self.stack.push((token, Ty::CancellationToken));
+            }
+            ThreadOp::BlockingEntry(name) => {
+                let id = self.runtime.thread_adapters[&blocking_symbol(name)];
+                let reference = self.module.declare_func_in_func(id, self.bcx.func);
+                let word = self.bcx.ins().func_addr(PTR_TY, reference);
+                self.stack.push((word, Ty::U64));
+            }
+            ThreadOp::BlockingCode(sig) => {
+                let (word, _) = self.pop_typed(Ty::Callable(sig.clone()))?;
+                self.stack.push((word, Ty::U64));
             }
             ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)

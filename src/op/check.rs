@@ -402,6 +402,25 @@ fn check_thread(
                 return Err("invalid forgotten value".into());
             }
         }
+        ThreadOp::BlockingCode(sig) => {
+            if stack.pop() != Some(Ty::Callable(sig.clone())) {
+                return Err("invalid blocking worker function".into());
+            }
+            stack.push(Ty::U64);
+        }
+        ThreadOp::BlockingDecode(e) => {
+            if stack.pop() != Some(Ty::U64) {
+                return Err("invalid blocking error tag".into());
+            }
+            stack.push(Ty::Enum(e.clone()));
+        }
+        ThreadOp::BlockingToken => {
+            if stack.pop() != Some(Ty::U64) {
+                return Err("invalid blocking job frame".into());
+            }
+            stack.push(Ty::CancellationToken);
+        }
+        ThreadOp::BlockingEntry(_) | ThreadOp::BlockingFormat(_) => stack.push(Ty::U64),
         ThreadOp::EndStageAccess
         | ThreadOp::Rows(..)
         | ThreadOp::AllocatorProvider(_)

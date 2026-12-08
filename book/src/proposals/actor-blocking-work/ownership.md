@@ -38,6 +38,22 @@ where the wrapped API permits, and included in qualification measurements.
 
 ## Eligibility and API capability
 
+The compiler's private worker adapter accepts a capture-free function with the
+signature `(Bytes, &Deadline, &CancellationToken) -> Result[Bytes, E]`.
+The native entry receives two machine words, an invocation frame and the Plenty
+function address. Only the worker turn receives the frame. The compiler checks
+the adapter and every possible target of the thin function value, including
+transitive callees and destructors. It rejects native operations outside the
+audited job allocation paths. The file-read primitive `read_text`, basic owned
+byte operations, deadlines and cancellation are covered. An ordinary foreign
+worker-thread declaration alone cannot establish recoverable allocation failure.
+
+The initial error transfer accepts fieldless enums such as `AllocError`. The
+worker publishes the variant ordinal. The receiver checks the nominal type
+identity and the valid range before reconstructing the error. A native regression
+calls a Plenty function through this adapter from a pthread in both compiler
+modes. Broader typed errors require bounded encoders and decoders.
+
 The first version uses capture-free named functions. Apply the existing
 [worker eligibility checks](../../design/facilities/03-concurrency/index.md)
 to the function, transitive calls, errors, results and destructors. Owned bytes

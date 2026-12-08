@@ -1,10 +1,12 @@
 //! Closed-world worker eligibility and the compiler-owned scoped task contract.
 pub(crate) mod actor_effects;
+mod blocking;
 mod parallel_actor;
 use crate::foreign::Threads;
 use crate::hash::{HashMap, HashSet};
 use crate::op::{CompiledFn, Op, Ty};
 use crate::worker_check::{CheckBoundary, WorkerCheckInput};
+pub(crate) use blocking::blocking_error;
 pub use parallel_actor::ParallelActor;
 use std::sync::Arc;
 
@@ -82,6 +84,13 @@ pub enum ThreadOp {
     StageAccess(Ty, String),
     /// Compile-time roots for the private parallel stage. Emits no machine code.
     ParallelActor(Arc<ParallelActor>),
+    /// Code words are private to the blocking pool. The entry adapts the native
+    /// ABI and the thin callable carries no actor-owned environment.
+    BlockingEntry(String),
+    BlockingDecode(crate::nominal::Nominal<crate::sum::EnumType>),
+    BlockingToken,
+    BlockingFormat(Ty),
+    BlockingCode(Arc<crate::op::CallableSig>),
     EndStageAccess,
     /// Reserve an actor heap together with its concrete callback storage.
     Admit,
@@ -234,6 +243,16 @@ fn check_with_exports(
                 moved(vec![actor.node.clone()]),
             ));
         }
+        if let Op::Thread(ThreadOp::BlockingEntry(entry)) = op {
+            roots.push(("actor blocking worker", vec![entry.clone()], vec![]));
+        }
+        if let Op::Thread(ThreadOp::BlockingCode(sig)) = op {
+            roots.push((
+                "actor blocking worker",
+                vec![],
+                moved(vec![Ty::Callable(sig.clone())]),
+            ));
+        }
         if let Op::DefineFn(name, function) = op {
             definitions.push((name.as_str(), function.as_ref()));
         }
@@ -377,7 +396,12 @@ fn check_with_exports(
                 }
             }
             let Some(name) = queue.pop() else { break };
-            if !checked.insert((host_context, kind == "parallel actor", name.clone())) {
+            if !checked.insert((
+                host_context,
+                kind == "parallel actor",
+                kind == "actor blocking worker",
+                name.clone(),
+            )) {
                 continue;
             }
             let function = functions
@@ -391,6 +415,15 @@ fn check_with_exports(
                     .unwrap()
                     .enqueue_callees(&name, &mut queue);
                 parallel_actor::check_operations(&name, function).map_err(|why| {
+                    format!(
+                        "{origin} reaches {}{}: {why}",
+                        describe(&name, &functions),
+                        path(&name, &callers, &functions, &root)
+                    )
+                })?;
+            }
+            if kind == "actor blocking worker" {
+                blocking::check_operations(function).map_err(|why| {
                     format!(
                         "{origin} reaches {}{}: {why}",
                         describe(&name, &functions),
@@ -552,6 +585,7 @@ fn check_type(
         _ => Reach::Lent,
     };
     match ty {
+        Ty::Class(c) if c.name.as_ref() == "std.actor.blocking.Pool" => return Err("a blocking Pool is owned by its controller and cannot enter worker threads".into()),
         Ty::Executor | Ty::Future(_) => {
             return Err("executor and future handles cannot enter worker threads; wait and submit on the owning thread, or give the worker a `pool.submitter()` to submit without waiting".into())
         }
@@ -1043,6 +1077,7 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
                 require(&closure.name);
             }
         }
+        Op::Thread(ThreadOp::BlockingEntry(name)) => require(name),
         Op::Thread(ThreadOp::ParallelActor(actor)) => {
             for callback in &actor.callbacks {
                 require(callback);

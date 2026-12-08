@@ -900,6 +900,8 @@ The [public whole-request HTTP entry point](../design/stdlib/actor-http-server.m
 
 The [public parallel stage](../design/stdlib/actor.md#parallel-stages) accepts an explicit worker count. It returns unstarted root nodes on admission failure, checks callback eligibility and keeps each actor on its assigned OS thread. The [runnable tutorial](../tutorial/11-concurrency/parallel-actors.md) counts primes in independent numeric intervals on two workers.
 
+The [blocking-worker compiler boundary](../proposals/actor-blocking-work/ownership.md#eligibility-and-api-capability) checks named callbacks, preserves fieldless error variants and keeps the worker's native entry private to the standard library. The native regression enters a Plenty callback from a pthread in fast-compile and optimized builds.
+
 The [general pinned-stage controller](../proposals/multicore-actors/evidence.md#general-stage-controller) adds bounded stop requests, transactional timer growth and generation-checked heap observations across worker threads. A two-worker lifecycle regression checks allocation refusal, detached addresses, rejected-node ownership and repeated shutdown on x86-64 GNU/Linux. The controller also reports serial-compatible lifetime and delivery statistics, and the compiler rejects sending a nested controller handle to a worker.
 
 The [parallel HTTPS entry point](../design/stdlib/actor-http-server.md#parallel-whole-requests) serves whole requests with an owned TLS configuration on pinned workers. The two-worker regression exercises handshake refusal and timeout, traps followed by healthy requests, TLS shutdown and actor heap reclamation.
