@@ -21,7 +21,6 @@ struct Worker {
 pub(super) struct State {
     pub jobs: Registry,
     pub attachment: Option<u64>,
-    pub preparing: usize,
     pub selector: Option<OwnedFd>,
 }
 
@@ -185,7 +184,6 @@ pub(super) fn open(limits: Limits) -> Result<u64, Error> {
             state: Mutex::new(State {
                 jobs,
                 attachment: None,
-                preparing: 0,
                 selector: None,
             }),
             jobs_changed: Condvar::new(),

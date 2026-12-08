@@ -2,7 +2,7 @@
 //! including calls made by stale destructors. Raw storage and code arguments
 //! come exclusively from trusted, compiler-certified lowering.
 use super::pool::{self, State, lock};
-use super::registry::Owner;
+use super::registry::{Owner, Route, Submission};
 use super::*;
 
 use std::os::fd::AsRawFd;
@@ -136,52 +136,56 @@ unsafe extern "C" fn plenty_blocking_submit(
             return Err(Error::LimitExceeded);
         }
         let wake_fd = i32::try_from(wake_fd).map_err(|_| Error::InvalidLimits)?;
-        {
-            let mut state = lock(&pool.state);
-            attached(&state, a)?;
-            if state.jobs.closed {
-                return Err(Error::Closed);
-            }
-            if crate::time::monotonic() >= deadline {
-                return Err(Error::TimedOut);
-            }
-            if state.preparing >= state.jobs.free() {
-                return Err(Error::Capacity);
-            }
-            state.preparing += 1;
-        }
-        let prepared = crate::actor_heap::outside(|| -> Result<_, Error> {
-            Ok((
-                Call {
-                    entry: adapter,
-                    worker,
-                    input: copy(input)?,
-                },
-                Cancel::new()?,
-                wake::retain(wake_fd)?,
-            ))
-        });
-        let mut state = lock(&pool.state);
-        state.preparing -= 1;
-        let (call, token, wake) = prepared?;
-        attached(&state, a)?;
-        let id = state.jobs.submit(
-            call,
-            token,
-            Owner {
-                attachment: a,
-                actor,
-                incarnation: inc,
-            },
-            home,
-            wake,
-            fmt,
-            deadline,
-            crate::time::monotonic(),
-        )?;
-        pool.submitted();
+        let owner = Owner {
+            attachment: a,
+            actor,
+            incarnation: inc,
+        };
+        let id = admit(&pool, owner, deadline, || {
+            crate::actor_heap::outside(|| {
+                Ok(Submission {
+                    call: Call {
+                        entry: adapter,
+                        worker,
+                        input: copy(input)?,
+                    },
+                    token: Cancel::new()?,
+                    route: Route {
+                        owner,
+                        home,
+                        wake: wake::retain(wake_fd)?,
+                    },
+                    format: fmt,
+                    deadline,
+                })
+            })
+        })?;
         Ok(id.generation as i64)
     })())
+}
+
+fn admit(
+    pool: &pool::Inner,
+    owner: Owner,
+    deadline: u64,
+    snapshot: impl FnOnce() -> Result<Submission, Error>,
+) -> Result<super::registry::JobId, Error> {
+    let index = {
+        let mut state = lock(&pool.state);
+        attached(&state, owner.attachment)?;
+        state
+            .jobs
+            .prepare(owner, deadline, crate::time::monotonic())?
+    };
+    let prepared = snapshot();
+    let mut state = lock(&pool.state);
+    let result = state.jobs.commit(index, prepared, crate::time::monotonic());
+    if result.is_ok() {
+        pool.submitted();
+    } else {
+        pool.changed();
+    }
+    result
 }
 
 fn with_jobs<T>(

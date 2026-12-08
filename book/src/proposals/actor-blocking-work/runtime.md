@@ -6,7 +6,7 @@ B85 in the [backlog](../../backlog.md) owns scheduling and outstanding scope.
 
 ## Native pool
 
-The private GNU/Linux x86-64 and Linux AArch64 implementation allocates a fixed
+The private Linux x86-64 and AArch64 implementation allocates a fixed
 job table at open, starts a fixed number of native workers, and starts one
 additional deadline-monitor thread. The monitor wakes on changes in the job
 table and at its earliest pending deadline. It can notify the stage while all
@@ -18,7 +18,9 @@ attachment identities are also unique. The registry checks the attachment,
 actor address, incarnation and concrete error format on claim or abandonment.
 It copies input before publication and keeps a slot reserved while input is
 being prepared, the worker is running, a result awaits its actor or the result
-is being copied. Clearing a timeout notification does not release the slot of
+is being copied. A preparation records the owner before the copy starts.
+Retirement invalidates that reservation while retaining its capacity until the
+copy returns, so a delayed admission cannot publish work for a retired actor. Clearing a timeout notification does not release the slot of
 a still-running job. Dropping the outer owner cancels and joins its workers.
 A stage attachment can keep the registry and its event descriptor alive until
 it detaches. An old numeric handle fails validation after the registry closes.
