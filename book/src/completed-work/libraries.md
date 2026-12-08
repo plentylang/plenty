@@ -809,7 +809,11 @@ native job registry to serial actors, pinned homes and event HTTP/HTTPS
 servers. Completion delivery uses reserved job records, including for actors
 with zero ordinary mailbox capacity and no timers. Each callback validates
 its attachment and physical incarnation before claiming a typed result.
-Stage teardown retires its jobs without joining uncooperative workers.
+Stage teardown retires its jobs without joining uncooperative workers. A real-socket
+HTTP test holds a file read open on a FIFO. Both the serial server and the
+two-worker pinned server answer a healthy request and return 503 for a second
+file request while the single job slot is occupied. Closing the writer
+completes the original response with the bytes read from the FIFO.
 
 The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
 preallocates bounded job records and starts native workers plus a deadline
