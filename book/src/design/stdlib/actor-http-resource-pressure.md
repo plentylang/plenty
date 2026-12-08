@@ -69,7 +69,7 @@ Each handled actor OOM returned 503 and its connection then served a healthy req
 | HTTP | 0.152 / 1.082 | 1.967 / 4.457 | 19,176 | 6,740 | 5,820 |
 | Verified HTTPS | 0.164 / 1.213 | 1.901 / 4.457 | 19,756 | 7,252 | 6,200 |
 
-Latency upper bounds are rounded up to the nearest microsecond. Each server produced 1,440 five-second RSS windows. The maximum in the second hour matched the first. Each server started with three descriptors and one thread, peaked at 35 descriptors and three threads, and returned to the starting counts in the first post-drain observation. The production traffic mix and event-handler deployment soak remain separate qualifications.
+Latency upper bounds are rounded up to the nearest microsecond. Each server produced 1,440 five-second RSS windows. The maximum in the second hour matched the first. Each server started with three descriptors and one thread, peaked at 35 descriptors and three threads, and returned to the starting counts in the first post-drain observation. The [plain HTTP event-handler soak](#two-hour-x86-64-results-with-blocking-completions) adds native file completions. A production traffic mix and a long TLS event-handler run remain open.
 
 An earlier attempt on the same host stopped after 29 minutes. At the last checkpoint, healthy clients had completed 17,483,564 timed HTTP requests and 16,432,424 timed HTTPS requests. An established HTTP client then received EOF and an HTTPS write failed with a broken pipe. Both stages failed qualification. Around the failure the host had exhausted its 39 GiB of swap and was spending much of each ten-second interval stalled on memory. Those logs did not capture the servers' native exit status. The retry kept the same admission, protocol, connection and shutdown checks and added host pressure and exit status to the driver log.
 
@@ -111,7 +111,7 @@ file read to a single native worker. Connections turn over after 8,192
 requests. Each file response includes the bytes read and two timestamps on
 the process monotonic clock. The interval starts just before the worker
 appends its timestamp and ends when the actor handles the matching
-`Mail.Blocking`. It includes result publication and scheduling; it excludes
+`Mail.Blocking`. It includes result publication and scheduling and ends before
 the HTTP response write. The driver also measures each route end to end.
 
 Before and after the traffic interval, a FIFO holds the only job slot. A
@@ -168,7 +168,52 @@ needed. The client used CPUs 8 and 10. The executable SHA-256 was
 Each process returned to three descriptors and one thread. All six clients
 made progress in each row. The four-worker process used about 90% of its
 four CPUs. Its CPU-heavy clients completed 129,369 requests, compared with
-19,012 at one worker; the relative shares of the routes changed with capacity.
+19,012 at one worker. The relative shares of the routes changed with capacity.
+
+### Two-hour x86-64 results with blocking completions
+
+The same four-worker x86-64 fixture ran uninterrupted for 7,200 seconds
+using the short matrix's executable and CPU sets. It completed
+152,818,721 timed requests (21,225 requests/s). Of these, 41,327,385
+returned the checked file and a pair of delivery timestamps. The server
+used 3.52 CPU seconds per wall second.
+
+| Sample | Responses | p50 (ms) | p99 (ms) | Worst checked p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fast request | 77,383,677 | 0.082 | 0.246 | 6.030 |
+| CPU request | 34,107,659 | 0.820 | 2.360 | 8.651 |
+| File request | 41,327,385 | 0.140 | 0.705 | 8.913 |
+| Worker to actor | 41,327,385 | 0.019 | 0.064 | 2.425 |
+
+All six clients made progress in every full sampling interval. The stage counted
+152,818,729 completed responses, including the eight verified control
+responses outside the timed interval. Server RSS peaked at 6,736 KiB.
+The 120 minute-by-minute samples ranged from 6,648 to 6,736 KiB. After the final FIFO read completed and the
+stage drained, RSS was 5,432 KiB. The server returned to its original
+three descriptors and one thread, reported zero live heaps, used and
+committed heap bytes, and reserved stack bytes, and exited successfully.
+The short [native ARM run](#short-native-arm-results-with-blocking-completions)
+covers the same workload.
+
+### Short native ARM results with blocking completions
+
+Run `48168768501` exercised fixture revision `e482dd0a1` on native AArch64
+GNU/Linux with 4 KiB pages (kernel `7.0.0-1020-azure`). The guest exposed
+four cores with unlimited visible CPU quota. The driver used CPU 3 throughout
+and shared it with the server only in the four-worker row. The executable
+SHA-256 was `06caf4ad3c89cd518df5c8403708ec0a9c393eaa3408f276d7a8f3de5b1c61f0`.
+
+| Event workers | Timed requests | File completions | Requests/s | Server CPU s/wall s | Fast / CPU / file p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 263,528 | 100,618 | 8,784 | 1.00 | 0.320 / 6.030 / 0.443 | 0.095 | 6,012 |
+| 2 | 516,320 | 175,951 | 17,210 | 1.97 | 0.168 / 3.867 / 0.259 | 0.057 | 6,268 |
+| 4 | 612,187 | 166,237 | 20,405 | 3.29 | 0.492 / 2.556 / 0.771 | 0.087 | 6,808 |
+
+All three 30-second rows passed the application, saturation and shutdown
+checks and returned to three descriptors and one thread. The four-worker
+row completed fewer file reads than the two-worker row while sharing a core
+with the driver. This run covers plain HTTP event handlers offloading local
+file reads on this guest and page size.
 
 ## Reproduction
 
@@ -188,4 +233,4 @@ taskset -c 8 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/acto
 taskset -c 10 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 4,6 --workers 2 --rounds 1 --modes https --seconds 7200 --keepalive-requests 4096 --progress-seconds 60 >https.jsonl 2>https.log
 ```
 
-The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, current server and driver process resources, and host memory, CPU and I/O pressure. On stage failure the driver records the server status before cleanup. It also reports the final exit code and whether it terminated the child. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Deployment traffic and multi-hour event-handler soaks remain open.
+The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, current server and driver process resources, and host memory, CPU and I/O pressure. On stage failure the driver records the server status before cleanup. It also reports the final exit code and whether it terminated the child. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Deployment traffic and multi-hour TLS event-handler qualification remain open.
