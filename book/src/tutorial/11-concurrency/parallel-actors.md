@@ -58,8 +58,13 @@ def main() -> Result[(), AllocError | IoError | RangeError | ParallelStageError 
     actors.send(first, (0u64, 25000u64))?
     actors.send(second, (25000u64, 50000u64))?
     cancel = CancellationToken()?
-    deadline = deadline_after(&monotonic_now(), &seconds(5))?
-    actors.run(&deadline, &cancel)?
+    while actors.live() > 0:
+        deadline = deadline_after(&monotonic_now(), &seconds(5))?
+        match actors.run(&deadline, &cancel):
+            case Ok(_) | Err(WaitError.TimedOut):
+                pass
+            case Err(reason):
+                return Err(reason)
     print(actors.counter_value(low).unwrap(), actors.counter_value(high).unwrap())?
     Ok(())
 ```
@@ -72,7 +77,8 @@ actor and a readiness batch of one event per worker. The two workers live
 until the controller drops the stage. Each `start` runs the new actor’s first
 slice on its home worker. The controller queues both intervals before calling
 `run`, so the workers can scan them concurrently. The order in which the
-actors finish does not affect the results.
+actors finish does not affect the results. On a deadline pause, the controller
+resumes the finite search with a fresh deadline before reading either counter.
 
 A full mailbox or a failed copy returns the original interval as
 `Undelivered.Full`. A stale address returns it as `Undelivered.Gone`. A server
