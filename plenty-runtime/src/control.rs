@@ -115,7 +115,7 @@ mod native {
     }
 }
 
-fn create() -> Result<*mut Token, AllocError> {
+pub(crate) fn create() -> Result<*mut Token, AllocError> {
     let token = memory::try_allocate::<Token, u8>(0)?;
     // SAFETY: this is the uniquely owned, correctly aligned allocation.
     unsafe {
@@ -130,11 +130,11 @@ fn create() -> Result<*mut Token, AllocError> {
 }
 
 impl Token {
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         // Synchronize predicate changes with waiter registration. Polling does
         // not take the mutex; the release/acquire pair publishes cancellation.
         let guard = self

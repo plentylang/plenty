@@ -1,7 +1,10 @@
 # Blocking work for actors
 
-Status: **Proposed; not implemented.** This is a design for the blocking-work
-part of B85, not a new scheduling or thread API available today. Priorities and
+Status: **Native pool implemented; actor API proposed.** The private runtime
+provides a bounded worker pool and independently owned completions. The
+[runtime contract](actor-blocking-work/runtime.md#native-pool) records its
+tested behavior. Actor programs cannot submit blocking jobs through the
+standard library yet. Priorities and
 remaining scope live in the [backlog](../backlog.md). The companion pages cover
 [ownership and failure](actor-blocking-work/ownership.md) and
 [runtime integration and qualification](actor-blocking-work/runtime.md).

@@ -1,7 +1,7 @@
 # Blocking-work ownership and failure
 
 This accompanies the proposed [actor blocking-work API](../actor-blocking-work.md).
-None of these contracts are implemented yet.
+The [native pool](runtime.md#native-pool) implements the registry and worker allocation domains. Actor delivery also requires compiler and stage integration.
 
 ## Three allocation domains
 

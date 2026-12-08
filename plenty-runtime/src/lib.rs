@@ -23,6 +23,17 @@ mod aggregates;
 mod allocator;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod bigint;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod blocking;
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+#[path = "blocking/unsupported.rs"]
+mod blocking;
 mod channels;
 mod clist_layout;
 mod closures;

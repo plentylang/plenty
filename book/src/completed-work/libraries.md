@@ -804,6 +804,14 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
+preallocates bounded job records and starts native workers plus a deadline
+monitor. It preserves independent output until claimed, times out blocked
+workers without reusing their slots, and validates stale handles after
+detachment and close. Native tests exercise file-read allocation failure,
+partial worker startup, deadlines, teardown and selector wakeups.
+
+
 The [pinned stack and signal regression](../proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) checks host signal delivery on two actor workers and process-level guard exhaustion on a pinned actor. The native AArch64 shards exercise the same regression as x86-64.
 
 The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
