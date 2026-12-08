@@ -26,6 +26,7 @@ def route(path: &str) -> i64:
 def reply(kind: i64, response: &mut server.Response) -> Result[(), server.ServerError]:
     match kind:
         case 1:
+            # Match the recurrence and /cpu path-length seed in actor_http_workers.plenty.
             mut value = 4u64
             for _ in range(100000):
                 value = (value ^ (value >> 27u64)).wrapping_mul(2685821657736338717u64)

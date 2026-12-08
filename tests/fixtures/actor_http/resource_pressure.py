@@ -185,15 +185,34 @@ async def exercise(port, tls, seconds, pid):
         finally:
             await close(writer)
 
+    async def slow_readers():
+        next_start = started
+        while next_start < stop_at:
+            await asyncio.sleep(max(0, next_start - time.monotonic()))
+            await slow_reader()
+            next_start += 30
+
+    rss_windows = []
+
     async def monitor():
         while time.monotonic() < stop_at:
-            for field, value in resources(pid).items():
+            current = resources(pid)
+            for field, value in current.items():
                 peak[field] = max(peak[field], value)
+            window = int((time.monotonic() - started) // 5) * 5
+            rss = current["rss_kib"]
+            if not rss_windows or rss_windows[-1]["start_s"] != window:
+                rss_windows.append(dict(start_s=window, first=rss, peak=rss, last=rss))
+            else:
+                rss_windows[-1]["peak"] = max(rss_windows[-1]["peak"], rss)
+                rss_windows[-1]["last"] = rss
             await asyncio.sleep(.1)
 
     before_cpu = cpu_seconds(pid)
-    await asyncio.gather(*(client(i) for i in range(6)), faults(), slow_reader(), monitor())
+    await asyncio.gather(*(client(i) for i in range(6)), faults(), slow_readers(), monitor())
     cpu = cpu_seconds(pid) - before_cpu
+    if not counts["trap"] or not counts["slow"] or not all(samples.values()):
+        raise RuntimeError(f"incomplete fault or healthy workload: {counts}")
     reader, writer = await connect()
     try:
         writer.write(b"GET /stop HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -202,7 +221,7 @@ async def exercise(port, tls, seconds, pid):
         counts["stop"] += 1
     finally:
         await close(writer)
-    return counts, {k: latency_ms(v) for k, v in samples.items()}, peak, cpu
+    return counts, {k: latency_ms(v) for k, v in samples.items()}, peak, cpu, rss_windows
 
 
 async def run(args):
@@ -223,7 +242,7 @@ async def run(args):
                     line = (await child.stdout.readline()).split()
                     if len(line) != 2 or line[0] != b"port":
                         raise RuntimeError(f"missing listener: {line}")
-                    counts, latency, peak, cpu = await exercise(int(line[1]),
+                    counts, latency, peak, cpu, rss_windows = await exercise(int(line[1]),
                         tls if mode in ("https", "tls-events") else None, args.seconds, child.pid)
                     report = (await child.stdout.readline()).decode().strip()
                     refused = counts["refused"] + counts["retirement_refusal"]
@@ -236,7 +255,8 @@ async def run(args):
                         raise RuntimeError(f"unreleased resources: {end} from {baseline}")
                     print(json.dumps(dict(epoch=epoch, mode=mode, workers=args.workers,
                         seconds=args.seconds, counts=counts, report=report, latency_ms=latency,
-                        cpu_seconds=cpu, baseline=baseline, peak=peak, after=end)), flush=True)
+                        cpu_seconds=cpu, baseline=baseline, peak=peak, after=end,
+                        rss_windows_kib=rss_windows)), flush=True)
         child.stdin.close()
         if await asyncio.wait_for(child.wait(), 10):
             raise RuntimeError("server exited unsuccessfully")
