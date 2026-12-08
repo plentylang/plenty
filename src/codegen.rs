@@ -1055,7 +1055,6 @@ fn object_module(
     );
     let mut jobs: Vec<Job> = threads
         .into_iter()
-        .map(|(task, id)| Job::Thread(task, id))
         .chain(
             executors
                 .into_iter()
@@ -1089,6 +1088,7 @@ fn object_module(
             Job::AllocatorProvider(p, allocate, id) => {
                 allocator_providers::build_adapter(&p, allocate, id, fns, str_data, runtime, worker)
             }
+            Job::BlockingEntry(name, id) => threads::build_blocking_entry(&name, id, fns, worker),
             Job::Thread(task, id) => {
                 threads::build_adapter(&task, id, fns, str_data, runtime, worker)
             }
@@ -1155,6 +1155,7 @@ fn define_cpu_entry(out: &mut Output, body: FuncId, cpu: crate::CpuLevel) -> Res
 enum Job {
     AllocatorProvider(Arc<crate::threading::AllocatorProvider>, bool, FuncId),
     Thread(Arc<crate::threading::Task>, FuncId),
+    BlockingEntry(String, FuncId),
     Executor(Arc<crate::executor::Job>, FuncId),
     Sort(Arc<crate::collection::KeySort>, FuncId),
     Format(crate::collection::FormatHook, FuncId),

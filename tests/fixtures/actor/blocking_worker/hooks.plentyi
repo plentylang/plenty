@@ -1,0 +1,1 @@
+pub extern def launch(entry: u64, worker: u64) -> () = "blocking_test_launch"
