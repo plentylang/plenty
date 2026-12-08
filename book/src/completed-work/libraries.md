@@ -904,6 +904,8 @@ The [general pinned-stage controller](../proposals/multicore-actors/evidence.md#
 
 The [parallel HTTPS entry point](../design/stdlib/actor-http-server.md#parallel-whole-requests) serves whole requests with an owned TLS configuration on pinned workers. The two-worker regression exercises handshake refusal and timeout, traps followed by healthy requests, TLS shutdown and actor heap reclamation.
 
+The [Linux post-drain observer](../design/stdlib/actor-http-resource-pressure.md#observing-joined-workers-on-linux) distinguishes live workers from joined tasks that remain briefly visible in procfs (issue #1074), preserving the initial snapshot and checking the final descriptor and thread baselines.
+
 The [multicore HTTP resource-pressure matrix](../design/stdlib/actor-http-resource-pressure.md) exercises the whole-request and event APIs on TCP and TLS. It reconciles peer-visible responses, admission refusals and protocol errors after each stage, checks worker and actor resource recovery across repeated stages in one process, and verifies progress while a slow reader has closed its TCP window.
 
 The [parallel event entry points](../design/stdlib/actor-http-streaming.md) support plain TCP and TLS, independently copied application mail, bounded writes and connection-local state across requests. The two-worker regression checks a binary echo spanning many writes while a second connection is active, then checks reuse, drain and heap reclamation.

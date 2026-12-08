@@ -55,6 +55,17 @@ The long-run driver rotates each healthy client's TCP or verified TLS connection
 
 Every healthy response contributes to the latency histograms. They count requests in at most 32 buckets per doubling of the duration and use fewer than 2,048 counters per path, independent of request count. The reported p50 and p99 are upper bounds for the nearest-rank quantiles, with at most 3.125% bucket rounding. The earlier short-run tables used individual timing samples.
 
+## Observing joined workers on Linux
+
+A successful `pthread_join` can precede the joined task disappearing from Linux procfs. In one native pressure run the first post-drain observation saw an extra runnable task with flags `0x40004c` (`PF_EXITING` set). Four milliseconds later only the controller remained. The descriptor count was three in both observations (issue #1074).
+
+The driver records the first resource snapshot. A descriptor mismatch, missing original task, or extra task without `PF_EXITING` fails immediately. After a successful drain, a task carrying that flag may take up to one second to disappear from procfs before the next stage can start. The report retains each observed exiting TID, state and flags, TIDs that vanished between directory listing and stat, and the maximum excess count already absent when listing began. The final count must equal the baseline. A standalone C control reproduces the observation immediately after joining its only worker.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/fixtures/actor_http/proc_join.c -o /tmp/proc-join
+taskset -c 0 /tmp/proc-join
+```
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.

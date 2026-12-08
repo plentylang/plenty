@@ -51,6 +51,53 @@ def resources(pid):
                 threads=int(fields["Threads"]), rss_kib=int(fields["VmRSS"].split()[0]))
 
 
+def remaining_tasks(task_dir, baseline_ids):
+    ids = {int(entry.name) for entry in task_dir.iterdir()}
+    if not baseline_ids <= ids:
+        raise RuntimeError(f"baseline task disappeared: {baseline_ids - ids}")
+    exiting = {}
+    vanished = set()
+    for tid in ids - baseline_ids:
+        try:
+            # The comm field in parentheses can contain spaces and closing parentheses.
+            fields = (task_dir / str(tid) / "stat").read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            vanished.add(tid)
+            continue
+        flags = int(fields[6])  # Linux proc(5) task stat field 9.
+        if not flags & 0x4:  # Linux include/linux/sched.h: PF_EXITING.
+            raise RuntimeError(f"live task after drain: tid={tid} state={fields[0]} flags={flags:#x}")
+        exiting[tid] = dict(state=fields[0], flags=hex(flags))
+    return exiting, vanished
+
+
+async def drained_resources(pid, baseline, baseline_ids):
+    task_dir = Path(f"/proc/{pid}/task")
+    started = time.monotonic()
+    first = current = resources(pid)
+    exiting = {}
+    vanished = set()
+    unlisted = 0
+    while True:
+        if current["fds"] != baseline["fds"] or current["threads"] < baseline["threads"]:
+            raise RuntimeError(f"unreleased resources: {current} from {baseline}")
+        tasks, lost = remaining_tasks(task_dir, baseline_ids)
+        exiting.update(tasks)
+        vanished.update(lost)
+        extra = current["threads"] - baseline["threads"]
+        # A TID may already have disappeared between status and readdir.
+        unlisted = max(unlisted, extra - len(tasks) - len(lost))
+        if not extra and not tasks:
+            return current, dict(first=first, exiting=exiting, vanished=sorted(vanished),
+                                 unlisted=unlisted, elapsed_ms=(time.monotonic() - started) * 1000)
+        if time.monotonic() - started >= 1:
+            raise RuntimeError(f"exiting tasks persisted after drain: {current}, exiting={exiting}, "
+                               f"vanished={vanished}, unlisted={unlisted}")
+        # A successful pthread_join can precede procfs removing the exiting task.
+        await asyncio.sleep(.005)
+        current = resources(pid)
+
+
 async def close(writer):
     writer.close()
     try:
@@ -280,6 +327,9 @@ async def run(args):
         if args.server_cpus:
             os.sched_setaffinity(child.pid, {int(cpu) for cpu in args.server_cpus.split(",")})
         baseline = resources(child.pid)
+        baseline_ids = {int(entry.name) for entry in Path(f"/proc/{child.pid}/task").iterdir()}
+        if len(baseline_ids) != baseline["threads"]:
+            raise RuntimeError("unstable initial task count")
         tls = ssl.create_default_context(cafile=TLS_FIXTURES / "ca.pem")
         for epoch in range(args.rounds):
             for mode in args.modes:
@@ -297,12 +347,12 @@ async def run(args):
                     expected = f'report {completed} {refused} {counts["malformed"]} True 0 0 0 0'
                     if report != expected:
                         raise RuntimeError(f"{mode}: expected {expected}, got {report}, clients {counts}")
-                    end = resources(child.pid)
-                    if any(end[k] != baseline[k] for k in ("fds", "threads")):
-                        raise RuntimeError(f"unreleased resources: {end} from {baseline}")
+                    end, observation = await drained_resources(child.pid, baseline, baseline_ids)
                     print(json.dumps(dict(epoch=epoch, mode=mode, workers=args.workers,
-                        seconds=args.seconds, keepalive_requests=args.keepalive_requests, counts=counts, report=report, latency_ms=latency,
+                        seconds=args.seconds, keepalive_requests=args.keepalive_requests,
+                        counts=counts, report=report, latency_ms=latency,
                         cpu_seconds=cpu, baseline=baseline, peak=peak, after=end,
+                        post_drain=observation,
                         rss_windows_kib=rss_windows)), flush=True)
         child.stdin.close()
         if await asyncio.wait_for(child.wait(), 10):
