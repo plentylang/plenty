@@ -62,7 +62,7 @@ fn blocking_pool_and_job_identities_are_opaque() {
         ),
         (
             "offload.Job[AllocError](offload.JobId(offload.PoolKey(1u64, 2u64), 1u64), 1u64, 1u64, 1u64, True)",
-            "Job[AllocError].__new__` is private",
+            "Job.__new__` is private",
         ),
         (
             "offload.raw_attach(1u64)",
@@ -95,6 +95,26 @@ fn blocking_pool_and_job_identities_are_opaque() {
         error.contains("reserved main/plenty_ namespaces"),
         "{error}"
     );
+}
+
+#[test]
+fn blocking_pool_admin_stays_on_controller_and_job_is_affine() {
+    let source = include_str!("fixtures/actor/blocking_pool/main.plenty");
+    let in_callback = source.replacen(
+        "        self.submit(ctx)",
+        "        drop(open_pool(&Limits(1, 1, 1, 1, 1)))\n        self.submit(ctx)",
+        1,
+    );
+    let error = support::check_file_error(&in_callback);
+    assert!(
+        error.contains("actor callback may block its stage"),
+        "{error}"
+    );
+    assert!(error.contains("plenty_blocking_open"), "{error}");
+
+    let copy_job = source.replace("self.job = Some(job)", "drop(copy(&job).unwrap())");
+    let error = support::check_file_error(&copy_job);
+    assert!(error.contains("this resource cannot be copied"), "{error}");
 }
 
 /// One acceptor and one actor per connection; see the example's header.
