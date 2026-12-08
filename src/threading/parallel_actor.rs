@@ -283,11 +283,15 @@ def main() -> ():
         drop(task.join())
 "#
         );
-        let reason = check(&movable).unwrap_err();
-        assert!(
-            reason.contains("executor and future handles cannot enter worker threads"),
-            "{reason}"
-        );
+        let worker_constructor = valid.replace("def main()", "def build()")
+            + "def main() -> ():\n    with spawn(build).unwrap() as task:\n        drop(task.join())\n";
+        for application in [movable, worker_constructor] {
+            let reason = check(&application).unwrap_err();
+            assert!(
+                reason.contains("executor and future handles cannot enter worker threads"),
+                "{reason}"
+            );
+        }
         check(&program(
             "",
             "std.bytes.Bytes",
