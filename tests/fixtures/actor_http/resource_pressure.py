@@ -45,6 +45,20 @@ class LatencyHistogram:
         return result
 
 
+def host_pressure():
+    """Global Linux pressure counters annotate stalls during a qualification run."""
+    snapshot = {}
+    for name in ("cpu", "io", "memory"):
+        path = Path("/proc/pressure") / name
+        if path.exists():
+            snapshot[name] = path.read_text().splitlines()
+    memory = Path("/proc/meminfo").read_text().splitlines()
+    snapshot["memory_kib"] = {line.split(":")[0]: int(line.split()[1]) for line in memory
+                              if line.startswith(("MemAvailable:", "SwapFree:"))}
+    snapshot["load_1m"] = float(Path("/proc/loadavg").read_text().split()[0])
+    return snapshot
+
+
 def resources(pid):
     fields = status_fields(pid)
     return dict(fds=len(list(Path(f"/proc/{pid}/fd").iterdir())),
@@ -296,7 +310,7 @@ async def exercise(port, tls, seconds, pid, keepalive, progress_seconds, mode):
             now = time.monotonic()
             if progress_seconds and now >= next_progress:
                 print("progress", json.dumps(dict(mode=mode, elapsed_s=int(now - started),
-                    counts=counts, server=current, peak=peak, driver=resources(os.getpid()),
+                    counts=counts, server=current, peak=peak, driver=resources(os.getpid()), host=host_pressure(),
                     latency_ms={k: v.summary() for k, v in samples.items()})), file=sys.stderr, flush=True)
                 next_progress += progress_seconds
             await asyncio.sleep(.1)
@@ -357,10 +371,22 @@ async def run(args):
         child.stdin.close()
         if await asyncio.wait_for(child.wait(), 10):
             raise RuntimeError("server exited unsuccessfully")
+    except BaseException as error:
+        print("stage_failure", json.dumps(dict(error=repr(error), child_pid=child.pid,
+              returncode_before_cleanup=child.returncode, host=host_pressure())),
+              file=sys.stderr, flush=True)
+        raise
     finally:
+        killed = False
         if child.returncode is None:
-            child.kill()
+            try:
+                child.kill()
+                killed = True
+            except ProcessLookupError:
+                pass
             await child.wait()
+        print("server_exit", json.dumps(dict(pid=child.pid, returncode=child.returncode,
+              killed_by_driver=killed)), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
