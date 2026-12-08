@@ -49,6 +49,17 @@ A third process ran four workers through the same four modes, with two uninterru
 
 The two-minute stages accounted for **14,709,826 responses**, 12 admission refusals and 1,190 protocol errors. They contained 1,190 traps, handled 1,190 actor-local allocation refusals, timed out 1,190 partial request heads and recovered 16 backpressured responses. All four stages drained and restored the process descriptor, thread and actor resource baselines.
 
+## Observing joined workers on Linux
+
+A successful `pthread_join` can precede the joined task disappearing from Linux procfs. In one native pressure run the first post-drain observation saw an extra runnable task with flags `0x40004c` (`PF_EXITING` set). Four milliseconds later only the controller remained. The descriptor count was three in both observations (issue #1074).
+
+The driver records the first resource snapshot. A descriptor mismatch, missing original task, or extra task without `PF_EXITING` fails immediately. After a successful drain, a task carrying that flag may take up to one second to disappear from procfs before the next stage can start. The report retains each observed exiting TID, state and flags, TIDs that vanished between directory listing and stat, and the maximum excess count already absent when listing began. The final count must equal the baseline. A standalone C control reproduces the observation immediately after joining its only worker.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/fixtures/actor_http/proc_join.c -o /tmp/proc-join
+taskset -c 0 /tmp/proc-join
+```
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.
