@@ -102,6 +102,55 @@ Run `48072767148` exercised revision `332698d6b` on native AArch64 GNU/Linux wit
 
 The guest exposed four distinct cores with unlimited visible CPU quota. The load generator ran on CPU 3 throughout. Only the four-worker row shared a core with it. In the median-throughput four-worker trial the client consumed 0.35 CPU seconds over 1.31 seconds of wall time, about 27% of one core. Four workers reached 77% throughput efficiency relative to one and used 79% of the four cores' aggregate time. Measuring the 3.6× target with a dedicated load generator requires another guest or a separate client machine.
 
+## Mixed CPU and blocking-file event requests
+
+The plain-HTTP event fixture puts six independent keep-alive clients on one
+stage. Four request a checked 100,000-iteration arithmetic recurrence, one
+requests a short healthy response, and one repeatedly submits an ordinary
+file read to a single native worker. Connections turn over after 8,192
+requests. Each file response includes the bytes read and two timestamps on
+the process monotonic clock. The interval starts just before the worker
+appends its timestamp and ends when the actor handles the matching
+`Mail.Blocking`. It includes result publication and scheduling; it excludes
+the HTTP response write. The driver also measures each route end to end.
+
+Before and after the traffic interval, a FIFO holds the only job slot. A
+second file request must return 503 while a fast request succeeds. The client
+then resets the waiting connection, releases the FIFO and verifies that a new
+connection receives the correct file. A final FIFO read remains outstanding
+while another connection requests shutdown. Releasing it must produce the
+correct reply, a successful stage drain, zero actor heap and stack counters,
+and the starting descriptor and thread counts. The reset exercises recovery
+from a lost client. A native file read can remain blocked until the writer
+releases it.
+
+Each full 30-second window and the entire run require progress from all six
+clients. The p99 limits for this loopback workload are 50 ms for fast
+requests and worker-to-actor delivery, and 100 ms for CPU and file requests.
+These regression thresholds allow scheduling jitter while keeping healthy
+replies and file completion delivery below a tenth of a second at p99.
+A request that receives no response within ten seconds fails the run.
+Latency percentiles use upper histogram bounds. Since each client sends its
+next request after its response, the proportions of the three routes can
+vary by worker count. Aggregate request throughput measures this closed-loop
+mix. The [fixed-work CPU trials](#short-native-arm-matrix) measure scaling
+with a constant amount of work.
+
+```sh
+target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o /tmp/event-blocking
+python3 -B tests/fixtures/actor_http/mixed_blocking.py /tmp/event-blocking --seconds 30
+python3 -B tests/fixtures/actor_http/mixed_blocking.py /tmp/event-blocking --workers 4 --seconds 7200
+```
+
+By default the harness picks one logical CPU per physical core for the server
+and spare cores for the driver. On a four-core guest the driver shares the
+last core in the four-worker row. Pass `--server-cpus` and `--client-cpus`
+with comma-separated CPU IDs to pin a specific deployment. Each JSON row gives
+the masks, binary digest, verified request counts, client and delivery latency,
+server CPU time, sampled peak RSS and teardown observations. Progress records
+on stderr include current RSS. The manual native ARM workflow saves its
+short rows in `blocking.jsonl`.
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.
