@@ -151,6 +151,25 @@ server CPU time, sampled peak RSS and teardown observations. Progress records
 on stderr include current RSS. The manual native ARM workflow saves its
 short rows in `blocking.jsonl`.
 
+### Short x86-64 results
+
+The 30-second rows used an optimized fixture built at runtime revision
+`61d0a7a3c` on x86-64 GNU/Linux, kernel `7.3.8-300.fc45.x86_64`, with 4 KiB
+pages. The server used physical cores represented by CPUs 0, 2, 4 and 6 as
+needed. The client used CPUs 8 and 10. The executable SHA-256 was
+`54cc9d59e75bd034d94e33ec0836df828243f349bea620b4987ac985fa58b552`.
+
+| Event workers | Timed requests | File completions | Requests/s | Server CPU s/wall s | Fast / CPU / file p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 225,947 | 74,333 | 7,531 | 0.96 | 0.410 / 8.127 / 2.687 | 0.121 | 5,788 |
+| 2 | 437,072 | 118,096 | 14,569 | 1.90 | 0.246 / 5.899 / 1.278 | 0.087 | 6,044 |
+| 4 | 635,211 | 164,567 | 21,173 | 3.58 | 0.205 / 3.212 / 0.918 | 0.059 | 6,800 |
+
+Each process returned to three descriptors and one thread. All six clients
+made progress in each row. The four-worker process used about 90% of its
+four CPUs. Its CPU-heavy clients completed 129,369 requests, compared with
+19,012 at one worker; the relative shares of the routes changed with capacity.
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.
