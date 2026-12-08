@@ -804,7 +804,7 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
-The [manual native ARM matrix](../design/stdlib/actor-http-resource-pressure.md#short-native-arm-matrix) runs the existing mixed pressure and CPU scaling workloads on a hosted AArch64 runner and retains the revision, machine details and per-trial measurements.
+The [manual native ARM matrix](../design/stdlib/actor-http-resource-pressure.md#short-native-arm-matrix) passed all twelve 4 KiB AArch64 pressure stages at revision `332698d6b`. CPU-heavy HTTP reached 1.90× with two workers and 3.07× with four. The four-worker row shared one core with the client.
 
 The [pinned stack and signal regression](../proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) checks host signal delivery on two actor workers and process-level guard exhaustion on a pinned actor. The native AArch64 shards exercise the same regression as x86-64.
 
