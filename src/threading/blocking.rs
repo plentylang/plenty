@@ -20,7 +20,6 @@ pub(crate) fn blocking_error(
 /// Blocking libraries may run here, but the job cannot start another worker,
 /// select a separate allocator or enter an actor stage.
 pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
-    use crate::bytes::BytesOp;
     use crate::collection::CollectionOp;
 
     let mut failure = None;
@@ -54,47 +53,7 @@ pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
                 }
                 format!("foreign call `{name}` has no blocking-job allocation contract")
             }
-            // A worker-local budget can deliberately refuse an allocation.
-            // Admit native paths that can handle that refusal. Ordinary worker
-            // thread safety alone does not establish this property.
-            Op::Collection(
-                CollectionOp::QueryRef(
-                    crate::collection::Query::BytesLen
-                    | crate::collection::Query::BytesRows
-                    | crate::collection::Query::BytesRowsMut,
-                )
-                | CollectionOp::Trap
-                // Both text views borrow the original slot. Bytes reuses the
-                // packed pointer and length without a runtime call.
-                | CollectionOp::TextView(crate::text::TextViewOp::OfStr | crate::text::TextViewOp::Bytes)
-                | CollectionOp::ReadText
-                | CollectionOp::Time(_)
-                | CollectionOp::ViewNew(..)
-                | CollectionOp::ViewSpan(_)
-                | CollectionOp::ViewLen(_)
-                | CollectionOp::ViewRow(..)
-                | CollectionOp::ViewGetRef(..)
-                | CollectionOp::ViewItem(..)
-                | CollectionOp::Bytes(
-                    BytesOp::New
-                    | BytesOp::Len
-                    | BytesOp::Capacity
-                    | BytesOp::Get
-                    | BytesOp::Set
-                    | BytesOp::Reserve
-                    | BytesOp::Resize
-                    | BytesOp::Append
-                    | BytesOp::Push
-                    | BytesOp::Overwrite
-                    | BytesOp::Fill
-                    | BytesOp::FromText
-                    | BytesOp::ToText
-                    | BytesOp::Item
-                    | BytesOp::SetItem
-                    | BytesOp::ValueItem
-                    | BytesOp::SliceLiteral,
-                ),
-            ) => return,
+            Op::Collection(op) if budget_safe_collection(op) => return,
             Op::Collection(op) => {
                 format!("native operation `{op:?}` has no blocking-job allocation contract")
             }
@@ -103,4 +62,104 @@ pub(super) fn check_operations(function: &CompiledFn) -> Result<(), String> {
         failure = Some(why);
     });
     failure.map_or(Ok(()), Err)
+}
+
+/// These native paths either avoid allocation or propagate a job-local refusal.
+fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
+    use crate::bytes::BytesOp;
+    use crate::collection::CollectionOp as C;
+    use crate::net::NetOp;
+    use crate::text::TextViewOp;
+
+    match op {
+        C::TextView(op) => match op {
+            TextViewOp::Apply(inner) => matches!(
+                inner.as_ref(),
+                C::TextOrd | C::TextTryConcat | C::TextTrySplit
+            ),
+            // Scalars are inline. Copy allocates its result fallibly.
+            _ => matches!(
+                op,
+                TextViewOp::OfStr
+                    | TextViewOp::Bytes
+                    | TextViewOp::AsciiEqualFolded
+                    | TextViewOp::Compare(..)
+                    | TextViewOp::Copy
+                    | TextViewOp::Index
+                    | TextViewOp::Scalar
+            ),
+        },
+        // Join reads a string list twice and allocates its result fallibly.
+        // Pop transfers the existing string word out of its row.
+        C::TextTryJoin(Ty::List(element)) | C::ListPop(Ty::List(element)) => **element == Ty::Str,
+        C::QueryRef(query) => {
+            use crate::collection::Query;
+            matches!(
+                query,
+                Query::BytesLen | Query::TextByteLen | Query::BytesRows | Query::BytesRowsMut
+            )
+        }
+        // Numeric socket I/O uses borrowed buffers and stack poll state.
+        // Open copies the address and adopts the fd fallibly. Resolve
+        // starts a helper thread outside the job budget.
+        C::Net(op) => matches!(
+            op,
+            NetOp::Open
+                | NetOp::FinishConnect
+                | NetOp::ReadyWait
+                | NetOp::ErrorClass
+                | NetOp::ReadNow
+                | NetOp::WriteNow
+        ),
+        C::Bytes(op) => matches!(
+            op,
+            BytesOp::New
+                | BytesOp::Len
+                | BytesOp::Capacity
+                | BytesOp::Get
+                | BytesOp::Set
+                | BytesOp::Reserve
+                | BytesOp::Resize
+                | BytesOp::Append
+                | BytesOp::Push
+                | BytesOp::Overwrite
+                | BytesOp::Fill
+                | BytesOp::FromText
+                | BytesOp::ToText
+                | BytesOp::Item
+                | BytesOp::SetItem
+                | BytesOp::ValueItem
+                | BytesOp::SliceLiteral
+                | BytesOp::Find
+                | BytesOp::FindIn
+                | BytesOp::MatchesText
+        ),
+        _ => matches!(
+            op,
+            C::Trap
+                | C::TextByteLen
+                | C::TextFind
+                | C::TextRFind
+                | C::TextStartsWith
+                | C::TextTryConcat
+                | C::TextTryLower
+                | C::TextTrySlice
+                | C::FormatScalar(Ty::I64)
+                | C::TryNew(Ty::List(_))
+                | C::TryInsert(Ty::List(_))
+                | C::ListLenRef(_)
+                | C::ListRowsRef(_)
+                | C::ListScalarGetView(_)
+                | C::ElementRef(Ty::List(_), _)
+                | C::ElementRefView(Ty::List(_), _)
+                | C::ReadText
+                | C::Time(_)
+                | C::ViewNew(..)
+                | C::ViewSpan(_)
+                | C::ViewLen(_)
+                | C::ViewRow(..)
+                | C::ViewGetRef(..)
+                | C::ViewItem(..)
+        ),
+    }
 }

@@ -274,6 +274,7 @@
         - [Share one HTTP client between workers](tutorial/11-concurrency/shared-http-client.md)
         - [Send HTTPS requests](tutorial/11-concurrency/https-client.md)
         - [Isolate HTTP connections with actors](tutorial/11-concurrency/actor-http-server.md)
+        - [Fetch an upstream resource from an actor](tutorial/11-concurrency/actor-http-fetch.md)
         - [Talk over WebSockets](tutorial/11-concurrency/websockets.md)
         - [Stream events to browsers](tutorial/11-concurrency/server-sent-events.md)
         - [Wait for I/O with a deadline](tutorial/11-concurrency/bounded-io.md)

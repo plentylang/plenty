@@ -804,6 +804,12 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+The [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
+runs on a blocking worker, bounds each HTTP response and uses numeric origins,
+redirects and forward proxies. Loopback coverage exercises budget refusal and
+reuse, chunked bodies, stalled origins, cancellation and a pinned [actor fetch
+service](../tutorial/11-concurrency/actor-http-fetch.md).
+
 The [blocking pool API](../design/stdlib/actor-blocking.md) connects a bounded
 native job registry to serial actors, pinned homes and event HTTP/HTTPS
 servers. Completion delivery uses reserved job records, including for actors

@@ -7,6 +7,22 @@ use std::net::{Shutdown, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[test]
+fn blocking_worker_rejects_dns_helper_outside_its_budget() {
+    let source = include_str!("fixtures/actor/blocking_pool/main.plenty")
+        .replace("import std.actor\n", "import std.actor\nimport std.net\n")
+        .replace(
+            "    if token.is_cancelled()",
+            "    drop(std.net.start_lookup(\"localhost\", 80u16))\n    if token.is_cancelled()",
+        );
+    let diagnostic = support::check_file_error(&source);
+    assert!(
+        diagnostic.contains("Net(Resolve)")
+            && diagnostic.contains("blocking-job allocation contract"),
+        "{diagnostic}"
+    );
+}
+
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
