@@ -1,0 +1,133 @@
+import std.actor
+import std.actor.http.server as server
+import std.bytes
+import std.net
+from std.actor import Context, Mail, heaps_live, heap_bytes_used
+from std.actor.http.server import Event, Notice, Response, ServerError
+from std.bytes import Bytes
+from std.http import HttpError
+from std.sync import CancellationToken
+from std.actor.blocking import BlockingError, CloseMode, Job, Limits, PoolKey, open_pool
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+import std.env
+from std.time import instant_at
+
+type AppError = ServerError | HttpError | AllocError
+
+enum FileFault:
+    Read
+    Allocation
+
+# Append little-endian ticks after the file payload for the probe to compare.
+def stamp(owned: Bytes, tick: u64) -> Result[Bytes, AllocError]:
+    mut buffer = owned
+    unchecked:
+        for i in range(8):
+            buffer.push(u8((tick >> (u64(i) * 8u64)) & 255u64))?
+    Ok(buffer)
+
+def tick() -> u64:
+    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+
+def read_job(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, FileFault]:
+    path = "gate.fifo" if input.is_empty() else "worker.txt"
+    match read_text(path):
+        case Err(_):
+            return Err(FileFault.Read)
+        case Ok(text):
+            match std.bytes.from_text(&text):
+                case Ok(bytes):
+                    match stamp(bytes, tick()):
+                        case Ok(stamped):
+                            return Ok(stamped)
+                        case Err(_):
+                            return Err(FileFault.Allocation)
+                case Err(_):
+                    return Err(FileFault.Allocation)
+
+pub class FileHandler:
+    pool: PoolKey
+    file: bool
+    gate: bool
+    cpu_seed: u64
+    stop: bool
+    job: Option[Job[FileFault]]
+
+    pub def receive(self: &mut FileHandler, event: Event[i64], response: &mut Response, ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(_, target):
+                self.file = target.path == "/file"
+                self.gate = target.path == "/gate"
+                self.cpu_seed = u64(len(target.path)) if target.path == "/cpu" else 0u64
+                self.stop = target.path == "/stop"
+            case Event.End:
+                if self.stop:
+                    response.shutdown_server()
+                    response.send_text(200, "stopping")?
+                elif self.file or self.gate:
+                    due = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
+                    input = std.bytes.empty()? if self.gate else std.bytes.from_text("f")?
+                    match ctx.submit_blocking(self.pool, read_job, input, &due):
+                        case Ok(job):
+                            self.job = Some(job)
+                        case Err(failure):
+                            match failure.reason:
+                                case BlockingError.Capacity:
+                                    response.send_text(503, "busy")?
+                                case _:
+                                    response.send_text(500, "submission failed")?
+                elif self.cpu_seed != 0u64:
+                    mut value = self.cpu_seed
+                    for _ in range(100000):
+                        value = (value ^ (value >> 27u64)).wrapping_mul(2685821657736338717u64)
+                    if value == 2551311666178121363u64:
+                        response.send_text(200, "verified")?
+                    else:
+                        response.send_text(500, "checksum failed")?
+                else:
+                    response.send_text(200, "healthy")?
+            case Event.Actor(mail):
+                match mail:
+                    case Mail.Blocking(id):
+                        received = tick()
+                        mut job = replace(self.job, Nothing).unwrap()
+                        if job.id() != id:
+                            return Err(HttpError.Broken)
+                        match ctx.take_blocking(&mut job):
+                            case Ok(Some(Ok(bytes))):
+                                reply = stamp(bytes, received)?
+                                response.send(200, "application/octet-stream", &reply[:])?
+                            case _:
+                                response.send_text(500, "read failed")?
+                    case _:
+                        pass
+            case _:
+                pass
+        Ok(())
+
+def file_handler(key: PoolKey) -> Result[FileHandler, AppError]:
+    Ok(FileHandler(key, False, False, 0u64, False, Nothing))
+
+def run() -> ():
+    print("baseline").unwrap()
+    drop(input().unwrap())
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    mut config = server.config()
+    config.capacity = 24
+    config.max_requests = 1000000
+    config.response_timeout = seconds(30u32)
+    stop = CancellationToken().unwrap()
+    pool = open_pool(&Limits(1, 1, 1, 128, 65536)).unwrap()
+    workers = i64.parse(&std.env.get("WORKERS").unwrap().unwrap()).unwrap()
+    report = server.serve_events_parallel_with_pool(listener, file_handler, &config, &stop, workers, &pool).unwrap()
+    print("report", report.requests, report.rejected, report.protocol_errors, report.drained).unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()
+
+def main() -> ():
+    run()
+    print("heaps", heaps_live()).unwrap()
+    print("heap_bytes", heap_bytes_used(), std.actor.heap_bytes_committed(), std.actor.stack_bytes_reserved()).unwrap()
+    drop(input().unwrap())
