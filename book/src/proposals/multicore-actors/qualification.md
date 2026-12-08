@@ -140,9 +140,20 @@ Run parallel and serial stages together on native x86-64 and AArch64 GNU/Linux. 
 
 ### Guarded stacks and host signals on pinned workers
 
-The native test `parallel_actor_worker_lifetime_guard_and_host_signal` starts two pinned homes and checks that each receive callback runs outside its pthread stack. Each callback raises a thread-directed `SIGILL` and verifies that the preinstalled host handler ran on that worker's alternate signal stack. Both callbacks reach a barrier after delivery. A second process follows the same path and exhausts one actor's guarded stack through generated Plenty recursion. It must terminate with `SIGABRT` and the stack-overflow diagnostic. Both compiler modes passed on native x86-64 GNU/Linux with 4 KiB pages. The AArch64 GNU/Linux shards select the same test.
+The native test `parallel_actor_worker_lifetime_guard_and_host_signal` starts two pinned homes and checks that each receive callback runs outside its pthread stack. Each callback raises a thread-directed `SIGILL` and verifies that the preinstalled host handler ran on that worker's alternate signal stack. Both callbacks reach a barrier after delivery. A second process follows the same path and exhausts one actor's guarded stack through generated Plenty recursion. It must terminate with `SIGABRT` and the stack-overflow diagnostic. Both compiler modes passed on native x86-64 and AArch64 GNU/Linux with 4 KiB pages.
 
-The existing CI jobs named `Tests (ubuntu-24.04-arm, shard 1/4)` through `4/4` run `cargo nextest run --locked --workspace --all-features` on native AArch64 GNU/Linux. To qualify a revision, record its commit, the four successful runner results, the native architecture and actual page size printed by the runner’s **Record native ARM actor qualification environment** step. Check the shards' JUnit reports for the controller, scoped worker, containment, guarded-stack and host-signal cases. To rerun the pinned stage group specifically, use `cargo nextest run --locked --workspace --all-features -E 'test(/^threading::parallel_actor::tests::parallel_actor_/)'`. Record any skipped cases and validate each additional supported page size on a matching runner. The x86-64 native metadata ThreadSanitizer run covers paused heap observation racing retirement and slot reuse, separately from generated actor stack switching.
+Native AArch64 run `48044342656` tested revision `ce9e43e46fa9bdb52788af2f82cd6931070dc11f`. All four hosted GNU/Linux shards reported `aarch64` and 4,096-byte pages.
+
+| Shard | Job ID | Reported passing cases |
+| --- | --- | ---: |
+| 1 | 147401488585 | 2,073 |
+| 2 | 147401488524 | 2,018 |
+| 3 | 147401488435 | 2,073 |
+| 4 | 147401488525 | 1,943 |
+
+The JUnit reports include all 14 pinned-stage qualification cases and four further cases covering guarded-stack recovery, host signal handling, worker heap isolation and allocating application mail. None of these 18 cases was skipped. This run establishes functional coverage on 4 KiB pages. Native 16 KiB and 64 KiB kernels require separate runs. Sustained HTTP/HTTPS pressure and throughput scaling require timed workloads.
+
+The existing CI jobs named `Tests (ubuntu-24.04-arm, shard 1/4)` through `4/4` run `cargo nextest run --locked --workspace --all-features` on native AArch64 GNU/Linux. To qualify a revision, record its commit, the four successful runner results, the native architecture and actual page size printed by the runner’s **Record native ARM actor qualification environment** step. Check the shards' JUnit reports for the controller, scoped worker, containment, guarded-stack and host-signal cases. To rerun its 14 pinned-stage qualification cases, use `cargo nextest run --locked --workspace --all-features -E 'test(/^threading::parallel_actor::tests::parallel_actor_/) or test(=threading::parallel_actor::tests::public_parallel_http_checks_the_factory_and_handler)'`. Record any skipped cases and validate each additional supported page size on a matching runner. The x86-64 native metadata ThreadSanitizer run covers paused heap observation racing retirement and slot reuse, separately from generated actor stack switching.
 
 ## HTTP adoption and measurements
 
