@@ -1988,6 +1988,14 @@ fallible callbacks, and parallel terminals with executable examples.
 [Streaming worker results](../design/language/09-iteration/06-pipelines.md#streaming-worker-results) adds ordered and ready-batch merges with bounded in-flight work, serial adapters, and fallible iteration.
 Only the remaining extensions are **B75** in the [backlog](../backlog.md).
 
+### Diagnostic for advancing borrowed pairs (issue #1061)
+
+When a pipeline item contains a reference inside a pair, `next` rejects it.
+The diagnostic now suggests mapping to an owned value before calling `next`
+or unpacking the pair in a `for` loop to use its components directly.
+The pipeline diagnostic regression test checks both suggestions.
+Pipeline map callbacks still require owned results.
+
 ### Pairing unequal iterators
 
 The serial [`zip_longest` adapter](../tutorial/05-iteration/pipeline-sources.md#pair-lists-of-different-lengths)

@@ -2757,6 +2757,10 @@ def main() -> ():
         reference.contains("next returns `Option[&T]` only for an item that is itself a reference"),
         "{reference}"
     );
+    assert!(
+        reference.contains("map to an owned value first, or unpack a pair in a `for` loop"),
+        "{reference}"
+    );
     let conflict = support::check_error(
         r#"
 def main() -> ():

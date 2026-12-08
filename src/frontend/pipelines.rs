@@ -1946,7 +1946,7 @@ impl Lower<'_> {
         {
             if barrier == crate::op::StorageBarrier::Reference {
                 return Err(at.error(format!(
-                    "next returns `Option[&T]` only for an item that is itself a reference; this item is {}, which holds a reference inside it; map to an owned value or a single reference first",
+                    "next returns `Option[&T]` only for an item that is itself a reference; this item is {}, which holds a reference inside it; map to an owned value first, or unpack a pair in a `for` loop",
                     type_name(Some(plan.item.ty.clone()))
                 )));
             }
