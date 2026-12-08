@@ -84,6 +84,24 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/fixtures/actor_http/proc_jo
 taskset -c 0 /tmp/proc-join
 ```
 
+## Short native ARM matrix
+
+The manual **Native ARM actor qualification** workflow runs on `ubuntu-24.04-arm`. Select it in Actions, choose **Run workflow**, and select the revision to exercise. The run uses one, two, then four server cores as guest capacity permits. Each count starts one process and checks fifteen seconds of mixed traffic in each of the four HTTP/HTTPS whole-request and event modes. Each completed stage must satisfy the same accounting, slow-reader and teardown checks as the local pressure driver.
+
+The same job measures the optimized CPU-heavy HTTP fixture with eight keep-alive connections, 8,192 checked requests per trial and three passes with alternating worker order. It retains raw throughput, latency, worker CPU time, client CPU time and the median speedup relative to one worker. Select **actor-arm-qualification** in the run's artifacts to obtain the reports, runner topology, revision, page size and cgroup quota. A failed run can leave partial reports. Check both job success and the matrix status before recording four-core evidence.
+
+The driver selects one available logical CPU per guest core. With spare cores it puts clients on a separate set. On an exactly four-core runner the clients share the fourth server core during the four-worker row, which can lower measured scaling. The raw rows identify shared CPUs. A smaller guest still runs its available counts. The summary records `incomplete-four-core` when fewer than four cores were selected or the effective cgroup CPU quota was below four or unknown. A run on one guest page size qualifies only that configuration. These short trials complement the longer deployment workload.
+
+Run `48072767148` exercised revision `332698d6b` on native AArch64 GNU/Linux with 4 KiB pages. All 12 pressure stages drained, accounting for 1,997,171 responses and recovering from 450 actor-local allocation refusals. Each process returned to its three-descriptor, single-thread baseline after each stage.
+
+| Server workers | Median requests/s (range over three trials) | Speedup | Worker CPU seconds per wall second |
+| ---: | ---: | ---: | ---: |
+| 1 | 2,035 (2,019–2,036) | 1.00× | 1.00 |
+| 2 | 3,872 (3,870–3,905) | 1.90× | 1.92 |
+| 4 | 6,253 (5,997–6,265) | 3.07× | 3.15 |
+
+The guest exposed four distinct cores with unlimited visible CPU quota. The load generator ran on CPU 3 throughout. Only the four-worker row shared a core with it. In the median-throughput four-worker trial the client consumed 0.35 CPU seconds over 1.31 seconds of wall time, about 27% of one core. Four workers reached 77% throughput efficiency relative to one and used 79% of the four cores' aggregate time. Measuring the 3.6× target with a dedicated load generator requires another guest or a separate client machine.
+
 ## Reproduction
 
 Run on Linux with Python 3.11 or newer, loopback networking, readable process and TCP tables in procfs, and the repository's TLS fixture certificates. Choose available physical CPU sets for the server and client. Run these commands from the repository root.
@@ -102,4 +120,4 @@ taskset -c 8 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/acto
 taskset -c 10 python3 -B tests/fixtures/actor_http/resource_pressure.py /tmp/actor-pressure --server-cpus 4,6 --workers 2 --rounds 1 --modes https --seconds 7200 --keepalive-requests 4096 --progress-seconds 60 >https.jsonl 2>https.log
 ```
 
-The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, current server and driver process resources, and host memory, CPU and I/O pressure. On stage failure the driver records the server status before cleanup. It also reports the final exit code and whether it terminated the child. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Deployment traffic, multi-hour event-handler soaks and native AArch64 measurements have separate qualification scopes.
+The driver emits a JSON record per stage. When enabled, stderr progress records give elapsed time, verified client counts, cumulative latency quantiles, current server and driver process resources, and host memory, CPU and I/O pressure. On stage failure the driver records the server status before cleanup. It also reports the final exit code and whether it terminated the child. Expected actor traps appear on the server's stderr. Latencies cover individual healthy requests. Process CPU time also includes the fault and slow-reader work. The driver samples descriptors, threads and resident memory at saturation, then roughly every 100 ms during mixed traffic. It records the first, peak and last RSS sample for each five-second window. RSS includes runtime and allocator memory outside actor heaps. These rounds exercise actor-local memory limits, with no machine-wide OOM injection or kernel OOM kill. Deployment traffic and multi-hour event-handler soaks remain open.
