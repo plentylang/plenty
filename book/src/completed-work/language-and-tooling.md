@@ -1808,6 +1808,15 @@ and Unix names. Filename regression tests cover both suffix conventions; the
 existing native archive smoke test still checks dataframe distribution and
 relocation. Native Windows execution remains a CI qualification requirement.
 
+### Script Git dependencies with a symlinked cache
+
+Issue #1064 fixes valid Git dependencies being rejected when a script's
+[cache path](../design/toolchain/01-building/scripts.md#storage-and-locks)
+contains a symbolic link. Resolution checks package directories against the
+canonical checkout root. CLI tests cover loading a Git dependency through a
+symlinked cache ancestor and rejecting a package directory that escapes its
+snapshot.
+
 ## B21: Documentation authoring
 
 Executable Markdown checked by `tests/test_tutorial.rs` remains the lesson

@@ -948,6 +948,11 @@ impl Project {
                 let commit =
                     resolver.commit(dependency, &owner, alias, old_target.as_deref(), update)?;
                 let snapshot = resolver.cache.checkout(url, &commit)?;
+                // Compare package directories against the physical checkout root,
+                // even when an ancestor of the cache is a symlink.
+                let snapshot = snapshot
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", snapshot.display()))?;
                 let path = match subdir {
                     Some(subdir) => snapshot.join(subdir),
                     None => snapshot.clone(),

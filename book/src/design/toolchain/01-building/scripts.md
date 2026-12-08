@@ -106,7 +106,9 @@ cached-lock run before editor dependency resolution is available.
 ## Storage and locks
 
 Generated dependency state lives under `scripts/state/HASH/` in `PLENTY_CACHE_DIR`,
-or `$XDG_CACHE_HOME/plenty`, or `~/.cache/plenty`. `HASH` covers the canonical script
+or `$XDG_CACHE_HOME/plenty`, or `~/.cache/plenty`. The cache path may include
+symbolic links. Git dependency directories must still resolve within their
+repository snapshots. `HASH` covers the canonical script
 path, not its basename. Unix directories are created private to the user. Nothing
 is generated beside the source by default, so read-only script directories work.
 Per-script file locks serialize resolution; locks are released before running the

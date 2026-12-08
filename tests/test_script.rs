@@ -386,6 +386,36 @@ fn git_dependencies_use_cached_pins_and_durable_locks_survive_cleanup() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn git_dependencies_resolve_through_a_symlinked_script_cache() {
+    let f = Fixture::new();
+    f.library();
+    let repo = f.root().join("util");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    git(&repo, &["tag", "v1"]);
+    f.script(&format!("git = '{}', tag = 'v1'", repo.display()));
+
+    let storage = f.root().join("storage");
+    let alias = f.root().join("storage-link");
+    std::fs::create_dir(&storage).unwrap();
+    std::os::unix::fs::symlink(&storage, &alias).unwrap();
+    let output = f
+        .command()
+        .env("PLENTY_CACHE_DIR", alias.join("cache"))
+        .args(["script", "scripts/app.plenty"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"42\n");
+}
+
 #[test]
 fn warm_runs_skip_compilation_and_linking_and_failed_edits_never_run_old_code() {
     let f = Fixture::new();

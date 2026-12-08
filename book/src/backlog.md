@@ -151,6 +151,7 @@ These belong to B17 and are not scheduled implementation commitments:
 
 - Single-file script manifests, isolated dependency resolution, durable locks and
   argument forwarding are [delivered](completed-work/language-and-tooling.md#b17-tooling-and-packaging).
+  [Git dependencies work with symlinked cache paths](completed-work/language-and-tooling.md#script-git-dependencies-with-a-symlinked-cache).
   Warm executable hits also [skip runtime extraction](development/script-startup.md)
   (issue #699).
   Broader executable-cache toolchain coverage remains B17/B18; a script test command
