@@ -8,7 +8,7 @@ from std.sync import CancellationToken
 from std.time import deadline_after, monotonic_now
 from std.actor import qualification_busy_socket, Watch, Timer, TimerError, qualification_worker_io, qualification_worker_clocks
 from std.time import seconds, milliseconds
-from std.actor import Address, Context, Request, Reply, qualification_earlier_request, qualification_request_rebuild, qualification_request_races, qualification_requests, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
+from std.actor import qualification_home_ready, Address, Context, Request, Reply, qualification_earlier_request, qualification_request_rebuild, qualification_request_races, qualification_requests, Mail, Undelivered, StageCounter, Exit, TrapKind, StartError, qualification_parked_rebuild, qualification_rebuild, qualification_handler_spawn, qualification_spawn_slices, qualification_child_exits, qualification_pair, qualification_restart_race, qualification_text, qualification_fair, qualification_exit, qualification_wake_failure, qualification_observation, qualification_checkpoint_pause, qualification_last_retirement, qualification_construction
 
 pub class Runner:
     calls: StageCounter
@@ -105,6 +105,30 @@ def busy(calls: StageCounter) -> Busy:
 
 def paused_busy(calls: StageCounter) -> Busy:
     Busy(calls, True)
+
+pub class BoundaryNode:
+    work: i64
+
+    pub def started(self: &mut BoundaryNode, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut BoundaryNode, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(1):
+                for _ in range(4096):
+                    self.work = self.work.wrapping_add(1)
+            case Mail.Message(0):
+                pass
+            case _:
+                return Err(AllocError.CapacityOverflow)
+        ctx.stop()
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[BoundaryNode], AllocError]:
+        Ok(Nothing)
+
+def boundary_node() -> BoundaryNode:
+    BoundaryNode(0)
 
 pub class Observed:
     peer: Address
@@ -748,6 +772,7 @@ def main() -> ():
     qualification_pair[Runner, list[list[i64]], AllocError](make)
     qualification_restart_race[Runner](hooks.overlap, hooks.arm)
     qualification_text[TextNode](hooks.overlap, hooks.arm, 73)
+    qualification_home_ready[BoundaryNode](boundary_node, hooks.arm_boundary, hooks.finish_boundary, hooks.overlap)
     qualification_fair[Busy](busy)
     qualification_exit[TextNode](hooks.overlap)
     qualification_wake_failure[TextNode](TextNode(0), TextNode(1), hooks.fail_wake)

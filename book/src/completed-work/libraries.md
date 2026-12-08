@@ -808,7 +808,7 @@ The [pinned stack and signal regression](../proposals/multicore-actors/qualifica
 
 The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
 checks starvation under repeated checkpoint yields and publication or pause
-while a worker prepares to sleep (issue #1072).
+while a worker prepares to sleep (issue #1072). Its [native regression](../proposals/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration) forces publication and pause against a live pinned scheduler and caught all five seeded faults.
 
 [Actors](../design/stdlib/actor.md) deliver supervised single-thread execution,
 per-actor heaps on x86-64 and AArch64 GNU/Linux, bounded copied-message mailboxes and trap
@@ -903,6 +903,8 @@ The [public parallel stage](../design/stdlib/actor.md#parallel-stages) accepts a
 The [general pinned-stage controller](../proposals/multicore-actors/evidence.md#general-stage-controller) adds bounded stop requests, transactional timer growth and generation-checked heap observations across worker threads. A two-worker lifecycle regression checks allocation refusal, detached addresses, rejected-node ownership and repeated shutdown on x86-64 GNU/Linux. The controller also reports serial-compatible lifetime and delivery statistics, and the compiler rejects sending a nested controller handle to a worker.
 
 The [parallel HTTPS entry point](../design/stdlib/actor-http-server.md#parallel-whole-requests) serves whole requests with an owned TLS configuration on pinned workers. The two-worker regression exercises handshake refusal and timeout, traps followed by healthy requests, TLS shutdown and actor heap reclamation.
+
+The [multicore HTTP resource-pressure matrix](../design/stdlib/actor-http-resource-pressure.md) exercises the whole-request and event APIs on TCP and TLS. It reconciles peer-visible responses, admission refusals and protocol errors after each stage, checks worker and actor resource recovery across repeated stages in one process, and verifies progress while a slow reader has closed its TCP window.
 
 The [parallel event entry points](../design/stdlib/actor-http-streaming.md) support plain TCP and TLS, independently copied application mail, bounded writes and connection-local state across requests. The two-worker regression checks a binary echo spanning many writes while a second connection is active, then checks reuse, drain and heap reclamation.
 
