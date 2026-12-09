@@ -509,12 +509,10 @@ impl Lower<'_> {
         };
         let actual = self.owned_argument(heap, Some(Ty::I64), ops)?;
         self.same(actual, Some(Ty::I64), &heap.at)?;
-        let Expression::Name(function) = &ungroup(worker).kind else {
-            return Err(worker.at.error("__actor_run requires a named function"));
+        let function = match &ungroup(worker).kind {
+            Expression::Name(name) if !self.names.contains_key(name) => name.clone(),
+            _ => self.actor_callback(worker)?.0,
         };
-        if self.names.contains_key(function) {
-            return Err(worker.at.error("__actor_run requires a named function"));
-        }
         let retained = operation == "__actor_turn";
         let (state, args) = if operation == "__actor_run" {
             (None, args)
@@ -535,7 +533,7 @@ impl Lower<'_> {
         };
         let begin = ops.len();
         let output = self
-            .call_named(function, args, &worker.at, ops)?
+            .call_named(&function, args, &worker.at, ops)?
             .unwrap_or(Ty::Unit);
         let (index, symbol) = take_call(ops, begin)
             .ok_or_else(|| at.error("__actor_run requires a statically selected function"))?;
@@ -555,14 +553,7 @@ impl Lower<'_> {
         // A shared borrow is the parent's node lent to a spawn hook, which
         // runs with the child's heap current.
         for input in &inputs {
-            if let Ty::Ref(node, false) = input
-                && let Some((barrier, holder)) = node.actor_barrier()
-            {
-                let place = holder.map_or(String::new(), |holder| format!(" (in `{holder}`)"));
-                return Err(at.error(format!(
-                    "an actor node cannot hold `{barrier}`{place}: its `spawn` hook reads the node while the child's heap is current; keep text in `Bytes` and pass shared state in messages"
-                )));
-            }
+            Self::check_actor_borrow(input, at)?;
         }
         let task = Arc::new(Task {
             adapter: format!(
@@ -594,6 +585,68 @@ impl Lower<'_> {
         Ok(Some(task.run_result()))
     }
 
+    fn actor_callback(&mut self, expr: &Expr) -> Result<(String, Arc<crate::op::CallableSig>)> {
+        let mut selected = Vec::new();
+        self.value(expr, &mut selected)?;
+        match selected.as_slice() {
+            [Op::FunctionAddress(symbol, sig)] => Ok((symbol.clone(), sig.clone())),
+            _ => Err(expr.at.error("actor callback requires a named function")),
+        }
+    }
+
+    fn check_actor_borrow(input: &Ty, at: &Token) -> Result<()> {
+        if let Ty::Ref(node, false) = input
+            && let Some((barrier, holder)) = node.actor_barrier()
+        {
+            let place = holder.map_or(String::new(), |holder| format!(" (in `{holder}`)"));
+            return Err(at.error(format!(
+                "an actor node cannot hold `{barrier}`{place}: its `spawn` hook reads the node while the child's heap is current; keep text in `Bytes` and pass shared state in messages"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The private scheduler supplies the heap. Only a named callback can use
+    /// its slot, and only an owned result may leave that call.
+    pub(super) fn actor_resident(
+        &mut self,
+        operation: &str,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let (heap, callback, args) = match (operation, args) {
+            ("__actor_resident_bytes", [callback]) => (None, callback, &[][..]),
+            ("__actor_resident", [heap, callback, args @ ..]) => (Some(heap), callback, args),
+            _ => return Err(at.error("expected a named actor state callback")),
+        };
+        let (symbol, sig) = self.actor_callback(callback)?;
+        let Some((Ty::Ref(slot, mutable), inputs)) = sig.inputs.split_first() else {
+            return Err(at.error("actor state callback requires a borrowed slot"));
+        };
+        if !slot.heap_storable() || sig.output.as_ref().is_some_and(|ty| !ty.heap_storable()) {
+            return Err(at.error("resident actor state and callback results must be owned"));
+        }
+        let Some(heap) = heap else {
+            ops.push(Op::PushInt(Value::I64(slot.slot_bytes() as i64)));
+            return Ok(Some(Ty::I64));
+        };
+        if args.len() != inputs.len() || inputs.iter().any(|ty| !ty.heap_storable()) {
+            return Err(at.error("resident callback requires owned arguments"));
+        }
+        Self::check_actor_borrow(&sig.inputs[0], at)?;
+        let actual = self.value(heap, ops)?;
+        self.same(Some(actual), Some(Ty::I64), &heap.at)?;
+        ops.push(Op::Thread(ThreadOp::Resident((**slot).clone(), *mutable)));
+        for (arg, ty) in args.iter().zip(inputs) {
+            let actual = self.owned_argument(arg, Some(ty.clone()), ops)?;
+            self.same(actual, Some(ty.clone()), &arg.at)?;
+        }
+        self.mark(at, ops);
+        ops.push(Op::Call(symbol));
+        Ok(sig.output.clone())
+    }
+
     pub(super) fn actor_frame_bytes(
         &mut self,
         args: &[Expr],
@@ -623,19 +676,9 @@ impl Lower<'_> {
                 "expected node cleanup, message and error copies, turn and spawn callbacks",
             ));
         };
-        let mut callback = |expr: &Expr| -> Result<(String, Arc<crate::op::CallableSig>)> {
-            let mut selected = Vec::new();
-            self.value(expr, &mut selected)?;
-            match selected.last() {
-                Some(Op::FunctionAddress(name, sig)) => Ok((name.clone(), sig.clone())),
-                _ => Err(expr
-                    .at
-                    .error("parallel actor qualification requires a named function")),
-            }
-        };
-        let (cleanup, owner) = callback(drop_node)?;
-        let (mail_copy, mail) = callback(copy_mail)?;
-        let (error_copy, error) = callback(copy_error)?;
+        let (cleanup, owner) = self.actor_callback(drop_node)?;
+        let (mail_copy, mail) = self.actor_callback(copy_mail)?;
+        let (error_copy, error) = self.actor_callback(copy_error)?;
         let ([node], [Ty::Ref(message, false)], [Ty::Ref(failure, false)]) =
             (&owner.inputs[..], &mail.inputs[..], &error.inputs[..])
         else {
@@ -645,8 +688,8 @@ impl Lower<'_> {
             cleanup,
             mail_copy,
             error_copy,
-            callback(turn)?.0,
-            callback(spawn)?.0,
+            self.actor_callback(turn)?.0,
+            self.actor_callback(spawn)?.0,
         ];
         let proof = crate::threading::ParallelActor {
             node: node.clone(),

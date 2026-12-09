@@ -318,7 +318,17 @@ impl Lowerer<'_, '_> {
                     self.actor_native("plenty_actor_handoff", &[key, worker, wake, selector])?;
                 self.stack.push((status, Ty::I64));
             }
+            ThreadOp::Resident(ty, mutable) => {
+                let (heap, _) = self.pop_typed(Ty::I64)?;
+                let size = self.bcx.ins().iconst(PTR_TY, ty.slot_bytes() as i64);
+                let tag = self.stage_tag(ty);
+                let pointer = self.actor_native("plenty_actor_resident", &[heap, size, tag])?;
+                let reference = self.bcx.ins().uextend(types::I128, pointer);
+                self.stack
+                    .push((reference, Ty::Ref(Arc::new(ty.clone()), *mutable)));
+            }
             ThreadOp::Admit => {
+                let (resident, _) = self.pop_typed(Ty::I64)?;
                 let (key, _) = self.pop_typed(Ty::I64)?;
                 let (selector, _) = self.pop_typed(Ty::I64)?;
                 let (budget, _) = self.pop_typed(Ty::I64)?;
@@ -326,7 +336,7 @@ impl Lowerer<'_, '_> {
                 let (limit, _) = self.pop_typed(Ty::I64)?;
                 let heap = self.actor_native(
                     "plenty_actor_admit_with_selector",
-                    &[limit, size, budget, selector, key],
+                    &[limit, size, budget, selector, key, resident],
                 )?;
                 self.stack.push((heap, Ty::I64));
             }

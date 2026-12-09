@@ -1476,6 +1476,7 @@ class Unpublished[M]:
 
 @copy
 class SpawnSettings:
+    resident: i64
     mailbox: NonNegative[i64]
     frame: i64
     budget: i64
@@ -1489,9 +1490,9 @@ class SpawnRequest:
 
 # Admission is independent of the node type. Only the scheduler can turn a
 # reservation into a node, once it has regained the completed parent.
-def admit_frame(actor: Address, limit: i64, frame: i64, budget: i64, fd: i64) -> i64:
+def admit_frame(actor: Address, limit: i64, frame: i64, budget: i64, fd: i64, resident: i64 = 0) -> i64:
     key = actor.key()
-    __actor_admit(limit, frame, budget, fd, i64((u64(generation_of(key)) << 20u64) | u64(slot_of(key))))
+    __actor_admit(limit, frame, budget, fd, i64((u64(generation_of(key)) << 20u64) | u64(slot_of(key))), resident)
 
 def attach_pool(pools: &mut list[offload.PoolKey], pool: &offload.Pool, selector: i64) -> Result[offload.PoolKey, offload.BlockingError]:
     # Regular watch keys clear the high bit; private I/O keys use only
@@ -1584,7 +1585,7 @@ class ParallelOperations[M, E]:
         cells = list[u64]().map_error(def(_: AllocError) -> StartError: StartError.Mailbox)?
         storage: Result[list[Option[RemoteMail[M]]], AllocError] = [Nothing for _ in range(settings.mailbox.get())]
         items = storage.map_error(def(_: AllocError) -> StartError: StartError.Mailbox)?
-        heap = admit_frame(place.actor, limit, settings.frame, settings.budget, -1)
+        heap = admit_frame(place.actor, limit, settings.frame, settings.budget, -1, settings.resident)
         if heap < 0:
             return Err(StartError.Heaps)
         with self.directory.lock() as slots:
@@ -2082,7 +2083,9 @@ enum PinnedOutcome:
 class PinnedRoot[N, M, E]:
     lease: RootReservation[N, M, E]
     heap: i64
-    node: Option[N]
+    # True after installation and after a handler returns normally.
+    # A trapped or abandoned activation is reclaimed as a whole.
+    owns_node: bool
     fresh: bool
     operations: WorkerOperations
     parent: Option[ParentLink]
@@ -2132,14 +2135,15 @@ class PinnedRoot[N, M, E]:
         if transfers.is_some():
             shared.settings = Some(self.settings)
             shared.requests = replace(self.requests, Nothing)
-        result = __actor_turn(self.heap, run_turn, &mut self.operations, shared, replace(self.node, Nothing), mail, ticket.actor, self.heap, True)
+        self.owns_node = False
+        result = __actor_turn(self.heap, pinned_turn[N, M, E], &mut self.operations, shared, mail, ticket.actor, self.heap)
         shared.settings = Nothing
         self.requests = replace(shared.requests, Nothing)
         parked = __actor_heap(op_parked, self.heap) == 1
         if not parked:
             match result:
-                case Ok((returned, outcome)):
-                    self.node = returned
+                case Ok(outcome):
+                    self.owns_node = True
                     match outcome:
                         case Err(error):
                             drop(self.finish(self.parent, Exit[E].Failed(error), True))
@@ -2200,7 +2204,7 @@ class PinnedRoot[N, M, E]:
 
     def child_root(self, request: SpawnRequest) -> PinnedRoot[N, M, E]:
         lease = RootReservation[N, M, E](self.lease.directory.share(), request.place)
-        PinnedRoot[N, M, E](lease, request.heap, Nothing, True, request.local, Nothing, self.settings, Nothing)
+        PinnedRoot[N, M, E](lease, request.heap, False, True, request.local, Nothing, self.settings, Nothing)
 
     def finish(self: &mut PinnedRoot[N, M, E], parent: Option[ParentLink], reason: Exit[E], supervise: bool = False, adopted: bool = False) -> bool:
         if self.heap < 0:
@@ -2215,8 +2219,9 @@ class PinnedRoot[N, M, E]:
             case Nothing:
                 pass
         mut clean = True
-        if self.node.is_some():
-            clean = __actor_run(self.heap, run_drop, replace(self.node, Nothing)).is_ok()
+        if self.owns_node:
+            self.owns_node = False
+            clean = __actor_run(self.heap, drop_pinned[N], self.heap).is_ok()
         if supervise and self.try_rebuild(&reason):
             # The replacement now owns the public placement. The old lease
             # must never close its inbox, including when its destructor runs.
@@ -2253,7 +2258,7 @@ class PinnedRoot[N, M, E]:
         storage: Result[list[Option[RemoteMail[M]]], AllocError] = [Nothing for _ in range(self.settings.mailbox.get())]
         if storage.is_err():
             return False
-        fresh = admit_frame(place.actor, policy.heap_limit, self.settings.frame, self.settings.budget, -1)
+        fresh = admit_frame(place.actor, policy.heap_limit, self.settings.frame, self.settings.budget, -1, self.settings.resident)
         if fresh < 0:
             return False
         key = __actor_heap(op_delivery_key, fresh)
@@ -2277,17 +2282,17 @@ class PinnedRoot[N, M, E]:
         drop(self.finish(Nothing, Exit[E].Stopped))
 
 def prepare_pinned[N, M, E](lease: RootReservation[N, M, E], limit: i64, capacity: NonNegative[i64], budget: i64, fd: i64) -> Result[PinnedRoot[N, M, E], StartError]:
-    settings = SpawnSettings(capacity, __actor_frame_bytes(run_turn[N, M, E]), budget)
+    settings = SpawnSettings(__actor_resident_bytes(install_pinned[N]), capacity, __actor_frame_bytes(pinned_turn[N, M, E]), budget)
     cells = match list[u64]():
         case Ok(values):
             values
         case Err(_):
             return Err(StartError.Mailbox)
     local = WorkerOperations(StageCounters(0, cells), False)
-    heap = admit_frame(lease.place.actor, limit, settings.frame, settings.budget, fd)
+    heap = admit_frame(lease.place.actor, limit, settings.frame, settings.budget, fd, settings.resident)
     if heap < 0:
         return Err(StartError.Heaps)
-    return Ok(PinnedRoot[N, M, E](lease, heap, Nothing, True, local, Nothing, settings, Nothing))
+    return Ok(PinnedRoot[N, M, E](lease, heap, False, True, local, Nothing, settings, Nothing))
 
 @copy
 class ChildHome:
@@ -2321,7 +2326,7 @@ enum ChildBuild[N, M, E]:
 # Taking the provisional child by value makes the hook and publication one
 # attempt. A parked parent keeps its node in its saved activation.
 def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M, E], tag: i64, operations: &mut ParallelOperations[M, E], isolated: bool = False, original: Option[Exit[E]] = Nothing) -> ChildBuild[N, M, E]:
-    if parent.fresh or parent.node.is_none():
+    if parent.fresh or not parent.owns_node:
         return ChildBuild[N, M, E].Deferred(child)
     mut pending = child
     actor = pending.root.lease.place.actor
@@ -2331,7 +2336,7 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
     mut link: Option[ParentLink] = Nothing
     with operations.directory.lock() as slots:
         link = Some(ParentLink(TurnTicket(parent_address, slots.key(parent_address)), tag))
-    result = __actor_bound(heap, run_spawn, &mut pending.root.operations, operations, &parent.node, tag, actor, ctx)
+    result = __actor_bound(heap, pinned_spawn[N, M, E], &mut pending.root.operations, operations, parent.heap, tag, actor, ctx)
     if original.is_some() and not isolated:
         match &result:
             case Ok(Err(_)) | Err(_):
@@ -2349,7 +2354,8 @@ def build_child[N, M, E](child: PendingChild[N, M, E], parent: &PinnedRoot[N, M,
     match result:
         case Ok(Ok(Some(node))):
             pending.root.operations.stopping = False
-            pending.root.node = Some(node)
+            __actor_resident(heap, install_pinned[N], node)
+            pending.root.owns_node = True
             pending.root.parent = link
             if publish_child(pending):
                 return ChildBuild[N, M, E].Published
@@ -2523,16 +2529,17 @@ class PinnedWorker[N, M, E]:
         if self.roots.insert(key, root).is_err():
             return Err((node, StartError.Mailbox))
         installed = self.roots.get_mut(&key).unwrap()
-        installed.node = Some(node)
         cause = match installed.lease.open(self.home, heap, capacity):
             case Ok(True):
+                __actor_resident(heap, install_pinned[N], node)
+                installed.owns_node = True
                 return Ok(())
             case Ok(False):
                 StartError.Heaps
             case Err(_):
                 StartError.Mailbox
-        mut rejected = self.roots.pop(&key).unwrap()
-        Err((replace(rejected.node, Nothing).unwrap(), cause))
+        drop(self.roots.pop(&key))
+        Err((node, cause))
 
     def start(self: &mut PinnedWorker[N, M, E], lease: RootReservation[N, M, E], node: N, limit: i64, capacity: NonNegative[i64], budget: i64) -> Result[(), (N, StartError)]:
         index = slot_of(lease.place.actor.key())
@@ -4600,9 +4607,28 @@ def outcome_of[E, T](result: Result[Result[(), E], T]) -> Outcome[E]:
 # The functions `__actor_run` calls with the actor's heap current.
 def run_turn[N, M, E](node: Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64, parallel: bool) -> (Option[N], Result[(), E]):
     mut slot = node
+    outcome = handle_turn(&mut slot, mail, identity, heap, parallel)
+    (slot, outcome)
+
+def install_pinned[N](slot: &mut Option[N], node: N) -> ():
+    *slot = Some(node)
+
+def take_pinned[N](slot: &mut Option[N]) -> Option[N]:
+    replace(*slot, Nothing)
+
+def drop_pinned[N](heap: i64) -> ():
+    drop(__actor_resident(heap, take_pinned[N]))
+
+def pinned_turn[N, M, E](mail: Option[Mail[M, E]], identity: Address, heap: i64) -> Result[(), E]:
+    __actor_resident(heap, handle_turn[N, M, E], mail, identity, heap, True)
+
+def pinned_spawn[N, M, E](heap: i64, tag: i64, child: Address, capability: Context[M, E]) -> Result[Option[N], E]:
+    __actor_resident(heap, run_spawn[N, M, E], tag, child, capability)
+
+def handle_turn[N, M, E](slot: &mut Option[N], mail: Option[Mail[M, E]], identity: Address, heap: i64, parallel: bool) -> Result[(), E]:
     mut context = Context[M, E](identity, heap, Nothing, Nothing, parallel)
     mut outcome: Result[(), E] = Ok(())
-    match &mut slot:
+    match &mut *slot:
         case Some(current):
             match mail:
                 case Some(message):
@@ -4611,7 +4637,7 @@ def run_turn[N, M, E](node: Option[N], mail: Option[Mail[M, E]], identity: Addre
                     outcome = current.started(&mut context)
         case Nothing:
             pass
-    (slot, outcome)
+    outcome
 
 # The hook borrows the parent's node shared: it runs with the child's heap
 # current, and the compiler checks that N cannot reach another heap's
@@ -4630,7 +4656,7 @@ def run_drop[N](node: N) -> ():
 # Instantiate the same transfer and callback bodies the scheduler will use.
 # Private until cross-worker delivery and supervision are qualified.
 def qualify_parallel[N, M, E]() -> ():
-    __actor_parallel_check(run_drop[N], copy_for_actor[M], copy_for_actor[E], run_turn[N, M, E], run_spawn[N, M, E])
+    __actor_parallel_check(run_drop[N], copy_for_actor[M], copy_for_actor[E], pinned_turn[N, M, E], pinned_spawn[N, M, E])
 
 def copy_for_actor[T](value: &T) -> Result[T, AllocError]:
     copy(value)

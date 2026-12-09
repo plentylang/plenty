@@ -1927,6 +1927,16 @@ pub unsafe extern "C" fn plenty_actor_bound_with_operations(
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_checkpoint() {}
 
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_resident(_: i64, _: usize, _: usize) -> usize {
+    crate::fail("pinned actor activations are unavailable on this target")
+}
+
 /// Admit all storage before the stage publishes an actor address.
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_admit_with_selector(
@@ -1935,6 +1945,7 @@ pub extern "C" fn plenty_actor_admit_with_selector(
     _budget: i64,
     _selector: i64,
     _key: i64,
+    _resident_bytes: usize,
 ) -> i64 {
     let heap = native::operate(CREATE, limit);
     #[cfg(all(
@@ -1943,7 +1954,14 @@ pub extern "C" fn plenty_actor_admit_with_selector(
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     if heap >= 0
-        && !native::activation::admit(heap, _frame_bytes, _budget, _selector as i32, _key as u64)
+        && !native::activation::admit(
+            heap,
+            _frame_bytes,
+            _budget,
+            _selector as i32,
+            _key as u64,
+            _resident_bytes,
+        )
     {
         native::operate(DISCARD, heap);
         return native::RESERVE_FAILED;

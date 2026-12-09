@@ -155,13 +155,13 @@ void control_fail_child_admission(void) {
     fail_admission = 1;
 }
 
-extern int64_t __real_plenty_actor_admit_with_selector(int64_t, size_t, int64_t, int64_t, int64_t);
-int64_t __wrap_plenty_actor_admit_with_selector(int64_t limit, size_t frame, int64_t budget, int64_t selector, int64_t key) {
+extern int64_t __real_plenty_actor_admit_with_selector(int64_t, size_t, int64_t, int64_t, int64_t, size_t);
+int64_t __wrap_plenty_actor_admit_with_selector(int64_t limit, size_t frame, int64_t budget, int64_t selector, int64_t key, size_t resident) {
     if (fail_admission) {
         fail_admission = 0;
         return -1;
     }
-    return __real_plenty_actor_admit_with_selector(limit, frame, budget, selector, key);
+    return __real_plenty_actor_admit_with_selector(limit, frame, budget, selector, key, resident);
 }
 
 static _Thread_local int fail_wake;

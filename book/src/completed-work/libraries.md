@@ -991,6 +991,8 @@ In [two-hour whole-request runs](../design/stdlib/actor-http-resource-pressure.m
 
 The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) records elapsed time, connection placement and Linux scheduling time for each actor worker across identical request counts. The [completion-accounting experiment](../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting) isolated the cost of the former per-response credit exchange. The [HTTP server](../design/stdlib/actor-http-server.md#errors-reports-and-shutdown) now publishes the stage counter directly from each connection after its response flushes, before decoder reuse or retirement. A forced report snapshots those publications after stage shutdown.
 
+[Resident parallel actor state](../design/stdlib/actor-http-fixed-routes.md#resident-actor-state) gives each admitted node a stable slot in its activation. Ordinary turns borrow it on the home worker. The child constructor hands the same storage to the new home. Native tests exercise handoff, checkpoint suspension, failure, retirement and destructor trapping.
+
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 
 The [mixed numeric HTTP GET qualification](../design/stdlib/actor-http-resource-pressure.md#numeric-http-get-under-mixed-traffic) uses a controlled upstream alongside five healthy HTTP clients. The driver verifies typed upstream timeouts, worker-budget refusal, successful reuse of the same pool, client and actor-delivery latency, and complete resource drain on x86-64 GNU/Linux.

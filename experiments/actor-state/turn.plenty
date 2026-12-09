@@ -1,0 +1,48 @@
+import std.actor
+from std.actor import Address, Context, Mail, StageCounter
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+# Change the array width to vary inline state while keeping the message and
+# the work per turn fixed. The last element is live across every dispatch.
+const width: i64 = 256
+const turns: i64 = 100000
+
+pub class Node:
+    words: array[i64, width]
+    complete: StageCounter
+
+    pub def started(self: &mut Node, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        to = ctx.address()
+        ctx.send(to, 1).unwrap()
+        Ok(())
+
+    pub def receive(self: &mut Node, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(n):
+                index = len(self.words).wrapping_sub(1)
+                self.words[index] = self.words[index].wrapping_add(1)
+                if self.words[index] != n:
+                    return Err(AllocError.OutOfMemory)
+                if n == turns:
+                    drop(ctx.increment(self.complete))
+                    ctx.stop()
+                else:
+                    to = ctx.address()
+                    ctx.send(to, n.wrapping_add(1)).unwrap()
+            case _:
+                return Err(AllocError.OutOfMemory)
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Node], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    mut stage = std.actor.parallel_stage[Node, i64, AllocError](1, 1, 1, 1).unwrap()
+    complete = stage.add_counter().unwrap()
+    words: array[i64, width] = array[i64, width].filled(0)
+    drop(stage.start(Node(words, complete), 65536).unwrap())
+    due = deadline_after(&monotonic_now(), &seconds(60u32)).unwrap()
+    stage.run(&due, &CancellationToken().unwrap()).unwrap()
+    print(stage.counter_value(complete).unwrap()).unwrap()
+    stage.shutdown().unwrap()

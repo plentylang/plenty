@@ -92,6 +92,8 @@ pub enum ThreadOp {
     BlockingFormat(Ty),
     BlockingCode(Arc<crate::op::CallableSig>),
     EndStageAccess,
+    /// Borrow the typed slot in the pinned activation for a synchronous callback.
+    Resident(Ty, bool),
     /// Reserve an actor heap together with its concrete callback storage.
     Admit,
     /// Publish an unentered activation to its registered home worker.
@@ -224,6 +226,7 @@ fn check_with_exports(
                     | ThreadOp::Dispatch(..)
                     | ThreadOp::StageAccess(..)
                     | ThreadOp::ParallelActor(_)
+                    | ThreadOp::Resident(..)
                     | ThreadOp::Admit
                     | ThreadOp::Handoff
                     | ThreadOp::Forget(_)
