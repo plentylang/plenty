@@ -240,6 +240,11 @@ cold, as is the first run after the shard count changes.
 
 ### Timings
 
+Every job in every workflow has `timeout-minutes: 30`. The slowest jobs finish
+in about 25 minutes, so a hung test fails its job within half an hour instead of
+holding a runner for hours. Keep new jobs within this limit; split work across
+jobs or shards rather than raising it.
+
 The Cargo workflow ends with a **Check timing report** job, also after failed
 checks. Its job summary shows jobs ranked by duration and a table of step names
 aggregated across shards and architectures, with counts, seconds, status and
