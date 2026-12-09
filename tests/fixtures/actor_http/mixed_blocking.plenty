@@ -5,6 +5,7 @@ import std.http.client as client
 from std.http.client import FetchError
 import std.bytes
 import std.net
+import std.tls
 from std.actor import Context, Mail, heaps_live, heap_bytes_used
 from std.actor.http.server import Event, Notice, Response, ServerError
 from std.bytes import Bytes
@@ -184,7 +185,13 @@ def run() -> ():
     limits = Limits(1, 1, 128, 524288, 65536) if numeric else Limits(1, 1, 1, 128, 65536)
     pool = open_pool(&limits).unwrap()
     workers = i64.parse(&std.env.get("WORKERS").unwrap().unwrap()).unwrap()
-    report = server.serve_events_parallel_with_pool(listener, mixed_handler, &config, &stop, workers, &pool).unwrap()
+    report = if std.env.get("MIXED_TLS").unwrap().is_some():
+        cert = read_text(&std.env.get("CERT").unwrap().unwrap()).unwrap()
+        key = read_text(&std.env.get("KEY").unwrap().unwrap()).unwrap()
+        tls = std.tls.server_config(&cert, &key).unwrap()
+        server.serve_tls_events_parallel_with_pool(listener, tls, mixed_handler, &config, &stop, workers, &pool).unwrap()
+    else:
+        server.serve_events_parallel_with_pool(listener, mixed_handler, &config, &stop, workers, &pool).unwrap()
     print("report", report.requests, report.rejected, report.protocol_errors, report.drained).unwrap()
     pool.close(CloseMode.Drain).unwrap()
     pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()

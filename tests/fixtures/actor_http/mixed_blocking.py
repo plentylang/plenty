@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import errno
+from functools import partial
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import platform
 import socket
+import ssl
 import struct
 import sys
 import tempfile
@@ -18,6 +20,7 @@ import time
 from hosted_matrix import cpu_plan, quota
 from resource_pressure import (LatencyHistogram, close, cpu_seconds, drained_resources,
                                host_pressure, resources, response)
+from http_server_bench import TLS_FIXTURES, tls_env
 
 # These are acceptance limits for this loopback fixture. The four CPU-heavy
 # clients must also independently make progress in every full sample window.
@@ -73,7 +76,7 @@ async def numeric_origin(enabled):
         yield origin, server.sockets[0].getsockname()[1]
 
 
-async def numeric_controls(port, origin):
+async def numeric_controls(connect, origin):
     before = origin.counts.copy()
     origin.stalled.clear()
     retries = 0
@@ -81,7 +84,7 @@ async def numeric_controls(port, origin):
     async def recovered():
         nonlocal retries
         while True:
-            reply = await ask(port, "fetch")
+            reply = await ask(connect, "fetch")
             if reply != (503, b"busy"):
                 verify_worker(reply, "fetch")
                 return
@@ -89,14 +92,14 @@ async def numeric_controls(port, origin):
             await asyncio.sleep(.005)
 
     async with asyncio.TaskGroup() as group:
-        stalled = group.create_task(ask(port, "stall"))
+        stalled = group.create_task(ask(connect, "stall"))
         await origin.stalled.wait()
-        if await ask(port, "fetch") != (503, b"busy") or await ask(port, "fast") != (200, b"healthy"):
+        if await ask(connect, "fetch") != (503, b"busy") or await ask(connect, "fast") != (200, b"healthy"):
             raise RuntimeError("stalled numeric GET failed to isolate healthy traffic")
     if stalled.result() != (504, b"timed out"):
         raise RuntimeError(f"numeric deadline outcome {stalled.result()!r}")
     await recovered()
-    if await ask(port, "large") != (507, b"worker budget"):
+    if await ask(connect, "large") != (507, b"worker budget"):
         raise RuntimeError("large numeric response did not exhaust the worker budget")
     await recovered()
     if origin.counts - before != Counter({b"/stall": 1, b"/large": 1, b"/fetch": 2}):
@@ -109,8 +112,8 @@ async def send(writer, name):
     await writer.drain()
 
 
-async def ask(port, name):
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+async def ask(connect, name):
+    reader, writer = await connect()
     try:
         await send(writer, name)
         return await response(reader)
@@ -129,8 +132,8 @@ def verify_worker(reply, name):
     return received - done
 
 
-async def hold(port, fifo):
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+async def hold(connect, fifo):
+    reader, writer = await connect()
     try:
         await send(writer, "gate")
         while True:
@@ -154,11 +157,11 @@ def release(fd):
         os.close(fd)
 
 
-async def controls(port, fifo):
+async def controls(connect, fifo):
     # Opening the FIFO writer proves the pool's one worker has entered the read.
-    reader, writer, fd = await hold(port, fifo)
+    reader, writer, fd = await hold(connect, fifo)
     try:
-        if await ask(port, "file") != (503, b"busy") or await ask(port, "fast") != (200, b"healthy"):
+        if await ask(connect, "file") != (503, b"busy") or await ask(connect, "fast") != (200, b"healthy"):
             raise RuntimeError("saturated pool did not isolate fast requests")
         writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                                    struct.pack("ii", 1, 0))
@@ -168,7 +171,7 @@ async def controls(port, fifo):
         await close(writer)
     busy = 0
     while True:
-        reply = await ask(port, "file")
+        reply = await ask(connect, "file")
         if reply != (503, b"busy"):
             verify_worker(reply, "file")
             return busy
@@ -186,7 +189,7 @@ def check_window(histograms, lane_counts, worst_p99):
         worst_p99[name] = max(worst_p99[name], value)
 
 
-async def measure(port, pid, seconds, progress, worker_route, origin):
+async def measure(connect, pid, seconds, progress, worker_route, origin):
     latency = {name: LatencyHistogram() for name in ("fast", "cpu", worker_route, "delivery")}
     window = {name: LatencyHistogram() for name in latency}
     lanes = [0] * 6
@@ -208,14 +211,14 @@ async def measure(port, pid, seconds, progress, worker_route, origin):
         nonlocal fault_rounds, fault_retries
         next_fault = started + min(5, seconds / 3)
         while time.monotonic() < stop_at:
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            reader, writer = await connect()
             try:
                 for _ in range(8192):
                     if origin and name == worker_route and time.monotonic() >= next_fault:
                         # Keep the five healthy lanes running. Only the single
                         # worker lane pauses its regular requests during faults.
                         async with asyncio.timeout(10):
-                            fault_retries += await numeric_controls(port, origin)
+                            fault_retries += await numeric_controls(connect, origin)
                         fault_rounds += 1
                         next_fault = time.monotonic() + 30
                     before = time.monotonic_ns()
@@ -279,6 +282,12 @@ async def measure(port, pid, seconds, progress, worker_route, origin):
 async def run_row(binary, directory, workers, servers, clients, args, origin, origin_port):
     env = dict(os.environ, WORKERS=str(workers))
     env.pop("ORIGIN_PORT", None)
+    env.pop("MIXED_TLS", None)
+    tls_args = {}
+    if args.tls:
+        env.update(MIXED_TLS="1", **tls_env())
+        tls_args = dict(ssl=ssl.create_default_context(cafile=TLS_FIXTURES / "ca.pem"),
+                        server_hostname="localhost")
     if origin:
         env["ORIGIN_PORT"] = str(origin_port)
     route = "fetch" if origin else "file"
@@ -295,14 +304,16 @@ async def run_row(binary, directory, workers, servers, clients, args, origin, or
             tids = {int(p.name) for p in Path(f"/proc/{child.pid}/task").iterdir()}
             child.stdin.write(b"start\n")
             port = int(await child.stdout.readline())
-            retries = await numeric_controls(port, origin) if origin else await controls(port, fifo)
+            connect = partial(asyncio.open_connection, "127.0.0.1", port, **tls_args)
+
+            retries = await numeric_controls(connect, origin) if origin else await controls(connect, fifo)
         host_before = host_pressure()
         async with asyncio.timeout(args.seconds + 15):
-            result = await measure(port, child.pid, args.seconds, args.progress, route, origin)
+            result = await measure(connect, child.pid, args.seconds, args.progress, route, origin)
         async with asyncio.timeout(15):
             if origin:
-                retries += await numeric_controls(port, origin)
-                if await ask(port, "stop") != (200, b"stopping"):
+                retries += await numeric_controls(connect, origin)
+                if await ask(connect, "stop") != (200, b"stopping"):
                     raise RuntimeError("shutdown request failed")
                 rounds = result["timed_fault_rounds"] + 2
                 retries += result["timed_fault_busy_retries"]
@@ -311,10 +322,10 @@ async def run_row(binary, directory, workers, servers, clients, args, origin, or
                         or counts[b"/stall"] != rounds or counts[b"/large"] != rounds or origin.errors):
                     raise RuntimeError(f"origin accounting {counts}, errors {origin.errors}")
             else:
-                retries += await controls(port, fifo)
-                reader, writer, fd = await hold(port, fifo)
+                retries += await controls(connect, fifo)
+                reader, writer, fd = await hold(connect, fifo)
                 try:
-                    if await ask(port, "stop") != (200, b"stopping"):
+                    if await ask(connect, "stop") != (200, b"stopping"):
                         raise RuntimeError("shutdown request failed")
                 finally:
                     release(fd)
@@ -343,7 +354,7 @@ async def run_row(binary, directory, workers, servers, clients, args, origin, or
                     machine=platform.machine(), kernel=platform.release(), cpu_quota=quota(),
                     page_size=os.sysconf("SC_PAGE_SIZE"), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     baseline=baseline, drained=drained, teardown=teardown, stage_requests=int(report[1]),
-                    blocking_mode=route, control_busy_retries=retries,
+                    transport="https" if args.tls else "http", blocking_mode=route, control_busy_retries=retries,
                     **extra, host_before=host_before, host_after=host_pressure(), **result)
     finally:
         if child.returncode is None:
@@ -354,6 +365,7 @@ async def run_row(binary, directory, workers, servers, clients, args, origin, or
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--tls", action="store_true", help="verify TLS on all client-to-actor connections")
     parser.add_argument("--numeric", action="store_true", help="use a controlled numeric HTTP origin")
     parser.add_argument("--workers", type=int, nargs="+", choices=(1, 2, 4))
     parser.add_argument("--seconds", type=int, default=30)

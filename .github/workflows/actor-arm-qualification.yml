@@ -11,6 +11,7 @@ on:
           - existing-matrix
           - fixed-work
           - numeric
+          - mixed-tls
 
 permissions:
   contents: read
@@ -52,6 +53,15 @@ jobs:
         run: |
           target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o "$RUNNER_TEMP/actor-blocking"
           python3 -B tests/fixtures/actor_http/mixed_blocking.py "$RUNNER_TEMP/actor-blocking" --numeric --workers 1 2 4 --seconds 30 >artifacts/numeric.jsonl
+      - name: Compare event HTTP and HTTPS with blocking numeric fetches
+        if: inputs.measurement == 'mixed-tls'
+        timeout-minutes: 15
+        run: |
+          target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o "$RUNNER_TEMP/actor-blocking"
+          driver=tests/fixtures/actor_http/mixed_blocking.py
+          python3 -B "$driver" "$RUNNER_TEMP/actor-blocking" --numeric --workers 1 2 4 --seconds 30 >artifacts/http.jsonl
+          python3 -B "$driver" "$RUNNER_TEMP/actor-blocking" --numeric --tls --workers 1 2 4 --seconds 30 >artifacts/https.jsonl
+          python3 -B "$driver" "$RUNNER_TEMP/actor-blocking" --numeric --tls --workers 4 --seconds 180 >artifacts/https-180.jsonl
       - name: Build optimized qualification programs
         if: inputs.measurement == 'existing-matrix' || inputs.measurement == ''
         run: |
