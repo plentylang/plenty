@@ -1,0 +1,3 @@
+# Linux/glibc: nonblocking kernel thread ID for the connection placement probe.
+@thread_safe
+pub extern def current_tid() -> i32 = "gettid"
