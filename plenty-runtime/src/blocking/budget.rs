@@ -57,26 +57,42 @@ pub(super) fn output<R>(copy: impl FnOnce() -> R) -> R {
 mod tests {
     use super::*;
     use std::alloc::{Layout, alloc_zeroed, dealloc, realloc};
+    use std::hint::black_box;
 
     #[test]
     fn growth_refusal_preserves_data_and_freed_bytes_remain_spent() {
         // Tests call the program's installed allocating path, including any
         // accounting wrapper, so a change that bypasses the route is detected.
+        // black_box keeps optimized builds (CI's opt-level 1) from deleting an
+        // unused allocation and folding its null check to false. Assertions
+        // stay outside `with`: a panic there allocates its message against
+        // the exhausted budget and deadlocks in the OOM hook.
         let layout = Layout::from_size_align(64, 8).unwrap();
-        let ((null_growth, preserved, null_second), refused) = with(100, || unsafe {
-            let allocation = alloc_zeroed(layout);
-            assert!(!allocation.is_null());
-            allocation.write(31);
-            let growth = realloc(allocation, layout, 96);
-            assert!(growth.is_null(), "growth must preserve original allocation");
-            let preserved = allocation.read();
-            dealloc(allocation, layout);
-            let second = alloc_zeroed(layout);
-            (growth.is_null(), preserved, second.is_null())
+        let ((first, growth, preserved, second), refused) = with(100, || unsafe {
+            let first = black_box(alloc_zeroed(layout));
+            if first.is_null() {
+                return (false, false, 0, false);
+            }
+            first.write(31);
+            let growth = black_box(realloc(first, layout, 96));
+            if !growth.is_null() {
+                dealloc(growth, Layout::from_size_align_unchecked(96, 8));
+                return (true, true, 0, false);
+            }
+            let preserved = first.read();
+            dealloc(first, layout);
+            let second = black_box(alloc_zeroed(layout));
+            if !second.is_null() {
+                dealloc(second, layout);
+            }
+            (true, false, preserved, !second.is_null())
         });
-        assert!(null_growth && null_second && refused);
-        assert_eq!(preserved, 31);
-        let (block, refused) = with(64, || unsafe { alloc_zeroed(layout) });
+        assert!(first, "first allocation fits the budget");
+        assert!(!growth, "growth past the budget must be refused");
+        assert_eq!(preserved, 31, "refused growth preserves the original");
+        assert!(!second, "freed bytes remain spent");
+        assert!(refused);
+        let (block, refused) = with(64, || unsafe { black_box(alloc_zeroed(layout)) });
         assert!(!refused && !block.is_null());
         unsafe { dealloc(block, layout) };
     }
