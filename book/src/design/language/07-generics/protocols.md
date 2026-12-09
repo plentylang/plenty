@@ -97,10 +97,12 @@ the same protocol.
 A generic method cannot satisfy a requirement without type parameters, and a
 non-generic method cannot satisfy one with them.
 
-Protocols constrain class and enum arguments, the built-in `bytes`, and an
-explicit [protocol box](boxed-protocols.md) exposing the identical protocol.
-A protocol alone is not a runtime value type. `bytes` has one
-method, `len(self) -> i64`; other built-in types have none to offer. Protocol
+Protocols constrain class and enum arguments, the built-in `bytes`, lists,
+dictionaries, and sets, and an explicit [protocol box](boxed-protocols.md)
+exposing the identical protocol. A protocol alone is not a runtime value type.
+`bytes` has one method, `len(self) -> i64`; the collections' methods are listed
+in [builtin collections](#builtin-collections); other built-in types have none
+to offer. Protocol
 parameters cannot have their own bounds; protocol arguments can be unit but exclude
 references, generators, and closure environments. Fields, inheritance, multiple
 bounds, defaults, and lifecycle requirements are unsupported.
@@ -110,6 +112,55 @@ minimum interface rather than a separately checked abstract body. `IntType`,
 `FloatType`, [`CopyType`](index.md#copytype), [`KeyType`](index.md#keytype),
 and [`ZeroTest`](index.md#zerotest)
 remain separate built-in constraints.
+
+## Builtin collections
+
+A list, dictionary, or set satisfies a protocol when each requirement matches
+one of its methods exactly, as for a class. Each method is offered with the
+fixed signature below for the concrete collection type, so `list[str]` offers
+`append(self: &mut list[str], value: str) -> Result[(), AllocError]`:
+
+| Type | Methods |
+|---|---|
+| All three | `len(self) -> i64`; `clear(self: &mut C) -> ()`; `reserve(self: &mut C, additional: i64) -> Result[(), AllocError]` |
+| `list[T]` | `capacity(self) -> i64`; `append(self: &mut C, value: T)`, `insert(self: &mut C, index: i64, value: T)` and `extend(self: &mut C, other: list[T])`, each `-> Result[(), AllocError]`; `pop(self: &mut C) -> Option[T]` and `pop(self: &mut C, index: i64) -> Option[T]`; `reverse(self: &mut C) -> ()`; `swap(self: &mut C, i: i64, j: i64) -> ()`; `get(self, index: i64) -> Option[T]` when `T` is copyable |
+| `set[T]` | `add(self: &mut C, value: T) -> Result[(), AllocError]`; `insert(self: &mut C, value: T) -> Result[bool, AllocError]`; `discard(self: &mut C, value: &T) -> bool`; `pop(self: &mut C) -> Option[T]`; `update(self: &mut C, other: set[T]) -> Result[(), AllocError]` |
+| `dict[K, V]` | `insert(self: &mut C, key: K, value: V) -> Result[(), AllocError]`; `pop(self: &mut C, key: &K) -> Option[V]`; `update(self: &mut C, other: dict[K, V]) -> Result[(), AllocError]`; `get(self, key: &K) -> Option[V]` and `get(self, key: &K, default: V) -> V` when `V` is copyable |
+
+`C` stands for the collection type. A requirement may match either `pop`
+overload. Observed arguments (`discard`, `pop(key)`, `get(key)`) are offered
+borrowed only. Methods taking callables, reference-returning lookups such as
+`get_ref`, searches needing element equality, sorting, views, and set algebra
+are not offered. Associated types are determined from these signatures, so a
+requirement `append(self: &mut Buffer, value: Item) -> Result[(), Error]` gives
+`Item = T` and `Error = AllocError` for `list[T]`:
+
+```plenty
+protocol Buffer:
+    type Item
+    type Error
+
+    def append(self: &mut Buffer, value: Item) -> Result[(), Error]:
+        pass
+
+    def len(self) -> i64:
+        pass
+
+def fill[B: Buffer](out: &mut B, a: B.Item, b: B.Item) -> Result[i64, B.Error]:
+    out.append(a)?
+    out.append(b)?
+    Ok(out.len())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut words: list[str] = []?
+    print(fill(&mut words, "a", "b")?)?
+    Ok(())
+```
+```output
+2
+```
+
+Collections cannot be [boxed](boxed-protocols.md) as protocol objects.
 
 ## Associated types
 

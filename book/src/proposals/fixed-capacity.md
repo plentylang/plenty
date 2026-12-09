@@ -1,6 +1,8 @@
 # Fixed-capacity collections
 
-**Status: Not implemented.** This page is the design record for collections
+**Status: Builtin protocol conformance (step 1 of the
+[implementation sequence](#implementation-sequence)) is delivered; the
+collections are not implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -247,9 +249,9 @@ mirroring every list method would duplicate the views.
 
 Constraints from the current protocol rules:
 
-- **Builtin types cannot satisfy protocols today.** Only `bytes` can, with its
-  one `len` method. Letting `list`, `dict` and `set` conform through their
-  builtin methods is compiler work and the first step. It also lets
+- **Builtin collections satisfy protocols** through their builtin methods
+  ([delivered](../design/language/07-generics/protocols.md#builtin-collections)),
+  including `len` and `capacity` method forms. This also lets
   user-defined data structures stand in for builtin collections wherever code
   is generic over these protocols.
 - **No generic method requirements.** A protocol with an associated type cannot
@@ -383,9 +385,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
 
 ## Implementation sequence
 
-1. **Builtin protocol conformance.** `list`, `dict` and `set` satisfy protocols
-   through their builtin methods, including associated types determined by
-   those methods.
+1. **Builtin protocol conformance (delivered).** `list`, `dict` and `set`
+   satisfy protocols through their builtin methods, including associated types
+   determined by those methods; see the
+   [reference](../design/language/07-generics/protocols.md#builtin-collections).
 2. **Views over `&mut list[T]`.** Retype the six std functions that do not
    change length.
 3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and

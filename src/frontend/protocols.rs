@@ -303,7 +303,7 @@ pub(super) fn project(
     }
     if builtin.is_none() && owner.is_none() {
         return Err(call.error(format!(
-            "{actual} does not satisfy {}; protocols currently require classes, enums, or `bytes`",
+            "{actual} does not satisfy {}; protocols currently require classes, enums, `bytes`, lists, dictionaries, or sets",
             protocol.name
         )));
     }
@@ -315,7 +315,7 @@ pub(super) fn project(
         let mut deferred = Vec::new();
         for requirement in pending {
             let name = &requirement.name;
-            let found = if let Some(owner) = owner {
+            let found: Vec<&generics::Signature> = if let Some(owner) = owner {
                 let member = if overloaded(methods, owner, name) {
                     let Some(operand) = requirement
                         .inputs
@@ -337,19 +337,46 @@ pub(super) fn project(
                         protocol.name
                     )));
                 }
-                methods.get(&key)
+                methods.get(&key).into_iter().collect()
             } else {
                 builtin
-                    .as_ref()
-                    .and_then(|methods| methods.iter().find(|(n, _)| n == name).map(|(_, sig)| sig))
+                    .iter()
+                    .flatten()
+                    .filter(|(n, _)| n == name)
+                    .map(|(_, sig)| sig)
+                    .collect()
             };
-            let Some(found) = found else {
-                return Err(call.error(format!(
-                    "{actual} does not satisfy {}: missing method `{name}`",
-                    protocol.name
-                )));
+            let mut found = found.into_iter();
+            let Some(first) = found.next() else {
+                return Err(call.error(builtin_missing(actual, &protocol.name, name)));
             };
-            generics::infer_associated(protocol, requirement, found, &mut evidence, aliases, call)?;
+            // An overloaded builtin (`list.pop`) determines associated types
+            // through the first candidate whose shape fits the requirement.
+            let mut attempt = evidence.clone();
+            let mut outcome = generics::infer_associated(
+                protocol,
+                requirement,
+                first,
+                &mut attempt,
+                aliases,
+                call,
+            );
+            for other in found {
+                if outcome.is_ok() {
+                    break;
+                }
+                attempt = evidence.clone();
+                outcome = generics::infer_associated(
+                    protocol,
+                    requirement,
+                    other,
+                    &mut attempt,
+                    aliases,
+                    call,
+                );
+            }
+            outcome?;
+            evidence = attempt;
             for (name, value) in &evidence {
                 scope.insert(name.clone(), value.as_type().cloned());
             }
@@ -530,19 +557,149 @@ pub(super) fn instantiate(
     Ok(concrete)
 }
 
-/// The methods a built-in type brings to protocols, as `(name, signature)`.
-/// `bytes` has `len`, so it satisfies a protocol requiring `len`.
-fn builtin_methods(ty: &Ty) -> Option<Vec<(&'static str, generics::Signature)>> {
-    match ty {
-        Ty::ByteStr => Some(vec![(
-            "len",
-            (
-                vec![Ty::Ref(std::sync::Arc::new(Ty::ByteStr), false)],
-                Some(Ty::I64),
-            ),
-        )]),
+/// The missing-method diagnostic, naming the capability a builtin method
+/// needs when the element type lacks it.
+fn builtin_missing(actual: &Ty, protocol: &str, name: &str) -> String {
+    let element = match actual {
+        Ty::List(element) | Ty::Dict(_, element) => Some(element),
         _ => None,
+    };
+    match element {
+        Some(element) if name == "get" && element.affine() => format!(
+            "{actual} does not satisfy {protocol}: `get` copies the element, and {element} is not copyable; require `pop` or a class method instead"
+        ),
+        _ => format!("{actual} does not satisfy {protocol}: missing method `{name}`"),
     }
+}
+
+/// The methods a built-in type brings to protocols, as `(name, signature)`;
+/// a name may repeat for overloads such as `list.pop`. Each entry is the
+/// fixed signature of a direct call the checker accepts for this concrete
+/// type, so methods taking callables or several argument kinds (`sort_by`,
+/// set algebra over views) are left out, as is `get` when its result would
+/// copy a non-copyable value. Observed arguments (`discard`, `pop(key)`,
+/// `get(key)`) are offered borrowed. See the protocols reference.
+fn builtin_methods(ty: &Ty) -> Option<Vec<(&'static str, generics::Signature)>> {
+    let reading = Ty::Ref(Arc::new(ty.clone()), false);
+    let writing = Ty::Ref(Arc::new(ty.clone()), true);
+    let fallible = |ok: Ty| Some(crate::sum::result(ok, crate::sum::alloc_error()));
+    let borrowed = |t: &Arc<Ty>| Ty::Ref(t.clone(), false);
+    let mut offered = vec![("len", (vec![reading.clone()], Some(Ty::I64)))];
+    let common = |offered: &mut Vec<_>| {
+        offered.extend([
+            ("clear", (vec![writing.clone()], None)),
+            (
+                "reserve",
+                (vec![writing.clone(), Ty::I64], fallible(Ty::Unit)),
+            ),
+        ]);
+    };
+    let update = (
+        "update",
+        (vec![writing.clone(), ty.clone()], fallible(Ty::Unit)),
+    );
+    match ty {
+        Ty::ByteStr => {}
+        Ty::List(element) => {
+            let t = (**element).clone();
+            common(&mut offered);
+            offered.extend([
+                ("capacity", (vec![reading.clone()], Some(Ty::I64))),
+                (
+                    "append",
+                    (vec![writing.clone(), t.clone()], fallible(Ty::Unit)),
+                ),
+                (
+                    "insert",
+                    (
+                        vec![writing.clone(), Ty::I64, t.clone()],
+                        fallible(Ty::Unit),
+                    ),
+                ),
+                (
+                    "extend",
+                    (vec![writing.clone(), ty.clone()], fallible(Ty::Unit)),
+                ),
+                (
+                    "pop",
+                    (vec![writing.clone()], Some(crate::sum::option(t.clone()))),
+                ),
+                (
+                    "pop",
+                    (
+                        vec![writing.clone(), Ty::I64],
+                        Some(crate::sum::option(t.clone())),
+                    ),
+                ),
+                ("reverse", (vec![writing.clone()], None)),
+                ("swap", (vec![writing.clone(), Ty::I64, Ty::I64], None)),
+            ]);
+            if !t.affine() {
+                offered.push((
+                    "get",
+                    (vec![reading.clone(), Ty::I64], Some(crate::sum::option(t))),
+                ));
+            }
+        }
+        Ty::Set(element) => {
+            let t = (**element).clone();
+            common(&mut offered);
+            offered.extend([
+                update,
+                (
+                    "add",
+                    (vec![writing.clone(), t.clone()], fallible(Ty::Unit)),
+                ),
+                (
+                    "insert",
+                    (vec![writing.clone(), t.clone()], fallible(Ty::Bool)),
+                ),
+                (
+                    "discard",
+                    (vec![writing.clone(), borrowed(element)], Some(Ty::Bool)),
+                ),
+                ("pop", (vec![writing.clone()], Some(crate::sum::option(t)))),
+            ]);
+        }
+        Ty::Dict(key, value) => {
+            let v = (**value).clone();
+            common(&mut offered);
+            offered.extend([
+                update,
+                (
+                    "insert",
+                    (
+                        vec![writing.clone(), (**key).clone(), v.clone()],
+                        fallible(Ty::Unit),
+                    ),
+                ),
+                (
+                    "pop",
+                    (
+                        vec![writing.clone(), borrowed(key)],
+                        Some(crate::sum::option(v.clone())),
+                    ),
+                ),
+            ]);
+            if !v.affine() {
+                offered.extend([
+                    (
+                        "get",
+                        (
+                            vec![reading.clone(), borrowed(key)],
+                            Some(crate::sum::option(v.clone())),
+                        ),
+                    ),
+                    (
+                        "get",
+                        (vec![reading.clone(), borrowed(key), v.clone()], Some(v)),
+                    ),
+                ]);
+            }
+        }
+        _ => return None,
+    }
+    Some(offered)
 }
 
 /// A type no program can name, standing for one requirement parameter.
@@ -723,11 +880,13 @@ pub(super) fn check(
     if let Some(builtin) = builtin_methods(actual) {
         for requirement in &protocol.methods {
             let name = &requirement.name;
-            let method = builtin
-                .iter()
-                .find(|(n, _)| n == name)
-                .ok_or_else(|| missing(name))?;
-            if !requirement.type_params.is_empty() || method.1 != signature(requirement, &aliases)?
+            let mut candidates = builtin.iter().filter(|(n, _)| n == name).peekable();
+            if candidates.peek().is_none() {
+                return Err(call.error(builtin_missing(actual, &protocol.name, name)));
+            }
+            let required = signature(requirement, &aliases)?;
+            if !requirement.type_params.is_empty()
+                || !candidates.any(|(_, method)| *method == required)
             {
                 return Err(mismatch(name));
             }
@@ -736,7 +895,7 @@ pub(super) fn check(
     }
     let Some(owner) = classes::method_owner(actual) else {
         return Err(call.error(format!(
-            "{actual} does not satisfy {}; protocols currently require classes, enums, or `bytes`",
+            "{actual} does not satisfy {}; protocols currently require classes, enums, `bytes`, lists, dictionaries, or sets",
             protocol.name
         )));
     };
@@ -1019,7 +1178,16 @@ impl Lower<'_> {
         if !matches!(&source, Ty::Class(_) | Ty::ByteStr)
             && !matches!(&source, Ty::Enum(t) if !t.anonymous())
         {
-            return Err(at.error("Box[P] requires a concrete class, enum, or bytes value; box the concrete owner directly"));
+            // Builtin collection methods are compiled inline per element type,
+            // so there is no method body for a box's dispatch table to call.
+            let reason = if matches!(&source, Ty::List(_) | Ty::Dict(..) | Ty::Set(_)) {
+                "; list, dictionary, and set methods have no boxed form, so wrap the collection in a class"
+            } else {
+                "; box the concrete owner directly"
+            };
+            return Err(at.error(format!(
+                "Box[P] requires a concrete class, enum, or bytes value{reason}"
+            )));
         }
         if let Some(barrier) = source.storage_barrier() {
             return Err(at.error(barrier.message("a protocol box")));

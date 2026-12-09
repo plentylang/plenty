@@ -371,6 +371,8 @@ pub enum CollectionOp {
     ListSortBy(Arc<KeySort>),
     Clear(Ty), // exclusive list/dict/set -> ()
     Len(Ty),
+    /// List -> rows storable without reallocating.
+    ListCapacity(Ty),
     /// Non-owning list observations; the frontend keeps the receiver's loan live.
     ListLenRef(Ty),
     ListScalarGetRef(Ty),
@@ -1148,7 +1150,7 @@ impl CollectionOp {
             ListReverse(t) | Clear(t) => (vec![t.clone()], Ty::Unit),
             ListSort(t) => (vec![t.clone(), Ty::Bool], Ty::Unit),
             ListSwap(t) => (vec![t.clone(), Ty::I64, Ty::I64], Ty::Unit),
-            Len(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
+            Len(t) | ListCapacity(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
             ListLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
                 (vec![Ty::Ref(Arc::new(t.clone()), false)], Ty::I64)
             }
@@ -1544,6 +1546,7 @@ impl CollectionOp {
             Self::ListSort(_) => 127,
             Self::Clear(_) => 58,
             Self::Len(_) => 5,
+            Self::ListCapacity(_) => opcode::LIST_CAPACITY,
             Self::ListLenRef(_)
             | Self::ListScalarGetRef(_)
             | Self::ListScalarGetView(_)

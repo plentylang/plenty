@@ -252,6 +252,7 @@ impl CollectionOp {
             | OrderCompare(_)
             | Clear(_)
             | Len(_)
+            | ListCapacity(_)
             | ListLenRef(_)
             | QueryRef(_)
             | ListScalarGetRef(_)

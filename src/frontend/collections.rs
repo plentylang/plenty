@@ -5281,6 +5281,24 @@ impl Lower<'_> {
             Self::end_reads(loans, ops);
             return Ok(Some(Ty::I64));
         }
+        // The method forms of `len(items)` and the list's capacity, so builtin
+        // collections satisfy protocols requiring them; see
+        // protocols::builtin_methods.
+        if matches!(name, "len" | "capacity")
+            && (matches!(ty, Ty::List(_))
+                || name == "len" && matches!(ty, Ty::Dict(..) | Ty::Set(_)))
+        {
+            if !args.is_empty() {
+                return Err(base.at.error(format!("{name} takes no arguments")));
+            }
+            ops.push(Op::Collection(if name == "len" {
+                CollectionOp::Len(ty)
+            } else {
+                CollectionOp::ListCapacity(ty)
+            }));
+            Self::end_reads(loans, ops);
+            return Ok(Some(Ty::I64));
+        }
         if ty == Ty::ByteStr {
             return Err(base.at.error(format!(
                 "bytes has no `{name}` method; `value.len()` counts its bytes, operations taking a `&[u8]` view read it in place, and `std.bytes.from_bytes(value)?` copies it into a `Bytes` buffer"

@@ -198,6 +198,59 @@ the panel produces an `Alert`, so the destination must accept an `Alert`.
 A destination that accepts `str` would need an explicit formatting adapter
 before it could take part in this delivery.
 
+## Collect into a list or your own class
+
+Built-in lists, dictionaries, and sets satisfy protocols through their own
+methods. A function that records log lines can accept a plain `list[str]` or a
+class that keeps only the latest lines, and each determines the error type
+that `append` can return:
+
+```plenty
+protocol LineSink:
+    type Error
+
+    def append(self: &mut LineSink, line: str) -> Result[(), Error]:
+        pass
+
+    def len(self) -> i64:
+        pass
+
+class RecentLines:
+    lines: list[str]
+    limit: i64
+
+    def append(self: &mut RecentLines, line: str) -> Result[(), AllocError]:
+        if len(self.lines) == self.limit:
+            _ = self.lines.pop(0)
+        self.lines.append(line)
+
+    def len(self) -> i64:
+        len(self.lines)
+
+def record[S: LineSink](sink: &mut S) -> Result[i64, S.Error]:
+    sink.append("boot")?
+    sink.append("ready")?
+    sink.append("serving")?
+    Ok(sink.len())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut everything: list[str] = []?
+    mut recent = RecentLines([]?, 2)
+    print(record(&mut everything)?, record(&mut recent)?)?
+    print(recent.lines)?
+    Ok(())
+```
+```output
+3 2
+["ready", "serving"]
+```
+
+For `list[str]`, `S.Error` is `AllocError`, read from the list's own
+`append`. The
+[builtin collections reference](../../design/language/07-generics/protocols.md#builtin-collections)
+lists the methods each collection offers. Collections cannot be stored in a
+[protocol box](boxed-protocols.md); wrap one in a class first.
+
 Use a [parameterized protocol](generic-protocols.md) when the API should
 express a type as a separate input to the bound. Use an associated type
 when the selected implementation already determines it. See the

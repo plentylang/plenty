@@ -319,6 +319,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | OrderCompare(_)
         | Clear(_)
         | Len(_)
+        | ListCapacity(_)
         | ListLenRef(_)
         | QueryRef(_)
         | ListScalarGetRef(_)
