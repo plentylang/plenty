@@ -32,7 +32,8 @@ nothing. It allocates no storage and retains capacity.
 member and moves it to the caller, or returns `Nothing` for an empty set.
 Unlike Python, an empty set is not an error. The member's owner is
 transferred, so no cleanup runs until the caller drops it. It allocates no
-storage, retains capacity, and has expected constant cost. Use
+storage, retains capacity, and has expected constant cost apart from hashing
+the member. Use
 `while Some(member) = values.pop():` to drain a set.
 
 `set.update(other) -> Result[(), AllocError]` consumes one same-typed owned set

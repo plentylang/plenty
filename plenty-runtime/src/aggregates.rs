@@ -1786,18 +1786,23 @@ impl Collection {
     }
 
     /// `set.pop()`: unlink the most recently inserted member and transfer its
-    /// owner to the caller, like `remove` without the release. Taking the
-    /// newest row makes the freed slot the next one `try_add` reuses.
+    /// owner to the caller, like `remove` without the release. The newest row
+    /// is found in O(1), and re-adding the member restores its slot and order.
     unsafe fn pop_member(&mut self) -> Option<u128> {
         unsafe {
             let index = self.entries.indices().next_back()?;
             if self.entries.bits().is_some() {
                 return Some(self.entries.remove(index).key);
             }
-            let hole = self.bucket(self.entries.get(index).key);
+            let key_ty = (*self.ty).key();
+            // Probe by row identity: the row is known, so no key comparison.
+            let hole = self
+                .table
+                .probe(hash(self.entries.get(index).key, key_ty), |slot| {
+                    slot == index
+                });
             debug_assert_eq!(self.table.entry(hole), Some(index));
             let entry = self.entries.remove(index);
-            let key_ty = (*self.ty).key();
             let entries = &self.entries;
             self.table
                 .remove(hole, |slot| hash(entries.get(slot).key, key_ty));

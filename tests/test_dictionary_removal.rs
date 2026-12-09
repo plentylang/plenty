@@ -165,11 +165,11 @@ print(values).unwrap()
 )]
 #[case(
     "print({1: 2}.unwrap().pop(1)).unwrap()",
-    "pop requires a mutable list or dictionary"
+    "pop requires a mutable list, dictionary, or set"
 )]
 #[case(
     "mut data = {1}.unwrap()\nprint(data.pop(0)).unwrap()",
-    "pop requires a mutable list or dictionary"
+    "set pop takes no arguments"
 )]
 #[case(
     "mut data = {1: [2].unwrap()}.unwrap()\nloan = &data\nremoved = data.pop(1)\nprint(loan).unwrap()",

@@ -271,6 +271,26 @@ def main() -> Result[(), OverflowError[i64]]:
     );
 }
 
+#[test]
+fn pop_transfers_tuple_and_record_members_before_slot_reuse() {
+    native(
+        r#"
+class Point:
+    x: i64
+    y: i64
+mut pairs = {(1, "one"), (2, "two")}.unwrap()
+first = pairs.pop().unwrap()
+pairs.add((3, "three")).unwrap()
+print(first, len(pairs), first in pairs).unwrap()
+mut points = {Point(1, 2), Point(3, 4)}.unwrap()
+taken = points.pop().unwrap()
+points.add(Point(5, 6)).unwrap()
+print(taken.x, taken.y, len(points), Point(5, 6) in points).unwrap()
+"#,
+        "(2, \"two\") 2 False\n3 4 2 True",
+    );
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn pop_and_reinsertion_use_no_allocation() {
