@@ -1,0 +1,435 @@
+# Fixed-capacity collections
+
+**Status: Not implemented.** This page is the design record for collections
+with a hard capacity limit that programs can use for backpressure. It builds on
+[slice views](../design/language/04-expressions/slices.md#slice-views),
+[value generic parameters](../design/language/07-generics/values.md),
+[protocol associated types](../design/language/07-generics/protocols.md#associated-types)
+and [custom allocator providers](../design/stdlib/alloc.md#custom-providers).
+[B13](../backlog.md) owns the collections and allocators, building on
+[B83](../backlog.md) for inline storage; [B29](../backlog.md)
+owns protocol conformance for builtin collections. The investigation used local
+`main` at `ec711910` on 2026-12-09.
+
+## Problem
+
+Plenty makes allocation fallible, but `AllocError` reports that the system or a
+selected allocator refused memory. A program that wants a deliberate limit,
+such as "at most 64 pending requests", has no collection that enforces it. It
+writes the check by hand, and any code given `&mut` access to the list can grow
+it past the limit.
+
+A hard limit is useful when its failure is expected and handled locally: the
+caller rejects, delays or sheds work. That needs:
+
+- a collection whose capacity is fixed, so no code can exceed it;
+- no allocation while the collection is filled, used or cleared;
+- an error that names the limit, distinct from allocation failure, and returns
+  the rejected value so the caller can retry or report it;
+- the same behavior as today's collections in every other respect, including
+  cheap moves;
+- a way to pass it to existing code without copying;
+- for code that must not allocate at all, not even at construction, the
+  same collections with storage inside the value.
+
+## Decisions
+
+1. **Fixed collections: `FixedList[T]`, `FixedDict[K, V]`, `FixedSet[T]` and
+   `FixedBytes`.** Each takes one block of storage at construction and never
+   allocates afterwards. Moves cost the same as for `list`.
+2. **Static collections: `StaticList[T, N]`, `StaticDict[K, V, N]`,
+   `StaticSet[T, N]` and `StaticBytes[N]`.** The capacity is part of the type
+   and the storage is inside the value, so they never allocate. Moving one
+   copies its storage, as moving an `array[T, N]` does.
+3. **Both families share operations, errors and protocols.** A full
+   collection returns `CapacityError[T]` carrying the rejected
+   value,** never `AllocError`.
+4. **Fixed collection storage comes from any `std.alloc` allocator,** including a pool
+   reserved at startup, so a program can avoid the system allocator entirely
+   after initialization.
+5. **Code that reads or rewrites elements takes views** (`&[T]`, `&mut [T]`),
+   which every kind of list provides.
+6. **Code that grows a collection is generic over a protocol** with an
+   associated error type. Builtin `list`, `dict` and `set` must be able to
+   satisfy protocols; that work is a prerequisite.
+7. **No automatic conversion between types.** A function accepts a fixed or
+   static collection only through views or a protocol bound.
+
+## The fixed collections
+
+```text
+def admit(queue: &mut FixedList[Request], request: Request) -> Result[(), Busy]:
+    match queue.append(request):
+        case Ok(()):
+            Ok(())
+        case Err(CapacityError.Full(request)):
+            reject(request)
+            Err(Busy())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut queue = FixedList[Request].with_capacity(64)?
+    ...
+```
+
+### Storage and moves
+
+A fixed collection is represented like its ordinary counterpart: the value
+points to storage elsewhere, so moving, returning, storing it in an object or
+sending it to a thread costs the same as for a `list`. The difference is that
+the storage block is sized once, for exactly the requested capacity, and is
+never replaced.
+
+| Constructor | Storage |
+| --- | --- |
+| `FixedList[T].with_capacity(n)` | System allocator |
+| `out.fixed_list[T](n)` | The `std.alloc` allocator `out`, retained for release |
+
+Both return `Result[FixedList[T], AllocError]`. Construction is the only step
+that can fail for lack of memory. Zero is a valid capacity and always full; a
+negative or unrepresentable capacity returns `CapacityOverflow`. The other
+types follow the same pattern (`with_capacity`, `fixed_dict`, `fixed_set`,
+`fixed_bytes`).
+
+Elements may still allocate when they are built. A `FixedList[str]` allocates
+nothing itself, but building each string may.
+
+### Operations
+
+Every operation of the ordinary type keeps its meaning, with these changes:
+
+| Operation | Ordinary type | Fixed type |
+| --- | --- | --- |
+| List `append(value)`, `insert(index, value)` | `Result[(), AllocError]`; the value is dropped on failure | `Result[(), CapacityError[T]]`; the value is returned |
+| Set `add(value)` | `Result[(), AllocError]` | `Result[(), CapacityError[T]]` |
+| Set `insert(value)` | `Result[bool, AllocError]` | `Result[bool, CapacityError[T]]` |
+| Dictionary `insert(key, value)` | `Result[(), AllocError]` | `Result[(), CapacityError[(K, V)]]`; replacing an existing key never fails |
+| `FixedBytes` `push`, `extend`, `resize` | `Result[(), AllocError]` | A capacity error, without allocation |
+| `reserve(additional)` | May allocate | Succeeds if the room already exists; otherwise a payload-free capacity error |
+| `capacity()` | At least the requested room | Exactly the constructed capacity |
+| `remaining()`, `is_full()` | Not present | `capacity() - len()` and `len() == capacity()` |
+| `copy(x)` | Allocates a new collection | Allocates a new fixed collection of the same capacity |
+
+`CapacityError[T]` follows the
+[convention for returning moved inputs](../design/stdlib/conventions.md#returning-moved-inputs),
+as `SendError[T]` does for channels: its `Full(value)` variant owns the
+rejected value. A fixed collection never allocates after construction, so no
+growth method can fail for any other reason, and its error type says so.
+
+List `extend(other)` keeps its all-or-nothing contract: it checks room for the
+whole source before moving anything, and on failure returns the source list in
+the error.
+
+`clear`, `pop`, `remove` and `truncate` never allocate or release storage.
+
+### Dictionaries and sets
+
+The hash table is sized at construction for `n` entries at the implementation's
+load factor. Removing an entry frees its slot for reuse. Any cleanup of removed
+entries happens in place, without allocating. A set over a small closed domain
+may use the existing bitset representation, whose capacity is the whole domain.
+
+## The static collections
+
+```text
+class Parser:
+    pending: StaticList[Token, 16]
+
+def push(parser: &mut Parser, token: Token) -> Result[(), CapacityError[Token]]:
+    parser.pending.append(token)
+
+def main() -> ():
+    mut seen = StaticSet[u16, 32]()
+    ...
+```
+
+| Type | Storage |
+| --- | --- |
+| `StaticList[T, const N: i64]` | `N` element slots and a length |
+| `StaticSet[T, const N: i64]` | A hash table sized for `N` entries |
+| `StaticDict[K, V, const N: i64]` | A hash table sized for `N` entries |
+| `StaticBytes[const N: i64]` | `N` bytes and a length |
+
+Construction is infallible: `StaticList[Token, 16]()` returns an empty list,
+not a `Result`. The storage is part of the value, wherever the value lives: in
+a local, a field, an element of another collection or a heap object. A static
+collection embedded in a fixed or ordinary collection's element type
+therefore uses that collection's storage.
+
+### Moves copy the storage
+
+A static collection behaves like `array[T, N]`, not like `list`. Moving,
+returning or passing it by value copies the whole storage, including unused
+slots; borrowing it copies nothing. This is the expected cost of storage inside
+the value, and the reference and lesson state it. A large static collection
+should be passed by reference or placed inside a heap object.
+
+The array limits apply: the 65,536-byte inline-payload limit and the
+frame-size diagnostic (issue #441) bound how large `N` can
+be. Larger collections use the fixed family.
+
+### Operations
+
+Every operation, error and protocol conformance listed for the fixed
+collections applies unchanged, except:
+
+- construction cannot fail;
+- `capacity()` is `N`, also available as a compile-time value of the type;
+- `copy(x)` returns another static collection and never allocates, unless the
+  elements' own copies do.
+
+### Implementation
+
+`array[T, N]` is always fully initialized, so it cannot hold the unused tail of
+a list or the empty slots of a hash table. The static collections need a
+private compiler-provided store of `N` possibly uninitialized slots, with drop
+glue that visits only live elements. They are written in Plenty over that
+store, sharing the hash-table code with the fixed and ordinary dictionaries
+where possible.
+
+## Choosing a collection
+
+| Need | Use |
+| --- | --- |
+| Growth limited only by memory | `list`, `dict`, `set`, `Bytes` |
+| A capacity chosen at run time, cheap moves, no allocation after construction | `FixedList` and the other fixed collections |
+| A capacity known at compile time, no allocation at all, small enough to copy | `StaticList` and the other static collections |
+
+## Names
+
+"Fixed" says the capacity cannot change after construction. "Static" says the
+storage is reserved by the type itself, as in Boost's `static_vector`.
+"Bounded" is not used: it already names the
+[`Bounded` integer type](../completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers),
+and every collection here is bounded.
+
+## Passing fixed and static collections to other code
+
+### Views for reading and rewriting
+
+Most code that receives a collection only reads it or changes elements in
+place. Slice views already serve every source that can provide them: a `list`,
+a `Bytes` buffer, a `bytes` literal. Fixed and static lists and byte buffers
+add rows to the [view origin table](../design/language/04-expressions/slices.md),
+giving `&[T]` and `&mut [T]` over its held elements.
+
+Functions should take views rather than `&list[T]` or `&mut list[T]` unless
+they change the length. Of the seven public std functions that take
+`&mut list[T]`, six never change its length: the `std.simd` `store` methods and
+`Rng.shuffle`. They should take `&mut [T]`.
+
+### Protocols for growing
+
+A function that appends to a caller's collection is generic over a protocol.
+The protocol names an associated error type, so each collection keeps its own:
+
+```text
+protocol ListProtocol[T]:
+    type Error
+
+    def append(self: &mut Self, value: T) -> Result[(), Error]:
+        pass
+    def len(self) -> i64:
+        pass
+    def capacity(self) -> i64:
+        pass
+
+def read_into[L: ListProtocol[Row]](source: &mut Source, out: &mut L) -> Result[(), ReadError[L.Error]]:
+    ...
+```
+
+`list[T]` satisfies it with `Error = AllocError`; `FixedList[T]` and
+`StaticList[T, N]` with `Error = CapacityError[T]`. A caller passing an ordinary list never sees a
+capacity error. Bounds resolve at compile time, so there is no runtime
+dispatch. `SetProtocol[T]` and `DictProtocol[K, V]` follow the same pattern.
+
+The protocols carry only operations that views cannot provide. A protocol
+mirroring every list method would duplicate the views.
+
+Constraints from the current protocol rules:
+
+- **Builtin types cannot satisfy protocols today.** Only `bytes` can, with its
+  one `len` method. Letting `list`, `dict` and `set` conform through their
+  builtin methods is compiler work and the first step. It also lets
+  user-defined data structures stand in for builtin collections wherever code
+  is generic over these protocols.
+- **No generic method requirements.** A protocol with an associated type cannot
+  declare one, so a protocol `extend` takes a concrete argument, such as an
+  owned list of the same element type or a `&[T]` view of copyable elements.
+- **No anonymous sums with `L.Error`.** Combining the collection's error with a
+  function's own errors uses a generic error enum with a variant holding
+  `L.Error`, as the [conventions](../design/stdlib/conventions.md#allocation-failure)
+  already prefer over unions.
+- **No protocol boxes.** Protocols with associated types cannot be boxed; these
+  are static bounds only.
+
+### No automatic conversion
+
+A function written against `list[T]` accepts only `list[T]`, and one written
+against `StaticList[T, 16]` accepts no other capacity. Each function
+opts in by taking a view or a protocol bound. `@coerce` is not a route:
+it is intended to give a better name and a few methods to a value such as an
+`i64`, not to be a second polymorphism mechanism. Its rules also exclude
+mutable-reference parameters, and passing by value would move the inner
+collection out of the type that enforces the limit.
+
+### Destination-filling readers
+
+`Reader.collect_into(&mut out)` in `std.db.sqlite` is the only public std
+function that grows a caller's `list`. It exists for selected storage:
+
+- it reuses a list the caller already owns, as recommended by
+  [choosing storage for library results](result-storage.md);
+- growth uses the destination list's retained allocator;
+- for simple `@serial` rows it reserves the next slot and decodes fields
+  directly into it, with new text and byte fields using the destination's
+  storage policy.
+
+Making it generic over `ListProtocol` would need more than `append`: reserving a
+slot, writing fields in place, publishing the row, and reaching the
+destination's allocator. That would widen the protocol for one function.
+Alternatives are to keep it list-only, with fixed-list users looping over
+`next()` and appending; or to remove it in favor of `next()` loops and
+`Allocator.list(generator)`, measuring what in-slot decoding saves first. This
+proposal does not decide; see the open questions.
+
+### Byte buffers
+
+`Bytes` interop is a larger question. 88 public std functions take
+`&mut Bytes`. Most follow the conventional output-range form,
+`buffer: &mut Bytes, start: i64, stop: i64`, and fill part of the buffer
+without changing its length. A `&mut [u8]` view carries its own range, so if
+the convention moved to views, those functions would accept `FixedBytes`
+unchanged. A few grow the buffer (`read_all`, `read_to_end`, WebSocket
+`receive`, SQLite `blob_append`) and would need a bytes growth protocol, which
+`FixedBytes` and `StaticBytes` would both satisfy.
+Changing the output-range convention needs its own review.
+
+## Where fixed storage comes from
+
+Any `std.alloc` allocator can supply a fixed collection's block. Two policies make the limits
+stronger.
+
+### A pool reserved at startup
+
+A provider that reserves one region at startup and hands out fixed-size slots
+or bump-allocated blocks makes construction a few instructions with no system
+allocator call. It can fail only when the region is exhausted. A program can
+construct every fixed collection from such a pool and never reach the system
+allocator after initialization.
+
+This also answers whether the storage could live "on a different part of the
+stack". Stack memory needs no bookkeeping because it is freed in order when
+frames return. A collection that outlives its frame breaks that order, so the
+region must track free space to reuse it, which makes it a pool. The
+[experimental arena](../design/stdlib/experimental-alloc.md) is the bump form,
+without reuse and thread-confined.
+
+### A byte budget
+
+A byte cap on one collection's storage does not bound memory: a list of
+strings or class instances owns separate allocations for its elements. The
+useful byte limit is an allocator:
+
+```text
+import std.alloc as alloc
+
+def handle(server: &alloc.Allocator, request: Request) -> Result[Response, HandlerError]:
+    budget = alloc.budget(server, 1_048_576)?
+    mut rows = budget.list_with_capacity[Row](16)?
+    ...
+```
+
+`budget(parent, max_bytes)` registers a custom provider written in Plenty. It
+forwards each request to `parent`, counts the extent it grants, refuses a
+request that would exceed `max_bytes`, and restores the count when a block is
+released. Refusal is `AllocError.OutOfMemory` without fallback; here
+`AllocError` is accurate, because an allocator refused memory.
+
+- **Shared and nested.** `share()` hands the same budget to several collections.
+  A budget whose parent is another budget gives hierarchical limits, such as
+  one per server and one per request.
+- **It counts backing storage, not payload.** Providers receive full backing
+  requests, including private metadata and alignment padding.
+- **Only routed storage counts.** There is no ambient allocator. An element
+  built with an ordinary constructor uses system storage even when its list
+  uses the budget. B13's remaining routing work widens what can be selected.
+- **Registration allocates** twice through the bootstrap handle, so
+  constructing a budget is fallible.
+- **Callbacks are serialized.** A budget shared by workers is a point of
+  contention; per-worker budgets with a shared parent avoid it.
+
+## Rejected alternatives
+
+| Alternative | Reason |
+| --- | --- |
+| A capacity lock on an ordinary `list[T]`, e.g. `with_capacity_locked(n)` | The lock is hidden per-value state: a function receiving `list[T]` cannot know whether growth may fail by policy, and every `list` growth method would need a capacity error variant that most lists never produce. |
+| Reporting a full collection as `AllocError` | Callers cannot tell a policy limit from memory exhaustion, and a failed `append` drops its argument. |
+| A new `AllocError` variant | Breaks every exhaustive `match` on `AllocError` and still drops the item. |
+| Static collections only | Moving copies all `N` slots, the capacity must be known at compile time, and the inline-payload limit caps the size. |
+| Fixed collections only | Code that must not allocate even at construction, or wants the storage inside a larger value, has no option. |
+| Storage in the creating stack frame | Moves are cheap, but the collection cannot be returned, stored in a longer-lived object or sent to a thread. |
+| A stack region outside the frame | Becomes a pool allocator once collections can be freed in any order; the startup pool covers it. |
+| Escape analysis placing non-escaping storage in the frame | Same behavior, but allocation accounting and budgets would depend on what the compiler proved. |
+| `stack=True` / `stack=False` | Inline storage follows its owner, which the static types express; runtime-sized stack storage cannot fail safely. |
+| Per-collection byte caps (`with_allocation_locked`) | Do not count elements' own allocations; the budget allocator bounds all selected storage and can be shared. |
+| `@coerce` wrappers around builtin collections | `@coerce` is deliberately narrow; it excludes `&mut` parameters, and by-value coercion moves the collection out of the type that enforces the limit. |
+| One protocol mirroring every list method | Views already cover reading and rewriting elements. |
+
+## Later work
+
+- A query for a budget's remaining bytes, so a caller can tell budget
+  exhaustion from parent refusal. A registered provider's state is not
+  reachable through `Allocator` today.
+
+## Implementation sequence
+
+1. **Builtin protocol conformance.** `list`, `dict` and `set` satisfy protocols
+   through their builtin methods, including associated types determined by
+   those methods.
+2. **Views over `&mut list[T]`.** Retype the six std functions that do not
+   change length.
+3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and
+   `FixedBytes`. Write them in Plenty over selected storage where possible.
+   Reference pages, a lesson in the collections chapter, and a cheat sheet
+   entry.
+4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
+   `StaticDict` and `StaticBytes`, reusing the fixed collections'
+   implementations over the inline store.
+5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
+   showing one generic function used with all three kinds.
+6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
+   the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
+
+### Acceptance checks
+
+- After construction, filling, reading, iterating, clearing and refilling a
+  fixed collection performs no allocation besides the elements' own, checked by
+  the allocation-accounting tests.
+- A growth method on a full collection returns the original value unchanged,
+  including an affine value with a destructor, whose destructor runs exactly
+  once.
+- Moving a fixed collection costs the same as moving its ordinary counterpart.
+- A static collection performs no allocation at all, including construction,
+  drops exactly its live elements, and borrowing it copies nothing.
+- A fixed dictionary or set with repeated insert/remove cycles at capacity never
+  allocates and keeps its lookup cost bounded.
+- One generic function over `ListProtocol` compiles for `list[T]`,
+  `FixedList[T]` and `StaticList[T, N]`, and its error type for an ordinary
+  list contains no capacity error.
+- A budget refuses a request that would exceed its limit, restores space on
+  release, and never asks its parent after refusal; nested budgets enforce the
+  tighter limit.
+- Generated `append` within capacity, for both families, matches
+  `list.append` within capacity in instruction count, per the [emitted-code procedure](../development/emitted-code.md).
+
+## Open questions
+
+- **Protocol names.** `ListProtocol`, `SetProtocol` and `DictProtocol` are
+  working names; check them against the
+  [std naming conventions](../design/stdlib/conventions.md#naming).
+- **`collect_into`.** Keep it list-only, make it generic, or remove it in favor
+  of `next()` loops and `Allocator.list`?
+- **Byte output ranges.** Should the `&mut Bytes, start, stop` convention move
+  to `&mut [u8]` views?
+- **Fixed dictionary layout.** Load factor and removal policy for a table that
+  can never grow or rehash into new storage.

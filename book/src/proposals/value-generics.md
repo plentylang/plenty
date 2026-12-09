@@ -261,7 +261,9 @@ parameters need; its complete API needs its own review.
 | Equality, printing | Structural, as for tuples |
 | Size | Element size times `N`; large frames are bounded by the existing frame-size diagnostic (issue #441) |
 
-`BoundedList[T, N]` and a `std.simd` rewrite are library code over this type.
+A `std.simd` rewrite is library code over this type. `BoundedList[T, N]`,
+now [`StaticList[T, N]`](fixed-capacity.md#the-static-collections), needs
+uninitialized slots that this type cannot hold.
 
 ### Array literals
 

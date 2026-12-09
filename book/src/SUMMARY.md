@@ -744,6 +744,7 @@
         - [Explicit allocator experiments](proposals/allocator-experiments.md)
         - [Choosing storage for library results](proposals/result-storage.md)
         - [Package-declared allocators](proposals/package-allocators.md)
+        - [Fixed-capacity collections](proposals/fixed-capacity.md)
     - [Portable SIMD without everyday bookkeeping](proposals/std-simd.md)
         - [A small portable API](proposals/std-simd/api.md)
         - [Initial explicit SIMD implementation](proposals/std-simd/implementation.md)
