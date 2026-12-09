@@ -593,6 +593,52 @@ impl Lower<'_> {
         viewable.then(lend).flatten()
     }
 
+    /// A call result of type `&list[T]`, `&Bytes` or `&bytes` (or the `&mut`
+    /// forms for an exclusive view) held in a hidden reference binding that
+    /// keeps the call's loan, so [`Self::owner_view`] converts it like any
+    /// reference binding: `f(pick(&b))` views what `pick` returns, as it did
+    /// when `f` took `&list[T]`. The binding names no new owner, so nothing is
+    /// copied or dropped. `None` leaves `arg` as written.
+    fn held_reference(
+        &mut self,
+        arg: &Expr,
+        mutable: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
+        if !held_kind(&ungroup(arg).kind) {
+            return Ok(None);
+        }
+        let Some(Ty::Ref(owner, exclusive)) = self.expression_type_hint(arg) else {
+            return Ok(None);
+        };
+        let owner = classes::unbox(Ty::clone(&owner));
+        let viewable = matches!(owner, Ty::List(_) | Ty::ByteStr)
+            || byte_buffers::byte_buffer(&owner).is_some();
+        if !viewable || (mutable && !exclusive) {
+            return Ok(None);
+        }
+        let ty = self
+            .expr(arg, ops)?
+            .ok_or_else(|| arg.at.error("expected a value, got ()"))?;
+        let loan = self.reference_origin(arg, ops)?;
+        let slot = self.slot(ty.clone(), &arg.at)?;
+        ops.push(Op::StoreLocal(slot));
+        self.bind_reference(slot, loan, false, ops);
+        let name = format!("$held{slot}");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+            },
+        );
+        Ok(Some(Expr {
+            at: arg.at.clone(),
+            kind: Expression::Name(name),
+        }))
+    }
+
     /// Whether `arg` is a `str` value written without `&`, which a byte
     /// view does not lend implicitly: text reaches bytes through `as_bytes()`.
     fn bare_text(&self, arg: &Expr) -> bool {
@@ -654,6 +700,12 @@ impl Lower<'_> {
         }
         let lent = self.implicit_whole_view(arg, mutable, text);
         let arg = lent.as_ref().unwrap_or(arg);
+        let held = if text {
+            None
+        } else {
+            self.held_reference(arg, mutable, ops)?
+        };
+        let arg = held.as_ref().unwrap_or(arg);
         let held = if mutable {
             None
         } else {

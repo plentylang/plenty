@@ -101,7 +101,7 @@ def main() -> Result[(), AllocError | IoError]:
 b"nleytp"
 ```
 
-A rejected request (`EmptyRange` or a failed allocation) does not advance the generator. Lists of fewer than two elements and empty `fill`
+A rejected request (`EmptyRange` or a failed allocation) does not advance the generator. Views of fewer than two elements and empty `fill`
 ranges also consume no steps.
 
 ## Algorithm and stability

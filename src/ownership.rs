@@ -503,6 +503,8 @@ impl Error {
                 "conflicting borrow: cannot {action} {place}{} while {} is {}borrowed",
                 through
                     .as_ref()
+                    // A compiler-held binding has no name the user wrote.
+                    .filter(|name| !name.starts_with('$'))
                     .map(|name| format!(" (through `{name}`)"))
                     .unwrap_or_default(),
                 match borrowed {

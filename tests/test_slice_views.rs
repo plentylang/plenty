@@ -1173,6 +1173,68 @@ fn bare_view_arguments_follow_explicit_borrow_rules(#[case] body: &str, #[case] 
     assert!(error.contains(expected), "{body}\n{error}");
 }
 
+/// A call returning `&list[T]` or `&mut list[T]` converts to the whole view,
+/// as it was accepted where the parameter took the list reference. The
+/// returned reference keeps its loan, so conflicts are still reported.
+#[test]
+fn reference_call_results_convert_to_views() {
+    support::assert_stdout(
+        r#"
+import std.random
+import std.simd as simd
+
+class Bag:
+    values: list[f64]
+    ints: list[i64]
+
+def pick(bag: &Bag) -> &list[f64]:
+    &bag.values
+
+def pick_mut(bag: &mut Bag) -> &mut list[f64]:
+    &mut bag.values
+
+def ints(bag: &mut Bag) -> &mut list[i64]:
+    &mut bag.ints
+
+def width(xs: &[f64]) -> i64:
+    len(xs)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut bag = Bag([1.0, 2.0, 3.0]?, [1, 2]?)
+    print(width(pick(&bag)))?
+    v = simd.load_f64x2(pick(&bag), 1).unwrap()
+    print(v.store(pick_mut(&mut bag), 0), bag.values)?
+    mut rng = std.random.seeded(1u64)
+    rng.shuffle(ints(&mut bag))
+    print(len(bag.ints))?
+    Ok(())
+"#,
+        "3\nTrue [2.0, 3.0, 3.0]\n2\n",
+    );
+}
+
+#[rstest]
+#[case(
+    "both(pick(&bag), pick_mut(&mut bag))",
+    "conflicting borrow: cannot modify or exclusively borrow `bag.values[:]` while"
+)]
+#[case(
+    "shuffle(pick(&bag))",
+    "this parameter takes a slice view: pass `&mut xs` for a whole list"
+)]
+fn reference_call_results_keep_their_permissions(#[case] call: &str, #[case] expected: &str) {
+    let source = format!(
+        "class Bag:\n    values: list[f64]\n\
+         def pick(bag: &Bag) -> &list[f64]:\n    &bag.values\n\
+         def pick_mut(bag: &mut Bag) -> &mut list[f64]:\n    &mut bag.values\n\
+         def both(a: &[f64], b: &mut [f64]) -> ():\n    pass\n\
+         def shuffle(a: &mut [f64]) -> ():\n    pass\n\
+         def main() -> ():\n    mut bag = Bag([1.0].unwrap())\n    {call}\n"
+    );
+    let error = support::check_file_error(&source);
+    assert!(error.contains(expected), "{source}\n{error}");
+}
+
 /// `*r` names the owner a reference refers to, so it is lent like the owner
 /// at a shared view parameter, as at a `&list[T]` parameter.
 #[test]
