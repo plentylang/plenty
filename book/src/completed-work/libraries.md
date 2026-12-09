@@ -989,6 +989,8 @@ The [multicore HTTP resource-pressure matrix](../design/stdlib/actor-http-resour
 
 In [two-hour whole-request runs](../design/stdlib/actor-http-resource-pressure.md#two-hour-whole-request-pressure), independent HTTP and verified HTTPS clients reconciled 204,324,355 responses across two concurrent x86-64 servers. Each actor-local allocation refusal returned 503 and its connection recovered. Both servers drained to their original descriptor and thread counts.
 
+The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) records elapsed time, connection placement and Linux scheduling time for each actor worker across identical request counts.
+
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 
 The [mixed numeric HTTP GET qualification](../design/stdlib/actor-http-resource-pressure.md#numeric-http-get-under-mixed-traffic) uses a controlled upstream alongside five healthy HTTP clients. The driver verifies typed upstream timeouts, worker-budget refusal, successful reuse of the same pool, client and actor-delivery latency, and complete resource drain on x86-64 GNU/Linux.

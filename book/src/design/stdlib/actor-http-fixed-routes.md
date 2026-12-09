@@ -1,0 +1,151 @@
+# Fixed-route HTTPS scaling
+
+The [mixed TLS pressure test](actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream)
+checks recovery with a fixed number of clients. Faster routes can contribute
+more or fewer requests as worker count changes. This Linux diagnostic gives
+each client an exact quota and measures the time to finish all of them.
+
+## Workload and accounting
+
+Each mixed row completes 48,000 fast responses, 24,000 checked 100,000-step
+CPU responses and 5,000 verified numeric HTTP fetches. All incoming
+requests use verified HTTPS. Four independent Python processes drive
+persistent connections. The controller runs the plain HTTP loopback origin
+on the client CPU mask. The single fetch connection admits one upstream
+request at a time to the one-worker blocking pool.
+
+With eight or sixteen mixed connections, each connection cycles through
+fast, CPU, fast. A separate control retains the original assignment of
+four CPU-only connections and one fast-only connection, alongside the fetch
+connection. Another control uses sixteen mixed connections and omits the
+5,000 upstream fetches. Compare worker counts within a workload.
+
+Before the start signal, every connection performs a TLS handshake and asks
+its actor for the Linux thread ID via a fixture-only call to glibc
+`gettid()`. The controller reads all server threads' `/proc/PID/task/TID/schedstat`
+before releasing the clients and after their final replies. Clients hold
+connections open until that second snapshot. Thread IDs associate placement
+and request completion times with a specific worker. Timings exclude TLS
+handshakes, probe requests, connection close and stage shutdown. Every row
+checks the response payloads, stage and origin counts, zero actor memory
+counters and return to the baseline descriptor and thread counts.
+
+Linux reports time executing and time runnable on the kernel run queue.
+Subtracting both from wall time estimates time off the run queue. This
+residual includes socket and synchronization waits and time after a home's
+last connection has finished. The snapshot and client barrier boundaries
+introduce a small timing error. The counters cover an actor worker's entire
+thread, including runtime and kernel work. They do not sample call stacks.
+
+## x86-64 results
+
+On a Ryzen 7 7840HS running Linux 7.3.8, the server used one logical CPU
+per physical core from 0, 2, 4 and 6. The four client processes and the
+origin shared cores 8, 10, 12 and 14. The optimizing Plenty 0.9.13 compiler
+built one binary for all rows. The [raw observations](../../assets/actor-fixed-routes.jsonl)
+include the executable hash, affinity masks, scheduling counters per TID,
+home and completion time per connection, resource counts and host load.
+
+Each cell is the median of three fresh servers. The speedup divides the
+one-worker median by the four-worker median within the same row.
+
+| Layout | 1 worker (s) | 2 workers (s) | 4 workers (s) | Four-worker speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Dedicated routes (6 connections) | 15.084 | 7.979 | 5.380 | 2.80× |
+| 8 mixed + 1 fetch | 15.736 | 7.799 | 4.404 | 3.57× |
+| 16 mixed + 1 fetch | 17.211 | 8.297 | 4.342 | 3.96× |
+| 16 mixed, upstream omitted | 15.749 | 7.758 | 4.025 | 3.91× |
+
+With the dedicated routes, one worker owned both the fast connection and a
+CPU connection in every four-worker trial. It executed for 4.95–5.02 CPU
+seconds and served the final reply each time. The three other workers
+finished their assigned connections by 3.61 seconds in every trial. The
+upstream fetches finished by 2.08 seconds. In the median-elapsed trial,
+the workers accumulated 6.68 worker-seconds between their respective last
+replies and the end of the batch. Waiting runnable for CPU accounted for
+less than one worker-second across all four threads in that trial.
+The concentration of work on a few persistent connections explains why
+adding workers could leave substantial capacity idle during the drain.
+
+With sixteen mixed connections and one fetch connection, the identical
+77,000 requests took a median 17.211, 8.297 and 4.342 seconds on one, two
+and four workers, respectively. Four workers achieved 3.96×. The
+four-worker trials ranged from 4.309 to 4.607 seconds. The medians for the
+whole server process were 0.97, 1.88 and 3.47 CPU seconds per wall second.
+Elapsed speedup and average core utilization measure different things.
+For example, the actor worker threads used a median 16.21 CPU seconds in
+the one-worker rows and 14.63 CPU seconds in the four-worker rows.
+
+The median-elapsed four-worker trial gives one example of when capacity
+became idle. Columns in seconds are measured over the same 4.342-second
+interval. Worker labels follow ascending kernel thread ID.
+
+| Worker | Mixed lanes | Fetch lane | Executing | Runnable, waiting for CPU | Off run queue | Last reply at |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 3 | yes | 3.16 | 0.49 | 0.69 | 3.77 |
+| 2 | 5 | | 4.15 | 0.05 | 0.15 | 4.34 |
+| 3 | 4 | | 3.33 | 0.03 | 0.98 | 3.48 |
+| 4 | 4 | | 4.00 | 0.03 | 0.31 | 4.16 |
+
+Worker 2 carried the largest CPU/fast quota and served the final reply.
+Worker 3 had already finished all its requests 0.86 seconds earlier. The
+fetch lane finished at 2.56 seconds, well before the last mixed response.
+Across the four homes, 1.62 worker-seconds elapsed after their respective
+last replies. Those intervals account for much of the unused capacity at
+the end of this finite batch. Equal lane counts alone also leave variation:
+workers 3 and 4 both carried four mixed connections.
+
+Increasing the mixed lane count from eight to sixteen changed four-worker
+elapsed time by about 1.4%. Much of the higher speedup ratio comes from a
+slower one-worker baseline at sixteen lanes. Removing the fetch lane still
+left a tail: in all three no-fetch trials every worker had four identical
+mixed lanes, yet one worker consumed 3.88–3.92 CPU seconds and the others
+consumed 3.28–3.31 each. The scheduling counters locate this difference
+in execution time. They cannot identify the instructions responsible.
+
+### Where the extra execution time went
+
+A separate [user-mode CPU profile](../../assets/actor-fixed-routes-profile.json)
+doubled the no-fetch quota to 48,000 CPU and 96,000 fast requests. All four
+workers had four identical connections. The slowest worker ran for 7.89 CPU
+seconds versus 6.65–6.73 for the others. Summed instruction sample periods
+estimated 62.55 billion retired instructions on that worker versus
+55.03–55.17 billion on each peer. The extra time included additional
+instructions executed on that thread.
+
+The HTTP acceptor [counts completions and returns credit](actor-http-server.md)
+for connection actors. In this profile only the slowest worker had samples
+in the HTTP actor context's counter increment. The three symbols with the
+largest excess sampled instructions versus the mean of the other workers
+were record slot traversal, payload byte access and payload relocation.
+Together they accounted for about 3.32 billion of the 7.45 billion
+instruction difference. The checkpoint routine was busy on all four
+workers and differed by only 0.14 billion between this worker and the peer
+mean. These are sampled leaf symbols across the server lifetime. The shared
+value-handling routines have multiple callers, so this profile cannot assign
+the entire difference to completion handling.
+
+## Reproduction
+
+Use an x86-64 GNU/Linux host with separate physical cores for the server and
+load generator, Python 3.11 or newer, and readable per-thread scheduling
+statistics. The driver caps each row at 120 seconds. Run from the repository root.
+
+```sh
+target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o /tmp/fixed-routes
+driver=tests/fixtures/actor_http/fixed_routes.py
+python3 -B "$driver" /tmp/fixed-routes --workers 1 2 4 4 2 1 2 4 1
+python3 -B "$driver" /tmp/fixed-routes --workers 4 2 1 1 2 4 2 4 1 --lanes 8
+python3 -B "$driver" /tmp/fixed-routes --workers 1 2 4 4 2 1 2 4 1 --fetches 0
+python3 -B "$driver" /tmp/fixed-routes --workers 4 2 1 1 2 4 2 4 1 --dedicated --lanes 4
+```
+
+To repeat the supplementary profile, build the same optimized source with
+`--no-strip` and record user-mode cycles and instructions on the driver and
+its children. Match samples to the actor home TIDs in the JSON output.
+
+```sh
+target/debug/plenty --no-cache --no-strip --compile tests/fixtures/actor_http/mixed_blocking.plenty -o /tmp/profile-server
+perf record -F 499 -e cycles:u -e instructions:u -o /tmp/routes.data -- python3 -B "$driver" /tmp/profile-server --workers 4 --cpu-requests 48000 --fetches 0
+perf script -i /tmp/routes.data --comms profile-server -F tid,event,period,ip,sym
+```

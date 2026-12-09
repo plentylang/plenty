@@ -1,4 +1,5 @@
 import std.actor
+from fixed_route_probe import current_tid
 import std.actor.http.server as server
 import std.http
 import std.http.client as client
@@ -90,6 +91,7 @@ pub class MixedHandler:
     large: bool
     slow: bool
     cpu_seed: u64
+    probe_home: bool
     stop: bool
     job: Option[Job[WorkerFault]]
 
@@ -99,6 +101,7 @@ pub class MixedHandler:
                 self.file = target.path == "/file"
                 self.gate = target.path == "/gate"
                 self.cpu_seed = u64(len(target.path)) if target.path == "/cpu" else 0u64
+                self.probe_home = target.path == "/probe-home"
                 self.stop = target.path == "/stop"
                 self.slow = target.path == "/stall"
                 self.large = target.path == "/large"
@@ -107,6 +110,11 @@ pub class MixedHandler:
                 if self.stop:
                     response.shutdown_server()
                     response.send_text(200, "stopping")?
+                elif self.probe_home:
+                    # Linux-only, once per connection before the fixed-route timer.
+                    tid = current_tid()
+                    text = f"{tid}"?
+                    response.send_text(200, &text)?
                 elif self.fetch or self.slow or self.large:
                     port = std.env.get("ORIGIN_PORT").unwrap().unwrap()
                     path = "stall" if self.slow else ("large" if self.large else "fetch")
@@ -169,7 +177,7 @@ pub class MixedHandler:
         Ok(())
 
 def mixed_handler(key: PoolKey) -> Result[MixedHandler, AppError]:
-    Ok(MixedHandler(key, False, False, False, False, False, 0u64, False, Nothing))
+    Ok(MixedHandler(key, False, False, False, False, False, 0u64, False, False, Nothing))
 
 def run() -> ():
     print("baseline").unwrap()

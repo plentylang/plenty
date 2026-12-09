@@ -288,7 +288,8 @@ One-minute host load at the boundaries of these rows was 4.02–6.05 on 16
 logical CPUs. An earlier matrix (load 28.59–38.05) achieved only 1,842–2,523
 requests/s across both transports. Both matrices passed the same latency
 and recovery gates. These are single observations per load condition, and
-the share of traffic from each route varies with response time.
+the share of traffic from each route varies with response time. The
+[fixed-route HTTPS benchmark](actor-http-fixed-routes.md) holds each route count constant.
 
 | Transport | Workers | Requests/s | Fast p99 (ms) | CPU p99 (ms) | Fetch p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
