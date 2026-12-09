@@ -13,11 +13,14 @@ class MixedBlockingTests(unittest.TestCase):
         def reply(data, worker, actor):
             return 200, data + struct.pack("<QQ", worker, actor)
 
-        self.assertEqual(mixed.verify_file(reply(mixed.PAYLOAD, 100, 130)), 30)
+        self.assertEqual(mixed.verify_worker(reply(mixed.PAYLOAD, 100, 130), "file"), 30)
+        self.assertEqual(mixed.verify_worker(reply(mixed.FETCH_BODY, 100, 130), "fetch"), 30)
+        with self.assertRaisesRegex(RuntimeError, "fetch reply"):
+            mixed.verify_worker(reply(mixed.PAYLOAD, 100, 130), "fetch")
         with self.assertRaisesRegex(RuntimeError, "file reply"):
-            mixed.verify_file(reply(b"wrong file", 100, 130))
+            mixed.verify_worker(reply(b"wrong file", 100, 130), "file")
         with self.assertRaisesRegex(RuntimeError, "ticks"):
-            mixed.verify_file(reply(mixed.PAYLOAD, 130, 100))
+            mixed.verify_worker(reply(mixed.PAYLOAD, 130, 100), "file")
 
     def test_window_rejects_stalled_client_and_slow_completion(self):
         histograms = {name: mixed.LatencyHistogram() for name in mixed.P99_MS}

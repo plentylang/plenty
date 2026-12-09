@@ -1,5 +1,8 @@
 import std.actor
 import std.actor.http.server as server
+import std.http
+import std.http.client as client
+from std.http.client import FetchError
 import std.bytes
 import std.net
 from std.actor import Context, Mail, heaps_live, heap_bytes_used
@@ -8,18 +11,20 @@ from std.bytes import Bytes
 from std.http import HttpError
 from std.sync import CancellationToken
 from std.actor.blocking import BlockingError, CloseMode, Job, Limits, PoolKey, open_pool
-from std.time import Deadline, deadline_after, monotonic_now, seconds
+from std.time import Deadline, deadline_after, milliseconds, monotonic_now, seconds
 
 import std.env
 from std.time import instant_at
 
 type AppError = ServerError | HttpError | AllocError
 
-enum FileFault:
+enum WorkerFault:
     Read
     Allocation
+    TimedOut
+    Fetch
 
-# Append little-endian ticks after the file payload for the probe to compare.
+# Append little-endian ticks after the worker payload for the probe to compare.
 def stamp(owned: Bytes, tick: u64) -> Result[Bytes, AllocError]:
     mut buffer = owned
     unchecked:
@@ -30,11 +35,11 @@ def stamp(owned: Bytes, tick: u64) -> Result[Bytes, AllocError]:
 def tick() -> u64:
     monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
 
-def read_job(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, FileFault]:
+def read_job(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, WorkerFault]:
     path = "gate.fifo" if input.is_empty() else "worker.txt"
     match read_text(path):
         case Err(_):
-            return Err(FileFault.Read)
+            return Err(WorkerFault.Read)
         case Ok(text):
             match std.bytes.from_text(&text):
                 case Ok(bytes):
@@ -42,29 +47,81 @@ def read_job(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> R
                         case Ok(stamped):
                             return Ok(stamped)
                         case Err(_):
-                            return Err(FileFault.Allocation)
+                            return Err(WorkerFault.Allocation)
                 case Err(_):
-                    return Err(FileFault.Allocation)
+                    return Err(WorkerFault.Allocation)
 
-pub class FileHandler:
+def fetch_job(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, WorkerFault]:
+    # The actor appends one byte selecting the short upstream deadline.
+    mut request = input
+    slow = match request.pop():
+        case Some(tag):
+            tag == 1u8
+        case Nothing:
+            return Err(WorkerFault.Read)
+    url = match request.to_text():
+        case Ok(value):
+            value
+        case Err(_):
+            return Err(WorkerFault.Read)
+    via: Option[std.net.SocketAddress] = Nothing
+    # Give the origin a shorter deadline than its enclosing job. The HTTP
+    # callback must return FetchError.TimedOut while the pool job is still live.
+    short = deadline_after(&monotonic_now(), &milliseconds(250u32)).unwrap()
+    due = &short if slow else deadline
+    match client.numeric_get(&url, &via, &std.http.limits(), 0, due, cancel):
+        case Err(FetchError.TimedOut):
+            Err(WorkerFault.TimedOut)
+        case Err(_):
+            Err(WorkerFault.Fetch)
+        case Ok(body):
+            match stamp(body, tick()):
+                case Ok(stamped):
+                    Ok(stamped)
+                case Err(_):
+                    Err(WorkerFault.Allocation)
+
+pub class MixedHandler:
     pool: PoolKey
     file: bool
     gate: bool
+    fetch: bool
+    large: bool
+    slow: bool
     cpu_seed: u64
     stop: bool
-    job: Option[Job[FileFault]]
+    job: Option[Job[WorkerFault]]
 
-    pub def receive(self: &mut FileHandler, event: Event[i64], response: &mut Response, ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+    pub def receive(self: &mut MixedHandler, event: Event[i64], response: &mut Response, ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
         match event:
             case Event.Head(_, target):
                 self.file = target.path == "/file"
                 self.gate = target.path == "/gate"
                 self.cpu_seed = u64(len(target.path)) if target.path == "/cpu" else 0u64
                 self.stop = target.path == "/stop"
+                self.slow = target.path == "/stall"
+                self.large = target.path == "/large"
+                self.fetch = target.path == "/fetch"
             case Event.End:
                 if self.stop:
                     response.shutdown_server()
                     response.send_text(200, "stopping")?
+                elif self.fetch or self.slow or self.large:
+                    port = std.env.get("ORIGIN_PORT").unwrap().unwrap()
+                    path = "stall" if self.slow else ("large" if self.large else "fetch")
+                    url = f"http://127.0.0.1:{port}/{path}"?
+                    due = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
+                    mut request = std.bytes.from_text(&url)?
+                    request.push(1u8 if self.slow else 0u8)?
+                    match ctx.submit_blocking(self.pool, fetch_job, request, &due):
+                        case Ok(job):
+                            self.job = Some(job)
+                        case Err(failure):
+                            match failure.reason:
+                                case BlockingError.Capacity:
+                                    response.send_text(503, "busy")?
+                                case _:
+                                    response.send_text(500, "submission failed")?
                 elif self.file or self.gate:
                     due = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
                     input = std.bytes.empty()? if self.gate else std.bytes.from_text("f")?
@@ -98,16 +155,20 @@ pub class FileHandler:
                             case Ok(Some(Ok(bytes))):
                                 reply = stamp(bytes, received)?
                                 response.send(200, "application/octet-stream", &reply[:])?
+                            case Err(BlockingError.Allocation(AllocError.OutOfMemory)):
+                                response.send_text(507, "worker budget")?
+                            case Ok(Some(Err(WorkerFault.TimedOut))):
+                                response.send_text(504, "timed out")?
                             case _:
-                                response.send_text(500, "read failed")?
+                                response.send_text(500, "worker failed")?
                     case _:
                         pass
             case _:
                 pass
         Ok(())
 
-def file_handler(key: PoolKey) -> Result[FileHandler, AppError]:
-    Ok(FileHandler(key, False, False, 0u64, False, Nothing))
+def mixed_handler(key: PoolKey) -> Result[MixedHandler, AppError]:
+    Ok(MixedHandler(key, False, False, False, False, False, 0u64, False, Nothing))
 
 def run() -> ():
     print("baseline").unwrap()
@@ -119,9 +180,11 @@ def run() -> ():
     config.max_requests = 1000000
     config.response_timeout = seconds(30u32)
     stop = CancellationToken().unwrap()
-    pool = open_pool(&Limits(1, 1, 1, 128, 65536)).unwrap()
+    numeric = std.env.get("ORIGIN_PORT").unwrap().is_some()
+    limits = Limits(1, 1, 128, 524288, 65536) if numeric else Limits(1, 1, 1, 128, 65536)
+    pool = open_pool(&limits).unwrap()
     workers = i64.parse(&std.env.get("WORKERS").unwrap().unwrap()).unwrap()
-    report = server.serve_events_parallel_with_pool(listener, file_handler, &config, &stop, workers, &pool).unwrap()
+    report = server.serve_events_parallel_with_pool(listener, mixed_handler, &config, &stop, workers, &pool).unwrap()
     print("report", report.requests, report.rejected, report.protocol_errors, report.drained).unwrap()
     pool.close(CloseMode.Drain).unwrap()
     pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &CancellationToken().unwrap()).unwrap()

@@ -151,6 +151,63 @@ server CPU time, sampled peak RSS and teardown observations. Progress records
 on stderr include current RSS. The manual native ARM workflow saves its
 short rows in `blocking.jsonl`.
 
+### Numeric HTTP GET under mixed traffic
+
+Pass `--numeric` to replace the file lane with a
+[numeric HTTP GET](http-client.md#numeric-get-for-blocking-workers) to a
+controlled loopback origin. The driver starts this origin on its own CPU mask.
+Each healthy fetch opens a fresh TCP connection and verifies the returned
+body. Fast requests and four CPU-heavy clients continue running while the
+fetch client exercises two faults. Each fault round checks the following.
+
+- Once the origin has received the stalled request, it sends no response. A
+  second fetch must receive 503 and a fast request must succeed. The numeric
+  client must return its typed timeout at its 250 ms deadline, before the
+  enclosing ten-second job deadline. A subsequent small fetch must succeed.
+- A 256 KiB response fits the 512 KiB output limit and exceeds the 64 KiB
+  worker allocation budget. The actor must observe
+  `BlockingError.Allocation(AllocError.OutOfMemory)`, then serve a small fetch
+  from the same one-worker pool.
+- The driver reconciles origin route counts, completed HTTP responses and
+  any 503s during recovery. It also checks the stage drain, returned thread
+  and descriptor counts, and zero remaining actor heap and stack counters.
+
+Faults run before and after each row, and during measured traffic after five
+seconds and at roughly 30-second intervals thereafter. The timed request total
+and latency histograms count regular requests. JSON reports fault rounds and
+retries separately. The delivery histogram uses the same process clock and
+worker-return and actor-callback boundaries as the file probe. Both
+end-to-end fetch and CPU p99 must stay within 100 ms, and healthy fast and
+delivery p99 within 50 ms.
+
+```sh
+python3 -B tests/fixtures/actor_http/mixed_blocking.py /tmp/event-blocking --numeric --workers 1 2 4 --seconds 30
+```
+
+On x86-64 GNU/Linux (kernel `7.3.8-300.fc45.x86_64`, 4 KiB pages), the
+30-second rows used CPUs 0, 2, 4 and 6 for the server as needed, and CPUs
+8, 10, 12 and 14 for the driver and origin. Each ran three fault rounds,
+including one while the other five clients were active. The optimized
+fixture at `7a586f221` had SHA-256
+`addaab0d3925c087197592f84ec0f7fef0b151314fe8d2d68068f66ab612f37f`.
+
+| Event workers | Regular requests | Numeric GETs | Requests/s | Fast / CPU / fetch p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 207,687 | 47,468 | 6,923 | 0.401 / 8.651 / 3.211 | 0.102 | 6,160 |
+| 2 | 412,038 | 68,945 | 13,734 | 0.262 / 6.291 / 2.163 | 0.084 | 6,252 |
+| 4 | 598,912 | 84,251 | 19,963 | 0.238 / 1.966 / 1.376 | 0.319 | 6,784 |
+
+The relative request mix changes with worker count and client response time.
+All rows drained to three descriptors and one thread with zero live actor
+heaps, heap commitment and stack reservation.
+
+A 180-second four-worker run verified 3,698,812 regular requests including
+477,342 numeric GETs. All eight fault rounds recovered on the first attempt.
+Six ran during traffic. Worst recorded window p99 was 0.242 ms for fast
+requests, 2.064 ms for CPU, 1.638 ms for fetch and 0.221 ms for delivery.
+Peak sampled RSS was 6,892 KiB. Shutdown reconciled all 3,698,861 responses
+and returned to three descriptors, one thread and zero actor memory counters.
+
 ### Short x86-64 results
 
 The 30-second rows used an optimized fixture built at runtime revision

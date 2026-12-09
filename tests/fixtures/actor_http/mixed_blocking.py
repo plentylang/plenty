@@ -1,10 +1,12 @@
-"""Measure pinned event HTTP and actual blocking-file completions together on Linux."""
+"""Measure pinned event HTTP and blocking-file or numeric HTTP completions together on Linux."""
 import argparse
 import asyncio
 import errno
 import hashlib
 import json
 import os
+from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 import platform
 import socket
@@ -19,9 +21,87 @@ from resource_pressure import (LatencyHistogram, close, cpu_seconds, drained_res
 
 # These are acceptance limits for this loopback fixture. The four CPU-heavy
 # clients must also independently make progress in every full sample window.
-P99_MS = {"fast": 50, "cpu": 100, "file": 100, "delivery": 50}
+P99_MS = {"fast": 50, "cpu": 100, "file": 100, "fetch": 100, "delivery": 50}
 WINDOW_SECONDS = 30
 PAYLOAD = b"ordinary file qualification\n"
+
+
+FETCH_BODY = b"controlled numeric upstream\n"
+LARGE_BODY = b"x" * (256 * 1024)
+
+
+class NumericOrigin:
+    """Track every accepted route and signal when a request really reaches the stalled origin."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.stalled = asyncio.Event()
+        self.errors = []
+
+    async def serve(self, reader, writer):
+        path = None
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            method, path, _version = head.split(b"\r\n", 1)[0].split()
+            if method != b"GET" or path not in (b"/fetch", b"/large", b"/stall"):
+                raise ValueError(f"unexpected origin request {head!r}")
+            self.counts[path] += 1
+            if path == b"/stall":
+                self.stalled.set()
+                await reader.read()
+                return
+            body = LARGE_BODY if path == b"/large" else FETCH_BODY
+            writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+            await writer.drain()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            # Budget refusal and deadlines can reset these two peers.
+            if path not in (b"/large", b"/stall"):
+                self.errors.append(repr(exc))
+        except Exception as exc:
+            self.errors.append(repr(exc))
+        finally:
+            await close(writer)
+
+
+@asynccontextmanager
+async def numeric_origin(enabled):
+    if not enabled:
+        yield None, None
+        return
+    origin = NumericOrigin()
+    async with await asyncio.start_server(origin.serve, "127.0.0.1", 0) as server:
+        yield origin, server.sockets[0].getsockname()[1]
+
+
+async def numeric_controls(port, origin):
+    before = origin.counts.copy()
+    origin.stalled.clear()
+    retries = 0
+
+    async def recovered():
+        nonlocal retries
+        while True:
+            reply = await ask(port, "fetch")
+            if reply != (503, b"busy"):
+                verify_worker(reply, "fetch")
+                return
+            retries += 1
+            await asyncio.sleep(.005)
+
+    async with asyncio.TaskGroup() as group:
+        stalled = group.create_task(ask(port, "stall"))
+        await origin.stalled.wait()
+        if await ask(port, "fetch") != (503, b"busy") or await ask(port, "fast") != (200, b"healthy"):
+            raise RuntimeError("stalled numeric GET failed to isolate healthy traffic")
+    if stalled.result() != (504, b"timed out"):
+        raise RuntimeError(f"numeric deadline outcome {stalled.result()!r}")
+    await recovered()
+    if await ask(port, "large") != (507, b"worker budget"):
+        raise RuntimeError("large numeric response did not exhaust the worker budget")
+    await recovered()
+    if origin.counts - before != Counter({b"/stall": 1, b"/large": 1, b"/fetch": 2}):
+        raise RuntimeError(f"unexpected numeric control traffic {origin.counts - before}")
+    return retries
 
 
 async def send(writer, name):
@@ -38,10 +118,11 @@ async def ask(port, name):
         await close(writer)
 
 
-def verify_file(reply):
+def verify_worker(reply, name):
+    payload = FETCH_BODY if name == "fetch" else PAYLOAD
     status, body = reply
-    if status != 200 or body[:-16] != PAYLOAD:
-        raise RuntimeError(f"file reply {reply!r}")
+    if status != 200 or body[:-16] != payload:
+        raise RuntimeError(f"{name} reply {reply!r}")
     done, received = struct.unpack("<QQ", body[-16:])
     if done == 0 or received < done:
         raise RuntimeError(f"invalid worker and actor ticks: {done}, {received}")
@@ -89,7 +170,7 @@ async def controls(port, fifo):
     while True:
         reply = await ask(port, "file")
         if reply != (503, b"busy"):
-            verify_file(reply)
+            verify_worker(reply, "file")
             return busy
         busy += 1
         await asyncio.sleep(.005)
@@ -105,8 +186,8 @@ def check_window(histograms, lane_counts, worst_p99):
         worst_p99[name] = max(worst_p99[name], value)
 
 
-async def measure(port, pid, seconds, progress):
-    latency = {name: LatencyHistogram() for name in ("fast", "cpu", "file", "delivery")}
+async def measure(port, pid, seconds, progress, worker_route, origin):
+    latency = {name: LatencyHistogram() for name in ("fast", "cpu", worker_route, "delivery")}
     window = {name: LatencyHistogram() for name in latency}
     lanes = [0] * 6
     window_lanes = [0] * 6
@@ -120,12 +201,23 @@ async def measure(port, pid, seconds, progress):
     started = time.monotonic()
     stop_at = started + seconds
     cpu_start = cpu_seconds(pid)
+    fault_rounds = 0
+    fault_retries = 0
 
     async def client(index, name):
+        nonlocal fault_rounds, fault_retries
+        next_fault = started + min(5, seconds / 3)
         while time.monotonic() < stop_at:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             try:
                 for _ in range(8192):
+                    if origin and name == worker_route and time.monotonic() >= next_fault:
+                        # Keep the five healthy lanes running. Only the single
+                        # worker lane pauses its regular requests during faults.
+                        async with asyncio.timeout(10):
+                            fault_retries += await numeric_controls(port, origin)
+                        fault_rounds += 1
+                        next_fault = time.monotonic() + 30
                     before = time.monotonic_ns()
                     async with asyncio.timeout(10):
                         await send(writer, name)
@@ -133,8 +225,8 @@ async def measure(port, pid, seconds, progress):
                     sample(name, time.monotonic_ns() - before)
                     lanes[index] += 1
                     window_lanes[index] += 1
-                    if name == "file":
-                        sample("delivery", verify_file(reply))
+                    if name == worker_route:
+                        sample("delivery", verify_worker(reply, worker_route))
                     elif reply != (200, b"healthy" if name == "fast" else b"verified"):
                         raise RuntimeError(f"{name} reply {reply}")
                     if time.monotonic() >= stop_at:
@@ -165,25 +257,33 @@ async def measure(port, pid, seconds, progress):
                 return
             await asyncio.sleep(min(.25, stop_at - now))
 
-    # One file client keeps the single native lane busy without intentional
+    # One blocking client keeps the single native lane busy without intentional
     # refusals. Four CPU clients and one fast client remain independently runnable.
     async with asyncio.TaskGroup() as group:
-        for index, name in enumerate(("file", "fast", "cpu", "cpu", "cpu", "cpu")):
+        for index, name in enumerate((worker_route, "fast", "cpu", "cpu", "cpu", "cpu")):
             group.create_task(client(index, name))
         group.create_task(monitor())
     elapsed = time.monotonic() - started
     if any(not hist.count for hist in latency.values()):
         raise RuntimeError("missing workload samples")
     check_window(latency, lanes, worst_p99)
-    count = sum(latency[k].count for k in ("file", "fast", "cpu"))
+    if origin and not fault_rounds:
+        raise RuntimeError("no mixed-load fault and recovery round")
+    count = sum(latency[k].count for k in (worker_route, "fast", "cpu"))
     return dict(elapsed_s=elapsed, requests=count, requests_s=count/elapsed,
                 server_cpu_s=cpu_seconds(pid)-cpu_start, peak=peak,
+                timed_fault_rounds=fault_rounds, timed_fault_busy_retries=fault_retries,
                 client_counts=lanes, worst_window_p99_ms=worst_p99, latency={k: v.summary() for k, v in latency.items()})
 
 
-async def run_row(binary, directory, workers, servers, clients, args):
+async def run_row(binary, directory, workers, servers, clients, args, origin, origin_port):
+    env = dict(os.environ, WORKERS=str(workers))
+    env.pop("ORIGIN_PORT", None)
+    if origin:
+        env["ORIGIN_PORT"] = str(origin_port)
+    route = "fetch" if origin else "file"
     child = await asyncio.create_subprocess_exec(str(binary), cwd=directory,
-        env=dict(os.environ, WORKERS=str(workers)), stdin=asyncio.subprocess.PIPE,
+        env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE)
     fifo = directory / "gate.fifo"
     try:
@@ -195,29 +295,40 @@ async def run_row(binary, directory, workers, servers, clients, args):
             tids = {int(p.name) for p in Path(f"/proc/{child.pid}/task").iterdir()}
             child.stdin.write(b"start\n")
             port = int(await child.stdout.readline())
-            retries = await controls(port, fifo)
+            retries = await numeric_controls(port, origin) if origin else await controls(port, fifo)
         host_before = host_pressure()
         async with asyncio.timeout(args.seconds + 15):
-            result = await measure(port, child.pid, args.seconds, args.progress)
+            result = await measure(port, child.pid, args.seconds, args.progress, route, origin)
         async with asyncio.timeout(15):
-            retries += await controls(port, fifo)
-            reader, writer, fd = await hold(port, fifo)
-            try:
+            if origin:
+                retries += await numeric_controls(port, origin)
                 if await ask(port, "stop") != (200, b"stopping"):
                     raise RuntimeError("shutdown request failed")
-            finally:
-                release(fd)
-            try:
-                verify_file(await response(reader))
-            finally:
-                await close(writer)
+                rounds = result["timed_fault_rounds"] + 2
+                retries += result["timed_fault_busy_retries"]
+                counts = origin.counts
+                if (counts[b"/fetch"] != result["latency"]["fetch"]["count"] + 2 * rounds
+                        or counts[b"/stall"] != rounds or counts[b"/large"] != rounds or origin.errors):
+                    raise RuntimeError(f"origin accounting {counts}, errors {origin.errors}")
+            else:
+                retries += await controls(port, fifo)
+                reader, writer, fd = await hold(port, fifo)
+                try:
+                    if await ask(port, "stop") != (200, b"stopping"):
+                        raise RuntimeError("shutdown request failed")
+                finally:
+                    release(fd)
+                try:
+                    verify_worker(await response(reader), "file")
+                finally:
+                    await close(writer)
             report = (await child.stdout.readline()).decode().split()
             if len(report) != 5 or report[0] != "report" or report[2:] != ["0", "0", "True"]:
                 raise RuntimeError(f"stage did not drain cleanly: {report}")
-            # Two controls complete three requests each, then shutdown and its held
-            # job complete. A reset may race the server finishing its response.
-            verified = result["requests"] + 8 + retries
-            if not verified <= int(report[1]) <= verified + 2:
+            # File controls race a peer reset. Each numeric round instead
+            # completes six requests, plus any observed capacity retries.
+            verified = result["requests"] + (6 * rounds + 1 if origin else 8) + retries
+            if not verified <= int(report[1]) <= verified + (0 if origin else 2):
                 raise RuntimeError(f"stage request accounting: {report[1]}, verified {verified}")
             heaps = await child.stdout.readline(), await child.stdout.readline()
             if heaps != (b"heaps 0\n", b"heap_bytes 0 0 0\n"):
@@ -226,11 +337,14 @@ async def run_row(binary, directory, workers, servers, clients, args):
             child.stdin.close()
             if await child.wait():
                 raise RuntimeError("server exited unsuccessfully")
+        extra = ({"origin_counts": {k.decode(): v for k, v in origin.counts.items()}}
+                 if origin else {"after_disconnect_busy": retries})
         return dict(workers=workers, server_cpus=servers, client_cpus=clients,
                     machine=platform.machine(), kernel=platform.release(), cpu_quota=quota(),
                     page_size=os.sysconf("SC_PAGE_SIZE"), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     baseline=baseline, drained=drained, teardown=teardown, stage_requests=int(report[1]),
-                    after_disconnect_busy=retries, host_before=host_before, host_after=host_pressure(), **result)
+                    blocking_mode=route, control_busy_retries=retries,
+                    **extra, host_before=host_before, host_after=host_pressure(), **result)
     finally:
         if child.returncode is None:
             child.kill()
@@ -240,6 +354,7 @@ async def run_row(binary, directory, workers, servers, clients, args):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--numeric", action="store_true", help="use a controlled numeric HTTP origin")
     parser.add_argument("--workers", type=int, nargs="+", choices=(1, 2, 4))
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--progress", type=int, default=60)
@@ -264,12 +379,14 @@ async def main():
     binary = args.binary.resolve()
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
-        (directory / "worker.txt").write_bytes(PAYLOAD)
-        os.mkfifo(directory / "gate.fifo")
+        if not args.numeric:
+            (directory / "worker.txt").write_bytes(PAYLOAD)
+            os.mkfifo(directory / "gate.fifo")
         os.sched_setaffinity(0, clients)
         for workers in workers_to_run:
-            row = await run_row(binary, directory, workers, servers[:workers], clients, args)
-            print(json.dumps(row), flush=True)
+            async with numeric_origin(args.numeric) as (origin, origin_port):
+                row = await run_row(binary, directory, workers, servers[:workers], clients, args, origin, origin_port)
+                print(json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":
