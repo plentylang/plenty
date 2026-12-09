@@ -1,0 +1,1885 @@
+{
+  "run": 48343913333,
+  "workflow_revision": "e90329d8f3d7fb834d5e89005b333af2b76195bf",
+  "kernel": "Linux runnervm8zzg9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux",
+  "page_size": 4096,
+  "topology": [
+    "Architecture:                            aarch64",
+    "CPU op-mode(s):                          32-bit, 64-bit",
+    "Byte Order:                              Little Endian",
+    "CPU(s):                                  4",
+    "On-line CPU(s) list:                     0-3",
+    "Vendor ID:                               ARM",
+    "Model name:                              Neoverse-N2",
+    "Model:                                   0",
+    "Thread(s) per core:                      1",
+    "Core(s) per socket:                      4",
+    "Socket(s):                               1",
+    "Stepping:                                r0p0",
+    "BogoMIPS:                                2000.00",
+    "Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16",
+    "L1d cache:                               256 KiB (4 instances)",
+    "L1i cache:                               256 KiB (4 instances)",
+    "L2 cache:                                4 MiB (4 instances)",
+    "L3 cache:                                128 MiB (1 instance)",
+    "NUMA node(s):                            1",
+    "NUMA node0 CPU(s):                       0-3",
+    "Vulnerability Gather data sampling:      Not affected",
+    "Vulnerability Ghostwrite:                Not affected",
+    "Vulnerability Indirect target selection: Not affected",
+    "Vulnerability Itlb multihit:             Not affected",
+    "Vulnerability L1tf:                      Not affected",
+    "Vulnerability Mds:                       Not affected",
+    "Vulnerability Meltdown:                  Not affected",
+    "Vulnerability Mmio stale data:           Not affected",
+    "Vulnerability Old microcode:             Not affected",
+    "Vulnerability Reg file data sampling:    Not affected",
+    "Vulnerability Retbleed:                  Not affected",
+    "Vulnerability Spec rstack overflow:      Not affected",
+    "Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl",
+    "Vulnerability Spectre v1:                Mitigation; __user pointer sanitization",
+    "Vulnerability Spectre v2:                Mitigation; CSV2, BHB",
+    "Vulnerability Srbds:                     Not affected",
+    "Vulnerability Tsa:                       Not affected",
+    "Vulnerability Tsx async abort:           Not affected",
+    "Vulnerability Vmscape:                   Not affected"
+  ],
+  "trials": [
+    {
+      "round": 1,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 26.500710194,
+      "threads": {
+        "6133": {
+          "cpu_s": 0.03053232,
+          "runnable_wait_s": 0.030874352,
+          "off_runqueue_s": 26.439303522
+        },
+        "6134": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.500710194
+        },
+        "6135": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.500710194
+        },
+        "6137": {
+          "cpu_s": 26.467255376,
+          "runnable_wait_s": 0.032078864,
+          "off_runqueue_s": 0.001375953999999166
+        }
+      },
+      "lanes": [
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.492890319
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.495902569
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.496170678
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.499395772
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.4960495
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.49920244
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.499223713
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.499239841
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.496054148
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.496228847
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.498875443
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.498938956
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.499810699
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.499865724
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.4998945
+        },
+        {
+          "home": 6137,
+          "route": "mixed",
+          "finished_s": 26.500551583
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6133,
+      "controller_origin_cpu_s": 0.000510631999999997,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2208
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5396
+      },
+      "client_group_cpu_s": [
+        3.0457835999999996,
+        2.934100232,
+        2.826684024,
+        2.9900868640000002
+      ],
+      "load": [
+        2.76806640625,
+        2.24169921875,
+        1.2001953125
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 1,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 29.978961125,
+      "threads": {
+        "6121": {
+          "cpu_s": 0.0350264,
+          "runnable_wait_s": 0.034962792,
+          "off_runqueue_s": 29.908971933
+        },
+        "6122": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.978961125
+        },
+        "6123": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.978961125
+        },
+        "6125": {
+          "cpu_s": 29.937353856,
+          "runnable_wait_s": 0.040695336,
+          "off_runqueue_s": 0.0009119330000000037
+        }
+      },
+      "lanes": [
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.972558983
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.973489872
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.975910829
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.978354233
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.977219381
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.977285854
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.97815603
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.978226335
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.976090568
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.978713464
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.978735192
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.978754473
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.972258353
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.975941933
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.973562945
+        },
+        {
+          "home": 6125,
+          "route": "mixed",
+          "finished_s": 29.977118123
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6121,
+      "controller_origin_cpu_s": 0.0006585679999999983,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2172
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5500
+      },
+      "client_group_cpu_s": [
+        3.202554616,
+        3.14073732,
+        3.311474728,
+        3.127338328
+      ],
+      "load": [
+        2.9228515625,
+        2.22802734375,
+        1.16162109375
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    },
+    {
+      "round": 1,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 12.758715956,
+      "threads": {
+        "6153": {
+          "cpu_s": 0.0106446,
+          "runnable_wait_s": 0.055087456,
+          "off_runqueue_s": 12.6929839
+        },
+        "6154": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.758715956
+        },
+        "6155": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.758715956
+        },
+        "6157": {
+          "cpu_s": 12.538729056,
+          "runnable_wait_s": 0.056159744,
+          "off_runqueue_s": 0.1638271560000003
+        },
+        "6158": {
+          "cpu_s": 12.6312284,
+          "runnable_wait_s": 0.085673688,
+          "off_runqueue_s": 0.04181386800000017
+        }
+      },
+      "lanes": [
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.612996607
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.757401844
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.613050343
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.61439296
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.751232793
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.630127038
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.753215961
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.632390146
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.757878897
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.630370585
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.75854833
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.632965041
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.746239316
+        },
+        {
+          "home": 6157,
+          "route": "mixed",
+          "finished_s": 12.639355798
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.749218393
+        },
+        {
+          "home": 6158,
+          "route": "mixed",
+          "finished_s": 12.746302349
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6153,
+      "controller_origin_cpu_s": 0.0006058720000000073,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2216
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5432
+      },
+      "client_group_cpu_s": [
+        2.45903204,
+        2.6284289839999997,
+        2.530378672,
+        2.53435708
+      ],
+      "load": [
+        2.64990234375,
+        2.23291015625,
+        1.208984375
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 1,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 14.179157,
+      "threads": {
+        "6164": {
+          "cpu_s": 0.012621984,
+          "runnable_wait_s": 0.06494356,
+          "off_runqueue_s": 14.101591456
+        },
+        "6165": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.179157
+        },
+        "6166": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.179157
+        },
+        "6168": {
+          "cpu_s": 13.939321352,
+          "runnable_wait_s": 0.033681976,
+          "off_runqueue_s": 0.20615367199999968
+        },
+        "6169": {
+          "cpu_s": 14.085992896,
+          "runnable_wait_s": 0.054629856,
+          "off_runqueue_s": 0.03853424799999953
+        }
+      },
+      "lanes": [
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.176577689
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.004536285
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.001749028
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.004509437
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.178269734
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.178989478
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.17763199
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.007252638
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.166635169
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.006218442
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.166490823
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.005110492
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.167431755
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.000391219
+        },
+        {
+          "home": 6169,
+          "route": "mixed",
+          "finished_s": 14.16386168
+        },
+        {
+          "home": 6168,
+          "route": "mixed",
+          "finished_s": 14.001868909
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6164,
+      "controller_origin_cpu_s": 0.0005650799999999956,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2172
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5544
+      },
+      "client_group_cpu_s": [
+        2.799755064,
+        2.8535529360000003,
+        2.753128616,
+        2.822364208
+      ],
+      "load": [
+        2.65966796875,
+        2.2548828125,
+        1.23291015625
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    },
+    {
+      "round": 2,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 26.307817393,
+      "threads": {
+        "6177": {
+          "cpu_s": 0.030365776,
+          "runnable_wait_s": 0.030817168,
+          "off_runqueue_s": 26.246634449000002
+        },
+        "6178": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.307817393
+        },
+        "6179": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.307817393
+        },
+        "6181": {
+          "cpu_s": 26.273852976,
+          "runnable_wait_s": 0.03309608,
+          "off_runqueue_s": 0.000868336999999969
+        }
+      },
+      "lanes": [
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.307564869
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.307600046
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.307604478
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.307622774
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.3046033
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.305608858
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.3057285
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.307035542
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.296491705
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.29849875
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.299396138
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.303390187
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.300272471
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.304844999
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.304870695
+        },
+        {
+          "home": 6181,
+          "route": "mixed",
+          "finished_s": 26.305686299
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6177,
+      "controller_origin_cpu_s": 0.0006500160000000033,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2216
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5396
+      },
+      "client_group_cpu_s": [
+        3.090263008,
+        2.906961152,
+        3.0394714080000003,
+        3.071984688
+      ],
+      "load": [
+        2.09228515625,
+        2.1533203125,
+        1.2255859375
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 2,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 29.591461844,
+      "threads": {
+        "6191": {
+          "cpu_s": 0.033219744,
+          "runnable_wait_s": 0.0338444,
+          "off_runqueue_s": 29.5243977
+        },
+        "6192": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.591461844
+        },
+        "6193": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.591461844
+        },
+        "6195": {
+          "cpu_s": 29.555847224,
+          "runnable_wait_s": 0.034821208,
+          "off_runqueue_s": 0.000793412000000486
+        }
+      },
+      "lanes": [
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.590736827
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.591214945
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.590808724
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.591258098
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.586444275
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.586530988
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.589373457
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.589512355
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.582825324
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.582831108
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.583115008
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.588814698
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.584985944
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.588842098
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.589025925
+        },
+        {
+          "home": 6195,
+          "route": "mixed",
+          "finished_s": 29.590285397
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6191,
+      "controller_origin_cpu_s": 0.0006371920000000086,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2168
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5500
+      },
+      "client_group_cpu_s": [
+        3.131366232,
+        3.11897416,
+        3.161294864,
+        3.219129552
+      ],
+      "load": [
+        1.81494140625,
+        2.07470703125,
+        1.228515625
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    },
+    {
+      "round": 2,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 12.599106491,
+      "threads": {
+        "6231": {
+          "cpu_s": 0.010428656,
+          "runnable_wait_s": 0.062297008,
+          "off_runqueue_s": 12.526380827
+        },
+        "6232": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.599106491
+        },
+        "6233": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.599106491
+        },
+        "6235": {
+          "cpu_s": 12.480987432,
+          "runnable_wait_s": 0.022595552,
+          "off_runqueue_s": 0.09552350700000141
+        },
+        "6236": {
+          "cpu_s": 12.520989456,
+          "runnable_wait_s": 0.038367208,
+          "off_runqueue_s": 0.039749827
+        }
+      },
+      "lanes": [
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.590650638
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.536717771
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.591187957
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.53895479
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.598924281
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.546410727
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.598947825
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.546436911
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.579475153
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.534568569
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.53459989
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.579545714
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.594899129
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.548366646
+        },
+        {
+          "home": 6236,
+          "route": "mixed",
+          "finished_s": 12.594873929
+        },
+        {
+          "home": 6235,
+          "route": "mixed",
+          "finished_s": 12.54842111
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6231,
+      "controller_origin_cpu_s": 0.0006727120000000059,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2216
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5432
+      },
+      "client_group_cpu_s": [
+        2.4682393599999997,
+        2.427608968,
+        2.4610807759999997,
+        2.55623476
+      ],
+      "load": [
+        2.34130859375,
+        2.1669921875,
+        1.28662109375
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 2,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 14.748378359,
+      "threads": {
+        "6220": {
+          "cpu_s": 0.014742112,
+          "runnable_wait_s": 0.086203856,
+          "off_runqueue_s": 14.647432391
+        },
+        "6221": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.748378359
+        },
+        "6222": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.748378359
+        },
+        "6224": {
+          "cpu_s": 14.53623448,
+          "runnable_wait_s": 0.138603152,
+          "off_runqueue_s": 0.07354072700000097
+        },
+        "6225": {
+          "cpu_s": 14.527726696,
+          "runnable_wait_s": 0.17506348,
+          "off_runqueue_s": 0.04558818299999995
+        }
+      },
+      "lanes": [
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.743823837
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.703252711
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.739935673
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.705370579
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.737606476
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.720893826
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.73763778
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.721457399
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.744200368
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.719665294
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.745708558
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.745157145
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.718699309
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.72050187
+        },
+        {
+          "home": 6225,
+          "route": "mixed",
+          "finished_s": 14.748175453
+        },
+        {
+          "home": 6224,
+          "route": "mixed",
+          "finished_s": 14.720443981
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6220,
+      "controller_origin_cpu_s": 0.0007338159999999982,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2176
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5548
+      },
+      "client_group_cpu_s": [
+        2.99186308,
+        2.876631208,
+        3.034459408,
+        2.97664236
+      ],
+      "load": [
+        2.03955078125,
+        2.10400390625,
+        1.25634765625
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    },
+    {
+      "round": 3,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 26.533208845,
+      "threads": {
+        "6255": {
+          "cpu_s": 0.030823392,
+          "runnable_wait_s": 0.030810016,
+          "off_runqueue_s": 26.471575437000002
+        },
+        "6256": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.533208845
+        },
+        "6257": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 26.533208845
+        },
+        "6259": {
+          "cpu_s": 26.498920728,
+          "runnable_wait_s": 0.03368212,
+          "off_runqueue_s": 0.0006059969999991158
+        }
+      },
+      "lanes": [
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.530845884
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.53147613
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.531565843
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.532955322
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.523626592
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.525602797
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.52935698
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.529433965
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.531547651
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.532999858
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.533018939
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.533036939
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.519349235
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.519437036
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.525774878
+        },
+        {
+          "home": 6259,
+          "route": "mixed",
+          "finished_s": 26.525999985
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6255,
+      "controller_origin_cpu_s": 0.0005957119999999982,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2220
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5400
+      },
+      "client_group_cpu_s": [
+        2.961117904,
+        2.979485328,
+        3.007353872,
+        2.984407648
+      ],
+      "load": [
+        2.14892578125,
+        2.14892578125,
+        1.3369140625
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 3,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 29.929340374,
+      "threads": {
+        "6244": {
+          "cpu_s": 0.034794064,
+          "runnable_wait_s": 0.034686864,
+          "off_runqueue_s": 29.859859445999998
+        },
+        "6245": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.929340374
+        },
+        "6246": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 29.929340374
+        },
+        "6248": {
+          "cpu_s": 29.892021832,
+          "runnable_wait_s": 0.036491592,
+          "off_runqueue_s": 0.0008269499999977309
+        }
+      },
+      "lanes": [
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.919104484
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.922464033
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.924455223
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.924534776
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.927394168
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.927617067
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928185105
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928390675
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.927295071
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.927324456
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.927437369
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.929191788
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928310587
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928597302
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928341691
+        },
+        {
+          "home": 6248,
+          "route": "mixed",
+          "finished_s": 29.928660054
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6244,
+      "controller_origin_cpu_s": 0.0005881359999999891,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2172
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5500
+      },
+      "client_group_cpu_s": [
+        3.187757888,
+        3.005852616,
+        3.256034608,
+        3.1485192399999997
+      ],
+      "load": [
+        2.1865234375,
+        2.1494140625,
+        1.30908203125
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    },
+    {
+      "round": 3,
+      "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+      "variant": "resident",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 12.371573312,
+      "threads": {
+        "6266": {
+          "cpu_s": 0.011017008,
+          "runnable_wait_s": 0.048801192,
+          "off_runqueue_s": 12.311755112
+        },
+        "6267": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.371573312
+        },
+        "6268": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.371573312
+        },
+        "6270": {
+          "cpu_s": 12.152310096,
+          "runnable_wait_s": 0.098394192,
+          "off_runqueue_s": 0.12086902399999987
+        },
+        "6271": {
+          "cpu_s": 12.215730824,
+          "runnable_wait_s": 0.122814376,
+          "off_runqueue_s": 0.03302811200000111
+        }
+      },
+      "lanes": [
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.371350165
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.370398396
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.37046118
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.371276429
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.286994049
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.287068698
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.287088578
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.287639175
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.349767893
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.275361117
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.354443564
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.275391493
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.337889982
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.256706826
+        },
+        {
+          "home": 6271,
+          "route": "mixed",
+          "finished_s": 12.341347169
+        },
+        {
+          "home": 6270,
+          "route": "mixed",
+          "finished_s": 12.259058737
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6266,
+      "controller_origin_cpu_s": 0.0008117440000000031,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2212
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5432
+      },
+      "client_group_cpu_s": [
+        2.184172096,
+        2.1527801120000003,
+        2.439622816,
+        2.49327144
+      ],
+      "load": [
+        2.3662109375,
+        2.19384765625,
+        1.36083984375
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "f805fb90dc812b0bb73c8d891415e711d2f1503c4ce57148541f9e142827e89e"
+    },
+    {
+      "round": 3,
+      "revision": "661c0511c10a337fe387e5738e8687e4bdec2a41",
+      "variant": "stock",
+      "workers": 2,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 14.254457455,
+      "threads": {
+        "6277": {
+          "cpu_s": 0.012563,
+          "runnable_wait_s": 0.062497376,
+          "off_runqueue_s": 14.179397079000001
+        },
+        "6278": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.254457455
+        },
+        "6279": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 14.254457455
+        },
+        "6281": {
+          "cpu_s": 14.088115128,
+          "runnable_wait_s": 0.130096424,
+          "off_runqueue_s": 0.036245903000000634
+        },
+        "6282": {
+          "cpu_s": 14.005512552,
+          "runnable_wait_s": 0.16410556,
+          "off_runqueue_s": 0.08483934299999993
+        }
+      },
+      "lanes": [
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.201508919
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.198916889
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.254272733
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.201591863
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.246539476
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.246668821
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.201133236
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.247777582
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.205203334
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.204506288
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.250739207
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.248982609
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.251356413
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.198170331
+        },
+        {
+          "home": 6282,
+          "route": "mixed",
+          "finished_s": 14.194853286
+        },
+        {
+          "home": 6281,
+          "route": "mixed",
+          "finished_s": 14.250637399
+        }
+      ],
+      "server_cpus": [
+        0,
+        1
+      ],
+      "client_cpus": [
+        2,
+        3
+      ],
+      "cpu_quota": {
+        "system.slice/hosted-compute-agent.service": "max 100000",
+        "system.slice": "max 100000"
+      },
+      "server_pid": 6277,
+      "controller_origin_cpu_s": 0.0006542880000000029,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2172
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5544
+      },
+      "client_group_cpu_s": [
+        2.826493712,
+        2.778593696,
+        2.83041048,
+        2.77807088
+      ],
+      "load": [
+        2.59228515625,
+        2.25048828125,
+        1.39306640625
+      ],
+      "kernel": "7.0.0-1020-azure",
+      "binary_sha256": "07ae12d696668f0767af74e07da2ec226aaeb758d5378284d922b2bb9995aedd"
+    }
+  ]
+}

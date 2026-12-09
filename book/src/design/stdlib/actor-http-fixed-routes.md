@@ -247,6 +247,29 @@ server threads sharing the selected CPU set. These ratios apply to this
 machine and workload. The [individual runs](../../assets/actor-resident-state.json)
 include both binaries' worker scheduling times, placements and kernel counters.
 
+### Resident actor state on native AArch64
+
+A four-core Neoverse-N2 GNU/Linux runner repeated the 144,000-request
+HTTPS workload with 16 verified TLS connections. Server threads shared
+CPU 0 or CPUs 0–1. Four client processes shared CPUs 2–3 in both cases.
+Three rounds alternated the stock and resident builds at each worker count.
+Each fresh server passed response, completion and resource-drain checks.
+
+| Workers | Stock seconds | Resident seconds | Stock requests/s | Resident requests/s | Stock / resident worker CPU seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 29.929 | 26.501 | 4,811 | 5,434 | 29.89 / 26.47 |
+| 2 | 14.254 | 12.599 | 10,102 | 11,429 | 28.09 / 25.00 |
+
+Resident state reduced median elapsed time by 11.5% at one worker and
+11.6% at two. All six within-round pairs favored resident state. The
+runner had four physical cores, so these measurements cover up to two
+server workers with dedicated client capacity. The [12 ARM observations
+and runner topology](../../assets/actor-resident-arm.json) identify the
+exact workflow and both source revisions. To reproduce, build the release
+compiler and the optimized fixture separately at each revision. Use the
+fixed-route driver with `cpu_plan(siblings, 2)`, 48,000 CPU requests,
+zero fetches and one or two workers.
+
 ### Checkpoint cost in the CPU route
 
 On the same resident x86-64 binary, the fixed-route driver sent 48,000 CPU
