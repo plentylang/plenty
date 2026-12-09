@@ -194,7 +194,8 @@
         "0x340a21": 15684704,
         "0x35cab4": 14887211,
         "0x3477f7": 15623211
-      }
+      },
+      "checkpoint_cycles_entry_through_first_return": 29379909398
     },
     {
       "row": {
@@ -393,7 +394,8 @@
         "0x27aa3a": 15290577,
         "0x34f2eb": 15930694,
         "0x346758": 15567392
-      }
+      },
+      "checkpoint_cycles_entry_through_first_return": 30357872080
     }
   ],
   "timings": [

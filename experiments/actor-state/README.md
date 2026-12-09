@@ -57,9 +57,23 @@ objdump -d --disassemble=plenty_actor_checkpoint "$server"
 objdump -d --disassemble=__plenty_fn___plenty_class_MixedHandler.receive "$server"
 ```
 
-Sum the periods by leaf symbol for the worker profile. For checkpoint samples,
-read the immediate return address from the captured user stack at the offset
-set by the checkpoint prologue. Match the return address to the instruction
-after the call in the generated handler. The [checkpoint cost
-measurements](../../book/src/design/stdlib/actor-http-fixed-routes.md#checkpoint-cost-in-the-cpu-route)
-identify both addresses for the profiled build.
+Sum the periods by leaf symbol for the worker profile. To identify a caller,
+use `perf script -D -i "/tmp/actor-$workers.data"`. For a sample on a home
+TID inside the checkpoint, read the record's file offset from the
+`PERF_RECORD_SAMPLE` header and its stack-field offset from
+`ustack: size …, offset …`. In this x86-64 recording the field begins with
+an eight-byte size followed by the saved bytes starting at the stack pointer.
+
+For example, in the one-worker recording the sample at file offset
+`0x10370` hit checkpoint entry (`0x3c1db0`), with stack-field offset
+`0xd8`. The caller's return address is the first stack word here.
+
+```sh
+od -An -tx8 -N8 -j $((0x10370 + 0xd8 + 8)) /tmp/actor-1.data
+```
+
+This yields `00000000002b94de`, the instruction immediately after the call
+in the checksum loop. Use the offsets from each new recording. In this binary
+add another eight bytes when the sampled instruction follows the prologue
+push and precedes or is the matching pop. Sum the periods by return address
+and divide by the total checkpoint period on the worker TIDs.

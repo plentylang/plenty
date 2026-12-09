@@ -283,8 +283,10 @@ CPU response verifies a checksum after 100,000 dependent updates. This puts
 | 4 | 49.8% | 98.4% |
 
 One fresh run per worker count sampled user cycles at 199 Hz. The counts
-include only the TIDs reported by the connections' placement probes. Each
-sample contributes its recorded period. On both runs more than 99% of
+cover the reported home TIDs over their full lifetimes, including warmup
+and shutdown. Elapsed and worker CPU times in the timing runs cover the
+request batch between the client barriers. Each sample contributes its
+recorded period. On both runs more than 99% of
 checkpoint cycles landed in the instructions from entry through the first
 return. That path reads the current activation from thread-local storage,
 checks and updates its remaining budget and returns on the usual case. The
