@@ -1,4 +1,5 @@
-//! Set removal reports membership changes without allocating.
+//! Set removal reports membership changes, or transfers a removed member,
+//! without allocating.
 mod support;
 use rstest::rstest;
 use support::assert_visible_stdout as native;
@@ -170,6 +171,139 @@ print(1 in values).unwrap()
     "borrow"
 )]
 fn rejects_invalid_discard(#[case] source: &str, #[case] expected: &str) {
+    let error = support::check_source(source).unwrap_err().to_string();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+fn pop_transfers_members_until_empty() {
+    native(
+        r#"
+mut names = {("A" + "da").unwrap(), "Bea", "Cy"}.unwrap()
+mut popped = set[str]().unwrap()
+while Some(name) = names.pop():
+    popped.add(name).unwrap()
+print(len(names), names.pop()).unwrap()
+print(len(popped), "Ada" in popped, "Bea" in popped, "Cy" in popped).unwrap()
+names.add("Dee").unwrap()
+print(names).unwrap()
+mut empty = set[i64]().unwrap()
+print(empty.pop()).unwrap()
+"#,
+        "0 Option[str].Nothing\n3 True True True\n{\"Dee\"}\nOption[i64].Nothing",
+    );
+}
+
+#[test]
+fn pop_drains_enum_bitsets_and_borrowed_fields() {
+    native(
+        r#"
+enum Color:
+    Red
+    Green
+    Blue
+class Storage:
+    values: set[i64]
+def take(values: &mut set[i64]) -> Option[i64]:
+    values.pop()
+mut colors = {Color.Red, Color.Blue}.unwrap()
+mut seen = set[Color]().unwrap()
+while Some(color) = colors.pop():
+    seen.add(color).unwrap()
+print(len(colors), Color.Red in seen, Color.Blue in seen, Color.Green in seen).unwrap()
+mut storage = Storage({7}.unwrap())
+print(storage.values.pop()).unwrap()
+storage.values.add(8).unwrap()
+print(take(&mut storage.values), len(storage.values)).unwrap()
+"#,
+        "0 True True False\nOption[i64].Some(7)\nOption[i64].Some(8) 0",
+    );
+}
+
+#[test]
+fn pop_preserves_probe_chains_of_remaining_members() {
+    // Removal shifts later members of the popped key's probe cluster; every
+    // remaining member must stay reachable after each pop.
+    native(
+        r#"
+mut words = set[str]().unwrap()
+for i in range(2000):
+    words.add(f"w{i}".unwrap()).unwrap()
+mut valid = True
+for _ in range(1500):
+    match words.pop():
+        case Some(word):
+            valid = word not in words and valid
+        case Nothing:
+            valid = False
+mut found = set[i64]().unwrap()
+for i in range(2000):
+    if f"w{i}".unwrap() in words:
+        found.add(i).unwrap()
+print(valid, len(words), len(found)).unwrap()
+for i in range(2000):
+    words.add(f"w{i}".unwrap()).unwrap()
+print(len(words)).unwrap()
+"#,
+        "True 500 500\n2000",
+    );
+}
+
+#[test]
+fn pop_moves_cleanup_members_to_the_caller() {
+    native(
+        r#"
+class Key:
+    id: i64
+    def __del__(self) -> ():
+        print("drop", self.id).unwrap()
+def main() -> Result[(), OverflowError[i64]]:
+    mut keys = {Key(1)}.unwrap()
+    match keys.pop():
+        case Some(key):
+            print("took", key.id).unwrap()
+        case Nothing:
+            pass
+    print(len(keys)).unwrap()
+    Ok(())
+"#,
+        "took 1\ndrop 1\n0",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn pop_and_reinsertion_use_no_allocation() {
+    native(
+        r#"
+mut names = {("A" + "da").unwrap(), "Bea"}.unwrap()
+print("__test_fail_allocations_after_0__").unwrap()
+print("__test_begin_no_allocations__").unwrap()
+first = names.pop().unwrap()
+second = names.pop().unwrap()
+missing = names.pop()
+names.add(first).unwrap()
+print("__test_restore_allocations__").unwrap()
+print("__test_end_no_allocations__").unwrap()
+print(second == "Ada" or second == "Bea", missing).unwrap()
+print(len(names)).unwrap()
+"#,
+        "True Option[str].Nothing\n1",
+    );
+}
+
+#[rstest]
+#[case("values = {1}.unwrap()\nvalues.pop()", "mutable")]
+#[case(
+    "mut values = {1}.unwrap()\nvalues.pop(1)",
+    "set pop takes no arguments"
+)]
+#[case("{1}.unwrap().pop()", "requires a mutable list, dictionary, or set")]
+#[case(
+    "mut values = {1}.unwrap()\nloan = &values\nvalues.pop()\nprint(loan).unwrap()",
+    "borrow"
+)]
+fn rejects_invalid_pop(#[case] source: &str, #[case] expected: &str) {
     let error = support::check_source(source).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }

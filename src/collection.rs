@@ -362,6 +362,7 @@ pub enum CollectionOp {
     DictGetOrInsertBytes(Ty),
     ListPop(Ty),      // exclusive list/index -> Option[owned element]
     SetDiscard(Ty),   // exclusive set/value -> bool
+    SetPop(Ty),       // exclusive set -> Option[owned member]
     ListReverse(Ty),  // exclusive list -> ()
     ListSwap(Ty),     // exclusive list, two indices -> ()
     ListSort(Ty),     // exclusive list, descending bool -> ()
@@ -1134,6 +1135,7 @@ impl CollectionOp {
                 )
             }
             SetDiscard(t) => (vec![t.clone(), t.element().unwrap()], Ty::Bool),
+            SetPop(t) => (vec![t.clone()], crate::sum::option(t.element().unwrap())),
             ListCount(t) => (vec![t.clone(), t.element().unwrap()], Ty::I64),
             ListFind(t) | ListRFind(t) => (
                 vec![t.clone(), t.element().unwrap()],
@@ -1325,6 +1327,7 @@ impl CollectionOp {
                 | Self::DictPop(_)
                 | Self::ListPop(_)
                 | Self::SetDiscard(_)
+                | Self::SetPop(_)
                 | Self::ListReverse(_)
                 | Self::ListSwap(_)
                 | Self::ListSort(_)
@@ -1535,6 +1538,7 @@ impl CollectionOp {
             Self::DictGetOrInsertBytes(_) => opcode::DICT_GET_OR_INSERT_BYTES,
             Self::ListPop(_) => 40,
             Self::SetDiscard(_) => 41,
+            Self::SetPop(_) => opcode::SET_POP,
             Self::ListReverse(_) => 57,
             Self::ListSwap(_) => 126,
             Self::ListSort(_) => 127,

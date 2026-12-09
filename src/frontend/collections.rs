@@ -5028,6 +5028,9 @@ impl Lower<'_> {
         if name == "pop" && matches!(collection, Some(Ty::Dict(..) | Ty::List(_))) {
             return self.collection_removal(base, args, ops).map(Some);
         }
+        if name == "pop" && matches!(collection, Some(Ty::Set(_))) {
+            return self.set_pop(base, args, ops).map(Some);
+        }
         if matches!(name, "get_ref" | "get_mut")
             && matches!(collection, Some(Ty::Dict(..) | Ty::List(_)))
         {
@@ -5810,6 +5813,21 @@ impl Lower<'_> {
         ops.push(Op::Collection(operation));
         ops.push(Op::UseLoan(loan));
         Self::end_reads(loans, ops);
+        Ok(Some(result))
+    }
+
+    /// `set.pop()`: removes an unspecified member and transfers it to the
+    /// caller, or returns `Nothing` for an empty set.
+    fn set_pop(&mut self, base: &Expr, args: &[Expr], ops: &mut Vec<Op>) -> Result<Type> {
+        if !args.is_empty() {
+            return Err(base.at.error("set pop takes no arguments"));
+        }
+        let ty = classes::unbox(self.place_type(base).expect("collection place"));
+        let operation = CollectionOp::SetPop(ty);
+        let result = operation.signature().1;
+        let loan = self.mutation_place(base, ops)?;
+        ops.push(Op::Collection(operation));
+        ops.push(Op::UseLoan(loan));
         Ok(Some(result))
     }
 
@@ -7301,7 +7319,7 @@ fn presence_tag(ty: &Ty, name: &str) -> Option<i64> {
 /// when it is called on a temporary or immutable value.
 fn receiver_requirement(name: &str, ty: &Ty) -> Option<&'static str> {
     Some(match name {
-        "pop" => "a mutable list or dictionary binding or class field",
+        "pop" => "a mutable list, dictionary, or set binding or class field",
         "discard" | "intersection_update" | "difference_update" => {
             "a mutable set binding or class field"
         }

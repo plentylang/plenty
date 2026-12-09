@@ -312,6 +312,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | DictGetOrInsertBytes(_)
         | ListPop(_)
         | SetDiscard(_)
+        | SetPop(_)
         | ListReverse(_)
         | ListSwap(_)
         | ListSort(_)

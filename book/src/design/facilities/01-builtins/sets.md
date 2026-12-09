@@ -26,7 +26,14 @@ value. See [reservation and insertion](construction-copy.md#reservation-and-inse
 `set.discard(value) -> bool` requires exclusive access. It observes one
 same-typed value or reference before borrowing the receiver, removes and releases
 the stored member if present, and returns whether removal occurred. A miss changes
-nothing. It allocates no storage and retains capacity. Set `pop` is unsupported.
+nothing. It allocates no storage and retains capacity.
+
+`set.pop() -> Option[T]` requires exclusive access. It removes an unspecified
+member and moves it to the caller, or returns `Nothing` for an empty set.
+Unlike Python, an empty set is not an error. The member's owner is
+transferred, so no cleanup runs until the caller drops it. It allocates no
+storage, retains capacity, and has expected constant cost. Use
+`while Some(member) = values.pop():` to drain a set.
 
 `set.update(other) -> Result[(), AllocError]` consumes one same-typed owned set
 on both outcomes. It reserves for absent members before changing membership.
