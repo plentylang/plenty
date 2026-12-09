@@ -8,6 +8,7 @@ on:
         type: choice
         default: existing-matrix
         options:
+          - resident-pair
           - existing-matrix
           - fixed-work
           - numeric
@@ -22,6 +23,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Record native runner
         run: |
           test "$(uname -m)" = aarch64
@@ -39,7 +42,33 @@ jobs:
           key: stable-${{ runner.arch }}
           cache-bin: "false"
           save-if: "false"
+      - name: Build matched resident and stock servers
+        if: inputs.measurement == 'resident-pair'
+        run: |
+          cp tests/fixtures/actor_http/fixed_routes.py tests/fixtures/actor_http/fixed_routes_arm.py
+          sed -i 's/cpu_plan(siblings, 4)/cpu_plan(siblings, 2)/' tests/fixtures/actor_http/fixed_routes_arm.py
+          for rev in 661c0511c10a337fe387e5738e8687e4bdec2a41 2424184bf8ed40805aae2ac408e8b8dbbef45393; do
+            git checkout --detach "$rev"
+            cargo build --locked --release --bin plenty
+            target/release/plenty --no-cache --no-strip --compile tests/fixtures/actor_http/mixed_blocking.plenty -o "$RUNNER_TEMP/server-$rev"
+          done
+      - name: Measure fixed-route HTTPS on separate server and client cores
+        if: inputs.measurement == 'resident-pair'
+        timeout-minutes: 15
+        run: |
+          stock=661c0511c10a337fe387e5738e8687e4bdec2a41
+          resident=2424184bf8ed40805aae2ac408e8b8dbbef45393
+          for round in 1 2 3; do
+            for workers in 1 2; do
+              order=("$stock" "$resident")
+              if (( (round + workers) % 2 )); then order=("$resident" "$stock"); fi
+              for rev in "${order[@]}"; do
+                python3 -B tests/fixtures/actor_http/fixed_routes_arm.py "$RUNNER_TEMP/server-$rev" --workers "$workers" --cpu-requests 48000 --fetches 0 >"artifacts/$round-$workers-$rev.json"
+              done
+            done
+          done
       - name: Build compiler
+        if: inputs.measurement != 'resident-pair'
         run: cargo build --locked --bin plenty
       - name: Build and measure fixed-work actor stages
         if: inputs.measurement == 'fixed-work'
