@@ -1933,6 +1933,16 @@ pub extern "C" fn plenty_actor_checkpoint() {}
     any(target_arch = "aarch64", target_arch = "x86_64")
 )))]
 #[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_checkpoint_slot() -> *mut i64 {
+    std::ptr::null_mut()
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+#[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_resident(_: i64, _: usize, _: usize) -> usize {
     crate::fail("pinned actor activations are unavailable on this target")
 }

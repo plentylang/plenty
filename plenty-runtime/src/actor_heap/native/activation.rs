@@ -332,6 +332,19 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
     }
 }
 
+/// Charge function entry and lend the counter to loop headers in that frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_checkpoint_slot() -> *mut i64 {
+    plenty_actor_checkpoint();
+    let actor = ACTIVE.with(Cell::get);
+    if actor.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the activation mapping stays pinned until its stack is retired.
+    // Only its running frame accesses the slot, including after a resume.
+    unsafe { &raw mut (*actor).remaining }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_checkpoint() {
     let actor = ACTIVE.with(Cell::get);

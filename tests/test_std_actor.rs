@@ -260,7 +260,7 @@ fn budgeted_handlers_interleave_contain_traps_and_release_suspended_state() {
     for (source, expected) in [
         (
             include_str!("fixtures/actor/stage_budget.plenty"),
-            "first turns 0 1 1\nresumed 1 0\n",
+            "extra charges 24\nfirst turns 0 1 1\nresumed 1 0\n",
         ),
         (
             include_str!("fixtures/actor/inherited_budget.plenty"),

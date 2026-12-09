@@ -20,7 +20,23 @@ pub class Runner:
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
         Ok(Nothing)
 
+# Measure charges through the published increment, including the fixed entry
+# cost. Only the iteration count differs between the two runs.
+def first_turn_budget(iterations: i64) -> Option[i64]:
+    for budget in range(1, 257):
+        mut actors = stage_with_budget[Runner, i64, AllocError](1, 1, 1, checkpoint_budget=Positive.try_from(budget).unwrap()).unwrap()
+        count = actors.add_counter().unwrap()
+        actors.start(Runner(iterations, 0u64, count), 65536).unwrap()
+        completed = actors.counter_value(count).unwrap()
+        actors.shutdown()
+        if completed == 1:
+            return Some(budget)
+    Nothing
+
 def main() -> ():
+    short = first_turn_budget(8).unwrap()
+    long = first_turn_budget(32).unwrap()
+    print("extra charges", long.wrapping_sub(short)).unwrap()
     # This runtime value has low 32 bits equal to 1. Truncation would make
     # the wide stage suspend in the same place as the one-checkpoint stage.
     wide_budget = Positive.try_from(i64.parse("4294967297").unwrap()).unwrap()
