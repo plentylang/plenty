@@ -13,7 +13,13 @@ returns. The compiler charges function entry, including recursive calls, and
 the destinations of backward edges in the lowered control-flow graph. Every
 loop cycle contains at least one such edge. Applying the pass after lowering
 covers inlined and specialized loops, including generator resume functions.
-The emitted call can switch stacks and has ordinary call memory effects.
+At a non-cold charged header with a simple branch that loops back directly
+or through one other block, generated code reads the current activation's
+remaining count. Function entry charges once and supplies the slot address. With no active actor the
+loop skips the charge. The loop decrements a count above one in place. At one,
+the runtime checks whether it can suspend. Dispatch reloads the same slot
+before the frame resumes. Other charged headers call the runtime directly.
+Calls that can switch stacks have ordinary call memory effects.
 
 Each stage selects its quantum at construction, with a default of 1,024
 checkpoints. Admission stores the stage setting in each activation, including

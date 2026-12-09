@@ -322,6 +322,79 @@ checkpoint budget and peer progress. The [individual measurements and caller
 periods](../../assets/actor-checkpoint-profile.json) retain the sample totals,
 server hashes and per-run worker and client CPU times.
 
+### Inline checkpoint charging
+
+The compiler now fetches a pointer to the running activation's budget when a
+function contains an eligible short loop. On x86-64 the checksum loop tests
+that pointer, loads the 64-bit count, compares it with one, and decrements
+and stores it while budget remains. Only exhaustion takes the runtime call.
+The checksum and the loop backedge still run once per iteration.
+
+The C control implements the same null and budget checks before a checksum
+update. GCC at `-O2` places the null test outside its active-actor loop.
+Both builds emit a load, a comparison and conditional branch, a decrement
+and a store for the active charge. Plenty also tests for the inactive case
+inside the loop. The original Plenty build called the runtime each iteration
+and looked up the activation in thread-local storage there.
+
+On the normal active path with budget left, x86-64 executes 15 charge
+instructions in the original loop (including the call and return) and seven
+in the inline loop. In the fixed-work kernel, 32 actors each completed eight
+million checksum updates on one worker at a budget of 1,024. Across three
+alternating pairs, median retired user instructions fell from 7.07 to 5.02
+billion. The difference is close to eight instructions per iteration.
+Median user cycles fell from 4.50 to 2.90 billion. These counters include
+the whole process, including actual yields and scheduler work.
+
+A charge-count regression measures the smallest stage budget that lets the
+first turn finish a counting loop. Extending the same loop from eight to
+32 iterations costs exactly 24 extra charges. The wide-budget, single-charge
+and resumed-turn cases run in optimized and fast-compile modes.
+
+The x86-64 fixed-route HTTPS comparison used 16 TLS lanes, 48,000 CPU
+requests and 96,000 fast requests per run. Server and client ran on
+separate physical cores. The table gives medians across five pairs with
+alternating build order. Worker CPU sums the connection-home threads.
+
+| Workers | Stock elapsed | Inline elapsed | Stock worker CPU | Inline worker CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 23.85 s | 21.24 s | 23.14 s | 20.59 s |
+| 4 | 6.21 s | 5.18 s | 23.39 s | 19.58 s |
+
+Inline charging finished sooner in all five one-worker pairs and four of
+the five four-worker pairs. In the first four-worker pair, under heavy host
+load, elapsed time increased from 17.54 to 22.39 seconds even though worker
+CPU fell. The [individual measurements](../../assets/actor-inline-checkpoint.json)
+include thread timings and host pressure. Native AArch64 performance remains
+unmeasured for this change.
+
+Six other TLS clients ran concurrently for 30 seconds per build: one fast
+route, four CPU routes and one numeric fetch with injected upstream faults.
+Each client sent its next request after the last reply. All clients made
+progress, stayed within the driver's latency limits and drained. Across
+three pairs, the median fast-route p99 increased from 0.32 to 0.57 ms on
+one worker and from 0.40 to 0.43 ms on four. CPU-route p99 changed from
+7.60 to 9.44 ms and from 1.28 to 1.02 ms, respectively. Fixed-work speedups
+therefore do not imply lower latency under saturated mixed traffic.
+
+To separate peer latency from changes in the saturated route mix, six
+clients each scheduled 1,800 requests over 15 seconds on one worker.
+Each run served exactly 10,800 requests plus the fault and shutdown
+controls. Latency runs from send to reply and excludes client pacing time.
+The table shows medians of three p99 observations per build and server
+placement. Client cores stayed fixed.
+
+| Server CPU | Fast p99, stock → inline | CPU-route p99, stock → inline | Fetch p99, stock → inline |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.67 → 3.21 ms | 2.56 → 6.16 ms | 2.42 → 7.60 ms |
+| 4 | 5.24 → 3.80 ms | 9.70 → 6.95 ms | 10.75 → 8.65 ms |
+
+The second placement and reversed trial order gave the opposite sign for
+the median differences. On CPU 4, summed server-thread run-queue delay
+ranged from 1.93 to 5.37 seconds during a 15-second trial. This shared
+host demonstrates peer progress within the tested limits. It leaves the
+effect on deployment tail latency uncertain.
+
 ## Reproduction
 
 Use an x86-64 GNU/Linux host with separate physical cores for the server and

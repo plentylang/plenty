@@ -189,7 +189,7 @@ def check_window(histograms, lane_counts, worst_p99):
         worst_p99[name] = max(worst_p99[name], value)
 
 
-async def measure(connect, pid, seconds, progress, worker_route, origin):
+async def measure(connect, pid, seconds, progress, worker_route, origin, requests_per_lane=None):
     latency = {name: LatencyHistogram() for name in ("fast", "cpu", worker_route, "delivery")}
     window = {name: LatencyHistogram() for name in latency}
     lanes = [0] * 6
@@ -210,7 +210,13 @@ async def measure(connect, pid, seconds, progress, worker_route, origin):
     async def client(index, name):
         nonlocal fault_rounds, fault_retries
         next_fault = started + min(5, seconds / 3)
-        while time.monotonic() < stop_at:
+
+        def finished():
+            if requests_per_lane is None:
+                return time.monotonic() >= stop_at
+            return lanes[index] >= requests_per_lane
+
+        while not finished():
             reader, writer = await connect()
             try:
                 for _ in range(8192):
@@ -221,6 +227,9 @@ async def measure(connect, pid, seconds, progress, worker_route, origin):
                             fault_retries += await numeric_controls(connect, origin)
                         fault_rounds += 1
                         next_fault = time.monotonic() + 30
+                    if requests_per_lane is not None:
+                        due = started + lanes[index] * seconds / requests_per_lane
+                        await asyncio.sleep(max(0, due - time.monotonic()))
                     before = time.monotonic_ns()
                     async with asyncio.timeout(10):
                         await send(writer, name)
@@ -232,7 +241,7 @@ async def measure(connect, pid, seconds, progress, worker_route, origin):
                         sample("delivery", verify_worker(reply, worker_route))
                     elif reply != (200, b"healthy" if name == "fast" else b"verified"):
                         raise RuntimeError(f"{name} reply {reply}")
-                    if time.monotonic() >= stop_at:
+                    if finished():
                         break
             finally:
                 await close(writer)
@@ -273,7 +282,9 @@ async def measure(connect, pid, seconds, progress, worker_route, origin):
     if origin and not fault_rounds:
         raise RuntimeError("no mixed-load fault and recovery round")
     count = sum(latency[k].count for k in (worker_route, "fast", "cpu"))
-    return dict(elapsed_s=elapsed, requests=count, requests_s=count/elapsed,
+    pacing = {} if requests_per_lane is None else dict(requests_per_lane=requests_per_lane,
+                                                       scheduled_seconds=seconds)
+    return dict(**pacing, elapsed_s=elapsed, requests=count, requests_s=count/elapsed,
                 server_cpu_s=cpu_seconds(pid)-cpu_start, peak=peak,
                 timed_fault_rounds=fault_rounds, timed_fault_busy_retries=fault_retries,
                 client_counts=lanes, worst_window_p99_ms=worst_p99, latency={k: v.summary() for k, v in latency.items()})
@@ -309,7 +320,7 @@ async def run_row(binary, directory, workers, servers, clients, args, origin, or
             retries = await numeric_controls(connect, origin) if origin else await controls(connect, fifo)
         host_before = host_pressure()
         async with asyncio.timeout(args.seconds + 15):
-            result = await measure(connect, child.pid, args.seconds, args.progress, route, origin)
+            result = await measure(connect, child.pid, args.seconds, args.progress, route, origin, args.requests_per_lane)
         async with asyncio.timeout(15):
             if origin:
                 retries += await numeric_controls(connect, origin)
@@ -369,12 +380,15 @@ async def main():
     parser.add_argument("--numeric", action="store_true", help="use a controlled numeric HTTP origin")
     parser.add_argument("--workers", type=int, nargs="+", choices=(1, 2, 4))
     parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument("--requests-per-lane", type=int, help="evenly schedule this many requests on each of the six lanes during the measurement")
     parser.add_argument("--progress", type=int, default=60)
     parser.add_argument("--server-cpus")
     parser.add_argument("--client-cpus")
     args = parser.parse_args()
     if args.seconds <= 0 or args.progress <= 0:
         parser.error("seconds and progress must be positive")
+    if args.requests_per_lane is not None and args.requests_per_lane < 1:
+        parser.error("requests per lane must be positive")
     affinity = os.sched_getaffinity(0)
     topology = Path("/sys/devices/system/cpu")
     groups = {c: (topology / f"cpu{c}/topology/thread_siblings_list").read_text().strip() for c in affinity}
