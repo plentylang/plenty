@@ -72,6 +72,8 @@ pub const ROW_PUBLISH: i64 = -2;
 pub const ROW_ABORT: i64 = -3;
 
 pub const SET_INSERT: i64 = 689;
+/// `set.pop()`: exclusive set -> Option[owned member].
+pub const SET_POP: i64 = 690;
 pub const SET_IS_SUBSET: i64 = 62;
 pub const SET_IS_SUPERSET: i64 = 63;
 pub const SET_IS_DISJOINT: i64 = 64;

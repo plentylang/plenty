@@ -27,7 +27,8 @@ False
 
 `add` needs mutable access and returns an allocation result.
 `discard` removes a member without allocating and returns whether it was
-present.
+present. `pop()` removes and returns some member as an `Option`, `Nothing`
+when the set is empty; see [set removal](../../design/facilities/01-builtins/sets.md#removal-and-update).
 
 Use `set[str]()?` for a typed empty set, or provide an annotation as above.
 A display such as `{"Ada", "Grace"}?` builds a set directly. `{}` is an

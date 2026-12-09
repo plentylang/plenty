@@ -245,7 +245,10 @@ print(rows).unwrap()
 )]
 #[case("mut items = [1].unwrap()\nitems.pop(0u8)", "expected i64")]
 #[case("mut items = [1].unwrap()\nitems.pop(0.0)", "expected i64")]
-#[case("[1].unwrap().pop()", "pop requires a mutable list or dictionary")]
+#[case(
+    "[1].unwrap().pop()",
+    "pop requires a mutable list, dictionary, or set"
+)]
 #[case(
     "mut items = [[1].unwrap()].unwrap()\nloan = &items\nitems.pop()\nprint(loan).unwrap()",
     "borrow"

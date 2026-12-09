@@ -121,6 +121,10 @@ fn mixed_hash_operations_match_an_ordered_model() {
                 2 if step % 17 == 0 => {
                     c.try_reserve(100).unwrap();
                 }
+                // `set.pop()` takes the newest live row: the model's last.
+                3 if (random >> 40).is_multiple_of(3) => {
+                    assert_eq!(c.pop_member(), model.pop().map(|(k, _)| k));
+                }
                 _ => {
                     c.try_insert(key, step).unwrap();
                     if let Some(entry) = model.iter_mut().find(|(k, _)| *k == key) {
