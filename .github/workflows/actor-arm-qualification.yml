@@ -2,6 +2,15 @@ name: Native ARM actor qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      measurement:
+        description: Native ARM workload
+        type: choice
+        default: existing-matrix
+        options:
+          - existing-matrix
+          - fixed-work
+          - numeric
 
 permissions:
   contents: read
@@ -29,16 +38,32 @@ jobs:
           key: stable-${{ runner.arch }}
           cache-bin: "false"
           save-if: "false"
-      - name: Build optimized qualification programs
+      - name: Build compiler
+        run: cargo build --locked --bin plenty
+      - name: Build and measure fixed-work actor stages
+        if: inputs.measurement == 'fixed-work'
+        timeout-minutes: 15
         run: |
-          cargo build --locked --bin plenty
+          target/debug/plenty --no-cache --compile tests/fixtures/actor_http/fixed_work.plenty -o "$RUNNER_TEMP/actor-fixed-work"
+          python3 -B tests/fixtures/actor_http/fixed_work.py "$RUNNER_TEMP/actor-fixed-work" artifacts/fixed-work
+      - name: Measure mixed numeric HTTP fetches
+        if: inputs.measurement == 'numeric'
+        timeout-minutes: 15
+        run: |
+          target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o "$RUNNER_TEMP/actor-blocking"
+          python3 -B tests/fixtures/actor_http/mixed_blocking.py "$RUNNER_TEMP/actor-blocking" --numeric --workers 1 2 4 --seconds 30 >artifacts/numeric.jsonl
+      - name: Build optimized qualification programs
+        if: inputs.measurement == 'existing-matrix' || inputs.measurement == ''
+        run: |
           target/debug/plenty --no-cache --compile tests/fixtures/actor_http/resource_pressure.plenty -o "$RUNNER_TEMP/actor-pressure"
           target/debug/plenty --no-cache --compile examples/actor_http_workers.plenty -o "$RUNNER_TEMP/actor-workers"
           target/debug/plenty --no-cache --compile tests/fixtures/actor_http/mixed_blocking.plenty -o "$RUNNER_TEMP/actor-blocking"
       - name: Measure mixed CPU and blocking-file event requests
+        if: inputs.measurement == 'existing-matrix' || inputs.measurement == ''
         run: |
           python3 -B tests/fixtures/actor_http/mixed_blocking.py "$RUNNER_TEMP/actor-blocking" --seconds 30 >artifacts/blocking.jsonl
       - name: Exercise mixed pressure and measure CPU scaling
+        if: inputs.measurement == 'existing-matrix' || inputs.measurement == ''
         run: |
           set -o pipefail
           python3 -B tests/fixtures/actor_http/hosted_matrix.py "$RUNNER_TEMP/actor-pressure" "$RUNNER_TEMP/actor-workers" artifacts/matrix 2>&1 | tee artifacts/matrix.log

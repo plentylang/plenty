@@ -1,0 +1,53 @@
+import std.actor
+import std.env
+from std.actor import Address, Context, Mail, StageCounter
+from std.actor.blocking import CloseMode, Limits, open_pool
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+pub class Runner:
+    count: StageCounter
+    rounds: i64
+    seed: u64
+    expected: u64
+
+    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        match mail:
+            case Mail.Message(1):
+                mut value = self.seed
+                for _ in range(self.rounds):
+                    value = (value ^ (value >> 27u64)).wrapping_mul(2685821657736338717u64)
+                if value == self.expected:
+                    drop(ctx.increment(self.count))
+                ctx.stop()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+def main() -> ():
+    workers = Positive.try_from(i64.parse(&std.env.get("WORKERS").unwrap().unwrap()).unwrap()).unwrap()
+    budget = Positive.try_from(i64.parse(&std.env.get("BUDGET").unwrap().unwrap()).unwrap()).unwrap()
+    attach = std.env.get("ATTACH").unwrap().unwrap() == "1"
+    mut actors = std.actor.parallel_stage[Runner, i64, AllocError](32, 1, 1, workers, checkpoint_budget=budget).unwrap()
+    pool = open_pool(&Limits(1, 1, 8, 8, 4096)).unwrap()
+    if attach:
+        drop(actors.attach_blocking(&pool).unwrap())
+    count = actors.add_counter().unwrap()
+    for _ in range(32):
+        id = actors.start(Runner(count, 8000000, 1u64, 2831932289349277875u64), 65536).unwrap()
+        actors.send(id, 1).unwrap()
+    cancel = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(60u32)).unwrap()
+    start = monotonic_now()
+    actors.run(&deadline, &cancel).unwrap()
+    elapsed = monotonic_now().saturating_duration_since(&start).as_nanoseconds()
+    print(elapsed, actors.counter_value(count).unwrap()).unwrap()
+    actors.shutdown().unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&deadline, &cancel).unwrap()
