@@ -102,6 +102,37 @@ Run `48072767148` exercised revision `332698d6b` on native AArch64 GNU/Linux wit
 
 The guest exposed four distinct cores with unlimited visible CPU quota. The load generator ran on CPU 3 throughout. Only the four-worker row shared a core with it. In the median-throughput four-worker trial the client consumed 0.35 CPU seconds over 1.31 seconds of wall time, about 27% of one core. Four workers reached 77% throughput efficiency relative to one and used 79% of the four cores' aggregate time. Measuring the 3.6× target with a dedicated load generator requires another guest or a separate client machine.
 
+## Fixed-work actor stage without a network client
+
+The manual ARM workflow's `fixed-work` option measures the scheduler on
+one, two and four distinct guest cores. The process affinity mask contains
+one logical CPU per selected core. Linux may move threads within that mask.
+Actor placement stays on the assigned worker thread. All 32 actors are ready before the
+driver enters the stage. Each actor runs eight million dependent integer
+steps and increments a counter only after checking its final value.
+Each fresh process must report all 32 checksums. The Python parent sleeps
+while the stage runs.
+
+The experiment compares checkpoint budgets of 1,024 and 64. Both pool modes
+create the same idle native pool before measurement. One attaches it to
+the stage. For each budget and worker count the driver runs two warm-up
+pairs and eight measured pairs, alternating attachment order and reversing
+the worker-count order on alternate passes. Stage elapsed time determines
+speedup against the one-worker median for the same budget and attachment.
+CPU seconds per wall second cover the whole child process including setup
+and teardown. The artifact includes the binary digest, visible CPU quotas,
+affinity and every raw observation. The summary includes the minimum and
+maximum within-pair changes alongside the change in medians.
+
+```sh
+target/debug/plenty --no-cache --compile tests/fixtures/actor_http/fixed_work.plenty -o /tmp/actor-fixed-work
+python3 -B tests/fixtures/actor_http/fixed_work.py /tmp/actor-fixed-work /tmp/actor-fixed-work-results
+```
+
+This workload measures how pinned callbacks and checkpoint overhead scale.
+The [HTTP matrix](#short-native-arm-matrix) also includes socket handling,
+request parsing, response writes and the load generator.
+
 ## Mixed CPU and blocking-file event requests
 
 The plain-HTTP event fixture puts six independent keep-alive clients on one

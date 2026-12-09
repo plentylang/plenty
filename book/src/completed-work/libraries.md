@@ -866,7 +866,7 @@ it. With the new scheduler and four workers, the median ratio of whole-process
 CPU time to elapsed time was 3.77 cores. All 168 measured and warm-up
 processes returned 32 correct checksums. These measurements cover pinned
 CPU callbacks on x86-64 GNU/Linux. The [HTTP pressure measurements](../design/stdlib/actor-http-resource-pressure.md)
-use server workloads and separate qualification runs.
+use server workloads and separate qualification runs. A [reproducible fixed-work driver](../design/stdlib/actor-http-resource-pressure.md#fixed-work-actor-stage-without-a-network-client) measures both budgets with one, two and four cores in the manual native ARM workflow.
 
 The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
 preallocates bounded job records and starts native workers plus a deadline
