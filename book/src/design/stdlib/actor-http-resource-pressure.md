@@ -264,6 +264,61 @@ requests, 2.064 ms for CPU, 1.638 ms for fetch and 0.221 ms for delivery.
 Peak sampled RSS was 6,892 KiB. Shutdown reconciled all 3,698,861 responses
 and returned to three descriptors, one thread and zero actor memory counters.
 
+#### Verified TLS with a blocked upstream
+
+Use `--tls` to verify the fixture CA and the name `localhost` on every
+client connection to the event server, including fault probes and shutdown.
+The blocking worker still fetches from the same plain HTTP numeric origin.
+Both transports run the same handler, payloads, client lanes and recovery
+checks. Request latency starts after connection setup. Throughput includes
+reconnection and fault handling.
+
+```sh
+python3 -B tests/fixtures/actor_http/mixed_blocking.py /tmp/event-blocking --numeric --tls --workers 1 2 4 --seconds 30
+python3 -B tests/fixtures/actor_http/mixed_blocking.py /tmp/event-blocking --numeric --tls --workers 4 --seconds 180
+```
+
+The x86-64 rows used the Ryzen 7 7840HS, Linux `7.3.8-300.fc45.x86_64`,
+4 KiB pages and the optimizing Plenty 0.9.13 compiler. Server workers used
+CPUs 0, 2, 4 and 6 as needed. The Python clients and controlled origin used
+CPUs 8, 10, 12 and 14. Both transports used executable SHA-256
+`a4dd9e4a2e29134c72fc1100530859caba0bec86a1f4815c1e16c04398903f83`.
+The table reports the second 30-second matrix, after host contention eased.
+One-minute host load at the boundaries of these rows was 4.02–6.05 on 16
+logical CPUs. An earlier matrix (load 28.59–38.05) achieved only 1,842–2,523
+requests/s across both transports. Both matrices passed the same latency
+and recovery gates. These are single observations per load condition, and
+the share of traffic from each route varies with response time.
+
+| Transport | Workers | Requests/s | Fast p99 (ms) | CPU p99 (ms) | Fetch p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP | 1 | 6,841 | 0.410 | 9.437 | 3.277 | 0.104 | 6,500 |
+| HTTP | 2 | 13,555 | 0.287 | 5.636 | 1.802 | 0.080 | 6,828 |
+| HTTP | 4 | 20,798 | 0.233 | 1.933 | 1.606 | 0.084 | 7,392 |
+| HTTPS | 1 | 6,727 | 0.459 | 9.437 | 3.342 | 0.115 | 7,224 |
+| HTTPS | 2 | 12,852 | 0.303 | 6.685 | 2.294 | 0.094 | 7,484 |
+| HTTPS | 4 | 18,405 | 0.254 | 1.769 | 1.442 | 0.090 | 8,016 |
+
+All 36 fault rounds across the two matrices recovered on the first attempt. Every stage reconciled
+its response count, returned to three descriptors and one thread, and
+released all actor heaps and reserved stack bytes.
+
+The 180-second four-worker HTTPS run verified 3,046,557 regular requests,
+including 408,551 upstream fetches. All eight fault rounds recovered on
+the first try, six during mixed traffic. Across 30-second windows the
+highest fast-request p99 was 0.655 ms and delivery p99 was 0.311 ms.
+Peak sampled RSS was 8,116 KiB. Shutdown reconciled all 3,046,606 responses
+and returned to three descriptors, one thread and zero actor memory counters.
+
+A separate 35-second four-worker TLS event stage used the
+[slow-reader workload](#workload). Linux observed two zero-window stalls.
+A fresh healthy request succeeded during each stall, both readers resumed
+and verified the entire 6 MiB response, and the stage drained.
+
+The manual ARM workflow's `mixed-tls` selection runs both 30-second matrices
+and the 180-second TLS row. Check the recorded client and server CPU masks
+before interpreting four-worker throughput.
+
 #### Native ARM numeric GET results
 
 On a four-core AArch64 GNU/Linux runner (kernel `7.0.0-1020-azure`, 4 KiB
