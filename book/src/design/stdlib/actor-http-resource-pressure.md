@@ -133,6 +133,31 @@ This workload measures how pinned callbacks and checkpoint overhead scale.
 The [HTTP matrix](#short-native-arm-matrix) also includes socket handling,
 request parsing, response writes and the load generator.
 
+### Native ARM fixed-work results
+
+Run `48283108233` used four Neoverse-N2 guest cores with no visible CPU
+quota, 4 KiB pages and kernel `7.0.0-1020-azure`. Revision `fc05cfa3c`
+produced binary SHA-256
+`548a23e2e0781cf9a3705525da2836fda6d5f90f3cc5f5443200360598eb59e1`.
+All 120 processes, including warm-ups, returned 32 correct checksums.
+
+| Checkpoint budget | Workers | Unattached / attached median (ms) | Unattached / attached speedup | Attached process CPU s/wall s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 1 | 959.8 / 962.8 | 1.00× / 1.00× | 1.00 |
+| 1,024 | 2 | 525.2 / 525.1 | 1.83× / 1.83× | 1.98 |
+| 1,024 | 4 | 262.3 / 259.7 | 3.66× / 3.71× | 3.52 |
+| 64 | 1 | 8,477.9 / 8,543.2 | 1.00× / 1.00× | 1.00 |
+| 64 | 2 | 5,120.8 / 5,160.3 | 1.66× / 1.66× | 1.99 |
+| 64 | 4 | 2,041.0 / 2,053.3 | 4.15× / 4.16× | 3.92 |
+
+Both attachment modes exceeded the four-worker 3.6× stage speedup target
+at both budgets. The tighter budget took 7.9 times as long on four workers
+with the pool attached. Idle attachment changed median elapsed time by
+less than 1% in every cell. Individual four-worker pairs ranged from −9.17%
+to +1.55% at budget 1,024 and −1.26% to +1.27% at 64. These are observations
+from one runner. The throughput ratios above four at budget 64 use separately
+measured one-worker baselines.
+
 ## Mixed CPU and blocking-file event requests
 
 The plain-HTTP event fixture puts six independent keep-alive clients on one
@@ -238,6 +263,27 @@ Six ran during traffic. Worst recorded window p99 was 0.242 ms for fast
 requests, 2.064 ms for CPU, 1.638 ms for fetch and 0.221 ms for delivery.
 Peak sampled RSS was 6,892 KiB. Shutdown reconciled all 3,698,861 responses
 and returned to three descriptors, one thread and zero actor memory counters.
+
+#### Native ARM numeric GET results
+
+On a four-core AArch64 GNU/Linux runner (kernel `7.0.0-1020-azure`, 4 KiB
+pages), the client and loopback origin used CPU 3 throughout. The server
+used CPUs 0 through N−1 for N workers, sharing CPU 3 in the four-worker row.
+Run `48283119920` used revision `fc05cfa3c` and binary SHA-256
+`32b1e8debbd865d9dad427b4017a29c691b0b916d6797b23e6d0551d28dd08c4`.
+Each row measured 30 seconds.
+
+| Workers | Regular requests | Numeric GETs | Requests/s | Fast / CPU / fetch p99 (ms) | Delivery p99 (ms) | Peak RSS (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 134,907 | 38,301 | 4,497 | 0.639 / 12.321 / 2.753 | 0.168 | 6,248 |
+| 2 | 246,821 | 46,902 | 8,227 | 0.483 / 7.733 / 2.064 | 0.147 | 6,500 |
+| 4 | 232,293 | 26,976 | 7,743 | 1.212 / 2.359 / 2.687 | 0.688 | 7,000 |
+
+All nine fault rounds recovered on the first attempt. Each stage accounted
+for every response and returned to three descriptors, one thread and zero
+actor heap and stack counters. Four workers reduced CPU-route p99, while the
+fetch share of regular requests fell from 19% at two workers to 12% at four.
+A four-worker throughput comparison with dedicated client capacity remains open.
 
 ### Short x86-64 results
 

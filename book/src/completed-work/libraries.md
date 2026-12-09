@@ -870,6 +870,8 @@ processes returned 32 correct checksums. These measurements cover pinned
 CPU callbacks on x86-64 GNU/Linux. The [HTTP pressure measurements](../design/stdlib/actor-http-resource-pressure.md)
 use server workloads and separate qualification runs. A [reproducible fixed-work driver](../design/stdlib/actor-http-resource-pressure.md#fixed-work-actor-stage-without-a-network-client) measures both budgets with one, two and four cores in the manual native ARM workflow.
 
+On native AArch64, [fixed-work stages](../design/stdlib/actor-http-resource-pressure.md#native-arm-fixed-work-results) with the idle pool attached reached 3.71× on four workers at the default checkpoint budget. The [mixed numeric GET run](../design/stdlib/actor-http-resource-pressure.md#native-arm-numeric-get-results) passed nine timeout and allocation-failure rounds across one, two and four workers.
+
 The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
 preallocates bounded job records and starts native workers plus a deadline
 monitor. It preserves independent output until claimed, times out blocked
