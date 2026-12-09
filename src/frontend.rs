@@ -761,6 +761,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "__actor_heap"
                 | "__actor_turn"
                 | "__actor_bound"
+                | "__actor_resident"
+                | "__actor_resident_bytes"
                 | "__actor_frame_bytes"
                 | "__actor_admit"
                 | "__actor_handoff"
@@ -2917,6 +2919,8 @@ impl Lower<'_> {
                     | "__actor_forget"
                     | "__actor_turn"
                     | "__actor_bound"
+                    | "__actor_resident"
+                    | "__actor_resident_bytes"
                     | "__actor_frame_bytes"
                     | "__actor_admit"
                     | "__actor_handoff"
@@ -2943,6 +2947,7 @@ impl Lower<'_> {
                 }
                 return (match name.as_str() {
                     "__actor_forget" => self.actor_forget(args, &e.at, ops),
+                    "__actor_resident" | "__actor_resident_bytes" => self.actor_resident(name, args, &e.at, ops),
                     "__actor_frame_bytes" => self.actor_frame_bytes(args, &e.at, ops),
                     "__actor_handoff" => {
                         let [incarnation, worker, wake, selector] = args.as_slice() else {
@@ -2956,12 +2961,12 @@ impl Lower<'_> {
                         Ok(Some(Ty::I64))
                     }
                     "__actor_admit" => {
-                        let [limit, size, budget, selector, key] = args.as_slice() else {
+                        let [limit, size, budget, selector, key, resident] = args.as_slice() else {
                             return Err(e.at.error(
-                                "expected a heap limit, callback frame size, checkpoint budget, selector and wake key",
+                                "expected a heap limit, callback frame size, checkpoint budget, selector, wake key and resident slot size",
                             ));
                         };
-                        for arg in [limit, size, budget, selector, key] {
+                        for arg in [limit, size, budget, selector, key, resident] {
                             let ty = self.value(arg, ops)?;
                             self.same(Some(ty), Some(Ty::I64), &arg.at)?;
                         }

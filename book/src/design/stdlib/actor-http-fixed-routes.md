@@ -200,6 +200,53 @@ the cutoff when drain expires. These timings describe the three experimental
 builds based on `e2d09cacb`. The [run data and instruction profiles](../../assets/actor-http-completion.json)
 include thread placement, per-worker CPU time and binary hashes.
 
+### Resident actor state
+
+The pinned scheduler used to move the node into the callback and return it
+alongside the handler result. The callback now borrows the node in its
+activation and returns only the outcome. Message copying and the handler's
+work remain part of the measurement.
+
+One x86-64 actor sent itself 100,000 integer messages. Each handler checked
+and incremented the last word of an inline array. Each cell is a median
+of three process runs pinned to one CPU. Elapsed time was measured separately
+from user-mode performance counters.
+
+| Inline words | Stock seconds | Resident seconds | Stock billion instructions | Resident billion instructions |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.450 | 0.323 | 3.23 | 1.58 |
+| 32 | 0.701 | 0.325 | 7.56 | 1.58 |
+| 256 | 2.264 | 0.321 | 38.83 | 1.58 |
+
+The generated 256-word turn adapter's stack reservation fell from 2,336
+bytes to 80. The old adapter called the inline payload relocation helper
+(`plenty_op_117`) to return the node. The new adapter returns just the
+handler result. Both generated handlers still update the word at a fixed
+offset, as does a C pointer to the same array.
+
+The HTTPS comparison used the parent revision `661c0511c` and the resident
+implementation on an AMD Ryzen 7 7840HS. Each row represents three fresh
+servers per binary with the same 16 verified TLS connections, 48,000 CPU
+requests and 96,000 fast requests. The driver validated all bodies, counted
+144,017 requests including placement probes and shutdown, and checked that
+the actor heaps, descriptors and threads drained. Four separate physical
+cores supplied the clients. Utilization is the sum of the actor workers'
+CPU seconds divided by elapsed time and worker count.
+
+| Workers | Stock seconds | Resident seconds | Stock requests/s | Resident requests/s | Resident worker CPU utilization |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 24.176 | 23.221 | 5,956 | 6,201 | 97.3% |
+| 2 | 10.739 | 10.199 | 13,409 | 14,119 | 96.2% |
+| 4 | 5.423 | 5.196 | 26,556 | 27,714 | 96.1% |
+
+Four workers completed the batch 4.2% sooner and consumed 19.92 worker
+CPU seconds, down from 20.84. Throughput on four workers was 4.47 times
+the one-worker throughput in the resident build and 4.46 times in the
+stock build. The experiment measures application throughput with all
+server threads sharing the selected CPU set. These ratios apply to this
+machine and workload. The [individual runs](../../assets/actor-resident-state.json)
+include both binaries' worker scheduling times, placements and kernel counters.
+
 ## Reproduction
 
 Use an x86-64 GNU/Linux host with separate physical cores for the server and

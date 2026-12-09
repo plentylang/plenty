@@ -407,6 +407,8 @@ The constructor returns `ParallelStageError.InvalidLimits` for counts above the 
 
 Create parallel stages on the application thread that controls the process-wide actor heap reservation. Each stage handle stays on that thread. The compiler rejects constructing or moving a stage inside an ordinary Plenty worker. In an executable that also calls the actor runtime from native threads, attempting to initialize it from a second application thread after the owner has been chosen terminates the process with an owner-thread diagnostic. This runtime contract applies to serial and parallel stages and lies outside `ParallelStageError`.
 
+A parallel actor keeps its node in a typed slot alongside the callback frame in its guarded activation mapping. Admission reserves both before the actor starts. The node stays at the same address during a handler, across checkpoints and between turns. This storage counts toward the activation mapping. Allocations made by the handler count toward its actor heap limit. A completed handler leaves the node available for child construction or cleanup. Shutdown abandons a suspended handler under the [contained-trap cleanup rules](#traps).
+
 An address belongs to its stage. Passing it to an unrelated stage can name an unrelated actor with the same slot and generation. The compiler checks the concrete node, message and error types and reachable callback and cleanup code at construction. Node state must be safe to hand to its worker. Mail and errors must be independently copyable across worker heaps. For example, a node may hold `std.bytes.Bytes`, but a message carrying mutable byte data uses `list[u8]`. Owned text in a message is duplicated into the receiver’s heap. Nested references, shared mutable handles and worker-unsafe foreign calls fail these checks. Serial stages keep their existing type rules. [Run independent actors on two workers](../../tutorial/11-concurrency/parallel-actors.md) shows a complete example.
 
 ## Arithmetic limits
@@ -656,7 +658,7 @@ both. At most 1024 heaps are live per process.
 
 Admission reserves the callback argument and result frame together with a
 fixed 1 MiB stack, a guard page at either end of the stack and its control
-record. If reservation fails, the start returns `StartError.Heaps` before
+record. A parallel stage also reserves its node slot in this mapping. If reservation fails, the start returns `StartError.Heaps` before
 running the handler or publishing a child address. `stack_bytes_reserved()` measures these virtual mappings
 separately from the actor heap limit. Physical memory use depends on the
 pages touched. Discarding an actor releases its mappings.

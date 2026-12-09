@@ -746,6 +746,8 @@ fn raw_actor_builtins_are_reserved_for_std() {
         "__actor_admit(1, 1, 1)",
         "__actor_handoff(1, 1, 1, 1)",
         "__actor_frame_bytes(main)",
+        "__actor_resident(0, main)",
+        "__actor_resident_bytes(main)",
     ] {
         let name = call.split('(').next().unwrap();
         let error = support::check_file_error(&format!("def main() -> ():\n    x = {call}\n"));

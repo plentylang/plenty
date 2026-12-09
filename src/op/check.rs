@@ -362,8 +362,14 @@ fn check_thread(
             }
             stack.push(Ty::I64);
         }
+        ThreadOp::Resident(ty, mutable) => {
+            if stack.pop() != Some(Ty::I64) {
+                return Err("invalid resident actor heap".into());
+            }
+            stack.push(Ty::Ref(std::sync::Arc::new(ty.clone()), *mutable));
+        }
         ThreadOp::Admit => {
-            if !(0..5).all(|_| stack.pop() == Some(Ty::I64)) {
+            if !(0..6).all(|_| stack.pop() == Some(Ty::I64)) {
                 return Err("invalid actor admission arguments".into());
             }
             stack.push(Ty::I64);

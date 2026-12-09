@@ -364,7 +364,16 @@ mod tests {
             let constructor = scope.spawn(move || {
                 WORKER.with(|worker| worker.set(true));
                 let heap = create(8192);
-                assert!(activation::admit(heap, 128, 64, -1, 0));
+                assert!(activation::admit(heap, 128, 64, -1, 0, 64));
+                let frame = activation::plenty_actor_frame(heap, 128);
+                let node = activation::plenty_actor_resident(heap, 64, 1);
+                // SAFETY: this constructor owns both parts of the mapping.
+                unsafe {
+                    assert_eq!(frame.add(128), node);
+                    frame.write_bytes(0xff, 128);
+                    assert_eq!(node.read(), 0);
+                    node.add(63).write(42);
+                }
                 let key = publish(heap);
                 offer.send(key).unwrap();
                 let (home, fd, selector) = assigned.recv().unwrap();
@@ -392,6 +401,9 @@ mod tests {
                     handoff(key, token() as i64, fd, i64::from(selector.as_raw_fd())),
                     -1
                 );
+                let node = activation::plenty_actor_resident(heap, 64, 1);
+                // SAFETY: the home acquired this live activation by handoff.
+                assert_eq!(unsafe { node.add(63).read() }, 42);
                 assert_eq!(worker::retire(heap), PINNED);
                 retire.send(()).unwrap();
                 assert_eq!(worker::wait(None), 0);

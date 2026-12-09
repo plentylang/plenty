@@ -59,6 +59,8 @@ struct Activation {
     entry: Option<Entry>,
     header_bytes: usize,
     frame_bytes: usize,
+    resident_bytes: usize,
+    resident_tag: usize,
 }
 
 struct Dispatch {
@@ -97,8 +99,13 @@ pub(in crate::actor_heap) fn admit(
     budget: i64,
     selector: i32,
     key: u64,
+    resident_bytes: usize,
 ) -> bool {
-    if budget <= 0 || !(1..=SLOT_BYTES).contains(&frame_bytes) {
+    if budget <= 0
+        || !(1..=SLOT_BYTES).contains(&frame_bytes)
+        || resident_bytes > SLOT_BYTES - frame_bytes
+        || !frame_bytes.is_multiple_of(16)
+    {
         return false;
     }
     let Some(index) = live(heap) else {
@@ -112,8 +119,8 @@ pub(in crate::actor_heap) fn admit(
         if !slot.is_null() {
             return true;
         }
-        let header =
-            (size_of::<Activation>().next_multiple_of(16) + frame_bytes).next_multiple_of(page);
+        let header = (size_of::<Activation>().next_multiple_of(16) + frame_bytes + resident_bytes)
+            .next_multiple_of(page);
         let bytes = mapping_bytes(header);
         let base = libc::mmap(
             ptr::null_mut(),
@@ -137,6 +144,7 @@ pub(in crate::actor_heap) fn admit(
         (*actor).heap = heap;
         (*actor).header_bytes = header;
         (*actor).frame_bytes = frame_bytes;
+        (*actor).resident_bytes = resident_bytes;
         (*actor).budget = budget;
         (*actor).selector = selector;
         (*actor).key = key;
@@ -212,6 +220,25 @@ pub extern "C" fn plenty_actor_frame(heap: i64, size: usize) -> *mut u8 {
         crate::fail("actor callback layout differs from its admitted frame");
     }
     inline_storage(actor)
+}
+
+/// The node follows the adapter frame in the same immovable mapping.
+#[unsafe(no_mangle)]
+pub extern "C" fn plenty_actor_resident(heap: i64, size: usize, tag: usize) -> *mut u8 {
+    let actor = record(heap);
+    // SAFETY: record checks ownership. The stage installs one concrete node
+    // type per incarnation and never enters a second turn while it is parked.
+    unsafe {
+        if actor.is_null()
+            || size == 0
+            || (*actor).resident_bytes != size
+            || ((*actor).resident_tag != 0 && (*actor).resident_tag != tag)
+        {
+            crate::fail("actor node layout differs from its admitted slot");
+        }
+        (*actor).resident_tag = tag;
+        inline_storage(actor).add((*actor).frame_bytes)
+    }
 }
 
 unsafe fn to_scheduler(actor: *mut Activation) {
