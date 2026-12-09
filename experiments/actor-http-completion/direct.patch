@@ -1,0 +1,27 @@
+--- a/stdlib/std/actor/http/server.plenty
++++ b/stdlib/std/actor/http/server.plenty
+@@ -581,4 +581,5 @@
+     session: Option[Session]
+     parent: Address
++    request_counter: StageCounter
+     handler: Option[H]
+     wire: Option[Wire]
+@@ -925,9 +926,6 @@
+         if reply.is_done() and reply.pending() == 0 and wire.pending() == 0:
+             if not self.reported:
+-                if not self.completing and not self.awaiting:
+-                    self.completing = True
+-                    self.flush_control(context)
+-                if not self.reported:
+-                    return Ok(())
++                context.increment(self.request_counter)
++                self.reported = True
+             if not reply._keep or self.draining:
+                 self.close_after_flush(wire, context)?
+@@ -1012,5 +1010,5 @@
+                 # the child heap under isolated admission; any failure retires
+                 # this child. User factory and socket buffers run in started.
+-                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, False, False, False, Nothing, Nothing, False)))))
++                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), acceptor.counters.requests, Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, False, False, False, Nothing, Nothing, False)))))
+             case State.Serving(_):
+                 Ok(Nothing)
