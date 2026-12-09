@@ -6,6 +6,7 @@ mapping its actions to the code that must implement them.
 
 | Model | Protocol and bounds |
 |---|---|
+| [Blocking job slot reuse](actors/blocking-slot/README.md) | Two generations share one slot across timeout, cancellation, worker return and result-claim release. |
 | [Pinned blocking completions](actors/blocking-completion/README.md) | Two jobs, a one-notice scan budget, a busy or parked home, actor restart and pool reattachment. |
 | [Home-local checkpoint queue](actors/home-ready/README.md) | One repeatedly yielding CPU actor, one peer published from another worker, and pause across the last-local-ticket sleep boundary. |
 | [Actor worker wake](actors/worker-wake/README.md) | Two pinned workers, one parked writer, one local peer, one remote sender and repeated pauses. |

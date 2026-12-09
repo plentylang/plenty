@@ -51,6 +51,12 @@ when it reaches its per-turn limit.
 
 The bounded TLA+ model in `verification/tla/actors/blocking-completion` follows a terminal job from native publication to its consuming callback. The home samples its publication epoch before scanning and retains a continuation when a bounded scan fills. A parked home also needs its durable eventfd signal. Collecting a job sets a directory hint. Dispatch looks up the current attachment and actor incarnation in the registry, so a hint surviving retirement cannot deliver the old owner's job to its replacement. The model checks one-shot mail and take, timeout followed by late return, and eventual observation given continued home and callback service. The [delivery record](../../completed-work/libraries.md#b85-actors) describes the checked bounds.
 
+## Registry slot reuse model
+
+The TLA+ model in `verification/tla/actors/blocking-slot` follows two generations through one physical slot. When a running job times out, its actor can take the timeout while the native invocation is still running. Either the worker or the result claimant can release its hold first. The registry admits a replacement only after both release, and rejects either handle operation (take or abandon) on the older generation even if the actor and format match.
+
+Reclamation after waiter departure assumes the worker returns and any claimant completes its take. A native call can ignore cancellation indefinitely. In that case the abandoned job still counts against pool capacity. The [delivery record](../../completed-work/libraries.md#b85-actors) includes the bounded checks and corresponding registry regression.
+
 ## Runtime division
 
 Implement policy, limits and the HTTP adapter examples in Plenty where practical.

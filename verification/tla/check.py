@@ -14,6 +14,17 @@ JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 # Directory, module, and configs. Each negative control names the one check
 # it should break. TLC uses distinct exit codes for safety and liveness.
 MODELS = {
+    "actors/blocking-slot": ("BlockingSlot", {
+        "UnboundedCall": None,
+        "ReturningCall": None,
+        "EarlyAbandon": ("INVARIANT", "PinsOwned"),
+        "EarlyFinish": ("INVARIANT", "PinsOwned"),
+        "EarlyEnd": ("INVARIANT", "PinsOwned"),
+        "IndexOnly": ("INVARIANT", "HandleIsolation"),
+        "LateOverwrite": ("INVARIANT", "StableResult"),
+        "LeakFinish": ("PROPERTY", "AfterReturn"),
+        "StuckCall": ("PROPERTY", "DepartedReclaimed"),
+    }),
     "actors/blocking-completion": ("BlockingCompletion", {
         "Busy": None,
         "Parked": None,
