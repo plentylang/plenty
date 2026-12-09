@@ -100,6 +100,13 @@ storage, and 128 `i64` elements occupy 1,024 bytes. The allocation also includes
 a fixed owner, spare capacity from growth, and rounding to 16-byte allocation
 units. `reserve` counts elements, not bytes.
 
+`items.len()` is the same as `len(items)`. `items.capacity()` returns how many
+elements the list can hold before its next reallocation, counting held
+elements: `0` for an empty literal, and at least `len(items) + additional`
+after a successful `items.reserve(additional)`. Growth may round it up. Both
+are `i64`, allocate nothing, and let lists satisfy
+[protocols](../../language/07-generics/protocols.md#builtin-collections).
+
 Other elements use one 16-byte value slot plus any inline payload storage;
 lists reserve no dictionary value slot. Scalar-only `Option` and `Result`
 elements still take 16 bytes. Records and multi-field enum variants retain

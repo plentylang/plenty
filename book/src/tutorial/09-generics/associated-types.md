@@ -220,7 +220,9 @@ class RecentLines:
     limit: i64
 
     def append(self: &mut RecentLines, line: str) -> Result[(), AllocError]:
-        if len(self.lines) == self.limit:
+        if self.limit <= 0:
+            return Ok(())
+        if len(self.lines) >= self.limit:
             _ = self.lines.pop(0)
         self.lines.append(line)
 
@@ -245,8 +247,8 @@ def main() -> Result[(), AllocError | IoError]:
 ["ready", "serving"]
 ```
 
-For `list[str]`, `S.Error` is `AllocError`, read from the list's own
-`append`. The
+`RecentLines` with a limit of zero or less keeps no lines. For `list[str]`,
+`S.Error` is `AllocError`, read from the list's own `append`. The
 [builtin collections reference](../../design/language/07-generics/protocols.md#builtin-collections)
 lists the methods each collection offers. Collections cannot be stored in a
 [protocol box](boxed-protocols.md); wrap one in a class first.

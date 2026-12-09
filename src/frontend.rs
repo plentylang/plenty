@@ -2277,6 +2277,20 @@ impl Lower<'_> {
                 format!("`{name}` takes the descending flag positionally: `items.{name}(key, True)`")
             }));
         }
+        // `items.len()` on a built-in collection place is `len(items)`, with
+        // the same loan, operation and nonnegative interval.
+        if self.collection_len_method(base, name, args) {
+            if self.length(std::slice::from_ref(base), &e.at, ops)?
+                == collections::Length::Collection
+            {
+                let length = crate::interval::Interval {
+                    lo: 0,
+                    hi: i128::from(i64::MAX),
+                };
+                self.note_interval(intervals::node(&e.at), &Ty::I64, length);
+            }
+            return Ok(Some(Ty::I64));
+        }
         ide::enter_method(*pos, name);
         self.method_depth += 1;
         // Calls lowered inside the receiver or arguments push and remove
@@ -2297,6 +2311,18 @@ impl Lower<'_> {
             self.note_interval(intervals::node(&e.at), &element, interval);
         }
         ty
+    }
+    /// Whether `base.name(args)` is `len()` on a built-in collection place,
+    /// lowered as `len(base)`.
+    pub(super) fn collection_len_method(&self, base: &Expr, name: &str, args: &[Expr]) -> bool {
+        name == "len"
+            && args.is_empty()
+            && self.place_type(base).is_some_and(|ty| {
+                matches!(
+                    ty.referent_or_self(),
+                    Ty::List(_) | Ty::Dict(..) | Ty::Set(_)
+                )
+            })
     }
     /// A method call `e` whose context expects `expected`; a generic method
     /// takes it as evidence for its type arguments (issue #873).

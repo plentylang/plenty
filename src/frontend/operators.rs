@@ -569,6 +569,11 @@ impl Lower<'_> {
             {
                 Some(Ty::I64)
             }
+            Expression::Method(base, name, args, _)
+                if self.collection_len_method(base, name, args) =>
+            {
+                Some(Ty::I64)
+            }
             Expression::Call(name, args)
                 if name == "range"
                     && !self.names.contains_key(name)

@@ -888,6 +888,16 @@ pub(super) fn check(
             if !requirement.type_params.is_empty()
                 || !candidates.any(|(_, method)| *method == required)
             {
+                // Set and dictionary lookups observe their argument, so a
+                // requirement taking it by value is the likely mistake.
+                if matches!(name.as_str(), "discard" | "pop" | "get")
+                    && matches!(actual, Ty::Dict(..) | Ty::Set(_))
+                {
+                    return Err(call.error(format!(
+                        "{actual} does not satisfy {}: signature of `{name}` does not match; `{name}` observes its key or element, so the requirement must take it borrowed (`&K` or `&T`)",
+                        protocol.name
+                    )));
+                }
                 return Err(mismatch(name));
             }
         }

@@ -336,3 +336,211 @@ def main() -> Result[(), AllocError | IoError]:
         "True [5]\n",
     );
 }
+
+#[test]
+fn every_offered_list_method_works_through_a_bound() {
+    support::assert_stdout(
+        r#"class Tok:
+    text: str
+
+protocol L:
+    type Item
+    type E
+    def append(self: &mut L, value: Item) -> Result[(), E]:
+        pass
+    def insert(self: &mut L, index: i64, value: Item) -> Result[(), E]:
+        pass
+    def extend(self: &mut L, other: list[Item]) -> Result[(), E]:
+        pass
+    def pop(self: &mut L, index: i64) -> Option[Item]:
+        pass
+    def reverse(self: &mut L) -> ():
+        pass
+    def swap(self: &mut L, i: i64, j: i64) -> ():
+        pass
+    def clear(self: &mut L) -> ():
+        pass
+    def reserve(self: &mut L, n: i64) -> Result[(), E]:
+        pass
+    def capacity(self) -> i64:
+        pass
+    def len(self) -> i64:
+        pass
+
+def go[X: L](x: &mut X, a: X.Item, b: X.Item, c: list[X.Item]) -> Result[(i64, i64), X.E]:
+    x.reserve(4)?
+    x.append(a)?
+    x.insert(0, b)?
+    x.extend(c)?
+    x.reverse()
+    x.swap(0, 1)
+    p = x.pop(0)
+    n = x.len()
+    k = x.capacity()
+    x.clear()
+    Ok((n, k))
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs: list[Tok] = []?
+    more = [Tok("c"), Tok("d")]?
+    print(go(&mut xs, Tok("a"), Tok("b"), more)?)?
+    mut ys: list[i64] = []?
+    print(go(&mut ys, 1, 2, [3, 4]?)?, ys)?
+    Ok(())
+"#,
+        "(3, 4)\n(3, 4) []\n",
+    );
+}
+
+#[test]
+fn every_offered_set_and_dict_method_works_through_a_bound() {
+    support::assert_stdout(
+        r#"class Tok:
+    text: str
+
+protocol S:
+    type Item
+    type E
+    def add(self: &mut S, value: Item) -> Result[(), E]:
+        pass
+    def insert(self: &mut S, value: Item) -> Result[bool, E]:
+        pass
+    def discard(self: &mut S, value: &Item) -> bool:
+        pass
+    def pop(self: &mut S) -> Option[Item]:
+        pass
+    def update(self: &mut S, other: set[Item]) -> Result[(), E]:
+        pass
+    def clear(self: &mut S) -> ():
+        pass
+    def reserve(self: &mut S, n: i64) -> Result[(), E]:
+        pass
+    def len(self) -> i64:
+        pass
+
+def gs[X: S](x: &mut X, a: X.Item, b: X.Item, probe: &X.Item, c: set[X.Item]) -> Result[(bool, bool, i64), X.E]:
+    x.reserve(4)?
+    x.add(a)?
+    f = x.insert(b)?
+    d = x.discard(probe)
+    x.update(c)?
+    p = x.pop()
+    n = x.len()
+    x.clear()
+    Ok((f, d, n))
+
+protocol D:
+    type K
+    type V
+    type E
+    def insert(self: &mut D, key: K, value: V) -> Result[(), E]:
+        pass
+    def pop(self: &mut D, key: &K) -> Option[V]:
+        pass
+    def get(self, key: &K) -> Option[V]:
+        pass
+    def update(self: &mut D, other: dict[K, V]) -> Result[(), E]:
+        pass
+    def reserve(self: &mut D, n: i64) -> Result[(), E]:
+        pass
+    def clear(self: &mut D) -> ():
+        pass
+    def len(self) -> i64:
+        pass
+
+protocol DG:
+    type K
+    type V
+    def get(self, key: &K, default: V) -> V:
+        pass
+
+def gd[X: D](x: &mut X, k: X.K, k2: X.K, v: X.V, v2: X.V, probe: &X.K, other: dict[X.K, X.V]) -> Result[(Option[X.V], Option[X.V], i64), X.E]:
+    x.reserve(3)?
+    x.insert(k, v)?
+    x.insert(k2, v2)?
+    g = x.get(probe)
+    p = x.pop(probe)
+    x.update(other)?
+    n = x.len()
+    x.clear()
+    Ok((g, p, n))
+
+def gg[X: DG](x: &X, probe: &X.K, dflt: X.V) -> X.V:
+    x.get(probe, dflt)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s: set[str] = set()?
+    key = "a"
+    print(gs(&mut s, "a", "b", &key, {"c"}?)?)?
+    mut d: dict[str, str] = {}?
+    print(gd(&mut d, "a", "b", "x", "y", &key, {"z": "w"}?)?)?
+    d2 = {"q": "r"}?
+    print(gg(&d2, &key, "none"), gg(&d2, &"q", "none"))?
+    Ok(())
+"#,
+        "(True, True, 1)\n(Option[str].Some(\"x\"), Option[str].Some(\"x\"), 2)\nnone r\n",
+    );
+}
+
+#[test]
+fn list_capacity_reports_reserved_rows() {
+    support::assert_stdout(
+        r#"import std.alloc as alloc
+
+protocol Cap:
+    type E
+    def append(self: &mut Cap, value: i64) -> Result[(), E]:
+        pass
+    def capacity(self) -> i64:
+        pass
+
+def fill[C: Cap](c: &mut C) -> Result[i64, C.E]:
+    c.append(1)?
+    Ok(c.capacity())
+
+def main() -> Result[(), AllocError | IoError]:
+    owner = alloc.system()
+    mut values = owner.empty_list[i64]()?
+    print(values.capacity())?
+    mut w = owner.list_with_capacity[i64](10)?
+    print(w.capacity(), fill(&mut w)?)?
+    drop(owner)
+    Ok(())
+"#,
+        "0\n10 10\n",
+    );
+}
+
+#[test]
+fn collection_len_method_is_known_nonnegative() {
+    // `len(xs) // 2 + 1` cannot overflow; the method form carries the same fact.
+    support::assert_stdout(
+        r#"
+def half(xs: &list[i64]) -> i64:
+    xs.len() // 2 + 1
+
+def main() -> Result[(), AllocError | IoError]:
+    d = {1: 2}?
+    s = {1, 2, 3}?
+    print(half(&[1, 2, 3]?), d.len() // 2 + 1, s.len() // 2 + 1)?
+    Ok(())
+"#,
+        "2 1 2\n",
+    );
+}
+
+#[test]
+fn builtin_lookup_mismatch_hints_at_borrowed_arguments() {
+    let message = support::check_diagnostic(
+        r#"
+protocol Drop:
+    def discard(self: &mut Drop, value: i64) -> bool:
+        pass
+def remove[D: Drop](d: &mut D) -> bool:
+    d.discard(1)
+mut s = {1}.unwrap()
+_ = remove(&mut s)
+"#,
+    );
+    assert!(message.contains("must take it borrowed"), "{message}");
+}

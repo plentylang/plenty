@@ -386,6 +386,7 @@ impl Scan {
                     | C::ListRowsRef(_)
                     | C::ListRowBytesRef(_)
                     | C::Len(_)
+                    | C::ListCapacity(_)
                     // A `bytes` literal is immortal data, not a list.
                     | C::Get(Ty::ByteStr)
                     | C::IterGet(Ty::ByteStr)
