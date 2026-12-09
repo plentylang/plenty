@@ -247,6 +247,56 @@ server threads sharing the selected CPU set. These ratios apply to this
 machine and workload. The [individual runs](../../assets/actor-resident-state.json)
 include both binaries' worker scheduling times, placements and kernel counters.
 
+### Checkpoint cost in the CPU route
+
+On the same resident x86-64 binary, the fixed-route driver sent 48,000 CPU
+requests and 96,000 fast requests over 16 persistent TLS connections. Each
+CPU response verifies a checksum after 100,000 dependent updates. This puts
+4.8 billion checksum loop iterations into each batch.
+
+| Pinned workers | Worker user cycles in `plenty_actor_checkpoint` | Of checkpoint cycles, returning to the checksum backedge |
+| ---: | ---: | ---: |
+| 1 | 42.7% | 95.9% |
+| 4 | 49.8% | 98.4% |
+
+One fresh run per worker count sampled user cycles at 199 Hz. The counts
+include only the TIDs reported by the connections' placement probes. Each
+sample contributes its recorded period. On both runs more than 99% of
+checkpoint cycles landed in the instructions from entry through the first
+return. That path reads the current activation from thread-local storage,
+checks and updates its remaining budget and returns on the usual case. The
+samples give little support to shared scheduler contention as the cause of
+this particular cost.
+
+The disassembly identifies the immediate caller precisely. At the loop head,
+`call plenty_actor_checkpoint` returns to `0x2b94de`, immediately before
+the shift, XOR and wrapping multiply. For samples in the checkpoint, the
+saved x86-64 stack holds the return address at the stack pointer on entry
+and after the register pop, or eight bytes above it after the push. Matching
+that address avoids dependence on unwinding the generated actor stack.
+These addresses apply to the binary with SHA-256
+`2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65`.
+
+A diagnostic build grouped eight successive checksum updates within each
+of 12,500 iterations. Disassembly confirmed one checkpoint call for the
+eight multiplies. The original handler and the variant performed identical
+checksum work and returned identical bodies. The driver verified request
+accounting and resource drain on every run.
+
+| Workers | Original loop, seconds | Eight updates per iteration, seconds | Throughput ratio |
+| ---: | ---: | ---: | ---: |
+| 1 | 25.973 | 11.527 | 2.25× |
+| 4 | 5.176 | 2.777 | 1.86× |
+
+These are medians of three fresh servers per configuration in alternating
+order. Shared-host load varied, including script tests during part of the
+run. All three paired rounds favored the grouped variant at both counts.
+Grouping also reduces loop branches and opportunities to yield. These times
+measure the combined effect. A runtime optimization must preserve the
+checkpoint budget and peer progress. The [individual measurements and caller
+periods](../../assets/actor-checkpoint-profile.json) retain the sample totals,
+server hashes and per-run worker and client CPU times.
+
 ## Reproduction
 
 Use an x86-64 GNU/Linux host with separate physical cores for the server and

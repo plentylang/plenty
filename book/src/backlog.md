@@ -354,6 +354,8 @@ B85's [general stage controller](proposals/multicore-actors/evidence.md#general-
 
 B85's [fixed-route HTTPS diagnostic](design/stdlib/actor-http-fixed-routes.md) covers x86-64 worker placement and elapsed time for identical route counts. [Resident parallel actor state](design/stdlib/actor-http-fixed-routes.md#resident-actor-state) removes per-turn node relocation on the pinned workers. Repeat the fixed-work comparison on native AArch64 GNU/Linux. B85's [plain HTTP worker measurements](design/stdlib/actor-http-worker-scaling.md) cover eight persistent clients mixing fast and CPU-heavy requests. The [one- and four-worker pressure runs](design/stdlib/actor-http-resource-pressure.md) cover slow peers, faults and saturation. Extend the [bounded TLS event-handler runs](design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) to deployment traffic and longer TLS runs. Include the [home-local checkpoint queue](design/stdlib/actor-http-home-residency.md#home-local-checkpoint-queues) in those comparisons across worker counts and traffic mixes.
 
+Investigate the [checkpoint fast path in tight CPU handlers](design/stdlib/actor-http-fixed-routes.md#checkpoint-cost-in-the-cpu-route) (issue #1076). Repeat the [ordinary versus actor HTTPS comparison](design/stdlib/actor-http-tls-comparison.md) with one and four cores per server, matched routes, TLS settings, connection reuse and separate client cores. Record throughput, tail latency, CPU time and memory at equal concurrency.
+
 The consistency milestones B88, B89, B91 and B93 are recorded in
 [completed work](completed-work/language-and-tooling.md#six-rules-for-a-consistent-core).
 

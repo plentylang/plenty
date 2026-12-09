@@ -1,0 +1,2357 @@
+{
+  "revision": "2424184bf8ed40805aae2ac408e8b8dbbef45393",
+  "event": "cycles:u",
+  "frequency_hz": 199,
+  "checksum_backedge_return": "0x2b94de",
+  "profiles": [
+    {
+      "row": {
+        "workers": 1,
+        "cpu_requests": 48000,
+        "fast_requests": 96000,
+        "fetch_requests": 0,
+        "elapsed_s": 22.326735027,
+        "threads": {
+          "2041215": {
+            "cpu_s": 0.012893409,
+            "runnable_wait_s": 0.025731144,
+            "off_runqueue_s": 22.288110474
+          },
+          "2041216": {
+            "cpu_s": 0.0,
+            "runnable_wait_s": 0.0,
+            "off_runqueue_s": 22.326735027
+          },
+          "2041218": {
+            "cpu_s": 0.0,
+            "runnable_wait_s": 0.0,
+            "off_runqueue_s": 22.326735027
+          },
+          "2041220": {
+            "cpu_s": 21.728308136,
+            "runnable_wait_s": 0.027175042,
+            "off_runqueue_s": 0.5712518490000026
+          }
+        },
+        "lanes": [
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.320422455
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.321408767
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.325326356
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.325371801
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.325666752
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.321031853
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.325685958
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.325719941
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.321826408
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.321852176
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.323681603
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.324910228
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.326412846
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.326432402
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.326455215
+          },
+          {
+            "home": 2041220,
+            "route": "mixed",
+            "finished_s": 22.326615013
+          }
+        ],
+        "server_cpus": [
+          0
+        ],
+        "client_cpus": [
+          8,
+          10,
+          12,
+          14
+        ],
+        "cpu_quota": {
+          "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+          "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+          "user.slice/user-1000.slice/user@1000.service": "max 100000",
+          "user.slice/user-1000.slice": "max 100000",
+          "user.slice": "max 100000"
+        },
+        "server_pid": 2041215,
+        "controller_origin_cpu_s": 0.00033013599999999477,
+        "baseline": {
+          "fds": 3,
+          "threads": 1,
+          "rss_kib": 2916
+        },
+        "drained": {
+          "fds": 3,
+          "threads": 1,
+          "rss_kib": 5848
+        },
+        "client_group_cpu_s": [
+          1.4022758679999998,
+          1.456743078,
+          1.430502116,
+          1.437475099
+        ],
+        "load": [
+          1.39306640625,
+          1.71533203125,
+          3.0546875
+        ],
+        "kernel": "7.3.8-300.fc45.x86_64",
+        "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65"
+      },
+      "worker_samples": 4438,
+      "estimated_worker_user_cycles": 69021064589,
+      "checkpoint_cycles": 29485704449,
+      "checkpoint_cycles_by_return_address": {
+        "0x2b94de": 28291511867,
+        "0x366d59": 31577900,
+        "0x30298e": 31061717,
+        "0x35e4a9": 171093619,
+        "0x346758": 15680591,
+        "0x35e4e2": 94363059,
+        "0x35c298": 15857647,
+        "0x35cb50": 61114844,
+        "0x2a7b96": 46806181,
+        "0x288cc5": 15300851,
+        "0x2ac8b7": 15880389,
+        "0x37b81e": 15698018,
+        "0x2aa0f2": 61639707,
+        "0x2ae4dd": 31485644,
+        "0x2aa048": 15720175,
+        "0x283e15": 15752859,
+        "0x27ac41": 15620717,
+        "0x2b01f9": 60935630,
+        "0x35a3e5": 30547929,
+        "0x3555ef": 90820294,
+        "0x35c467": 61363384,
+        "0x35dea7": 109124914,
+        "0x30dcf5": 15642192,
+        "0x34ea6e": 15283786,
+        "0x353167": 31575366,
+        "0x2b43d8": 15608684,
+        "0x351f55": 15538296,
+        "0x2aa63f": 15817613,
+        "0x2a7723": 15598987,
+        "0x367d8d": 15486463,
+        "0x340a21": 15684704,
+        "0x35cab4": 14887211,
+        "0x3477f7": 15623211
+      }
+    },
+    {
+      "row": {
+        "workers": 4,
+        "cpu_requests": 48000,
+        "fast_requests": 96000,
+        "fetch_requests": 0,
+        "elapsed_s": 5.037404659,
+        "threads": {
+          "2041409": {
+            "cpu_s": 0.003099283,
+            "runnable_wait_s": 0.043563977,
+            "off_runqueue_s": 4.990741399
+          },
+          "2041410": {
+            "cpu_s": 0.0,
+            "runnable_wait_s": 0.0,
+            "off_runqueue_s": 5.037404659
+          },
+          "2041412": {
+            "cpu_s": 0.0,
+            "runnable_wait_s": 0.0,
+            "off_runqueue_s": 5.037404659
+          },
+          "2041414": {
+            "cpu_s": 4.818281502,
+            "runnable_wait_s": 0.045491914,
+            "off_runqueue_s": 0.1736312430000003
+          },
+          "2041415": {
+            "cpu_s": 4.84420659,
+            "runnable_wait_s": 0.016837579,
+            "off_runqueue_s": 0.17636049000000015
+          },
+          "2041417": {
+            "cpu_s": 4.820554529,
+            "runnable_wait_s": 0.024602995,
+            "off_runqueue_s": 0.1922471350000001
+          },
+          "2041418": {
+            "cpu_s": 4.85579148,
+            "runnable_wait_s": 0.016048058,
+            "off_runqueue_s": 0.16556512100000018
+          }
+        },
+        "lanes": [
+          {
+            "home": 2041415,
+            "route": "mixed",
+            "finished_s": 5.025816812
+          },
+          {
+            "home": 2041418,
+            "route": "mixed",
+            "finished_s": 5.037274997
+          },
+          {
+            "home": 2041414,
+            "route": "mixed",
+            "finished_s": 5.016250821
+          },
+          {
+            "home": 2041414,
+            "route": "mixed",
+            "finished_s": 5.017398225
+          },
+          {
+            "home": 2041417,
+            "route": "mixed",
+            "finished_s": 5.005377689
+          },
+          {
+            "home": 2041414,
+            "route": "mixed",
+            "finished_s": 5.020670598
+          },
+          {
+            "home": 2041418,
+            "route": "mixed",
+            "finished_s": 5.033070021
+          },
+          {
+            "home": 2041418,
+            "route": "mixed",
+            "finished_s": 5.031962973
+          },
+          {
+            "home": 2041414,
+            "route": "mixed",
+            "finished_s": 5.024442404
+          },
+          {
+            "home": 2041417,
+            "route": "mixed",
+            "finished_s": 5.00637912
+          },
+          {
+            "home": 2041415,
+            "route": "mixed",
+            "finished_s": 5.019383063
+          },
+          {
+            "home": 2041415,
+            "route": "mixed",
+            "finished_s": 5.021495319
+          },
+          {
+            "home": 2041418,
+            "route": "mixed",
+            "finished_s": 5.035816141
+          },
+          {
+            "home": 2041415,
+            "route": "mixed",
+            "finished_s": 5.023351446
+          },
+          {
+            "home": 2041417,
+            "route": "mixed",
+            "finished_s": 4.995096313
+          },
+          {
+            "home": 2041417,
+            "route": "mixed",
+            "finished_s": 4.995925052
+          }
+        ],
+        "server_cpus": [
+          0,
+          2,
+          4,
+          6
+        ],
+        "client_cpus": [
+          8,
+          10,
+          12,
+          14
+        ],
+        "cpu_quota": {
+          "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+          "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+          "user.slice/user-1000.slice/user@1000.service": "max 100000",
+          "user.slice/user-1000.slice": "max 100000",
+          "user.slice": "max 100000"
+        },
+        "server_pid": 2041409,
+        "controller_origin_cpu_s": 0.00043251899999999927,
+        "baseline": {
+          "fds": 3,
+          "threads": 1,
+          "rss_kib": 3148
+        },
+        "drained": {
+          "fds": 3,
+          "threads": 1,
+          "rss_kib": 6200
+        },
+        "client_group_cpu_s": [
+          0.907459793,
+          0.896514034,
+          0.902261073,
+          0.890834218
+        ],
+        "load": [
+          1.68212890625,
+          1.77001953125,
+          3.0654296875
+        ],
+        "kernel": "7.3.8-300.fc45.x86_64",
+        "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65"
+      },
+      "worker_samples": 3948,
+      "estimated_worker_user_cycles": 61261154282,
+      "checkpoint_cycles": 30496767583,
+      "checkpoint_cycles_by_return_address": {
+        "0x2b94de": 30004613085,
+        "0x30298e": 195,
+        "0x30df13": 15750419,
+        "0x33946a": 31389774,
+        "0x35c298": 32831623,
+        "0x35f27b": 15696915,
+        "0x35ddd7": 15751284,
+        "0x2ac8b7": 32526414,
+        "0x283e15": 15783330,
+        "0x351e9b": 78671331,
+        "0x27ac41": 47681511,
+        "0x27b578": 47537315,
+        "0x2aa0f2": 15428984,
+        "0x288cc5": 16402205,
+        "0x37b8e8": 15649706,
+        "0x3477f7": 17192530,
+        "0x2aa048": 16142826,
+        "0x367d8d": 15509648,
+        "0x2b01f9": 15419825,
+        "0x27aa3a": 15290577,
+        "0x34f2eb": 15930694,
+        "0x346758": 15567392
+      }
+    }
+  ],
+  "timings": [
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 23.162641186,
+      "threads": {
+        "2044058": {
+          "cpu_s": 0.014285127,
+          "runnable_wait_s": 0.027441893,
+          "off_runqueue_s": 23.120914166
+        },
+        "2044059": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 23.162641186
+        },
+        "2044060": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 23.162641186
+        },
+        "2044063": {
+          "cpu_s": 22.334163888,
+          "runnable_wait_s": 0.245370579,
+          "off_runqueue_s": 0.5831067189999992
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.152822934
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.158603343
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.15953311
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.15959771
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162426715
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162518246
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162446612
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162499792
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.155187241
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.159732211
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.159686917
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.159863206
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.160315641
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162230839
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.162189472
+        },
+        {
+          "home": 2044063,
+          "route": "mixed",
+          "finished_s": 23.16237558
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044058,
+      "controller_origin_cpu_s": 0.00045705199999999946,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3216
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6084
+      },
+      "client_group_cpu_s": [
+        1.418718328,
+        1.4086500309999999,
+        1.3987294129999999,
+        1.4452758600000002
+      ],
+      "load": [
+        1.013671875,
+        1.369140625,
+        2.693359375
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 1
+    },
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 11.390034109,
+      "threads": {
+        "2044483": {
+          "cpu_s": 0.006522287,
+          "runnable_wait_s": 0.011332188,
+          "off_runqueue_s": 11.372179634
+        },
+        "2044484": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 11.390034109
+        },
+        "2044485": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 11.390034109
+        },
+        "2044488": {
+          "cpu_s": 10.775771882,
+          "runnable_wait_s": 0.130283382,
+          "off_runqueue_s": 0.4839788449999993
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388303146
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388213478
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388435523
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388353029
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388251399
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388400648
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388317522
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388382163
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.389874351
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.389835719
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.38985268
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.389864412
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.38807511
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388180116
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388028753
+        },
+        {
+          "home": 2044488,
+          "route": "mixed",
+          "finished_s": 11.388132316
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044483,
+      "controller_origin_cpu_s": 0.000399616999999991,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 2964
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 5892
+      },
+      "client_group_cpu_s": [
+        1.245544819,
+        1.230151036,
+        1.252861169,
+        1.232240264
+      ],
+      "load": [
+        1.232421875,
+        1.40087890625,
+        2.681640625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 1
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 2.750374726,
+      "threads": {
+        "2044608": {
+          "cpu_s": 0.001568341,
+          "runnable_wait_s": 0.016395784,
+          "off_runqueue_s": 2.7324106009999998
+        },
+        "2044609": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 2.750374726
+        },
+        "2044610": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 2.750374726
+        },
+        "2044613": {
+          "cpu_s": 2.566640035,
+          "runnable_wait_s": 0.030181503,
+          "off_runqueue_s": 0.15355318800000017
+        },
+        "2044614": {
+          "cpu_s": 2.559892472,
+          "runnable_wait_s": 0.013350335,
+          "off_runqueue_s": 0.17713191899999997
+        },
+        "2044615": {
+          "cpu_s": 2.57117473,
+          "runnable_wait_s": 0.025394114,
+          "off_runqueue_s": 0.15380588199999992
+        },
+        "2044616": {
+          "cpu_s": 2.555719924,
+          "runnable_wait_s": 0.016405032,
+          "off_runqueue_s": 0.17824977000000009
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044614,
+          "route": "mixed",
+          "finished_s": 2.726178345
+        },
+        {
+          "home": 2044613,
+          "route": "mixed",
+          "finished_s": 2.747561661
+        },
+        {
+          "home": 2044615,
+          "route": "mixed",
+          "finished_s": 2.749986811
+        },
+        {
+          "home": 2044613,
+          "route": "mixed",
+          "finished_s": 2.747243867
+        },
+        {
+          "home": 2044613,
+          "route": "mixed",
+          "finished_s": 2.749832342
+        },
+        {
+          "home": 2044614,
+          "route": "mixed",
+          "finished_s": 2.72683388
+        },
+        {
+          "home": 2044614,
+          "route": "mixed",
+          "finished_s": 2.727002926
+        },
+        {
+          "home": 2044614,
+          "route": "mixed",
+          "finished_s": 2.727318545
+        },
+        {
+          "home": 2044616,
+          "route": "mixed",
+          "finished_s": 2.725965618
+        },
+        {
+          "home": 2044615,
+          "route": "mixed",
+          "finished_s": 2.749651945
+        },
+        {
+          "home": 2044616,
+          "route": "mixed",
+          "finished_s": 2.726456344
+        },
+        {
+          "home": 2044616,
+          "route": "mixed",
+          "finished_s": 2.726421289
+        },
+        {
+          "home": 2044615,
+          "route": "mixed",
+          "finished_s": 2.749855896
+        },
+        {
+          "home": 2044616,
+          "route": "mixed",
+          "finished_s": 2.725271711
+        },
+        {
+          "home": 2044613,
+          "route": "mixed",
+          "finished_s": 2.750272585
+        },
+        {
+          "home": 2044615,
+          "route": "mixed",
+          "finished_s": 2.748607945
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044608,
+      "controller_origin_cpu_s": 0.0003128949999999936,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3096
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6208
+      },
+      "client_group_cpu_s": [
+        0.807474264,
+        0.811548336,
+        0.8225404719999999,
+        0.80899451
+      ],
+      "load": [
+        1.232421875,
+        1.40087890625,
+        2.681640625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 1
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 5.176150737,
+      "threads": {
+        "2044697": {
+          "cpu_s": 0.003147709,
+          "runnable_wait_s": 0.040212756,
+          "off_runqueue_s": 5.132790272
+        },
+        "2044698": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.176150737
+        },
+        "2044699": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.176150737
+        },
+        "2044702": {
+          "cpu_s": 4.958882866,
+          "runnable_wait_s": 0.055328631,
+          "off_runqueue_s": 0.16193924000000065
+        },
+        "2044703": {
+          "cpu_s": 4.921370649,
+          "runnable_wait_s": 0.028404044,
+          "off_runqueue_s": 0.22637604400000041
+        },
+        "2044704": {
+          "cpu_s": 4.941086436,
+          "runnable_wait_s": 0.040766576,
+          "off_runqueue_s": 0.19429772500000042
+        },
+        "2044705": {
+          "cpu_s": 4.929077404,
+          "runnable_wait_s": 0.014393774,
+          "off_runqueue_s": 0.23267955900000034
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044705,
+          "route": "mixed",
+          "finished_s": 5.100591867
+        },
+        {
+          "home": 2044702,
+          "route": "mixed",
+          "finished_s": 5.172612708
+        },
+        {
+          "home": 2044702,
+          "route": "mixed",
+          "finished_s": 5.175466258
+        },
+        {
+          "home": 2044705,
+          "route": "mixed",
+          "finished_s": 5.101524539
+        },
+        {
+          "home": 2044702,
+          "route": "mixed",
+          "finished_s": 5.175974307
+        },
+        {
+          "home": 2044703,
+          "route": "mixed",
+          "finished_s": 5.096617523
+        },
+        {
+          "home": 2044703,
+          "route": "mixed",
+          "finished_s": 5.096578139
+        },
+        {
+          "home": 2044703,
+          "route": "mixed",
+          "finished_s": 5.096630377
+        },
+        {
+          "home": 2044704,
+          "route": "mixed",
+          "finished_s": 5.142573843
+        },
+        {
+          "home": 2044702,
+          "route": "mixed",
+          "finished_s": 5.173814372
+        },
+        {
+          "home": 2044705,
+          "route": "mixed",
+          "finished_s": 5.092113689
+        },
+        {
+          "home": 2044705,
+          "route": "mixed",
+          "finished_s": 5.092136882
+        },
+        {
+          "home": 2044703,
+          "route": "mixed",
+          "finished_s": 5.109759293
+        },
+        {
+          "home": 2044704,
+          "route": "mixed",
+          "finished_s": 5.136488565
+        },
+        {
+          "home": 2044704,
+          "route": "mixed",
+          "finished_s": 5.137787391
+        },
+        {
+          "home": 2044704,
+          "route": "mixed",
+          "finished_s": 5.137752997
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044697,
+      "controller_origin_cpu_s": 0.0005020869999999983,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3072
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6188
+      },
+      "client_group_cpu_s": [
+        0.885361632,
+        0.868185369,
+        0.9008809849999999,
+        0.868841515
+      ],
+      "load": [
+        1.4541015625,
+        1.4443359375,
+        2.68896484375
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 1
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 5.169403923,
+      "threads": {
+        "2044775": {
+          "cpu_s": 0.003017547,
+          "runnable_wait_s": 0.037897897,
+          "off_runqueue_s": 5.1284884790000005
+        },
+        "2044776": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.169403923
+        },
+        "2044777": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.169403923
+        },
+        "2044780": {
+          "cpu_s": 4.954255034,
+          "runnable_wait_s": 0.053267559,
+          "off_runqueue_s": 0.16188132999999996
+        },
+        "2044781": {
+          "cpu_s": 4.953716317,
+          "runnable_wait_s": 0.02237171,
+          "off_runqueue_s": 0.19331589600000038
+        },
+        "2044782": {
+          "cpu_s": 4.964890247,
+          "runnable_wait_s": 0.041726054,
+          "off_runqueue_s": 0.16278762200000035
+        },
+        "2044783": {
+          "cpu_s": 4.893802328,
+          "runnable_wait_s": 0.022925037,
+          "off_runqueue_s": 0.2526765580000004
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044782,
+          "route": "mixed",
+          "finished_s": 5.165534084
+        },
+        {
+          "home": 2044781,
+          "route": "mixed",
+          "finished_s": 5.139586361
+        },
+        {
+          "home": 2044780,
+          "route": "mixed",
+          "finished_s": 5.163530441
+        },
+        {
+          "home": 2044780,
+          "route": "mixed",
+          "finished_s": 5.162209623
+        },
+        {
+          "home": 2044780,
+          "route": "mixed",
+          "finished_s": 5.167936421
+        },
+        {
+          "home": 2044780,
+          "route": "mixed",
+          "finished_s": 5.169285922
+        },
+        {
+          "home": 2044782,
+          "route": "mixed",
+          "finished_s": 5.158516795
+        },
+        {
+          "home": 2044782,
+          "route": "mixed",
+          "finished_s": 5.162235752
+        },
+        {
+          "home": 2044783,
+          "route": "mixed",
+          "finished_s": 5.090381132
+        },
+        {
+          "home": 2044783,
+          "route": "mixed",
+          "finished_s": 5.090331529
+        },
+        {
+          "home": 2044783,
+          "route": "mixed",
+          "finished_s": 5.091247851
+        },
+        {
+          "home": 2044783,
+          "route": "mixed",
+          "finished_s": 5.09118302
+        },
+        {
+          "home": 2044781,
+          "route": "mixed",
+          "finished_s": 5.1332261
+        },
+        {
+          "home": 2044782,
+          "route": "mixed",
+          "finished_s": 5.168870536
+        },
+        {
+          "home": 2044781,
+          "route": "mixed",
+          "finished_s": 5.133261536
+        },
+        {
+          "home": 2044781,
+          "route": "mixed",
+          "finished_s": 5.133296391
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044775,
+      "controller_origin_cpu_s": 0.0004843350000000024,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3092
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6208
+      },
+      "client_group_cpu_s": [
+        0.89780138,
+        0.901584234,
+        0.806938072,
+        0.89015361
+      ],
+      "load": [
+        1.73828125,
+        1.50341796875,
+        2.70166015625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 2
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 2.777253418,
+      "threads": {
+        "2044926": {
+          "cpu_s": 0.001628342,
+          "runnable_wait_s": 0.013217344,
+          "off_runqueue_s": 2.762407732
+        },
+        "2044927": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 2.777253418
+        },
+        "2044928": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 2.777253418
+        },
+        "2044930": {
+          "cpu_s": 2.595693472,
+          "runnable_wait_s": 0.009591714,
+          "off_runqueue_s": 0.17196823200000014
+        },
+        "2044932": {
+          "cpu_s": 2.580899293,
+          "runnable_wait_s": 0.002009761,
+          "off_runqueue_s": 0.19434436400000005
+        },
+        "2044933": {
+          "cpu_s": 2.585157885,
+          "runnable_wait_s": 0.023184192,
+          "off_runqueue_s": 0.16891134099999983
+        },
+        "2044934": {
+          "cpu_s": 2.598550022,
+          "runnable_wait_s": 0.02470295,
+          "off_runqueue_s": 0.15400044599999996
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044932,
+          "route": "mixed",
+          "finished_s": 2.735471306
+        },
+        {
+          "home": 2044934,
+          "route": "mixed",
+          "finished_s": 2.777135238
+        },
+        {
+          "home": 2044932,
+          "route": "mixed",
+          "finished_s": 2.736053944
+        },
+        {
+          "home": 2044930,
+          "route": "mixed",
+          "finished_s": 2.762519574
+        },
+        {
+          "home": 2044932,
+          "route": "mixed",
+          "finished_s": 2.733061755
+        },
+        {
+          "home": 2044933,
+          "route": "mixed",
+          "finished_s": 2.761454084
+        },
+        {
+          "home": 2044934,
+          "route": "mixed",
+          "finished_s": 2.776578227
+        },
+        {
+          "home": 2044930,
+          "route": "mixed",
+          "finished_s": 2.762131609
+        },
+        {
+          "home": 2044933,
+          "route": "mixed",
+          "finished_s": 2.760107809
+        },
+        {
+          "home": 2044930,
+          "route": "mixed",
+          "finished_s": 2.759554285
+        },
+        {
+          "home": 2044933,
+          "route": "mixed",
+          "finished_s": 2.760260013
+        },
+        {
+          "home": 2044934,
+          "route": "mixed",
+          "finished_s": 2.773931493
+        },
+        {
+          "home": 2044932,
+          "route": "mixed",
+          "finished_s": 2.734583037
+        },
+        {
+          "home": 2044933,
+          "route": "mixed",
+          "finished_s": 2.762614892
+        },
+        {
+          "home": 2044934,
+          "route": "mixed",
+          "finished_s": 2.776529065
+        },
+        {
+          "home": 2044930,
+          "route": "mixed",
+          "finished_s": 2.761521309
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044926,
+      "controller_origin_cpu_s": 0.0004062579999999927,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3092
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6140
+      },
+      "client_group_cpu_s": [
+        0.801884303,
+        0.792479576,
+        0.7901818599999999,
+        0.778403477
+      ],
+      "load": [
+        2.39990234375,
+        1.64453125,
+        2.7412109375
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 2
+    },
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 11.527458339,
+      "threads": {
+        "2044946": {
+          "cpu_s": 0.007322218,
+          "runnable_wait_s": 0.01454579,
+          "off_runqueue_s": 11.505590331
+        },
+        "2044947": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 11.527458339
+        },
+        "2044948": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 11.527458339
+        },
+        "2044951": {
+          "cpu_s": 10.897825044,
+          "runnable_wait_s": 0.133384694,
+          "off_runqueue_s": 0.49624860100000145
+        }
+      },
+      "lanes": [
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525729259
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525602552
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525642677
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525666652
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525532671
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525279859
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525470044
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.525337176
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527259046
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527232347
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527331121
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527307808
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527193985
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527131158
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527283182
+        },
+        {
+          "home": 2044951,
+          "route": "mixed",
+          "finished_s": 11.527354966
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2044946,
+      "controller_origin_cpu_s": 0.0003731150000000072,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3092
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6020
+      },
+      "client_group_cpu_s": [
+        1.2348402809999999,
+        1.234503198,
+        1.242363882,
+        1.2427111290000001
+      ],
+      "load": [
+        2.33203125,
+        1.65625,
+        2.73291015625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 2
+    },
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 25.97279317,
+      "threads": {
+        "2045360": {
+          "cpu_s": 0.020331886,
+          "runnable_wait_s": 0.036008891,
+          "off_runqueue_s": 25.916452392999997
+        },
+        "2045361": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 25.97279317
+        },
+        "2045362": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 25.97279317
+        },
+        "2045365": {
+          "cpu_s": 24.746924891,
+          "runnable_wait_s": 0.414453403,
+          "off_runqueue_s": 0.8114148760000002
+        }
+      },
+      "lanes": [
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.937577795
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.929929738
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.930946667
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.937325734
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.972441302
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.97251489
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.972489663
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.972484353
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.956764747
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.961779435
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.949735777
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.965650627
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.965671987
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.961806035
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.966934605
+        },
+        {
+          "home": 2045365,
+          "route": "mixed",
+          "finished_s": 25.965702694
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2045360,
+      "controller_origin_cpu_s": 0.0006634909999999883,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3192
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6064
+      },
+      "client_group_cpu_s": [
+        1.9525285880000003,
+        1.92858339,
+        1.925721997,
+        1.934844144
+      ],
+      "load": [
+        5.2080078125,
+        2.37158203125,
+        2.93408203125
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 2
+    },
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 28.013020185,
+      "threads": {
+        "2048703": {
+          "cpu_s": 0.025742246,
+          "runnable_wait_s": 0.050055079,
+          "off_runqueue_s": 27.93722286
+        },
+        "2048704": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 28.013020185
+        },
+        "2048705": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 28.013020185
+        },
+        "2048708": {
+          "cpu_s": 25.900447248,
+          "runnable_wait_s": 1.211841059,
+          "off_runqueue_s": 0.9007318779999995
+        }
+      },
+      "lanes": [
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.006261168
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.000738632
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.009691126
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.000779348
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 27.999230033
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.009157799
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 27.99932979
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.0054755
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.012861328
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.012019295
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.012078375
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.012888709
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.005515155
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.005553146
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.009248168
+        },
+        {
+          "home": 2048708,
+          "route": "mixed",
+          "finished_s": 28.011365393
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2048703,
+      "controller_origin_cpu_s": 0.0004750959999999943,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3072
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6068
+      },
+      "client_group_cpu_s": [
+        2.091808955,
+        2.149821139,
+        2.104928549,
+        2.129832559
+      ],
+      "load": [
+        6.15576171875,
+        2.8115234375,
+        3.06494140625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 3
+    },
+    {
+      "workers": 1,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 12.948450054,
+      "threads": {
+        "2051622": {
+          "cpu_s": 0.010537699,
+          "runnable_wait_s": 0.020804131,
+          "off_runqueue_s": 12.917108224
+        },
+        "2051623": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.948450054
+        },
+        "2051624": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 12.948450054
+        },
+        "2051626": {
+          "cpu_s": 12.150264675,
+          "runnable_wait_s": 0.183709481,
+          "off_runqueue_s": 0.6144758979999996
+        }
+      },
+      "lanes": [
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.940284861
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.943392276
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.943536566
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.943512451
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.94784827
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.947057963
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.948306255
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.948205207
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.947205439
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.947121743
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.947143674
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.947176244
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.941657415
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.940801196
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.941395857
+        },
+        {
+          "home": 2051626,
+          "route": "mixed",
+          "finished_s": 12.941683093
+        }
+      ],
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2051622,
+      "controller_origin_cpu_s": 0.0005408689999999994,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3216
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6080
+      },
+      "client_group_cpu_s": [
+        1.541450384,
+        1.581275772,
+        1.534766131,
+        1.534197016
+      ],
+      "load": [
+        5.75732421875,
+        2.88720703125,
+        3.08642578125
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 3
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 3.091185314,
+      "threads": {
+        "2051874": {
+          "cpu_s": 0.002190184,
+          "runnable_wait_s": 0.014181509,
+          "off_runqueue_s": 3.074813621
+        },
+        "2051875": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 3.091185314
+        },
+        "2051876": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 3.091185314
+        },
+        "2051878": {
+          "cpu_s": 2.844068462,
+          "runnable_wait_s": 0.04676509,
+          "off_runqueue_s": 0.200351762
+        },
+        "2051879": {
+          "cpu_s": 2.815244662,
+          "runnable_wait_s": 0.046458449,
+          "off_runqueue_s": 0.22948220300000005
+        },
+        "2051880": {
+          "cpu_s": 2.820630667,
+          "runnable_wait_s": 0.024166946,
+          "off_runqueue_s": 0.246387701
+        },
+        "2051882": {
+          "cpu_s": 2.820621684,
+          "runnable_wait_s": 0.034496449,
+          "off_runqueue_s": 0.2360671810000003
+        }
+      },
+      "lanes": [
+        {
+          "home": 2051879,
+          "route": "mixed",
+          "finished_s": 3.026690436
+        },
+        {
+          "home": 2051882,
+          "route": "mixed",
+          "finished_s": 3.023881439
+        },
+        {
+          "home": 2051878,
+          "route": "mixed",
+          "finished_s": 3.05920831
+        },
+        {
+          "home": 2051880,
+          "route": "mixed",
+          "finished_s": 3.007728054
+        },
+        {
+          "home": 2051879,
+          "route": "mixed",
+          "finished_s": 3.059999969
+        },
+        {
+          "home": 2051882,
+          "route": "mixed",
+          "finished_s": 3.055793571
+        },
+        {
+          "home": 2051878,
+          "route": "mixed",
+          "finished_s": 3.090971715
+        },
+        {
+          "home": 2051880,
+          "route": "mixed",
+          "finished_s": 3.046576293
+        },
+        {
+          "home": 2051879,
+          "route": "mixed",
+          "finished_s": 3.048535182
+        },
+        {
+          "home": 2051882,
+          "route": "mixed",
+          "finished_s": 3.043711472
+        },
+        {
+          "home": 2051878,
+          "route": "mixed",
+          "finished_s": 3.085032971
+        },
+        {
+          "home": 2051880,
+          "route": "mixed",
+          "finished_s": 3.035804762
+        },
+        {
+          "home": 2051879,
+          "route": "mixed",
+          "finished_s": 3.050915178
+        },
+        {
+          "home": 2051882,
+          "route": "mixed",
+          "finished_s": 3.037838641
+        },
+        {
+          "home": 2051878,
+          "route": "mixed",
+          "finished_s": 3.077425951
+        },
+        {
+          "home": 2051880,
+          "route": "mixed",
+          "finished_s": 3.035034843
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2051874,
+      "controller_origin_cpu_s": 0.0005894999999999928,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3092
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6204
+      },
+      "client_group_cpu_s": [
+        1.190515791,
+        1.236912476,
+        1.1927782409999999,
+        1.188331817
+      ],
+      "load": [
+        5.85693359375,
+        2.95556640625,
+        3.10791015625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "141e9746265bb31f14e46c967d6774ebf834b680af2767d32c66afec9d4aa65b",
+      "variant": "eight",
+      "round": 3
+    },
+    {
+      "workers": 4,
+      "cpu_requests": 48000,
+      "fast_requests": 96000,
+      "fetch_requests": 0,
+      "elapsed_s": 5.690284436,
+      "threads": {
+        "2051965": {
+          "cpu_s": 0.00376147,
+          "runnable_wait_s": 0.045278012,
+          "off_runqueue_s": 5.641244954
+        },
+        "2051966": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.690284436
+        },
+        "2051967": {
+          "cpu_s": 0.0,
+          "runnable_wait_s": 0.0,
+          "off_runqueue_s": 5.690284436
+        },
+        "2051969": {
+          "cpu_s": 5.417048627,
+          "runnable_wait_s": 0.058764203,
+          "off_runqueue_s": 0.21447160599999998
+        },
+        "2051971": {
+          "cpu_s": 5.451523719,
+          "runnable_wait_s": 0.021788612,
+          "off_runqueue_s": 0.21697210499999992
+        },
+        "2051972": {
+          "cpu_s": 5.442320518,
+          "runnable_wait_s": 0.045098541,
+          "off_runqueue_s": 0.20286537699999996
+        },
+        "2051973": {
+          "cpu_s": 5.44830467,
+          "runnable_wait_s": 0.02209968,
+          "off_runqueue_s": 0.21988008600000003
+        }
+      },
+      "lanes": [
+        {
+          "home": 2051971,
+          "route": "mixed",
+          "finished_s": 5.667967076
+        },
+        {
+          "home": 2051972,
+          "route": "mixed",
+          "finished_s": 5.678906311
+        },
+        {
+          "home": 2051969,
+          "route": "mixed",
+          "finished_s": 5.669929231
+        },
+        {
+          "home": 2051973,
+          "route": "mixed",
+          "finished_s": 5.669818314
+        },
+        {
+          "home": 2051969,
+          "route": "mixed",
+          "finished_s": 5.660803505
+        },
+        {
+          "home": 2051971,
+          "route": "mixed",
+          "finished_s": 5.67819919
+        },
+        {
+          "home": 2051969,
+          "route": "mixed",
+          "finished_s": 5.663421004
+        },
+        {
+          "home": 2051972,
+          "route": "mixed",
+          "finished_s": 5.690089131
+        },
+        {
+          "home": 2051971,
+          "route": "mixed",
+          "finished_s": 5.66351522
+        },
+        {
+          "home": 2051972,
+          "route": "mixed",
+          "finished_s": 5.688067204
+        },
+        {
+          "home": 2051971,
+          "route": "mixed",
+          "finished_s": 5.664857357
+        },
+        {
+          "home": 2051973,
+          "route": "mixed",
+          "finished_s": 5.672979029
+        },
+        {
+          "home": 2051972,
+          "route": "mixed",
+          "finished_s": 5.686829231
+        },
+        {
+          "home": 2051973,
+          "route": "mixed",
+          "finished_s": 5.65240727
+        },
+        {
+          "home": 2051973,
+          "route": "mixed",
+          "finished_s": 5.653181557
+        },
+        {
+          "home": 2051969,
+          "route": "mixed",
+          "finished_s": 5.676344886
+        }
+      ],
+      "server_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "cpu_quota": {
+        "user.slice/user-1000.slice/user@1000.service/app.slice/hc-hold-29c61144.service": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service/app.slice": "max 100000",
+        "user.slice/user-1000.slice/user@1000.service": "max 100000",
+        "user.slice/user-1000.slice": "max 100000",
+        "user.slice": "max 100000"
+      },
+      "server_pid": 2051965,
+      "controller_origin_cpu_s": 0.0005847120000000011,
+      "baseline": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 3192
+      },
+      "drained": {
+        "fds": 3,
+        "threads": 1,
+        "rss_kib": 6180
+      },
+      "client_group_cpu_s": [
+        1.318952476,
+        1.310413025,
+        1.2981587799999998,
+        1.31577327
+      ],
+      "load": [
+        5.94873046875,
+        3.02294921875,
+        3.12890625
+      ],
+      "kernel": "7.3.8-300.fc45.x86_64",
+      "binary_sha256": "2686c042a2095942dc4dc3747bb69521b5d5a299ad87fc873241b5cfbb607c65",
+      "variant": "single",
+      "round": 3
+    }
+  ]
+}
