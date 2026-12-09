@@ -21,6 +21,7 @@ jobs:
   book-example-builds:
     name: Link build-only book examples
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq mold libx11-dev libxkbcommon-x11-dev libegl1-mesa-dev
@@ -37,6 +38,7 @@ jobs:
   native-engines:
     name: Optional ${{ matrix.engine }} engine (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +76,7 @@ jobs:
   test:
     name: Tests (${{ matrix.runner }}, shard ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       # Deletes this shard's superseded compiled-function cache on main.
@@ -259,6 +262,7 @@ jobs:
   doctests:
     name: Doctests and default-feature build (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -291,6 +295,7 @@ jobs:
   lint:
     name: Format, clippy, and book links (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -317,6 +322,7 @@ jobs:
   proxy_tests:
     name: Reverse-proxy tests (Docker, ${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -354,6 +360,7 @@ jobs:
     if: always()
     needs: [native-engines, test, doctests, lint, proxy_tests]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
