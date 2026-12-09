@@ -1,5 +1,10 @@
 # HTTP completion retry triggers
 
+This model records the completion-credit protocol through commit `e2d09cacb`.
+The [direct completion model](../http-direct/README.md) covers the current
+request counter, decoder reuse and shutdown cutoff.
+
+
 After a send returns Full, what will make the actor try again? This model
 follows two live connections offering one flushed response each to a live
 acceptor. Each actor has one ordinary mailbox slot. A client gets credit only
@@ -95,6 +100,6 @@ disables a retry callback.
 [Runtime HTTP tests](../../../../tests/test_std_actor_http_server.rs) exercise
 exhausted timers, delivered application mail and timers during completion
 pressure, and a bounded retry-work budget with pipelined clients. The
-[acknowledgement probe](../../../../tests/fixtures/actor_http/acknowledgements.plenty)
+acknowledgement probe in that revision
 fills all 16 real client slots and observes the retained credit arrive after
 they drain. The model does not measure work bounds or scheduler latency.

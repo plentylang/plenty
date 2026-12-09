@@ -1,0 +1,45 @@
+import observations
+import std.net
+
+pub class ParkedCounters:
+    counters: AdmissionCounters
+    foreign: bool
+
+    pub def started(self: &mut ParkedCounters, context: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        if self.foreign:
+            observations.record(f"foreign increment {context.increment(self.counters.requests)}".unwrap())
+            context.stop()
+            return Ok(())
+        listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+        mut acceptor = Acceptor(factory=0, socket=listener, config=config(), tls=Nothing, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=self.counters)
+        acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Completed), context)?
+        acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].CompletedBy(context.address())), context)?
+        acceptor.receive(Mail[Notice[i64], ServerError].Message(Notice[i64].Rejected), context)?
+        while True:
+            pass
+
+    pub def spawn(self, tag: i64, child: Address, context: &mut Context[Notice[i64], ServerError]) -> Result[Option[ParkedCounters], ServerError]:
+        Ok(Nothing)
+
+    pub def receive(self: &mut ParkedCounters, mail: Mail[Notice[i64], ServerError], context: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        Ok(())
+
+def parked_counters() -> ():
+    mut actors = std.actor.stage[ParkedCounters, Notice[i64], ServerError](1, 1, 1).unwrap()
+    counters = admission_counters(&mut actors).unwrap()
+    mut overflow = counters
+    overflow.protocol_errors = actors.add_counter(u64.MAX).unwrap()
+    busy = actors.start(ParkedCounters(overflow, False), 1048576).unwrap()
+    print("parked", actors.node(busy).is_none()).unwrap()
+    actors.shutdown()
+    report = overflow.report(&actors)
+    print("published", report.requests, report.protocol_errors).unwrap()
+    mut other = std.actor.stage[ParkedCounters, Notice[i64], ServerError](1, 1, 1).unwrap()
+    own = other.add_counter().unwrap()
+    other.start(ParkedCounters(counters, True), 1048576).unwrap()
+    observations.flush()
+    print("unchanged", other.counter_value(own).unwrap()).unwrap()
+    print("foreign", other.counter_value(counters.requests).is_none()).unwrap()
+    drop(actors)
+    print("heaps", std.actor.heaps_live()).unwrap()
+    print("heap_bytes", std.actor.heap_bytes_used()).unwrap()

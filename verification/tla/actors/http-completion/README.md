@@ -1,5 +1,10 @@
 # HTTP completion credits and drain
 
+This model records the completion-credit protocol through commit `e2d09cacb`.
+The [direct completion model](../http-direct/README.md) covers the current
+request counter, decoder reuse and shutdown cutoff.
+
+
 A response has three distinct milestones. The connection flushes its last
 output byte, the acceptor counts its completion, and the connection receives
 permission to reuse its decoder or close. A deadline can cut between any two.
@@ -93,6 +98,6 @@ triggers under finite and repeated contention. Lost wakes upstream of this HTTP 
 The [HTTP integration tests](../../../../tests/test_std_actor_http_server.rs)
 exercise pipelined keep-alive under completion pressure, exhausted timers,
 application mail, peer EOF and a forced deadline with a perpetually full
-mailbox. The [acknowledgement probe](../../../../tests/fixtures/actor_http/acknowledgements.plenty)
+mailbox. The acknowledgement probe in that revision
 fills all 16 child slots to force the acceptor retry and checks stage-owned
 counts after shutdown of a suspended acceptor.

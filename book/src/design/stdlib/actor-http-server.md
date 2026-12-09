@@ -157,43 +157,42 @@ classified as `Handler`; application error values are not sent to the peer.
 Report application-specific diagnostics before returning them when needed,
 using an operation that respects the nonblocking callback contract.
 
-A handler `Err` produces a generic `500` when a response has not started.
-After output has started, an error closes the connection rather than adding a
-second response. A trap closes the connection without a recoverable HTTP
+Once the server accepts a request head, a handler `Err` produces a generic
+`500` if its response has yet to start. An error after output starts closes
+the connection. Before a request head arrives, an application callback that
+fails or attempts to start a response closes the connection without sending
+or counting an HTTP reply. A trap closes the connection without a recoverable HTTP
 answer. Isolated construction covers failures before the handler starts too.
 It does not retry a partially handled request.
 
-`Report.actors` is the underlying actor `Stats`; it includes the acceptor and
-admitted construction attempts. `requests` counts completed responses,
+The serial and parallel reports count a response when the connection publishes
+its completion to the stage's request counter. The connection does so once,
+after the response is finished and both its pending output and the transport's
+pending output are empty. This observes the local flush. The peer may still
+have unread bytes. Publication precedes resetting the decoder for the next
+pipelined request or retiring after the response. Publication requires neither
+an acceptor turn nor a mailbox slot.
+
+If the drain deadline expires, the driver shuts down the stage and reads its
+final counters. A parallel stage joins its workers before the snapshot. An
+increment published before the connection stops counts even if the actor was
+subsequently suspended or destroyed. A response whose bytes left the local
+queues but whose connection stopped before the increment is absent. The
+deadline triggers shutdown and does not timestamp individual responses.
+
 `rejected` counts admission refusals, and `protocol_errors` counts reported
-parse failures. These observation-only counters saturate at `u64.MAX`;
-completion credit, admission and shutdown still progress normally at that limit.
-The stage owns the counters, so forced drain includes events admission already
-counted even if the acceptor is suspended when the deadline expires.
-A selector or setup failure returns `Err` instead of a report.
+parse failures. The counters saturate at `u64.MAX` and serving can continue
+at that limit. The serial report's `actors` field includes the acceptor and
+admitted construction attempts. A selector or setup failure returns `Err`.
 
-A connection submits one completion at a time and waits for admission to
-acknowledge it before starting another request. A full admission mailbox uses
-a private 1 ms retry timer instead of runnable retries on every scheduling
-round. Live application messages and timers continue to dispatch while it
-waits; retirement retains pending completion and shutdown control. If the
-shared timer pool is exhausted, the connection keeps at most one runnable
-retry queued. If that retry finds admission full again, its replacement stays
-marked as queued until the connection consumes it. On a parallel stage, a
-refused self-send can also mean other workers have reserved every mailbox
-slot for copies that may fail. Each actor has one private continuation slot
-that lets the connection or acceptor retry even if every copy rolls back.
-The home worker serves eligible ordinary mail first and clears the private
-slot before invoking its callback.
-Admission retains at most one pending acknowledgement per connection and retries
-it when the child's mailbox is full. This bounds the added queue by `capacity`;
-the stage reserves one additional timer record per connection. Phase deadlines
-and the external forced-drain deadline continue to apply.
-
-`Notice.CompletedBy(Address)` submits completion credit and `Notice.Completed`
-returns it. These variants, `Resume`, `Rejected` and `Drain` are reserved for
-server control; applications send `Notice.Message(value)`. The additional enum
-variant requires updating exhaustive matches over `Notice`.
+The variants `Notice.CompletedBy(Address)` and `Notice.Completed` remain
+reserved for source compatibility. They have no effect on request accounting.
+Applications send `Notice.Message(value)`. The server uses `Resume`,
+`Rejected` and `Drain` internally. A connection requesting server shutdown
+retries a full admission mailbox with a private 1 ms timer. If the timer
+pool is exhausted, a queued continuation can retry. Parallel actors have a
+private continuation slot so that even a rolled-back mailbox reservation
+can leave a retry eligible. Live application mail and timers still run.
 
 Cancel the external stop token, or call `Response.shutdown_server()` from an
 authorized application route, to start draining. Admission stops, idle

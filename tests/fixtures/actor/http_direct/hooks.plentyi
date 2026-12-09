@@ -1,0 +1,6 @@
+@thread_safe
+pub extern def park() -> () = "http_direct_park"
+@thread_safe
+pub extern def wait_parked() -> () = "http_direct_wait_parked"
+@thread_safe
+pub extern def check(ok: bool, label: &str as utf8) -> () = "http_direct_check"

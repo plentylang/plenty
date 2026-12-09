@@ -1,5 +1,10 @@
 # HTTP completion retries after allocating mail rolls back
 
+This model records the completion-credit protocol through commit `e2d09cacb`.
+The [direct completion model](../http-direct/README.md) covers the current
+request counter, decoder reuse and shutdown cutoff.
+
+
 A full mailbox can consist entirely of unpublished reservations. A failed
 self-Resume then has no existing ordinary callback to rely on if every copy
 rolls back. This [model](HttpRollback.tla) follows the actor retaining one

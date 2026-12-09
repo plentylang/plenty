@@ -113,8 +113,8 @@ estimated 62.55 billion retired instructions on that worker versus
 55.03–55.17 billion on each peer. The extra time included additional
 instructions executed on that thread.
 
-The HTTP acceptor [counts completions and returns credit](actor-http-server.md)
-for connection actors. In this profile only the slowest worker had samples
+In this build, the HTTP acceptor counted completions and returned credit
+to connection actors. In this profile only the slowest worker had samples
 in the HTTP actor context's counter increment. The three symbols with the
 largest excess sampled instructions versus the mean of the other workers
 were record slot traversal, payload byte access and payload relocation.
@@ -124,6 +124,81 @@ workers and differed by only 0.14 billion between this worker and the peer
 mean. These are sampled leaf symbols across the server lifetime. The shared
 value-handling routines have multiple callers, so this profile cannot assign
 the entire difference to completion handling.
+
+### Isolating completion accounting
+
+A controlled x86-64 experiment separated the counter increment from the
+two actor messages used to publish it. Sixteen verified HTTPS connections
+each sent 3,000 CPU and 6,000 fast requests. All runs placed four connections
+on each of four workers. All 144,000 replies passed payload validation, and
+every server reported 144,017 requests including the sixteen placement probes
+and shutdown. The driver also checked graceful drain, actor memory and file
+descriptor and thread counts.
+
+All three binaries came from the same optimized Plenty 0.9.14 build settings.
+The baseline server at `e2d09cacb` incremented the stage counter in the acceptor. One diagnostic
+build moved the increment into the connection's credit handler, preserving
+the entire message exchange. Another incremented the same counter on the
+connection at the response flush boundary and continued immediately. That
+removed the completion offer, return credit and associated actor turns.
+Each timing is a median of three fresh servers in rotated order. The gap is
+the busiest worker's CPU time minus the mean of the other three, computed
+within each run before taking its median.
+
+| Completion mechanism | Wall seconds | Four workers' total CPU seconds | Busiest worker's excess CPU seconds |
+| --- | ---: | ---: | ---: |
+| Stock acceptor count and credit | 8.283 | 28.154 | 1.228 |
+| Connection count, credit retained | 8.143 | 27.784 | 1.199 |
+| Connection count at flush, credit removed | 5.809 | 22.301 | 0.016 |
+
+Moving the increment alone left nearly all of the imbalance. Removing the
+round trip reduced elapsed time by 30% and total worker CPU time by 21%.
+The savings extend to the connections' workers as well as the acceptor's.
+Each measured batch in the stock protocol requires 144,000 successful
+completion offers and 144,000 successful return credits, before any retries.
+
+Separate instruction profiles of the same workload give the following
+estimated billions of retired user instructions across the four actor threads.
+The profiles include process startup and shutdown on those threads. The three
+aggregate columns are disjoint sampled leaf symbols.
+
+| Completion mechanism | All instructions | Record slot traversal | Payload size | Payload relocation | Checkpoint |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | 228.07 | 33.75 | 7.17 | 17.42 | 89.67 |
+| Connection count, credit retained | 228.87 | 34.70 | 8.34 | 17.23 | 89.12 |
+| Connection count at flush, credit removed | 176.53 | 13.68 | 3.50 | 6.55 | 90.54 |
+
+The three aggregate routines account for about 34.6 billion of the
+51.5 billion fewer instructions between stock and direct counting. Payload
+size here measures instructions computing a size, not bytes transferred.
+
+A separate pair of profiles rebuilt the Rust runtime with frame pointers.
+For samples in those same three routines, the nearest Plenty caller was
+usually the code that passes actor state into and out of a turn:
+
+| Nearest Plenty caller | Stock (billion instructions) | Direct (billion instructions) |
+| --- | ---: | ---: |
+| `PinnedRoot.turn` | 33.78 | 13.04 |
+| `run_turn` | 15.30 | 5.44 |
+| All other callers combined | 6.45 | 3.68 |
+
+These two callers explain 30.6 billion of the 33.4 billion instruction
+reduction in the three routines in the frame-pointer comparison (92%).
+In the stock binary, a hot call site in each function passes the type
+descriptor for `Option[std.actor.http.server.Node[…]]` to the inline payload
+copy helper. This is the actor state that goes into a turn and comes back
+in its result. Moving its inline records requires field traversal and
+repairing internal addresses. The type descriptor reserves 1,952 bytes
+for inline payload storage; active variant sizes can differ. The nearest
+caller was ordinary mailbox delivery for just 0.31 billion stock instructions
+in these three routines. That figure covers only these sampled leaves.
+It excludes other costs of delivery, scheduling and synchronization.
+
+The server now publishes from the connection before decoder reuse or retirement.
+The [report contract](actor-http-server.md#errors-reports-and-shutdown) defines
+the cutoff when drain expires. These timings describe the three experimental
+builds based on `e2d09cacb`. The [run data and instruction profiles](../../assets/actor-http-completion.json)
+include thread placement, per-worker CPU time and binary hashes.
 
 ## Reproduction
 

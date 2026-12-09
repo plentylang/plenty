@@ -1087,7 +1087,7 @@ fn actor_http_mixed_traps_and_stalled_heads_preserve_healthy_admission() {
 }
 
 #[test]
-fn actor_http_completion_pressure_preserves_application_messages_and_timers() {
+fn actor_http_concurrent_responses_preserve_application_messages_and_timers() {
     let server = Server::start(
         include_str!("fixtures/actor_http/notices.plenty"),
         &[("capacity", "128"), ("timeout_ms", "5000u32")],
@@ -1104,8 +1104,7 @@ fn actor_http_completion_pressure_preserves_application_messages_and_timers() {
     }
     // No wait is needed before /count. Each self-message was queued before
     // the next request's Ready, and the stage alternates due notices with
-    // mailbox mail, so the 0 s timer is delivered before that Ready too: at
-    // most one private retry timer can be due ahead of it. See
+    // mailbox mail, so the 0 s timer is delivered before that Ready too. See
     // `deliver` in stdlib/std/actor.plenty and book/src/design/stdlib/actor.md.
     for client in &mut clients {
         client
@@ -1123,7 +1122,7 @@ fn actor_http_completion_pressure_preserves_application_messages_and_timers() {
 }
 
 #[test]
-fn actor_http_completion_pressure_has_bounded_retry_work() {
+fn actor_http_concurrent_pipelines_count_each_response_once() {
     const CLIENTS: i64 = 64;
     const PIPELINED: i64 = 8;
     let server = Server::start(SIMPLE, &[("capacity", "128"), ("timeout_ms", "5000u32")]);
@@ -1153,8 +1152,7 @@ fn actor_http_completion_pressure_has_bounded_retry_work() {
     assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
     assert_eq!(counter(&summary, "failed"), 0, "{summary}");
     assert_eq!(counter(&summary, "lost"), 0, "{summary}");
-    // A work bound, not a wall-clock performance assertion: the old repeated
-    // self-continuations made dozens of attempts per completed response.
+    // Repeated self-continuations used to make dozens of attempts per response.
     assert!(counter(&summary, "full") < requests * 32, "{summary}");
     assert!(counter(&summary, "delivered") < requests * 32, "{summary}");
 }
@@ -1163,8 +1161,7 @@ fn actor_http_completion_pressure_has_bounded_retry_work() {
 fn actor_http_peer_eof_during_completion_closes_without_waiting_for_idle_timeout() {
     let server = Server::start(SIMPLE, &[("timeout_ms", "5000u32")]);
     let mut client = server.connect();
-    // Half-close before reading: EOF can arrive while a completed response
-    // still awaits admission's acknowledgement. No new readiness will follow.
+    // Deliver EOF with a second request already buffered and no further writes.
     client
         .get_mut()
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -1185,14 +1182,13 @@ fn actor_http_peer_eof_during_completion_closes_without_waiting_for_idle_timeout
 }
 
 #[test]
-fn actor_http_completion_control_survives_exhausted_timer_pool() {
+fn actor_http_counts_flushed_responses_with_exhausted_timers() {
     let server = Server::start(
         include_str!("fixtures/actor_http/control_pressure.plenty"),
         &[("capacity", "128"), ("timeout_ms", "5000u32")],
     );
     let mut clients: Vec<_> = (0..64).map(|_| server.connect()).collect();
-    // Every connection must own its transport and phase timers before the
-    // application consumes the remaining shared timer records.
+    // Establish the connections before the application fills the shared pool.
     for client in &mut clients {
         client
             .get_mut()
@@ -1200,29 +1196,37 @@ fn actor_http_completion_control_survives_exhausted_timer_pool() {
             .unwrap();
         assert_eq!(response(client, false).body, b"ready");
     }
+
+    // One idle connection holds the spare timers. A second allocator could
+    // take another connection's slot between cancelling and rearming its
+    // phase deadline, independently of response completion accounting.
+    let mut holder = clients.pop().unwrap();
+    holder
+        .get_mut()
+        .write_all(b"GET /exhaust HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(response(&mut holder, false).body, b"exhausted");
     for client in &mut clients {
         client
             .get_mut()
-            .write_all(b"GET /exhaust HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .unwrap();
     }
     for client in &mut clients {
-        assert_eq!(response(client, false).body, b"exhausted");
+        assert_eq!(response(client, false).body, b"ready");
         closed(client);
     }
     drop(clients);
+    drop(holder);
     let summary = server.finish();
     assert_eq!(counter(&summary, "requests"), 128, "{summary}");
     assert_eq!(counter(&summary, "failed"), 0, "{summary}");
     assert_eq!(counter(&summary, "trapped"), 0, "{summary}");
     assert_eq!(counter(&summary, "lost"), 0, "{summary}");
-    assert!(counter(&summary, "full") > 0, "{summary}");
 }
 
 #[test]
 fn actor_http_completed_responses_survive_handler_errors() {
-    // Full attempts depend on scheduling; acknowledgement pressure is tested
-    // separately with a controlled mailbox. This checks delivery and teardown.
     let server = Server::start(
         include_str!("fixtures/actor_http/control_pressure.plenty"),
         &[("capacity", "128"), ("timeout_ms", "5000u32")],
@@ -1246,6 +1250,24 @@ fn actor_http_completed_responses_survive_handler_errors() {
     assert_eq!(counter(&summary, "lost"), 0, "{summary}");
 }
 
+#[test]
+fn actor_http_idle_application_message_cannot_publish_another_response() {
+    let server = Server::start(
+        include_str!("fixtures/actor_http/control_pressure.plenty"),
+        &[("timeout_ms", "5000u32")],
+    );
+    let mut client = server.connect();
+    client
+        .get_mut()
+        .write_all(b"GET /late HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(response(&mut client, false).body, b"sent");
+    closed(&mut client);
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 1, "{summary}");
+    assert_eq!(counter(&summary, "failed"), 1, "{summary}");
+}
+
 /// Standalone probes splice their own declarations into the HTTP module source.
 /// Only the embedded module can call the private pinned retry operation. The
 /// serial branch of that operation returns false before touching any actor state.
@@ -1256,36 +1278,23 @@ pub(super) fn serial_probe_source() -> String {
     source.replacen(private_call, "False", 1)
 }
 
-fn acknowledgement_probe(entry: &str) -> String {
-    // Compile the actual module with a same-module probe for its private state.
-    let source = format!(
-        "{}\n{}\ndef main() -> ():\n    {entry}()\n",
-        serial_probe_source(),
-        include_str!("fixtures/actor_http/acknowledgements.plenty"),
-    );
-    let (_dir, executable) = support::build_file(&source);
-    let output = support::output_within(&mut Command::new(executable), b"", WAIT);
-    String::from_utf8(support::assert_success(output).stdout).unwrap()
-}
-
-#[test]
-fn actor_http_acknowledgements_retry_a_full_mailbox() {
-    assert_eq!(
-        acknowledgement_probe("ack_retry"),
-        "pending 1\nacknowledged 16\nretried True\nlost 0\nheaps 0\nheap_bytes 0\n"
-    );
-}
-
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
-fn actor_http_reports_acknowledgements_after_suspended_acceptor_shutdown() {
+fn actor_http_retired_credit_notices_leave_published_request_count_unchanged() {
+    let source = format!(
+        "{}\n{}\ndef main() -> ():\n    parked_counters()\n",
+        serial_probe_source(),
+        include_str!("fixtures/actor_http/parked_counters.plenty"),
+    );
+    let (_dir, executable) = support::build_file(&source);
+    let output = support::output_within(&mut Command::new(executable), b"", WAIT);
     assert_eq!(
-        acknowledgement_probe("parked_counters"),
-        "parked True\npublished 18446744073709551615 1\nforeign increment False\nunchanged 0\nforeign True\nheaps 0\nheap_bytes 0\n"
+        String::from_utf8(support::assert_success(output).stdout).unwrap(),
+        "parked True\npublished 0 18446744073709551615\nforeign increment False\nunchanged 0\nforeign True\nheaps 0\nheap_bytes 0\n"
     );
 }
 

@@ -1,4 +1,5 @@
 # Exercise control delivery after application timers or mailboxes fill up.
+from std.actor import TimerError
 pub class App:
     pub mode: i64
 
@@ -10,30 +11,36 @@ pub class App:
                     self.mode = 1
                 elif target.path == "/fail":
                     self.mode = 2
+                elif target.path == "/late":
+                    self.mode = 3
             case Event.End:
                 if self.mode == 1:
                     # Keep every spare timer record occupied until teardown.
-                    # Phase timers already owned by live connections can still
-                    # cancel and reuse their own records.
                     while True:
                         match context.after(&std.time.seconds(60u32), 77):
                             case Ok(_):
                                 pass
-                            case Err(_):
+                            case Err(TimerError.Capacity):
                                 break
+                            case Err(_):
+                                return Err(HttpError.Broken)
                     response.send_text(200, "exhausted")?
                 elif self.mode == 2:
                     response.send_text(200, "sent")?
-                    # Queue application mail alongside the completion control.
-                    # Its first event fails the handler; any outstanding
-                    # completion must survive retirement. Whether admission
-                    # encounters a full mailbox depends on scheduling.
+                    # Fail the handler on its next turn, after this response flushes.
                     for _ in range(16):
                         drop(context.send(context.address(), Notice[i64].Message(1)))
+                elif self.mode == 3:
+                    response.send_text(200, "sent")?
+                    context.send(context.address(), Notice[i64].Message(1)).unwrap()
                 else:
                     response.send_text(200, "ready")?
             case Event.Message(_):
-                return Err(HttpError.Broken)
+                if self.mode == 3:
+                    # No new request has arrived for this second response.
+                    response.send_text(200, "late")?
+                else:
+                    return Err(HttpError.Broken)
             case _:
                 pass
         Ok(())

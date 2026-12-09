@@ -1,5 +1,4 @@
-# Completion accounting must not eat unrelated one-shot actor events when
-# many connection actors fill the admission actor's mailbox at once.
+# Keep one-shot application events live across concurrent HTTP responses.
 pub class App:
     pub count: i64
     pub reporting: bool
