@@ -32,7 +32,7 @@ A second experiment assigned exactly one physical core per worker, kept the eigh
 | 2 | 4,600 | 4,614 | 4,788 |
 | 4 | 7,835 | 7,828 | 10,000 |
 
-All four individually pinned trials fell inside the range of the four ordinary shared-stage trials. Separate processes used 3.88 cores versus 3.67 for the shared stage. More than one effect contributes to the difference: independent servers each have their own timers, mailboxes and completion-credit acceptor as well as a private scheduler. They also have fewer connections per stage and a separate process-wide runtime.
+All four individually pinned trials fell inside the range of the four ordinary shared-stage trials. Separate processes used 3.88 cores versus 3.67 for the shared stage. More than one effect contributes to the difference: the measured independent servers each had their own timers, mailboxes and completion-credit acceptor as well as a private scheduler. They also have fewer connections per stage and a separate process-wide runtime.
 
 ## Where the remaining time goes
 

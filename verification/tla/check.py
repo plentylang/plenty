@@ -73,6 +73,17 @@ MODELS = {
         "SkipParentMail": ("INVARIANT", "NoOrphan"),
         "Rollback": ("INVARIANT", "NoOrphan"),
     }),
+    "actors/http-direct": ("HttpDirect", {
+        "Patient": None,
+        "Deadline": None,
+        "Saturation": None,
+        "BeforeFlush": ("INVARIANT", "ExactCount"),
+        "LostUpdate": ("INVARIANT", "ExactCount"),
+        "DoubleCount": ("INVARIANT", "ExactCount"),
+        "EarlyReuse": ("INVARIANT", "PublicationOrder"),
+        "EarlyRetire": ("INVARIANT", "PublicationOrder"),
+        "SnapshotAtDeadline": ("INVARIANT", "FinalReport"),
+    }),
     "actors/http-completion": ("HttpCompletion", {
         "HttpCompletion": None,
         "Deadline": None,

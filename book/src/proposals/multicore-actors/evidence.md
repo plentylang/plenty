@@ -146,7 +146,7 @@ The fixture also traps a child after installation of its socket watch and shuts 
 
 ### Whole-request HTTP admission and drain
 
-The public [`serve_parallel` entry](../../design/stdlib/actor-http-server.md#parallel-whole-requests) runs the existing whole-request HTTP acceptor and connection actors on an explicitly sized stage. The acceptor alone owns the listener. Its isolated hook accepts the socket, copies the factory and configuration and publishes the child to its assigned home. The home installs its watch and constructs its handler. Both the serial and pinned drivers use the same request-completion acknowledgements, drain deadline and stage-owned counters. After admission closes and the last child exits, the acceptor publishes drain completion once. Between epochs the controller can check the signal and the root's address generation while every worker retains its own nodes.
+The public [`serve_parallel` entry](../../design/stdlib/actor-http-server.md#parallel-whole-requests) runs the existing whole-request HTTP acceptor and connection actors on an explicitly sized stage. The acceptor alone owns the listener. Its isolated hook accepts the socket, copies the factory and configuration and publishes the child to its assigned home. The home installs its watch and constructs its handler. Both drivers use the same [connection-side completion publication](../../design/stdlib/actor-http-server.md#errors-reports-and-shutdown), drain deadline and stage-owned counters. After admission closes and the last child exits, the acceptor publishes drain completion once. Between epochs the controller can check the signal and the root's address generation while every worker retains its own nodes.
 
 The `http_parallel` regression uses two workers and two real loopback clients. A small socket buffer and a peer withholding reads produce a short write and `EAGAIN` on a 1 MiB response. The second client completes a request on the other worker and initiates drain. When the slow peer resumes after the listener closes, it checks the complete response, and the controller reports two completed requests and a graceful drain. When the peer instead withholds reads until forced shutdown, it receives only a prefix and the controller reports one completed request and an expired drain. If the admission listener fails during startup, a second live actor reuses its slot. The controller detects the retired address generation and returns `ServerError.AdmissionStopped`.
 
@@ -154,19 +154,28 @@ The overlap case holds one HTTP handler inside its callback until a second handl
 
 ### HTTP completion credit under mailbox contention
 
-The `http_credit` fixture runs the whole-request HTTP acceptor and two connection actors on two pinned workers. It submits two pipelined requests in one loopback write. With the second request already buffered, the first connection finishes its first response and tries to submit `CompletedBy` to admission. The fixture holds the acceptor inside a turn with all sixteen ordinary mailbox entries occupied by committed messages. It then lets the acceptor consume those entries while the sender is inside its actual retry callback. That callback must publish the original completion.
+At `e2d09cacb`, the `http_credit` fixture held the acceptor's mailbox full
+while a connection tried to report its first response. It also held the
+connection's mailbox full when admission returned credit. The connection
+preserved a buffered second request and served it once its credit arrived.
+Coverage included timer exhaustion, issue #1067's replacement Resume and
+progress on the second worker. Both runs reported three verified responses.
 
-With a free clock slot the retry arrives on the same private one-shot timer that the connection armed. With all four clock slots occupied, the connection instead queues a `Resume`. The first such callback runs while admission is still full and queues a replacement. Issue #1067 fixed a second flag clear during the original callback that could make the replacement look absent. The replacement publishes the completion once space is available. The fixture releases the occupied clocks before draining.
-
-For the return credit, the connection fills its own mailbox before admission can send `Completed`. Admission retains the connection's address on refusal. While that acknowledgement is still pending, the other connection handles a real request, its client reads the response, and its own completion credit arrives. The first connection processes ordinary filler mail with the entire second request still buffered. Only after receiving its own credit does it dispatch the second request. Each run checks three distinct responses, one offer and one credit per completed request, a graceful drain, zero refusals and protocol errors in the HTTP report, and zero remaining actor heaps and bytes.
-
-Run `cargo test --locked --workspace --all-features --lib parallel_actor_http_completion_credit_contention` on GNU/Linux with loopback access. The hooks run only in the fixture, around the original HTTP node callbacks. The [completion model](qualification.md#http-completion-and-drain-model) records its retry and progress assumptions separately.
+The [fixed-route experiment](../../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting)
+isolated the cost of those two additional actor turns per response. Connections
+now publish directly. The [completion model](qualification.md#http-completion-and-drain-model)
+covers the resulting cutoff under forced shutdown. The
+`parallel_actor_http_direct_completion_with_parked_acceptor` regression parks
+admission before a peer sends two pipelined requests. The peer checks the two
+distinct replies and connection close, then requests a zero-grace drain.
+The forced report must contain both completions.
 
 ### HTTP control retry after allocating mail rolls back
 
 A pinned connection that cannot put its own `Resume` into the ordinary inbox can
-retain the scalar message in a reserved cell of its physical inbox. The acceptor uses the same
-fallback for a refused return credit. Admission allocates sixteen ordinary cells and one private
+retain the scalar message in a reserved cell of its physical inbox. The
+connection can use this fallback when retrying a request for server shutdown.
+Admission allocates sixteen ordinary cells and one private
 cell for the refused `Notice.Resume`. Repeated arming coalesces. The owner arms while
 executing a callback. At the end of the turn, the scheduler sees the pending
 record before the worker can sleep. Published ordinary mail and eligible
@@ -176,27 +185,15 @@ same HTTP callback used by an ordinary `Resume`. Retirement drops the record
 with the inbox. The [TLA+ comparison](qualification.md#allocating-application-mail-and-retry-after-rollback)
 explains why waiting for the last reservation to disappear is insufficient.
 
-The `http_rollback` fixture starts the production connection and acceptor
-callbacks with a completed response outstanding, two pinned homes and zero
-shared clocks. Sixteen sender threads reserve the connection's entire inbox,
-and sixteen reserve the acceptor's. Each sender copies a nested list whose
-second row is larger than the receiver's 1 MiB heap. The fixture pauses the
-senders after the copy attempt and before unreserving. With no ordinary mail
-available, the connection and then the acceptor must each consume and rearm
-their backup while both the destination and their own inbox are full. Releasing
-the reservations returns the original messages to their senders. Admission
-counts one response and the connection receives its credit.
-
-Another run lets one of the acceptor's sixteen reservations publish a small
-application message. This earlier ordinary turn returns the credit. Its
-already-armed retry then runs and finds no obligation. A lifecycle case cancels
-a run with a pending record, shuts down, reuses the address slot and verifies
-the new generation stays idle until ordinary mail arrives. All cases release
-their actor heaps. Run
-`cargo test --locked --lib parallel_actor_http_retry_after_copy_rollback`
-on GNU/Linux with loopback access. The fixture enters the HTTP callbacks
-directly at completion. The [socket pressure fixture](#http-completion-credit-under-mailbox-contention)
-covers the surrounding HTTP exchange.
+The historical `http_rollback` fixture at `e2d09cacb` ran the HTTP credit
+protocol with zero shared clocks. Sixteen sender threads reserved each actor's
+inbox and attempted to copy nested lists larger than the recipient's heap.
+When every copy rolled back, both actors consumed their backup continuations,
+and the retained completion was counted and credited once. A mixed case
+let one ordinary message commit before the retry. A lifecycle case shut down
+with a pending record and checked that a new occupant of the slot stayed
+idle. The [qualification record](qualification.md#allocating-application-mail-and-retry-after-rollback)
+retains the assumptions behind these schedules.
 
 ## Reusable shutdown on pinned workers
 

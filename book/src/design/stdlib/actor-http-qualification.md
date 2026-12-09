@@ -172,10 +172,11 @@ configurations alternated for three rounds. Adapt CPU affinity to the machine.
 
 ## Completion retry comparison
 
-Issue #644 replaces repeated runnable completion retries with one outstanding
+Before [direct publication](actor-http-server.md#errors-reports-and-shutdown),
+issue #644 replaced repeated runnable completion retries with one outstanding
 completion per connection, an admission acknowledgement, and a private 1 ms
-retry after a full admission mailbox. Retrying a full child acknowledgement is
-bounded by connection capacity; application mail and timers remain live.
+retry after a full admission mailbox. Connection capacity bounded retries of full child acknowledgements. Application
+mail and timers remained live.
 
 The [raw comparison](../../assets/actor-http-retry-comparison.json) freezes the
 module before the change at `5fad016c`, the changed module, the shared fixture,

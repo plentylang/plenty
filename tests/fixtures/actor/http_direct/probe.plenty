@@ -1,0 +1,81 @@
+
+import hooks
+import std.net
+
+pub class App:
+    pub def handle(self: &mut App, request: Request, response: &mut Response) -> Result[(), ServerError]:
+        if request.target.path == "/first":
+            response.send(201, "text/plain", b"")
+        else:
+            hooks.check(request.target.path == "/second", "unexpected pipelined request")
+            response.send(202, "text/plain", b"")
+
+def factory() -> Result[App, ServerError]:
+    Ok(App())
+
+pub class Observed[F, H]:
+    node: Node[F, H]
+
+    pub def started(self: &mut Observed[F, H], ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        self.node.started(ctx)?
+        match &self.node._state:
+            case State.Serving(client):
+                ctx.send(client.parent, Notice[i64].Message(1)).unwrap()
+            case _:
+                pass
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Notice[i64], ServerError]) -> Result[Option[Observed[F, H]], ServerError]:
+        match self.node.spawn(tag, child, ctx)?:
+            case Some(node):
+                Ok(Some(Observed[F, H](node)))
+            case Nothing:
+                Ok(Nothing)
+
+    pub def receive(self: &mut Observed[F, H], mail: Mail[Notice[i64], ServerError], ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
+        match &mail:
+            case Mail.Message(Notice.Message(_)):
+                # Permanently occupy admission's turn before either request.
+                # It yields at checkpoints and can only be removed by force.
+                hooks.park()
+                while True:
+                    pass
+            case _:
+                pass
+        self.node.receive(mail, ctx)
+
+def peer(port: u16, stop: CancellationToken) -> ():
+    due = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
+    mut socket = std.net.connect(&std.net.loopback_v4(port), &due, &stop).unwrap()
+    hooks.wait_parked()
+    drop(std.io.write_all(&mut socket, b"GET /first HTTP/1.1\r\nHost: local\r\n\r\nGET /second HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n").unwrap())
+    mut stream = std.io.buffered_reader(socket, 4096).unwrap()
+    for expected in [201, 202].unwrap():
+        head = std.http.read_response(&mut stream, &std.http.limits()).unwrap().unwrap()
+        hooks.check(head.status == expected, "pipeline failed to advance during admission stall")
+    hooks.check(std.http.read_response(&mut stream, &std.http.limits()).unwrap().is_none(), "expected close after second response")
+    stop.cancel()
+
+def live[N](stage: &std.actor.HttpQualificationStage[N, Notice[i64], ServerError], root: Address) -> bool:
+    stage.root_live(root)
+
+def exercise[F, H](create: F) -> ():
+    mut settings = config()
+    settings.capacity = 1
+    settings.drain_timeout = milliseconds(0u32)
+    mut actors = std.actor.http_qualification_stage[Observed[F, H], Notice[i64], ServerError](2, 2, 16).unwrap()
+    counters = admission_counters(&mut actors).unwrap()
+    socket = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+    port = socket.local_address().unwrap().port
+    node = acceptor_node[F, H](socket, create, Nothing, &settings, counters).unwrap()
+    root = actors.start(Observed[F, H](node), 512).unwrap()
+    stop = CancellationToken().unwrap()
+    with spawn(peer, port, stop.share()).unwrap() as client:
+        drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &settings, &stop, live[Observed[F, H]]).unwrap()
+        actors.shutdown().unwrap()
+        print(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
+        drop(client.join())
+
+def main() -> ():
+    create = SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError](factory, std.http.limits())
+    exercise[SimpleFactory[Callable[[], Result[App, ServerError]], App, ServerError, ServerError], Whole[App, ServerError]](create)

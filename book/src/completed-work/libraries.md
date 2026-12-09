@@ -920,7 +920,7 @@ TLS sessions reconstruct a private configuration graph within their actor heap,
 so trapped sessions and repeated configuration rotation release retired generations
 without dropping interrupted rustls state (issue #641). This adds per-session
 configuration memory and setup work; the original TLS comparison predates that
-change. Completion acknowledgements and bounded retry timers reduce concurrent
+change. Completion acknowledgements and bounded retry timers reduced concurrent
 keep-alive mailbox retry overhead while preserving application mail, completion
 accounting and shutdown control (issue #644). The qualification record retains
 the original comparison and adds a controlled before/after HTTP measurement. A
@@ -989,7 +989,7 @@ The [multicore HTTP resource-pressure matrix](../design/stdlib/actor-http-resour
 
 In [two-hour whole-request runs](../design/stdlib/actor-http-resource-pressure.md#two-hour-whole-request-pressure), independent HTTP and verified HTTPS clients reconciled 204,324,355 responses across two concurrent x86-64 servers. Each actor-local allocation refusal returned 503 and its connection recovered. Both servers drained to their original descriptor and thread counts.
 
-The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) records elapsed time, connection placement and Linux scheduling time for each actor worker across identical request counts. The [completion-accounting experiment](../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting) isolates the cost of the per-response credit exchange.
+The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) records elapsed time, connection placement and Linux scheduling time for each actor worker across identical request counts. The [completion-accounting experiment](../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting) isolated the cost of the former per-response credit exchange. The [HTTP server](../design/stdlib/actor-http-server.md#errors-reports-and-shutdown) now publishes the stage counter directly from each connection after its response flushes, before decoder reuse or retirement. A forced report snapshots those publications after stage shutdown.
 
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 

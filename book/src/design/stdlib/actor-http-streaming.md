@@ -54,6 +54,12 @@ application timers. `Event.Actor` preserves the original `Mail`, so existing
 [`std.actor.net`](actor-net.md) and [`std.actor.tls`](actor-tls.md) state machines
 can consume readiness and timers without reconstructing them.
 
+After a keep-alive response flushes, the idle connection still delivers user
+messages and application timers. These callbacks can update handler state.
+Wait for the next `Head` before starting another response. If an idle callback
+starts a response or returns `Err`, the server closes the connection without
+sending or counting another reply.
+
 For an outbound operation, retain a `Dialing` or `Connection` in the handler,
 start it from a request callback, and pass its `Event.Actor(mail)` values to
 the networking object's `handle` method with the supplied context. This lets the

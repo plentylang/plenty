@@ -16,31 +16,25 @@ The [delivery and construction experiments](evidence.md) record the forced sched
 | Child handoff | The [private construction path](evidence.md#child-construction-on-the-parent-worker) retains early mail and transfers a fresh node, heap and cleanup responsibility to its registered home. |
 | Child exits | [Pinned child retirement](evidence.md#child-exits-across-workers) delivers ordered exits to a surviving parent through a full mailbox and reclaims the child slot on delivery or parent retirement. |
 | Stage lifecycle and supervision | The [handler spawn regression](evidence.md#child-requests-from-handlers) covers admission and ordinary and isolated construction failures. The [restart regression](evidence.md#supervised-rebuilding-on-pinned-workers) exercises same-address reconstruction, parked parents and parent loss during exit copying. The [request regression](evidence.md#requests-across-workers) covers completion races, replacement and pause/resume. The [worker readiness and timer regression](evidence.md#worker-socket-readiness-and-timers) covers parked UDP reads and timers across a pause. The [reusable shutdown regression](evidence.md#reusable-shutdown-on-pinned-workers) covers owner teardown, copy retirement and fresh admission. The [stage-owned worker regression](evidence.md#stage-owned-worker-threads) covers thread creation, partial-start unwind and joins. The [root-start regression](evidence.md#starting-one-root-on-its-worker) covers synchronous first-turn dispatch while peers stay paused. Ship the constructor only after the concurrency, resource and platform checks below pass. |
-| Network and HTTP | The [accepted TCP regression](evidence.md#accepted-tcp-streams-on-pinned-workers) covers traps, normal retirement, shutdown before first dispatch, cleanup capacity and descriptor reuse. The [TCP write backpressure regression](evidence.md#tcp-write-backpressure) covers a parked writer, same-worker progress, drain and shutdown. The [DNS regression](evidence.md#dns-completion-on-pinned-workers) covers helper completion, same-worker progress and shutdown with a reply outstanding. The [TLS child handoff regression](evidence.md#actor-owned-tls-child-handoff) covers certificate rotation, parent retirement and socket cleanup. The [whole-request HTTP regression](evidence.md#whole-request-http-admission-and-drain) covers private plain TCP admission, output backpressure, counted completion, bounded drain and pre-dispatch shutdown. The [credit contention regression](evidence.md#http-completion-credit-under-mailbox-contention) exercises both full-mailbox directions, private timer delivery and runnable retry after timer exhaustion. The [public plain whole-request API](../../design/stdlib/actor-http-server.md#parallel-whole-requests) covers overlapping callbacks and pre-dispatch shutdown. The two-worker whole-request TLS regression covers handshake timeout, trapped handlers, normal close and drain. The [parallel streaming variants](../../design/stdlib/actor-http-streaming.md) have a two-worker loopback regression over plain TCP and TLS. The [mixed-load matrix](../../design/stdlib/actor-http-resource-pressure.md) qualifies repeated public stages under faults, saturation and slow peers on x86-64 GNU/Linux. |
+| Network and HTTP | The [accepted TCP regression](evidence.md#accepted-tcp-streams-on-pinned-workers) covers traps, normal retirement, shutdown before first dispatch, cleanup capacity and descriptor reuse. The [TCP write backpressure regression](evidence.md#tcp-write-backpressure) covers a parked writer, same-worker progress, drain and shutdown. The [DNS regression](evidence.md#dns-completion-on-pinned-workers) covers helper completion, same-worker progress and shutdown with a reply outstanding. The [TLS child handoff regression](evidence.md#actor-owned-tls-child-handoff) covers certificate rotation, parent retirement and socket cleanup. The [whole-request HTTP regression](evidence.md#whole-request-http-admission-and-drain) covers private plain TCP admission, output backpressure, counted completion, bounded drain and pre-dispatch shutdown. The [completion and drain model](#http-completion-and-drain-model) covers direct publication, pipelined reuse and the final report. The [public plain whole-request API](../../design/stdlib/actor-http-server.md#parallel-whole-requests) covers overlapping callbacks and pre-dispatch shutdown. The two-worker whole-request TLS regression covers handshake timeout, trapped handlers, normal close and drain. The [parallel streaming variants](../../design/stdlib/actor-http-streaming.md) have a two-worker loopback regression over plain TCP and TLS. The [mixed-load matrix](../../design/stdlib/actor-http-resource-pressure.md) qualifies repeated public stages under faults, saturation and slow peers on x86-64 GNU/Linux. |
 
 Keep blocking file/library work under the separate [blocking-work proposal](../actor-blocking-work.md). Multicore execution neither makes a blocking call cooperatively suspend nor supplies permission for an actor to create arbitrary threads.
 
 ## HTTP completion and drain model
 
-A connection can flush a response before admission counts it, and admission
-can count it before the connection receives its credit. The bounded model in
-`verification/tla/actors/http-completion` follows two admitted connections
-across both boundaries. They compete for one admission mailbox slot and each
-has one inbox slot. One connection can reuse its decoder for a pipelined
-request. The model checks one outstanding credit per connection, exact
-counting at admission, and credit receipt before decoder reuse or retirement.
+The model in `verification/tla/actors/http-direct` separates a local flush
+from the connection's publication to the stage counter. It checks publication
+before decoder reuse and retirement and the count returned after shutdown.
+A drain deadline permits a forced stop between the flush and publication.
+The [server's report contract](../../design/stdlib/actor-http-server.md#errors-reports-and-shutdown)
+defines which responses count at that boundary. Run
+`python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-direct`.
 
-TLC explored 2,792 states with fair transport, actor turns and mailbox retries.
-Every flushed response received its credit and a requested drain returned
-after admission observed both exits and published its drained counter. With only deadline progress assumed, TLC
-explored 8,024 states. Forced return preserved the published count even when
-an actor stopped making progress. Ten negative controls exercised lost offers
-and credits on Full, duplicate successful sends, early decoder reuse, early,
-repeated or missing drain publication, and incorrect return or report. Run
-`python3 verification/tla/check.py --jar PATH_TO_TLA2TOOLS_JAR actors/http-completion`.
-The [HTTP qualification](../../design/stdlib/actor-http-qualification.md)
-records implementation evidence. The model abstracts the scheduler, timers,
-socket operations and resource reclamation.
+The earlier `actors/http-completion` model checked the credit protocol in
+`e2d09cacb`. It covered a full acceptor inbox, refused return credits,
+decoder reuse, one-shot drain publication and forced reports. TLC explored
+2,792 patient-drain states and 8,024 deadline states. The retry-trigger and
+rollback studies below also use that earlier protocol.
 
 ### HTTP retry triggers
 
@@ -159,7 +153,7 @@ The [manual native ARM matrix](../../design/stdlib/actor-http-resource-pressure.
 
 ## HTTP adoption and measurements
 
-Keep the serial HTTP entry points source-compatible. Use a separate opt-in parallel entry point so serial-only factories and handlers retain their existing type rules. Start with plain TCP complete-request serving; qualify TLS and event/streaming variants separately. Share parsing, admission limits and draining code. One admission actor owns the listener, with each accepted connection becoming a child placed across the workers. Keep connection limits, request counts and completion credits stage-wide. Preserve isolated factory failure and accept/restart behavior.
+Keep the serial HTTP entry points source-compatible. Use a separate opt-in parallel entry point so serial-only factories and handlers retain their existing type rules. Start with plain TCP complete-request serving; qualify TLS and event/streaming variants separately. Share parsing, admission limits and draining code. One admission actor owns the listener, with each accepted connection becoming a child placed across the workers. Keep connection limits and request counts stage-wide. Preserve isolated factory failure and accept/restart behavior.
 
 The [TCP handoff regression](evidence.md#accepted-tcp-streams-on-pinned-workers) exercises the hook-to-`started` boundary for accepted sockets. The [TLS child handoff regression](evidence.md#actor-owned-tls-child-handoff) exercises this boundary with an actor-private server session. It checks both admitted certificate generations after parent retirement, normal close, contained trap and shutdown before first dispatch on x86-64 GNU/Linux. The [HTTP drain regression](evidence.md#whole-request-http-admission-and-drain) exercises the shared stage-owned completion signal and a separate root-liveness check. The pinned driver reads the address generation under the directory lock between epochs. A slow connection can finish within the grace period or remain blocked until forced shutdown.
 

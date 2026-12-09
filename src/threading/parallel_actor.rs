@@ -581,8 +581,8 @@ def main() -> ():
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[test]
-    fn parallel_actor_http_completion_credit_contention() {
-        check_http_source_fixture("http_credit", &[], "3 0 0 True 0 0\n3 0 0 True 0 0\n");
+    fn parallel_actor_http_direct_completion_with_parked_acceptor() {
+        check_http_source_fixture("http_direct", &[], "2 0 False 0 0\n");
     }
 
     #[cfg(all(

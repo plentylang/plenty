@@ -113,8 +113,8 @@ estimated 62.55 billion retired instructions on that worker versus
 55.03–55.17 billion on each peer. The extra time included additional
 instructions executed on that thread.
 
-The HTTP acceptor [counts completions and returns credit](actor-http-server.md)
-for connection actors. In this profile only the slowest worker had samples
+In this build, the HTTP acceptor counted completions and returned credit
+to connection actors. In this profile only the slowest worker had samples
 in the HTTP actor context's counter increment. The three symbols with the
 largest excess sampled instructions versus the mean of the other workers
 were record slot traversal, payload byte access and payload relocation.
@@ -136,7 +136,7 @@ and shutdown. The driver also checked graceful drain, actor memory and file
 descriptor and thread counts.
 
 All three binaries came from the same optimized Plenty 0.9.14 build settings.
-The stock server increments the stage counter in the acceptor. One diagnostic
+The baseline server at `e2d09cacb` incremented the stage counter in the acceptor. One diagnostic
 build moved the increment into the connection's credit handler, preserving
 the entire message exchange. Another incremented the same counter on the
 connection at the response flush boundary and continued immediately. That
@@ -194,13 +194,10 @@ caller was ordinary mailbox delivery for just 0.31 billion stock instructions
 in these three routines. That figure covers only these sampled leaves.
 It excludes other costs of delivery, scheduling and synchronization.
 
-The direct build changes the forced-drain cutoff. A flushed response can
-enter the report before the acceptor could have received its notice in the
-shipping design. The existing credit also gates decoder reuse and retirement.
-A production change needs a defined publication point and corresponding
-forced-drain, pipelining and retirement checks. The experiment demonstrates
-the cost for this steady-state workload. The
-[run data and instruction profiles](../../assets/actor-http-completion.json)
+The server now publishes from the connection before decoder reuse or retirement.
+The [report contract](actor-http-server.md#errors-reports-and-shutdown) defines
+the cutoff when drain expires. These timings describe the three experimental
+builds based on `e2d09cacb`. The [run data and instruction profiles](../../assets/actor-http-completion.json)
 include thread placement, per-worker CPU time and binary hashes.
 
 ## Reproduction

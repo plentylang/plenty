@@ -15,13 +15,6 @@ pub class Observed:
     mixed: bool
 
     pub def started(self: &mut Observed, ctx: &mut Context[Notice[Rows], ServerError]) -> Result[(), ServerError]:
-        # Start directly in the post-response control state. Ordinary timers
-        # and socket readiness cannot supply an unrelated wake in this fixture.
-        match &mut self.node._state:
-            case State.Accepting(acceptor):
-                acceptor.acknowledgements = Some(storage(list[Address].with_capacity(1))?)
-            case _:
-                pass
         Ok(())
 
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Notice[Rows], ServerError]) -> Result[Option[Observed], ServerError]:
@@ -30,55 +23,42 @@ pub class Observed:
     pub def receive(self: &mut Observed, mail: Mail[Notice[Rows], ServerError], ctx: &mut Context[Notice[Rows], ServerError]) -> Result[(), ServerError]:
         self.turns = self.turns.wrapping_add(1)
         match &self.node._state:
+            case State.Accepting(_):
+                match mail:
+                    case Mail.Message(Notice.Drain):
+                        hooks.check(self.turns == 1, "duplicate shutdown")
+                        self.node.receive(Mail[Notice[Rows], ServerError].Message(Notice[Rows].Drain), ctx)?
+                        ctx.stop()
+                    case _:
+                        hooks.check(False, "unexpected admission mail")
+                return Ok(())
             case State.Serving(client):
                 if self.turns == 1:
+                    # All sixteen ordinary slots on both actors hold live copy
+                    # reservations. Neither a timer nor a socket can wake us.
                     hooks.fill(0)
                     hooks.fill(1)
                 match &mail:
                     case Mail.Message(Notice.Resume):
+                        hooks.check(not self.mixed or self.turns != 3, "retry bypassed committed ordinary mail")
                         if self.turns != 1 and not client.resuming:
                             hooks.check(False, "client delivered stale Resume")
-                    case Mail.Message(Notice.Completed):
-                        if not client.awaiting:
-                            hooks.check(False, "duplicate credit")
-                    case _:
-                        hooks.check(False, "unexpected client mail")
-            case State.Accepting(_):
-                match &mail:
-                    case Mail.Message(Notice.CompletedBy(_)):
-                        if self.turns != 1:
-                            hooks.check(False, "duplicate completion")
-                        hooks.fill(2)
-                    case Mail.Message(Notice.Resume):
-                        hooks.check(self.turns == 2 or (self.mixed and self.turns == 4) or (not self.mixed and self.turns == 3), "unexpected acceptor retry")
                     case Mail.Message(Notice.Message(rows)):
-                        hooks.check(self.mixed and self.turns == 3 and rows[0][0] == 2, "unexpected committed mail")
+                        hooks.check(self.mixed and self.turns == 3 and rows[0][0] == 1, "unexpected committed mail")
                     case _:
-                        hooks.check(False, "unexpected admission mail")
+                        hooks.check(False, "unexpected connection mail")
         self.node.receive(mail, ctx)?
         match &self.node._state:
             case State.Serving(client):
                 if self.turns <= 2:
-                    if not client.completing or not client.resuming or client.retry.is_some():
-                        hooks.check(False, "client failed to rearm exhausted-clock fallback")
+                    hooks.check(client.shutdown_pending and client.resuming and client.retry.is_none(), "full reservations or exhausted clocks lost the shutdown retry")
                     if self.turns == 2:
                         hooks.release(0)
-            case State.Accepting(acceptor):
-                if self.turns <= 2:
-                    if not acceptor.resuming:
-                        hooks.check(False, "acceptor failed to rearm")
-                    if self.turns == 2:
                         hooks.release(1)
-                        hooks.release(2)
                 else:
-                    match &acceptor.acknowledgements:
-                        case Some(pending):
-                            hooks.check(len(pending) == 0, "credit still outstanding")
-                            hooks.check(acceptor.resuming == (self.mixed and self.turns == 3), "stale wake cleared at wrong time")
-                        case Nothing:
-                            hooks.check(False, "missing credit list")
-                    if not acceptor.resuming:
-                        ctx.stop()
+                    hooks.check(self.turns == 3 and not client.shutdown_pending, "retiring child did not deliver shutdown")
+            case _:
+                pass
         Ok(())
 
 def producer(endpoint: std.actor.HttpQualificationSender[Notice[Rows], ServerError], actor: Address, group: i64, depth: i64, commit_one: bool) -> ():
@@ -113,18 +93,18 @@ def exercise(mixed: bool) -> ():
     listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
     parent = acceptor_node[i64, UnusedHandler](listener, 0, Nothing, &config(), counters).unwrap()
     root = actors.start(Observed(parent, 0, mixed), 1000000).unwrap()
-    client = Client[i64, UnusedHandler](Nothing, 0, config(), Nothing, root, Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, True, False, True, Nothing, Nothing, False)
+    client = Client[i64, UnusedHandler](socket=Nothing, factory=0, config=config(), session=Nothing, parent=root, request_counter=counters.requests, handler=Nothing, wire=Nothing, decoder=Nothing, response=Nothing, requests=0, phase=1, timer=Nothing, draining=False, lingering=0, resuming=False, shutdown_pending=True, retiring=True, failure=Nothing, retry=Nothing)
     child = actors.start(Observed(Node[i64, UnusedHandler](State[i64, UnusedHandler].Serving(client)), 0, mixed), 1000000).unwrap()
     actors.send(child, Notice[Rows].Resume).unwrap()
     send = std.actor.http_qualification_sender(&actors)
-    with spawn(producer, send.share(), root, 0, 4, False).unwrap() as parent_fill, spawn(producer, send.share(), child, 1, 4, False).unwrap() as child_fill, spawn(producer, send, root, 2, 4, mixed).unwrap() as second_fill:
+    with spawn(producer, send.share(), root, 0, 4, False).unwrap() as parent_fill, spawn(producer, send, child, 1, 4, mixed).unwrap() as child_fill:
         until = deadline_after(&monotonic_now(), &seconds(30u32)).unwrap()
         actors.run(&until, &CancellationToken().unwrap()).unwrap()
         drop(parent_fill.join())
         drop(child_fill.join())
-        drop(second_fill.join())
     actors.shutdown().unwrap()
-    hooks.check(actors.counter_value(counters.requests).unwrap() == 1u64, "completion counted more than once")
+    hooks.check(actors.counter_value(counters.draining).unwrap() == 1u64, "shutdown was lost")
+    hooks.check(actors.counter_value(counters.requests).unwrap() == 0u64, "shutdown published a response")
     hooks.check(std.actor.heaps_live() == 0 and std.actor.heap_bytes_used() == 0, "rollback leaked an actor heap")
 
 # Shutdown an incarnation after arming a backup in its first slice. Starting

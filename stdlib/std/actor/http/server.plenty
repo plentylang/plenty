@@ -44,7 +44,7 @@ pub enum Notice[M]:
     Message(M)
     Drain
     Resume
-    # Reserved for completion credit between admission and connection actors.
+    # Reserved for source compatibility with completion-credit messages.
     Completed
     CompletedBy(Address)
     Rejected
@@ -439,7 +439,7 @@ def storage[T, E](result: Result[T, E]) -> Result[T, ServerError]:
             Err(server_error(error))
 
 # The driver owns the counters throughout the drain, including when admission
-# is suspended while notifying children or retrying completion credits.
+# is suspended while notifying children.
 @copy
 class AdmissionCounters:
     requests: StageCounter
@@ -475,33 +475,6 @@ class Acceptor[F]:
     address: Option[Address]
     draining: bool
     counters: AdmissionCounters
-    # A child cannot submit its next completion until this credit is returned,
-    # so at most one address per admitted child is retained here.
-    acknowledgements: Option[list[Address]]
-    resuming: bool
-
-    def flush_acknowledgements[M](self: &mut Acceptor[F], context: &mut Context[Notice[M], ServerError]) -> ():
-        match &mut self.acknowledgements:
-            case Some(pending):
-                mut index = 0
-                while index < len(pending):
-                    match context.send(pending[index], Notice[M].Completed):
-                        case Ok(_):
-                            pass
-                        case Err(std.actor.Undelivered.Full(_)):
-                            # The current index is strictly below the list length.
-                            unchecked:
-                                index += 1
-                            continue
-                        case Err(std.actor.Undelivered.Gone(_)):
-                            pass
-                    last = pending.pop().unwrap()
-                    if index < len(pending):
-                        pending[index] = last
-                if len(pending) > 0 and not self.resuming:
-                    self.resuming = schedule_resume(context)
-            case Nothing:
-                pass
 
     def receive[M](self: &mut Acceptor[F], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         match mail:
@@ -532,17 +505,6 @@ class Acceptor[F]:
                                 break
                     case Nothing:
                         pass
-            case Mail.Message(Notice.Completed):
-                context.increment(self.counters.requests)
-            case Mail.Message(Notice.CompletedBy(child)):
-                context.increment(self.counters.requests)
-                match &mut self.acknowledgements:
-                    case Some(pending):
-                        storage(pending.append(child))?
-                    case Nothing:
-                        pass
-            case Mail.Message(Notice.Resume):
-                self.resuming = False
             case Mail.Message(Notice.Rejected):
                 context.increment(self.counters.protocol_errors)
             case Mail.Message(Notice.Drain):
@@ -561,7 +523,6 @@ class Acceptor[F]:
                         pass
             case _:
                 pass
-        self.flush_acknowledgements(context)
         if self.draining:
             match &self.children:
                 case Some(children):
@@ -580,6 +541,7 @@ class Client[F, H]:
     config: Config
     session: Option[Session]
     parent: Address
+    request_counter: StageCounter
     handler: Option[H]
     wire: Option[Wire]
     decoder: Option[Decoder]
@@ -589,14 +551,11 @@ class Client[F, H]:
     timer: Option[Timer]
     draining: bool
     lingering: i64
-    reported: bool
     resuming: bool
-    completing: bool
     shutdown_pending: bool
     retiring: bool
     failure: Option[ServerError]
     retry: Option[Timer]
-    awaiting: bool
 
 
     def set_deadline[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
@@ -623,47 +582,28 @@ class Client[F, H]:
         Ok(())
 
     def resume[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
-        if not self.resuming and self.retry.is_none() and not self.awaiting:
+        if not self.resuming and self.retry.is_none():
             self.resuming = schedule_resume(context)
         Ok(())
 
-    def has_control(self) -> bool:
-        self.shutdown_pending or self.completing or self.awaiting
-
     def flush_control[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> ():
-        if self.retry.is_some():
+        if not self.shutdown_pending or self.retry.is_some():
             return
-        if self.shutdown_pending:
-            match context.send(self.parent, Notice[M].Drain):
-                case Ok(_):
-                    self.shutdown_pending = False
-                case Err(_):
-                    pass
-        if self.completing:
-            # One accepted notification per connection remains outstanding.
-            # Waiting for its acknowledgement prevents fast connections from
-            # continually taking the acceptor slots that others need.
-            match context.send(self.parent, Notice[M].CompletedBy(context.address())):
-                case Ok(_):
-                    self.completing = False
-                    self.awaiting = True
-                case Err(_):
-                    pass
-        if self.shutdown_pending or self.completing:
-            # The acceptor handles one message per scheduling round. Spinning
-            # all blocked children every round only refills the same mailbox.
-            # A private timer lets it drain; live application mail still runs.
-            match context.after(&milliseconds(1u32), -2):
-                case Ok(timer):
-                    self.retry = Some(timer)
-                case Err(_):
-                    # Application timers share this bounded pool. Preserve
-                    # control delivery even when none is available.
-                    drop(self.resume(context))
+        match context.send(self.parent, Notice[M].Drain):
+            case Ok(_):
+                self.shutdown_pending = False
+            case Err(_):
+                # Yield admission time to drain its mailbox. If application
+                # timers fill the pool, keep one runnable retry instead.
+                match context.after(&milliseconds(1u32), -2):
+                    case Ok(timer):
+                        self.retry = Some(timer)
+                    case Err(_):
+                        drop(self.resume(context))
 
     def stop[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         self.retiring = True
-        if self.has_control():
+        if self.shutdown_pending:
             self.resume(context)?
         else:
             context.stop()
@@ -674,13 +614,6 @@ class Client[F, H]:
             case Mail.Message(Notice.Resume):
                 # Consume this wake before flush_control can queue its replacement.
                 self.resuming = False
-            case Mail.Message(Notice.Completed):
-                if self.awaiting:
-                    self.awaiting = False
-                    self.reported = True
-            case _:
-                pass
-        match &mail:
             case Mail.Timer(timer):
                 match self.retry:
                     case Some(retry):
@@ -694,7 +627,7 @@ class Client[F, H]:
         if self.retiring:
             # The connection has already ended. Keep only its bounded control
             # notifications alive; application mail no longer has a recipient.
-            if self.has_control():
+            if self.shutdown_pending:
                 self.resume(context)?
                 return Ok(())
             match replace(self.failure, Nothing):
@@ -709,7 +642,7 @@ class Client[F, H]:
             case Ok(_):
                 Ok(())
             case Err(error):
-                if not self.has_control():
+                if not self.shutdown_pending:
                     return Err(error)
                 self.retiring = True
                 self.failure = Some(error)
@@ -743,7 +676,7 @@ class Client[F, H]:
                             pass
                     if timer.tag() >= 0 and not events.mine:
                         self.call(&mut handler, Event[M].Actor(Mail[Notice[M], ServerError].Timer(timer)), &mut reply, context)?
-                case Mail.Message(Notice.Resume) | Mail.Message(Notice.Completed):
+                case Mail.Message(Notice.Resume) | Mail.Message(Notice.Completed) | Mail.Message(Notice.CompletedBy(_)):
                     pass
                 case Mail.Message(Notice.Message(message)):
                     self.call(&mut handler, Event[M].Message(message), &mut reply, context)?
@@ -778,6 +711,12 @@ class Client[F, H]:
             self.shutdown_pending = True
             reply._shutdown = False
         self.flush_control(context)
+        # Application mail can arrive between requests. Only a parsed head
+        # opens a request that can receive an HTTP response or a fallback 500.
+        if self.phase < 3 or self.phase == 5:
+            if outcome.is_err() or (self.phase < 3 and reply.is_started()):
+                return Err(ServerError.Handler)
+            return Ok(())
         match outcome:
             case Ok(_):
                 pass
@@ -923,12 +862,10 @@ class Client[F, H]:
             self.resume(context)?
             return Ok(())
         if reply.is_done() and reply.pending() == 0 and wire.pending() == 0:
-            if not self.reported:
-                if not self.completing and not self.awaiting:
-                    self.completing = True
-                    self.flush_control(context)
-                if not self.reported:
-                    return Ok(())
+            # Publish before either reusing the decoder or entering linger.
+            # A suspended turn resumes after the increment; shutdown joins
+            # workers before the driver reads the final count.
+            context.increment(self.request_counter)
             if not reply._keep or self.draining:
                 self.close_after_flush(wire, context)?
                 return Ok(())
@@ -936,11 +873,9 @@ class Client[F, H]:
             reply._state = 0
             reply._remaining = 0
             reply._body_done = False
-            self.reported = False
             self.phase = 1
             self.set_deadline(context)?
-            # EOF may have arrived while the completion awaited its credit;
-            # there is then no further readiness to close the idle connection.
+            # Buffered input and an already observed EOF need no new socket edge.
             progress = wire.available() > 0 or not wire.reading()
         if progress or (reply.pending() > 0 and wire.pending() == 0):
             self.resume(context)?
@@ -962,7 +897,6 @@ pub class Node[F, H]:
             case State.Accepting(acceptor):
                 acceptor.address = Some(context.address())
                 acceptor.children = Some(storage(list[Address].with_capacity(acceptor.config.capacity))?)
-                acceptor.acknowledgements = Some(storage(list[Address].with_capacity(acceptor.config.capacity))?)
                 acceptor.watch = Some(network(context.watch(&acceptor.socket, Interest.Read))?)
             case State.Serving(client):
                 mut socket = match replace(client.socket, Nothing):
@@ -1011,7 +945,7 @@ pub class Node[F, H]:
                 # TLS configs cannot be copied. The session is constructed in
                 # the child heap under isolated admission; any failure retires
                 # this child. User factory and socket buffers run in started.
-                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, False, False, False, Nothing, Nothing, False)))))
+                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), acceptor.counters.requests, Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, False, Nothing, Nothing)))))
             case State.Serving(_):
                 Ok(Nothing)
 
@@ -1166,7 +1100,7 @@ def server_sizes(config: &Config) -> Result[(i64, i64), ServerError]:
     Ok(sizes)
 
 def acceptor_node[F, H](socket: TcpListener, factory: F, tls: Option[ServerConfig], config: &Config, counters: AdmissionCounters) -> Result[Node[F, H], AllocError]:
-    acceptor = Acceptor(factory=factory, socket=socket, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters, acknowledgements=Nothing, resuming=False)
+    acceptor = Acceptor(factory=factory, socket=socket, config=copy(config)?, tls=tls, children=Nothing, watch=Nothing, address=Nothing, draining=False, counters=counters)
     Ok(Node[F, H](State[F, H].Accepting(acceptor)))
 
 def serial_root_live[N, M](actors: &std.actor.Stage[N, Notice[M], ServerError], root: Address) -> bool:
