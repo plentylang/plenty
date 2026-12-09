@@ -305,6 +305,9 @@ contents without copying into the ordinary heap-backed list. Defer this family
 until basic constant parameters exist; inline aggregates have shipped. It should
 not complicate the first custom-allocator interface.
 
+The [bounded collections proposal](bounded-capacity.md) now designs
+`BoundedList[T, N]` and a byte-budget allocator.
+
 ## Threads, channels, and parallel collections
 
 This section preserves the original concurrency design. Scoped threads, bounded
