@@ -305,8 +305,9 @@ contents without copying into the ordinary heap-backed list. Defer this family
 until basic constant parameters exist; inline aggregates have shipped. It should
 not complicate the first custom-allocator interface.
 
-The [bounded collections proposal](bounded-capacity.md) now designs
-`BoundedList[T, N]` and a byte-budget allocator.
+The [fixed-capacity collections proposal](fixed-capacity.md) now prefers
+heap-backed fixed collections allocated once at construction, and defers
+inline `BoundedList[T, N]`.
 
 ## Threads, channels, and parallel collections
 
