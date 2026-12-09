@@ -13,22 +13,47 @@ pub class App:
 def factory() -> Result[App, ServerError]:
     Ok(App())
 
+# The root's listener is opened in `started`, on its own heap: the root is
+# abandoned at shutdown, which closes descriptors it opened and returns its
+# heap but cannot drop storage a root node owned before `Stage.start`.
+class Pending[F]:
+    factory: F
+    settings: Config
+    counters: AdmissionCounters
+
 pub class Observed[F, H]:
-    node: Node[F, H]
+    node: Option[Node[F, H]]
+    pending: Option[Pending[F]]
 
     pub def started(self: &mut Observed[F, H], ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), ServerError]:
-        self.node.started(ctx)?
-        match &self.node._state:
-            case State.Serving(client):
-                ctx.send(client.parent, Notice[i64].Message(1)).unwrap()
-            case _:
+        match replace(self.pending, Nothing):
+            case Some(pending):
+                socket = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
+                port = socket.local_address().unwrap().port
+                self.node = Some(acceptor_node[F, H](socket, pending.factory, Nothing, &pending.settings, pending.counters).unwrap())
+                hooks.publish_port(i64(port))
+            case Nothing:
+                pass
+        match &mut self.node:
+            case Some(node):
+                node.started(ctx)?
+                match &node._state:
+                    case State.Serving(client):
+                        ctx.send(client.parent, Notice[i64].Message(1)).unwrap()
+                    case _:
+                        pass
+            case Nothing:
                 pass
         Ok(())
 
     pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[Notice[i64], ServerError]) -> Result[Option[Observed[F, H]], ServerError]:
-        match self.node.spawn(tag, child, ctx)?:
+        match &self.node:
             case Some(node):
-                Ok(Some(Observed[F, H](node)))
+                match node.spawn(tag, child, ctx)?:
+                    case Some(spawned):
+                        Ok(Some(Observed[F, H](Some(spawned), Nothing)))
+                    case Nothing:
+                        Ok(Nothing)
             case Nothing:
                 Ok(Nothing)
 
@@ -42,9 +67,14 @@ pub class Observed[F, H]:
                     pass
             case _:
                 pass
-        self.node.receive(mail, ctx)
+        match &mut self.node:
+            case Some(node):
+                node.receive(mail, ctx)
+            case Nothing:
+                Ok(())
 
-def peer(port: u16, stop: CancellationToken) -> ():
+def peer(stop: CancellationToken) -> ():
+    port = u16(hooks.wait_port())
     due = deadline_after(&monotonic_now(), &seconds(10u32)).unwrap()
     mut socket = std.net.connect(&std.net.loopback_v4(port), &due, &stop).unwrap()
     hooks.wait_parked()
@@ -65,13 +95,12 @@ def exercise[F, H](create: F) -> ():
     settings.drain_timeout = milliseconds(0u32)
     mut actors = std.actor.http_qualification_stage[Observed[F, H], Notice[i64], ServerError](2, 2, 16).unwrap()
     counters = admission_counters(&mut actors).unwrap()
-    socket = std.net.listen(&std.net.loopback_v4(0u16), 8).unwrap()
-    port = socket.local_address().unwrap().port
-    node = acceptor_node[F, H](socket, create, Nothing, &settings, counters).unwrap()
-    root = actors.start(Observed[F, H](node), 512).unwrap()
+    drain = copy(&settings).unwrap()
+    pending = Pending[F](create, settings, counters)
+    root = actors.start(Observed[F, H](Nothing, Some(pending)), 512).unwrap()
     stop = CancellationToken().unwrap()
-    with spawn(peer, port, stop.share()).unwrap() as client:
-        drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &settings, &stop, live[Observed[F, H]]).unwrap()
+    with spawn(peer, stop.share()).unwrap() as client:
+        drained = drive[std.actor.HttpQualificationStage[Observed[F, H], Notice[i64], ServerError], i64](&mut actors, root, counters, &drain, &stop, live[Observed[F, H]]).unwrap()
         actors.shutdown().unwrap()
         print(actors.counter_value(counters.requests).unwrap(), actors.counter_value(counters.protocol_errors).unwrap(), drained, std.actor.heaps_live(), std.actor.heap_bytes_used()).unwrap()
         drop(client.join())

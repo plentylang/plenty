@@ -4,3 +4,7 @@ pub extern def park() -> () = "http_direct_park"
 pub extern def wait_parked() -> () = "http_direct_wait_parked"
 @thread_safe
 pub extern def check(ok: bool, label: &str as utf8) -> () = "http_direct_check"
+@thread_safe
+pub extern def publish_port(port: i64) -> () = "http_direct_publish_port"
+@thread_safe
+pub extern def wait_port() -> i64 = "http_direct_wait_port"

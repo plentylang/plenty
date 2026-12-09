@@ -23,8 +23,9 @@ def listings(book):
             raise ValueError(f'{page}:{start}: unterminated build fence')
 
 
-def package_target(repo, page, include):
-    source = (page.parent / include).resolve(strict=True)
+def package_target(repo, source):
+    """Return the package and target that build `source`, or None for a
+    standalone program outside every package, such as `examples/*.plenty`."""
     source.relative_to(repo)
     for package in source.parents:
         if not package.is_relative_to(repo):
@@ -37,8 +38,8 @@ def package_target(repo, page, include):
         for target in targets:
             if (package / target['path']).resolve() == source:
                 return package, target['name']
-        break
-    raise ValueError(f'{source} is not a package executable entry point')
+        raise ValueError(f'{source} is not a package executable entry point')
+    return None
 
 
 def build(repo, compiler):
@@ -49,7 +50,12 @@ def build(repo, compiler):
             try:
                 include = re.fullmatch(r'\{\{#include ([^\n{}]+)\}\}\n', body)
                 if include:
-                    package, target = package_target(repo, page, include[1])
+                    source = (page.parent / include[1]).resolve(strict=True)
+                    found = package_target(repo, source)
+                    if found is None:
+                        include, body = None, source.read_text()
+                if include:
+                    package, target = found
                 else:
                     package, target = Path(scratch), 'listing'
                     (package / 'src').mkdir()
