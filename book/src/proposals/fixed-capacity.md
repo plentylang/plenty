@@ -1,7 +1,7 @@
 # Fixed-capacity collections
 
-**Status: Builtin protocol conformance (step 1 of the
-[implementation sequence](#implementation-sequence)) is delivered; the
+**Status: Builtin protocol conformance and view parameters (steps 1 and 2 of
+the [implementation sequence](#implementation-sequence)) are delivered; the
 collections are not implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
@@ -389,8 +389,12 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    satisfy protocols through their builtin methods, including associated types
    determined by those methods; see the
    [reference](../design/language/07-generics/protocols.md#builtin-collections).
-2. **Views over `&mut list[T]`.** Retype the six std functions that do not
-   change length.
+2. **Views over `&mut list[T]` (delivered).** `Rng.shuffle` and the
+   `std.simd` `store` methods take `&mut [T]`, and the matching `load_*`
+   functions take `&[T]`; existing `&mut xs` and `&xs` arguments still
+   compile, and a whole-list argument compiles to the same transfer code as
+   before. About 100 other public std functions still take `&list[T]` where a
+   `&[T]` view would serve; retyping them is a later sweep.
 3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and
    `FixedBytes`. Write them in Plenty over selected storage where possible.
    Reference pages, a lesson in the collections chapter, and a cheat sheet

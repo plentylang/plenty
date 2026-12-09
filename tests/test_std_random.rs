@@ -374,6 +374,34 @@ print(rng.next_u64())?
 }
 
 #[test]
+fn shuffle_takes_a_view_of_part_of_a_list_or_a_byte_buffer() {
+    let mut reference = Reference::seeded(77);
+    let mut numbers: Vec<i64> = (0..10).collect();
+    reference.shuffle(&mut numbers[3..8]);
+    let mut buffer: Vec<u8> = b"abcdef".to_vec();
+    reference.shuffle(&mut buffer);
+    let after = reference.next();
+    let bytes: String = buffer.iter().map(|&b| b as char).collect();
+    let expected = format!("{}\nb\"{bytes}\"\n{after}", list(&numbers));
+    native(
+        r#"
+mut rng = std.random.seeded(77u64)
+mut numbers = list[i64].new()?
+for value in range(10):
+    numbers.append(value)?
+# Elements outside the view stay in place.
+rng.shuffle(&mut numbers[3:8])
+print(numbers)?
+mut buffer = b"abcdef"[:]?
+rng.shuffle(&mut buffer)
+print(buffer)?
+print(rng.next_u64())?
+"#,
+        &expected,
+    );
+}
+
+#[test]
 fn sampled_indices_are_distinct_and_bounded() {
     let mut reference = Reference::seeded(11);
     let picked = reference.sample(10, 4);

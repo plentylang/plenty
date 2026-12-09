@@ -40,7 +40,9 @@ king
 
 Drawing changes the generator, so it must be a `mut` binding. Ranges are
 half-open: `between(1, 7)` is a die roll from 1 to 6. Every bounded draw is
-unbiased. `shuffle` reorders a list in place without copying its elements.
+unbiased. `shuffle` reorders a list in place without copying its elements; it
+takes a [slice view](../04-collections/slices.md), so `rng.shuffle(&mut cards[1:])`
+would leave the first card in place.
 `sample_indices(10, 3)` picks three different positions out of ten; index your
 collection with them. `index(count)` picks one.
 

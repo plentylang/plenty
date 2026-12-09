@@ -142,7 +142,7 @@ enum Action {
     Compare(IntCC, FloatCC),
     Select,
     WrappingSum,
-    /// `load_*(values, offset)`: a guarded packed read of whole list rows.
+    /// `load_*(values, offset)`: a guarded packed read of a view's rows.
     Load,
     /// `vector.store(values, offset)`: the matching guarded packed write.
     Store,
@@ -688,15 +688,15 @@ fn halves(name: &str, shape: Shape, method: &str, sig: &FnSig) -> Option<Operati
     })
 }
 
-/// A list transfer's declared shape: packed rows of the lane type, an `i64`
-/// offset, and `Option[Vector]` from a load or `bool` from a store.
+/// A transfer's declared shape: a view of the lane type whose rows are packed
+/// at the lane width, an `i64` offset, and `Option[Vector]` from a load or
+/// `bool` from a store.
 fn transfer(name: &str, shape: Shape, store: bool, sig: &FnSig) -> Option<Operation> {
     let lane = shape.lane();
     let vector = |ty: &Ty| logical_type(ty, name, &lane, shape.lanes());
     let rows = |ty: &Ty| {
-        matches!(ty, Ty::Ref(list, mutable) if *mutable == store
-            && matches!(**list, Ty::List(_))
-            && list.element().as_ref() == Some(&lane)
+        matches!(ty, Ty::View(element, mutable) if *mutable == store
+            && **element == lane
             && metadata::list_row_bytes(&lane) == clif_type(lane.clone()).bytes() as usize)
     };
     let inputs = sig.inputs.iter().map(|(_, ty)| ty).collect::<Vec<_>>();
@@ -1247,27 +1247,22 @@ impl Lowerer<'_, '_> {
         self.native_from_lanes(shape, vector_ty, &lanes)
     }
 
-    /// Reads or writes all lanes as one packed vector: a scalar list stores
+    /// Reads or writes all lanes as one packed vector: a scalar view holds
     /// its rows at the lane width, in lane order. The span must satisfy
     /// `0 <= offset <= length - lanes`, the scalar bodies' guard; comparing
-    /// against the limit, which is negative for a short list, never adds to
-    /// `offset`. A span that does not fit leaves the list untouched and yields
+    /// against the limit, which is negative for a short view, never adds to
+    /// `offset`. A span that does not fit leaves the view untouched and yields
     /// `Nothing` or `False`; neither path traps.
     fn lower_simd_transfer(&mut self, op: &Operation, args: &[NativeValue]) {
         let store = matches!(op.action, Action::Store);
         let source = store.then(|| self.simd_lanes(args[0], op.shape, false));
-        let [list, offset] = args[usize::from(store)..] else {
+        let [view, offset] = args[usize::from(store)..] else {
             unreachable!("transfer signature checked by `operation`")
         };
-        let owner = self.reference_word(list);
+        let (rows, length) = self.split_view(view);
         let flags = MemFlagsData::trusted();
-        let rows = self
-            .bcx
-            .ins()
-            .load(PTR_TY, flags, owner, crate::list_layout::ROWS);
         let part = self.simd_part(op.shape);
         let row_bytes = i64::from(part.lane_type().bytes());
-        let length = self.dense_list_len(owner, row_bytes);
         let limit = self
             .bcx
             .ins()

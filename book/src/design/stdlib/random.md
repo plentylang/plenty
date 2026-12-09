@@ -59,7 +59,7 @@ Methods that draw take `self: &mut Rng`.
 | `below(bound: u64)` | `Result[u64, RandomError]` | Uniform in `[0, bound)`; zero is `EmptyRange` |
 | `between(low: i64, high: i64)` | `Result[i64, RandomError]` | Uniform in `[low, high)`; `low >= high` is `EmptyRange` |
 | `index(count: i64)` | `Result[i64, RandomError]` | Uniform index into `count` elements; zero is `EmptyRange`, negative traps |
-| `shuffle[T](items: &mut list[T])` | `()` | Uniform permutation in place |
+| `shuffle[T](items: &mut [T])` | `()` | Uniform permutation of the view in place |
 | `sample_indices(count: i64, amount: i64)` | `Result[list[i64], AllocError]` | `amount` distinct indices below `count`, in selection order; a negative `count` or `amount` outside `0..=count` traps |
 | `fill(target: &mut Bytes, start: i64, stop: i64)` | `()` | Overwrite `target[start:stop]` |
 | `state()` | `(u64, u64, u64, u64)` | The current state words; takes `&Rng` |
@@ -77,8 +77,29 @@ some results more likely are rejected and another step is drawn. A draw takes
 fewer than two steps on average for every bound.
 
 `shuffle` is Fisher-Yates. It exchanges elements with `swap`, so it works for
-any element type and never copies or drops an element. To pick `k` of `n`
-elements, call `sample_indices(n, k)` and index the collection.
+any element type and never copies or drops an element. It takes an exclusive
+[slice view](../language/04-expressions/slices.md#slice-views): `&mut xs`
+shuffles a whole list, `&mut xs[1:]` only the elements after the first, and
+`&mut buffer` the bytes of a `Bytes` buffer. To pick `k` of `n` elements, call
+`sample_indices(n, k)` and index the collection.
+
+```plenty
+import std.random
+
+def main() -> Result[(), AllocError | IoError]:
+    mut rng = std.random.seeded(2026u64)
+    mut ranks = ["first", "B", "C", "D", "E"]?
+    rng.shuffle(&mut ranks[1:])
+    print(ranks)?
+    mut code = b"plenty"[:]?
+    rng.shuffle(&mut code)
+    print(code)?
+    Ok(())
+```
+```output
+["first", "D", "B", "E", "C"]
+b"nleytp"
+```
 
 A rejected request (`EmptyRange` or a failed allocation) does not advance the generator. Lists of fewer than two elements and empty `fill`
 ranges also consume no steps.

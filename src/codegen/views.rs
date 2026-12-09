@@ -201,9 +201,17 @@ impl Lowerer<'_, '_> {
                 self.call_native_pair(entry, &[bytes])
             }
         };
-        let (first, count) = match self.view_in_range(start, stop, flags, length) {
-            Some(selection) => selection,
-            None => self.view_clamped(start, stop, flags, length),
+        // A whole-owner view, such as `&mut xs` passed to an `&mut [T]`
+        // parameter, writes no bound: every owner's length is nonnegative,
+        // so it needs no clamp.
+        let whole = known::known_signed(&self.bcx.func.dfg, flags) == Some(0);
+        let (first, count) = if whole {
+            (self.bcx.ins().iconst(types::I64, 0), length)
+        } else {
+            match self.view_in_range(start, stop, flags, length) {
+                Some(selection) => selection,
+                None => self.view_clamped(start, stop, flags, length),
+            }
         };
         let address = self.view_row(rows, first, &element);
         let view = self.bcx.ins().iconcat(address, count);

@@ -85,7 +85,8 @@ test each view's length once before the loop instead of on every access.
 
 For one access at an arbitrary element offset, `load_f64x2(values, offset)`
 returns `Option[f64x2]` and `vector.store(&mut values, offset)` returns `bool`;
-they report a vector that does not fit instead of trapping.
+they report a vector that does not fit instead of trapping. They take views
+too, so `&values[2:]` limits them to part of a list.
 
 Vector values stored in collections or passed to functions use tagged scalar
 storage, so explicit lanes do not promise faster code. The default optimized
