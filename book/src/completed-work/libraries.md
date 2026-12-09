@@ -821,6 +821,8 @@ two-worker pinned server answer a healthy request and return 503 for a second
 file request while the single job slot is occupied. Closing the writer
 completes the original response with the bytes read from the FIFO.
 
+The [registry slot reuse model](../proposals/actor-blocking-work/runtime.md#registry-slot-reuse-model) checked 122 states for each of two worker-return assumptions and reproduced seven counterexamples. A native registry regression drives both release orders after a timeout, checks capacity while one claim remains and verifies that a stale job handle cannot take or abandon its same-owner replacement.
+
 The [pinned completion model](../proposals/actor-blocking-work/runtime.md#pinned-completion-model) checks two jobs sharing a one-notice scan budget on a busy or parked home. It covers timeout followed by late return, one same-address restart and one detach/reattach. Removing the epoch increment, durable wake or full-batch continuation, or sampling the epoch after scanning, can strand a live owner’s job.
 
 Pinned workers with an attached idle pool now take cached local tickets

@@ -1,3 +1,4 @@
+use super::super::registry::{JobId, Registry};
 use super::*;
 use std::sync::Barrier;
 
@@ -131,8 +132,7 @@ fn partial_native_thread_startup_rolls_back() {
     close(p, a);
 }
 
-#[test]
-fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
+fn one_slot_registry() -> (Registry, Owner) {
     let limits = Limits {
         workers: 1,
         jobs: 1,
@@ -140,38 +140,45 @@ fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
         output: 8,
         scratch: 128,
     };
-    let mut registry = super::super::registry::Registry::new(limits).unwrap();
+    let registry = Registry::new(limits).unwrap();
     let owner = Owner {
         attachment: 3,
         actor: 8,
         incarnation: 13,
     };
-    let call = || Call {
-        entry: echo,
-        worker: 0,
-        input: Vec::new(),
-    };
-    let enqueue = |registry: &mut super::super::registry::Registry| {
-        let index = registry.prepare(owner, 10, 5).unwrap();
-        registry
-            .commit(
-                index,
-                Ok(Submission {
-                    call: call(),
-                    token: Cancel::new().unwrap(),
-                    route: Route {
-                        owner,
-                        home: 0,
-                        wake: None,
-                    },
-                    format: 1,
-                    deadline: 10,
-                }),
-                5,
-            )
-            .unwrap()
-    };
-    let id = enqueue(&mut registry);
+    (registry, owner)
+}
+
+fn enqueue(registry: &mut Registry, owner: Owner, deadline: u64) -> JobId {
+    let now = deadline - 5;
+    let index = registry.prepare(owner, deadline, now).unwrap();
+    registry
+        .commit(
+            index,
+            Ok(Submission {
+                call: Call {
+                    entry: echo,
+                    worker: 0,
+                    input: Vec::new(),
+                },
+                token: Cancel::new().unwrap(),
+                route: Route {
+                    owner,
+                    home: 0,
+                    wake: None,
+                },
+                format: 1,
+                deadline,
+            }),
+            now,
+        )
+        .unwrap()
+}
+
+#[test]
+fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
+    let (mut registry, owner) = one_slot_registry();
+    let id = enqueue(&mut registry, owner, 10);
     assert!(registry.start(10).is_none());
     assert_eq!(registry.expire(11), (None, true));
     assert!(matches!(
@@ -179,7 +186,7 @@ fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
         Ok(Some(Err(Error::TimedOut)))
     ));
     registry.end_take(id);
-    let id = enqueue(&mut registry);
+    let id = enqueue(&mut registry, owner, 10);
     let _run = registry.start(9).unwrap();
     registry.finish(id, Ok(Payload::Success(Vec::new())), 10);
     assert!(matches!(
@@ -187,7 +194,7 @@ fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
         Ok(Some(Err(Error::TimedOut)))
     ));
     registry.end_take(id);
-    let id = enqueue(&mut registry);
+    let id = enqueue(&mut registry, owner, 10);
     let _run = registry.start(9).unwrap();
     registry.finish(id, Ok(Payload::Success(Vec::new())), 9);
     assert_eq!(registry.expire(10), (None, false));
@@ -195,6 +202,60 @@ fn expired_queued_job_never_runs_and_publication_compares_its_own_clock() {
         registry.begin_take(owner, id, 1),
         Ok(Some(Ok(Payload::Success(_))))
     ));
+}
+
+#[test]
+fn timed_out_slot_waits_for_worker_and_result_claim_before_reuse() {
+    for worker_first in [true, false] {
+        let (mut registry, owner) = one_slot_registry();
+        let old = enqueue(&mut registry, owner, 10);
+        let run = registry.start(9).unwrap();
+        registry.expire(10);
+        assert!(matches!(
+            registry.begin_take(owner, old, 1),
+            Ok(Some(Err(Error::TimedOut)))
+        ));
+        let finish =
+            |registry: &mut Registry| registry.finish(run.id, Ok(Payload::Success(Vec::new())), 11);
+        if worker_first {
+            finish(&mut registry);
+        } else {
+            registry.end_take(old);
+        }
+        // A retired owner cannot release either outstanding native pin.
+        registry.retire(|o| o == owner);
+        assert!(matches!(
+            registry.prepare(owner, 20, 11),
+            Err(Error::Capacity)
+        ));
+        if worker_first {
+            registry.end_take(old);
+        } else {
+            finish(&mut registry);
+        }
+
+        let fresh = enqueue(&mut registry, owner, 20);
+        assert_eq!(fresh.index, old.index);
+        assert!(fresh.generation > old.generation);
+        assert!(matches!(
+            registry.locate(old.generation),
+            Err(Error::InvalidJob)
+        ));
+        assert!(matches!(
+            registry.abandon(owner, old, 1),
+            Err(Error::InvalidJob)
+        ));
+        let replacement = registry.start(16).unwrap();
+        registry.finish(replacement.id, Ok(Payload::Success(vec![42])), 17);
+        assert!(matches!(
+            registry.begin_take(owner, old, 1),
+            Err(Error::InvalidJob)
+        ));
+        assert!(
+            matches!(registry.begin_take(owner, fresh, 1), Ok(Some(Ok(Payload::Success(bytes)))) if bytes == [42])
+        );
+        registry.end_take(fresh);
+    }
 }
 
 unsafe extern "C" fn read_file(frame: *mut c_void, missing: usize) {
