@@ -279,8 +279,10 @@ line.
 A `plenty build` fence is a complete executable with no expected-output fence.
 The **Link build-only book examples** CI job compiles and links it without
 running it. Inline source gets a temporary package. A fence containing only
-an mdBook file include must name an executable entry in a real package;
-all binaries in that package build together. On a [GUI build host](../design/stdlib/gui-build.md),
+an mdBook file include names either an executable entry in a real package,
+whose binaries all build together, or a standalone program outside every
+package, such as `examples/actor_http_fetch.plenty`, which builds like inline
+source. On a [GUI build host](../design/stdlib/gui-build.md),
 run `python3 -B scripts/build_book_examples.py --plenty target/debug/plenty`
 with a matching normal compiler (not `runtime-checks`) and cached dependencies.
 
