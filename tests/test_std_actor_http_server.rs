@@ -1188,8 +1188,7 @@ fn actor_http_counts_flushed_responses_with_exhausted_timers() {
         &[("capacity", "128"), ("timeout_ms", "5000u32")],
     );
     let mut clients: Vec<_> = (0..64).map(|_| server.connect()).collect();
-    // Every connection must own its transport and phase timers before the
-    // application consumes the remaining shared timer records.
+    // Establish the connections before the application fills the shared pool.
     for client in &mut clients {
         client
             .get_mut()
@@ -1197,17 +1196,28 @@ fn actor_http_counts_flushed_responses_with_exhausted_timers() {
             .unwrap();
         assert_eq!(response(client, false).body, b"ready");
     }
+
+    // One idle connection holds the spare timers. A second allocator could
+    // take another connection's slot between cancelling and rearming its
+    // phase deadline, independently of response completion accounting.
+    let mut holder = clients.pop().unwrap();
+    holder
+        .get_mut()
+        .write_all(b"GET /exhaust HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(response(&mut holder, false).body, b"exhausted");
     for client in &mut clients {
         client
             .get_mut()
-            .write_all(b"GET /exhaust HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .unwrap();
     }
     for client in &mut clients {
-        assert_eq!(response(client, false).body, b"exhausted");
+        assert_eq!(response(client, false).body, b"ready");
         closed(client);
     }
     drop(clients);
+    drop(holder);
     let summary = server.finish();
     assert_eq!(counter(&summary, "requests"), 128, "{summary}");
     assert_eq!(counter(&summary, "failed"), 0, "{summary}");

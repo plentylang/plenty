@@ -1,4 +1,5 @@
 # Exercise control delivery after application timers or mailboxes fill up.
+from std.actor import TimerError
 pub class App:
     pub mode: i64
 
@@ -15,14 +16,14 @@ pub class App:
             case Event.End:
                 if self.mode == 1:
                     # Keep every spare timer record occupied until teardown.
-                    # Phase timers already owned by live connections can still
-                    # cancel and reuse their own records.
                     while True:
                         match context.after(&std.time.seconds(60u32), 77):
                             case Ok(_):
                                 pass
-                            case Err(_):
+                            case Err(TimerError.Capacity):
                                 break
+                            case Err(_):
+                                return Err(HttpError.Broken)
                     response.send_text(200, "exhausted")?
                 elif self.mode == 2:
                     response.send_text(200, "sent")?
