@@ -632,12 +632,17 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
             | C::ListLenRef(_)
             | C::HashLenRef(_),
         ) => true,
-        // Neither grows, and keys hash structurally, without Plenty code. A
-        // membership test only reads; an insert within capacity traps at its
-        // own site when full, and replacing a present key releases the old
-        // value and the new key, which must not run code.
+        // Keys hash structurally, without Plenty code. A membership test only
+        // reads; an insert within capacity traps at its own site when full.
+        // A plain insert reports allocation failure as its result; growth
+        // may call a Plenty allocator, but only user code can be one, and its
+        // traps name their own sites or the sites of its std calls. Replacing
+        // a present key releases the old value and the new key, which must
+        // not run code.
         Op::Collection(
             C::HashInsertWithin(ty @ (Ty::Dict(..) | Ty::Set(_)))
+            | C::TryInsert(ty @ (Ty::Dict(..) | Ty::Set(_)))
+            | C::SetTryInsert(ty)
             | C::Contains(ty @ (Ty::Dict(..) | Ty::Set(_))),
         ) => !ty.release_runs_code(providers),
         Op::Site(_)

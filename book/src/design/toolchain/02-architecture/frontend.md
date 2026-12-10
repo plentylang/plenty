@@ -209,8 +209,9 @@ std source. Field 0 of a `@storage` class holds its elements:
 `FixedSet[T]` and `FixedDict[K, V]` store a `list[T]`, `set[T]` and
 `dict[K, V]`; and `FixedBytes` stores a `Bytes`. The marker replaces name
 checks for `Bytes`. A list-backed class is projected to its field at the
-expression level: `xs[i]`, `xs[a:b]`, `&xs`, `for x in &xs`, `x in xs` and `xs == ys` lower as the same expressions on
-`xs._items`, so list lowering, loans and checks apply unchanged. Borrow
+expression level: `xs[i]`, `xs[a:b]`, `&xs`, `for x in &xs`, `x in xs` and
+`xs == ys` lower as the same expressions on `xs._items`, so list lowering,
+loans and checks apply unchanged. Borrow
 diagnostics name such places `xs[0]`, without the private field. Native
 metadata marks the class, so the runtime prints field 0 as the value. `Bytes`
 keeps its own lowering, because its storage is not a list. User code has no
