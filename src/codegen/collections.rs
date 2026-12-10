@@ -873,7 +873,8 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if let CollectionOp::SlotsGrow(ty @ Ty::Slots(element, count))
-        | CollectionOp::SlotsShrink(ty @ Ty::Slots(element, count)) = operation
+        | CollectionOp::SlotsShrink(ty @ Ty::Slots(element, count))
+        | CollectionOp::SlotsTruncate(ty @ Ty::Slots(element, count)) = operation
         {
             return self.lower_slots(operation, ty, element, *count);
         }

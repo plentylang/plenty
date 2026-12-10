@@ -48,6 +48,15 @@ pub(super) fn slot_storage(ty: &Ty) -> bool {
 /// rows live in `__Slots` stores beside a bucket index. Its row order is not
 /// a sequence the language promises, so it has no slice view; membership,
 /// `d[k]` and iteration call its private methods or read its stores instead.
+/// The borrow a static dictionary's value view takes for receiver `base`:
+/// exclusive only when written `(&mut d)`, as for `dict.values()`.
+fn receiver_op(base: &Expr) -> &'static str {
+    match &ungroup(base).kind {
+        Expression::Unary(op, _) if op == "&mut" => "&mut",
+        _ => "&",
+    }
+}
+
 pub(super) fn static_keyed(ty: &Ty) -> Option<Nominal<ClassType>> {
     storage_class(ty).filter(|class| {
         let class = class.get();
@@ -282,7 +291,9 @@ impl Lower<'_> {
     }
 
     /// `d.keys()` and `d.values()` of a static dictionary as views of its
-    /// stores. `d.items()` is a loop source only; see [`Self::keyed_iterable`].
+    /// stores. `d.items()` is a loop source only; see [`Self::static_items`].
+    /// As for `dict`, only an explicit `(&mut d)` receiver lends values
+    /// exclusively; keys stay shared.
     pub(super) fn static_view_method(
         &self,
         base: &Expr,
@@ -304,7 +315,8 @@ impl Lower<'_> {
             }
             _ => return Ok(None),
         };
-        Ok(Some(Self::store_view(place, &class, index, "&")))
+        let op = if index == 1 { receiver_op(base) } else { "&" };
+        Ok(Some(Self::store_view(place, &class, index, op)))
     }
 
     /// An operand of `==`, `in` or a forwarded method projected to its
@@ -477,9 +489,8 @@ impl Lower<'_> {
     }
 
     /// A loop source over a static set or dictionary: `&s`, `&d` or a
-    /// reference to one iterates its member or key rows; `d.keys()`,
-    /// `d.values()` and `d.items()` read the key and value stores, the last
-    /// through `zip`.
+    /// reference to one iterates its member or key rows. Method sources are
+    /// [`Self::static_view_method`]'s and [`Self::static_items`]'s.
     fn static_iterable(&self, inner: &Expr, op: Option<&String>) -> Option<Expr> {
         if matches!(inner.kind, Expression::Method(..)) {
             return None;
@@ -488,14 +499,15 @@ impl Lower<'_> {
         let borrowed = op.is_some()
             || self.reference_binding(inner)
             || matches!(self.place_type(inner), Some(Ty::Ref(..)));
-        // Keys cannot change in place; `&mut d` iterates them shared, as
-        // `&mut` of a builtin dictionary does not offer.
+        // Members and keys cannot change in place, so `&mut s` and `&mut d`
+        // are left as written and rejected as for a builtin set or dict.
         (borrowed && op.is_none_or(|op| op == "&"))
             .then(|| Self::store_view(place, &class.get(), 0, "&"))
     }
 
     /// `d.items()` of a static dictionary as a loop source: `zip` of views of
-    /// its key and value stores, whose rows correspond.
+    /// its key and value stores, whose rows correspond. `(&mut d).items()`
+    /// lends the values exclusively, as for `dict`.
     pub(super) fn static_items(&self, iterable: &Expr) -> Option<Expr> {
         let Expression::Method(base, name, args, _) = &ungroup(iterable).kind else {
             return None;
@@ -511,10 +523,16 @@ impl Lower<'_> {
                 format!("{BUILTIN_CALL}zip"),
                 vec![
                     Self::store_view(place, &class, 0, "&"),
-                    Self::store_view(place, &class, 1, "&"),
+                    Self::store_view(place, &class, 1, receiver_op(base)),
                 ],
             ),
         })
+    }
+
+    /// Whether `e` is `d[k]` of a static dictionary.
+    pub(super) fn static_dict_index(&self, e: &Expr) -> bool {
+        matches!(&ungroup(e).kind, Expression::Index(base, _)
+            if self.static_place(base).is_some_and(|(_, class)| class.get().fields.len() > 2))
     }
 
     /// `e` with a projected `@storage` base of an index or slice replaced by

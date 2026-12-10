@@ -274,6 +274,7 @@ impl CollectionOp {
             | ListRowTake(_)
             | SlotsGrow(_)
             | SlotsShrink(_)
+            | SlotsTruncate(_)
             | ViewNew(..)
             | ViewSpan(_)
             | ViewLen(_)

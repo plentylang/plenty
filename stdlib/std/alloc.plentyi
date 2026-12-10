@@ -1120,6 +1120,8 @@ pub class StaticSet[T: KeyType, const N: i64]:
         Some(self._items.__pop())
 
     pub def clear(self: &mut StaticSet[T, N]) -> ():
+        if len(&self._items[:]) == 0:
+            return
         while len(&self._items[:]) > 0:
             self._items.__pop()
         self._index = __Buckets[N].filled(0u32)
@@ -1310,6 +1312,8 @@ pub class StaticDict[K: KeyType, V, const N: i64]:
         Some(self._take(slot))
 
     pub def clear(self: &mut StaticDict[K, V, N]) -> ():
+        if len(&self._keys[:]) == 0:
+            return
         while len(&self._keys[:]) > 0:
             self._keys.__pop()
             self._values.__pop()
@@ -1455,14 +1459,14 @@ pub class StaticBytes[const N: i64]:
         Ok(())
 
     # Shrinking always succeeds; growing past the capacity is `Full`. A
-    # negative count traps, as an out-of-range `truncate` does.
-    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()]]:
+    # negative count is `CapacityOverflow`, as for `FixedBytes.resize`.
+    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()] | AllocError]:
         if count < 0:
-            __trap("StaticBytes.resize: count is negative")
+            return Err(AllocError.CapacityOverflow)
         if count > N:
             return Err(CapacityError[()].Full(()))
-        while len(&self._bytes[:]) > count:
-            self._bytes.__pop()
+        if count < len(&self._bytes[:]):
+            self._bytes.__truncate(count)
         while len(&self._bytes[:]) < count:
             self._bytes.__push(fill)
         Ok(())
@@ -1491,12 +1495,10 @@ pub class StaticBytes[const N: i64]:
     pub def truncate(self: &mut StaticBytes[N], count: i64) -> ():
         if count < 0 or count > len(&self._bytes[:]):
             __trap("StaticBytes.truncate: count is outside 0..=len()")
-        while len(&self._bytes[:]) > count:
-            self._bytes.__pop()
+        self._bytes.__truncate(count)
 
     pub def clear(self: &mut StaticBytes[N]) -> ():
-        while len(&self._bytes[:]) > 0:
-            self._bytes.__pop()
+        self._bytes.__truncate(0)
 
     pub def fill(self: &mut StaticBytes[N], start: i64, stop: i64, value: u8) -> ():
         if not _range_within(start, stop, len(&self._bytes[:])):

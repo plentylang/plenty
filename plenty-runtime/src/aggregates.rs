@@ -448,6 +448,32 @@ impl Record<'_> {
             Some((Field { at, flat, scalar }, ty))
         })
     }
+    /// The field at `index`: constant time for an array record, a scan of
+    /// the earlier fields otherwise.
+    pub(crate) fn slot(&self, index: usize) -> Option<(Field, &'static Type)> {
+        let Fields::Array(element, layout) = self.fields else {
+            return self.slots().nth(index);
+        };
+        if index >= self.len() {
+            return None;
+        }
+        // SAFETY: the row is within the store's live count.
+        let at = unsafe {
+            self.base
+                .cast::<u8>()
+                .add(layout.header() + index * layout.stride)
+                .cast()
+        };
+        let scalar = crate::entries::scalar_bytes(element).map(|_| element);
+        Some((
+            Field {
+                at,
+                flat: self.flat(element),
+                scalar,
+            },
+            element,
+        ))
+    }
     /// Initialize fields in source order. Roll back completed writes in
     /// reverse order if a later field fails, without running the record's
     /// destructor. No allocation is needed on either path.
@@ -3499,8 +3525,9 @@ unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_bu
 
 /// Equality of two static collections of one type. Bytes compare in order.
 /// Set members and dictionary keys are unique, so with equal counts the
-/// collections are equal when each left entry has an equal right entry;
-/// rows usually share their order, which is checked first.
+/// collections are equal when each left entry has an equal right entry. Rows
+/// usually share their order, which is checked first; otherwise each left
+/// key is found through the right collection's bucket index, the last field.
 unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
     let (Some(a), Some(b)) = (store_rows(left, 0), store_rows(right, 0)) else {
         return false;
@@ -3516,40 +3543,57 @@ unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
     } else {
         None
     };
-    let row = |record: &Record<'_>, i: usize| -> (u128, &'static Type) {
-        let (field, ty) = record.slots().nth(i).expect("a live row");
-        // SAFETY: the row is live in its store.
-        (unsafe { field.read() }, ty)
-    };
     // SAFETY: both records are live stores of the same descriptor.
-    let entry_equal = |i: usize, j: usize| unsafe {
-        let ((x, ty), (y, _)) = (row(&a, i), row(&b, j));
-        if !equal(x, y, ty) {
-            return false;
-        }
-        match &values {
-            Some((va, vb)) => {
-                let ((x, ty), (y, _)) = (row(va, i), row(vb, j));
-                equal(x, y, ty)
-            }
-            None => true,
-        }
-    };
-    if (0..a.len()).all(|i| entry_equal(i, i)) {
-        return true;
-    }
-    if keyed == KEYED_BYTES {
-        return false;
-    }
-    (0..a.len()).all(|i| {
-        // The key at `i` matches at most one right row; its entry decides.
-        (0..b.len())
-            .find(|&j| {
-                let ((x, ty), (y, _)) = (row(&a, i), row(&b, j));
-                // SAFETY: as above.
-                unsafe { equal(x, y, ty) }
+    let same_order = unsafe {
+        a.slots()
+            .zip(b.slots())
+            .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
+            && values.as_ref().is_none_or(|(va, vb)| {
+                va.slots()
+                    .zip(vb.slots())
+                    .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
             })
-            .is_some_and(|j| entry_equal(i, j))
+    };
+    if same_order || keyed == KEYED_BYTES {
+        return same_order;
+    }
+    let Some(index) = store_rows(right, if keyed == KEYED_DICT { 2 } else { 1 }) else {
+        return false;
+    };
+    let buckets = index.len();
+    let read = |record: &Record<'_>, row: usize| -> Option<(u128, &'static Type)> {
+        let (field, ty) = record.slot(row)?;
+        // SAFETY: `slot` returns only live rows.
+        Some((unsafe { field.read() }, ty))
+    };
+    a.slots().enumerate().all(|(i, (key, ty))| {
+        // SAFETY: as above; the hash and buckets are `std.alloc`'s layout:
+        // the top 16 hash bits over the row plus one, homed by those bits.
+        unsafe {
+            let key = key.read();
+            let tag = hashing::hash(key, ty) >> 48;
+            let mut at = ((tag * buckets as u64) >> 16) as usize;
+            loop {
+                let Some((entry, _)) = read(&index, at) else {
+                    return false;
+                };
+                let entry = entry as u32;
+                if entry == 0 {
+                    return false;
+                }
+                if u64::from(entry >> 16) == tag {
+                    let row = (entry & 0xffff) as usize - 1;
+                    if read(&b, row).is_some_and(|(other, _)| equal(key, other, ty)) {
+                        // Keys are unique: this row alone decides the entry.
+                        return values.as_ref().is_none_or(|(va, vb)| {
+                            matches!((read(va, i), read(vb, row)),
+                                (Some((x, ty)), Some((y, _))) if equal(x, y, ty))
+                        });
+                    }
+                }
+                at = (at + 1) & (buckets - 1);
+            }
+        }
     })
 }
 

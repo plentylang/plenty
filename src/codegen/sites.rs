@@ -576,7 +576,10 @@ fn safe_caller_body(
                         !primitive.signature().1.release_runs_code(providers)
                     }
                     Some(Op::Collection(
-                        C::ListPushWithin(_) | C::HashInsertWithin(_) | C::SlotsGrow(_),
+                        C::ListPushWithin(_)
+                        | C::HashInsertWithin(_)
+                        | C::SlotsGrow(_)
+                        | C::SlotsTruncate(_),
                     )) => true,
                     // `StaticList.clear` discards each element it removes.
                     Some(Op::Collection(C::SlotsShrink(ty))) => !ty.release_runs_code(providers),
@@ -636,6 +639,7 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
             | C::ListPushWithin(_)
             | C::SlotsGrow(_)
             | C::SlotsShrink(_)
+            | C::SlotsTruncate(_)
             | C::ListLenRef(_)
             | C::HashLenRef(_),
         ) => true,

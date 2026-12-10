@@ -599,6 +599,7 @@ fn step(
                 }
                 crate::collection::CollectionOp::SlotsGrow(ty)
                 | crate::collection::CollectionOp::SlotsShrink(ty)
+                | crate::collection::CollectionOp::SlotsTruncate(ty)
                     if !matches!(ty, Ty::Slots(..)) =>
                 {
                     return Err("a slot store operation requires a store reference".into());

@@ -277,14 +277,17 @@ index inline. Keys hash and compare as in the builtin `set` and `dict`.
 | `StaticSet[T, N]()`, `StaticDict[K, V, N]()`, `StaticBytes[N]()` | Empty. `N` must be a nonnegative constant. The 65,536-byte inline limit applies to the whole value, index included: a `StaticSet[i64, 4094]` fits and a `StaticSet[i64, 4095]` is a compile error that points to `FixedSet`. Over-large `StaticDict` and `StaticBytes` errors point to `FixedDict` and `FixedBytes`. |
 | Set `add`, `insert`, `update(set[T])`, `discard`, `pop`, `clear` | As for `FixedSet`, with the same `CapacityError` values. `pop()` removes the last row. |
 | Dictionary `insert`, `get_or_insert`, `get`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
-| `StaticBytes` `push`, `extend`, `resize` | As for `FixedBytes`, except that `resize` returns `CapacityError[()]` alone and traps on a negative `count`. |
+| `StaticBytes` `push`, `extend`, `resize` | As for `FixedBytes`: `resize` reports a `count` beyond `N` as `Full(())` and a negative one as `AllocError.CapacityOverflow`. Shrinking only lowers the length. |
 | `StaticBytes` `get`, `set`, `pop`, `truncate`, `clear`, `fill`, `overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`, `find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`, `to_list`, `to_text`, `to_text_range`, `to_text_lossy`, `to_text_lossy_range` | As for `FixedBytes`. A `StaticBytes` is accepted wherever a `&[u8]` view is, and `b[i]` reads a byte. |
 | `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(x)?` | As for `StaticList`: `capacity()` is `N`, and a negative `additional` returns `Ok`. |
-| `x in s`, `k in d`, `d[k]`, `==` | `d[k]` traps when the key is missing; use `get` to test. `==` ignores order but needs the same type, capacity included. As for every dictionary, there is no `d[k] = v`. |
+| `x in s`, `k in d`, `d[k]`, `==` | `d[k]` traps when the key is missing; use `get` to test. `==` ignores order but needs the same type, capacity included; it finds each entry through the other's index, so it takes linear time. As for every dictionary, there is no `d[k] = v` or `&mut d[k]`; use `get_mut`. |
 
 `for x in &s`, `for k in &d`, `for v in d.values()`, `for k in d.keys()` and
 `for k, v in d.items()` iterate in insertion order until an entry is removed:
-removal moves the last row into the vacated one. `print` shows a set or
+removal moves the last row into the vacated one. As for `dict`,
+`(&mut d).values()` and `(&mut d).items()` lend the values exclusively. A
+`keys()` or `values()` result is a slice view of the rows, so it prints as a
+list. `print` shows a set or
 dictionary as the builtin does and a byte buffer as `b"..."`. Destructors run
 once for each live entry, when it is replaced, removed, rejected or dropped
 with the collection.

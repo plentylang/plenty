@@ -6265,6 +6265,19 @@ impl Lower<'_> {
                 ops.push(Op::UseLoan(loan));
                 Ok(Some(Ty::Unit))
             }
+            // Rows that own nothing need no per-row work, so the live count
+            // alone shrinks; `StaticBytes` truncates this way.
+            ("__truncate", [count])
+                if standard && (element.is_numeric() || *element == Ty::Bool) =>
+            {
+                let actual = self.owned_argument(count, Some(Ty::I64), ops)?;
+                self.same(actual, Some(Ty::I64), &count.at)?;
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsTruncate(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(Ty::Unit))
+            }
             ("__pop", []) if standard => {
                 let (reference, loan) = self.borrow(base, true, ops)?;
                 self.unbox_reference(reference, ops);

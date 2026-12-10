@@ -468,6 +468,10 @@ pub enum CollectionOp {
     /// `&mut __Slots[T, N]` -> `T`: moves the last live row out and counts
     /// one fewer, leaving the row empty. Traps when the store is empty.
     SlotsShrink(Ty),
+    /// Count, then `&mut __Slots[T, N]` -> `()`: keeps the first `count`
+    /// live rows by lowering the live count, with no per-row work, so only
+    /// rows that own nothing qualify. Traps unless `0 <= count <= len`.
+    SlotsTruncate(Ty),
     IterGet(Ty),
     // Hash cursors are stable slot IDs plus one; zero terminates traversal.
     HashIterFirst(Ty),
@@ -1198,15 +1202,15 @@ impl CollectionOp {
                 Ty::Ref(Arc::new(t.element().unwrap()), *mutable),
             ),
             ListRowTake(t) => (vec![Ty::I64, Ty::I64, Ty::I64], t.element().unwrap()),
-            SlotsGrow(t) | SlotsShrink(t) => {
+            SlotsGrow(t) | SlotsShrink(t) | SlotsTruncate(t) => {
                 let Ty::Slots(element, _) = t else {
                     unreachable!("a store operation on {t}")
                 };
                 let store = Ty::Ref(Arc::new(t.clone()), true);
-                if matches!(self, SlotsGrow(_)) {
-                    (vec![(**element).clone(), store], Ty::Unit)
-                } else {
-                    (vec![store], (**element).clone())
+                match self {
+                    SlotsGrow(_) => (vec![(**element).clone(), store], Ty::Unit),
+                    SlotsTruncate(_) => (vec![Ty::I64, store], Ty::Unit),
+                    _ => (vec![store], (**element).clone()),
                 }
             }
             ViewNew(source, mutable) => {
@@ -1468,6 +1472,7 @@ impl CollectionOp {
                 | Self::HashInsertWithin(_)
                 | Self::SlotsGrow(_)
                 | Self::SlotsShrink(_)
+                | Self::SlotsTruncate(_)
                 | Self::ListUnpack(_)
                 | Self::Range(_)
                 | Self::TextIndex
@@ -1621,6 +1626,7 @@ impl CollectionOp {
             | Self::ListRowTake(_)
             | Self::SlotsGrow(_)
             | Self::SlotsShrink(_)
+            | Self::SlotsTruncate(_)
             | Self::ViewNew(..)
             | Self::ViewSpan(_)
             | Self::ViewLen(_)

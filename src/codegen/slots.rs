@@ -19,6 +19,7 @@ impl Lowerer<'_, '_> {
         let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), true))?;
         let value = match operation {
             CollectionOp::SlotsGrow(_) => Some(self.pop_typed((**element).clone())?.0),
+            CollectionOp::SlotsTruncate(_) => Some(self.pop_typed(Ty::I64)?.0),
             _ => None,
         };
         let (slot, _) = self.split_reference(receiver);
@@ -27,6 +28,15 @@ impl Lowerer<'_, '_> {
         let flags = MemFlagsData::trusted();
         let live = self.bcx.ins().load(types::I64, flags, record, 0);
         let row_bytes = metadata::list_row_bytes(element) as i64;
+        if let (CollectionOp::SlotsTruncate(_), Some(count)) = (operation, value) {
+            // `count` is a row index of a store one longer: `0..=live`.
+            let bound = self.bcx.ins().iadd_imm_s(live, 1);
+            self.checked_row(rows, bound, count, row_bytes)?;
+            self.bcx.ins().store(flags, count, record, 0);
+            let unit = self.bcx.ins().iconst(types::I64, 0);
+            self.stack.push((unit, Ty::Unit));
+            return Ok(());
+        }
         if let Some(value) = value {
             // The new row's index must be below the capacity.
             let capacity = self.bcx.ins().iconst(types::I64, count as i64);

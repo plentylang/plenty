@@ -519,8 +519,9 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    iteration order is insertion order only until a removal; there is no set
    algebra, `keys_snapshot`, `values_snapshot` or `StaticDict.update`;
    `items()` is available only as a `for` source; `StaticBytes` lacks
-   `write_float`, `write_float_spec`, `read_file` and `read_stdin`, and its
-   `resize` traps on a negative count.
+   `write_float`, `write_float_spec`, `read_file` and `read_stdin`, which
+   are `Bytes` runtime operations. A builtin `dict` cannot be drained
+   without allocating, so `StaticDict.update(dict)` is not provided.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
    showing one generic function used with all three kinds. The design must
    resolve that `FixedList.append` fails with `CapacityError[T]` and

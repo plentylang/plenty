@@ -574,6 +574,227 @@ fn randomized_operations_match_builtin_mirrors() {
     }
 }
 
+/// Random string and record keys and values against builtin mirrors, with
+/// moves through a list and an order-insensitive comparison at the end.
+#[test]
+fn randomized_string_and_record_entries_match_builtin_mirrors() {
+    native(STRESS_TEXT, "0\n0\n0\n0");
+}
+
+const STRESS_TEXT: &str = r#"from std.alloc import StaticDict, StaticSet
+import std.random
+
+class Point:
+    x: i64
+    name: str
+
+def key(k: i64) -> Result[str, AllocError]:
+    if k % 3 == 0:
+        return Ok(f"k{k}"?)
+    Ok(f"a fairly long heap key number {k} padding"?)
+
+def run(seed: u64) -> Result[i64, AllocError | IoError | OverflowError[i64] | std.random.RandomError]:
+    mut rng = std.random.seeded(seed)
+    mut d = StaticDict[str, Point, 61]()
+    mut s = StaticSet[Point, 37]()
+    mut dm = dict[str, Point].with_capacity(61)?
+    mut sm = set[Point].with_capacity(37)?
+    mut bad = 0
+    mut holder: list[StaticDict[str, Point, 61]] = []?
+    for round in range(30000):
+        k = rng.between(0, 90)?
+        op = rng.below(14)?
+        if op < 6:
+            ok = d.insert(key(k)?, Point(round, key(k + 1)?)).is_ok()
+            if ok:
+                dm.insert(key(k)?, Point(round, key(k + 1)?))?
+            elif len(dm) < 61 or key(k)? in dm:
+                bad += 1
+        elif op < 8:
+            if d.pop(&key(k)?) != dm.pop(&key(k)?):
+                bad += 1
+        elif op < 10:
+            p = Point(k % 50, key(k % 50)?)
+            ok = s.insert(copy(p)?)
+            match ok:
+                case Ok(new):
+                    if new == (p in sm):
+                        bad += 1
+                    sm.add(p)?
+                case Err(_):
+                    if len(sm) < 37 or p in sm:
+                        bad += 1
+        elif op == 10:
+            p = Point(k % 50, key(k % 50)?)
+            if s.discard(&p) != sm.discard(&p):
+                bad += 1
+        elif op == 11:
+            # Move the dict through a list and back.
+            holder.append(d)?
+            holder.append(StaticDict[str, Point, 61]())?
+            holder.swap(0, 1)
+            d = holder.pop().unwrap()
+            holder.clear()
+        elif op == 12 and rng.below(50)? == 0:
+            d.clear()
+            dm.clear()
+            s.clear()
+            sm.clear()
+        else:
+            match s.pop():
+                case Some(v):
+                    if not sm.discard(&v):
+                        bad += 1
+                case Nothing:
+                    if len(sm) != 0:
+                        bad += 1
+        if len(d) != len(dm) or len(s) != len(sm):
+            bad += 1
+        probe = key(rng.between(0, 90)?)?
+        if (probe in d) != (probe in dm):
+            bad += 1
+        if probe in d:
+            if d[probe].x != dm.get_ref(&probe).unwrap().x:
+                bad += 1
+    for k, v in d.items():
+        match dm.get_ref(k):
+            case Some(w):
+                if w.x != v.x or w.name != v.name:
+                    bad += 1
+            case Nothing:
+                bad += 1
+    for p in &s:
+        if p not in sm:
+            bad += 1
+    # Equality with the same entries inserted in reverse row order.
+    mut keys: list[str] = []?
+    for k in d.keys():
+        keys.append(copy(k)?)?
+    mut reversed = StaticDict[str, Point, 61]()
+    while len(keys) > 0:
+        k = keys.pop().unwrap()
+        v = copy(&d[k])?
+        reversed.insert(k, v).unwrap()
+    if not (reversed == d) or (len(d) > 1 and not equal_rows(&reversed, &d)):
+        bad += 1
+    Ok(bad)
+
+def equal_rows(a: &StaticDict[str, Point, 61], b: &StaticDict[str, Point, 61]) -> bool:
+    # Whether the rows also share their order; reversal makes them differ.
+    mut same = True
+    for x, y in zip(a.keys(), b.keys()):
+        if x != y:
+            same = False
+    not same
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64] | std.random.RandomError]:
+    for seed in [1u64, 2u64, 3u64, 4u64]?:
+        print(run(seed)?)?
+    Ok(())
+"#;
+
+/// Equality finds each left key through the right side's bucket index, so
+/// opposite row orders at the largest capacities compare in linear time.
+#[test]
+fn equality_of_reversed_rows_at_the_largest_capacities() {
+    native(
+        r#"from std.alloc import StaticDict, StaticSet
+
+def main() -> Result[(), AllocError | IoError]:
+    mut a = StaticSet[i64, 4094]()
+    mut b = StaticSet[i64, 4094]()
+    for i in range(4094):
+        a.add(i).unwrap()
+        b.add(4093 - i).unwrap()
+    print(a == b)?
+    b.discard(&0)
+    b.add(-1).unwrap()
+    print(a == b)?
+    mut c = StaticDict[i64, i64, 2048]()
+    mut d = StaticDict[i64, i64, 2048]()
+    for i in range(2048):
+        c.insert(i, i * 2).unwrap()
+        d.insert(2047 - i, (2047 - i) * 2).unwrap()
+    print(c == d)?
+    d.insert(5, 0).unwrap()
+    print(c == d)?
+    Ok(())
+"#,
+        "True\nFalse\nTrue\nFalse",
+    );
+}
+
+/// As for `dict`, `(&mut d).values()` and `(&mut d).items()` lend values
+/// exclusively, while an index cannot.
+#[test]
+fn values_change_through_exclusive_views_only() {
+    native(
+        r#"from std.alloc import StaticDict
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = StaticDict[str, i64, 4]()
+    d.insert("a", 1).unwrap()
+    d.insert("b", 2).unwrap()
+    for k, v in (&mut d).items():
+        unchecked:
+            *v += len(k)
+    for v in (&mut d).values():
+        unchecked:
+            *v *= 10
+    print(d)?
+    Ok(())
+"#,
+        "{\"a\": 20, \"b\": 30}",
+    );
+    let prefix = "from std.alloc import StaticDict\n\ndef main() -> ():\n    mut d = StaticDict[i64, i64, 2]()\n    d.insert(1, 2).unwrap()\n";
+    for body in ["    r = &mut d[1]\n", "    old = replace(d[1], 5)\n"] {
+        check_error(
+            &format!("{prefix}{body}"),
+            "dictionary values cannot be borrowed mutably by index",
+        );
+    }
+    check_error(
+        &format!("{prefix}    for v in d.values():\n        *v = 0\n"),
+        "assignment requires an exclusive reference",
+    );
+}
+
+/// `StaticBytes` reports a negative size as `FixedBytes` does, and shrinks
+/// by lowering its live count.
+#[test]
+fn static_bytes_sizes_match_fixed_bytes() {
+    native(
+        r#"from std.alloc import StaticBytes, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut b = StaticBytes[8]()
+    b.extend(b"abcdef").unwrap()
+    match b.resize(-1, 0):
+        case Err(AllocError.CapacityOverflow):
+            print("overflow")?
+        case Err(_):
+            print("other")?
+        case Ok(_):
+            print("resized")?
+    b.truncate(4)
+    print(b, len(b))?
+    b.resize(2, 0).unwrap()
+    b.resize(5, 120).unwrap()
+    print(b)?
+    b.clear()
+    b.push(1).unwrap()
+    print(b.resize(9, 0).is_err())?
+    print(b, len(b))?
+    Ok(())
+"#,
+        "overflow\nb\"abcd\" 4\nb\"abxxx\"\nTrue\nb\"\\x01\" 1",
+    );
+    support::assert_file_traps(
+        "from std.alloc import StaticBytes\n\ndef main() -> ():\n    mut b = StaticBytes[4]()\n    b.truncate(1)\n",
+        "StaticBytes.truncate",
+    );
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn construction_filling_moving_and_dropping_never_allocate() {

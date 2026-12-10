@@ -463,7 +463,9 @@ pub(crate) fn list_row_bytes(element: &Ty) -> usize {
 
 /// The runtime's `keyed` code for a static collection of `std.alloc` whose
 /// rows print and compare as a set, dictionary or byte string rather than as
-/// a list. See plenty-runtime's `KEYED_SET`.
+/// a list. See plenty-runtime's `KEYED_SET`. Matching the qualified name is
+/// as safe as `DECIMAL_CLASS`'s: `std` modules resolve only to the embedded
+/// standard library, and no package or import alias may be named `std`.
 fn keyed_code(name: &str) -> u8 {
     let base = name.split_once('[').map_or(name, |(base, _)| base);
     match base {

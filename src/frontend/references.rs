@@ -1681,6 +1681,10 @@ impl Lower<'_> {
             return self.slice_view(base, bounds, mutable, ops);
         }
         if let Some(element) = self.storage_element(e) {
+            // A static dictionary's `d[k]` lends its value as `dict`'s does.
+            if mutable && self.static_dict_index(e) {
+                return Err(e.at.error(DICT_INDEX_BORROW));
+            }
             return self.borrow_with_indices(&element, mutable, indices, ops);
         }
         if let Expression::Index(base, index) = &ungroup(e).kind {
