@@ -608,7 +608,10 @@ impl Lower<'_> {
         if !held_kind(&ungroup(arg).kind) {
             return Ok(None);
         }
-        let Some(Ty::Ref(owner, exclusive)) = self.expression_type_hint(arg) else {
+        let Some(Ty::Ref(owner, exclusive)) = self
+            .expression_type_hint(arg)
+            .or_else(|| self.class_method_output(arg))
+        else {
             return Ok(None);
         };
         let owner = classes::unbox(Ty::clone(&owner));
@@ -637,6 +640,26 @@ impl Lower<'_> {
             at: arg.at.clone(),
             kind: Expression::Name(name),
         }))
+    }
+
+    /// The declared output of a method on a non-generic class, such as
+    /// `bag.vals()` or `make()?.vals()`, which `expression_type_hint` leaves
+    /// to lowering.
+    fn class_method_output(&self, e: &Expr) -> Option<Ty> {
+        let Expression::Method(base, name, _, _) = &ungroup(e).kind else {
+            return None;
+        };
+        let receiver = self
+            .place_type(base)
+            .or_else(|| self.expression_type_hint(base))?;
+        let receiver = match receiver {
+            Ty::Ref(owner, _) => Ty::clone(&owner),
+            ty => ty,
+        };
+        let Ty::Class(class) = receiver else {
+            return None;
+        };
+        self.direct_output_hint(&crate::record::method(&class.name, name))
     }
 
     /// Whether `arg` is a `str` value written without `&`, which a byte
@@ -698,14 +721,16 @@ impl Lower<'_> {
             )));
             return Ok((crate::bytes::byte_view(), loan));
         }
-        let lent = self.implicit_whole_view(arg, mutable, text);
-        let arg = lent.as_ref().unwrap_or(arg);
+        // Before `implicit_whole_view`, which would lend an unhinted call
+        // result as an owner.
         let held = if text {
             None
         } else {
             self.held_reference(arg, mutable, ops)?
         };
         let arg = held.as_ref().unwrap_or(arg);
+        let lent = self.implicit_whole_view(arg, mutable, text);
+        let arg = lent.as_ref().unwrap_or(arg);
         let held = if mutable {
             None
         } else {

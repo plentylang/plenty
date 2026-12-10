@@ -1173,8 +1173,9 @@ fn bare_view_arguments_follow_explicit_borrow_rules(#[case] body: &str, #[case] 
     assert!(error.contains(expected), "{body}\n{error}");
 }
 
-/// A call returning `&list[T]` or `&mut list[T]` converts to the whole view,
-/// as it was accepted where the parameter took the list reference. The
+/// A function or method call returning `&list[T]` or `&mut list[T]` converts
+/// to the whole view. Shared results were accepted where the parameter took
+/// `&list[T]`; `&mut` results are newly accepted. The
 /// returned reference keeps its loan, so conflicts are still reported.
 #[test]
 fn reference_call_results_convert_to_views() {
@@ -1186,6 +1187,15 @@ import std.simd as simd
 class Bag:
     values: list[f64]
     ints: list[i64]
+
+    def vals(self: &Bag) -> &list[f64]:
+        &self.values
+
+    def ints_mut(self: &mut Bag) -> &mut list[i64]:
+        &mut self.ints
+
+def make() -> Result[Bag, AllocError]:
+    Ok(Bag([5.0, 6.0]?, [1]?))
 
 def pick(bag: &Bag) -> &list[f64]:
     &bag.values
@@ -1206,10 +1216,11 @@ def main() -> Result[(), AllocError | IoError]:
     print(v.store(pick_mut(&mut bag), 0), bag.values)?
     mut rng = std.random.seeded(1u64)
     rng.shuffle(ints(&mut bag))
-    print(len(bag.ints))?
+    rng.shuffle(bag.ints_mut())
+    print(len(bag.ints), width(bag.vals()), simd.load_f64x2(make()?.vals(), 0))?
     Ok(())
 "#,
-        "3\nTrue [2.0, 3.0, 3.0]\n2\n",
+        "3\nTrue [2.0, 3.0, 3.0]\n2 3 Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(5.0, 6.0))\n",
     );
 }
 

@@ -392,7 +392,9 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
 2. **Views over `&mut list[T]` (delivered).** `Rng.shuffle` and the
    `std.simd` `store` methods take `&mut [T]`, and the matching `load_*`
    functions take `&[T]`; existing `&mut xs` and `&xs` arguments still
-   compile, and a whole-list argument compiles to the same transfer code as
+   compile, as do calls returning `&list[T]`. Calls returning `&mut list[T]`,
+   previously rejected at any view parameter, now convert too. A whole-list
+   argument compiles to the same transfer code as
    before. About 100 other public std functions still take `&list[T]` where a
    `&[T]` view would serve; retyping them is a later sweep.
 3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and
