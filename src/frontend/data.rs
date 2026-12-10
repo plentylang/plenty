@@ -861,7 +861,11 @@ impl TypeAliases {
                 })();
                 // A standard-library definition rejected for its type
                 // arguments, such as a static list too large to store inline,
-                // is reported at the use that chose them.
+                // is reported at the use that chose them. Every std error is
+                // remapped, not only argument-caused ones: std definitions
+                // pass the suite on their own, so an error reaching here
+                // comes from the arguments, and the note keeps the std
+                // position.
                 let (definition, class): (Ty, Option<classes::ClassDecl>) =
                     result.map_err(|error| -> Box<dyn std::error::Error> {
                         let error = crate::diagnostic::Diagnostic::from_boxed(error);

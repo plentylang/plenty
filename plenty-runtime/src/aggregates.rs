@@ -119,8 +119,8 @@ pub(crate) struct ArrayLayout {
     /// Nonzero for a `__Slots` store, the storage of a static collection:
     /// a 16-byte header whose low word counts live rows, then `len` rows
     /// laid out as a list's (each a value word and its payload, or a
-    /// scalar's native bytes). Walks visit only the live rows; the others
-    /// are all-zero.
+    /// scalar's native bytes). Walks visit only the live rows: a removed
+    /// row keeps a zero value word but stale payload bytes.
     pub(crate) rows: usize,
 }
 impl ArrayLayout {

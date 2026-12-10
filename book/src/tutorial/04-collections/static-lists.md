@@ -74,7 +74,8 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 64 2016
 ```
 
-`fill` borrows the list, so its 64 slots stay where they are; `total` takes it
+`fill` borrows the list, so its 64 slots stay where they are. It stops at the
+first rejected `append`, so values past the 64th are dropped. `total` takes it
 as a view, exactly as it would take a `FixedList` or a `list`. The storage
 must fit the 65,536-byte inline limit; a larger capacity is a compile error
 that suggests `FixedList`.

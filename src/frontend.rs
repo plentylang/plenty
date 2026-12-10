@@ -2388,6 +2388,7 @@ impl Lower<'_> {
         if matches!(op.as_str(), "==" | "!=")
             && let (Some(l), Some(r)) = (self.storage_operand(left), self.storage_operand(right))
         {
+            self.check_slot_comparison(left, right)?;
             let projected = Expr {
                 at: e.at.clone(),
                 kind: Expression::Binary(op.clone(), Box::new(l), Box::new(r)),

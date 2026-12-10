@@ -164,8 +164,9 @@ impl Lower<'_> {
         self.storage_field(e)
     }
 
-    /// `&base._items[:]` for a slot-backed operand `e`, `&base` or `&mut base`.
-    fn slot_operand(&self, e: &Expr) -> Option<Expr> {
+    /// The type of a slot-backed operand `e`, `&base` or `&mut base`, with
+    /// its place.
+    fn slot_place<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, Ty)> {
         let place = match &ungroup(e).kind {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,
             _ => e,
@@ -173,10 +174,36 @@ impl Lower<'_> {
         let ty = self
             .place_type(place)
             .or_else(|| self.expression_type_hint(place))
-            .map(classes::unbox)?;
-        if !slot_storage(&ty.referent_or_self()) {
-            return None;
+            .map(classes::unbox)?
+            .referent_or_self();
+        slot_storage(&ty).then_some((place, ty))
+    }
+
+    /// Rejects `==` or `!=` between a static collection and a value of
+    /// another type. The capacity is part of the type, as an array's length
+    /// is, so `StaticList[i64, 3]` and `StaticList[i64, 4]` do not compare.
+    pub(super) fn check_slot_comparison(&self, left: &Expr, right: &Expr) -> Result<()> {
+        let (l, r) = (self.slot_place(left), self.slot_place(right));
+        if l.is_none() && r.is_none() {
+            return Ok(());
         }
+        let ty = |e: &Expr, slot: Option<(&Expr, Ty)>| {
+            slot.map(|(_, ty)| ty).or_else(|| {
+                self.place_type(e)
+                    .or_else(|| self.expression_type_hint(e))
+                    .map(|ty| classes::unbox(ty).referent_or_self())
+            })
+        };
+        match (ty(left, l), ty(right, r)) {
+            (Some(a), Some(b)) if a == b => Ok(()),
+            (Some(a), Some(b)) => Err(right.at.error(format!("expected {a}, got {b}"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// `&base._items[:]` for a slot-backed operand `e`, `&base` or `&mut base`.
+    fn slot_operand(&self, e: &Expr) -> Option<Expr> {
+        let (place, _) = self.slot_place(e)?;
         let items = self.storage_field(place)?;
         let whole = Expr {
             at: e.at.clone(),

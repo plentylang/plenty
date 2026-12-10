@@ -491,7 +491,9 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `clear`. `capacity()` is `N`, which generic code reads as a constant
    through a value parameter. Limits: `reserve` returns
    `CapacityError[()]` only, and a negative count is `Ok`, since nothing can
-   allocate; moving relocates the inline payloads of record rows; `N` is
+   allocate; moving a store, or a row within one, repairs the address each
+   record row keeps for its inline payload, so a store of records is never
+   moved as a flat record; `N` is
    bounded by the 65,536-byte inline limit including the header, so
    `StaticList[i64, N]` holds at most 8,190 elements.
 
@@ -504,7 +506,8 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    showing one generic function used with all three kinds. The design must
    resolve that `FixedList.append` fails with `CapacityError[T]` and
    `FixedList.reserve` with `CapacityError[()] | AllocError`, so one associated
-   `Error` cannot cover both today.
+   `Error` cannot cover both today. `StaticList.reserve` differs again: it
+   returns `CapacityError[()]` only, and `Ok` for a negative count.
 6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
    the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
 

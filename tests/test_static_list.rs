@@ -258,6 +258,80 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
+/// A store of records keeps a value word per row that addresses the row's
+/// payload, so swapping, sorting, reversing or shuffling rows must repair it
+/// in a list of static lists and in a static list of static lists.
+#[test]
+fn moving_rows_of_record_stores_keeps_their_payloads() {
+    native(
+        r#"from std.alloc import StaticList
+import std.random
+
+class Point:
+    x: i64
+    name: str
+
+def one(i: i64) -> Result[StaticList[Point, 2], AllocError]:
+    mut s = StaticList[Point, 2]()
+    s.append(Point(i, f"point {i} with a heap-allocated name"?)).unwrap()
+    Ok(s)
+
+def first(s: &StaticList[Point, 2]) -> i64:
+    s[0].x
+
+def xs(s: &StaticList[StaticList[Point, 2], 3]) -> Result[(), IoError]:
+    print(s[0][0].x, s[1][0].x, s[2][0].x)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut hs: list[StaticList[Point, 2]] = []?
+    for i in range(3):
+        hs.append(one(i)?)?
+    hs.swap(0, 2)
+    print(first(&hs[0]), first(&hs[2]), hs[0][0].name)?
+    hs.sort_by_key(first)
+    print(first(&hs[0]), first(&hs[2]))?
+    hs.reverse()
+    mut rng = std.random.seeded(3)
+    rng.shuffle(&mut hs)
+    hs.sort_by_key(first)
+    c = copy(hs)?
+    print(c == hs, hs[1][0].name)?
+    drop(hs.pop())
+    print(len(hs), c[2][0].name)?
+
+    mut n = StaticList[StaticList[Point, 2], 3]()
+    for i in range(2):
+        n.append(one(i)?).unwrap()
+    n.insert(0, one(2)?).unwrap()
+    xs(&n)?
+    n.swap(0, 2)
+    xs(&n)?
+    n.reverse()
+    xs(&n)?
+    rng.shuffle(&mut n)
+    mut view = &mut n[:]
+    view.sort_by_key(first)
+    xs(&n)?
+    d = copy(n)?
+    print(d == n, n[2][0].name)?
+    drop(n.pop(0))
+    print(len(n), d)?
+    Ok(())
+"#,
+        r#"2 0 point 2 with a heap-allocated name
+0 2
+True point 1 with a heap-allocated name
+2 point 2 with a heap-allocated name
+2 0 1
+1 0 2
+2 0 1
+0 1 2
+True point 2 with a heap-allocated name
+2 [[Point(x=0, name="point 0 with a heap-allocated name")], [Point(x=1, name="point 1 with a heap-allocated name")], [Point(x=2, name="point 2 with a heap-allocated name")]]"#,
+    );
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn construction_filling_moving_and_dropping_never_allocate() {
@@ -317,6 +391,31 @@ fn capacity_limits_are_compile_errors() {
             && error.contains("exceeds the inline storage limit of 65536 bytes")
             && error.contains("FixedList[T].with_capacity(n)"),
         "{error}"
+    );
+}
+
+/// The capacity is part of the type, so only equal types compare, as for
+/// arrays of different lengths.
+#[test]
+fn equality_requires_the_same_capacity() {
+    check_error(
+        "from std.alloc import StaticList\n\ndef main() -> ():\n    a = StaticList[i64, 3]()\n    b = StaticList[i64, 4]()\n    _ = a == b\n",
+        "expected std.alloc.StaticList[i64, 3], got std.alloc.StaticList[i64, 4]",
+    );
+    native(
+        r#"from std.alloc import StaticList
+
+def same(x: &StaticList[i64, 3], y: &StaticList[i64, 3]) -> bool:
+    x == y
+
+def main() -> Result[(), AllocError | IoError]:
+    mut a = StaticList[i64, 3]()
+    a.append(1).unwrap()
+    b = copy(a)?
+    print(a == b, a != b, same(&a, &b), &a == &b)?
+    Ok(())
+"#,
+        "True False True True",
     );
 }
 

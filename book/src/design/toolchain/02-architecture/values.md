@@ -142,18 +142,22 @@ aggregate described by the array descriptor with a row count. It holds a
 16-byte header whose low word counts live rows, then `N` rows laid out as a
 list's: primitive numeric and boolean elements at their native width, other
 elements as a 16-byte value word followed by the inline payload. Construction
-zeroes the whole store. Rows past the count stay all-zero, so the store needs
-no initialized-ness flags; every runtime walk (drop, copy, relocation,
-equality, hashing, printing) reads the count and visits only live rows.
+zeroes the whole store. The count alone marks which rows are live, so the
+store needs no initialized-ness flags; every runtime walk (drop, copy,
+relocation, equality, printing) reads the count and visits only live rows.
 
 Because rows match a list's, `&s[:]` is a slice view of `(store + 16, count)`
 and reuses view indexing, iteration and sorting. `SlotsGrow` checks the
 count against `N`, writes the value into the next row (the value word and, for
 a record or tuple, the inline payload the word addresses) and increments the
 count; `SlotsShrink` decrements it, moves the last row's value out and zeroes
-the row. Both are inline code with no runtime call. Moving a store is a copy
-of all its bytes plus relocation of the addresses in live rows; there is no
-per-element destructor work.
+its value word, leaving stale payload bytes that no walk reads. Both are
+inline code with no runtime call. Moving a store is a copy of all its bytes
+plus relocation of the addresses in live rows; there is no per-element
+destructor work. A row whose element has an inline payload keeps a value word
+addressing that payload, so moving rows within a store (swap, sort, reverse,
+shuffle) also repairs that address, and a store of such elements is never
+moved as a flat record.
 
 ## Strings
 

@@ -107,7 +107,8 @@ pub enum Ty {
     /// `__Slots[T, N]`, the std-only store behind the static collections
     /// (B13): a live count in a 16-byte header, then `N` rows laid out as a
     /// list's rows, so a view of the live prefix is an ordinary `&[T]`.
-    /// Rows past the count are all-zero, and every walk visits only live
+    /// Construction zeroes the store; a removed row keeps only a zero value
+    /// word (its payload bytes are stale), so every walk visits only live
     /// rows. A place of this type borrows as a view. See
     /// book/src/design/toolchain/02-architecture/values.md.
     Slots(Arc<Ty>, usize),
