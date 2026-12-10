@@ -238,7 +238,7 @@ the socket at once without `close_notify`. Stop the actor once
 |---|---|---|
 | `ClientConfig`, `ServerConfig`, trust roots, builders | Their allocating heap (outside actors when built in `main`) | Owned trust anchors, configuration recipe and parsed configuration |
 | Session | The connection actor's heap | Its own parsed configuration, keys and rustls state; record buffers grow with record size |
-| Ciphertext buffers | The connection actor's heap | `Limits.input` and `Limits.output` |
+| Ciphertext buffers | The connection actor's heap | `Limits.input` plus up to `Limits.output` with [demand-sized TCP output](actor-net.md#writing-and-back-pressure) |
 | Plaintext input | The connection actor's heap | The `input` argument |
 
 Historical measurements before heap-local configuration reconstruction (issue #641),

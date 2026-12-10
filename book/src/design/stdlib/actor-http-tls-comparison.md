@@ -42,7 +42,7 @@ trials measure this traffic mix and concurrency.
 
 ### 16 KiB output-buffer probe
 
-The default actor transport has 4 KiB of output space. TLS reserves some
+At `2453e4da6` the default actor transport had 4 KiB of output space. TLS reserves some
 of it for record overhead. Even when the socket can accept the entire
 response, the connection must submit the 16 KiB body in pieces. The
 ordinary server and the stock actor server were rerun alongside a build
@@ -62,9 +62,65 @@ Two separate one-worker profiles per default server sampled user cycles
 during the warmed 16 KiB workload. Actor checkpoint and native enter/leave
 routines together accounted for 12.7–13.5% of sampled actor cycles.
 Memory movement and TLS encryption appeared in both servers. Leaf samples
-do not identify which callers caused that work. Issue #1078 tracks
-measurement of write and resumption counts and the memory cost of reducing
-them before changing defaults.
+do not identify which callers caused that work. The [demand-sized output measurements](#demand-sized-actor-output) follow up on these samples.
+
+### Demand-sized actor output
+
+A warmed 16 KiB GET previously took six TLS plaintext writes, six ciphertext
+drains and six nonblocking TCP writes per response. With the new default, each
+count fell to two. The connection still sent itself one resume message per
+response. These counts come from a separate debugger run over 16 validated
+responses on one connection. The timed runs used uninstrumented executables.
+
+The actor HTTP server now starts with up to 4,096 bytes of TCP output and
+grows to a default ceiling of 16,448 bytes when a write needs it.
+TLS drains ciphertext directly into a reserved range of that buffer.
+An HTTP handler's borrowed body still needs an owned queue while a partial
+write waits for another turn.
+
+In four rounds of the three-server comparison, each server had 16 warm
+connections, identical bodies and an equal number of physical cores.
+Entries are medians, in the order **ordinary / stock actor / demand-sized actor**.
+
+| Cores | 16 KiB GET requests/s | Server CPU µs/request | Peak RSS MiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 16,424 / 12,232 / 15,612 | 49.0 / 66.0 / 54.5 | 6.02 / 8.35 / 8.87 |
+| 4 | 57,257 / 38,213 / 51,367 | 45.8 / 67.4 / 54.5 | 6.85 / 8.78 / 9.23 |
+
+The demand-sized actor delivered 95% of ordinary throughput on one core and
+90% on four. Active large writers used about 0.5 MiB more process RSS than
+stock with 16 connections. With 96 idle TLS clients that had each received
+a small reply, both actor builds had a median incremental RSS of 105.75
+KiB per connection across four samples.
+
+A separate paired matrix compared **stock / demand-sized actor** under full
+load and at 6,000 requests/s. The paced p99 includes client scheduling delay.
+
+| Route | Cores | Requests/s | CPU µs/request | Paced p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Small GET | 1 | 24,822 / 24,722 | 36.5 / 36.8 | 1.78 / 1.90 |
+| Small GET | 4 | 74,867 / 52,722 | 41.0 / 42.7 | 1.58 / 2.41 |
+| 1 KiB echo | 1 | 14,527 / 16,828 | 66.7 / 62.2 | 2.34 / 6.20 |
+| 1 KiB echo | 4 | 91,093 / 90,795 | 37.8 / 37.5 | 1.61 / 1.52 |
+| 16 KiB GET | 1 | 12,164 / 15,343 | 66.3 / 55.9 | 30.30 / 3.42 |
+| 16 KiB GET | 4 | 46,788 / 60,124 | 65.3 / 53.8 | 1.66 / 2.35 |
+
+The four-core small GET result prompted eight more alternating pairs on the
+same placements. Their medians were 85,282 / 87,129 requests/s and 35.1 /
+36.5 CPU µs/request. The apparent throughput loss did not repeat. Tail
+latency varied on the shared host. The slowest one-core paced large trial
+delivered 5,410 / 5,676 requests/s. These runs support a large-write CPU
+improvement and leave deployment latency to be measured under representative
+load. The [raw trials, binary hashes and trace](../../assets/actor-https-demand-output.json)
+include both sets of small GET results.
+
+To repeat the comparison, compile the stock actor and ordinary executables
+at the baseline revision in the artifact. Build the actor fixture at the
+recorded implementation revision using the same release settings. Pass the
+stock and new actor executables as the two positional arguments to
+`https_parity.py` for the paired matrix. For the three-way large-response
+comparison, pass ordinary and stock positionally and the new actor as
+`--buffer-probe`.
 
 ### Reproduce the x86-64 matrix
 

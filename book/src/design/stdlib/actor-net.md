@@ -216,12 +216,25 @@ must be handled in parts or refused.
 
 ### Writing and back-pressure
 
-`write(source, start, stop)` copies as much of `source[start:stop]` as fits
+`write(source)` copies as much of the byte slice as fits
 into the output buffer, sends what the socket accepts at once, and returns the
 count accepted. A short count is back-pressure: keep the rest and offer it
 again when `Events.writable` is set. `forward(count)` moves received input to
 the output, for echoing and relaying. `pending()` and `space()` report the
 output buffer.
+
+For many idle peers, `connection_with_initial_output(stream, &limits,
+initial_limit)` takes ownership of the stream and allocates at most
+`initial_limit` bytes of the configured output in the current heap. A
+larger write, forward or in-place reservation grows the buffer as needed,
+up to `limits.output`. `space()` includes the room available by growing.
+Write only within the slice starting at `output_stop()` and covering the
+count returned by `reserve`. Leave the buffer length unchanged.
+Construction can return `AllocError` and closes the consumed stream on
+failure, as `connection` does. A later growth failure returns
+`NetError.Stream(StreamError.Allocation(cause))` and preserves queued
+bytes. The ordinary `connection` constructor allocates the full output
+size at construction.
 
 ### Closing
 
@@ -291,6 +304,7 @@ heap.
 | `Listener.handle(&mail, context)` | `Result[bool, NetError]`: `True` for mail the listener used |
 | `Listener.accept()` | `Result[Option[Connection], NetError \| AllocError]`: in the spawn hook; `Nothing` when no connection waits, and the hook should return `Nothing` |
 | `Listener.live()`, `refused()`, `tag()`, `local_address()` | Admitted connections not yet ended, connections refused, the child tag, the bound address |
+| `connection_with_initial_output(stream, &limits, initial_limit: Positive[i64])` | `Result[Connection, AllocError]`, with [demand-sized output](#writing-and-back-pressure) |
 | `connection(stream, &limits)` | `Result[Connection, AllocError]`: buffers in the current heap |
 | `Connection.start(context)` | `Result[(), NetError \| TimerError]` |
 | `Connection.handle(&mail, context)` | `Result[Events, NetError \| TimerError]` |
@@ -319,7 +333,7 @@ heap.
 ## Limits
 
 - TCP only; [`std.actor.tls`](actor-tls.md) adds TLS.
-- The input and output buffers have fixed sizes. Input is read in place, so a
+- The input size and the maximum output size are fixed. Input is read in place, so a
   message must fit in `Limits.input` to be handled whole.
 - A trap closes the actor's sockets without a graceful shutdown; the peer
   sees a reset or end of input.
