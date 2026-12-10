@@ -162,7 +162,7 @@ def main() -> Result[(), AllocError | IoError]:
 
 Collections cannot be [boxed](boxed-protocols.md) as protocol objects.
 
-For growing a collection, `std.alloc` already declares
+For growing a collection, `std.alloc` declares
 [`ListLike[T]`, `SetLike[T]` and `DictLike[K, V]`](../../stdlib/alloc.md#growth-protocols).
 The builtin collections satisfy them through the methods above, and the
 fixed-capacity and static collections through their own methods, with

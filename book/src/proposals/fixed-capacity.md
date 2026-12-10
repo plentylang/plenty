@@ -553,7 +553,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `dict` 1,049/1,049, `FixedDict` 814/814, `StaticDict` 288/288. Set and
    dictionary counts vary by about 0.2% between runs of the same binary
    because of seeded hashing.
-   Limits: no `reserve`, so a generic caller cannot preflight room;
+   Limits: no `reserve`, so a generic caller cannot preflight room; no
+   in-place update, since protocols cannot require reference-returning
+   methods such as `get_or_insert`, so an update through `DictLike` is
+   `pop` then `insert` and moves the key to the end of the order;
    `collect_into` and byte output ranges remain open; adding to a set or
    dictionary in a generic function moves owned keys in, because copying a
    borrowed `str` allocates and that `AllocError` does not fit a

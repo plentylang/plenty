@@ -327,8 +327,9 @@ pub protocol DictLike[K, V]:
 
 A class satisfies a protocol when it has each method with the same receiver,
 parameters and result; its `Error` is whatever its `append`, `add`, `insert`
-returns. `capacity()` is the room before reallocation for a `list` and the hard
-limit for the fixed and static lists. `DictLike` requires `pop` rather than
+returns. `capacity()` is the room before reallocation for a `list` but the
+hard limit for the fixed and static lists, so `capacity() - len()` cannot
+predict in generic code whether the next `append` fails. `DictLike` requires `pop` rather than
 `get`: `get` copies the value out and is rejected for a value type that moves,
 while taking the value with `pop` and inserting a replacement works for any
 `V`. Bound checks instantiate every required method, so a `get` requirement
@@ -345,6 +346,11 @@ AllocError` for the fixed collections, `CapacityError[()]` for the static
 ones), and one associated `Error` would have to merge them. A generic function
 that needs all-or-nothing growth appends and handles the error at the first
 failure; the elements appended before it stay.
+
+A protocol cannot require a method that returns a reference, so there is no
+in-place update such as `get_or_insert` or `get_mut` through `DictLike`.
+Update a value by taking it with `pop` and inserting the new one; the update
+moves the key to the end of the iteration order.
 
 Combine the collection's error with a function's own failures through a
 generic error enum with a variant holding `L.Error`, as the

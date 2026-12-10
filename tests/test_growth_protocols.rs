@@ -122,8 +122,9 @@ def count_new[S: SetLike[str]](seen: &mut S, words: list[str]) -> Result[i64, S.
     mut fresh = 0
     for word in words:
         if seen.insert(word)?:
-            unchecked:
-                fresh += 1
+            # At most one per word, so it cannot overflow.
+            fresh = unchecked:
+                fresh + 1
     Ok(fresh)
 
 def tally[D: DictLike[str, i64]](counts: &mut D, words: list[str]) -> Result[i64, D.Error]:
@@ -133,8 +134,10 @@ def tally[D: DictLike[str, i64]](counts: &mut D, words: list[str]) -> Result[i64
                 n
             case Nothing:
                 0
-        unchecked:
-            counts.insert(word, n + 1)?
+        # A count never exceeds the number of words, so it cannot overflow.
+        next = unchecked:
+            n + 1
+        counts.insert(word, next)?
     Ok(counts.len())
 
 def words() -> Result[list[str], AllocError]:
@@ -218,6 +221,81 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn generic_inserts_drop_replaced_and_rejected_values_once() {
+    // Each token id appears in exactly one `drop` line: a replaced dictionary
+    // value drops at the replacing insert, a rejected one when the caller's
+    // binding ends, and the rest when their collection drops.
+    native(
+        r#"from std.alloc import CapacityError, DictLike, FixedDict, FixedSet, ListLike, SetLike, StaticDict, StaticSet
+
+class Token:
+    id: i64
+
+    def __del__(self) -> ():
+        match print("drop", self.id):
+            case _:
+                pass
+
+def push[L: ListLike[Token]](out: &mut L, token: Token) -> Result[(), L.Error]:
+    out.append(token)
+
+def mark[S: SetLike[Token]](out: &mut S, token: Token) -> Result[bool, S.Error]:
+    out.insert(token)
+
+def put[D: DictLike[i64, Token]](out: &mut D, key: i64, token: Token) -> Result[(), D.Error]:
+    out.insert(key, token)
+
+def take[D: DictLike[i64, Token]](out: &mut D, key: i64) -> Option[Token]:
+    out.pop(&key)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs: list[Token] = []?
+    push(&mut xs, Token(1))?
+    print("list ok")?
+    mut fs = FixedSet[Token].with_capacity(1)?
+    print(mark(&mut fs, Token(2)).unwrap())?
+    match mark(&mut fs, Token(3)):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full(t)):
+            print("fixed set back", t.id)?
+    mut ss = StaticSet[Token, 1]()
+    print(mark(&mut ss, Token(4)).unwrap())?
+    match mark(&mut ss, Token(5)):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full(t)):
+            print("static set back", t.id)?
+    mut d: dict[i64, Token] = {}?
+    put(&mut d, 1, Token(10))?
+    put(&mut d, 1, Token(11))?
+    print("dict replaced")?
+    mut fd = FixedDict[i64, Token].with_capacity(1)?
+    put(&mut fd, 1, Token(20)).unwrap()
+    put(&mut fd, 1, Token(21)).unwrap()
+    print("fixed replaced")?
+    match put(&mut fd, 2, Token(22)):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full((k, t))):
+            print("fixed back", k, t.id)?
+    mut sd = StaticDict[i64, Token, 1]()
+    put(&mut sd, 1, Token(30)).unwrap()
+    put(&mut sd, 1, Token(31)).unwrap()
+    print("static replaced")?
+    match take(&mut sd, 1):
+        case Some(t):
+            print("took", t.id)?
+        case Nothing:
+            pass
+    print("end")?
+    Ok(())
+"#,
+        "list ok\nTrue\nfixed set back 3\ndrop 3\nTrue\nstatic set back 5\ndrop 5\ndrop 10\ndict replaced\ndrop 20\nfixed replaced\nfixed back 2 22\ndrop 22\ndrop 30\nstatic replaced\ntook 31\ndrop 31\nend\ndrop 21\ndrop 11\ndrop 4\ndrop 2\ndrop 1",
+    );
+}
+
+#[test]
 fn a_user_collection_satisfies_the_list_protocol() {
     native(
         r#"from std.alloc import ListLike
@@ -285,7 +363,7 @@ def main() -> ():
 "#,
         "missing method `append`",
     );
-    // A set has no `capacity`, so it is not a list.
+    // A set has no `append`, so it is not a list.
     check_error(
         r#"from std.alloc import ListLike
 
@@ -313,7 +391,9 @@ def main() -> Result[(), AllocError]:
 "#,
         "missing method `add`",
     );
-    // An error type that does not fit `Result[(), Error]`.
+    // An `append` result that does not fit `Result[(), Error]`. The
+    // diagnostic does not yet name the mismatch (issue #1082); tighten this
+    // assertion when that is fixed.
     check_error(
         r#"from std.alloc import ListLike
 
