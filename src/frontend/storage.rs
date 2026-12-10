@@ -29,10 +29,18 @@ pub(super) fn storage_class(ty: &Ty) -> Option<Nominal<ClassType>> {
 /// or byte buffer, which operations reach through [`field`].
 pub(super) fn projected_storage(ty: &Ty) -> Option<Nominal<ClassType>> {
     storage_class(ty).filter(|class| match class.get().fields.first() {
-        Some((_, Ty::List(_) | Ty::Dict(..) | Ty::Set(_))) => true,
+        Some((_, Ty::List(_) | Ty::Dict(..) | Ty::Set(_) | Ty::Slots(..))) => true,
         Some((_, field)) => super::byte_buffers::byte_buffer(field).is_some(),
         None => false,
     })
+}
+
+/// Whether `ty` is a `@storage` value whose storage is a `__Slots` store, as
+/// for `StaticList`. The store has no operations of its own beyond a slice
+/// view, so comparisons and membership read that view.
+pub(super) fn slot_storage(ty: &Ty) -> bool {
+    storage_class(ty)
+        .is_some_and(|class| matches!(class.get().fields.first(), Some((_, Ty::Slots(..)))))
 }
 
 /// Whether `ty` is a `@storage` value with ordered elements, which a slice
@@ -40,7 +48,7 @@ pub(super) fn projected_storage(ty: &Ty) -> Option<Nominal<ClassType>> {
 /// list or byte buffer. A set or dictionary has no positions to view.
 pub(super) fn sequence_storage(ty: &Ty) -> bool {
     storage_class(ty).is_some_and(|class| match class.get().fields.first() {
-        Some((_, Ty::List(_) | Ty::ByteStorage)) => true,
+        Some((_, Ty::List(_) | Ty::ByteStorage | Ty::Slots(..))) => true,
         Some((_, field)) => super::byte_buffers::byte_buffer(field).is_some(),
         None => false,
     })
@@ -67,7 +75,7 @@ pub(super) fn holds_projected_storage(ty: &Ty, depth: usize) -> bool {
     }
     let inner = |t: &Ty| holds_projected_storage(t, depth + 1);
     match ty {
-        Ty::List(t) | Ty::Set(t) | Ty::Box(t) | Ty::Array(t, _) => inner(t),
+        Ty::List(t) | Ty::Set(t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slots(t, _) => inner(t),
         Ty::Dict(k, v) => inner(k) || inner(v),
         Ty::Class(class) => class
             .try_get()
@@ -141,6 +149,9 @@ impl Lower<'_> {
     /// An operand of `==`, `in` or a forwarded method projected to its
     /// storage, keeping an explicit borrow: `&xs` becomes `&xs._items`.
     pub(super) fn storage_operand(&self, e: &Expr) -> Option<Expr> {
+        if let Some(view) = self.slot_operand(e) {
+            return Some(view);
+        }
         if let Expression::Unary(op, inner) = &ungroup(e).kind
             && (op == "&" || op == "&mut")
         {
@@ -151,6 +162,37 @@ impl Lower<'_> {
             });
         }
         self.storage_field(e)
+    }
+
+    /// `&base._items[:]` for a slot-backed operand `e`, `&base` or `&mut base`.
+    fn slot_operand(&self, e: &Expr) -> Option<Expr> {
+        let place = match &ungroup(e).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,
+            _ => e,
+        };
+        let ty = self
+            .place_type(place)
+            .or_else(|| self.expression_type_hint(place))
+            .map(classes::unbox)?;
+        if !slot_storage(&ty.referent_or_self()) {
+            return None;
+        }
+        let items = self.storage_field(place)?;
+        let whole = Expr {
+            at: e.at.clone(),
+            kind: Expression::Slice(
+                Box::new(items),
+                Box::new(SliceBounds {
+                    start: None,
+                    stop: None,
+                    step: None,
+                }),
+            ),
+        };
+        Some(Expr {
+            at: e.at.clone(),
+            kind: Expression::Unary("&".into(), Box::new(whole)),
+        })
     }
 
     /// The type of `e`, or of what it borrows, when that is a set- or
@@ -275,7 +317,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         match class.get().fields.first() {
-            Some((_, Ty::List(element) | Ty::Set(element))) => {
+            Some((_, Ty::List(element) | Ty::Set(element) | Ty::Slots(element, _))) => {
                 Self::check_explicit_copy(element, at)?
             }
             Some((_, Ty::Dict(key, value))) => {

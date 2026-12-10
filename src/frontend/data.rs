@@ -859,7 +859,22 @@ impl TypeAliases {
                         Ok((declaration.resolve(self)?, Some(declaration)))
                     }
                 })();
-                let (definition, class): (Ty, Option<classes::ClassDecl>) = result?;
+                // A standard-library definition rejected for its type
+                // arguments, such as a static list too large to store inline,
+                // is reported at the use that chose them.
+                let (definition, class): (Ty, Option<classes::ClassDecl>) =
+                    result.map_err(|error| -> Box<dyn std::error::Error> {
+                        let error = crate::diagnostic::Diagnostic::from_boxed(error);
+                        let in_std = error
+                            .position
+                            .as_ref()
+                            .and_then(|p| p.file.as_deref())
+                            .is_some_and(|file| file.starts_with("std/"));
+                        if error.attributed || !in_std {
+                            return error;
+                        }
+                        Box::new(required.report(error.position.as_ref(), &error.message))
+                    })?;
                 match (&ty, definition) {
                     (Ty::Class(t), Ty::Class(value)) => {
                         let mut definition = (*value.get()).clone();
@@ -938,11 +953,15 @@ impl TypeAliases {
                 }
             }
             for (array, at) in std::mem::take(&mut *self.data.pending_arrays.borrow_mut()) {
-                let Ty::Array(element, _) = &array else {
+                let (Ty::Array(element, _) | Ty::Slots(element, _)) = &array else {
                     unreachable!()
                 };
                 if let Some(barrier) = element.storage_barrier() {
-                    return Err(at.error(barrier.message("arrays")));
+                    return Err(at.error(barrier.message(if matches!(array, Ty::Slots(..)) {
+                        "static collections"
+                    } else {
+                        "arrays"
+                    })));
                 }
                 crate::generator::layout(&array, &mut vec![])
                     .map_err(|message| at.error(message))?;
@@ -957,11 +976,15 @@ impl TypeAliases {
     }
 
     pub(super) fn check_array_layout(&self, array: &Ty, at: &Token) -> Result<()> {
-        let Ty::Array(element, _) = array else {
+        let (Ty::Array(element, _) | Ty::Slots(element, _)) = array else {
             unreachable!()
         };
         if let Some(barrier) = element.storage_barrier() {
-            return Err(at.error(barrier.message("arrays")));
+            return Err(at.error(barrier.message(if matches!(array, Ty::Slots(..)) {
+                "static collections"
+            } else {
+                "arrays"
+            })));
         }
         if self.data.shapes_only {
             return Ok(());

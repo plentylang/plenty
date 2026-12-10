@@ -171,6 +171,137 @@ pub class FixedList[T]:
             out._items.__push_within(copy(*x)?)
         Ok(out)
 
+# A list whose capacity `N` is part of its type. Its rows live inside the value,
+# in a std-private `__Slots` store that owns the live count, so construction
+# never allocates and moving the list copies its storage. The store has only
+# push and pop; every other operation goes through a view of its live rows.
+@storage
+pub class StaticList[T, const N: i64]:
+    _items: __Slots[T, N]
+
+    pub def __init__(self) -> ():
+        self._items = __Slots[T, N]()
+
+    pub def len(self) -> i64:
+        len(&self._items[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._items[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._items[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._items[:]) >= N
+
+    pub def append(self: &mut StaticList[T, N], value: T) -> Result[(), CapacityError[T]]:
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._items.__push(value)
+        Ok(())
+
+    # Appends, then rotates the new last row into place, so no row is ever
+    # vacant; the index rules are `list.insert`'s.
+    pub def insert(self: &mut StaticList[T, N], index: i64, value: T) -> Result[(), CapacityError[T]]:
+        length = len(&self._items[:])
+        if length >= N:
+            return Err(CapacityError[T].Full(value))
+        mut at = index
+        # A negative index plus a nonnegative length cannot overflow, and the
+        # loop stays within `0..=length`.
+        unchecked:
+            if at < 0:
+                at += length
+            if at < 0 or at > length:
+                __trap("StaticList.insert: index is out of range")
+            self._items.__push(value)
+            mut i = length
+            while i > at:
+                (&mut self._items[:]).swap(i - 1, i)
+                i -= 1
+        Ok(())
+
+    pub def extend(self: &mut StaticList[T, N], other: list[T]) -> Result[(), CapacityError[list[T]]]:
+        if len(other) > self.remaining():
+            return Err(CapacityError[list[T]].Full(other))
+        mut rest = other
+        # Reversing first lets `pop` take the elements in their original order.
+        rest.reverse()
+        while True:
+            match rest.pop():
+                case Some(value):
+                    self._items.__push(value)
+                case Nothing:
+                    break
+        Ok(())
+
+    # Unlike `FixedList.reserve`, nothing here allocates, so a negative count
+    # is simply room that is always available.
+    pub def reserve(self: &mut StaticList[T, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    # Rotates the selected row to the end, then pops it.
+    pub def pop(self: &mut StaticList[T, N], index: i64 = -1) -> Option[T]:
+        length = len(&self._items[:])
+        mut at = index
+        # As in `insert`: no step can overflow.
+        unchecked:
+            if at < 0:
+                at += length
+            if at < 0 or at >= length:
+                return Nothing
+            mut i = at
+            while i + 1 < length:
+                (&mut self._items[:]).swap(i, i + 1)
+                i += 1
+        Some(self._items.__pop())
+
+    pub def get(self, index: i64) -> Option[T]:
+        (&self._items[:]).get(index)
+
+    pub def get_ref(self, index: i64) -> Option[&T]:
+        (&self._items[:]).get_ref(index)
+
+    pub def get_mut(self: &mut StaticList[T, N], index: i64) -> Option[&mut T]:
+        (&mut self._items[:]).get_mut(index)
+
+    pub def count(self, value: T) -> i64:
+        (&self._items[:]).count(value)
+
+    pub def find(self, value: T) -> Option[i64]:
+        (&self._items[:]).find(value)
+
+    pub def rfind(self, value: T) -> Option[i64]:
+        (&self._items[:]).rfind(value)
+
+    pub def sort(self: &mut StaticList[T, N], descending: bool = False) -> ():
+        (&mut self._items[:]).sort(descending)
+
+    pub def clear(self: &mut StaticList[T, N]) -> ():
+        while len(&self._items[:]) > 0:
+            self._items.__pop()
+
+    pub def swap(self: &mut StaticList[T, N], i: i64, j: i64) -> ():
+        (&mut self._items[:]).swap(i, j)
+
+    pub def reverse(self: &mut StaticList[T, N]) -> ():
+        (&mut self._items[:]).reverse()
+
+    # `copy(xs)` calls this: elements are copied one at a time, so a failed
+    # element copy drops only the copies already made.
+    def _copy(self) -> Result[StaticList[T, N], AllocError]:
+        mut out = StaticList[T, N]()
+        for x in &self._items[:]:
+            out._items.__push(copy(x)?)
+        Ok(out)
+
 # A set whose capacity is chosen once. The table is reserved for `capacity`
 # members at construction; adding a new member beyond it is an `Err` that
 # returns the value. Removal frees a slot in place, and the builtin table

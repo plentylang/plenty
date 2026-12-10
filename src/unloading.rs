@@ -338,6 +338,8 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | ListRowBytesRef(_)
         | ListRowRef(..)
         | ListRowTake(_)
+        | SlotsGrow(_)
+        | SlotsShrink(_)
         | ViewNew(..)
         | ViewSpan(_)
         | ViewLen(_)

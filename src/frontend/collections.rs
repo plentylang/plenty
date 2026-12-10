@@ -4164,6 +4164,20 @@ impl Lower<'_> {
             }
             return self.index(&element, ops);
         }
+        if let Some(store) = self.place_type(base).map(Ty::referent_or_self)
+            && let Ty::Slots(element, _) = &store
+        {
+            if element.affine() {
+                return Err(e.at.error(
+                    "cannot move an element out of a static collection; borrow it with `&xs[i]`, or copy it with `copy(xs[i])?`",
+                ));
+            }
+            let (view, loan) = self.slots_view(base, &store, false, &mut None, ops)?;
+            let (value, reads) = self.view_get(&view, index, &e.at, ops)?;
+            Self::end_reads(reads, ops);
+            Self::end_reads(vec![loan], ops);
+            return Ok(value);
+        }
         if matches!(
             self.place_type(base)
                 .or_else(|| self.expression_type_hint(base))
@@ -5008,6 +5022,9 @@ impl Lower<'_> {
         }
         if self.place_type(base) == Some(Ty::File) {
             return self.file_method(base, name, args, ops).map(Some);
+        }
+        if let Some(Ty::Slots(element, _)) = self.place_type(base).map(classes::unbox) {
+            return self.slots_method(base, &element, name, args, ops).map(Some);
         }
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
@@ -6212,6 +6229,49 @@ impl Lower<'_> {
         Ok(Some(result))
     }
 
+    /// A primitive of a `__Slots` store, which only the standard library
+    /// names: `__push(value)` fills the next row and `__pop()` moves the last
+    /// one out. Both trap rather than overrun; `StaticList` checks first.
+    /// Everything else reads the store through a slice view.
+    fn slots_method(
+        &mut self,
+        base: &Expr,
+        element: &Ty,
+        name: &str,
+        args: &[Expr],
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let standard = base
+            .at
+            .source()
+            .as_ref()
+            .is_some_and(|source| self.generics.source_facts(source).1);
+        let ty = self.place_type(base).map(classes::unbox).unwrap();
+        match (name, args) {
+            ("__push", [value]) if standard => {
+                // The value is evaluated before the store's exclusive loan,
+                // as an append's is.
+                let actual = self.owned_argument(value, Some(element.clone()), ops)?;
+                self.same(actual, Some(element.clone()), &value.at)?;
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsGrow(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(Ty::Unit))
+            }
+            ("__pop", []) if standard => {
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsShrink(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(element.clone()))
+            }
+            _ => Err(base.at.error(format!(
+                "{ty} has no method `{name}`; it is the standard library's private storage for static collections"
+            ))),
+        }
+    }
+
     fn fallible_mutation(
         &mut self,
         base: &Expr,
@@ -6842,6 +6902,15 @@ impl Lower<'_> {
             ops.push(Op::Collection(CollectionOp::Clist(
                 crate::clist::ClistOp::New(ty.clone()),
             )));
+            return Ok(ty);
+        }
+        if matches!(ty, Ty::Slots(..)) {
+            if !args.is_empty() {
+                return Err(at.error("a slot store's construction takes no arguments"));
+            }
+            // Zeroed storage is an empty store: a zero live count, and all-zero
+            // rows that walks never visit.
+            ops.push(Op::Collection(CollectionOp::ArrayNew(ty.clone())));
             return Ok(ty);
         }
         if matches!(ty, Ty::Array(..)) {

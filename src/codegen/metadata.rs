@@ -213,9 +213,19 @@ fn define_type(
     match ty {
         Ty::Array(t, n) => {
             links.push((8, reserve(module, runtime, t, pending)?));
-            let mut layout = vec![0; 16];
+            let mut layout = vec![0; 24];
             word(&mut layout, 0, *n);
             word(&mut layout, 8, t.array_stride());
+            links.push((136, blob(module, layout, &[])?));
+        }
+        // An array descriptor whose rows follow a live count, laid out as a
+        // list's (`ArrayLayout::rows` in the runtime).
+        Ty::Slots(t, n) => {
+            links.push((8, reserve(module, runtime, t, pending)?));
+            let mut layout = vec![0; 24];
+            word(&mut layout, 0, *n);
+            word(&mut layout, 8, t.row_bytes());
+            word(&mut layout, 16, 1);
             links.push((136, blob(module, layout, &[])?));
         }
         Ty::View(t, _) if **t == Ty::Text => {}
@@ -397,7 +407,7 @@ fn kind_code(ty: &Ty) -> u8 {
         Ty::FsMetadata => b'M',
         Ty::ByteStorage | Ty::SqliteHandle => b'U',
         Ty::List(_) => b'L',
-        Ty::Array(..) => b'a',
+        Ty::Array(..) | Ty::Slots(..) => b'a',
         Ty::Clist(_) => b'Q',
         Ty::Set(_) => b'S',
         Ty::Dict(..) => b'D',
@@ -429,7 +439,7 @@ fn kind_code(ty: &Ty) -> u8 {
 /// Bytes between the rows of a dense `list[element]`, as the runtime's
 /// `Entries::new` derives them from the element's descriptor. Slice views
 /// address rows with this constant instead of asking the list.
-pub(super) fn list_row_bytes(element: &Ty) -> usize {
+pub(crate) fn list_row_bytes(element: &Ty) -> usize {
     let integer;
     let ty = match element.domain_element() {
         Some(inner) => {

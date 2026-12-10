@@ -191,6 +191,18 @@ impl Lowerer<'_, '_> {
                 let length = self.dense_list_len(list, metadata::list_row_bytes(&element) as i64);
                 (rows, length)
             }
+            // A store is inline: its live count, then its rows.
+            Ty::Slots(..) => {
+                let (slot, _) = self.split_reference(owner);
+                let record = self.referenced_record(slot);
+                let flags = cranelift_codegen::ir::MemFlagsData::trusted();
+                let length = self.bcx.ins().load(types::I64, flags, record, 0);
+                let rows = self
+                    .bcx
+                    .ins()
+                    .iadd_imm_s(record, crate::generator::SLOTS_HEADER as i64);
+                (rows, length)
+            }
             _ => {
                 let bytes = self.reference_word(owner);
                 let entry = if mutable {

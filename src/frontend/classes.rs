@@ -1511,12 +1511,15 @@ impl Lower<'_> {
                 }),
                 Ty::List(element)
                 | Ty::Array(element, _)
+                | Ty::Slots(element, _)
                 | Ty::Dict(_, element)
                 | Ty::View(element, _) => Some((*element).clone()),
                 // A `@storage` class's elements are its storage's: a
-                // list's element or a dictionary's value.
+                // list's or store's element, or a dictionary's value.
                 Ty::Class(class) if class.get().storage => match &class.get().fields[0].1 {
-                    Ty::List(element) | Ty::Dict(_, element) => Some((**element).clone()),
+                    Ty::List(element) | Ty::Slots(element, _) | Ty::Dict(_, element) => {
+                        Some((**element).clone())
+                    }
                     _ => None,
                 },
                 Ty::Enum(t) if t.tuple() => {

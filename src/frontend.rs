@@ -286,7 +286,7 @@ impl TypeRef {
                 Ty::Callable(Arc::new(signature))
             }));
         }
-        if name == "array" {
+        if name == "array" || name == SLOTS_TYPE {
             let params = vec![
                 ("T".into(), None),
                 (
@@ -303,6 +303,15 @@ impl TypeRef {
             else {
                 unreachable!()
             };
+            if name == SLOTS_TYPE {
+                let capacity = usize::try_from(count.value).map_err(|_| {
+                    self.at
+                        .error("a static collection's capacity must be nonnegative")
+                })?;
+                let slots = Ty::Slots(Arc::new(element.clone()), capacity);
+                aliases.check_array_layout(&slots, &self.at)?;
+                return Ok(Some(slots));
+            }
             let count = usize::try_from(count.value)
                 .map_err(|_| self.at.error("array length must be nonnegative"))?;
             let array = Ty::Array(Arc::new(element.clone()), count);
@@ -805,6 +814,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "KeyView"
                 | "clist"
                 | "array"
+                | SLOTS_TYPE
                 | "AppendError"
                 | "DictInitError"
                 | "OverflowError"
@@ -4928,6 +4938,8 @@ pub(crate) fn text_view() -> Ty {
 
 pub(crate) const VIEW_TYPE: &str = "&[]";
 pub(crate) const MUT_VIEW_TYPE: &str = "&mut []";
+/// The std-only store behind the static collections; see `Ty::Slots`.
+pub(crate) const SLOTS_TYPE: &str = "__Slots";
 
 /// `&[T]` (shared) or `&mut [T]` (exclusive): a view of list rows, or of
 /// bytes when `T` is `u8`. Its elements are list elements, which never hold

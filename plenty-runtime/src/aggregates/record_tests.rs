@@ -280,7 +280,11 @@ fn packed_array_cleanup_preserves_unaligned_neighbor_bytes() {
         kind: b'a',
         inline_bytes: 16,
         key: Some(&BYTE),
-        array: Some(&ArrayLayout { len: 3, stride: 1 }),
+        array: Some(&ArrayLayout {
+            len: 3,
+            stride: 1,
+            rows: 0,
+        }),
         ..INTEGER
     };
     let mut bytes = [0xa5u8; 8];
@@ -299,13 +303,21 @@ fn zero_width_array_record_retains_its_logical_element_count() {
     static EMPTY: Type = Type {
         kind: b'a',
         key: Some(&INTEGER),
-        array: Some(&ArrayLayout { len: 0, stride: 8 }),
+        array: Some(&ArrayLayout {
+            len: 0,
+            stride: 8,
+            rows: 0,
+        }),
         ..INTEGER
     };
     static ARRAY: Type = Type {
         kind: b'a',
         key: Some(&EMPTY),
-        array: Some(&ArrayLayout { len: 2, stride: 0 }),
+        array: Some(&ArrayLayout {
+            len: 2,
+            stride: 0,
+            rows: 0,
+        }),
         ..INTEGER
     };
     let record = ARRAY.record(0).unwrap();

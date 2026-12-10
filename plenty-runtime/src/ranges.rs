@@ -86,7 +86,7 @@ impl Type {
 
     pub(crate) fn logical_payload_bytes(&self) -> usize {
         self.array
-            .map_or_else(|| self.payload_bytes(), |layout| layout.len * layout.stride)
+            .map_or_else(|| self.payload_bytes(), |layout| layout.bytes())
     }
     pub(crate) fn slot_words(&self) -> usize {
         1 + self.payload_bytes() / 16

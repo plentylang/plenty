@@ -653,7 +653,7 @@ fn check_type(
             (**t).clone(),
             if reach == Reach::Local { Reach::Local } else { Reach::Moved },
         )),
-        Ty::Array(t, _) | Ty::Clist(t) | Ty::List(t) | Ty::Set(t) | Ty::Range(t) | Ty::Box(t) | Ty::Atomic(t) => {
+        Ty::Array(t, _) | Ty::Slots(t, _) | Ty::Clist(t) | Ty::List(t) | Ty::Set(t) | Ty::Range(t) | Ty::Box(t) | Ty::Atomic(t) => {
             types.push(((**t).clone(), within))
         }
         Ty::Dict(k, v) => types.extend([((**k).clone(), within), ((**v).clone(), within)]),
@@ -721,6 +721,7 @@ pub fn contained(ty: &Ty, pending: &mut Vec<Ty>) {
         | Ty::List(t)
         | Ty::Set(t)
         | Ty::Array(t, _)
+        | Ty::Slots(t, _)
         | Ty::Ref(t, _)
         | Ty::View(t, _)
         | Ty::Box(t)

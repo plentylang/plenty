@@ -270,6 +270,8 @@ impl CollectionOp {
             | ListRowBytesRef(_)
             | ListRowRef(..)
             | ListRowTake(_)
+            | SlotsGrow(_)
+            | SlotsShrink(_)
             | ViewNew(..)
             | ViewSpan(_)
             | ViewLen(_)

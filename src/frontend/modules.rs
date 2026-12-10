@@ -4085,6 +4085,7 @@ pub(super) fn check_api(refs: &[TypeRef], aliases: &TypeAliases, access: &Access
                 }
             }
             Ty::Array(t, _)
+            | Ty::Slots(t, _)
             | Ty::List(t)
             | Ty::Clist(t)
             | Ty::Set(t)

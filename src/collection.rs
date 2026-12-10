@@ -455,6 +455,13 @@ pub enum CollectionOp {
     /// the owned element, leaving an empty row so the list's drop skips it.
     /// The index is not checked.
     ListRowTake(Ty),
+    /// Owned `T`, then `&mut __Slots[T, N]` -> `()`: moves the value into the
+    /// first empty row and counts it live. Traps when the store is full;
+    /// `StaticList` checks first. Lowered inline.
+    SlotsGrow(Ty),
+    /// `&mut __Slots[T, N]` -> `T`: moves the last live row out and counts
+    /// one fewer, leaving the row empty. Traps when the store is empty.
+    SlotsShrink(Ty),
     IterGet(Ty),
     // Hash cursors are stable slot IDs plus one; zero terminates traversal.
     HashIterFirst(Ty),
@@ -514,6 +521,7 @@ impl Ty {
                 self,
                 Self::Enum(_)
                     | Self::Array(..)
+                    | Self::Slots(..)
                     | Self::Clist(_)
                     | Self::Class(_)
                     | Self::Box(_)
@@ -1182,10 +1190,21 @@ impl CollectionOp {
                 Ty::Ref(Arc::new(t.element().unwrap()), *mutable),
             ),
             ListRowTake(t) => (vec![Ty::I64, Ty::I64, Ty::I64], t.element().unwrap()),
+            SlotsGrow(t) | SlotsShrink(t) => {
+                let Ty::Slots(element, _) = t else {
+                    unreachable!("a store operation on {t}")
+                };
+                let store = Ty::Ref(Arc::new(t.clone()), true);
+                if matches!(self, SlotsGrow(_)) {
+                    (vec![(**element).clone(), store], Ty::Unit)
+                } else {
+                    (vec![store], (**element).clone())
+                }
+            }
             ViewNew(source, mutable) => {
                 let (owner, element) = match source {
                     Ty::View(element, _) => (Ty::View(element.clone(), *mutable), element.clone()),
-                    Ty::List(element) => {
+                    Ty::List(element) | Ty::Slots(element, _) => {
                         (Ty::Ref(Arc::new(source.clone()), *mutable), element.clone())
                     }
                     _ => (
@@ -1439,6 +1458,8 @@ impl CollectionOp {
                 | Self::ListTryInsert(_)
                 | Self::ListPushWithin(_)
                 | Self::HashInsertWithin(_)
+                | Self::SlotsGrow(_)
+                | Self::SlotsShrink(_)
                 | Self::ListUnpack(_)
                 | Self::Range(_)
                 | Self::TextIndex
@@ -1590,6 +1611,8 @@ impl CollectionOp {
             | Self::ListRowBytesRef(_)
             | Self::ListRowRef(..)
             | Self::ListRowTake(_)
+            | Self::SlotsGrow(_)
+            | Self::SlotsShrink(_)
             | Self::ViewNew(..)
             | Self::ViewSpan(_)
             | Self::ViewLen(_)

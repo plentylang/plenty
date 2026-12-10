@@ -872,6 +872,11 @@ impl Lowerer<'_, '_> {
             self.stack.push((value, ty.clone()));
             return Ok(());
         }
+        if let CollectionOp::SlotsGrow(ty @ Ty::Slots(element, count))
+        | CollectionOp::SlotsShrink(ty @ Ty::Slots(element, count)) = operation
+        {
+            return self.lower_slots(operation, ty, element, *count);
+        }
         if let CollectionOp::ElementRef(ty @ Ty::Array(element, count), mutable) = operation {
             let (index, _) = self.pop_typed(Ty::I64)?;
             let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), *mutable))?;
@@ -1270,31 +1275,7 @@ impl Lowerer<'_, '_> {
             let offset = self.bcx.ins().imul(index, row_bytes);
             let address = self.bcx.ins().iadd(rows, offset);
             let element = ty.element().unwrap();
-            let flags = cranelift_codegen::ir::MemFlagsData::trusted();
-            let base = match element.newtype_base().into_owned() {
-                Ty::Atomic(inner) => (*inner).clone(),
-                base => base,
-            };
-            if base.is_numeric() || base == Ty::Bool {
-                // Affine one-field classes and atomics can still have packed
-                // scalar rows, as `list_row_bytes` lays them out. Taking one
-                // must not read or clear its neighbor's storage.
-                let value = self.scalar_value(address, &base, &element);
-                let width = types::Type::int(clif_type(base).bits() as u16).unwrap();
-                let zero = self.bcx.ins().iconst(width, 0);
-                self.bcx.ins().store(flags, zero, address, 0);
-                self.stack.push((value, element));
-                return Ok(());
-            }
-            let value = self.bcx.ins().load(types::I128, flags, address, 0);
-            let value = self.unpack(value, &element);
-            // The row is emptied below: relocate an inline payload out of it
-            // first, as `ReplaceRef` does, then leave value word zero so the
-            // list's drop skips the row, as `IterTake` does.
-            let value = self.snapshot_inline(value, &element);
-            let zero = self.bcx.ins().iconst(types::I64, 0);
-            let zero = self.bcx.ins().uextend(types::I128, zero);
-            self.bcx.ins().store(flags, zero, address, 0);
+            let value = self.take_row(address, &element);
             self.stack.push((value, element));
             return Ok(());
         }

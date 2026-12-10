@@ -104,11 +104,15 @@ impl Lower<'_> {
         match owner {
             Ty::Str if !mutable => Some(text_view()),
             ref view if *view == text_view() => (!mutable).then(text_view),
-            Ty::List(element) | Ty::View(element, _) => Some(Ty::View(element, mutable)),
+            Ty::List(element) | Ty::View(element, _) | Ty::Slots(element, _) => {
+                Some(Ty::View(element, mutable))
+            }
             Ty::ByteStr if !mutable => Some(Ty::View(Arc::new(Ty::U8), false)),
             ref owner if let Some(class) = storage::projected_storage(owner) => {
                 match &class.get().fields[0].1 {
-                    Ty::List(element) => Some(Ty::View(element.clone(), mutable)),
+                    Ty::List(element) | Ty::Slots(element, _) => {
+                        Some(Ty::View(element.clone(), mutable))
+                    }
                     field if byte_buffers::byte_buffer(field).is_some() => {
                         Some(Ty::View(Arc::new(Ty::U8), mutable))
                     }
@@ -169,7 +173,7 @@ impl Lower<'_> {
                     "a `str` is immutable, so a substring view is shared only; write `&s[a:b]`",
                 ));
             }
-            Some(Ty::List(_) | Ty::View(..)) => {}
+            Some(Ty::List(_) | Ty::View(..) | Ty::Slots(..)) => {}
             Some(_) if bytes.is_some() => {}
             Some(Ty::ByteStr) if mutable => {
                 return Err(base.at.error(
@@ -233,6 +237,13 @@ impl Lower<'_> {
             (Some(Ty::View(element, _)), _) => {
                 let (view, loan) = self.borrow(base, mutable, ops)?;
                 (view, (*element).clone(), loan)
+            }
+            // The store's rows follow its live count in place, so the view
+            // addresses them through the reference.
+            (Some(Ty::Slots(element, count)), _) => {
+                let (reference, loan) = self.borrow(base, mutable, ops)?;
+                self.unbox_reference(reference, ops);
+                (Ty::Slots(element.clone(), count), (*element).clone(), loan)
             }
             (Some(owner), _) => {
                 let (reference, loan) = self.borrow(base, mutable, ops)?;
@@ -1175,6 +1186,32 @@ impl Lower<'_> {
         ops.push(Op::Collection(CollectionOp::ViewRow(view.clone(), false)));
         ops.push(Op::ReadRef((**element).clone()));
         Ok(((**element).clone(), reads))
+    }
+
+    /// The view of every live row of the `__Slots` store `base`, through
+    /// which its elements are indexed and borrowed: the store itself has no
+    /// element operations. `indices` are an assignment's prepared indices,
+    /// as for [`Self::borrow_with_indices`].
+    pub(super) fn slots_view(
+        &mut self,
+        base: &Expr,
+        store: &Ty,
+        mutable: bool,
+        indices: &mut Option<std::slice::Iter<'_, u8>>,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, usize)> {
+        let Ty::Slots(element, _) = store else {
+            unreachable!("a slot store")
+        };
+        let (reference, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
+        self.unbox_reference(reference, ops);
+        // No written bound: the whole store.
+        ops.extend([0, 0, 0].map(|n| Op::PushInt(Value::I64(n))));
+        ops.push(Op::Collection(CollectionOp::ViewNew(
+            store.clone(),
+            mutable,
+        )));
+        Ok((Ty::View(element.clone(), mutable), loan))
     }
 }
 

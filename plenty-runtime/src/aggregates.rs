@@ -116,6 +116,22 @@ pub(crate) struct Type {
 pub(crate) struct ArrayLayout {
     pub(crate) len: usize,
     pub(crate) stride: usize,
+    /// Nonzero for a `__Slots` store, the storage of a static collection:
+    /// a 16-byte header whose low word counts live rows, then `len` rows
+    /// laid out as a list's (each a value word and its payload, or a
+    /// scalar's native bytes). Walks visit only the live rows; the others
+    /// are all-zero.
+    pub(crate) rows: usize,
+}
+impl ArrayLayout {
+    /// The bytes before the first element.
+    pub(crate) fn header(&self) -> usize {
+        if self.rows != 0 { 16 } else { 0 }
+    }
+    /// The bytes the array or store occupies, including any header.
+    pub(crate) fn bytes(&self) -> usize {
+        self.header() + self.len * self.stride
+    }
 }
 /// Immutable finite-domain metadata emitted by `codegen::metadata::finite`.
 #[repr(C)]
@@ -150,7 +166,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, finite) == 120);
     assert!(std::mem::offset_of!(Type, destroy) == 128);
     assert!(std::mem::offset_of!(Type, array) == 136);
-    assert!(size_of::<ArrayLayout>() == 16);
+    assert!(size_of::<ArrayLayout>() == 24);
     assert!(size_of::<Finite>() == 32);
     assert!(std::mem::offset_of!(Type, quantity) == 104);
     assert!(std::mem::offset_of!(Type, debug) == 88);
@@ -352,6 +368,10 @@ impl Record<'_> {
         match self.fields {
             Fields::Class(fields) => fields.len(),
             Fields::Variant(fields) => fields.len(),
+            // SAFETY: a store's header holds its live count.
+            Fields::Array(_, layout) if layout.rows != 0 => unsafe {
+                self.base.cast::<u64>().read() as usize
+            },
             Fields::Array(_, layout) => layout.len,
         }
     }
@@ -365,13 +385,13 @@ impl Record<'_> {
     /// Storage size in 16-byte words, including any state word.
     pub(crate) fn bytes(&self) -> usize {
         match self.fields {
-            Fields::Array(_, layout) => layout.len * layout.stride,
+            Fields::Array(_, layout) => layout.bytes(),
             _ => self.words() * 16,
         }
     }
     pub(crate) fn words(&self) -> usize {
         if let Fields::Array(_, layout) = self.fields {
-            return (layout.len * layout.stride).div_ceil(16);
+            return layout.bytes().div_ceil(16);
         }
         usize::from(self.state)
             + (0..self.len())
@@ -381,7 +401,9 @@ impl Record<'_> {
     /// Class records, tuples and multi-field variants all store class fields
     /// with records flat.
     fn flat(&self, ty: &Type) -> bool {
-        ty.flat_field()
+        // A store's row keeps a value word even for a record, as a list's
+        // row does, so a slice view reads it as one.
+        !matches!(self.fields, Fields::Array(_, layout) if layout.rows != 0) && ty.flat_field()
     }
     fn width(&self, ty: &Type) -> usize {
         if self.flat(ty) {
@@ -401,7 +423,10 @@ impl Record<'_> {
             // SAFETY: the owner reserved `words()` words at `base`.
             let at = unsafe {
                 if let Fields::Array(_, layout) = self.fields {
-                    self.base.cast::<u8>().add(index * layout.stride).cast()
+                    self.base
+                        .cast::<u8>()
+                        .add(layout.header() + index * layout.stride)
+                        .cast()
                 } else {
                     self.base.add(*offset)
                 }
@@ -2201,10 +2226,14 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                         .zip(right.slots())
                         .take(1)
                         .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty)),
-                    (Some(left), Some(right)) => left
-                        .slots()
-                        .zip(right.slots())
-                        .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty)),
+                    // Stores of one type can hold different live counts.
+                    (Some(left), Some(right)) => {
+                        left.len() == right.len()
+                            && left
+                                .slots()
+                                .zip(right.slots())
+                                .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty))
+                    }
                     (None, None) if ty.kind != b'B' => true,
                     (None, None) => ty
                         .payload(a)
@@ -3130,7 +3159,9 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
                 }
             }
             b'a' => {
-                out.extend_from_slice(b"array[");
+                // A static collection's store prints as a list does.
+                let rows = ty.array.is_some_and(|layout| layout.rows != 0);
+                out.extend_from_slice(if rows { b"[" } else { b"array[" });
                 if let Some(record) = ty.record(value) {
                     for (i, (field, element)) in record.slots().enumerate() {
                         if i != 0 {

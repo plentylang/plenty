@@ -1631,7 +1631,7 @@ impl Lower<'_> {
                     // Tuple indices are compile-time projections, not consumed
                     // runtime keys. borrow_with_indices validates the literal.
                     Some(Ty::Enum(t)) if !mutating && t.tuple() => return Ok(()),
-                    Some(Ty::List(_) | Ty::Array(..) | Ty::View(..)) => Ty::I64,
+                    Some(Ty::List(_) | Ty::Array(..) | Ty::View(..) | Ty::Slots(..)) => Ty::I64,
                     Some(Ty::Dict(key, _)) => (*key).clone(),
                     Some(Ty::Enum(t)) if t.tuple() => {
                         return Err(e.at.error("tuples have no indexed assignment; assign through a component reference: `item = &mut pair[0]`, then `*item = value`"));
@@ -1727,11 +1727,15 @@ impl Lower<'_> {
                     "a `&strview` has no element slots to borrow; `v[i]` reads the scalar as a one-scalar `str`, and `&v[i:i + 1]` views it",
                 ));
             }
-            if let Ty::View(element, _) = &collection {
+            if let Ty::View(element, _) | Ty::Slots(element, _) = &collection {
                 // A row's loan path extends its view's, so rows at distinct
                 // literal indices are disjoint, as are distinct fields
                 // borrowed through one row reference.
-                let (view, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
+                let (view, loan) = if matches!(collection, Ty::Slots(..)) {
+                    self.slots_view(base, &collection, mutable, indices, ops)?
+                } else {
+                    self.borrow_with_indices(base, mutable, indices, ops)?
+                };
                 let step = literal_index(&Ty::List(element.clone()), index)
                     .unwrap_or(crate::ownership::ANY_ELEMENT);
                 self.refine_loan(loan, step, ops);
@@ -2329,13 +2333,14 @@ impl Lower<'_> {
             };
             return self.observe_inner(&element, expected, false, ops);
         }
-        // Arrays and tuples use element references rather than heap collection
-        // reads. Literal list indices also keep disjoint element loans.
+        // Arrays, slot stores and tuples use element references rather than
+        // heap collection reads. Literal list indices also keep disjoint
+        // element loans.
         if matches!(
             self.place_type(base)
                 .or_else(|| self.expression_type_hint(base))
                 .map(Ty::referent_or_self),
-            Some(Ty::Array(..))
+            Some(Ty::Array(..) | Ty::Slots(..))
         ) || matches!(self.place_type(base), Some(Ty::Enum(t)) if t.tuple())
             || self
                 .place_type(base)

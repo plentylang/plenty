@@ -50,6 +50,8 @@ mod test_std_alloc_split_bytes;
 mod test_fixed_list;
 #[path = "test_fixed_set_dict_bytes.rs"]
 mod test_fixed_set_dict_bytes;
+#[path = "test_static_list.rs"]
+mod test_static_list;
 
 #[path = "test_pipelines.rs"]
 mod test_pipelines;

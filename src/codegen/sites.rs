@@ -564,7 +564,8 @@ fn safe_caller_body(
         for (index, op) in ops.iter().enumerate() {
             eligible &= match op {
                 // A discarded byte primitive result, such as `Bytes.set`'s
-                // unit, `FixedList.append`'s push, or `FixedSet.add`'s
+                // unit, `FixedList.append`'s push, `StaticList.append`'s
+                // store write, or `FixedSet.add`'s
                 // `bool`; the stack value's type is otherwise unknown here.
                 Op::Drop => match ops[..index]
                     .iter()
@@ -574,7 +575,11 @@ fn safe_caller_body(
                     Some(Op::Collection(C::Bytes(primitive))) => {
                         !primitive.signature().1.release_runs_code(providers)
                     }
-                    Some(Op::Collection(C::ListPushWithin(_) | C::HashInsertWithin(_))) => true,
+                    Some(Op::Collection(
+                        C::ListPushWithin(_) | C::HashInsertWithin(_) | C::SlotsGrow(_),
+                    )) => true,
+                    // `StaticList.clear` discards each element it removes.
+                    Some(Op::Collection(C::SlotsShrink(ty))) => !ty.release_runs_code(providers),
                     _ => false,
                 },
                 Op::Call(callee) | Op::TailCall(callee) => callees(callee),
@@ -623,12 +628,14 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
                 .chain(std::iter::once(&output))
                 .all(|ty| !ty.release_runs_code(providers))
         }),
-        // Never grows, so no allocator code runs; a full list traps at its
-        // own site. Reading a list's length runs nothing.
+        // Never grows, so no allocator code runs; a full list or store traps
+        // at its own site. Reading a list's length runs nothing.
         Op::Collection(
             C::ViewNew(..)
             | C::ViewLen(_)
             | C::ListPushWithin(_)
+            | C::SlotsGrow(_)
+            | C::SlotsShrink(_)
             | C::ListLenRef(_)
             | C::HashLenRef(_),
         ) => true,
