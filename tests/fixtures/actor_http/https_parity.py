@@ -146,8 +146,12 @@ def main():
     parser.add_argument("ordinary", type=Path)
     parser.add_argument("actor", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--buffer-probe", type=Path, metavar="ACTOR_32K",
+                        help="compare 16 KiB responses with a third build using a 32 KiB actor output buffer")
     args = parser.parse_args()
     binaries = {"ordinary": args.ordinary.resolve(), "actor": args.actor.resolve()}
+    if args.buffer_probe:
+        binaries["actor_32k"] = args.buffer_probe.resolve()
     a, b = [0, 2, 4, 6], [8, 10, 12, 14]
     topology = Path("/sys/devices/system/cpu")
     siblings = {(topology/f"cpu{cpu}/topology/thread_siblings_list").read_text().strip() for cpu in a+b}
@@ -159,6 +163,16 @@ def main():
     for r in range(1 if args.smoke else 4):
         servers, clients = (a,b) if r % 2 == 0 else (b,a)
         for n in (1,4):
+            if args.buffer_probe:
+                order = list(binaries)
+                if r // 2:
+                    order.reverse()
+                offset = r % len(order)
+                for kind in order[offset:] + order[:offset]:
+                    row = trial(binaries[kind], kind, servers[:n], clients, "/16k", 0,
+                                10 if args.smoke else 900)
+                    print(json.dumps(dict(round=r+1, **row)), flush=True)
+                continue
             for path in ROUTES:
                 for rate in (0,6000):
                     pair = list(binaries)
