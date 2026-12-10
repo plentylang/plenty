@@ -263,7 +263,8 @@ parameters need; its complete API needs its own review.
 
 A `std.simd` rewrite is library code over this type. `BoundedList[T, N]`,
 now [`StaticList[T, N]`](fixed-capacity.md#the-static-collections), needs
-uninitialized slots that this type cannot hold.
+uninitialized slots that this type cannot hold; it is delivered over a
+separate std-only slot store.
 
 ### Array literals
 

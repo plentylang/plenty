@@ -472,9 +472,34 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    Limits: owned iteration (`for x in s`) is not available, `FixedDict` has no
    two-argument `get(key, default)`, a nested fixed collection cannot be
    copied, and `copy` uses the system allocator.
-4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
-   `StaticDict` and `StaticBytes`, reusing the fixed collections'
-   implementations over the inline store.
+4. **The uninitialized-slot store and `StaticList[T, N]` (4a, delivered)**,
+   then `StaticSet`, `StaticDict` and `StaticBytes` (4b), reusing the fixed
+   collections' implementations over the inline store. `StaticList` is a
+   `@storage` class over `__Slots[T, N]`, a std-only inline store: a 16-byte
+   header holding the live count, then `N` rows laid out as a list's, zeroed
+   at construction; see the
+   [reference](../design/stdlib/alloc.md#static-lists), the
+   [lesson](../tutorial/04-collections/static-lists.md) and the
+   [layout](../design/toolchain/02-architecture/values.md#static-slot-stores).
+   The store, not the class, owns the count, so the runtime's drop, copy,
+   relocation, equality and printing walks visit only live rows without a
+   separate drop hook. Append, pop and the view are inline code with no runtime
+   call. With the `FixedList` kernel over `StaticList[i64, 8190]`, appending
+   8190 values and clearing, 12,210 times (10⁸ appends), counts 31
+   instructions per append, against 306 for `FixedList` and 598 for
+   `list.append` in the same loop; the figures include the per-element
+   `clear`. `capacity()` is `N`, which generic code reads as a constant
+   through a value parameter. Limits: `reserve` returns
+   `CapacityError[()]` only, and a negative count is `Ok`, since nothing can
+   allocate; moving relocates the inline payloads of record rows; `N` is
+   bounded by the 65,536-byte inline limit including the header, so
+   `StaticList[i64, N]` holds at most 8,190 elements.
+
+   For 4b, `StaticBytes[N]` is `__Slots[u8, N]` with the `FixedBytes`
+   operations. `StaticSet` and `StaticDict` would keep their entries densely
+   in a `__Slots` of entry rows, so iteration and the runtime walks reuse the
+   store, and add an inline index array of `N`-scaled buckets holding row
+   numbers; removal moves the last row into the hole and updates one bucket.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
    showing one generic function used with all three kinds. The design must
    resolve that `FixedList.append` fails with `CapacityError[T]` and

@@ -232,7 +232,9 @@ reads the shared runtime collection without retaining the receiver.
 the reserved capacity; `copy(&xs)` and `copy(r)` copy the referent the same
 way. A structural copy would size the new storage to the length, so these
 classes are not structurally copyable: a value that contains one is rejected
-by `copy` and by `Allocator.copy`.
+by `copy` and by `Allocator.copy`. `StaticList[T, N]` stores a
+[slot store](values.md#static-slot-stores), whose capacity is in its type, so
+it and values containing it copy structurally.
 
 A std method without a `self` receiver is a *type function*, called on the
 class: `FixedList[T].with_capacity(n)`. It resolves like a static method of the
@@ -248,6 +250,12 @@ the table is full. `__bytes_push_within(storage, value, limit)` is
 `BytesOp::PushWithin`, one call to the runtime's `plenty_bytes_push_within`,
 which returns false at `limit` and otherwise appends into reserved storage.
 Both are std-only.
+
+`__Slots[T, const N: i64]` is the std-only store behind `StaticList`; the
+parser rejects the name outside std. `__push(value)` lowers to
+`CollectionOp::SlotsGrow`, `__pop()` to `SlotsShrink`, and `&s[:]` to a view
+of the live slots, so indexing and iteration reuse view lowering. Its layout
+is in [static slot stores](values.md#static-slot-stores).
 
 ## Embedding APIs
 

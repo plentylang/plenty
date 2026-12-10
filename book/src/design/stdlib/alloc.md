@@ -15,7 +15,7 @@ storage. Choose a different allocator only for the storage you want to control.
 | Task | Where to choose |
 | --- | --- |
 | Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
-| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. |
+| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists) keeps its storage inline and never allocates. |
 | Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
 | Return a separate value | Consult the operation that creates it. For example, [Base64 encoding](encoding.md) returns ordinary bytes even if its input is selected. Copying those bytes into a selected buffer does not avoid the intermediate. |
 | Choose temporary storage | A stable sort can use [selected merge workspace](#select-stable-sort-workspace) without changing the list's storage or the key function's allocations. For [collected formatting](fmt.md#select-storage-for-collected-text), choose collector buffers at construction, field temporaries at `format_in`, and the returned string at `finish_in`. Select just the roles you need. |
@@ -209,6 +209,59 @@ the same parameters. `reserve` does not fit one such protocol either:
 `FixedList.append` fails with `CapacityError[T]` but `FixedList.reserve` with
 `CapacityError[()] | AllocError`, so a single associated `Error` cannot cover
 both methods.
+
+### Static lists
+
+`StaticList[T, const N: i64]` is a list of at most `N` elements whose storage
+is part of the value, like an [`array[T, N]`](../language/03-types/arrays.md).
+Use it for a small limit known when the program is written, such as the
+pending tokens of a parser. Construction cannot fail and never allocates, so a
+program can hold one in a local, a field or a collection element without any
+allocator.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `StaticList[T, N]()` | An empty list. `N` must be a nonnegative constant; a negative `N`, or storage over the 65,536-byte inline limit, is a compile error that points to `FixedList`. |
+| `append`, `insert`, `extend`, `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`, `rfind`, `sort`, `clear`, `swap`, `reverse`, `in`, `==` | As for [`FixedList`](#fixed-capacity-lists), with the same signatures and `CapacityError[T]` and `CapacityError[list[T]]` errors. None allocates. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit, otherwise `Full(())`. A negative `additional` returns `Ok`: there is nothing to allocate, so there is no `AllocError`. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | `capacity()` is `N`. A generic function reads `N` as a constant through a value parameter, as in `def room[T, const N: i64](xs: &StaticList[T, N]) -> i64: N`. |
+| `copy(xs)?` | Another `StaticList[T, N]` with copied elements. It allocates only for elements whose copies do; the `Result` reports their failure. A value containing static lists copies structurally. |
+
+Views, indexing, `for`, `rng.shuffle(&mut xs)`, printing and protocol
+conformance work as for a `FixedList`. Moving an element out by indexing is
+rejected for a type that moves; borrow it with `&xs[i]`, take it with `pop`,
+or copy it.
+
+Moves copy the storage; borrows copy nothing. Moving, returning or passing a
+`StaticList` by value copies all `N` slots, used or not, as for an array.
+Pass a large one as `&xs` or `&mut xs`, or keep it in a field of a value that
+lives on the heap. Destructors run once for each live element, when it is
+removed, rejected or dropped with the list.
+
+```plenty
+from std.alloc import StaticList, CapacityError
+
+class Parser:
+    pending: StaticList[str, 2]
+
+def push(parser: &mut Parser, token: str) -> Result[(), CapacityError[str]]:
+    parser.pending.append(token)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut parser = Parser(StaticList[str, 2]())
+    for token in ["(", "x", ")"]?:
+        match push(&mut parser, token):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(back)):
+                print("full, got back", back)?
+    print(parser.pending, parser.pending.capacity())?
+    Ok(())
+```
+```output
+full, got back )
+["(", "x"] 2
+```
 
 ### Consume dictionary values
 

@@ -134,6 +134,27 @@ use that same stride, and signed reads extend their declared bytes without a
 post-call repair pass. [List storage costs](../../facilities/01-builtins/lists.md#storage-costs)
 describe the remaining space used by sum and record elements.
 
+## Static slot stores
+
+`__Slots[T, const N: i64]`, the std-only storage of
+[`StaticList[T, N]`](../../stdlib/alloc.md#static-lists), is an inline
+aggregate described by the array descriptor with a row count. It holds a
+16-byte header whose low word counts live rows, then `N` rows laid out as a
+list's: primitive numeric and boolean elements at their native width, other
+elements as a 16-byte value word followed by the inline payload. Construction
+zeroes the whole store. Rows past the count stay all-zero, so the store needs
+no initialized-ness flags; every runtime walk (drop, copy, relocation,
+equality, hashing, printing) reads the count and visits only live rows.
+
+Because rows match a list's, `&s[:]` is a slice view of `(store + 16, count)`
+and reuses view indexing, iteration and sorting. `SlotsGrow` checks the
+count against `N`, writes the value into the next row (the value word and, for
+a record or tuple, the inline payload the word addresses) and increments the
+count; `SlotsShrink` decrements it, moves the last row's value out and zeroes
+the row. Both are inline code with no runtime call. Moving a store is a copy
+of all its bytes plus relocation of the addresses in live rows; there is no
+per-element destructor work.
+
 ## Strings
 
 A `str` is one 64-bit word. Heap and literal pointers address a 32-byte prefix:

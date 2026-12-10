@@ -169,6 +169,7 @@ element with `xs[a:b:k]?`.
 | `list[T]` | `&[T]` | `&mut [T]` |
 | `std.bytes.Bytes` | `&[u8]` | `&mut [u8]` |
 | [`std.alloc.FixedList[T]`](../../stdlib/alloc.md#fixed-capacity-lists) | `&[T]` | `&mut [T]` |
+| [`std.alloc.StaticList[T, N]`](../../stdlib/alloc.md#static-lists) | `&[T]` | `&mut [T]` |
 | `bytes` | `&[u8]` | rejected: a literal is read-only |
 | A view | A narrower view | A narrower view of an exclusive view |
 | `Shared[list[T]]` | `&[T]` of the content | rejected: the content is shared |

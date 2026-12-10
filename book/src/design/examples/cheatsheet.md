@@ -257,6 +257,9 @@ back when full. Borrow it as a view with `&xs` or `&mut xs`. See
 dictionary `insert` that replaces an existing key never fails. See
 [fixed-capacity sets and dictionaries](../stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
 and [byte buffers](../stdlib/alloc.md#fixed-capacity-byte-buffers).
+`StaticList[T, N]()` has the same operations with inline storage: construction
+returns the list directly, never allocates, and moving it copies all `N`
+slots. See [static lists](../stdlib/alloc.md#static-lists).
 
 ## Fixed inline arrays
 

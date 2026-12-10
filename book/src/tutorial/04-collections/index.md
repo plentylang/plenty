@@ -15,9 +15,10 @@ Store values in collections and choose when to transfer, copy, or borrow them.
 10. [Limit how many entries a dictionary or set holds](fixed-tables.md)
 11. [Remove values and take ownership](removing.md)
 12. [Group different types in tuples](tuples.md)
-13. [Sort and reorder a list](reordering.md)
-14. [Clean up owned values](cleanup.md)
-15. [Build singly and doubly linked lists](linked-lists.md)
+13. [Keep a bounded list inline](static-lists.md)
+14. [Sort and reorder a list](reordering.md)
+15. [Clean up owned values](cleanup.md)
+16. [Build singly and doubly linked lists](linked-lists.md)
 
 The [collection examples](../../design/examples/collections/index.md) provide
 additional operations.
