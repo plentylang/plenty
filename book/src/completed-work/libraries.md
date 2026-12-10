@@ -995,6 +995,9 @@ The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) 
 
 The [equal-core HTTPS comparison](../design/stdlib/actor-http-tls-comparison.md#equal-core-parallel-https-on-x86-64) records ordinary and actor throughput, CPU cost, peak RSS and matched-rate tail latency on one and four x86-64 cores. A 32 KiB actor output-buffer probe narrowed the large-response gap with a measured memory cost (issue #1077).
 
+Actor HTTP connections start with up to 4 KiB of TCP output and can grow to the configured ceiling. The default fits a full 16 KiB TLS application record. The [x86-64 measurements](../design/stdlib/actor-http-tls-comparison.md#demand-sized-actor-output) compare throughput, CPU and idle memory with the fixed-buffer actor server (issue #1078).
+
+
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 
 The [mixed numeric HTTP GET qualification](../design/stdlib/actor-http-resource-pressure.md#numeric-http-get-under-mixed-traffic) uses a controlled upstream alongside five healthy HTTP clients. The driver verifies typed upstream timeouts, worker-budget refusal, successful reuse of the same pool, client and actor-delivery latency, and complete resource drain on x86-64 GNU/Linux.

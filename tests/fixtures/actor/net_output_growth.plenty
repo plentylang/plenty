@@ -1,0 +1,28 @@
+import std.actor.net
+import std.net
+from std.io import StreamError
+from std.net import NetError
+from std.sync import CancellationToken
+from std.time import deadline_after, monotonic_now, seconds
+
+def main() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
+    stop = CancellationToken().unwrap()
+    deadline = deadline_after(&monotonic_now(), &seconds(2u32)).unwrap()
+    socket = std.net.connect(&listener.local_address().unwrap(), &deadline, &stop).unwrap()
+    limits = std.actor.net.Limits(64, 8192, seconds(0u32), seconds(0u32))
+    mut wire = std.actor.net.connection_with_initial_output(socket, &limits, 64).unwrap()
+    print("initial", wire.output().len(), wire.space()).unwrap()
+    print("first growth", wire.reserve(5000).unwrap()).unwrap()
+    wire.output().set(4999, 73u8)
+    print("__test_fail_allocations_after_0__").unwrap()
+    failed = wire.reserve(8192)
+    print("__test_restore_allocations__").unwrap()
+    allocation = match failed:
+        case Err(NetError.Stream(StreamError.Allocation(AllocError.OutOfMemory))):
+            True
+        case _:
+            False
+    print("refused", allocation, wire.output().len(), wire.pending(), wire.output().get(4999)).unwrap()
+    room = wire.reserve(12000).unwrap()
+    print("retry", room, wire.output().len(), wire.output().capacity(), wire.space(), wire.output().get(4999)).unwrap()

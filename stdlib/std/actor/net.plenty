@@ -81,6 +81,7 @@ pub class Connection:
     _input_start: i64
     _input_stop: i64
     _output: Bytes
+    _output_limit: i64
     _output_start: i64
     _output_stop: i64
     # The interest registered with the stage: 0 none, 1 read, 2 write, 3 both.
@@ -179,7 +180,7 @@ pub class Connection:
     pub def space(self) -> i64:
         # Pending output lies within the allocated buffer.
         unchecked:
-            self._output.len() - self.pending()
+            self._output_limit - self.pending()
 
     # Copies as much of `source` as fits into the output buffer,
     # sends what the socket takes at once, and returns how many bytes were
@@ -189,7 +190,7 @@ pub class Connection:
         if self._closed or self._shutdown or not self._writing:
             return Err(NetError.Stream(StreamError.Io(IoError.Closed)))
         at = now()
-        count = self.make_room(len(source), at)
+        count = self.make_room(len(source), at)?
         self._output.overwrite(self._output_stop, &source[:count])
         # count is bounded by the remaining output buffer extent.
         unchecked:
@@ -199,7 +200,7 @@ pub class Connection:
         self.refresh(context)?
         Ok(count)
 
-    # In-place output, for producers such as std.actor.tls that encrypt
+    # In-place output, for producers such as std.actor.tls that drain ciphertext
     # into the buffer: moves pending output to the front if that makes room
     # for `wanted` bytes and returns the room at
     # `output()[output_stop():]`, at most `wanted`. Write there, then
@@ -208,20 +209,7 @@ pub class Connection:
         want = wanted.get()
         if self._closed or self._shutdown or not self._writing:
             return Err(NetError.Stream(StreamError.Io(IoError.Closed)))
-        if self._output_start == self._output_stop:
-            self._output_start = 0
-            self._output_stop = 0
-            self._progress = now()
-        elif want > output_room(self._output.len(), self._output_stop) and self._output_start > 0:
-            shift(&mut self._output, self._output_start, self._output_stop)
-            # Output cursors are ordered within the allocated buffer.
-            unchecked:
-                self._output_stop -= self._output_start
-            self._output_start = 0
-        room = output_room(self._output.len(), self._output_stop)
-        if want < room:
-            return Ok(want)
-        Ok(room)
+        self.reserve_at(want, now())
 
     pub def output(self: &mut Connection) -> &mut Bytes:
         &mut self._output
@@ -234,11 +222,14 @@ pub class Connection:
     pub def commit[M, E](self: &mut Connection, count: i64, context: &mut Context[M, E]) -> Result[(), NetError | TimerError]:
         if count < 0 or count > output_room(self._output.len(), self._output_stop):
             return Err(invalid())
+        # count fits the allocated suffix, so the sum also fits in i64.
+        stop = unchecked:
+            self._output_stop + count
+        if stop > self._output_limit:
+            return Err(invalid())
         if self._closed or self._shutdown or not self._writing:
             return Err(NetError.Stream(StreamError.Io(IoError.Closed)))
-        # count is bounded by the remaining output buffer extent.
-        unchecked:
-            self._output_stop += count
+        self._output_stop = stop
         mut events = no_events()
         self.flush(&mut events, now())?
         self.refresh(context)?
@@ -253,7 +244,7 @@ pub class Connection:
         if self._closed or self._shutdown or not self._writing:
             return Err(NetError.Stream(StreamError.Io(IoError.Closed)))
         at = now()
-        moved = self.make_room(count, at)
+        moved = self.make_room(count, at)?
         # moved <= count <= available input, and make_room bounds output.
         unchecked:
             self._output.overwrite(self._output_stop, &self._input[self._input_start:self._input_start + moved])
@@ -330,22 +321,51 @@ pub class Connection:
     # How many of `wanted` output bytes fit, after moving pending output to
     # the front if that makes more room. Marks a short count for
     # `Events.writable`.
-    def make_room(self: &mut Connection, wanted: i64, at: u64) -> i64:
+    def make_room(self: &mut Connection, wanted: i64, at: u64) -> Result[i64, NetError]:
+        count = self.reserve_at(wanted, at)?
+        if count < wanted:
+            self._refused = True
+        Ok(count)
+
+    def reserve_at(self: &mut Connection, wanted: i64, at: u64) -> Result[i64, NetError]:
+        mut extent = self._output.len()
+        if extent > self._output_limit:
+            extent = self._output_limit
         if self._output_start == self._output_stop:
             self._output_start = 0
             self._output_stop = 0
             self._progress = at
-        elif wanted > output_room(self._output.len(), self._output_stop) and self._output_start > 0:
+        elif wanted > output_room(extent, self._output_stop) and self._output_start > 0:
             shift(&mut self._output, self._output_start, self._output_stop)
-            # Output cursors are ordered within the allocated buffer.
             unchecked:
                 self._output_stop -= self._output_start
             self._output_start = 0
-        room = output_room(self._output.len(), self._output_stop)
-        if wanted > room:
-            self._refused = True
-            return room
-        wanted
+        room = output_room(extent, self._output_stop)
+        if wanted <= room:
+            return Ok(wanted)
+        if extent == self._output_limit:
+            return Ok(room)
+        self.grow_output(wanted)
+
+    def grow_output(self: &mut Connection, wanted: i64) -> Result[i64, NetError]:
+        # reserve_at compacted any consumed prefix before reaching this path.
+        mut count = wanted
+        if count > self.space():
+            count = self.space()
+        size = unchecked:
+            self._output_stop + count
+        mut grow = self._output_limit
+        if self._output.len() <= grow // 2:
+            unchecked:
+                grow = self._output.len() * 2
+        if grow < size:
+            grow = size
+        # Reserve explicitly; Bytes.resize alone can double past the ceiling.
+        additional = unchecked:
+            grow - self._output.len()
+        self._output.reserve(additional).map_error(growth_error)?
+        self._output.resize(grow, 0u8).map_error(growth_error)?
+        Ok(count)
 
     # Sends pending output, at most `max_writes` attempts.
     def flush(self: &mut Connection, events: &mut Events, at: u64) -> Result[(), NetError]:
@@ -514,17 +534,28 @@ def owns_watch(mine: &Option[Watch], watch: &Watch) -> bool:
         case Nothing:
             False
 
+def growth_error(error: AllocError) -> NetError:
+    NetError.Stream(StreamError.Allocation(error))
+
 def invalid() -> NetError:
     NetError.Stream(StreamError.Io(IoError.InvalidInput))
 
 # A connection over `stream` with buffers sized by `limits`, allocated in
 # the current heap. Call `start` from the owning actor.
 pub def connection(stream: TcpStream, limits: &Limits) -> Result[Connection, AllocError]:
+    connection_with_initial_output(stream, limits, limits.output)
+
+# Allocate a smaller initial output buffer and grow it as writes require.
+# The configured output limit always bounds the number of queued bytes.
+pub def connection_with_initial_output(stream: TcpStream, limits: &Limits, initial_limit: Positive[i64]) -> Result[Connection, AllocError]:
+    mut size = limits.output.get()
+    if initial_limit.get() < size:
+        size = initial_limit.get()
     mut input = std.bytes.with_capacity(limits.input.get())?
     input.resize(limits.input.get(), 0u8)?
-    mut output = std.bytes.with_capacity(limits.output.get())?
-    output.resize(limits.output.get(), 0u8)?
-    Ok(Connection(stream, input, 0, 0, output, 0, 0, 0, True, True, False, False, False, limits.idle.as_nanoseconds(), limits.stall.as_nanoseconds(), 0u64, 0u64, 0u64, Nothing, 0u64, Nothing))
+    mut output = std.bytes.with_capacity(size)?
+    output.resize(size, 0u8)?
+    Ok(Connection(stream, input, 0, 0, output, limits.output.get(), 0, 0, 0, True, True, False, False, False, limits.idle.as_nanoseconds(), limits.stall.as_nanoseconds(), 0u64, 0u64, 0u64, Nothing, 0u64, Nothing))
 
 # What a listener does with a connection that arrives at capacity.
 @copy

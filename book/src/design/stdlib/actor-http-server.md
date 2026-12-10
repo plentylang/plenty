@@ -83,7 +83,8 @@ finished before the callback completes, which can fail on a length mismatch.
 |---|---:|---|
 | `capacity` | 256 | At most this many connection actors; accepted range 1–1000 |
 | `heap_limit` | 4 MiB | Budget per connection; accepted range 256 KiB–64 MiB |
-| `input_buffer`, `output_buffer` | 4096 each | TCP ciphertext or plaintext transport buffers; at least 64 bytes |
+| `input_buffer` | 4096 | TCP ciphertext or plaintext input size, at least 64 bytes |
+| `output_buffer` | 16448 | TCP transport output ceiling, at least 64 bytes. Starts with at most 4096 bytes per connection and grows on demand |
 | `pending_output` | 65536 | Application response queue, including its head; at least 512 bytes |
 | `limits` | `std.http.limits()` | Maximum line, head, header count and decoded request body |
 | `idle_timeout` | 5 s | Waiting for a request |
@@ -95,6 +96,13 @@ finished before the callback completes, which can fail on a length mismatch.
 | `drain_timeout` | 5 s | Grace period before forced stage shutdown |
 | `checkpoint_budget` | 1,024 | Checkpoints per actor turn in this server’s private stage, a `Positive[i64]`. Applies to the acceptor and all connection actors. |
 | `max_requests` | 1000 | Maximum requests per connection, a `Positive[i64]` |
+
+The default output ceiling fits 16 KiB of plaintext plus the actor TLS
+layer's conservative framing allowance. Setting `output_buffer` to 4096
+retains a 4 KiB ceiling. TLS drains ciphertext into reserved TCP output
+storage. If transport growth runs out of memory after encryption, TLS
+drains the ciphertext through the existing allocation. The HTTP response queue separately owns the bytes that must
+survive a partial write and the end of the handler callback.
 
 Zero phase durations disable those phase timers. A zero drain duration instead
 requests immediate teardown. The independent heap, buffer and protocol limits
