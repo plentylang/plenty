@@ -10,20 +10,19 @@ from std.actor.http.server import Request, Response
 from std.bytes import Bytes
 from std.sync import CancellationToken
 
-type Error = AllocError | std.bytes.BytesError | std.actor.http.server.ServerError
+type Error = AllocError | std.bytes.BytesError | std.actor.http.server.ServerError | std.http.HttpError
 
 pub class Bench:
     pub small: Bytes
-    pub large: Bytes
 
     pub def handle(self: &mut Bench, request: Request, response: &mut Response) -> Result[(), Error]:
         match request.target.path:
             case "/":
                 response.send(200, "text/plain", &self.small)?
             case "/16k":
-                if self.large.len() == 0:
-                    self.large.resize(16384, 120u8)?
-                response.send(200, "application/octet-stream", &self.large)?
+                mut head = std.http.response(200, "OK")?
+                head.add("Content-Type", "application/octet-stream")?
+                _body = response.respond_buffer(head, 16384, fill=120u8)?
             case "/echo":
                 response.send(200, "application/octet-stream", &request.body)?
             case "/stop":
@@ -37,8 +36,7 @@ pub class Bench:
         Ok(())
 
 def make() -> Result[Bench, Error]:
-    # Idle/small-response measurements do not allocate the unused large body.
-    Ok(Bench(std.bytes.from_text("hello, world\n")?, std.bytes.empty()?))
+    Ok(Bench(std.bytes.from_text("hello, world\n")?))
 
 def setting(name: &str, fallback: i64) -> Result[i64, IoError | ParseError]:
     match std.env.get(name)?:

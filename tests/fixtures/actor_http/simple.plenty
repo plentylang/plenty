@@ -12,6 +12,19 @@ pub class App:
             mut head = std.http.response(200, "OK")?
             head.add("Connection", "close")?
             response.respond(head, b"bye")?
+        elif path == "/direct":
+            body = response.respond_buffer(std.http.response(200, "OK")?, 3000)?
+            if len(body) > 0:
+                body[0] = 65u8
+                body[2999] = 90u8
+        elif path == "/retry-direct":
+            mut head = std.http.response(200, "OK")?
+            head.add("Connection", "close")?
+            match response.respond_buffer(head, 4020):
+                case Err(ServerError.Http(HttpError.BodyTooLarge)):
+                    response.send_text(200, "retried")?
+                case _:
+                    return Err(HttpError.Broken)
         elif path == "/invalid204":
             mut head = std.http.response(204, "No Content")?
             head.add("Content-Length", "0")?

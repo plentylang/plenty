@@ -777,6 +777,34 @@ fn actor_http_handlers_can_drive_nonblocking_outbound_connections() {
 }
 
 #[test]
+fn actor_http_direct_body_survives_short_writes_head_and_reuse() {
+    let server = Server::start(SIMPLE, &[]);
+    let mut client = server.connect();
+    client
+        .get_mut()
+        .write_all(
+            concat!(
+                "HEAD /direct HTTP/1.1\r\nHost: x\r\n\r\n",
+                "GET /retry-direct HTTP/1.1\r\nHost: x\r\n\r\n",
+                "GET /direct HTTP/1.1\r\nHost: x\r\n\r\n",
+                "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let head = response(&mut client, true);
+    assert_eq!(head.header("content-length"), Some("3000"));
+    assert_eq!(response(&mut client, false).body, b"retried");
+    let mut expected = vec![0; 3000];
+    expected[0] = b'A';
+    expected[2999] = b'Z';
+    assert_eq!(response(&mut client, false).body, expected);
+    assert_eq!(response(&mut client, false).body, b"home");
+    drop(client);
+    assert_eq!(counter(&server.finish(), "trapped"), 0);
+}
+
+#[test]
 fn actor_http_whole_response_limits_are_atomic_and_bodyless_statuses_have_no_length() {
     let server = Server::start(SIMPLE, &[]);
     for (path, status) in [("/empty204", 204), ("/empty304", 304)] {
