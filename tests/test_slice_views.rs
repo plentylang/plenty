@@ -1194,6 +1194,9 @@ class Bag:
     def ints_mut(self: &mut Bag) -> &mut list[i64]:
         &mut self.ints
 
+    def maybe(self: &Bag) -> Result[&list[f64], AllocError]:
+        Ok(&self.values)
+
 def make() -> Result[Bag, AllocError]:
     Ok(Bag([5.0, 6.0]?, [1]?))
 
@@ -1218,9 +1221,11 @@ def main() -> Result[(), AllocError | IoError]:
     rng.shuffle(ints(&mut bag))
     rng.shuffle(bag.ints_mut())
     print(len(bag.ints), width(bag.vals()), simd.load_f64x2(make()?.vals(), 0))?
+    print(simd.load_f64x2(bag.maybe()?, 1), width(&bag.maybe()?[1:]))?
     Ok(())
 "#,
-        "3\nTrue [2.0, 3.0, 3.0]\n2 3 Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(5.0, 6.0))\n",
+        "3\nTrue [2.0, 3.0, 3.0]\n2 3 Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(5.0, 6.0))\n\
+         Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(3.0, 3.0)) 2\n",
     );
 }
 
@@ -1231,7 +1236,7 @@ def main() -> Result[(), AllocError | IoError]:
 )]
 #[case(
     "shuffle(pick(&bag))",
-    "this parameter takes a slice view: pass `&mut xs` for a whole list"
+    "the call returns a shared reference `&list[f64]`; call one returning `&mut`"
 )]
 fn reference_call_results_keep_their_permissions(#[case] call: &str, #[case] expected: &str) {
     let source = format!(

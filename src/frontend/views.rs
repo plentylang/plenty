@@ -505,7 +505,17 @@ impl Lower<'_> {
         let ty = self
             .expr(owner, ops)?
             .ok_or_else(|| owner.at.error("expected a value, got ()"))?;
-        let view_loan = if matches!(ty, Ty::View(..)) {
+        // A reference result the type hints missed, such as `bag.maybe()?`,
+        // keeps its loan as a reference binding, like a view result.
+        let reference = match &ty {
+            Ty::Ref(owner, _) => {
+                let owner = classes::unbox(Ty::clone(owner));
+                matches!(owner, Ty::List(_) | Ty::ByteStr)
+                    || byte_buffers::byte_buffer(&owner).is_some()
+            }
+            _ => false,
+        };
+        let view_loan = if reference || matches!(ty, Ty::View(..)) {
             Some(self.reference_origin(owner, ops)?)
         } else {
             None
@@ -547,6 +557,8 @@ impl Lower<'_> {
                 at: inner.at.clone(),
                 kind: Expression::Slice(Box::new(name), bounds.clone()),
             },
+            // `owner_view` converts a bare reference binding to its whole view.
+            None if reference => return Ok(Some(name)),
             None => name,
         };
         Ok(Some(Expr {
@@ -614,11 +626,18 @@ impl Lower<'_> {
         else {
             return Ok(None);
         };
+        let owner_ref = owner.clone();
         let owner = classes::unbox(Ty::clone(&owner));
         let viewable = matches!(owner, Ty::List(_) | Ty::ByteStr)
             || byte_buffers::byte_buffer(&owner).is_some();
-        if !viewable || (mutable && !exclusive) {
+        if !viewable {
             return Ok(None);
+        }
+        if mutable && !exclusive {
+            return Err(arg.at.error(format!(
+                "this parameter takes an exclusive slice view, but the call returns a shared reference `{}`; call one returning `&mut`",
+                Ty::Ref(owner_ref, false)
+            )));
         }
         let ty = self
             .expr(arg, ops)?
