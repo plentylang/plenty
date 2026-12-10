@@ -675,3 +675,37 @@ def main() -> Result[(), IoError]:
         );
     }
 }
+
+#[test]
+#[cfg(feature = "runtime-checks")]
+fn demand_sized_output_preserves_the_cap_and_retries_after_allocation_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("main.plenty");
+    let executable = dir.path().join("program");
+    std::fs::write(
+        &input,
+        include_str!("fixtures/actor/net_output_growth.plenty"),
+    )
+    .unwrap();
+    let options = plenty::CompileOptions {
+        test_hooks: true,
+        ..Default::default()
+    };
+    plenty::compile_file_to_executable_with_options(&input, &executable, None, &options).unwrap();
+    let output =
+        support::output_within(&mut Command::new(executable), b"", Duration::from_secs(10));
+    let stdout = String::from_utf8(support::assert_success(output).stdout).unwrap();
+    let rows: Vec<_> = stdout
+        .lines()
+        .filter(|s| !s.starts_with("__test_"))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "initial 64 8192",
+            "first growth 5000",
+            "refused True 5000 0 73",
+            "retry 8192 8192 8192 8192 73"
+        ]
+    );
+}

@@ -299,7 +299,7 @@ pub class Response:
         network(self._send_text(status, text))
 
 pub def config() -> Config:
-    Config(256, 4194304, 4096, 4096, 65536, std.http.limits(), seconds(5u32), seconds(10u32), seconds(30u32), seconds(10u32), seconds(60u32), seconds(10u32), seconds(5u32), 1000)
+    Config(256, 4194304, 4096, 16448, 65536, std.http.limits(), seconds(5u32), seconds(10u32), seconds(30u32), seconds(10u32), seconds(60u32), seconds(10u32), seconds(5u32), 1000)
 
 # A size `run` has already checked against its minimum, which is above 1.
 def configured(size: i64) -> Result[Positive[i64], ServerError]:
@@ -907,7 +907,7 @@ pub class Node[F, H]:
                         return Ok(())
                 drop(socket.set_no_delay(True))
                 limits = std.actor.net.Limits(configured(client.config.input_buffer)?, configured(client.config.output_buffer)?, seconds(0u32), nanoseconds(client.config.write_timeout.as_nanoseconds()))
-                net = network(std.actor.net.connection(socket, &limits))?
+                net = network(std.actor.net.connection_with_initial_output(socket, &limits, 4096))?
                 mut wire = match replace(client.session, Nothing):
                     case Some(session):
                         Wire.Secure(network(std.actor.tls.over(net, session, configured(client.config.input_buffer)?))?)

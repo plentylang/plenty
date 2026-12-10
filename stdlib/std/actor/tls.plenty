@@ -1,7 +1,7 @@
 # TLS for std.actor: a std.tls session over a std.actor.net connection.
 # Ciphertext stays in the connection's buffers; decrypted input waits in a
 # bounded plaintext buffer that the handler reads in place. Nothing waits,
-# and handling mail allocates nothing beyond what rustls holds per session.
+# and application writes can grow a demand-sized transport within its limit.
 # See book/src/design/stdlib/actor-tls.md.
 import std.bytes
 from std.actor import Context, Mail, TimerError
@@ -137,7 +137,10 @@ pub class TlsConnection:
             # Session.write accepts at most the offered source extent.
             unchecked:
                 at += taken
-            self.send(context)?
+            # Session.write accepts at most one 16 KiB record.
+            chunk = unchecked:
+                taken + record_overhead
+            self.send(context, chunk)?
         if at < stop:
             self._refused = True
         Ok(at)
@@ -175,7 +178,10 @@ pub class TlsConnection:
             # The total moved is bounded by the original validated count.
             unchecked:
                 moved += taken
-            self.send(context)?
+            # Session.write accepts at most one 16 KiB record.
+            chunk = unchecked:
+                taken + record_overhead
+            self.send(context, chunk)?
         if self._input_start < stop:
             self._refused = True
         if self._input_start == self._input_stop:
@@ -291,12 +297,28 @@ pub class TlsConnection:
 
     # Moves the session's ciphertext into the connection's output, then ends
     # the TCP write side if close_notify has gone out.
-    def send[M, E](self: &mut TlsConnection, context: &mut Context[M, E]) -> Result[(), TlsError | TimerError]:
+    def send[M, E](self: &mut TlsConnection, context: &mut Context[M, E], chunk: i64 = 0) -> Result[(), TlsError | TimerError]:
         if self._net.closed():
             return Ok(())
+        mut request = chunk
         while self._session.wants_write():
-            # `space()` is never negative, so the conversion cannot fail.
-            room = net_only(self._net.reserve(NonNegative.try_from(self._net.space()).unwrap()))?
+            # Control flights drain through the existing allocation. Application
+            # writes know their record size and may request more backing storage.
+            mut wanted = request
+            if wanted == 0:
+                unchecked:
+                    # Pending ciphertext occupies part of the allocated output.
+                    wanted = self._net.output().len() - self._net.pending()
+            room = match self._net.reserve(NonNegative.try_from(wanted).unwrap()):
+                case Ok(count):
+                    count
+                case Err(NetError.Stream(StreamError.Allocation(_))):
+                    # Plaintext is already encrypted. Drain it through existing
+                    # storage, including across writable events under pressure.
+                    request = 0
+                    continue
+                case Err(error):
+                    return Err(TlsError.Net(error))
             if room == 0:
                 break
             stop = self._net.output_stop()
@@ -349,13 +371,6 @@ def shift(buffer: &mut Bytes, start: i64, stop: i64) -> ():
 
 def invalid() -> NetError:
     NetError.Stream(StreamError.Io(IoError.InvalidInput))
-
-def net_only[T](result: Result[T, NetError]) -> Result[T, TlsError]:
-    match result:
-        case Ok(value):
-            Ok(value)
-        case Err(error):
-            Err(TlsError.Net(error))
 
 def lifted[T](result: Result[T, NetError | TimerError]) -> Result[T, TlsError | TimerError]:
     match result:
