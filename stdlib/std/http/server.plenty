@@ -730,10 +730,17 @@ pub class Conn[T]:
 
     pub def write(self: &mut Conn[T], source: &[u8]) -> Result[i64, StreamError]:
         count = len(source)
-        # Buffered output never exceeds the fixed output limit.
+        # Between writes the buffer holds at most the ordinary output limit.
         room = unchecked:
             self._out_limit - self._out.len()
         if count > room:
+            # Combine a buffered head with a body of up to one TLS fragment.
+            # On allocation failure the existing two-write path still works.
+            buffered = self._out.len()
+            if buffered > 0 and buffered <= 256 and self._out_limit <= count and count <= 16384:
+                if self._out.extend(source).is_ok():
+                    self.flush()?
+                    return Ok(count)
             self.flush()?
             if count >= self._out_limit:
                 match send_some(&mut self._stream, source, self._write_span, self._write_until, &self._cancel):

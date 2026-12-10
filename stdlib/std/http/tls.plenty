@@ -24,7 +24,10 @@ pub class TlsTransport:
         transported(self.stream.read_before(buffer, start, stop, deadline, cancel))
 
     pub def write_before(self: &mut TlsTransport, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, NetError]:
-        transported(self.stream.write_before(source, deadline, cancel))
+        if len(source) <= 16384 or len(source) > 16640:
+            return transported(self.stream.write_before(source, deadline, cancel))
+        transported(self.stream.write_all_before(source, deadline, cancel))?
+        Ok(len(source))
 
     pub def shutdown(self: &mut TlsTransport, direction: Shutdown) -> Result[(), NetError]:
         transported(self.stream.shutdown(direction))

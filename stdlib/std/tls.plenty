@@ -84,7 +84,7 @@ const wants_read: i64 = 4
 const buffer_size: i64 = 16384
 # Leave room for record framing and authentication when encrypting a full
 # plaintext fragment. Multiple records still drain across successive writes.
-const ciphertext_capacity: i64 = buffer_size + 256
+const ciphertext_capacity: i64 = buffer_size + 512
 
 def failure(code: i64) -> TlsError:
     match code:
@@ -699,7 +699,16 @@ pub class TlsStream:
     pub def write_all_before(self: &mut TlsStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         mut at = 0
         while at < len(source):
-            count = self.write_before(&source[at:], deadline, cancel)?
+            if self._closed:
+                return Err(TlsError.Closed)
+            # Queue one full fragment and a small tail before draining TCP.
+            # Ordinary partial writes keep their single-fragment contract.
+            remaining = &source[at:]
+            count = if len(remaining) <= buffer_size + 256:
+                counted(__tls_write(&self._session, remaining))?
+            else:
+                counted(encrypted(&self._session, remaining))?
+            self.flush_before(deadline, cancel)?
             # Encryption consumes at most the remaining source slice.
             unchecked:
                 at += count

@@ -42,6 +42,12 @@ Absolute rates from these two runs should be compared only within each run.
 The ordinary server remains below 80% of Axum on every route.
 [Individual trials and binary hashes](../../assets/https-axum-single.json)
 
+A four-round follow-up on the same 16 KiB workload measured 20,065
+requests/s for the ordinary server before combining writes, 21,680
+afterwards and 80,743 for Axum. All 57,600 timed responses per binary
+passed body verification. The ordinary server reached 27% of Axum.
+[Individual follow-up trials](../../assets/https-axum-combined.json)
+
 ## Equal-core parallel HTTPS on x86-64
 
 On 2026-12-10, the ordinary and parallel whole-request actor servers used

@@ -1003,6 +1003,8 @@ The [single-core Axum comparison](../design/stdlib/actor-http-tls-comparison.md#
 records ordinary and actor reference throughput. Immediate TCP transfers, a larger TLS
 ciphertext output buffer and fixed-width date formatting raised ordinary 16 KiB
 throughput from 16,602 to 20,384 requests/s in the paired run (issue #1080).
+A follow-up combines short buffered heads with 4–16 KiB body writes and flushes
+the TLS records together. The comparison records before and after results.
 
 
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.

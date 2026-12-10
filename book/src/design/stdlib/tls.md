@@ -391,7 +391,7 @@ The `__tls_*` intrinsics behind the session are
 
 | Item | Memory |
 |---|---|
-| `TlsStream` | A 16 KiB input buffer and a 16 KiB + 256 byte output buffer for ciphertext, plus rustls's session state and its buffer for the incoming record (up to about 17 KiB) |
+| `TlsStream` | A 16 KiB input buffer and a 16 KiB + 512 byte output buffer for ciphertext, plus rustls's session state and its buffer for the incoming record (up to about 17 KiB) |
 | `Session` | rustls's session state and its record buffers; see [`std.actor.tls`](actor-tls.md#memory) for measurements |
 | Configuration | Owned certificate/key/trust/policy recipe plus parsed configuration; shared by sessions outside actors |
 | `TrustRoots` | The parsed anchors; a full system bundle holds about 120 |
