@@ -997,6 +997,8 @@ The [equal-core HTTPS comparison](../design/stdlib/actor-http-tls-comparison.md#
 
 Actor HTTP connections start with up to 4 KiB of TCP output and can grow to the configured ceiling. The default fits a full 16 KiB TLS application record. The [x86-64 measurements](../design/stdlib/actor-http-tls-comparison.md#demand-sized-actor-output) compare throughput, CPU and idle memory with the fixed-buffer actor server (issue #1078).
 
+Actor HTTP handlers can [produce a fixed-length body directly in the response queue](../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue). The same queue owns the bytes through partial plain and TLS writes (issue #1079).
+
 
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 

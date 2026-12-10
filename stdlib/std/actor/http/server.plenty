@@ -169,8 +169,9 @@ pub class Response:
         # Use HTTP/1.1 persistence here to test the application's close token;
         # request persistence and the emitted version are handled separately.
         owned.minor = 1
+        mut keep = self._keep
         if not std.http.response_keeps_alive(&owned, &Framing.Length(0)):
-            self._keep = False
+            keep = False
         mut state = 1
         mut length = 0
         match std.http.response_framing(&owned, "GET")?:
@@ -184,11 +185,11 @@ pub class Response:
                     owned.add("Transfer-Encoding", "chunked")?
                 else:
                     state = 3
-                    self._keep = False
+                    keep = False
         owned.minor = self._minor
         if not self._body_done or self._stopping:
-            self._keep = False
-        if not self._keep:
+            keep = False
+        if not keep:
             owned.add("Connection", "close")?
         elif self._minor == 0:
             owned.add("Connection", "keep-alive")?
@@ -202,7 +203,14 @@ pub class Response:
             if reserve > room - encoded.len():
                 return Err(HttpError.BodyTooLarge)
         self.compact()?
+        # A copied actor state can have less spare capacity. Reserve both
+        # parts before publishing the head so a failed allocation is retryable.
+        if reserve > 0:
+            needed = unchecked:
+                encoded.len() + reserve
+            self._output.reserve(needed)?
         self._output.extend(&encoded)?
+        self._keep = keep
         self._state = state
         self._remaining = length
         Ok(())
@@ -247,18 +255,21 @@ pub class Response:
         self._state = 4
         Ok(())
 
-    def _respond(self: &mut Response, head: ResponseHead, body: &[u8]) -> Result[(), HttpError | BytesError | AllocError]:
+    def begin_fixed(self: &mut Response, head: ResponseHead, size: i64) -> Result[(), HttpError | BytesError | AllocError]:
         mut owned = head
         if std.http.find(&owned.headers, "content-length").is_some() or std.http.find(&owned.headers, "transfer-encoding").is_some():
             return Err(HttpError.ConflictingFraming)
-        size = len(body)
         if (owned.status == 204 or owned.status == 304) and size != 0:
             return Err(HttpError.LengthMismatch)
         if size > self.space() and not self._head:
             return Err(HttpError.BodyTooLarge)
         if owned.status != 204 and owned.status != 304:
             owned.add("Content-Length", str.from(size)?)?
-        self.begin_response(owned, 0 if self._head else size)?
+        self.begin_response(owned, 0 if self._head else size)
+
+    def _respond(self: &mut Response, head: ResponseHead, body: &[u8]) -> Result[(), HttpError | BytesError | AllocError]:
+        size = len(body)
+        self.begin_fixed(head, size)?
         if self._write(body)? != size:
             return Err(HttpError.BodyTooLarge)
         self._finish()?
@@ -291,6 +302,18 @@ pub class Response:
 
     pub def respond(self: &mut Response, head: ResponseHead, body: &[u8]) -> Result[(), ServerError]:
         network(self._respond(head, body))
+
+    pub def respond_buffer(self: &mut Response, head: ResponseHead, size: NonNegative[i64], fill: u8 = 0u8) -> Result[&mut [u8], ServerError]:
+        network(self.begin_fixed(head, size.get()))?
+        start = self._output.len()
+        # begin_fixed compacted the queue and checked head + wire body against
+        # its preallocated capacity. HEAD advertises size but emits no body.
+        stop = unchecked:
+            start + (0 if self._head else size.get())
+        self._output.resize(stop, fill).map_error(ServerError.Allocation)?
+        self._remaining = 0
+        self._state = 4
+        Ok(&mut self._output[start:stop])
 
     pub def send(self: &mut Response, status: i64, content_type: &str, body: &[u8]) -> Result[(), ServerError]:
         network(self._send(status, content_type, body))

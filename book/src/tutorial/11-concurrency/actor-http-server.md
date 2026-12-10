@@ -97,7 +97,9 @@ server, set `config.checkpoint_budget` on its configuration before calling
 work. See the [actor scheduling contract](../../design/stdlib/actor.md#actors-and-stages).
 
 The complete request body is bounded by protocol limits and the actor heap.
-A whole response must fit the configured output queue. Use the
+A whole response must fit the configured output queue. When generating a binary
+body of known length, [write directly into the response queue](../../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue)
+to avoid a temporary body buffer. Use the
 [event interface](../../design/stdlib/actor-http-streaming.md) for larger
 streams or multi-step nonblocking work: retain progress, handle short writes,
 and resume when output becomes writable. The `serve_events_parallel` and

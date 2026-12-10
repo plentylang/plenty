@@ -122,6 +122,30 @@ stock and new actor executables as the two positional arguments to
 comparison, pass ordinary and stock positionally and the new actor as
 `--buffer-probe`.
 
+### Generating a 16 KiB response directly
+
+For a fixed body, an actor handler can now fill the HTTP queue through
+[`respond_buffer`](actor-http-server.md#produce-a-fixed-length-body-in-the-queue).
+The borrowed actor fixture kept 16 KiB of repeated bytes per active handler
+and copied them on each reply. The direct fixture asks the queue to initialize
+the same body with `fill=120u8`. All three servers returned identical bytes.
+
+| Server | One worker, requests/s | Four workers, requests/s |
+|---|---:|---:|
+| Ordinary HTTPS | 16,077 | 60,205 |
+| Actor, cached borrowed body | 15,027 | 47,025 |
+| Actor, directly filled body | 15,256 | 47,535 |
+
+Each cell is the median of four x86-64 trials with 16 warm TLS connections and
+14,400 verified responses per trial. Server and client CPU placements swapped
+between rounds. All three fixtures used the same compiler and TLS settings.
+Direct production removed the source buffer and its copy. Median throughput
+rose 1.5% and 1.1%, within the variation between trials. Median peak process
+RSS fell by 178 and 346 KiB. These results cover a repeated-byte body. A
+serializer that overwrites each byte also pays for the initial fill.
+The [individual trials and executable hashes](../../assets/actor-https-direct-body.json)
+include CPU time, RSS, latency and shutdown counts.
+
 ### Reproduce the x86-64 matrix
 
 Use a release build of Plenty and eight distinct physical cores. The driver

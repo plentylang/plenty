@@ -77,6 +77,25 @@ reserve. Larger bodies use the [streaming interface](actor-http-streaming.md).
 Returning without a response produces `500`; an unfinished response is
 finished before the callback completes, which can fail on a length mismatch.
 
+### Produce a fixed-length body in the queue
+
+Use `response.respond_buffer(head, size, fill=0u8)?` when the handler knows
+the final length and can generate bytes in place. It takes a `ResponseHead`
+and a `NonNegative[i64]` length and returns `Result[&mut [u8], ServerError]`.
+The writable view covers only the body. Every byte initially contains `fill`.
+The response is complete as soon as the call succeeds. Fill the view during
+the callback. The connection owns the bytes and resumes short TCP or TLS
+writes from its saved offset after the callback returns.
+
+On HEAD the returned view is empty even for a nonzero advertised length.
+Iterate over the returned length, or check it before indexing. A 204 or
+304 response requires size zero and omits Content-Length. As with `respond`,
+the server supplies framing and rejects application Content-Length or
+Transfer-Encoding. The encoded head, transmitted body and framing reserve
+must fit the available queue. On a head, size or allocation error the caller
+can handle the error and send a different response if none was started.
+For an already borrowed payload, `send` and `respond` still accept a slice.
+
 ## Configuration and bounds
 
 | Field | Default | Meaning |
