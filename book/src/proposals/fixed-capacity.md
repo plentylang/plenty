@@ -432,7 +432,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `StaticDict` and `StaticBytes`, reusing the fixed collections'
    implementations over the inline store.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
-   showing one generic function used with all three kinds.
+   showing one generic function used with all three kinds. The design must
+   resolve that `FixedList.append` fails with `CapacityError[T]` and
+   `FixedList.reserve` with `CapacityError[()] | AllocError`, so one associated
+   `Error` cannot cover both today.
 6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
    the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
 

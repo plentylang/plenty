@@ -216,6 +216,16 @@ def main() -> Result[(), AllocError | IoError]:
 "#,
         "a FixedList is copied only on its own, as `copy(xs)?`",
     );
+    check_error(
+        r#"from std.alloc import FixedList
+
+def main() -> Result[(), AllocError | IoError]:
+    xs = FixedList[i64].with_capacity(2)?
+    zs = xs[1:]
+    Ok(())
+"#,
+        "take a view, `&xs[a:b]`, or copy the whole value with `copy(xs)?`",
+    );
 }
 
 #[test]

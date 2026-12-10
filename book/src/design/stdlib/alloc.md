@@ -205,7 +205,10 @@ True False
 A failed `append` leaves earlier successful ones in place, as `[1, 2, 3]`
 shows. `FixedList.pop` takes an optional index, so a protocol requirement
 `pop(self) -> Option[Item]` does not match it; protocol conformance requires
-the same parameters.
+the same parameters. `reserve` does not fit one such protocol either:
+`FixedList.append` fails with `CapacityError[T]` but `FixedList.reserve` with
+`CapacityError[()] | AllocError`, so a single associated `Error` cannot cover
+both methods.
 
 ### Consume dictionary values
 
