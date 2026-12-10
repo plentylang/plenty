@@ -332,6 +332,127 @@ True point 2 with a heap-allocated name
     );
 }
 
+/// A sort key receives a reference to each row. A value with inline storage,
+/// such as a static list inside an option, result or enum, keeps that storage
+/// after its slot, so the reference must name the row rather than a copy of
+/// its value word.
+#[test]
+fn sort_keys_see_the_inline_storage_of_each_row() {
+    native(
+        r#"from std.alloc import StaticList
+import std.alloc
+from std.fmt import Formatter
+
+class Point:
+    x: i64
+    name: str
+
+enum Held:
+    Empty
+    Pair(i64, StaticList[Point, 2])
+
+    pub def display[W](self, out: &mut Formatter[W]) -> Result[(), FormatError]:
+        match self:
+            case Held.Pair(_, s):
+                out.format(f"pair {s[0].name}")
+            case Held.Empty:
+                out.format(f"empty")
+
+def one(i: i64) -> Result[StaticList[Point, 2], AllocError]:
+    mut s = StaticList[Point, 2]()
+    s.append(Point(i, f"point {i} with a heap-allocated name"?)).unwrap()
+    Ok(s)
+
+def oid(o: &Option[StaticList[Point, 2]]) -> i64:
+    match o:
+        case Some(s):
+            s[0].x
+        case Nothing:
+            -1
+
+def nid(o: &Option[Option[StaticList[Point, 2]]]) -> i64:
+    match o:
+        case Some(Some(s)):
+            s[0].x
+        case _:
+            -1
+
+def rid(r: &Result[StaticList[Point, 2], str]) -> i64:
+    match r:
+        case Ok(s):
+            s[0].x
+        case Err(_):
+            -1
+
+def hid(h: &Held) -> i64:
+    match h:
+        case Held.Pair(_, s):
+            s[0].x
+        case Held.Empty:
+            -1
+
+def keys(os: &[Option[StaticList[Point, 2]]]) -> Result[(), IoError]:
+    print(oid(&os[0]), oid(&os[1]), oid(&os[2]), oid(&os[3]))?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError | FormatError]:
+    mut os: list[Option[StaticList[Point, 2]]] = []?
+    for i in [2, -1, 0, 1]?:
+        if i < 0:
+            os.append(Nothing)?
+        else:
+            os.append(Some(one(i)?))?
+    os.sort_by_key(oid)
+    keys(&os)?
+    os.sort_stable_by_key(oid, descending=True)?
+    keys(&os)?
+    mut view = &mut os[1:]
+    view.sort_by_key(oid)
+    keys(&os)?
+    mut whole = &mut os[:]
+    whole.sort_stable_by_key(oid)?
+    keys(&os)?
+    workspace = std.alloc.system()
+    workspace.sort_stable_by_key(&mut os, oid, descending=True)?
+    keys(&os)?
+    print(os[0])?
+
+    mut ns: list[Option[Option[StaticList[Point, 2]]]] = []?
+    for i in [2, 0, 1]?:
+        ns.append(Some(Some(one(i)?)))?
+    ns.append(Some(Nothing))?
+    ns.sort_by_key(nid)
+    print(nid(&ns[0]), nid(&ns[1]), nid(&ns[3]))?
+
+    mut rs: list[Result[StaticList[Point, 2], str]] = []?
+    for i in [2, 0, 1]?:
+        rs.append(Ok(one(i)?))?
+    rs.append(Err("none"))?
+    rs.sort_stable_by_key(rid)?
+    print(rid(&rs[0]), rid(&rs[1]), rid(&rs[3]))?
+
+    mut hs: list[Held] = []?
+    hs.append(Held.Pair(3, one(3)?))?
+    hs.append(Held.Empty)?
+    hs.append(Held.Pair(1, one(1)?))?
+    hs.sort_by_key(hid)
+    print(hs)?
+    print(f"{hs[2]}"?)?
+    Ok(())
+"#,
+        r#"-1 0 1 2
+2 1 0 -1
+2 -1 0 1
+-1 0 1 2
+2 1 0 -1
+Option[std.alloc.StaticList[Point, 2]].Some([Point(x=2, name="point 2 with a heap-allocated name")])
+-1 0 2
+-1 0 2
+[Held.Empty, Held.Pair(1, [Point(x=1, name="point 1 with a heap-allocated name")]), Held.Pair(3, [Point(x=3, name="point 3 with a heap-allocated name")])]
+pair point 3 with a heap-allocated name"#,
+    );
+}
+
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn construction_filling_moving_and_dropping_never_allocate() {

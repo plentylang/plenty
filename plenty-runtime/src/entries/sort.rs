@@ -6,6 +6,36 @@ use super::*;
 /// Live dense rows of one element type, held exclusively: a whole list's rows
 /// or a slice view's. Inline payload addresses are relative to each row, so a
 /// view sorts exactly as the list owning its rows would.
+/// One row as a comparison sees it: its value word and, for a full-width row,
+/// the row itself. A reference to a value with inline storage addresses a slot
+/// followed by that storage, which only the row provides: a copy of the value
+/// word would leave the storage behind.
+pub(crate) struct Row {
+    pub value: u128,
+    address: *const u128,
+}
+
+impl Row {
+    /// # Safety
+    /// `row` addresses a live row of `key`'s dense list layout.
+    unsafe fn at(row: *const u8, key: &Type, packed: bool) -> Self {
+        Self {
+            value: unsafe { read_row(row, key, None, packed) }.key,
+            address: if packed { std::ptr::null() } else { row.cast() },
+        }
+    }
+
+    /// The slot a Plenty reference to this row's value names. A packed
+    /// scalar has no inline storage, so its canonical value word serves.
+    pub fn reference(&self) -> *const u128 {
+        if self.address.is_null() {
+            &self.value
+        } else {
+            self.address
+        }
+    }
+}
+
 pub(crate) struct Rows<'a> {
     data: &'a mut [u8],
     stride: usize,
@@ -47,16 +77,14 @@ impl<'a> Rows<'a> {
     fn len(&self) -> usize {
         self.data.len() / self.stride
     }
-    fn key_at(&self, index: usize) -> u128 {
+    fn key_at(&self, index: usize) -> Row {
         // SAFETY: callers only name rows below `len`, which are live.
         unsafe {
-            read_row(
+            Row::at(
                 self.data.as_ptr().add(index * self.stride),
                 self.key,
-                None,
                 self.packed,
             )
-            .key
         }
     }
     fn exchange(&mut self, i: usize, j: usize, relocation: Relocation) {
@@ -83,7 +111,7 @@ impl<'a> Rows<'a> {
 
     /// Sort in place without allocating. Rows that compare equal may change
     /// relative order, so `compare` must not equate distinguishable rows.
-    pub fn sort_unstable_by(&mut self, compare: impl FnMut(u128, u128) -> Ordering) {
+    pub fn sort_unstable_by(&mut self, mut compare: impl FnMut(u128, u128) -> Ordering) {
         fn sort<const N: usize>(
             data: &mut [u8],
             key: &Type,
@@ -118,20 +146,20 @@ impl<'a> Rows<'a> {
             16 => return sort::<16>(self.data, key, packed, compare),
             _ => {}
         }
-        self.sort_unstable_rows_by(compare);
+        self.sort_unstable_rows_by(|a, b| compare(a.value, b.value));
     }
 
     /// Sort rows of any layout with this module's introsort. Unlike Rust's
     /// slice sort, it never panics on an inconsistent `compare`, which makes it
     /// suitable for user-defined keys; every row remains exactly once.
-    pub fn sort_unstable_rows_by(&mut self, mut compare: impl FnMut(u128, u128) -> Ordering) {
+    pub fn sort_unstable_rows_by(&mut self, mut compare: impl FnMut(&Row, &Row) -> Ordering) {
         let len = self.len();
         // Partitioning an already ordered run needlessly destroys its locality.
         // Stop this probe at the first change of direction on mixed input.
         let relocation = Relocation::of(self.key);
         let mut direction = Ordering::Equal;
         let monotonic = (1..len).all(|i| {
-            let next = compare(self.key_at(i - 1), self.key_at(i));
+            let next = compare(&self.key_at(i - 1), &self.key_at(i));
             if direction == Ordering::Equal {
                 direction = next;
             }
@@ -152,7 +180,7 @@ impl<'a> Rows<'a> {
         start: usize,
         len: usize,
         relocation: Relocation,
-        compare: &mut impl FnMut(u128, u128) -> Ordering,
+        compare: &mut impl FnMut(&Row, &Row) -> Ordering,
     ) {
         let mut sift = |rows: &mut Self, mut root: usize, end: usize| loop {
             let mut child = 2 * root + 1;
@@ -160,11 +188,11 @@ impl<'a> Rows<'a> {
                 break;
             }
             if child + 1 < end
-                && compare(rows.key_at(start + child), rows.key_at(start + child + 1)).is_lt()
+                && compare(&rows.key_at(start + child), &rows.key_at(start + child + 1)).is_lt()
             {
                 child += 1;
             }
-            if compare(rows.key_at(start + root), rows.key_at(start + child)).is_ge() {
+            if compare(&rows.key_at(start + root), &rows.key_at(start + child)).is_ge() {
                 break;
             }
             rows.exchange(start + root, start + child, relocation);
@@ -184,11 +212,11 @@ impl<'a> Rows<'a> {
         a: usize,
         b: usize,
         c: usize,
-        compare: &mut impl FnMut(u128, u128) -> Ordering,
+        compare: &mut impl FnMut(&Row, &Row) -> Ordering,
     ) -> usize {
         let mut indices = [a, b, c];
         for (a, b) in [(0, 1), (1, 2), (0, 1)] {
-            if compare(self.key_at(indices[a]), self.key_at(indices[b])).is_gt() {
+            if compare(&self.key_at(indices[a]), &self.key_at(indices[b])).is_gt() {
                 indices.swap(a, b);
             }
         }
@@ -201,7 +229,7 @@ impl<'a> Rows<'a> {
         mut end: usize,
         mut depth: u32,
         relocation: Relocation,
-        compare: &mut impl FnMut(u128, u128) -> Ordering,
+        compare: &mut impl FnMut(&Row, &Row) -> Ordering,
     ) {
         while end - start > 16 {
             if depth == 0 {
@@ -228,7 +256,7 @@ impl<'a> Rows<'a> {
             // The pivot stays in its row while partitioning. Never cache its
             // address across a swap: an inline value's address follows its row.
             while scan < greater {
-                match compare(self.key_at(scan), self.key_at(pivot)) {
+                match compare(&self.key_at(scan), &self.key_at(pivot)) {
                     Ordering::Less => {
                         self.exchange(scan, less, relocation);
                         less += 1;
@@ -255,7 +283,7 @@ impl<'a> Rows<'a> {
         }
         for i in start + usize::from(start < end)..end {
             let mut j = i;
-            while j > start && compare(self.key_at(j), self.key_at(j - 1)).is_lt() {
+            while j > start && compare(&self.key_at(j), &self.key_at(j - 1)).is_lt() {
                 self.exchange(j, j - 1, relocation);
                 j -= 1;
             }
@@ -276,7 +304,7 @@ impl Rows<'_> {
     /// scratch rows always return to the list before this returns.
     pub fn sort_stable_rows_by(
         &mut self,
-        compare: impl FnMut(u128, u128) -> Ordering,
+        compare: impl FnMut(&Row, &Row) -> Ordering,
     ) -> Result<(), memory::AllocError> {
         self.sort_stable_rows_in(None, compare)
     }
@@ -284,10 +312,10 @@ impl Rows<'_> {
     pub(crate) fn sort_stable_rows_in(
         &mut self,
         workspace: Option<&crate::allocator::Allocator>,
-        mut compare: impl FnMut(u128, u128) -> Ordering,
+        mut compare: impl FnMut(&Row, &Row) -> Ordering,
     ) -> Result<(), memory::AllocError> {
         let len = self.len();
-        if (1..len).all(|i| !compare(self.key_at(i - 1), self.key_at(i)).is_gt()) {
+        if (1..len).all(|i| !compare(&self.key_at(i - 1), &self.key_at(i)).is_gt()) {
             return Ok(());
         }
         let bytes = (len / 2)
@@ -320,13 +348,13 @@ impl Rows<'_> {
         end: usize,
         scratch: &mut [std::mem::MaybeUninit<u128>],
         relocation: Relocation,
-        compare: &mut impl FnMut(u128, u128) -> Ordering,
+        compare: &mut impl FnMut(&Row, &Row) -> Ordering,
     ) {
         if end - start <= STABLE_RUN {
             // Only a strictly smaller row moves left, so equal rows keep order.
             for i in start + 1..end {
                 let mut j = i;
-                while j > start && compare(self.key_at(j), self.key_at(j - 1)).is_lt() {
+                while j > start && compare(&self.key_at(j), &self.key_at(j - 1)).is_lt() {
                     self.exchange(j, j - 1, relocation);
                     j -= 1;
                 }
@@ -338,7 +366,7 @@ impl Rows<'_> {
         self.merge_sort_rows(middle, end, scratch, relocation, compare);
         // Adjacent runs already in order need no merge: sorted input costs
         // one comparison per merge instead of a pass through scratch.
-        if compare(self.key_at(middle - 1), self.key_at(middle)).is_gt() {
+        if compare(&self.key_at(middle - 1), &self.key_at(middle)).is_gt() {
             self.merge_rows(start, middle, end, scratch, relocation, compare);
         }
     }
@@ -354,7 +382,7 @@ impl Rows<'_> {
         end: usize,
         scratch: &mut [std::mem::MaybeUninit<u128>],
         relocation: Relocation,
-        compare: &mut impl FnMut(u128, u128) -> Ordering,
+        compare: &mut impl FnMut(&Row, &Row) -> Ordering,
     ) {
         let stride = self.stride;
         let left = middle - start;
@@ -384,13 +412,13 @@ impl Rows<'_> {
             for i in 0..left {
                 relocation.repair(hole.saved.add(i * stride).cast(), ty);
             }
-            let key = |row: *const u8| read_row(row, ty, None, packed).key;
+            let key = |row: *const u8| Row::at(row, ty, packed);
             let mut j = middle;
             while hole.next < left && j < end {
                 let right = base.add(j * stride);
                 let held = hole.saved.add(hole.next * stride);
                 // Take from the right only when strictly smaller: stability.
-                let source = if compare(key(right), key(held)).is_lt() {
+                let source = if compare(&key(right), &key(held)).is_lt() {
                     j += 1;
                     right
                 } else {

@@ -394,15 +394,19 @@ fn wide_sort_preserves_rows_and_inline_addresses() {
                     }
                     let base = entries.data.as_ptr();
                     let capacity = entries.capacity();
-                    let mut compare = |a, b| {
+                    let compare = |a, b| {
                         number(Entry { key: a, value: 0 }, ty)
                             .cmp(&number(Entry { key: b, value: 0 }, ty))
                     };
                     if fallback {
                         let relocation = Relocation::of(entries.key);
-                        entries
-                            .dense_rows()
-                            .sort_rows(0, count, 0, relocation, &mut compare);
+                        entries.dense_rows().sort_rows(
+                            0,
+                            count,
+                            0,
+                            relocation,
+                            &mut |a: &sort::Row, b: &sort::Row| compare(a.value, b.value),
+                        );
                     } else {
                         entries.sort_unstable_by(compare);
                     }
@@ -506,9 +510,12 @@ fn benchmark_wide_sort() {
                 let time = std::time::Instant::now();
                 if algorithm == 0 {
                     let relocation = Relocation::of(entries.key);
-                    entries
-                        .dense_rows()
-                        .heap_sort_rows(0, 100_000, relocation, &mut compare);
+                    entries.dense_rows().heap_sort_rows(
+                        0,
+                        100_000,
+                        relocation,
+                        &mut |a: &sort::Row, b: &sort::Row| compare(a.value, b.value),
+                    );
                 } else {
                     entries.sort_unstable_by(&mut compare);
                 }
@@ -730,9 +737,9 @@ fn stable_sort_keeps_equal_rows_in_order_and_inline_addresses() {
                     let key = |a| number(Entry { key: a, value: 0 }, ty) / 10_000;
                     let mut comparisons = 0usize;
                     entries
-                        .sort_stable_rows_by(|a, b| {
+                        .sort_stable_rows_by(|a: &sort::Row, b: &sort::Row| {
                             comparisons += 1;
-                            let order = key(a).cmp(&key(b));
+                            let order = key(a.value).cmp(&key(b.value));
                             if descending { order.reverse() } else { order }
                         })
                         .unwrap();
@@ -764,9 +771,21 @@ fn stable_sort_keeps_equal_rows_in_order_and_inline_addresses() {
 fn stable_sort_reports_allocation_failure_before_moving_rows() {
     let mut entries = filled(&NESTED, 64);
     entries.reverse();
-    let compare = |a, b| {
-        number(Entry { key: a, value: 0 }, &NESTED)
-            .cmp(&number(Entry { key: b, value: 0 }, &NESTED))
+    let compare = |a: &sort::Row, b: &sort::Row| {
+        number(
+            Entry {
+                key: a.value,
+                value: 0,
+            },
+            &NESTED,
+        )
+        .cmp(&number(
+            Entry {
+                key: b.value,
+                value: 0,
+            },
+            &NESTED,
+        ))
     };
     #[cfg(feature = "allocation-checks")]
     {
@@ -811,9 +830,21 @@ fn selected_stable_sort_requests_only_disordered_workspace() {
     let workspace = Allocator::new(&Allocator::system(), Policy(counts.clone()))
         .unwrap_or_else(|_| panic!("bootstrap failed"));
     let mut entries = filled(&NESTED, 64);
-    let compare = |a, b| {
-        number(Entry { key: a, value: 0 }, &NESTED)
-            .cmp(&number(Entry { key: b, value: 0 }, &NESTED))
+    let compare = |a: &sort::Row, b: &sort::Row| {
+        number(
+            Entry {
+                key: a.value,
+                value: 0,
+            },
+            &NESTED,
+        )
+        .cmp(&number(
+            Entry {
+                key: b.value,
+                value: 0,
+            },
+            &NESTED,
+        ))
     };
     entries
         .dense_rows()
@@ -877,10 +908,22 @@ fn inconsistent_or_panicking_stable_comparison_keeps_every_row_and_address() {
     entries.reverse();
     let mut calls = 0;
     entries
-        .sort_stable_rows_by(|a, b| {
+        .sort_stable_rows_by(|a: &sort::Row, b: &sort::Row| {
             calls += 1;
-            number(Entry { key: a, value: 0 }, &NESTED)
-                .cmp(&number(Entry { key: b, value: 0 }, &NESTED))
+            number(
+                Entry {
+                    key: a.value,
+                    value: 0,
+                },
+                &NESTED,
+            )
+            .cmp(&number(
+                Entry {
+                    key: b.value,
+                    value: 0,
+                },
+                &NESTED,
+            ))
         })
         .unwrap();
     assert_eq!(calls, 258);
@@ -889,11 +932,23 @@ fn inconsistent_or_panicking_stable_comparison_keeps_every_row_and_address() {
         entries.reverse();
         let mut calls = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            entries.sort_stable_rows_by(|a, b| {
+            entries.sort_stable_rows_by(|a: &sort::Row, b: &sort::Row| {
                 calls += 1;
                 assert!(calls != panic_at, "injected comparator panic");
-                number(Entry { key: a, value: 0 }, &NESTED)
-                    .cmp(&number(Entry { key: b, value: 0 }, &NESTED))
+                number(
+                    Entry {
+                        key: a.value,
+                        value: 0,
+                    },
+                    &NESTED,
+                )
+                .cmp(&number(
+                    Entry {
+                        key: b.value,
+                        value: 0,
+                    },
+                    &NESTED,
+                ))
             })
         }));
         assert!(result.is_err());

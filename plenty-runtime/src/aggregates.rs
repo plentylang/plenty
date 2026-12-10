@@ -1,6 +1,6 @@
 //! Rust-owned metadata and buffers behind a small, layout-stable native prefix.
 use crate::collection_opcodes::*;
-use crate::entries::sort::Rows;
+use crate::entries::sort::{Row, Rows};
 use crate::entries::{Entries, Entry};
 use crate::generators::{Generator, plenty_generator_resume};
 use crate::memory::{self, AllocError, Header, plenty_release, plenty_retain};
@@ -3445,13 +3445,14 @@ fn key_order(
     compare: KeyOrder,
     environment: *const u128,
     descending: i64,
-) -> impl FnMut(u128, u128) -> Ordering {
+) -> impl FnMut(&Row, &Row) -> Ordering {
     move |a, b| {
         let order = {
             let _caller = crate::CallerScope::save();
             // SAFETY: the compiler passes the adapter matching the callback
-            // reference in `environment`; both slots hold live row values.
-            unsafe { compare(environment, &a, &b) }.cmp(&0)
+            // reference in `environment`; both slots are live rows, so a
+            // value's inline storage follows its slot as a reference needs.
+            unsafe { compare(environment, a.reference(), b.reference()) }.cmp(&0)
         };
         if descending != 0 {
             order.reverse()

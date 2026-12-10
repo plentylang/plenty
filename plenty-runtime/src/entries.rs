@@ -1032,13 +1032,16 @@ impl Entries {
         self.dense_rows().sort_unstable_by(compare);
     }
     /// Sort dense rows of any layout, as [`sort::Rows::sort_unstable_rows_by`].
-    pub fn sort_unstable_rows_by(&mut self, compare: impl FnMut(u128, u128) -> Ordering) {
+    pub fn sort_unstable_rows_by(
+        &mut self,
+        compare: impl FnMut(&sort::Row, &sort::Row) -> Ordering,
+    ) {
         self.dense_rows().sort_unstable_rows_by(compare);
     }
     /// Sort dense rows stably, as [`sort::Rows::sort_stable_rows_by`].
     pub fn sort_stable_rows_by(
         &mut self,
-        compare: impl FnMut(u128, u128) -> Ordering,
+        compare: impl FnMut(&sort::Row, &sort::Row) -> Ordering,
     ) -> Result<(), memory::AllocError> {
         self.dense_rows().sort_stable_rows_by(compare)
     }
