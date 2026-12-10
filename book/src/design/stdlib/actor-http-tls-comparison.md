@@ -1,9 +1,90 @@
 # Actor HTTP TLS comparison
 
-Current matched measurements for [`std.http.server`](http-server.md) and
+Matched measurements for [`std.http.server`](http-server.md) and
 [`std.actor.http.server`](actor-http-server.md). The
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
+
+## Equal-core parallel HTTPS on x86-64
+
+On 2026-12-10, the ordinary and parallel whole-request actor servers used
+the same optimized compiler at `2453e4da6`. Each served 16 persistent,
+certificate-verified TLS 1.3 connections on a Ryzen 7 7840HS. In each
+trial four client processes on four separate physical cores checked all
+14,400 response bodies. One request per connection warmed the TLS session
+and application before timing. The measured workload excludes startup,
+handshakes and shutdown. The actor server retained its default stage quantum.
+
+The paired entries give **ordinary / actor** medians over four runs.
+Throughput, server CPU per request and process peak RSS are from fixed work
+at full client speed. The final column is a separate trial at **6,000
+requests/s total**, with the same requests, route and connections. Its p99
+runs from the scheduled send time to the validated response, including
+client delay. The [individual trials](../../assets/actor-https-x86-parity.json)
+also report p99 measured from the actual send.
+
+| Route | Cores | Requests/s | Actor/ordinary | CPU µs/request | Peak RSS MiB | Paced p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small GET | 1 | 23,674 / 24,056 | 1.02× | 35.8 / 37.8 | 6.0 / 7.9 | 2.18 / 2.82 |
+| Small GET | 4 | 78,262 / 76,169 | 0.97× | 34.0 / 39.2 | 6.8 / 8.3 | 1.72 / 4.69 |
+| 1 KiB echo | 1 | 22,179 / 20,714 | 0.93× | 37.5 / 44.1 | 6.0 / 7.9 | 2.40 / 2.56 |
+| 1 KiB echo | 4 | 88,832 / 69,675 | 0.78× | 35.8 / 42.0 | 6.8 / 8.2 | 2.21 / 1.82 |
+| 16 KiB GET | 1 | 15,863 / 11,419 | 0.72× | 51.0 / 71.2 | 6.0 / 8.4 | 2.19 / 2.89 |
+| 16 KiB GET | 4 | 57,343 / 36,098 | 0.63× | 49.3 / 75.0 | 6.9 / 8.7 | 1.91 / 2.78 |
+
+Small replies were within 3% on throughput at both core counts. The actor
+server used more CPU per request on every route. The largest gap was the
+16 KiB reply. Moving from one to four cores increased its throughput by
+3.61× for the ordinary server and 3.16× for actors. One-minute host load
+ranged from 3.12 to 12.62 in the main matrix. Trial order was reversed on
+each placement, and both servers saw both placements. These short loopback
+trials measure this traffic mix and concurrency.
+
+### 16 KiB output-buffer probe
+
+The default actor transport has 4 KiB of output space. TLS reserves some
+of it for record overhead. Even when the socket can accept the entire
+response, the connection must submit the 16 KiB body in pieces. The
+ordinary server and the stock actor server were rerun alongside a build
+whose only configuration change was `config.output_buffer = 32768`.
+
+Across four within-round comparisons per worker count, the median throughput
+ratio for the larger buffer versus the stock actor buffer was 1.17× on one
+core and 1.10× on four. Server CPU per request fell in seven of eight
+pairs. The median CPU reductions were 13% and 10%, respectively. Median
+peak RSS rose by about 0.55 MiB on each configuration with 16 connections.
+The larger buffer delivered a median 80% and 84% of ordinary throughput
+in the same measurement rounds.
+One one-core pair saw a 40% throughput drop with the larger buffer. The
+results include that pair.
+
+Two separate one-worker profiles per default server sampled user cycles
+during the warmed 16 KiB workload. Actor checkpoint and native enter/leave
+routines together accounted for 12.7–13.5% of sampled actor cycles.
+Memory movement and TLS encryption appeared in both servers. Leaf samples
+do not identify which callers caused that work. Issue #1078 tracks
+measurement of write and resumption counts and the memory cost of reducing
+them before changing defaults.
+
+### Reproduce the x86-64 matrix
+
+Use a release build of Plenty and eight distinct physical cores. The driver
+checks that the specified logical CPUs have distinct sibling sets. The
+server uses CPU 0 or CPUs 0,2,4,6 while clients use 8,10,12,14. The
+alternate placement swaps those sets and uses CPU 8 for one worker.
+Each configuration runs twice at each placement.
+
+```sh
+plenty --no-cache --no-strip --compile examples/https_server_bench.plenty -o /tmp/ordinary-https
+plenty --no-cache --no-strip --compile examples/actor_https_server_bench.plenty -o /tmp/actor-https
+driver=tests/fixtures/actor_http/https_parity.py
+python3 -B "$driver" /tmp/ordinary-https /tmp/actor-https
+sed '/config.capacity = setting/i\    config.output_buffer = 32768' examples/actor_https_server_bench.plenty > /tmp/actor_32k.plenty
+plenty --no-cache --no-strip --compile /tmp/actor_32k.plenty -o /tmp/actor-32k
+python3 -B "$driver" /tmp/ordinary-https /tmp/actor-https --buffer-probe /tmp/actor-32k
+```
+
+## Single-stage comparison from November 2026
 
 Measured on 2026-11-01 at source revision `c397a845`, after the private TLS
 configuration reconstruction (issue #641) and completion-credit changes
@@ -42,8 +123,7 @@ Median requests/second across three samples:
 The actor leads the equal-core small-response and echo cases in these samples;
 one worker leads the 16 KiB case, and four worker cores have substantially higher
 concurrent throughput. New-connection throughput is nearly equal between the
-single-core configurations. This is a current comparison of the implementations,
-not an isolated before/after measurement of either fix.
+single-core configurations. Those measurements compared the implementations after both fixes landed.
 
 Median sample p99 latency in milliseconds (new-connection latency includes TLS
 and the HTTP response):

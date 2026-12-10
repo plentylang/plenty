@@ -56,6 +56,12 @@ def main() -> Result[(), AllocError | IoError | ParseError | std.net.NetError | 
     cert = std.env.get("CERT")?.unwrap()
     key = std.env.get("KEY")?.unwrap()
     tls = std.tls.server_config(&read_text(&cert)?, &read_text(&key)?)?
-    report = std.actor.http.server.serve_tls(listener, tls, make, &config, &CancellationToken()?)?
-    print("actors", report.actors, "requests", report.requests, "rejected", report.rejected)?
+    stop = CancellationToken()?
+    match std.env.get("PARALLEL_WORKERS")?:
+        case Some(count):
+            report = std.actor.http.server.serve_tls_parallel(listener, tls, make, &config, &stop, i64.parse(&count)?)?
+            print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors, "drained", report.drained)?
+        case Nothing:
+            report = std.actor.http.server.serve_tls(listener, tls, make, &config, &stop)?
+            print("actors", report.actors, "requests", report.requests, "rejected", report.rejected)?
     Ok(())
