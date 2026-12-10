@@ -741,10 +741,15 @@ def main() -> Result[(), AllocError | IoError]:
     for v in (&mut d).values():
         unchecked:
             *v *= 10
+    # Keys and values are separate stores, so a key view may stay live.
+    for k in d.keys():
+        for v in (&mut d).values():
+            if *k == "a":
+                *v = 0
     print(d)?
     Ok(())
 "#,
-        "{\"a\": 20, \"b\": 30}",
+        "{\"a\": 0, \"b\": 0}",
     );
     let prefix = "from std.alloc import StaticDict\n\ndef main() -> ():\n    mut d = StaticDict[i64, i64, 2]()\n    d.insert(1, 2).unwrap()\n";
     for body in ["    r = &mut d[1]\n", "    old = replace(d[1], 5)\n"] {
@@ -753,6 +758,13 @@ def main() -> Result[(), AllocError | IoError]:
             "dictionary values cannot be borrowed mutably by index",
         );
     }
+    // A conflict names the dictionary, not its private value store.
+    check_error(
+        &format!(
+            "{prefix}    vs = (&mut d).values()\n    d.pop(&1)\n    for v in vs:\n        *v = 3\n"
+        ),
+        "cannot modify or exclusively borrow `d` while it is exclusively borrowed",
+    );
     check_error(
         &format!("{prefix}    for v in d.values():\n        *v = 0\n"),
         "assignment requires an exclusive reference",

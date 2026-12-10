@@ -1330,7 +1330,12 @@ impl Checker<'_, '_> {
                         break;
                     };
                     // A `@storage` value's elements are written `xs[i]`,
-                    // without its private storage field.
+                    // without its private storage field. Its other private
+                    // stores, such as a `StaticDict`'s values, have no
+                    // source path, so the value itself is named.
+                    if class.get().storage && index != 0 && name.starts_with('_') {
+                        break;
+                    }
                     if !(index == 0 && class.get().storage) {
                         path.push('.');
                         path.push_str(&name);

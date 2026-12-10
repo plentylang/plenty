@@ -48,6 +48,21 @@ pub(super) fn slot_storage(ty: &Ty) -> bool {
 /// rows live in `__Slots` stores beside a bucket index. Its row order is not
 /// a sequence the language promises, so it has no slice view; membership,
 /// `d[k]` and iteration call its private methods or read its stores instead.
+pub(super) fn static_keyed(ty: &Ty) -> Option<Nominal<ClassType>> {
+    storage_class(ty).filter(|class| {
+        let class = class.get();
+        matches!(class.fields.first(), Some((_, Ty::Slots(..)))) && class.fields.len() > 1
+    })
+}
+
+/// Whether `class` is `std.alloc.StaticDict`, matched by name as the
+/// runtime descriptor's `keyed_code` does; `std` names only the embedded
+/// standard library.
+fn static_dict(class: &ClassType) -> bool {
+    let name = class.name.as_str();
+    name.split_once('[').map_or(name, |(base, _)| base) == "std.alloc.StaticDict"
+}
+
 /// The borrow a static dictionary's value view takes for receiver `base`:
 /// exclusive only when written `(&mut d)`, as for `dict.values()`.
 fn receiver_op(base: &Expr) -> &'static str {
@@ -55,13 +70,6 @@ fn receiver_op(base: &Expr) -> &'static str {
         Expression::Unary(op, _) if op == "&mut" => "&mut",
         _ => "&",
     }
-}
-
-pub(super) fn static_keyed(ty: &Ty) -> Option<Nominal<ClassType>> {
-    storage_class(ty).filter(|class| {
-        let class = class.get();
-        matches!(class.fields.first(), Some((_, Ty::Slots(..)))) && class.fields.len() > 1
-    })
 }
 
 /// Whether `ty` is a `@storage` value with ordered elements, which a slice
@@ -304,7 +312,7 @@ impl Lower<'_> {
             return Ok(None);
         };
         let class = class.get();
-        let dict = class.fields.len() > 2;
+        let dict = static_dict(&class);
         let index = match name {
             "keys" if dict && args.is_empty() => 0,
             "values" if dict && args.is_empty() => 1,
@@ -514,7 +522,7 @@ impl Lower<'_> {
         };
         let (place, class) = self.static_place(base)?;
         let class = class.get();
-        if name != "items" || !args.is_empty() || class.fields.len() <= 2 {
+        if name != "items" || !args.is_empty() || !static_dict(&class) {
             return None;
         }
         Some(Expr {
@@ -532,7 +540,7 @@ impl Lower<'_> {
     /// Whether `e` is `d[k]` of a static dictionary.
     pub(super) fn static_dict_index(&self, e: &Expr) -> bool {
         matches!(&ungroup(e).kind, Expression::Index(base, _)
-            if self.static_place(base).is_some_and(|(_, class)| class.get().fields.len() > 2))
+            if self.static_place(base).is_some_and(|(_, class)| static_dict(&class.get())))
     }
 
     /// `e` with a projected `@storage` base of an index or slice replaced by
@@ -541,7 +549,7 @@ impl Lower<'_> {
     pub(super) fn storage_element(&self, e: &Expr) -> Option<Expr> {
         if let Expression::Index(base, key) = &ungroup(e).kind
             && let Some((place, class)) = self.static_place(base)
-            && class.get().fields.len() > 2
+            && static_dict(&class.get())
         {
             let class = class.get();
             let row = Self::static_call(
