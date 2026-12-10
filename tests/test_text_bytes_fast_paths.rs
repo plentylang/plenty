@@ -136,6 +136,37 @@ fn borrowed_queries_call_only_narrow_helpers() {
 }
 
 #[test]
+fn borrowed_sum_predicates_inspect_only_the_tag() {
+    let source = r#"
+class Fields:
+    item: Option[list[str]]
+    result: Result[list[str], str]
+
+def tags(fields: &Fields) -> bool:
+    fields.item.is_some() and fields.result.is_ok()
+
+def inverse(fields: &mut Fields) -> bool:
+    fields.item.is_none() and fields.result.is_err()
+
+def main() -> Result[(), IoError | AllocError]:
+    mut fields = Fields(Some(["first"]?), Ok(["second"]?))
+    print(tags(&fields), inverse(&mut fields))?
+    fields.item = Nothing
+    fields.result = Err("failed")
+    print(tags(&fields), inverse(&mut fields))?
+    Ok(())
+"#;
+    expect(source, "True False\nFalse True\n");
+    for function in ["tags", "inverse"] {
+        assert_eq!(
+            runtime_calls(source, function),
+            Vec::<String>::new(),
+            "{function}"
+        );
+    }
+}
+
+#[test]
 fn owned_and_temporary_receivers_keep_their_values() {
     expect(
         r#"

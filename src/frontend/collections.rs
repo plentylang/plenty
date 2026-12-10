@@ -5246,11 +5246,11 @@ impl Lower<'_> {
             if !args.is_empty() {
                 return Err(base.at.error(format!("{name} takes no arguments")));
             }
-            ops.extend([
-                Op::Enum(crate::sum::EnumOp::Tag(t)),
-                Op::PushInt(Value::I64(tag)),
-                Op::Eq,
-            ]);
+            let borrowed = Op::Enum(crate::sum::EnumOp::TagRef(t.clone(), false));
+            if !Self::query_read_ref(Ty::Enum(t.clone()), borrowed, ops) {
+                ops.push(Op::Enum(crate::sum::EnumOp::Tag(t)));
+            }
+            ops.extend([Op::PushInt(Value::I64(tag)), Op::Eq]);
             Self::end_reads(loans, ops);
             return Ok(Some(Ty::Bool));
         }

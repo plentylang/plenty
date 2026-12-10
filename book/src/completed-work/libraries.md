@@ -1009,6 +1009,14 @@ connection through an admission-visible bounded queue. The [matched three-route
 results](../design/stdlib/actor-http-tls-comparison.md#reusing-a-recently-active-connection-on-one-worker)
 record the remaining gap to Axum.
 
+Borrowed Option and Result presence checks in the HTTP request path now
+read the variant tag in place (issue #1080). A generated-code regression
+checks all four predicates on fields whose payload owns a list. A matched
+x86-64 run of the single-worker server gave 59,266 versus 58,467 small
+GETs/s, 41,965 versus 43,581 large GETs/s, and 52,384 versus 52,284
+echoes/s. This compiler change removes the payload ownership calls. The
+three route measurements showed no consistent throughput improvement.
+
 
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 

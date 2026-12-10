@@ -1473,29 +1473,35 @@ impl Lower<'_> {
     pub(super) fn end_reads(loans: Vec<usize>, ops: &mut Vec<Op>) {
         ops.extend(loans.into_iter().map(Op::UseLoan));
     }
-    /// Push `operation`, asking a borrowed [`Query`] instead when its operand
-    /// is a copy just read through a reference (issue #364). The reference
-    /// then reaches the query, and the loans that ended after the read move
-    /// past it, so the query observes the value in place: no retain or release.
-    ///
-    /// [`Query`]: crate::collection::Query
+    /// Observe through the reference that produced a value when the operation
+    /// only needs its metadata. Keep the same loan live through the query.
+    pub(super) fn query_read_ref(operand: Ty, borrowed: Op, ops: &mut Vec<Op>) -> bool {
+        let read = ops.len()
+            - ops
+                .iter()
+                .rev()
+                .take_while(|op| matches!(op, Op::UseLoan(_)))
+                .count();
+        if read == 0 || !matches!(&ops[read - 1], Op::ReadRef(ty) if ty == &operand) {
+            return false;
+        }
+        let loans = ops.split_off(read);
+        ops.pop();
+        ops.push(Op::Reborrow(Ty::Ref(Arc::new(operand), false)));
+        ops.push(borrowed);
+        ops.extend(loans);
+        true
+    }
+
     pub(super) fn push_query(operation: CollectionOp, ops: &mut Vec<Op>) {
-        if let Some(query) = crate::collection::Query::of(&operation) {
-            let read = ops.len()
-                - ops
-                    .iter()
-                    .rev()
-                    .take_while(|op| matches!(op, Op::UseLoan(_)))
-                    .count();
-            if read > 0 && ops[read - 1] == Op::ReadRef(query.operand()) {
-                let loans = ops.split_off(read);
-                ops.pop();
-                // The reference may be writable; the query only reads it.
-                ops.push(Op::Reborrow(Ty::Ref(Arc::new(query.operand()), false)));
-                ops.push(Op::Collection(CollectionOp::QueryRef(query)));
-                ops.extend(loans);
-                return;
-            }
+        if let Some(query) = crate::collection::Query::of(&operation)
+            && Self::query_read_ref(
+                query.operand(),
+                Op::Collection(CollectionOp::QueryRef(query)),
+                ops,
+            )
+        {
+            return;
         }
         ops.push(Op::Collection(operation));
     }
