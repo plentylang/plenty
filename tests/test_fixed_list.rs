@@ -214,7 +214,7 @@ def main() -> Result[(), AllocError | IoError]:
     c = copy(outer)?
     Ok(())
 "#,
-        "a FixedList is copied only on its own, as `copy(xs)?`",
+        "a fixed-capacity collection is copied only on its own, as `copy(xs)?`",
     );
     check_error(
         r#"from std.alloc import FixedList
@@ -442,7 +442,7 @@ def main() -> Result[(), AllocError | IoError]:
     ys = alloc.system().copy(&xs)?
     Ok(())
 "#,
-        "`Allocator.copy` cannot copy a FixedList; use `copy(xs)?`",
+        "`Allocator.copy` cannot copy a fixed-capacity collection; use `copy(xs)?`",
     );
     check_error(
         r#"from std.alloc import FixedList

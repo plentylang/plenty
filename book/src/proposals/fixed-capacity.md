@@ -1,11 +1,12 @@
 # Fixed-capacity collections
 
-**Status: Builtin protocol conformance, view parameters and
-[`FixedList[T]`](../design/stdlib/alloc.md#fixed-capacity-lists) (steps 1, 2
-and the first part of step 3 of the
-[implementation sequence](#implementation-sequence)) are delivered;
-`FixedSet`, `FixedDict`, `FixedBytes` and the static collections are not
-implemented.** This page is the design record for collections
+**Status: Builtin protocol conformance, view parameters,
+[`FixedList[T]`](../design/stdlib/alloc.md#fixed-capacity-lists),
+[`FixedSet[T]`, `FixedDict[K, V]`](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+and [`FixedBytes`](../design/stdlib/alloc.md#fixed-capacity-byte-buffers)
+(steps 1 to 3 of the [implementation sequence](#implementation-sequence)) are
+delivered; the static collections, growth protocols and storage providers are
+not implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -131,7 +132,9 @@ the error.
 The hash table is sized at construction for `n` entries at the implementation's
 load factor. Removing an entry frees its slot for reuse. Any cleanup of removed
 entries happens in place, without allocating. A set over a small closed domain
-may use the existing bitset representation, whose capacity is the whole domain.
+uses the existing bitset representation; its capacity is still the constructed
+`n`, not the whole domain. The delivered layout is described under
+[open questions](#open-questions).
 
 ## The static collections
 
@@ -401,7 +404,7 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    before. About 100 other public std functions still take `&list[T]` where a
    `&[T]` view would serve; retyping them is a later sweep.
 3. **`FixedList[T]` and `CapacityError[T]` (delivered)**, then `FixedSet`,
-   `FixedDict` and `FixedBytes`. `FixedList` is a std class in Plenty
+   `FixedDict` and `FixedBytes` (delivered). `FixedList` is a std class in Plenty
    wrapping a `list[T]` and its exact capacity; see the
    [reference](../design/stdlib/alloc.md#fixed-capacity-lists) and the
    [lesson](../tutorial/04-collections/fixed-lists.md). Two std-only
@@ -428,6 +431,46 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `sort_by_key` and `sort_stable_by_key` are reached through a view,
    `(&mut xs[:])`. `reserve` returns `CapacityError[()] | AllocError`: a
    negative count is `CapacityOverflow`, as for `list.reserve`.
+
+   `FixedSet[T]`, `FixedDict[K, V]` and `FixedBytes` are `@storage` classes
+   over a `set[T]`, `dict[K, V]` and `Bytes` reserved at construction; see the
+   [reference](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+   and the [lesson](../tutorial/04-collections/fixed-tables.md). Projection
+   covers indexing, `in`, borrowed iteration, views and `==`. Builtin methods
+   that cannot grow, including the local-only `keys()`, `values()` and
+   `items()` views and set algebra, are forwarded to the field, because a std
+   wrapper could not return a local-only view. Growing methods without a
+   capacity check (`d[k] = v`, `get_or_insert_with`,
+   `symmetric_difference_update`) are rejected. Adding checks `remaining()`
+   only for a new entry, then calls the builtin insert, which cannot grow
+   within the reserved table; a growth report traps as an internal error.
+   Construction allocates 5 blocks per table and 2 per byte buffer; filling,
+   removing and refilling allocate nothing, checked by a budget-allocator test.
+
+   Instructions per operation, counted as for `FixedList`, with a function
+   taking `&mut` of a collection reserved for 1024 entries and running
+   `for r in range(100000): for i in range(1024): match c.insert(i, i): ...`
+   followed by `c.clear()`:
+
+   | Operation within capacity | Fixed | Builtin |
+   | --- | ---: | ---: |
+   | `FixedDict.insert` / `dict.insert` | 1078 | 1049 |
+   | `FixedSet.add` / `set.add` | 950 | 931 |
+   | `FixedBytes.push` / `Bytes.push` | 91 | 78 |
+
+   The fixed operations are 2–3% slower for tables and 17% slower for bytes,
+   so the "not slower" target is not met. The difference is the wrapper's
+   call, its length check and the generic `CapacityError[(K, V)]` result
+   (about 16 instructions per operation for a dictionary). Within-capacity
+   primitives for hash insertion and byte pushes, like `FixedList`'s, would
+   remove the builtin growth checks that the fixed types repeat. Two compiler
+   changes made in this step narrowed the gap from 11–50%: `len` of a
+   dictionary or set reference reads the shared runtime collection directly
+   (82 to 18 instructions in a loop), and a std call whose body only inserts
+   into or tests a hash table no longer enters a caller-context frame.
+   Limits: owned iteration (`for x in s`) is not available, `FixedDict` has no
+   two-argument `get(key, default)`, a nested fixed collection cannot be
+   copied, and `copy` uses the system allocator.
 4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
    `StaticDict` and `StaticBytes`, reusing the fixed collections'
    implementations over the inline store.
@@ -470,5 +513,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
   of `next()` loops and `Allocator.list`?
 - **Byte output ranges.** Should the `&mut Bytes, start, stop` convention move
   to `&mut [u8]` views?
-- **Fixed dictionary layout.** Load factor and removal policy for a table that
-  can never grow or rehash into new storage.
+- **Fixed dictionary layout (answered).** The fixed types reuse the builtin
+  [table](../design/toolchain/02-architecture/collections.md#hash-storage):
+  open addressing over a bucket array sized at construction for a load factor
+  of at most one half, with entries in stable row slots. Removal
+  backward-shifts the probe cluster and puts the dead row on a free list, so
+  there are no tombstones, lookup cost stays bounded through any number of
+  insert and remove cycles, and the table never rehashes into new storage.

@@ -2479,7 +2479,7 @@ impl Lower<'_> {
                         let rest = if (copies.copyable
                             && !copies.recursive
                             && !matches!(ty, Ty::Shared(_)))
-                            || storage::list_storage(&ty).is_some()
+                            || storage::projected_storage(&ty).is_some()
                         {
                             format!("{replace}, or copy it with copy(value.field)?")
                         } else {

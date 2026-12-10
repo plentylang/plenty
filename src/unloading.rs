@@ -322,6 +322,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | Len(_)
         | ListCapacity(_)
         | ListLenRef(_)
+        | HashLenRef(_)
         | QueryRef(_)
         | ListScalarGetRef(_)
         | ListScalarGetView(_)

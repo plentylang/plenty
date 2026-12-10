@@ -626,7 +626,21 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
         // Never grows, so no allocator code runs; a full list traps at its
         // own site. Reading a list's length runs nothing.
         Op::Collection(
-            C::ViewNew(..) | C::ViewLen(_) | C::ListPushWithin(_) | C::ListLenRef(_),
+            C::ViewNew(..)
+            | C::ViewLen(_)
+            | C::ListPushWithin(_)
+            | C::ListLenRef(_)
+            | C::HashLenRef(_),
+        ) => true,
+        // A hash insert reports allocation failure as its result, and any
+        // provider it grows through is a runtime callback, which restores the
+        // caller context. Keys hash structurally, without Plenty code; the
+        // caller has already excluded inputs whose release runs code. A
+        // membership test only reads.
+        Op::Collection(
+            C::TryInsert(Ty::Dict(..) | Ty::Set(_))
+            | C::SetTryInsert(_)
+            | C::Contains(Ty::Dict(..) | Ty::Set(_)),
         ) => true,
         Op::Site(_)
         | Op::CallerSite(_)

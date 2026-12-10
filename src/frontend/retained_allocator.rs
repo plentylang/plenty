@@ -76,9 +76,9 @@ impl Lower<'_> {
                         "Allocator.copy result cannot carry a loan: `{element}`"
                     )));
                 }
-                if super::storage::list_storage(&element).is_some() {
+                if super::storage::projected_storage(&element).is_some() {
                     return Err(at.error(
-                        "`Allocator.copy` cannot copy a FixedList; use `copy(xs)?`, which keeps its capacity",
+                        "`Allocator.copy` cannot copy a fixed-capacity collection; use `copy(xs)?`, which keeps its capacity",
                     ));
                 }
                 Self::check_explicit_copy(&element, at)?;

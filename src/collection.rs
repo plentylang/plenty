@@ -379,6 +379,9 @@ pub enum CollectionOp {
     ListCapacity(Ty),
     /// Non-owning list observations; the frontend keeps the receiver's loan live.
     ListLenRef(Ty),
+    /// Dictionary or set reference -> entry count, through the narrow
+    /// runtime helper without the receiver's retain and release.
+    HashLenRef(Ty),
     ListScalarGetRef(Ty),
     /// List reference, index, length, rows -> scalar. The length and row-0
     /// address were read before a loop that cannot change them; bounds and
@@ -1159,7 +1162,7 @@ impl CollectionOp {
             ListSort(t) => (vec![t.clone(), Ty::Bool], Ty::Unit),
             ListSwap(t) => (vec![t.clone(), Ty::I64, Ty::I64], Ty::Unit),
             Len(t) | ListCapacity(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
-            ListLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
+            ListLenRef(t) | HashLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
                 (vec![Ty::Ref(Arc::new(t.clone()), false)], Ty::I64)
             }
             ListRowRef(t, mutable) => (
@@ -1559,6 +1562,7 @@ impl CollectionOp {
             Self::ListCapacity(_) => opcode::LIST_CAPACITY,
             Self::ListPushWithin(_) => opcode::LIST_PUSH_WITHIN,
             Self::ListLenRef(_)
+            | Self::HashLenRef(_)
             | Self::ListScalarGetRef(_)
             | Self::ListScalarGetView(_)
             | Self::ListScalarSetRef(_)

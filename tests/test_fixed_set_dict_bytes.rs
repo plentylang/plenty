@@ -1,0 +1,461 @@
+//! `std.alloc.FixedSet`, `FixedDict` and `FixedBytes`: collections whose
+//! capacity is chosen once. Adding beyond it returns the rejected value in
+//! `CapacityError.Full` instead of growing.
+mod support;
+use support::assert_visible_stdout as native;
+
+fn check_error(source: &str, expected: &str) {
+    let error = support::check_file_error(source);
+    assert!(error.contains(expected), "expected {expected}: {error}");
+}
+
+#[test]
+fn set_operations_respect_the_fixed_capacity() {
+    native(
+        r#"from std.alloc import FixedSet, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s = FixedSet[i64].with_capacity(2)?
+    s.add(1).unwrap()
+    print(s.insert(2).unwrap(), s.insert(2).unwrap())?
+    # A present member needs no room, so it never fails.
+    s.add(1).unwrap()
+    match s.add(3):
+        case Err(CapacityError.Full(v)):
+            print("full", v)?
+        case Ok(_):
+            print("room")?
+    print(len(s), s.capacity(), s.remaining(), s.is_full(), 1 in s, 3 not in s, s)?
+    print(str.repr(s.update({1, 2}?))?)?
+    print(str.repr(s.update({2, 5}?))?, len(s))?
+    removed = s.discard(&1)
+    print(removed, s.remaining(), s.reserve(1).is_ok(), s.reserve(2).is_err())?
+    s.update({7}?).unwrap()
+    print(s)?
+    popped = s.pop()
+    print(popped.is_some(), len(s))?
+    s.clear()
+    print(s.is_empty(), s.capacity())?
+    empty = FixedSet[i64].with_capacity(0)?
+    print(empty.is_full(), FixedSet[i64].with_capacity(-1).is_err())?
+    Ok(())
+"#,
+        "True False\nfull 3\n2 2 0 True True True {1, 2}\nResult[(), std.alloc.CapacityError[set[i64]]].Ok(())\nResult[(), std.alloc.CapacityError[set[i64]]].Err(std.alloc.CapacityError[set[i64]].Full({2, 5})) 2\nTrue 1 True True\n{2, 7}\nTrue 1\nTrue 2\nTrue True",
+    );
+}
+
+#[test]
+fn dict_insert_replaces_without_room_and_rejects_new_keys_when_full() {
+    native(
+        r#"from std.alloc import FixedDict, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[str, i64].with_capacity(1)?
+    d.insert("a", 1).unwrap()
+    d.insert("a", 2).unwrap()
+    print(d["a"], d.get(&"a"), d.get(&"z"), len(d), d.is_full(), "a" in d, d)?
+    match d.insert("b", 3):
+        case Err(CapacityError.Full((k, v))):
+            print("full", k, v)?
+        case Ok(_):
+            pass
+    match d.get_or_insert("b", 0):
+        case Err(CapacityError.Full((k, v))):
+            print("full", k, v)?
+        case Ok(_):
+            pass
+    match d.get_or_insert("a", 0):
+        case Ok(v):
+            unchecked:
+                *v += 10
+        case Err(_):
+            pass
+    rejected = d.update({"a": 0, "c": 1}?)
+    print(d, str.repr(rejected)?)?
+    print(d.pop(&"a"), d.is_empty(), d.remaining())?
+    d.update({"c": 4}?).unwrap()
+    reserved = d.reserve(0)
+    print(d, reserved.is_ok(), FixedDict[str, i64].with_capacity(-1).is_err())?
+    Ok(())
+"#,
+        "2 Option[i64].Some(2) Option[i64].Nothing 1 True True {\"a\": 2}\nfull b 3\nfull b 0\n{\"a\": 12} Result[(), std.alloc.CapacityError[dict[str, i64]]].Err(std.alloc.CapacityError[dict[str, i64]].Full({\"a\": 0, \"c\": 1}))\nOption[i64].Some(12) True 1\n{\"c\": 4} True True",
+    );
+}
+
+#[test]
+fn dict_views_iteration_and_forwarded_lookups() {
+    native(
+        r#"from std.alloc import FixedDict, FixedSet
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[str, i64].with_capacity(3)?
+    d.insert("a", 1).unwrap()
+    d.insert("b", 2).unwrap()
+    for k, v in d.items():
+        print(k, *v)?
+    for v in (&mut d).values():
+        unchecked:
+            *v *= 10
+    for k in d.keys():
+        print(k)?
+    for k in &d:
+        print(*k)?
+    match d.get_mut(&"a"):
+        case Some(v):
+            unchecked:
+                *v += 1
+        case Nothing:
+            pass
+    match d.get_ref(&"b"):
+        case Some(v):
+            print(*v)?
+        case Nothing:
+            pass
+    print(d, d.keys_snapshot()?)?
+    mut s = FixedSet[str].with_capacity(3)?
+    s.add("a").unwrap()
+    s.add("q").unwrap()
+    print(s.issubset(d.keys()), s.intersection(d.keys())?, d.keys().isdisjoint(&s))?
+    plain = {"q", "r"}?
+    print(s.union(&plain)?, plain.intersection(&s)?, plain.issuperset(&s))?
+    s.difference_update(&plain)
+    for x in &s:
+        print(*x)?
+    Ok(())
+"#,
+        "a 1\nb 2\na\nb\na\nb\n20\n{\"a\": 11, \"b\": 20} [\"a\", \"b\"]\nFalse {\"a\"} False\n{\"a\", \"q\", \"r\"} {\"q\"} False\na",
+    );
+}
+
+#[test]
+fn bytes_operations_respect_the_fixed_capacity() {
+    native(
+        r#"from std.alloc import FixedBytes, CapacityError
+
+def total(xs: &[u8]) -> i64:
+    mut t = 0
+    for x in xs:
+        unchecked:
+            t += i64(*x)
+    t
+
+def main() -> Result[(), AllocError | IoError]:
+    mut b = FixedBytes.with_capacity(3)?
+    b.extend(b"ab").unwrap()
+    print(b.extend(b"cd").is_err(), len(b))?
+    b.push(99).unwrap()
+    match b.push(1):
+        case Err(CapacityError.Full(v)):
+            print("full", v)?
+        case Ok(_):
+            pass
+    print(b, b[0], b[-1], 98 in b, total(&b), total(&b[1:]), b.find(99, 0, 3))?
+    b[0] = 65
+    for x in &mut b:
+        unchecked:
+            *x += 1
+    for x in &b:
+        print(*x)?
+    print(b.to_text_lossy()?, b.slice(0, 2)?)?
+    print(b.pop(), b.remaining())?
+    print(str.repr(b.resize(4, 0))?, str.repr(b.reserve(-1))?)?
+    b.resize(3, 120).unwrap()
+    b.truncate(1)
+    print(b, b.is_full(), b.capacity(), FixedBytes.with_capacity(-1).is_err())?
+    Ok(())
+"#,
+        "True 2\nfull 1\nb\"abc\" 97 99 True 294 197 Option[i64].Some(2)\n66\n99\n100\nBcd b\"Bc\"\nOption[u8].Some(100) 1\nResult[(), AllocError | std.alloc.CapacityError[()]].Err(std.alloc.CapacityError[()].Full(())) Result[(), AllocError | std.alloc.CapacityError[()]].Err(AllocError.CapacityOverflow)\nb\"B\" False 3 True",
+    );
+}
+
+#[test]
+fn protocols_accept_builtin_and_fixed_receivers() {
+    native(
+        r#"from std.alloc import FixedSet, FixedDict, FixedBytes
+import std.bytes
+
+protocol Members:
+    type Item
+    type Error
+
+    def add(self: &mut Members, value: Item) -> Result[(), Error]:
+        pass
+
+    def insert(self: &mut Members, value: Item) -> Result[bool, Error]:
+        pass
+
+    def discard(self: &mut Members, value: &Item) -> bool:
+        pass
+
+    def pop(self: &mut Members) -> Option[Item]:
+        pass
+
+    def len(self) -> i64:
+        pass
+
+protocol Table:
+    type Key
+    type Value
+    type Error
+
+    def insert(self: &mut Table, key: Key, value: Value) -> Result[(), Error]:
+        pass
+
+    def get(self, key: &Key) -> Option[Value]:
+        pass
+
+    def pop(self: &mut Table, key: &Key) -> Option[Value]:
+        pass
+
+    def len(self) -> i64:
+        pass
+
+protocol Sink:
+    type Error
+
+    def push(self: &mut Sink, value: u8) -> Result[(), Error]:
+        pass
+
+    def len(self) -> i64:
+        pass
+
+protocol Grow:
+    type Error
+
+    def reserve(self: &mut Grow, additional: i64) -> Result[(), Error]:
+        pass
+
+    def clear(self: &mut Grow) -> ():
+        pass
+
+def collect[S: Members](out: &mut S, a: S.Item, b: S.Item) -> Result[i64, S.Error]:
+    out.add(a)?
+    out.insert(b)?
+    out.discard(&a)
+    Ok(out.len())
+
+def count[T: Table](out: &mut T, a: T.Key, b: T.Key, v: T.Value) -> Result[i64, T.Error]:
+    out.insert(a, v)?
+    out.insert(b, v)?
+    Ok(out.len())
+
+def emit[S: Sink](out: &mut S) -> Result[i64, S.Error]:
+    out.push(104)?
+    out.push(105)?
+    Ok(out.len())
+
+def prep[G: Grow](out: &mut G, n: i64) -> Result[(), G.Error]:
+    out.clear()
+    out.reserve(n)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s: set[i64] = set[i64].with_capacity(0)?
+    print(collect(&mut s, 1, 2)?)?
+    mut f = FixedSet[i64].with_capacity(1)?
+    print(str.repr(collect(&mut f, 1, 2))?)?
+    mut d: dict[str, i64] = {}?
+    print(count(&mut d, "a", "b", 1)?)?
+    mut g = FixedDict[str, i64].with_capacity(1)?
+    print(str.repr(count(&mut g, "a", "b", 1))?, g.get(&"a"), g.pop(&"a"))?
+    mut plain = std.bytes.empty()?
+    print(emit(&mut plain)?)?
+    mut fixed = FixedBytes.with_capacity(1)?
+    print(str.repr(emit(&mut fixed))?, fixed)?
+    prep(&mut s, 4)?
+    print(prep(&mut f, 1).is_ok(), prep(&mut g, 2).is_err(), prep(&mut fixed, 1).is_ok())?
+    Ok(())
+"#,
+        "1\nResult[i64, std.alloc.CapacityError[i64]].Err(std.alloc.CapacityError[i64].Full(2))\n2\nResult[i64, std.alloc.CapacityError[tuple[str, i64]]].Err(std.alloc.CapacityError[tuple[str, i64]].Full((\"b\", 1))) Option[i64].Some(1) Option[i64].Some(1)\n2\nResult[i64, std.alloc.CapacityError[u8]].Err(std.alloc.CapacityError[u8].Full(105)) b\"h\"\nTrue True True",
+    );
+}
+
+#[test]
+fn rejected_affine_values_are_returned_and_dropped_once() {
+    native(
+        r#"from std.alloc import FixedSet, FixedDict, CapacityError
+
+class Token:
+    id: i64
+
+    def __del__(self) -> ():
+        print("drop", self.id).unwrap()
+
+class Name:
+    id: i64
+    label: str
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[i64, Token].with_capacity(1)?
+    d.insert(1, Token(10)).unwrap()
+    match d.insert(2, Token(20)):
+        case Err(CapacityError.Full((k, t))):
+            print("rejected", k, t.id)?
+        case Ok(_):
+            pass
+    print("replace")?
+    d.insert(1, Token(11)).unwrap()
+    print("pop")?
+    match d.pop(&1):
+        case Some(t):
+            print("popped", t.id)?
+        case Nothing:
+            pass
+    mut s = FixedSet[Name].with_capacity(1)?
+    s.add(Name(1, "a")).unwrap()
+    match s.add(Name(2, "b")):
+        case Err(CapacityError.Full(n)):
+            print("rejected", n.label)?
+        case Ok(_):
+            pass
+    print("end")?
+    Ok(())
+"#,
+        "rejected 2 20\ndrop 20\nreplace\ndrop 10\npop\npopped 11\ndrop 11\nrejected b\nend",
+    );
+}
+
+#[test]
+fn copy_keeps_capacity_and_equality_ignores_it() {
+    native(
+        r#"from std.alloc import FixedSet, FixedDict, FixedBytes
+
+def dup(r: &FixedDict[str, i64]) -> Result[FixedDict[str, i64], AllocError]:
+    copy(r)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s = FixedSet[str].with_capacity(4)?
+    s.add("x").unwrap()
+    t = copy(s)?
+    mut small = FixedSet[str].with_capacity(1)?
+    small.add("x").unwrap()
+    print(t.capacity(), t == s, small == s, t)?
+    mut d = FixedDict[str, i64].with_capacity(3)?
+    d.insert("k", 1).unwrap()
+    e = dup(&d)?
+    print(e.capacity(), e == d, e)?
+    mut b = FixedBytes.with_capacity(5)?
+    b.extend(b"hi").unwrap()
+    c = copy(&b)?
+    print(c.capacity(), c == b, c)?
+    Ok(())
+"#,
+        "4 True True {\"x\"}\n3 True {\"k\": 1}\n5 True b\"hi\"",
+    );
+}
+
+#[test]
+fn construction_is_the_only_allocation_from_the_given_allocator() {
+    native(
+        &format!(
+            r#"{}
+from std.alloc import FixedSet, FixedDict, FixedBytes
+
+def main() -> Result[(), AllocError | IoError]:
+    # Construction allocates as `set_with_capacity` and friends do: five
+    # blocks for each table and two for the byte buffer. Filling, removing
+    # and refilling allocate nothing.
+    out = budget("fixed", 12)
+    mut s = out.fixed_set[i64](64)?
+    mut d = out.fixed_dict[i64, i64](64)?
+    mut b = out.fixed_bytes(64)?
+    for round in range(3):
+        for n in range(64):
+            s.add(n).unwrap()
+            d.insert(n, n).unwrap()
+            b.push(u8(n)).unwrap()
+        print(len(s), s.add(64).is_err(), d.insert(64, 0).is_err(), b.push(0).is_err())?
+        for n in range(64):
+            s.discard(&n)
+            d.pop(&n)
+        b.clear()
+    print(s.capacity(), d.capacity(), b.capacity())?
+    Ok(())
+"#,
+            super::test_std_alloc_set_algebra::POLICY
+        ),
+        "64 True True True\n64 True True True\n64 True True True\n64 64 64\nfixed 0 12",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn fill_remove_and_refill_never_allocate() {
+    // Removal frees a slot in place: the builtin table repairs probe
+    // clusters by backward shifts and reuses dead rows, so many cycles of
+    // filling and emptying never rehash into new storage.
+    native(
+        r#"from std.alloc import FixedSet, FixedDict, FixedBytes
+
+def work(s: &mut FixedSet[i64], d: &mut FixedDict[i64, i64], b: &mut FixedBytes) -> i64:
+    mut sum = 0
+    mut key = 0
+    for round in range(200):
+        for n in range(32):
+            unchecked:
+                key = round * 32 + n
+            s.add(key).unwrap()
+            d.insert(key, n).unwrap()
+            b.push(u8(n)).unwrap()
+        unchecked:
+            sum += d[round * 32 + 31] + i64(b[31])
+        for k, v in d.items():
+            unchecked:
+                sum += *v
+        for n in range(32):
+            unchecked:
+                key = round * 32 + n
+            if round % 2 == 0:
+                s.discard(&key)
+                d.pop(&key)
+            else:
+                s.pop()
+        if round % 2 == 1:
+            d.clear()
+        b.clear()
+    sum
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s = FixedSet[i64].with_capacity(32)?
+    mut d = FixedDict[i64, i64].with_capacity(32)?
+    mut b = FixedBytes.with_capacity(32)?
+    print("__test_begin_no_allocations__")?
+    print("__test_fail_allocations_after_0__")?
+    sum = work(&mut s, &mut d, &mut b)
+    print("__test_restore_allocations__")?
+    print("__test_end_no_allocations__")?
+    print(sum, len(s), len(d), len(b))?
+    Ok(())
+"#,
+        "111600 0 0 0",
+    );
+}
+
+#[test]
+fn growth_outside_the_class_and_shape_mismatches_are_rejected() {
+    let program = |body: &str| {
+        format!(
+            "from std.alloc import FixedSet, FixedDict, FixedBytes\n\ndef total(xs: &[i64]) -> i64:\n    0\n\ndef main() -> Result[(), AllocError | IoError]:\n    mut s = FixedSet[i64].with_capacity(2)?\n    mut d = FixedDict[str, i64].with_capacity(2)?\n    mut b = FixedBytes.with_capacity(2)?\n{body}    Ok(())\n"
+        )
+    };
+    check_error(&program("    d[\"a\"] = 1\n"), "insert");
+    check_error(
+        &program("    d.get_or_insert_with(\"a\", def() -> i64: 1)\n"),
+        "get_or_insert_with",
+    );
+    check_error(
+        &program("    s.symmetric_difference_update({1}?)\n"),
+        "symmetric_difference_update",
+    );
+    check_error(&program("    print(total(&s))?\n"), "slice view");
+    check_error(
+        &program(
+            "    mut outer: list[FixedSet[i64]] = []?\n    outer.append(s)?\n    c = copy(outer)?\n",
+        ),
+        "a fixed-capacity collection is copied only on its own",
+    );
+    check_error(
+        &program("    k = d.keys()\n    d.insert(\"a\", 1).unwrap()\n    print(len(k))?\n"),
+        "while it is borrowed",
+    );
+}

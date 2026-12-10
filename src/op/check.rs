@@ -580,6 +580,11 @@ fn step(
                 crate::collection::CollectionOp::ArrayNew(_) => {
                     return Err("array construction requires an array type".into());
                 }
+                crate::collection::CollectionOp::HashLenRef(ty)
+                    if !matches!(ty, Ty::Dict(..) | Ty::Set(_)) =>
+                {
+                    return Err("hash length requires a dictionary or set reference".into());
+                }
                 crate::collection::CollectionOp::ListLenRef(ty)
                 | crate::collection::CollectionOp::ListRowsRef(ty)
                 | crate::collection::CollectionOp::ListRowBytesRef(ty)

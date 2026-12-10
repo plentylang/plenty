@@ -45,6 +45,7 @@
         - [Associate keys with values](tutorial/04-collections/dictionaries.md)
         - [Look up a value that may be absent](tutorial/04-collections/lookup.md)
         - [Keep distinct values in a set](tutorial/04-collections/sets.md)
+        - [Limit how many entries a dictionary or set holds](tutorial/04-collections/fixed-tables.md)
         - [Remove an entry and take its value](tutorial/04-collections/removing.md)
         - [Returning and unpacking tuples](tutorial/04-collections/tuples.md)
         - [Keep a fixed number of values inline](tutorial/04-collections/arrays.md)

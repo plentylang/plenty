@@ -387,6 +387,7 @@ impl Scan {
                     | C::ListScalarSetView(_)
                     | C::ListScalarSwapRef(_)
                     | C::ListLenRef(_)
+                    | C::HashLenRef(_)
                     | C::ListRowsRef(_)
                     | C::ListRowBytesRef(_)
                     | C::Len(_)
@@ -2594,6 +2595,9 @@ impl Lower<'_> {
         reverse: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Iteration> {
+        if let Some(projected) = self.keyed_iterable(iterable) {
+            return self.iteration_source(names, &projected, hint, reverse, ops);
+        }
         if let Expression::GenericCall(function, types, args) = &ungroup(iterable).kind
             && function == super::pipelines::parallel::ROWS
             && let [
@@ -4548,6 +4552,9 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if let Some((base, args)) = self.forwarded_method(base, name, args) {
+            return self.method(&base, name, &args, ops);
+        }
         if let Some(result) = self.method_before_receiver(base, name, args, ops)? {
             return Ok(result);
         }
@@ -6666,6 +6673,12 @@ impl Lower<'_> {
         if let Some(ty @ Ty::List(_)) = self.place_type(arg) {
             let (_, loan) = self.borrow(arg, false, ops)?;
             ops.push(Op::Collection(CollectionOp::ListLenRef(ty)));
+            Self::end_reads(vec![loan], ops);
+            return Ok(Length::Collection);
+        }
+        if let Some(ty @ (Ty::Dict(..) | Ty::Set(_))) = self.place_type(arg) {
+            let (_, loan) = self.borrow(arg, false, ops)?;
+            ops.push(Op::Collection(CollectionOp::HashLenRef(ty)));
             Self::end_reads(vec![loan], ops);
             return Ok(Length::Collection);
         }

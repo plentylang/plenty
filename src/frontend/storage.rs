@@ -1,14 +1,16 @@
 //! Standard-library `@storage` classes: a class whose field 0 holds its
-//! elements, such as `std.bytes.Bytes` (`ByteStorage`) and
-//! `std.alloc.FixedList[T]` (`list[T]`). Indexing, slicing, iteration, views
-//! and printing of such a value reach its storage, while the class's methods
-//! keep their own contracts (a fixed capacity, for example).
+//! elements, such as `std.bytes.Bytes` (`ByteStorage`) and the fixed
+//! collections of `std.alloc` (`list[T]`, `set[T]`, `dict[K, V]` or `Bytes`).
+//! Indexing, membership, iteration, views and printing of such a value reach
+//! its storage, while the class's methods keep their own contracts (a fixed
+//! capacity, for example).
 //!
 //! One marker replaces a set of name checks: before it, each such operation
-//! tested for `std.bytes.Bytes` by name. A list-backed class is projected to
-//! its field at the expression level (`xs[i]` lowers as `xs._items[i]`), so the
-//! list lowering, loans and checks apply unchanged. `Bytes` keeps its own
-//! lowering, because its storage is not a list. The annotation is std-only:
+//! tested for `std.bytes.Bytes` by name. A class backed by a builtin
+//! collection or by `Bytes` is projected to its field at the expression level
+//! (`xs[i]` lowers as `xs._items[i]`), so that storage's lowering, loans and
+//! checks apply unchanged. `Bytes` keeps its own lowering, because its
+//! storage is not a collection. The annotation is std-only:
 //! user code has no index or iteration hooks
 //! (book/src/design/language/03-types/classes.md).
 use super::*;
@@ -23,21 +25,47 @@ pub(super) fn storage_class(ty: &Ty) -> Option<Nominal<ClassType>> {
     }
 }
 
-/// The `@storage` class of `ty` when its storage is a list.
-pub(super) fn list_storage(ty: &Ty) -> Option<Nominal<ClassType>> {
-    storage_class(ty).filter(|class| matches!(class.get().fields.first(), Some((_, Ty::List(_)))))
+/// The `@storage` class of `ty` when its storage is a list, set, dictionary
+/// or byte buffer, which operations reach through [`field`].
+pub(super) fn projected_storage(ty: &Ty) -> Option<Nominal<ClassType>> {
+    storage_class(ty).filter(|class| match class.get().fields.first() {
+        Some((_, Ty::List(_) | Ty::Dict(..) | Ty::Set(_))) => true,
+        Some((_, field)) => super::byte_buffers::byte_buffer(field).is_some(),
+        None => false,
+    })
 }
 
-/// Whether `ty` holds a list-backed `@storage` value, which a structural
-/// copy cannot reproduce; used only to explain a rejected copy.
-pub(super) fn holds_list_storage(ty: &Ty, depth: usize) -> bool {
+/// Whether `ty` is a `@storage` value with ordered elements, which a slice
+/// view (`&[T]` or `&[u8]`) can borrow: `Bytes`, or a class projected to a
+/// list or byte buffer. A set or dictionary has no positions to view.
+pub(super) fn sequence_storage(ty: &Ty) -> bool {
+    storage_class(ty).is_some_and(|class| match class.get().fields.first() {
+        Some((_, Ty::List(_) | Ty::ByteStorage)) => true,
+        Some((_, field)) => super::byte_buffers::byte_buffer(field).is_some(),
+        None => false,
+    })
+}
+
+/// Whether `ty` is a `@storage` value projected to a set or dictionary.
+pub(super) fn keyed_storage(ty: &Ty) -> bool {
+    storage_class(ty).is_some_and(|class| {
+        matches!(
+            class.get().fields.first(),
+            Some((_, Ty::Dict(..) | Ty::Set(_)))
+        )
+    })
+}
+
+/// Whether `ty` holds a projected `@storage` value, which a structural copy
+/// cannot reproduce; used only to explain a rejected copy.
+pub(super) fn holds_projected_storage(ty: &Ty, depth: usize) -> bool {
     if depth > 64 {
         return false;
     }
-    if list_storage(ty).is_some() {
+    if projected_storage(ty).is_some() {
         return true;
     }
-    let inner = |t: &Ty| holds_list_storage(t, depth + 1);
+    let inner = |t: &Ty| holds_projected_storage(t, depth + 1);
     match ty {
         Ty::List(t) | Ty::Set(t) | Ty::Box(t) | Ty::Array(t, _) => inner(t),
         Ty::Dict(k, v) => inner(k) || inner(v),
@@ -50,6 +78,43 @@ pub(super) fn holds_list_storage(ty: &Ty, depth: usize) -> bool {
         _ => false,
     }
 }
+
+/// Builtin set and dictionary methods that a fixed set or dictionary forwards
+/// to its storage. Each reads it, lends from it or only removes members, so
+/// none can exceed the capacity; the class defines the growing methods and
+/// those that protocols name.
+const FORWARDED: &[&str] = &[
+    "union",
+    "intersection",
+    "difference",
+    "symmetric_difference",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+    "intersection_update",
+    "difference_update",
+    "keys",
+    "values",
+    "items",
+    "keys_snapshot",
+    "values_snapshot",
+    "get_ref",
+    "get_mut",
+];
+
+/// Set methods whose argument may be another set: a fixed set passed there
+/// is read as its storage.
+const SET_ARGUMENTS: &[&str] = &[
+    "union",
+    "intersection",
+    "difference",
+    "symmetric_difference",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+    "intersection_update",
+    "difference_update",
+];
 
 /// `base.<storage field>`, readable outside the declaring module.
 pub(super) fn field(base: &Expr, class: &ClassType) -> Expr {
@@ -64,41 +129,121 @@ pub(super) fn field(base: &Expr, class: &ClassType) -> Expr {
 }
 
 impl Lower<'_> {
-    /// The element list of `base` when it is a list-backed `@storage` value,
+    /// The storage field of `base` when it is a projected `@storage` value,
     /// owned, boxed or referenced.
-    pub(super) fn storage_list(&self, base: &Expr) -> Option<Expr> {
+    pub(super) fn storage_field(&self, base: &Expr) -> Option<Expr> {
         let ty = self
             .place_type(base)
             .or_else(|| self.expression_type_hint(base))
             .map(classes::unbox)?;
-        let class = list_storage(&ty.referent_or_self())?;
+        let class = projected_storage(&ty.referent_or_self())?;
         Some(field(base, &class.get()))
     }
 
-    /// An operand of `==` or `in` projected to its element list, keeping an
-    /// explicit borrow: `&xs` becomes `&xs._items`.
+    /// An operand of `==`, `in` or a forwarded method projected to its
+    /// storage, keeping an explicit borrow: `&xs` becomes `&xs._items`.
     pub(super) fn storage_operand(&self, e: &Expr) -> Option<Expr> {
         if let Expression::Unary(op, inner) = &ungroup(e).kind
             && (op == "&" || op == "&mut")
         {
-            let items = self.storage_list(inner)?;
+            let items = self.storage_field(inner)?;
             return Some(Expr {
                 at: e.at.clone(),
                 kind: Expression::Unary(op.clone(), Box::new(items)),
             });
         }
-        self.storage_list(e)
+        self.storage_field(e)
     }
 
-    /// `e` with a list-backed `@storage` base of an index or slice replaced
-    /// by its element list.
+    /// The type of `e`, or of what it borrows, when that is a set- or
+    /// dictionary-backed `@storage` value.
+    fn keyed_operand(&self, e: &Expr) -> bool {
+        let place = match &ungroup(e).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,
+            _ => e,
+        };
+        self.place_type(place)
+            .or_else(|| self.expression_type_hint(place))
+            .map(classes::unbox)
+            .is_some_and(|ty| keyed_storage(&ty.referent_or_self()))
+    }
+
+    /// `base.name(args)` forwarded to a fixed set's or dictionary's storage,
+    /// with any fixed-set argument of a set method read as its storage too.
+    /// `None` leaves the call as written.
+    pub(super) fn forwarded_method(
+        &self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+    ) -> Option<(Expr, Vec<Expr>)> {
+        let receiver = if FORWARDED.contains(&name) && self.keyed_operand(base) {
+            self.storage_operand(base)
+        } else {
+            None
+        };
+        let mut projected = false;
+        let args = args
+            .iter()
+            .map(|arg| {
+                if SET_ARGUMENTS.contains(&name)
+                    && self.keyed_operand(arg)
+                    && let Some(storage) = self.storage_operand(arg)
+                {
+                    projected = true;
+                    storage
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect();
+        if receiver.is_none() && !projected {
+            return None;
+        }
+        Some((receiver.unwrap_or_else(|| base.clone()), args))
+    }
+
+    /// A loop source over a fixed set or dictionary, read as its storage:
+    /// `for x in &s`, `for k in &d` and `for k, v in d.items()` loop as over
+    /// the builtin collection. An owned source is left as written, since its
+    /// storage cannot move out of the class.
+    pub(super) fn keyed_iterable(&self, iterable: &Expr) -> Option<Expr> {
+        let e = ungroup(iterable);
+        let (inner, op) = match &e.kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => (ungroup(inner), Some(op)),
+            _ => (e, None),
+        };
+        let projected = if let Expression::Method(base, name, args, pos) = &inner.kind {
+            let (base, args) = self.forwarded_method(base, name, args)?;
+            Expr {
+                at: inner.at.clone(),
+                kind: Expression::Method(Box::new(base), name.clone(), args, *pos),
+            }
+        } else if self.keyed_operand(inner)
+            && (op.is_some() || matches!(self.place_type(inner), Some(Ty::Ref(..))))
+        {
+            self.storage_field(inner)?
+        } else {
+            return None;
+        };
+        Some(match op {
+            Some(op) => Expr {
+                at: e.at.clone(),
+                kind: Expression::Unary(op.clone(), Box::new(projected)),
+            },
+            None => projected,
+        })
+    }
+
+    /// `e` with a projected `@storage` base of an index or slice replaced by
+    /// its storage.
     pub(super) fn storage_element(&self, e: &Expr) -> Option<Expr> {
         let kind = match &ungroup(e).kind {
             Expression::Index(base, index) => {
-                Expression::Index(Box::new(self.storage_list(base)?), index.clone())
+                Expression::Index(Box::new(self.storage_field(base)?), index.clone())
             }
             Expression::Slice(base, bounds) => {
-                Expression::Slice(Box::new(self.storage_list(base)?), bounds.clone())
+                Expression::Slice(Box::new(self.storage_field(base)?), bounds.clone())
             }
             _ => return None,
         };
@@ -108,7 +253,7 @@ impl Lower<'_> {
         })
     }
 
-    /// `copy(value)` of a list-backed `@storage` value. Its class's `_copy`
+    /// `copy(value)` of a projected `@storage` value. Its class's `_copy`
     /// method keeps the reserved capacity, which a structural copy would not;
     /// for that reason such classes are not structurally copyable, so they
     /// cannot be copied inside another value. `borrowed` means `value`
@@ -121,8 +266,15 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        if let Some((_, Ty::List(element))) = class.get().fields.first() {
-            Self::check_explicit_copy(element, at)?;
+        match class.get().fields.first() {
+            Some((_, Ty::List(element) | Ty::Set(element))) => {
+                Self::check_explicit_copy(element, at)?
+            }
+            Some((_, Ty::Dict(key, value))) => {
+                Self::check_explicit_copy(key, at)?;
+                Self::check_explicit_copy(value, at)?;
+            }
+            _ => {}
         }
         self.sync_data()?;
         let receiver = if borrowed {

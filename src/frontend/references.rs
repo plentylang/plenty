@@ -2438,7 +2438,7 @@ impl Lower<'_> {
             .or_else(|| self.expression_type_hint(place))
         {
             let borrowed = explicit_borrow || matches!(ty, Ty::Ref(..));
-            if let Some(class) = storage::list_storage(&ty.referent_or_self()) {
+            if let Some(class) = storage::projected_storage(&ty.referent_or_self()) {
                 return self.copy_storage(arg, borrowed, &class, at, ops);
             }
         }
@@ -2469,9 +2469,9 @@ impl Lower<'_> {
             ));
         }
         if !facts.copyable {
-            if storage::holds_list_storage(ty, 0) {
+            if storage::holds_projected_storage(ty, 0) {
                 return Err(at.error(
-                    "a FixedList is copied only on its own, as `copy(xs)?`, which keeps its capacity; copy the enclosing value's parts explicitly",
+                    "a fixed-capacity collection is copied only on its own, as `copy(xs)?`, which keeps its capacity; copy the enclosing value's parts explicitly",
                 ));
             }
             return Err(at.error("this resource cannot be copied"));

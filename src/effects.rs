@@ -255,6 +255,7 @@ impl CollectionOp {
             | Len(_)
             | ListCapacity(_)
             | ListLenRef(_)
+            | HashLenRef(_)
             | QueryRef(_)
             | ListScalarGetRef(_)
             | ListScalarGetView(_)

@@ -256,10 +256,13 @@ impl Ty {
                         facts.affine |= !t.copy;
                         facts.no_equality |= t.no_equality;
                         facts.destructor |= t.destructor.is_some();
-                        // A list-backed `@storage` class copies only through
-                        // its own method, which keeps the reserved capacity.
+                        // A `@storage` class projected to a collection or
+                        // `Bytes` copies only through its own method, which
+                        // keeps the reserved capacity; `Bytes` itself copies
+                        // structurally.
                         facts.copyable &= t.destructor.is_none()
-                            && !(t.storage && matches!(t.fields.first(), Some((_, Self::List(_)))));
+                            && !(t.storage
+                                && !matches!(t.fields.first(), Some((_, Self::ByteStorage))));
                         t.fields.iter().map(|(_, t)| t.clone()).collect()
                     }
                     _ => {

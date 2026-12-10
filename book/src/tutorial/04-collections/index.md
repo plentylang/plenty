@@ -12,11 +12,12 @@ Store values in collections and choose when to transfer, copy, or borrow them.
 8. [Associate keys with values](dictionaries.md)
    [Optional lookup](lookup.md) handles missing entries explicitly.
 9. [Keep distinct values in a set](sets.md)
-10. [Remove values and take ownership](removing.md)
-11. [Group different types in tuples](tuples.md)
-12. [Sort and reorder a list](reordering.md)
-13. [Clean up owned values](cleanup.md)
-14. [Build singly and doubly linked lists](linked-lists.md)
+10. [Limit how many entries a dictionary or set holds](fixed-tables.md)
+11. [Remove values and take ownership](removing.md)
+12. [Group different types in tuples](tuples.md)
+13. [Sort and reorder a list](reordering.md)
+14. [Clean up owned values](cleanup.md)
+15. [Build singly and doubly linked lists](linked-lists.md)
 
 The [collection examples](../../design/examples/collections/index.md) provide
 additional operations.

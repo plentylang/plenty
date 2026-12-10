@@ -3265,7 +3265,8 @@ unsafe fn render_view(value: u128, element: &Type, out: &mut crate::render_buffe
     }
 }
 
-/// Narrow ABI: a live borrowed list owner, with no ownership transfer. Besides
+/// Narrow ABI: a live borrowed list, dictionary or set owner, with no
+/// ownership transfer; all three are a [`Collection`]. Besides
 /// these helpers, generated code reads only the dense row fields named in
 /// `list_layout`, to index scalar lists inline.
 #[unsafe(no_mangle)]

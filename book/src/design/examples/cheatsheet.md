@@ -253,6 +253,10 @@ full, got back 3
 allocates. `append` returns `Result[(), CapacityError[T]]` and gives the value
 back when full. Borrow it as a view with `&xs` or `&mut xs`. See
 [fixed-capacity lists](../stdlib/alloc.md#fixed-capacity-lists).
+`FixedSet[T]`, `FixedDict[K, V]` and `FixedBytes` follow the same rules; a
+dictionary `insert` that replaces an existing key never fails. See
+[fixed-capacity sets and dictionaries](../stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+and [byte buffers](../stdlib/alloc.md#fixed-capacity-byte-buffers).
 
 ## Fixed inline arrays
 

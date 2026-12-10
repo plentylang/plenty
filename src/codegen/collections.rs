@@ -379,7 +379,11 @@ impl Lowerer<'_, '_> {
         use crate::bytes::BytesOp;
         let runtime = &self.runtime;
         Some(match operation {
-            CollectionOp::Len(Ty::List(_)) => (runtime.list_len, false, Site::None),
+            // Lists, dictionaries and sets share one runtime collection, so
+            // one helper answers all three without the generic dispatch.
+            CollectionOp::Len(Ty::List(_) | Ty::Dict(..) | Ty::Set(_)) => {
+                (runtime.list_len, false, Site::None)
+            }
             CollectionOp::Get(Ty::List(element)) | CollectionOp::IterGet(Ty::List(element))
                 if element.is_numeric() || **element == Ty::Bool =>
             {
@@ -1041,6 +1045,16 @@ impl Lowerer<'_, '_> {
                 .declare_func_in_func(self.runtime.serial_stack_ready, self.bcx.func);
             let call = self.bcx.ins().call(function, &[required]);
             self.stack.push((self.bcx.inst_results(call)[0], Ty::Bool));
+            return Ok(());
+        }
+        if let CollectionOp::HashLenRef(ty) = operation {
+            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let owner = self.reference_word(receiver);
+            let function = self
+                .module
+                .declare_func_in_func(self.runtime.list_len, self.bcx.func);
+            let call = self.bcx.ins().call(function, &[owner]);
+            self.stack.push((self.bcx.inst_results(call)[0], Ty::I64));
             return Ok(());
         }
         if let CollectionOp::ListLenRef(ty) = operation {
