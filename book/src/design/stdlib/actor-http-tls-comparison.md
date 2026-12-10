@@ -5,6 +5,20 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Borrowing byte storage during growth
+
+TCP input and HTTP response construction grow buffers through an exclusive
+borrow. Passing that borrow through `Bytes.reserve`, `resize` and `extend`
+avoids retaining and releasing the backing storage around each operation.
+On x86-64, a million reserve/extend/read/shrink iterations retired 311 million
+userspace instructions, down from 439 million. The same loop in C retired
+38 million. All three produced the same checksum.
+
+On a warmed small HTTPS GET this saved 246 userspace instructions. Across six
+paired trials per route and worker count, median throughput changes ranged
+from −1.6% to +0.7%. The byte-buffer improvement produced no consistent
+server throughput gain.
+
 ## Single-core Axum reference
 
 On a Ryzen 7 7840HS, a release Axum 0.8.9 server with Tokio's current-thread
@@ -88,6 +102,390 @@ The parent includes the borrowed enum-tag compiler change. This comparison
 covers warm ordinary HTTPS on one x86-64 machine. Host load affects both
 servers. The [individual trials](../../assets/https-axum-worker-buffers.json) include binary
 hashes, server CPU time, placement, latency and shutdown counts.
+
+## Single-worker actor HTTPS after readiness batching
+
+Eight interleaved rounds used the same ordinary Plenty and Axum binaries
+as the ordinary worker-buffer comparison, and compared the whole-request
+actor server before and after the changes. Each server used one physical
+core. Sixteen persistent connections on four separate client cores verified
+115,200 timed response bodies per route and server. The table gives median
+requests per second on this Ryzen 7 7840HS.
+
+| Route | Parent actor | Revised actor | Ordinary Plenty | Axum | Actor / Axum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small GET | 25,702 | 63,679 | 97,106 | 119,992 | 53.1% |
+| 16 KiB GET | 16,520 | 45,962 | 66,249 | 85,149 | 54.0% |
+| 1 KiB echo | 23,315 | 57,961 | 86,231 | 107,368 | 54.0% |
+
+A worker can dispatch several ready actors between selector polls. A
+connection keeps its HTTP and TLS state together between turns and reuses a
+validated header for matching fixed responses. The whole-request adapter
+can give its handler the parsed request directly when a fixed body is
+already buffered. The measurements cover these changes together. They
+exclude TLS setup and cold connections. The [individual trials](../../assets/https-actor-single-worker.json)
+include binary hashes, CPU time, placement, latency and shutdown counts.
+
+## Four-worker Axum reference
+
+Axum used four Tokio workers for connections and Plenty used four actor
+workers. Each server process was restricted to four physical cores, while
+four client processes shared sixteen persistent TLS connections on four
+other physical cores. The groups exchanged places between rounds. Each
+binary served 57,600 verified timed responses per route across four rounds.
+
+| Route | Actor requests/s | Axum requests/s | Actor / Axum |
+| --- | ---: | ---: | ---: |
+| Small GET | 202,336 | 191,204 | 105.8% |
+| 16 KiB GET | 137,749 | 140,960 | 97.7% |
+| 1 KiB echo | 175,444 | 181,530 | 96.6% |
+
+All three routes exceeded 80% of Axum on this workload. The clients used
+about 3.1–3.2 cores, and Axum used about 1.7–1.8 cores. Higher concurrency
+or a faster client could change the throughput ratio. The [trial records](../../assets/https-actor-four-worker.json)
+include both processes' CPU measurements and the exact binary hashes.
+
+## Delivering decoded requests into caller storage
+
+The decoder can place its event directly in the connection's storage. Compiled
+actor code enters its native-call guard when a last release drains destructors.
+Byte access, retain and inline payload relocation can run directly. The table
+compares the release builds with sixteen established HTTPS connections. Each
+number is the median requests/s across eight interleaved rounds for one worker
+or four rounds for four workers.
+
+| Workers | Route | Parent actor | Revised actor | Axum | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Small GET | 44,793 | 49,184 | 94,735 | 51.9% |
+| 1 | 16 KiB GET | 28,581 | 34,469 | 63,671 | 54.1% |
+| 1 | 1 KiB echo | 39,741 | 43,887 | 80,528 | 54.5% |
+| 4 | Small GET | 112,862 | 123,972 | 100,397 | 123.5% |
+| 4 | 16 KiB GET | 88,910 | 90,777 | 78,196 | 116.1% |
+| 4 | 1 KiB echo | 112,592 | 115,583 | 93,831 | 123.2% |
+
+A second control used four native Rust TLS clients driving 64 persistent
+connections. Each connection checked the status, length and full response
+body for 800 timed requests. All server reports reconciled the warm requests,
+timed requests and shutdown. Medians across four interleaved rounds follow.
+
+| Workers | Route | Actor requests/s | Axum requests/s | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Small GET | 29,332 | 84,688 | 34.6% |
+| 1 | 16 KiB GET | 20,242 | 47,551 | 42.6% |
+| 1 | 1 KiB echo | 26,413 | 69,133 | 38.2% |
+| 4 | Small GET | 162,094 | 310,226 | 52.3% |
+| 4 | 16 KiB GET | 113,569 | 185,571 | 61.2% |
+| 4 | 1 KiB echo | 154,881 | 288,774 | 53.6% |
+
+The higher-concurrency measurement changes both the client implementation
+and the number of connections. It exposes a gap to Axum at both worker counts.
+Other activity on this shared host also varied between runs. The
+[trial records and native client source](../../assets/https-actor-decoder-moves.json)
+include per-run CPU usage and the paired executable comparisons.
+
+## Matching the HTTP readiness batch to worker turns
+
+A pinned HTTP worker could collect 64 level-triggered events and service at
+most eight tickets before polling again. On a busy worker this repeatedly
+polled the same per-actor watch groups before their actors could read.
+The HTTP pool now collects up to eight events at once. The general stage
+retains its configured selector capacity and the eight-turn polling bound.
+
+With one worker, 64 persistent connections and 5,185 verified small requests,
+including warmup and shutdown, strace counted 42,333 epoll waits with the
+larger batch and 6,347 with eight events. The throughput measurements below
+ran separately without tracing. Four interleaved rounds per comparison used
+the native TLS clients and affinity rotation described above. The gain
+column compares with the parent actor build. The last three columns use a
+separate direct comparison against Axum.
+
+| Workers | Route | Gain over parent | Actor requests/s | Axum requests/s | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Small GET | +50.0% | 62,598 | 107,137 | 58.4% |
+| 1 | 16 KiB GET | +27.5% | 37,957 | 73,416 | 51.7% |
+| 1 | 1 KiB echo | +35.9% | 54,805 | 96,729 | 56.7% |
+| 4 | Small GET | +7.3% | 191,306 | 344,040 | 55.6% |
+| 4 | 16 KiB GET | +10.1% | 137,564 | 209,413 | 65.7% |
+| 4 | 1 KiB echo | +8.3% | 176,739 | 297,656 | 59.4% |
+
+The [individual trials](../../assets/https-actor-ready-batch.json) include
+server and client CPU time per elapsed second and shutdown counters. The
+80% throughput target remains open for both worker counts.
+
+## Passing enum moves in registers
+
+The compiled mover receives the two packed value words, the type descriptor
+and the destination directly. It returns the new low word. The caller retains
+the original high word, including its discriminants. The compiler records
+the width of an enum discriminant in the move plan. Older plans leave that
+byte zero and the runtime derives the width from the variant count.
+
+For 32 warmed small HTTPS GETs on x86-64, passing these operands through the
+general dispatcher had required about 20 calls per GET. Recording the width
+reduced the instructions inside the payload mover reached by those calls from
+2,639 to 2,150. Passing the operands in registers then reduced the whole
+trace from 43,695 to 42,818 instructions per GET. With 64 persistent
+connections and one worker, four native runs measured a median of 40,233
+retired userspace instructions per GET before both changes and 39,317 after.
+The median within-round throughput changes for small GET, 16 KiB GET and
+1 KiB echo were +0.5%, +2.6% and −3.4% on one worker, and −0.1%, +3.6% and
+−1.0% on four. The throughput effect varies by route.
+
+## Moving enum payloads during actor turns
+
+The compiler records how each enum variant moves. A runtime move can copy a
+fixed-size payload directly, keep a scalar in its value word, or read the
+nested tag. Variants containing internal addresses still use relocation.
+This applies to compiled programs that move enum payloads, including messages
+and HTTP results in an actor turn.
+
+Four interleaved rounds per route compared this compiler change alone with
+the eight-event HTTP worker on x86-64. Each sample used 64 persistent TLS
+connections and 51,200 timed requests. The throughput column is the median
+of the within-round ratios. CPU columns are median server microseconds per
+request. Small GET throughput varied across rounds on this shared host.
+
+| Workers | Route | Throughput change | Parent µs | With variant metadata µs |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Small GET | +6.0% | 16.21 | 14.36 |
+| 1 | 16 KiB GET | +1.9% | 26.07 | 25.78 |
+| 1 | 1 KiB echo | +1.7% | 18.26 | 17.19 |
+| 4 | Small GET | -0.8% | 15.82 | 15.14 |
+| 4 | 16 KiB GET | +11.3% | 26.76 | 23.83 |
+| 4 | 1 KiB echo | +8.3% | 19.73 | 17.77 |
+
+In four separate one-worker measurements of 57,600 warm small GETs, median
+userspace instructions per request fell from 50,910 to 42,423 (16.7%).
+All benchmark trials validated the response contents and completion counts.
+The [measurements](../../assets/https-actor-payload-copies.json) compare two
+actor builds. The [matched Axum throughput target](#matching-the-http-readiness-batch-to-worker-turns)
+remains open.
+
+## Sending small TLS records directly
+
+A small application write used to drain rustls into the TCP output buffer, then
+send those same bytes to the socket. When TCP has no earlier output, the actor
+can send directly from rustls. The one-slice case uses Linux `send` with
+`MSG_DONTWAIT | MSG_NOSIGNAL`. Multiple slices use `sendmsg`. After a short
+write, the bounded output buffer takes the remaining ciphertext.
+
+Six paired x86-64 rounds used 64 persistent connections and 51,200 checked
+responses per trial. Each cell gives the median paired change in requests/s
+against the selector-poll revision. [Individual trials](../../assets/actor-https-single-record-send.json)
+
+| Workers | Small GET | 16 KiB GET | 1 KiB echo |
+|---:|---:|---:|---:|
+| 1 | +2.8% | +2.4% | 0.0% |
+| 4 | +3.3% | +1.5% | +1.9% |
+
+The warmed one-connection small GET trace fell from 44,452 to 43,090
+userspace instructions per request. A separate small-response run forced
+5,315 would-block results and 5,315 sends of 13 bytes across direct and
+buffered writes. All response bodies validated. The server drained with
+5,185 accounted requests including shutdown and zero rejections or errors.
+
+## Sending full TLS records directly
+
+On x86-64 Linux a full 16 KiB TLS application record can go straight from
+rustls to the socket when the TCP output queue is empty. This removed one
+16,406-byte ciphertext copy per response in a run of 5,184 large responses.
+The encryption input copy remained. A second run forced 1,728 would-block
+results and 1,728 sends of just 13 bytes. All bodies validated and the
+server counted 5,185 requests including shutdown, with zero rejections or errors.
+A separate small-response run counted zero direct sends.
+
+Four paired rounds compared this change with the enum-payload revision above,
+using 64 persistent connections and 51,200 timed requests in each trial.
+For the 16 KiB GET, median throughput rose from 13,438 to 13,519 requests/s
+at one worker and from 27,430 to 30,458 at four. Median server CPU per
+request fell from 49.02 to 45.51 µs and from 41.99 to 38.96 µs respectively.
+The host was busy and absolute rates varied substantially between runs.
+
+A separate four-round comparison used the same clients, core sets and rotation
+for the actor server and Axum. Each entry is median requests per second.
+The [raw results](../../assets/actor-https-direct-send.json) include the
+server and client CPU utilization and completion report for every trial.
+
+| Workers | Response | Actor | Axum | Actor / Axum |
+|---:|---|---:|---:|---:|
+| 1 | Small GET | 56,900 | 102,297 | 55.6% |
+| 1 | 16 KiB GET | 36,072 | 68,295 | 52.8% |
+| 1 | 1 KiB echo | 47,981 | 90,839 | 52.8% |
+| 4 | Small GET | 207,925 | 348,623 | 59.6% |
+| 4 | 16 KiB GET | 145,136 | 174,037 | 83.4% |
+| 4 | 1 KiB echo | 194,170 | 290,346 | 66.9% |
+
+## Where the actor server spends extra work
+
+The x86-64 instruction profiles below compare an experimental actor binary
+that offered every application write directly to TCP with the matched Axum
+server. Both used the same encrypted requests and response validation. Each
+cell covers two runs of 57,600 timed requests, with the server and client
+core sets exchanged between runs. The counts estimate retired userspace
+instructions from exclusive samples at a fixed hardware-counter period.
+
+| Workers | Response | Actor instructions/request | Axum instructions/request | Difference |
+|---:|---|---:|---:|---:|
+| 1 | Small GET | 41,149 | 16,261 | 24,888 |
+| 1 | 16 KiB GET | 67,337 | 38,035 | 29,302 |
+| 1 | 1 KiB echo | 50,169 | 22,729 | 27,440 |
+| 4 | Small GET | 40,945 | 16,613 | 24,332 |
+| 4 | 16 KiB GET | 67,148 | 39,059 | 28,089 |
+| 4 | 1 KiB echo | 50,012 | 24,209 | 25,803 |
+
+For a one-worker small GET, 6,880 actor instructions landed in ownership,
+heap allocation and enum copying routines, 3,231 in actor checkpoints and
+native-call guards, and 3,314 in named scheduler routines. Axum also allocates
+and schedules work. Exclusive symbols identify the routines being charged,
+but do not establish how much of each cost can be removed. On the 16 KiB GET,
+named cryptographic routines took 21,928 instructions on Plenty and 21,917
+on Axum, despite a 29,302-instruction gap for the complete request.
+
+A separate warmed syscall trace over 5,120 small GETs on one worker recorded
+one receive and one send per request in both servers. Plenty made 15,360
+signal-mask calls and 5,850 epoll waits. Axum made zero signal-mask calls
+and 89 epoll waits. Tracing individual descriptors in a repeat run on the
+full-record-only binary showed 649 waits on the worker selector and 5,188 on
+64 per-connection watch groups. The worker polls each ready group to recover
+the watch key and event flags. The extra polling is a candidate for a direct
+single-watch path that preserves private socket waits and actor retirement.
+Syscall tracing was used for counts only.
+
+Stack traces for a separate 256-request run attributed 256 signal-mask
+queries to `getcontext` and 512 mask switches to `swapcontext`. A debugger
+counted 407 calls to `plenty_actor_release` during four warmed small GETs.
+Of those, 202 passed a null moved-out slot, 40 passed an immortal value, and
+16 passed inline values. Those cases return immediately. The HTTP framing
+function `declared` alone accounted for 44 of the null calls. Debugger
+counts include worker bookkeeping during the measured interval.
+
+## Borrowing TLS buffers during actor turns
+
+On x86-64, a debugger counted calls over four small GETs on a warmed TLS
+connection. Blocking inside the debugger was used only for call attribution.
+The previous binary made 140 retains and 407 releases. Actor-instrumented
+cleanup now tests moved-out slots before entering the runtime. TLS state and
+record operations borrow their session handle, and TLS reads and ciphertext
+drains borrow their destination buffer. The same trace recorded 71 retains
+and 136 releases, including zero releases of a null slot. In the previous
+binary, 24 retains in the decrypt routine came from loading the session and
+output buffer for 12 TLS reads.
+
+In four paired hardware-counter runs on one worker, the median fell from
+42,408 to 41,278 userspace instructions per small GET (2.7%). Each run used
+57,600 timed requests. Elapsed throughput against the parent was mixed.
+For one worker, small GET was flat, 16 KiB GET fell 5.8%, and echo rose
+2.3%. For four workers the changes were −0.9%, +2.4%, and +0.3%.
+
+A separate comparison used 64 persistent connections, four rounds, and
+51,200 timed requests per trial. Client and server core sets switched each
+round. Every trial verified responses and drained the server.
+
+| Workers | Response | Actor req/s | Axum req/s | Actor / Axum |
+|---:|---|---:|---:|---:|
+| 1 | Small GET | 69,068 | 113,445 | 60.9% |
+| 1 | 16 KiB GET | 45,856 | 79,900 | 57.4% |
+| 1 | 1 KiB echo | 60,964 | 100,437 | 60.7% |
+| 4 | Small GET | 252,680 | 396,062 | 63.8% |
+| 4 | 16 KiB GET | 178,267 | 207,173 | 86.0% |
+| 4 | 1 KiB echo | 212,059 | 333,002 | 63.7% |
+
+## Delivering socket readiness directly
+
+An HTTPS connection actor watches its own socket. Registering that socket on
+the worker selector lets the kernel return its readiness flags with the actor's
+routing key. The previous registration woke the worker for the actor's epoll
+group, then needed a second system call to read the socket flags. Public events
+still enter the bounded actor mailbox. Private waits and borrowed file
+registrations use the [worker watch group](../../proposals/multicore-actors/evidence.md#worker-socket-readiness-and-timers).
+
+With 64 persistent connections and one worker, tracing 5,120 timed small
+GETs counted 5,794 `epoll_wait` calls before this change and 641 after it.
+The parent polled 65 distinct descriptors. The new build polled one. Both
+servers reported 5,185 requests including warmup and shutdown, with zero
+errors or rejections.
+
+The first direct-watch build also changed the optimizer's register choices
+in the checkpoint routine. Even a checkpoint with budget remaining saved and
+restored four extra registers. Keeping the yield path out of line removed
+those saves. Four paired runs counted 42,642 userspace instructions per
+small GET before this adjustment and 41,263 after it. Both builds charge the
+same checkpoints.
+
+Four paired x86-64 rounds against Axum produced these median requests per
+second. Server and client ran on disjoint cores and exchanged CPU sets between
+rounds. Other build activity shared the host, so the syscall counts give a
+more reproducible measure of the work removed.
+
+| Workers | Response | Actor req/s | Axum req/s | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Small GET | 72,311 | 112,323 | 64.4% |
+| 1 | 16 KiB GET | 45,104 | 77,290 | 58.4% |
+| 1 | 1 KiB echo | 63,133 | 99,473 | 63.5% |
+| 4 | Small GET | 223,022 | 375,581 | 59.4% |
+| 4 | 16 KiB GET | 155,918 | 205,747 | 75.8% |
+| 4 | 1 KiB echo | 205,847 | 333,680 | 61.7% |
+
+## Constructing empty HTTP collections
+
+The HTTP decoder constructs a header list and a trailer list for each small
+GET. Both start empty. The runtime now allocates each collection header once,
+writes its initial value directly, and reserves element storage when capacity
+is first requested. In a warmed trace of 32 verified HTTPS GETs on x86-64,
+the two constructions together fell from 978 to 622 userspace instructions
+per request. Appending the first header still cost 993 instructions.
+
+Across four native runs with one worker, the median fell from 40,691 to
+40,371 retired userspace instructions per small GET. With 64 persistent
+connections, median throughput rose from 75,877 to 81,091 requests/s for that
+route. Four-worker echo throughput fell from 268,757 to 257,744 requests/s
+in the same experiment. The instruction counts isolate a small saving;
+the throughput differences also include run-to-run variation.
+
+The [warmed request call graphs](actor-https-instructions.md) attribute payload copies and HTTP parsing to their callers.
+
+## Storage for actor callback contexts
+
+A handler receives a context that can briefly borrow its stage's operations.
+The compiler uses the type of an empty optional field to identify the stage.
+The old field reserved inline space for the entire stage even though it was
+always empty. An optional box names the same type and occupies a fixed-size
+slot. The runtime still obtains the stage address from the active dispatch and
+checks its type. Constructing the context allocates no box.
+
+A debugger counted calls to glibc's active copy and clear routines during
+four small TLS GETs on one warmed connection. The direct caller and byte
+count identified four 624-byte copies and one 624-byte clear of the callback
+context per request. All five disappeared with the smaller witness. The
+x86-64 callback's stack frame shrank from 7,328 to 1,232 bytes in this build.
+
+| Per small GET | Actor parent | Actor with compact witness | Axum |
+| --- | ---: | ---: | ---: |
+| libc copy calls | 43 | 39 | 19 |
+| Bytes copied by libc | 5,464 | 2,968 | 2,039 |
+| Bytes cleared by libc | 2,640 | 2,016 | 66 |
+
+The debugger excludes inlined operations. Four paired 57,600-request runs
+isolating the witness on the TLS-borrow revision measured 41,319 versus
+40,764 userspace instructions per small GET. Axum's copies included its
+routing and middleware state. The remaining actor copies include the
+readiness message passed from the scheduler to the callback.
+
+With direct socket readiness and the smaller witness together, four
+interleaved rounds per route gave the following medians. Against the
+direct-watch parent, the elapsed changes were mixed. One-worker small GET
+fell 5.8% and echo rose 19.8%. Four-worker small GET rose 8.5% and echo
+fell 2.1%. The comparison uses 64 persistent client connections and validates
+every response. [Individual trials](../../assets/actor-https-context-witness.json)
+
+| Workers | Response | Actor req/s | Axum req/s | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Small GET | 73,848 | 118,715 | 62.2% |
+| 1 | 16 KiB GET | 51,099 | 78,678 | 64.9% |
+| 1 | 1 KiB echo | 64,998 | 104,639 | 62.1% |
+| 4 | Small GET | 221,878 | 373,123 | 59.5% |
+| 4 | 16 KiB GET | 179,562 | 209,487 | 85.7% |
+| 4 | 1 KiB echo | 254,270 | 357,120 | 71.2% |
 
 ## Equal-core parallel HTTPS on x86-64
 

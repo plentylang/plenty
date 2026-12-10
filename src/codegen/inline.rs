@@ -145,8 +145,19 @@ impl Lowerer<'_, '_> {
         {
             self.copy_plain_variant(packed, destination, t, &variants)
         } else {
-            self.collection_call(117, &[packed, destination], Some(ty))
-                .expect("inline payload metadata")
+            let metadata = self.module.metadata(ty);
+            let gv = self.module.declare_data_in_func(metadata, self.bcx.func);
+            let descriptor = self.bcx.ins().symbol_value(PTR_TY, gv);
+            let tags = self.high_word(packed);
+            let callee = self
+                .module
+                .declare_func_in_func(self.runtime.copy_inline_payload, self.bcx.func);
+            let call = self
+                .bcx
+                .ins()
+                .call(callee, &[word, tags, descriptor, destination]);
+            let low = self.bcx.inst_results(call)[0];
+            self.bcx.ins().iconcat(low, tags)
         };
         self.bcx.ins().jump(done, &[copied.into()]);
         self.bcx.switch_to_block(done);

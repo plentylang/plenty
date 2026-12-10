@@ -398,6 +398,7 @@ fn a_selector_waits_on_several_pipes() {
         &with_show(
             r#"
 from std.ready import Selector, selector
+from std.time import deadline_at, instant_at
 
 def keys(chosen: &mut Selector, deadline: &Deadline, cancel: &CancellationToken) -> Result[u64, IoError | OverflowError[u64]]:
     ready = chosen.wait(deadline, cancel).unwrap()
@@ -420,15 +421,28 @@ def main() -> Result[(), AllocError | IoError | RangeError | OverflowError[u64]]
     chosen.watch(&slow_out, 1u64, Interest.Read).unwrap()
     chosen.watch(&quick_out, 2u64, Interest.Read).unwrap()
     keys(&mut chosen, &long, &cancel)?
+    immediate = deadline_at(&instant_at(0u64))
+    keys(&mut chosen, &immediate, &cancel)?
     chosen.unwatch(&quick_out).unwrap()
     chosen.unwatch(&quick_out).unwrap()
     expired = deadline_after(&monotonic_now(), &milliseconds(0))?
     match chosen.wait(&expired, &cancel):
         case Err(WaitError.TimedOut):
+            print("expired")?
+        case _:
+            print("unexpected")?
+    match chosen.wait(&immediate, &cancel):
+        case Err(WaitError.TimedOut):
             print("timed out")?
         case _:
             print("unexpected")?
+    chosen.watch(&quick_out, 2u64, Interest.Read).unwrap()
     cancel.cancel()
+    match chosen.wait(&immediate, &cancel):
+        case Err(WaitError.Cancelled):
+            print("cancelled")?
+        case _:
+            print("unexpected")?
     match chosen.wait(&long, &cancel):
         case Err(WaitError.Cancelled):
             print("cancelled")?
@@ -443,7 +457,7 @@ def outcome_of(result: Result[Selector, WaitError]) -> bool:
     result.is_ok()
 "#,
         ),
-        "True True\n2 True\ntimed out\ncancelled\n",
+        "True True\n2 True\n2 True\nexpired\ntimed out\ncancelled\ncancelled\n",
     );
 }
 

@@ -23,6 +23,7 @@
 200 | GET / HTTP/1.1\r\nHost: x\r\nX-Empty:\r\nX-Spaces:    padded   \r\n\r\n
 200 | GET / HTTP/1.1\r\nhOsT: x\r\n\r\n
 200 | GET / HTTP/1.1\r\nHost: x\r\nX-Long: \{8000*v}\r\n\r\n
+200 200 | POST /echo HTTP/1.1\r\nHost: x\r\nA: a\r\nB: bb\r\nC: ccc\r\nD: d\r\nE: e\r\nF: ff\r\nG: ggg\r\nContent-Length: 2\r\n\r\nhiGET / HTTP/1.0\r\n\r\n
 # Connection: close ends the connection after the response; the second request is never read.
 200 | GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n
 

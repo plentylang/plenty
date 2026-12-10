@@ -130,6 +130,9 @@ bytes per event; it starts no thread.
 - `wait` follows the single-handle rules: ready handles are reported even when
   the deadline has passed, an earlier cancellation wins, a later one wakes the
   wait at once, and `EINTR` is retried.
+- On Linux, an immediate selector poll collects events directly with
+  `epoll_wait`. A deadline at `instant_at(0u64)` also avoids a clock read.
+  A blocking wait still watches the cancellation wake descriptor.
 - An index outside the last wait's count is `Stream(StreamError.OutOfRange)`.
 - `watch`, `unwatch` and `wait` need the selector exclusively (`&mut`); handles
   are borrowed shared only for the call. A registered handle may still be

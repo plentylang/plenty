@@ -26,7 +26,7 @@ fn section(text: &str, name: &str) -> String {
     rest[..rest.find("\n==== ").unwrap_or(rest.len())].to_string()
 }
 
-const COPY_PAYLOAD: &str = "# plenty_op_117";
+const COPY_PAYLOAD: &str = "# plenty_copy_inline_payload";
 
 const PATHS: &str = r#"class Point:
     x: i64

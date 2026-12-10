@@ -2025,3 +2025,19 @@ preserved on remote branch `origin/codex/issue-967-source-vec3`, remote ref
 binaries are archived under `target/merged-pr-evidence/pr-1274-rejected/`.
 These are historical results, not a deferred implementation queue. Inline
 arrays and the earlier native-only experiments remain independent deliveries.
+
+## Reusing completed actor stacks (issue #1081)
+
+GNU/Linux workers can exchange idle guarded stacks between callbacks. On
+x86-64, 192 persistent HTTPS connections plus their acceptor reserved 193
+stacks. After warm small GETs, their combined resident stack pages measured
+7,720 KiB before the change, 40 KiB with one worker after it, and 160 KiB
+with four. Each reading reproduced twice. Suspended actors still need
+resident pages of their own.
+
+Across eight paired rounds at 192 connections, throughput for a small GET,
+a 16 KiB GET and a 1 KiB echo improved by 7.4%, 8.0% and 6.4% with one
+worker and by 2.7%, 5.1% and 4.3% with four. At 64 connections the six
+median changes ranged from −1.4% to +0.8%. These comparisons used the same
+actor server before and after the change. The [Axum comparison](../design/stdlib/actor-http-tls-comparison.md)
+remains a separate qualification.

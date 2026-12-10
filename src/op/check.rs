@@ -375,12 +375,7 @@ fn check_thread(
             stack.push(Ty::I64);
         }
         ThreadOp::StageAccess(state, _) => {
-            if stack.pop()
-                != Some(Ty::Ref(
-                    std::sync::Arc::new(crate::sum::option(state.clone())),
-                    true,
-                ))
-            {
+            if stack.pop() != Some(crate::threading::stage_witness(state)) {
                 return Err("invalid stage access witness".into());
             }
             stack.push(Ty::Ref(std::sync::Arc::new(state.clone()), true));

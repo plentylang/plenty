@@ -42,13 +42,35 @@ fn plan(module: &mut ObjectModule, ty: &Ty, class: &crate::record::ClassType) ->
     let len = strings.len();
     // An empty slice still needs a non-null, aligned address.
     offsets.resize(offsets.len().max(4), 0);
-    let mut bytes = vec![0; 24];
+    let mut bytes = vec![0; 40];
     word(&mut bytes, 8, len);
     bytes[16] = u8::from(only_strings);
     bytes[17] = u8::from(ty.flat_record());
     let offsets = blob(module, offsets, &[])?;
     blob(module, bytes, &[(0, offsets)])
 }
+/// Byte count for an enum alternative whose active payload can move unchanged.
+fn variant_copy_size(fields: &[Ty]) -> i64 {
+    match fields {
+        [] => 0,
+        [field] if !field.has_inline_storage() => 0,
+        [field] => match &*field.newtype_base() {
+            Ty::Enum(_) => -2, // The inner discriminant selects its own size.
+            field @ Ty::Class(_) if field.flat_record() => field.payload_bytes() as i64,
+            Ty::Range(_) => 32,
+            _ => -1,
+        },
+        fields
+            if fields
+                .iter()
+                .all(|f| !f.has_inline_storage() || f.flat_field() && f.flat_record()) =>
+        {
+            fields.iter().map(|f| f.field_bytes() as i64).sum()
+        }
+        _ => -1,
+    }
+}
+
 /// Collect the word offsets of the strings in `class`'s record, starting at
 /// word `base`, through flat class fields. Returns whether they are all it
 /// owns: no `__del__` at any depth and no other field needing cleanup.
@@ -220,6 +242,22 @@ fn define_type(
     } else {
         None
     };
+    if let Some(definition) = &enum_definition
+        && ty.has_inline_storage()
+    {
+        let sizes: Vec<u8> = definition
+            .variants
+            .iter()
+            .flat_map(|v| variant_copy_size(&v.fields).to_ne_bytes())
+            .collect();
+        let actions = blob(module, sizes, &[])?;
+        let mut layout = vec![0; 40];
+        // A sum occupies at least one tag bit, even for one variant.
+        layout[18] = definition.variants.len().next_power_of_two().ilog2().max(1) as u8;
+        word(&mut layout, 32, definition.variants.len());
+        // The class string-offset slice is empty, with a non-null aligned base.
+        links.push((72, blob(module, layout, &[(0, actions), (24, actions)])?));
+    }
     let class_definition = if let Ty::Class(t) = ty {
         Some(t.get())
     } else {

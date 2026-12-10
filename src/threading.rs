@@ -67,6 +67,15 @@ pub struct ActorBindings {
     pub stage: Ty,
 }
 
+/// A std.actor operation borrows an empty witness. The actual stage address
+/// is supplied by the current dispatch and checked against its type tag.
+pub(crate) fn stage_witness(state: &Ty) -> Ty {
+    Ty::Ref(
+        Arc::new(crate::sum::option(Ty::Box(Arc::new(state.clone())))),
+        true,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThreadOp {
     /// Start with a job-free error when the direct call uses `drop_job()`.

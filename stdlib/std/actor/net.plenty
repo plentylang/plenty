@@ -10,6 +10,7 @@ from std.bytes import Bytes
 from std.io import StreamError
 from std.net import Connecting, Lookup, NetError, Shutdown, SocketAddress, TcpListener, TcpStream, start_connect, start_lookup
 from std.ready import Interest, WaitError
+from std.tls import Session
 from std.time import Duration, instant_at, monotonic_now, nanoseconds
 
 # Writes attempted per message, so one fast connection cannot hold the
@@ -199,6 +200,26 @@ pub class Connection:
         self.flush(&mut events, at)?
         self.refresh(context)?
         Ok(count)
+
+    # Sends queued TLS records in socket order. Unsent ciphertext remains
+    # in the session for the caller's bounded output queue.
+    pub def send_tls_now(self: &mut Connection, session: &mut Session) -> Result[i64, NetError]:
+        if self._closed or self._shutdown or not self._writing:
+            return Err(NetError.Stream(StreamError.Io(IoError.Closed)))
+        if self.pending() > 0:
+            return Ok(0)
+        match session.send_now(&mut self._stream):
+            case Ok(count):
+                if count > 0:
+                    at = now()
+                    self._active = at
+                    self._progress = at
+                Ok(count)
+            case Err(NetError.WouldBlock):
+                Ok(0)
+            case Err(error):
+                self._writing = False
+                Err(error)
 
     # In-place output, for producers such as std.actor.tls that drain ciphertext
     # into the buffer: moves pending output to the front if that makes room

@@ -97,45 +97,89 @@ pub class Decoder:
     # End, but never EOF. Any framing/allocation failure poisons the decoder
     # until it is dropped.
     pub def feed(self: &mut Decoder, source: &[u8]) -> Result[(i64, Option[Event]), HttpError]:
-        match self.step(source):
+        mut event: Option[Event] = Nothing
+        count = self.feed_into(source, &mut event)?
+        Ok((count, event))
+
+    # Replace the caller's event and return the consumed byte count.
+    pub def feed_into(self: &mut Decoder, source: &[u8], event: &mut Option[Event]) -> Result[i64, HttpError]:
+        *event = Nothing
+        match self.step(source, event):
             case Ok(progress):
                 Ok(progress)
             case Err(error):
                 self._state = failed
                 Err(error)
 
-    def step(self: &mut Decoder, source: &[u8]) -> Result[(i64, Option[Event]), HttpError]:
+    # Finish a pending End or a complete remaining fixed-length body in
+    # one feed budget. Nothing leaves the source and decoder untouched.
+    pub def finish_buffered_body(self: &mut Decoder, source: &[u8]) -> Result[Option[Bytes], HttpError]:
+        if self._state == failed:
+            return Err(HttpError.Broken)
+        mut size = 0
+        if self._state == sized:
+            size = self._remaining
+            if size > len(source) or size > feed_budget:
+                return Ok(Nothing)
+        elif self._state != ending:
+            return Ok(Nothing)
+        match std.bytes.from_bytes(&source[:size]):
+            case Ok(body):
+                unchecked:
+                    # Total plus remaining is bounded by the validated body limit.
+                    self._total += size
+                self._remaining = 0
+                self._state = done
+                return Ok(Some(body))
+            case Err(cause):
+                self._state = failed
+                return Err(HttpError.Allocation(cause))
+
+    def step(self: &mut Decoder, source: &[u8], event: &mut Option[Event]) -> Result[i64, HttpError]:
         # feed cursors stay within feed_budget; framing/body limits bound remaining, total and field counts.
         unchecked:
             if self._state == failed:
                 return Err(HttpError.Broken)
             if self._state == done:
-                return Ok((0, Nothing))
+                return Ok(0)
             if self._state == ending:
                 self._state = done
-                return Ok((0, Some(Event.End)))
+                *event = Some(Event.End)
+                return Ok(0)
             mut end = len(source)
             if end > feed_budget:
                 end = feed_budget
+            # A contiguous head can be parsed without copying its lines.
+            # Leave fragmented, leading-blank and over-limit input to gather,
+            # which preserves its partial state and diagnostic ordering.
+            if self._state == head and not self._started and self._line.len() == 0 and self._section.len() == 0 and end > 0 and source[0] != 13u8:
+                mut offsets = array[i64, 8].filled(0)
+                extent = contiguous_head(&source[:end], &self._limits, &mut offsets)
+                if extent > 0:
+                    self._started = True
+                    parsed = parse_lines(&source[:extent], &offsets, True)?
+                    self.parsed_head(parsed, event)?
+                    return Ok(extent)
             if self._state == sized or self._state == chunk_data:
                 mut count = end
                 if count > self._remaining:
                     count = self._remaining
                 if count == 0:
-                    return Ok((0, Nothing))
+                    return Ok(0)
                 mut body = allocated(std.bytes.with_capacity(count))?
                 allocated(body.extend(&source[:count]))?
                 self._remaining -= count
                 self._total += count
                 if self._remaining == 0:
                     self._state = ending if self._state == sized else chunk_end
-                return Ok((count, Some(Event.Body(body))))
+                *event = Some(Event.Body(body))
+                return Ok(count)
             mut at = 0
             while at < end:
                 taken, complete = self.gather(&source[at:end])?
                 at += taken
                 if not complete:
-                    return Ok((at, Nothing))
+                    return Ok(at)
                 size = self._line.len() - 2
                 if self._state == head:
                     allocated(self._section.extend(&self._line))?
@@ -145,7 +189,11 @@ pub class Decoder:
                             self._started = True
                     elif size == 0:
                         self._line.clear()
-                        return Ok((at, Some(self.parsed_head()?)))
+                        empty = array[i64, 8].filled(0)
+                        parsed = parse_lines(&self._section, &empty, False)?
+                        self._section.clear()
+                        self.parsed_head(parsed, event)?
+                        return Ok(at)
                     else:
                         if self._fields >= self._limits.max_headers.get():
                             return Err(HttpError.TooManyHeaders)
@@ -168,7 +216,8 @@ pub class Decoder:
                         self._line.clear()
                         values = self.parsed_trailers()?
                         self._state = ending
-                        return Ok((at, Some(Event.Trailers(values))))
+                        *event = Some(Event.Trailers(values))
+                        return Ok(at)
                     if self._fields >= self._limits.max_headers.get():
                         return Err(HttpError.TooManyHeaders)
                     self._fields += 1
@@ -178,8 +227,8 @@ pub class Decoder:
                 # Body data belongs in a separate bounded event. Returning here
                 # also avoids treating its arbitrary bytes as a framing line.
                 if self._state == chunk_data:
-                    return Ok((at, Nothing))
-            Ok((at, Nothing))
+                    return Ok(at)
+            Ok(at)
 
     # One CRLF line. Reserve/check the section and line budgets before
     # copying input; valid CRLF at exactly the limit remains valid.
@@ -223,10 +272,7 @@ pub class Decoder:
                 return Err(overflow)
             Ok((end, complete))
 
-    def parsed_head(self: &mut Decoder) -> Result[Event, HttpError]:
-        raw = replace(self._section, allocated(std.bytes.empty())?)
-        mut reader = streamed(std.io.buffered_reader(std.io.cursor(raw), feed_capacity))?
-        request = std.http.read_request(&mut reader, &self._limits)?.ok_or(HttpError.Truncated)?
+    def parsed_head(self: &mut Decoder, request: RequestHead, event: &mut Option[Event]) -> Result[(), HttpError]:
         framing = std.http.request_framing(&request)?
         match &framing:
             case Framing.Length(length):
@@ -241,7 +287,8 @@ pub class Decoder:
             case Framing.UntilClose:
                 return Err(HttpError.Broken)
         target = std.http.request_target(&request)?
-        Ok(Event.Head(request, target, framing))
+        *event = Some(Event.Head(request, target, framing))
+        Ok(())
 
     def parsed_trailers(self: &mut Decoder) -> Result[list[Header], HttpError]:
         # Every stored line already has CRLF; newline endpoints bound sizes and the next cursor.
@@ -258,6 +305,52 @@ pub class Decoder:
                 at = end + 1
             self._section.clear()
             Ok(values)
+
+# Return the validated CRLF extent, or zero to let the incremental parser
+# handle the prefix. Save the first eight nonblank line endings for parsing.
+# Source is limited to one feed budget by the caller.
+def contiguous_head(source: &[u8], limits: &Limits, offsets: &mut array[i64, 8]) -> i64:
+    unchecked:
+        mut at = 0
+        mut lines = 0
+        while at < len(source):
+            match std.bytes.find_byte(&source[at:], 10u8):
+                case Some(offset):
+                    end = at + offset + 1
+                    if offset < 1 or source[end - 2] != 13u8 or offset + 1 > limits.max_line or end > limits.max_head:
+                        return 0
+                    if offset == 1:
+                        return end if lines > 0 else 0
+                    if lines > limits.max_headers.get():
+                        return 0
+                    if lines < 8:
+                        offsets[lines] = end - 1
+                    lines += 1
+                    at = end
+                case Nothing:
+                    break
+        0
+
+# Both callers validated the CRLF boundaries and resource limits. The
+# contiguous path also recorded the first endings. A gathered head may
+# begin with blank lines and has no saved offsets.
+def parse_lines(source: &[u8], offsets: &array[i64, 8], cached: bool) -> Result[RequestHead, HttpError]:
+    unchecked:
+        mut at = 0
+        mut line = 0
+        mut lf = offsets[0] if cached else std.bytes.find_byte(source, 10u8).unwrap()
+        while lf - at == 1:
+            at = lf + 1
+            lf = at + std.bytes.find_byte(&source[at:], 10u8).unwrap()
+        mut request = std.http.parse_request_line(&source[at:lf - 1])?
+        at = lf + 1
+        while at < len(source) - 2:
+            line += 1
+            lf = offsets[line] if cached and line < 8 else at + std.bytes.find_byte(&source[at:], 10u8).unwrap()
+            field = std.http.parse_field(&source[at:lf - 1])?
+            allocated(request.headers.append(field))?
+            at = lf + 1
+        Ok(request)
 
 pub def decoder(limits: &Limits) -> Result[Decoder, HttpError]:
     if limits.max_line < 2 or limits.max_head < 2:

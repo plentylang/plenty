@@ -12,7 +12,7 @@ from std.net import NetError, TcpListener, TcpStream
 from std.ready import Interest, Readiness, WaitError
 from std.sync import CancellationToken
 from std.tls import ServerConfig, Session, TlsError, server_session
-from std.time import deadline_after, milliseconds, monotonic_now, nanoseconds
+from std.time import deadline_after, instant_at, milliseconds, monotonic_now, nanoseconds
 import std.bytes
 import std.http
 import std.io
@@ -109,6 +109,14 @@ pub protocol Handler[M, E]:
     def receive(self: &mut Handler[M, E], event: Event[M], response: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), E]:
         pass
 
+class FixedReplyHead:
+    status: i64
+    size: i64
+    minor: i64
+    keep: bool
+    media: Bytes
+    encoded: Bytes
+
 # Only owned bytes and scalars survive a callback; heads are encoded before
 # they enter this queue. Partial writes resume without retaining a borrow.
 pub class Response:
@@ -123,6 +131,7 @@ pub class Response:
     _stopping: bool
     _body_done: bool
     _shutdown: bool
+    _cached: Option[Box[FixedReplyHead]]
 
     pub def is_stopping(self) -> bool:
         self._stopping
@@ -256,6 +265,56 @@ pub class Response:
         Ok(())
 
     def begin_fixed(self: &mut Response, head: ResponseHead, size: i64) -> Result[(), HttpError | BytesError | AllocError]:
+        # Cache only canonical fixed heads. Validate all other application
+        # fields through the general path, including any framing overrides.
+        if self._state != 0 or head.status == 204 or head.status == 304 or len(head.headers) != 1 or head.headers[0].name != "Content-Type" or head.reason != std.http.server.reason(head.status):
+            return self.fixed_uncached(head, size)
+        media = head.headers[0].value
+        if media.byte_len() > 256:
+            return self.fixed_uncached(head, size)
+        if self.use_fixed(head.status, size, &media)?:
+            return Ok(())
+        status = head.status
+        prefix = self.pending()
+        self.fixed_uncached(head, size)?
+        match self.remember_fixed(status, size, self._keep, &media, prefix):
+            case Ok(cached):
+                self._cached = Some(cached)
+            case Err(_):
+                pass
+        Ok(())
+
+    def use_fixed(self: &mut Response, status: i64, size: i64, media: &str) -> Result[bool, HttpError | AllocError]:
+        if self._state != 0 or self._output.len() != 0:
+            return Ok(False)
+        keep = self._keep and self._body_done and not self._stopping
+        match &self._cached:
+            case Some(saved):
+                if saved.status == status and saved.size == size and saved.minor == self._minor and saved.keep == keep and saved.media.len() == media.byte_len() and saved.media.matches_text(0, media):
+                    room = self.space()
+                    reserve = 0 if self._head else size
+                    if size > room and not self._head:
+                        return Err(HttpError.BodyTooLarge)
+                    if saved.encoded.len() > room:
+                        return Err(HttpError.HeadTooLarge)
+                    needed = unchecked:
+                        if reserve > room - saved.encoded.len():
+                            return Err(HttpError.BodyTooLarge)
+                        saved.encoded.len() + reserve
+                    self._output.reserve(needed)?
+                    self._output.extend(&saved.encoded)?
+                    self._keep = keep
+                    self._state = 1
+                    self._remaining = size
+                    return Ok(True)
+            case Nothing:
+                pass
+        Ok(False)
+
+    def remember_fixed(self, status: i64, size: i64, keep: bool, media: &str, prefix: i64) -> Result[Box[FixedReplyHead], AllocError]:
+        Box(FixedReplyHead(status, size, self._minor, keep, std.bytes.from_text(media)?, self._output.slice(prefix, self._output.len())?))
+
+    def fixed_uncached(self: &mut Response, head: ResponseHead, size: i64) -> Result[(), HttpError | BytesError | AllocError]:
         mut owned = head
         if std.http.find(&owned.headers, "content-length").is_some() or std.http.find(&owned.headers, "transfer-encoding").is_some():
             return Err(HttpError.ConflictingFraming)
@@ -270,12 +329,21 @@ pub class Response:
     def _respond(self: &mut Response, head: ResponseHead, body: &[u8]) -> Result[(), HttpError | BytesError | AllocError]:
         size = len(body)
         self.begin_fixed(head, size)?
-        if self._write(body)? != size:
-            return Err(HttpError.BodyTooLarge)
-        self._finish()?
+        self.finish_fixed_body(body)?
+        Ok(())
+
+    def finish_fixed_body(self: &mut Response, body: &[u8]) -> Result[(), AllocError]:
+        # begin_fixed reserved this exact body size before publishing its head.
+        if not self._head:
+            self._output.extend(body)?
+        self._remaining = 0
+        self._state = 4
         Ok(())
 
     def _send(self: &mut Response, status: i64, content_type: &str, body: &[u8]) -> Result[(), HttpError | BytesError | AllocError]:
+        if self.use_fixed(status, len(body), content_type)?:
+            self.finish_fixed_body(body)?
+            return Ok(())
         mut head = std.http.response(status, std.http.server.reason(status))?
         head.add("Content-Type", *content_type)?
         self._respond(head, body)
@@ -322,7 +390,7 @@ pub class Response:
         network(self._send_text(status, text))
 
 pub def config() -> Config:
-    Config(256, 4194304, 4096, 16448, 65536, std.http.limits(), seconds(5u32), seconds(10u32), seconds(30u32), seconds(10u32), seconds(60u32), seconds(10u32), seconds(5u32), 1000)
+    Config(256, 4194304, 4096, 16704, 65536, std.http.limits(), seconds(5u32), seconds(10u32), seconds(30u32), seconds(10u32), seconds(60u32), seconds(10u32), seconds(5u32), 1000)
 
 # A size `run` has already checked against its minimum, which is above 1.
 def configured(size: i64) -> Result[Positive[i64], ServerError]:
@@ -341,7 +409,7 @@ def lingering_after(current: i64, count: i64) -> i64:
         current + (count if count < remaining else remaining)
 
 def response(limit: i64) -> Result[Response, BytesError]:
-    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False))
+    Ok(Response(std.bytes.with_capacity(limit).map_error(BytesError.Allocation)?, 0, limit, 0, 0, False, 1, True, False, False, False, Nothing))
 
 # The same driver uses TCP or TLS. Both transports advance only on available
 # bytes and return back-pressure rather than waiting.
@@ -558,6 +626,15 @@ class Acceptor[F]:
                     pass
         Ok(())
 
+def phase_clock() -> u64:
+    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+
+class ActiveConnection[H]:
+    handler: H
+    wire: Wire
+    decoder: Decoder
+    reply: Response
+
 class Client[F, H]:
     socket: Option[TcpStream]
     factory: F
@@ -565,13 +642,12 @@ class Client[F, H]:
     session: Option[Session]
     parent: Address
     request_counter: StageCounter
-    handler: Option[H]
-    wire: Option[Wire]
-    decoder: Option[Decoder]
-    response: Option[Response]
+    active: Option[Box[ActiveConnection[H]]]
     requests: i64
     phase: i64
     timer: Option[Timer]
+    armed_due: u64
+    phase_due: u64
     draining: bool
     lingering: i64
     resuming: bool
@@ -582,11 +658,6 @@ class Client[F, H]:
 
 
     def set_deadline[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
-        match replace(self.timer, Nothing):
-            case Some(timer):
-                drop(context.cancel(timer))
-            case Nothing:
-                pass
         span = match self.phase:
             case 0:
                 nanoseconds(self.config.handshake_timeout.as_nanoseconds())
@@ -600,8 +671,27 @@ class Client[F, H]:
                 seconds(2u32)
             case _:
                 nanoseconds(self.config.response_timeout.as_nanoseconds())
+        self.phase_due = 0u64
         if span.as_nanoseconds() > 0u64:
+            at = phase_clock()
+            due = checked:
+                at + span.as_nanoseconds()
+            match due:
+                case Ok(end):
+                    self.phase_due = end
+                case Err(_):
+                    return Err(ServerError.Timer(TimerError.Range))
+            # The existing one-shot can wake us early and be rearmed then.
+            if self.timer.is_some() and self.armed_due <= self.phase_due:
+                return Ok(())
+        match replace(self.timer, Nothing):
+            case Some(timer):
+                drop(context.cancel(timer))
+            case Nothing:
+                pass
+        if self.phase_due != 0u64:
             self.timer = Some(network(context.after(&span, -1))?)
+            self.armed_due = self.phase_due
         Ok(())
 
     def resume[M](self: &mut Client[F, H], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
@@ -673,13 +763,10 @@ class Client[F, H]:
                 Ok(())
 
     def drive[M](self: &mut Client[F, H], mail: Mail[Notice[M], ServerError], context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
-        mut wire = replace(self.wire, Nothing).unwrap()
-        mut decoder = replace(self.decoder, Nothing).unwrap()
-        mut reply = replace(self.response, Nothing).unwrap()
-        mut handler = replace(self.handler, Nothing).unwrap()
-        events = wire.handle(&mail, context)?
+        mut active = replace(self.active, Nothing).unwrap()
+        events = active.wire.handle(&mail, context)?
         if events.expired.is_some():
-            wire.close(context)?
+            active.wire.close(context)?
             self.stop(context)?
         else:
             match mail:
@@ -687,49 +774,56 @@ class Client[F, H]:
                     match &self.timer:
                         case Some(phase_timer):
                             if timer.key() == phase_timer.key():
-                                if self.phase == 2 or self.phase == 3:
-                                    self.refuse(&mut reply, 408)?
+                                self.timer = Nothing
+                                at = phase_clock()
+                                if self.phase_due > at:
+                                    remaining = unchecked:
+                                        self.phase_due - at
+                                    self.timer = Some(network(context.after(&nanoseconds(remaining), -1))?)
+                                    self.armed_due = self.phase_due
+                                elif self.phase == 2 or self.phase == 3:
+                                    self.refuse(&mut active.reply, 408)?
                                     self.phase = 4
                                     self.set_deadline(context)?
                                 else:
-                                    wire.close(context)?
+                                    active.wire.close(context)?
                                     self.stop(context)?
                                     return Ok(())
                         case Nothing:
                             pass
                     if timer.tag() >= 0 and not events.mine:
-                        self.call(&mut handler, Event[M].Actor(Mail[Notice[M], ServerError].Timer(timer)), &mut reply, context)?
+                        self.call(&mut active.handler, Event[M].Actor(Mail[Notice[M], ServerError].Timer(timer)), &mut active.reply, context)?
                 case Mail.Message(Notice.Resume) | Mail.Message(Notice.Completed) | Mail.Message(Notice.CompletedBy(_)):
                     pass
                 case Mail.Message(Notice.Message(message)):
-                    self.call(&mut handler, Event[M].Message(message), &mut reply, context)?
+                    self.call(&mut active.handler, Event[M].Message(message), &mut active.reply, context)?
                 case Mail.Message(Notice.Drain):
                     if not self.draining:
                         self.draining = True
-                        reply._stopping = True
-                        reply._keep = False
+                        active.reply._stopping = True
+                        active.reply._keep = False
                         if self.phase <= 1:
-                            self.close_after_flush(&mut wire, context)?
+                            self.close_after_flush(&mut active.wire, context)?
                         else:
-                            self.call(&mut handler, Event[M].Stopping, &mut reply, context)?
+                            self.call(&mut active.handler, Event[M].Stopping, &mut active.reply, context)?
                 case Mail.Ready(watch, ready):
                     if not events.mine:
-                        self.call(&mut handler, Event[M].Actor(Mail[Notice[M], ServerError].Ready(watch, ready)), &mut reply, context)?
+                        self.call(&mut active.handler, Event[M].Actor(Mail[Notice[M], ServerError].Ready(watch, ready)), &mut active.reply, context)?
                 case Mail.Stop:
-                    drop(wire.close(context))
+                    drop(active.wire.close(context))
                     return Ok(())
                 case _ as other:
-                    self.call(&mut handler, Event[M].Actor(other), &mut reply, context)?
+                    self.call(&mut active.handler, Event[M].Actor(other), &mut active.reply, context)?
             if not self.retiring:
-                self.advance(&mut wire, &mut decoder, &mut reply, &mut handler, context)?
-        self.wire = Some(wire)
-        self.decoder = Some(decoder)
-        self.response = Some(reply)
-        self.handler = Some(handler)
+                self.advance(&mut active.wire, &mut active.decoder, &mut active.reply, &mut active.handler, context)?
+        self.active = Some(active)
         Ok(())
 
     def call[M](self: &mut Client[F, H], handler: &mut H, event: Event[M], reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         outcome = handler.receive(event, reply, context)
+        self.after_call(outcome.is_err(), reply, context)
+
+    def after_call[M](self: &mut Client[F, H], failed: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if reply._shutdown:
             self.shutdown_pending = True
             reply._shutdown = False
@@ -737,16 +831,13 @@ class Client[F, H]:
         # Application mail can arrive between requests. Only a parsed head
         # opens a request that can receive an HTTP response or a fallback 500.
         if self.phase < 3 or self.phase == 5:
-            if outcome.is_err() or (self.phase < 3 and reply.is_started()):
+            if failed or (self.phase < 3 and reply.is_started()):
                 return Err(ServerError.Handler)
             return Ok(())
-        match outcome:
-            case Ok(_):
-                pass
-            case Err(_):
-                if reply.is_started():
-                    return Err(ServerError.Handler)
-                self.refuse(reply, 500)?
+        if failed:
+            if reply.is_started():
+                return Err(ServerError.Handler)
+            self.refuse(reply, 500)?
         Ok(())
 
     def refuse(self: &mut Client[F, H], reply: &mut Response, status: i64) -> Result[(), ServerError]:
@@ -799,7 +890,8 @@ class Client[F, H]:
             if reply.is_started() and not reply.is_done() and reply.space() == 0:
                 break
             input = wire.input()
-            next = decoder.feed(&input[wire.input_start():wire.input_stop()])
+            mut event: Option[std.http.decoder.Event] = Nothing
+            next = decoder.feed_into(&input[wire.input_start():wire.input_stop()], &mut event)
             match next:
                 case Err(error):
                     drop(context.send(self.parent, Notice[M].Rejected))
@@ -807,8 +899,7 @@ class Client[F, H]:
                     self.phase = 4
                     self.set_deadline(context)?
                     break
-                case Ok(pair):
-                    consumed, event = pair
+                case Ok(consumed):
                     wire.consume(consumed, context)?
                     progress = consumed > 0
                     match event:
@@ -823,6 +914,28 @@ class Client[F, H]:
                             expect = wants_continue(&head)
                             self.phase = 3
                             self.set_deadline(context)?
+                            if self.factory.whole_request() and not expect:
+                                body_input = wire.input()
+                                match decoder.finish_buffered_body(&body_input[wire.input_start():wire.input_stop()]):
+                                    case Ok(Some(body)):
+                                        count = body.len()
+                                        if count > 0:
+                                            wire.consume(count, context)?
+                                        reply._body_done = True
+                                        self.phase = 4
+                                        self.set_deadline(context)?
+                                        failed = self.factory.complete(handler, head, target, body, reply).is_err()
+                                        self.after_call(failed, reply, context)?
+                                        progress = True
+                                        break
+                                    case Err(cause):
+                                        drop(context.send(self.parent, Notice[M].Rejected))
+                                        self.refuse(reply, error_status(&cause))?
+                                        self.phase = 4
+                                        self.set_deadline(context)?
+                                        break
+                                    case Ok(Nothing):
+                                        pass
                             self.call(handler, Event[M].Head(head, target), reply, context)?
                             if expect and not reply.is_started():
                                 match framing:
@@ -869,10 +982,10 @@ class Client[F, H]:
         if before > 0:
             mut stop = reply._output.len()
             # 0 <= start <= stop <= output.len(); the selected slice is at
-            # most 16384 bytes. write returns 0..slice.len(), even when short.
+            # most 32768 bytes. write returns 0..slice.len(), even when short.
             unchecked:
-                if stop - reply._start > 16384:
-                    stop = reply._start + 16384
+                if stop - reply._start > 32768:
+                    stop = reply._start + 32768
             count = wire.write(&reply._output[reply._start:stop], context)?
             unchecked:
                 reply._start += count
@@ -938,10 +1051,10 @@ pub class Node[F, H]:
                         Wire.Plain(net)
                 wire.start(context)?
                 client.phase = 0 if not wire.established() else 1
-                client.wire = Some(wire)
-                client.handler = Some(application(client.factory.create())?)
-                client.decoder = Some(storage(std.http.decoder.decoder(&client.config.limits))?)
-                client.response = Some(storage(response(client.config.pending_output))?)
+                handler = application(client.factory.create())?
+                decoder = storage(std.http.decoder.decoder(&client.config.limits))?
+                reply = storage(response(client.config.pending_output))?
+                client.active = Some(storage(Box(ActiveConnection[H](handler, wire, decoder, reply)))?)
                 client.set_deadline(context)?
         Ok(())
 
@@ -968,7 +1081,7 @@ pub class Node[F, H]:
                 # TLS configs cannot be copied. The session is constructed in
                 # the child heap under isolated admission; any failure retires
                 # this child. User factory and socket buffers run in started.
-                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), acceptor.counters.requests, Nothing, Nothing, Nothing, Nothing, 0, 1, Nothing, False, 0, False, False, False, Nothing, Nothing)))))
+                Ok(Some(Node[F, H](State[F, H].Serving(Client[F, H](stream, storage(copy(&acceptor.factory))?, storage(copy(&acceptor.config))?, session, acceptor.address.unwrap(), acceptor.counters.requests, Nothing, 0, 1, Nothing, 0u64, 0u64, False, 0, False, False, False, Nothing, Nothing)))))
             case State.Serving(_):
                 Ok(Nothing)
 
@@ -1006,6 +1119,12 @@ pub protocol RequestHandler[E]:
 class StreamingFactory[F, H, E]:
     pub factory: F
 
+    pub def whole_request(self) -> bool:
+        False
+
+    pub def complete(self, handler: &mut H, head: RequestHead, target: RequestTarget, body: Bytes, reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
     pub def create(self) -> Result[H, E]:
         self.factory()
 
@@ -1013,12 +1132,24 @@ class PoolFactory[F, H, E]:
     pub factory: F
     pub pool: PoolKey
 
+    pub def whole_request(self) -> bool:
+        False
+
+    pub def complete(self, handler: &mut H, head: RequestHead, target: RequestTarget, body: Bytes, reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
     pub def create(self) -> Result[H, E]:
         self.factory(self.pool)
 
 class SimpleFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
+
+    pub def whole_request(self) -> bool:
+        True
+
+    pub def complete(self, handler: &mut Whole[H, HE], head: RequestHead, target: RequestTarget, body: Bytes, reply: &mut Response) -> Result[(), HE | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
+        handler.complete(head, target, body, reply)
 
     pub def create(self) -> Result[Whole[H, HE], FE | BytesError | AllocError]:
         Ok(Whole[H, HE](self.factory()?, std.bytes.empty()?, std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?))
@@ -1034,14 +1165,15 @@ class Whole[H, E]:
         match event:
             case Event.Head(head, _):
                 self.head = std.http.encode_request(&head)?
-                self.body.clear()
-                self.trailers.clear()
             case Event.Body(bytes):
                 # The body starts empty and every append preserves body <= max.
                 unchecked:
                     if bytes.len() > self.limits.max_body.get() - self.body.len():
                         return Err(HttpError.BodyTooLarge)
-                self.body.extend(&bytes)?
+                if self.body.len() == 0:
+                    self.body = bytes
+                else:
+                    self.body.extend(&bytes)?
             case Event.Trailers(fields):
                 self.trailers = std.http.encode_response(&ResponseHead(1, 200, "OK", fields))?
             case Event.End:
@@ -1051,20 +1183,24 @@ class Whole[H, E]:
                 head = std.http.read_request(&mut reader, &parse_limits)?.ok_or(HttpError.Truncated)?
                 target = std.http.request_target(&head)?
                 body = replace(self.body, std.bytes.empty()?)
-                mut trailers: list[std.http.Header] = []?
-                if self.trailers.len() > 0:
-                    saved_trailers = replace(self.trailers, std.bytes.empty()?)
-                    trailer_limits = Limits(saved_trailers.len(), saved_trailers.len(), self.limits.max_headers, 0)
-                    mut trailer_reader = std.io.buffered_reader(std.io.cursor(saved_trailers), 4096)?
-                    trailer_head = std.http.read_response(&mut trailer_reader, &trailer_limits)?.ok_or(HttpError.Truncated)?
-                    trailers = trailer_head.headers
-                self.handler.handle(Request(head, target, body, trailers), response)?
-                if not response.is_started():
-                    response.send_text(500, "Handler sent no response")?
-                elif not response.is_done():
-                    response.finish()?
+                self.complete(head, target, body, response)?
             case _:
                 pass
+        Ok(())
+
+    pub def complete(self: &mut Whole[H, E], head: RequestHead, target: RequestTarget, body: Bytes, response: &mut Response) -> Result[(), E | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
+        mut trailers: list[std.http.Header] = []?
+        if self.trailers.len() > 0:
+            saved_trailers = replace(self.trailers, std.bytes.empty()?)
+            trailer_limits = Limits(saved_trailers.len(), saved_trailers.len(), self.limits.max_headers, 0)
+            mut trailer_reader = std.io.buffered_reader(std.io.cursor(saved_trailers), 4096)?
+            trailer_head = std.http.read_response(&mut trailer_reader, &trailer_limits)?.ok_or(HttpError.Truncated)?
+            trailers = trailer_head.headers
+        self.handler.handle(Request(head, target, body, trailers), response)?
+        if not response.is_started():
+            response.send_text(500, "Handler sent no response")?
+        elif not response.is_done():
+            response.finish()?
         Ok(())
 
 pub def serve[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:

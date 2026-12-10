@@ -328,26 +328,6 @@ mod tests {
         unreachable!()
     }
 
-    fn in_probe_process() -> bool {
-        // The global router fixes the serial controller for the process.
-        const CHILD: &str = "PLENTY_PINNED_DELIVERY_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            unsafe { libc::alarm(20) };
-            return true;
-        }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--nocapture",
-                "--exact",
-                std::thread::current().name().unwrap(),
-            ])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        false
-    }
-
     #[cfg(target_env = "gnu")]
     #[test]
     fn last_construction_pin_wakes_the_new_owner_after_the_constructor_exits() {

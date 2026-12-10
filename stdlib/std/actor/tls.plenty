@@ -87,14 +87,17 @@ pub class TlsConnection:
     pub def consume[M, E](self: &mut TlsConnection, count: i64, context: &mut Context[M, E]) -> Result[(), TlsError | TimerError]:
         if count < 0 or count > self.available():
             return Err(TlsError.Net(invalid()))
+        # pump already emptied the session unless plaintext filled this buffer.
+        full = self._input_stop == self._input.len()
         # The validated count is at most the available input.
         unchecked:
             self._input_start += count
         if self._input_start == self._input_stop:
             self._input_start = 0
             self._input_stop = 0
-        mut events = idle()
-        self.pump(&mut events, context)?
+        if full or self._net.available() > 0 or not self._net.reading() or self._session.wants_write():
+            mut events = idle()
+            self.pump(&mut events, context)?
         Ok(())
 
     # Ciphertext not yet sent.
@@ -137,9 +140,16 @@ pub class TlsConnection:
             # Session.write accepts at most the offered source extent.
             unchecked:
                 at += taken
-            # Session.write accepts at most one 16 KiB record.
-            chunk = unchecked:
+            # When a short tail fits the same TCP reservation, queue its
+            # second TLS record before draining either record to the socket.
+            mut chunk = unchecked:
                 taken + record_overhead
+            if taken == record_size and end > at and remaining <= record_size + 256:
+                tail = self._session.write(&source[at:end])?
+                unchecked:
+                    # At most 256 more plaintext bytes and one record header.
+                    at += tail
+                    chunk += tail + record_overhead
             self.send(context, chunk)?
         if at < stop:
             self._refused = True
@@ -300,6 +310,9 @@ pub class TlsConnection:
     def send[M, E](self: &mut TlsConnection, context: &mut Context[M, E], chunk: i64 = 0) -> Result[(), TlsError | TimerError]:
         if self._net.closed():
             return Ok(())
+        # Offer application records directly before staging the unsent suffix.
+        if chunk > 0:
+            self._net.send_tls_now(&mut self._session).map_error(TlsError.Net)?
         mut request = chunk
         while self._session.wants_write():
             # Control flights drain through the existing allocation. Application

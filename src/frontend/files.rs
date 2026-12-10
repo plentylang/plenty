@@ -51,7 +51,8 @@ impl Lower<'_> {
         mutable: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Option<usize>> {
-        if *expected != Ty::ByteStorage {
+        let borrowed = matches!(expected, Ty::Ref(inner, mode) if **inner == Ty::ByteStorage && *mode == mutable);
+        if *expected != Ty::ByteStorage && !borrowed {
             return Ok(None);
         }
         let standard = arg
@@ -66,7 +67,9 @@ impl Lower<'_> {
             return Ok(None);
         };
         let loan = self.byte_storage_place(&class, arg, mutable, ops)?;
-        ops.push(Op::ReadRef(Ty::ByteStorage));
+        if !borrowed {
+            ops.push(Op::ReadRef(Ty::ByteStorage));
+        }
         Ok(Some(loan))
     }
 
@@ -196,9 +199,14 @@ impl Lower<'_> {
                     loans.push(loan);
                     continue;
                 }
-                let (_, loan) = self.borrow(arg, true, ops)?;
-                self.same(self.place_type(arg), Some(expected.clone()), &arg.at)?;
-                ops.push(Op::ReadRef(expected));
+                let (reference, loan) = self.borrow(arg, true, ops)?;
+                if let Ty::Ref(inner, true) = expected {
+                    self.same(self.place_type(arg), Some((*inner).clone()), &arg.at)?;
+                    self.unbox_reference(reference, ops);
+                } else {
+                    self.same(self.place_type(arg), Some(expected.clone()), &arg.at)?;
+                    ops.push(Op::ReadRef(expected));
+                }
                 loans.push(loan);
             } else {
                 reads.extend(self.operand(arg, expected, ops)?);

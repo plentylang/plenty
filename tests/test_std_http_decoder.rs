@@ -83,6 +83,65 @@ def main() -> ():
         "Result[(), std.http.HttpError].Err(std.http.HttpError.Truncated)\nResult[tuple[i64, Option[std.http.decoder.Event]], std.http.HttpError].Err(std.http.HttpError.Broken)\n",
     );
 }
+#[test]
+fn buffered_completion_preserves_partial_bodies_and_pipelined_input() {
+    support::assert_stdout(
+        &format!(
+            r#"{IMPORTS}
+def main() -> ():
+    mut parser = std.http.decoder.decoder(&std.http.limits()).unwrap()
+    ensure(parser.finish_buffered_body(b"abc").unwrap().is_none())
+    drop(parser.feed(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n").unwrap())
+    ensure(parser.finish_buffered_body(b"ab").unwrap().is_none())
+    taken, event = parser.feed(b"ab").unwrap()
+    ensure(taken == 2 and event.is_some())
+    body = parser.finish_buffered_body(b"cdeGET /").unwrap().unwrap()
+    ensure(body.to_text().unwrap() == "cde" and parser.total() == 5 and parser.is_done())
+    parser.reset().unwrap()
+    drop(parser.feed(b"GET / HTTP/1.0\r\n\r\n").unwrap())
+    ensure(parser.finish_buffered_body(b"GET /").unwrap().unwrap().len() == 0)
+    parser.reset().unwrap()
+    drop(parser.feed(b"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap())
+    ensure(parser.finish_buffered_body(b"0\r\n\r\n").unwrap().is_none())
+    print("ok").unwrap()
+"#
+        ),
+        "ok\n",
+    );
+}
+
+#[test]
+fn feed_into_replaces_old_events_on_partial_input_and_error() {
+    support::assert_stdout(
+        &format!(
+            r#"{IMPORTS}
+def main() -> ():
+    mut parser = std.http.decoder.decoder(&std.http.limits()).unwrap()
+    mut event = Some(Event.End)
+    ensure(parser.feed_into(b"GET /", &mut event).unwrap() == 5 and event.is_none())
+    ensure(parser.feed_into(b" HTTP/1.0\r\n\r\n", &mut event).unwrap() == 13)
+    match &event:
+        case Some(Event.Head(head, _, _)):
+            ensure(head.method == "GET")
+        case _:
+            ensure(False)
+    ensure(parser.feed_into(b"", &mut event).unwrap() == 0)
+    match event:
+        case Some(Event.End):
+            pass
+        case _:
+            ensure(False)
+    parser.reset().unwrap()
+    mut stale = Some(Event.End)
+    ensure(parser.feed_into(b"GET /\n", &mut stale).is_err() and stale.is_none())
+    ensure(parser.feed_into(b"", &mut stale).is_err() and stale.is_none())
+    print("ok").unwrap()
+"#
+        ),
+        "ok\n",
+    );
+}
+
 const PARITY: &str = r#"
 import std.encoding
 

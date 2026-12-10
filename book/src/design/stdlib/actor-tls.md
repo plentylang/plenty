@@ -218,6 +218,8 @@ rest when `Events.writable` is set. `forward(count)` encrypts decrypted
 input back out, for echoing and relaying. `pending()` is ciphertext not yet
 sent.
 
+On Linux, an application write offers the queued rustls ciphertext directly to the socket when the TCP output queue is empty. A single slice uses one nonblocking send. Multiple slices use one vectored send. Any unsent suffix drains through the bounded TCP output buffer in order. Handshake flights use the buffered path.
+
 ### Closing
 
 `shutdown_write` queues `close_notify`, then ends the TCP write side once it

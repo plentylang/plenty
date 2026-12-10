@@ -253,13 +253,15 @@ impl Symbols {
     /// code while holding shared native state. The latter resumes only the
     /// current generator (see `Lowerer::lower_next`). Single-descriptor waits
     /// also explicitly support switching with only actor-owned loans live.
+    /// The inline payload mover (117) and borrowed text view (593) cannot
+    /// enter Plenty or call a custom allocator.
     pub(super) fn actor_safe_native_call(&self, func: &ir::Function, callee: ir::FuncRef) -> bool {
         let ir::ExternalName::User(name) = func.dfg.ext_funcs[callee].name else {
             return false;
         };
         let name = &func.params.user_named_funcs()[name];
         name.namespace == REQUESTED
-            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_op_390" | "plenty_op_419" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
+            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_op_117" | "plenty_op_593" | "plenty_op_390" | "plenty_op_419" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
     }
 
     /// Import the native library function `name`.

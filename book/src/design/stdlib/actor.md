@@ -392,6 +392,10 @@ one can reach the new one, and its nonblocking calls return `WouldBlock`.
 
 `parallel_stage[N, M, E](capacity, mailbox, events, workers, checkpoint_budget = default_checkpoint_budget)` creates a `ParallelStage[N, M, E]`. Each worker is a dedicated OS thread with its own scheduler. New actors go to a least-loaded worker and stay there through checkpoints, socket waits and restarts. Two actors can run at the same time. One actor processes one callback at a time. Ordering between actors on different workers depends on scheduling.
 
+After a socket readiness batch, a pinned worker can dispatch up to eight
+already-queued turns before polling its selector again. Workers still check
+published work and expired deadlines between turns and poll before going idle.
+
 Capacity and mailbox size accept nonnegative counts. Capacity bounds all live and reserved actors together and cannot exceed 1,048,576. The mailbox count applies to each actor. The readiness batch is 1–64 events per worker, workers is 1–1,024, and the checkpoint budget is positive. Pass [`std.system.available_parallelism()`](system.md) to choose a count based on the process’s CPU allowance. Each worker uses a thread, selector and wake descriptor even with no actors.
 
 The constructor returns `ParallelStageError.InvalidLimits` for counts above the supported ceilings, `Allocation(AllocError)` for allocation failure, `Wait(WaitError)` for selector setup failure, `WorkerStart(code)` for a native worker startup failure, or `Unsupported` on an unsupported runtime. A failed constructor cleans up workers already started.
@@ -662,6 +666,12 @@ record. A parallel stage also reserves its node slot in this mapping. If reserva
 running the handler or publishing a child address. `stack_bytes_reserved()` measures these virtual mappings
 separately from the actor heap limit. Physical memory use depends on the
 pages touched. Discarding an actor releases its mappings.
+
+On GNU/Linux, a worker can reuse its most recently completed callback's
+guarded stack for a fresh callback. The two actors exchange their idle stack
+reservations. A suspended callback keeps its stack and resumes at the same
+addresses. This lets short callbacks share resident pages while preserving
+the full stack reservation for every admitted actor.
 
 Each handler has its own `Context`. It borrows shared stage tables only while
 performing an operation such as sending mail or registering a timer. The root

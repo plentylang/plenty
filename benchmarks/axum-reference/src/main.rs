@@ -20,8 +20,21 @@ use std::{
 use tokio::{net::TcpListener, sync::Notify, task::JoinSet};
 use tokio_rustls::TlsAcceptor;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
+    let workers = env::var("WORKERS")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<std::num::NonZeroUsize>()?;
+    let mut builder = if workers.get() == 1 {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(workers.get());
+        builder
+    };
+    builder.enable_all().build()?.block_on(serve())
+}
+
+async fn serve() -> Result<(), Box<dyn Error>> {
     let certs = CertificateDer::pem_file_iter(env::var("CERT")?)?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(env::var("KEY")?)?;
     let tls = TlsAcceptor::from(Arc::new(

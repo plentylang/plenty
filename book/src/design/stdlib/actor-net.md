@@ -216,6 +216,9 @@ must be handled in parts or refused.
 
 ### Writing and back-pressure
 
+`connection.send_tls_now(&mut session)` offers queued ciphertext to the socket once when earlier output has drained. It returns the number of bytes sent, or zero when output is pending or the socket would block. The session retains unsent bytes. Successful sends count towards the connection’s idle and write-progress deadlines.
+
+
 `write(source)` copies as much of the byte slice as fits
 into the output buffer, sends what the socket accepts at once, and returns the
 count accepted. A short count is back-pressure: keep the rest and offer it

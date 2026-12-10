@@ -72,6 +72,8 @@ addresses in dotted form (`::ffff:192.0.2.1`).
 
 ## Errors
 
+`from_io_error(error: IoError) -> NetError` applies the same error classification as TCP and UDP operations.
+
 `NetError` names the outcomes a caller handles differently:
 
 | Variant | Cause |

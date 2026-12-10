@@ -175,19 +175,50 @@ impl Payload<'_> {
 /// The source must be live; destination reserves `ty.payload_bytes()` bytes.
 /// For affine payloads the caller must relinquish the source ownership.
 pub(crate) unsafe fn copy_payload(value: u128, ty: &Type, destination: *mut Range) -> u128 {
-    if let Some(active) = ty.active_payload(value) {
+    let mut selected = ty;
+    let mut inner = value;
+    while let Some(plan) = selected.plan
+        && let Some(copies) = plan.variant_copies
+    {
+        // Earlier emitted descriptors leave the width byte zero.
+        let bits = if plan.tag_bits == 0 {
+            selected.variants.len().next_power_of_two().ilog2().max(1)
+        } else {
+            u32::from(plan.tag_bits)
+        };
+        let high = (inner >> 64) as u64;
+        let tag = (high & (u64::MAX >> (64 - bits))) as usize;
+        match copies[tag] {
+            -2 => {
+                inner = (inner & u128::from(u64::MAX)) | (u128::from(high >> bits) << 64);
+                selected = selected.variants[tag].fields[0];
+            }
+            -1 => break,
+            bytes => {
+                if bytes == 0 || value as u64 == 0 {
+                    return value;
+                }
+                unsafe {
+                    std::ptr::copy(
+                        value as u64 as *const u8,
+                        destination.cast(),
+                        bytes as usize,
+                    )
+                };
+                return (value & !(u64::MAX as u128)) | destination as u128;
+            }
+        }
+    }
+    if let Some(active) = selected.active_payload(inner) {
         // Zero-width arrays may use the null value word. Even a zero-length
         // Rust pointer copy requires nonnull pointers; there is nothing to move.
-        if active.bytes() == 0 {
+        let bytes = active.bytes();
+        if bytes == 0 {
             return value;
         }
         unsafe {
-            std::ptr::copy(
-                value as u64 as *const u8,
-                destination.cast(),
-                active.bytes(),
-            );
-            if !ty.fixed() {
+            std::ptr::copy(value as u64 as *const u8, destination.cast(), bytes);
+            if !selected.fixed() {
                 active.relocate(destination.cast());
             }
         }
@@ -195,6 +226,19 @@ pub(crate) unsafe fn copy_payload(value: u128, ty: &Type, destination: *mut Rang
     } else {
         value
     }
+}
+
+/// Register ABI for compiled enum moves. Relocation preserves every high bit,
+/// so the caller only needs the new low word.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_copy_inline_payload(
+    low: u64,
+    high: u64,
+    ty: &Type,
+    destination: *mut Range,
+) -> u64 {
+    let value = u128::from(low) | (u128::from(high) << 64);
+    unsafe { copy_payload(value, ty, destination) as u64 }
 }
 
 /// A typed storage slot starts with the ordinary scalar/sum bits, followed by

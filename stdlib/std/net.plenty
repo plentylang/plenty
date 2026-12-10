@@ -144,7 +144,7 @@ def error_class(code: i32) -> i32:
 
 # Names the connection outcomes a caller handles differently; everything
 # else keeps its native code inside `Stream`.
-def named(error: IoError) -> NetError:
+pub def from_io_error(error: IoError) -> NetError:
     match error:
         case IoError.System(code):
             kind = error_class(code)
@@ -171,7 +171,7 @@ def named(error: IoError) -> NetError:
 def streamed(error: StreamError) -> NetError:
     match error:
         case StreamError.Io(cause):
-            named(cause)
+            from_io_error(cause)
         case _ as other:
             NetError.Stream(other)
 
@@ -203,14 +203,14 @@ def opened(result: Result[File, IoError]) -> Result[File, NetError]:
         case Ok(file):
             Ok(file)
         case Err(error):
-            Err(named(error))
+            Err(from_io_error(error))
 
 def done(result: Result[i64, IoError]) -> Result[(), NetError]:
     match result:
         case Ok(_):
             Ok(())
         case Err(error):
-            Err(named(error))
+            Err(from_io_error(error))
 
 # Another waiter took the connection or datagram, a connection is still in
 # progress, or a signal interrupted the call: wait again.
@@ -309,7 +309,7 @@ def address_of(file: &File, which: u8) -> Result[SocketAddress, NetError]:
             (address, _) = decoded(&data, 0)?
             Ok(address)
         case Err(error):
-            Err(named(error))
+            Err(from_io_error(error))
 
 def emit(out: &mut Bytes, value: i64) -> Result[(), NetError]:
     allocated(out.push(u8(value)))
@@ -582,11 +582,11 @@ def started(result: Result[File, IoError]) -> Result[File, NetError]:
                 case IoError.System(code):
                     if error_class(code) == would_block:
                         return Err(NetError.TryAgain)
-                    Err(named(IoError.System(code)))
+                    Err(from_io_error(IoError.System(code)))
                 case IoError.InvalidInput:
                     Err(NetError.InvalidAddress)
                 case _ as other:
-                    Err(named(other))
+                    Err(from_io_error(other))
 
 # The whole reply of a lookup, read through `std.ready` until end of input.
 def reply_of(file: File, deadline: &Deadline, cancel: &CancellationToken) -> Result[list[u8], NetError]:
@@ -634,7 +634,7 @@ def addresses_in(data: &list[u8], port: u16) -> Result[list[SocketAddress], NetE
         if status == no_memory:
             return Err(NetError.Stream(StreamError.Allocation(AllocError.OutOfMemory)))
         if status == system_failure:
-            return Err(named(IoError.System(i32(number(data, 1, 4)))))
+            return Err(from_io_error(IoError.System(i32(number(data, 1, 4)))))
         if status != resolved:
             return Err(NetError.Stream(StreamError.Io(IoError.Other)))
         mut addresses = allocated(list[SocketAddress].with_capacity(len(data) // v4_size))?
@@ -877,14 +877,14 @@ pub class TcpListener:
                     # A connection the peer reset before it was accepted is
                     # skipped, as an empty queue is.
                     if not transient(error) and error != IoError.System(aborted):
-                        return Err(named(error))
+                        return Err(from_io_error(error))
 
     pub def close(self: &mut TcpListener) -> Result[(), NetError]:
         match self._file.close():
             case Ok(_):
                 Ok(())
             case Err(error):
-                Err(named(error))
+                Err(from_io_error(error))
 
 # Listens on `address`; port 0 picks a free port, which `local_address`
 # reports. `backlog` bounds connections waiting for `accept` and is clamped
@@ -909,7 +909,7 @@ pub def connect(address: &SocketAddress, deadline: &Deadline, cancel: &Cancellat
                 return Ok(TcpStream(FileStream(file)))
             case Err(error):
                 if not transient(error):
-                    return Err(named(error))
+                    return Err(from_io_error(error))
 
 # A TCP connection still being established, for an event loop that must not
 # block: watch it, then call `finish_now` when it is writable. Dropping it
@@ -939,7 +939,7 @@ pub class Connecting:
                 if transient(error):
                     Err(NetError.WouldBlock)
                 else:
-                    Err(named(error))
+                    Err(from_io_error(error))
 
     # The connected stream, after `finish_now` returned Ok.
     pub def stream(self: Connecting) -> TcpStream:
@@ -991,7 +991,7 @@ pub class UdpSocket:
                     return Ok(count)
                 case Err(error):
                     if not transient(error):
-                        return Err(named(error))
+                        return Err(from_io_error(error))
             ready_for(&self._file, Interest.Write, deadline, cancel)?
 
     # Receives one datagram into buffer[start:stop].
@@ -1011,14 +1011,14 @@ pub class UdpSocket:
                         return Ok(Datagram(size, stored, source))
                     case Err(error):
                         if not transient(error):
-                            return Err(named(error))
+                            return Err(from_io_error(error))
 
     pub def close(self: &mut UdpSocket) -> Result[(), NetError]:
         match self._file.close():
             case Ok(_):
                 Ok(())
             case Err(error):
-                Err(named(error))
+                Err(from_io_error(error))
 
 # A datagram socket bound to `address`; port 0 picks a free port.
 pub def bind_udp(address: &SocketAddress) -> Result[UdpSocket, NetError]:

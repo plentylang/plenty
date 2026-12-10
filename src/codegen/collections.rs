@@ -1559,10 +1559,12 @@ impl Lowerer<'_, '_> {
             _ => None,
         };
         let mut arguments = values.clone();
-        // Indexed byte access passes its owner through the borrowed field, so
-        // no reference count changes per access.
-        if matches!(inputs.first(), Some(Ty::Ref(inner, _)) if **inner == Ty::ByteStorage) {
-            arguments[0] = self.read_reference(values[0]);
+        // Native byte-storage operands take the handle stored in the borrowed
+        // slot. The frontend keeps the owner alive until the call returns.
+        for (i, input) in inputs.iter().enumerate() {
+            if matches!(input, Ty::Ref(inner, _) if **inner == Ty::ByteStorage) {
+                arguments[i] = self.read_reference(values[i]);
+            }
         }
         if let CollectionOp::TryCopy(ty) = operation {
             // An inline copy needs its own storage before its children are copied.

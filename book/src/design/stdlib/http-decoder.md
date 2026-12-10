@@ -48,6 +48,13 @@ the per-call byte budget alone does not bound an unbounded caller loop.
 
 ## Progress and events
 
+For a complete head in one feed, the decoder reuses the first eight line endings it found while checking the limits. It searches later lines as needed. This takes 64 bytes of temporary offset storage and retains no offsets between feeds.
+
+`decoder.feed_into(source, &mut event)` writes into an existing
+`Option[Event]` and returns the consumed byte count. It clears the previous
+event on every call, including an error or a partial line. It has the same
+input limits, event order and poisoned-state rules as `feed`.
+
 `feed(source: &[u8])` reads a [`&[u8]` view](bytes.md#byte-views) and returns
 `Result[(consumed, Option[Event]), HttpError]`. `consumed` counts from the
 start of the view, not from the start of the caller's buffer. Advance the source cursor by exactly that
@@ -63,6 +70,14 @@ count. Neither a short count nor `Nothing` implies EOF.
 An empty feed can emit a pending `End`. The returned head/trailer events own
 text, but the decoder does not retain that text after the call. Callers that
 keep events across actor callbacks must respect the actor's storage boundary.
+
+`finish_buffered_body(source)` completes the request when the remaining fixed-length
+body fits both the supplied byte view and the 4096-byte feed budget. It returns
+`Ok(Some(body))` with owned bytes. Advance by `body.len()` before resetting
+the decoder. A pending `End` returns an empty body and leaves the entire view
+available for a pipelined request. `Ok(Nothing)` leaves the state and input
+untouched, so the caller can continue with `feed`. Allocation failure poisons
+the decoder and returns `HttpError.Allocation`.
 
 `finish()` reports explicit input EOF. It succeeds after a complete body, or
 before any nonblank request has begun, and reports truncated or malformed

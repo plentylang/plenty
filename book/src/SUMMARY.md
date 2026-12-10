@@ -426,6 +426,7 @@
             - [Actor HTTP worker scaling](design/stdlib/actor-http-worker-scaling.md)
                 - [Keeping a connection actor on its worker](design/stdlib/actor-http-home-residency.md)
             - [Actor HTTP TLS comparison](design/stdlib/actor-http-tls-comparison.md)
+            - [Actor HTTPS instruction attribution](design/stdlib/actor-https-instructions.md)
         - [`std.alloc`](design/stdlib/alloc.md)
         - [`std.archive`](design/stdlib/archive.md)
         - [`std.atomic`](design/stdlib/atomic.md)

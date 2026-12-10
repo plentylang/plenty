@@ -15,8 +15,7 @@ type, `TlsError`, and is available on the supported x86-64 Linux GNU target.
 > `ring` provider, compiled into the runtime. Plenty implements none of them;
 > this is deliberate, as for [`std.crypto`](crypto.md).
 
-A rustls session never touches a socket: `std.tls` moves ciphertext between the session and the TCP
-stream in checked Plenty, so every wait is a `std.net` wait.
+The caller owns the TCP stream and chooses when to transfer ciphertext. All waits use `std.net`.
 
 ```plenty
 import std.bytes
@@ -295,6 +294,7 @@ one with the same verification as `connect` and `accept`.
 |---|---|---|
 | `feed(source: &[u8])` | `Result[i64, TlsError]` | Process received ciphertext; the count used, short while decrypted bytes wait for `read` |
 | `feed_end()` | `Result[(), TlsError]` | The peer's stream ended; without `close_notify`, `read` then fails with `Truncated` |
+| `send_now(socket: &mut TcpStream)` | `Result[i64, NetError]` | Offer queued ciphertext directly to TCP once on Linux. A short count consumes only that prefix. Other platforms return zero so the caller can drain through `take`. A full socket reports `WouldBlock`. |
 | `take(target: &mut Bytes, start: i64, stop: i64)` | `Result[i64, TlsError]` | Ciphertext to send; 0 when none waits |
 | `read(target: &mut Bytes, start: i64, stop: i64)` | `Result[Option[i64], TlsError]` | Decrypted bytes; `Nothing` while none is ready, `Some(0)` for `close_notify` |
 | `write(source: &[u8])` | `Result[i64, TlsError]` | Encrypt at most 16 KiB; short once 64 KiB of ciphertext waits for `take`; `Closed` after `close` |

@@ -519,7 +519,7 @@ fn stale_transfer_readiness_rechecks_the_original_budget() {
 from std.io import StreamError
 const would_block: i32 = 11
 {LINUX_ERROR_CLASSES}
-def named(error: IoError) -> NetError:
+def from_io_error(error: IoError) -> NetError:
     NetError.Stream(StreamError.Io(error))
 {blocked}
 {streamed}
@@ -549,8 +549,8 @@ fn kernel_connection_timeouts_are_not_deadline_expiry() {
     let module = include_str!("../stdlib/std/net.plenty");
     let constants = &module
         [module.find("const would_block:").unwrap()..module.find("const max_port:").unwrap()];
-    let errors =
-        &module[module.find("def named(").unwrap()..module.find("def ready_for(").unwrap()];
+    let errors = &module
+        [module.find("pub def from_io_error(").unwrap()..module.find("def ready_for(").unwrap()];
     let blocked = &module
         [module.find("def blocked(").unwrap()..module.find("# Plain Reader/Writer").unwrap()];
     let retry = &module[module.find("def retry_transfer(").unwrap()
@@ -574,20 +574,20 @@ from std.http.https import secure_error
 {deadline_policy}
 def main() -> Result[(), RangeError | AllocError | IoError]:
     kernel = IoError.System(110i32)
-    print(named(kernel))?
+    print(from_io_error(kernel))?
     print(streamed(StreamError.Io(kernel)))?
     print(waited(WaitError.Stream(StreamError.Io(kernel))))?
     print(waited(WaitError.TimedOut))?
     cancel = CancellationToken()?
     cancel.cancel()
     print(outcome(retry_transfer(StreamError.Io(kernel), &within(0u32)?, &cancel))?)?
-    failed = secure_error(TlsError.Net(named(kernel)))
+    failed = secure_error(TlsError.Net(from_io_error(kernel)))
     expired = secure_error(TlsError.Net(waited(WaitError.TimedOut)))
     print(failed, expired)?
     print(client_deadline_passed(&failed), client_deadline_passed(&expired))?
-    print(named(IoError.System(11i32)))?
+    print(from_io_error(IoError.System(11i32)))?
     print(streamed(StreamError.Interrupted))?
-    print(named(IoError.System(103i32)))?
+    print(from_io_error(IoError.System(103i32)))?
     Ok(())
 "#
         ),

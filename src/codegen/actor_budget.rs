@@ -3,7 +3,11 @@
 use super::*;
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 
-pub(super) fn instrument(func: &mut Function, symbols: &mut symbols::Symbols) -> Result<()> {
+pub(super) fn instrument(
+    func: &mut Function,
+    symbols: &mut symbols::Symbols,
+    runtime: &Runtime,
+) -> Result<()> {
     // Every cycle contains an edge to a block already visited in layout
     // order. Extra checks at backward edges in acyclic code are harmless.
     let mut visited = crate::hash::HashSet::default();
@@ -42,6 +46,7 @@ pub(super) fn instrument(func: &mut Function, symbols: &mut symbols::Symbols) ->
     // that entire dynamic extent. Generator next only borrows its private
     // frame, output and caller-location scope on the retained stack.
     let mut native = Vec::new();
+    let mut releases = Vec::new();
     for block in func.layout.blocks() {
         for inst in func.layout.block_insts(block) {
             use cranelift_codegen::ir::{InstructionData, Opcode};
@@ -55,12 +60,48 @@ pub(super) fn instrument(func: &mut Function, symbols: &mut symbols::Symbols) ->
             if func.dfg.signatures[sig].call_conv == CallConv::Tail {
                 continue;
             }
-            if let InstructionData::Call { func_ref, .. } = func.dfg.insts[inst]
-                && symbols.actor_safe_native_call(func, func_ref)
-            {
-                continue;
+            if let InstructionData::Call { func_ref, .. } = func.dfg.insts[inst] {
+                if let cranelift_codegen::ir::ExternalName::User(name) =
+                    func.dfg.ext_funcs[func_ref].name
+                {
+                    let name = &func.params.user_named_funcs()[name];
+                    if name.namespace == 0 {
+                        let id = FuncId::from_u32(name.index);
+                        if id == runtime.release {
+                            releases.push((inst, sig));
+                            continue;
+                        }
+                        if [
+                            runtime.retain,
+                            runtime.copy_inline_payload,
+                            runtime.bytes_len,
+                            runtime.bytes_item,
+                            runtime.byte_view,
+                        ]
+                        .contains(&id)
+                        {
+                            continue;
+                        }
+                    }
+                }
+                if symbols.actor_safe_native_call(func, func_ref) {
+                    continue;
+                }
             }
             native.push(inst);
+        }
+    }
+    for (inst, sig) in releases {
+        let id = symbols.declare_function(
+            "plenty_actor_release",
+            Linkage::Import,
+            &func.dfg.signatures[sig],
+        )?;
+        let callee = symbols.declare_func_in_func(id, func);
+        if let cranelift_codegen::ir::InstructionData::Call { func_ref, .. } =
+            &mut func.dfg.insts[inst]
+        {
+            *func_ref = callee;
         }
     }
     if !native.is_empty() {

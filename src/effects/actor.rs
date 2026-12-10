@@ -71,9 +71,9 @@ fn collection_blocker(op: &CollectionOp) -> Option<String> {
         Stream(StreamOp::StdinRead) => "__io_stdin_read",
         Stream(StreamOp::Wait) => return None,
         Tls(TlsOp::SystemRoots) => "__tls_system_roots",
-        // A TLS session consumes and produces caller-owned buffers. It never
-        // waits for a peer; system trust-store discovery above can read files.
-        Tls(TlsOp::Feed | TlsOp::Client | TlsOp::Server) => return None,
+        // TLS buffer transfers and the nonblocking socket send never wait
+        // for a peer. System trust-store discovery can read files.
+        Tls(TlsOp::Feed | TlsOp::Client | TlsOp::Server | TlsOp::SendNow) => return None,
         FileClosed
         | FileClose
         | FileReadable

@@ -163,7 +163,7 @@ fn flat_payloads_copy_without_address_fixes() {
     for name in ["keep ", "swap ", "keep_shape "] {
         let asm = section(&text, name);
         assert_eq!(address_fixes(&asm), 0, "{name}:\n{asm}");
-        for call in ["%Memmove", "%Memcpy", "# plenty_op_117"] {
+        for call in ["%Memmove", "%Memcpy", "# plenty_copy_inline_payload"] {
             assert!(!asm.contains(call), "{name} calls {call}:\n{asm}");
         }
     }
@@ -403,12 +403,15 @@ fn vector_options_copy_and_match_without_the_runtime() {
     let text = std::fs::read_to_string(dir.path().join("out").join("asm.txt")).unwrap();
     for name in ["keep ", "total "] {
         let asm = section(&text, name);
-        for call in ["%Memmove", "%Memcpy", "# plenty_op_117"] {
+        for call in ["%Memmove", "%Memcpy", "# plenty_copy_inline_payload"] {
             assert!(!asm.contains(call), "{name} calls {call}:\n{asm}");
         }
     }
     let asm = section(&text, "keep_mixed ");
-    assert!(asm.contains("# plenty_op_117"), "keep_mixed:\n{asm}");
+    assert!(
+        asm.contains("# plenty_copy_inline_payload"),
+        "keep_mixed:\n{asm}"
+    );
     let args = [
         "--dump",
         "ops",

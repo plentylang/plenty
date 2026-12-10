@@ -659,6 +659,60 @@ fn state(connection: &Connection) -> i64 {
     bits
 }
 
+/// One nonblocking send from rustls's queued records. The stream and session
+/// stay borrowed until sendmsg returns; rustls consumes only the sent prefix.
+#[cfg(target_os = "linux")]
+unsafe fn send_now(session: u128, file_slot: u128) -> Result<u128, crate::text_io::Error> {
+    use std::io::{IoSlice, Result as IoResult};
+    struct Socket(i32);
+    impl Write for Socket {
+        fn flush(&mut self) -> IoResult<()> {
+            Ok(())
+        }
+        fn write(&mut self, data: &[u8]) -> IoResult<usize> {
+            // The slice stays borrowed for the synchronous nonblocking send.
+            let count = unsafe {
+                libc::send(
+                    self.0,
+                    data.as_ptr().cast(),
+                    data.len(),
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                )
+            };
+            if count < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(count as usize)
+            }
+        }
+        fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> IoResult<usize> {
+            if let [only] = buffers {
+                return self.write(only);
+            }
+            // IoSlice on Unix is ABI-compatible with libc::iovec. sendmsg
+            // reads the vectors synchronously and never modifies their data.
+            let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+            msg.msg_iov = buffers.as_ptr().cast_mut().cast();
+            msg.msg_iovlen = buffers.len() as _;
+            let sent =
+                unsafe { libc::sendmsg(self.0, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+            if sent < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(sent as usize)
+            }
+        }
+    }
+    let file = unsafe { *(file_slot as u64 as *const *const crate::files::File) };
+    let fd = unsafe { crate::files::descriptor(file)? };
+    Ok(unsafe { connection(session) }.write_tls(&mut Socket(fd))? as u128)
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn send_now(_: u128, _: u128) -> Result<u128, crate::text_io::Error> {
+    Ok(0)
+}
+
 /// Operands are live values of the statically checked signature; `std.tls`
 /// has validated each range, and the runtime repeats the check.
 // Inlined so each operation's entry symbol keeps only its own arm.
@@ -699,6 +753,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
             474 => opened(client(config_of(a), super::text_views::bytes(b))),
             475 => opened(server(config_of(a))),
             476 => feed(&mut connection(a), view(b)) as u128,
+            496 => crate::text_io::result(send_now(a, b)),
             477 => take(&mut connection(a), view_mut(b, c, d)) as u128,
             478 => read(&mut connection(a), view_mut(b, c, d)) as u128,
             479 => write(&mut connection(a), view(b)) as u128,

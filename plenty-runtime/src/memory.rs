@@ -227,6 +227,18 @@ pub(crate) unsafe extern "C" fn plenty_retain(object: *mut Header) {
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn plenty_release(object: *mut Header) {
+    unsafe { release::<false>(object) }
+}
+
+/// Generated actor code only needs the native guard when draining destructors.
+/// A user destructor can install a fresh drop queue while calling Plenty.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_actor_release(object: *mut Header) {
+    unsafe { release::<true>(object) }
+}
+
+#[inline(always)]
+unsafe fn release<const ACTOR: bool>(object: *mut Header) {
     // SAFETY: each caller consumes exactly one live owned reference. The dead
     // object's count stores the queue link until its destruction callback runs.
     unsafe {
@@ -249,6 +261,9 @@ pub(crate) unsafe extern "C" fn plenty_release(object: *mut Header) {
         if !should_drain {
             return;
         }
+        if ACTOR {
+            crate::actor_heap::plenty_actor_native_enter();
+        }
         loop {
             let next = QUEUE.with(|q| {
                 let mut state = q.get();
@@ -265,6 +280,9 @@ pub(crate) unsafe extern "C" fn plenty_release(object: *mut Header) {
                 break;
             }
             ((*next).destroy.expect("owned object destructor"))(next);
+        }
+        if ACTOR {
+            crate::actor_heap::plenty_actor_native_leave();
         }
     }
 }

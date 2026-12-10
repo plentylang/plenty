@@ -804,6 +804,36 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
+Compiled enum moves [pass their arguments in registers](../design/stdlib/actor-http-tls-comparison.md#passing-enum-moves-in-registers) and reuse the tag width from the type descriptor. Four x86-64 one-worker runs measured 916 fewer retired userspace instructions per small actor HTTPS GET (issue #1081).
+
+Actor TLS [sends small application records directly](../design/stdlib/actor-http-tls-comparison.md#sending-small-tls-records-directly) when the TCP queue is empty. Six paired x86-64 rounds measured 2.8% and 3.3% higher small-GET throughput with one and four workers (issue #1081).
+
+The [HTTP decoder](../design/stdlib/http-decoder.md#progress-and-events) reuses validated line endings when parsing contiguous request heads. A warmed small actor HTTPS GET took 351 fewer userspace instructions on x86-64.
+
+[Borrowing byte storage during growth](../design/stdlib/actor-http-tls-comparison.md#borrowing-byte-storage-during-growth) removed 246 instructions per warmed small HTTPS GET on x86-64 (issue #1081).
+
+Pinned workers [poll the Linux selector directly](../design/stdlib/ready.md) at a zero deadline. A 5,185-request x86-64 actor HTTPS trace eliminated 836 `ppoll` calls (issue #1081).
+
+The runtime [constructs empty header and trailer collections](../design/stdlib/actor-http-tls-comparison.md#constructing-empty-http-collections) with 356 fewer userspace instructions per warmed small HTTPS GET on x86-64 (issue #1081).
+
+Actor callbacks use a [fixed-size witness for stage operations](../design/stdlib/actor-http-tls-comparison.md#storage-for-actor-callback-contexts). On x86-64 this removed four 624-byte copies and one 624-byte clear per warmed small HTTPS GET (issue #1081). The [warmed request profiles](../design/stdlib/actor-https-instructions.md) identify the callers responsible for the remaining copies and HTTP parsing costs.
+
+Actor-owned sockets can [deliver readiness directly on their worker selector](../design/stdlib/actor-http-tls-comparison.md#delivering-socket-readiness-directly), avoiding an epoll group lookup on each event (issue #1081).
+
+Actor TLS [borrows session and destination storage](../design/stdlib/actor-http-tls-comparison.md#borrowing-tls-buffers-during-actor-turns). Four warmed small requests used 69 fewer retains and 271 fewer releases (issue #1081).
+
+Actor TLS [sends full records directly on Linux](../design/stdlib/actor-http-tls-comparison.md#sending-full-tls-records-directly). Short writes retain the unsent suffix. The actor HTTPS throughput target remains in B85 (issue #1081).
+
+Compiled enum moves [use per-variant layout metadata](../design/stdlib/actor-http-tls-comparison.md#moving-enum-payloads-during-actor-turns). One-worker actor HTTPS used 16.7% fewer userspace instructions per small GET (issue #1081).
+
+Pinned HTTP workers [collect up to eight readiness events per poll](../design/stdlib/actor-http-tls-comparison.md#matching-the-http-readiness-batch-to-worker-turns), matching their local ticket capacity (issue #1081).
+
+Actor HTTP now [decodes into caller storage](../design/stdlib/actor-http-tls-comparison.md#delivering-decoded-requests-into-caller-storage). The paired release benchmarks cover sixteen connections and a separate native-client load at 64 connections (issue #1081).
+
+[Four-worker x86-64 actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#four-worker-axum-reference) served 97–106% of four-worker Axum on the warm sixteen-connection workload.
+
+[Single-worker actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#single-worker-actor-https-after-readiness-batching) improved 2.48–2.78 times across three warm routes on x86-64 through readiness batching, stable connection state and HTTP/TLS buffer reuse.
+
 The [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
 runs on a blocking worker, bounds each HTTP response and uses numeric origins,
 redirects and forward proxies. Loopback coverage exercises budget refusal and

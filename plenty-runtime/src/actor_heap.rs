@@ -991,10 +991,8 @@ mod native {
         true
     }
 
-    fn untrack_descriptor(pointer: *mut u8) {
-        let Some(index) = owner(pointer) else {
-            return;
-        };
+    fn untrack_descriptor(pointer: *mut u8) -> Option<usize> {
+        let index = owner(pointer)?;
         if !owns(index) {
             crate::fail("cannot unregister a descriptor in another worker's heap");
         }
@@ -1005,6 +1003,7 @@ mod native {
         {
             *slot = None;
         }
+        Some(index)
     }
 
     pub(crate) fn file_cleanup_required() -> bool {
@@ -1015,7 +1014,11 @@ mod native {
         track_descriptor(DescriptorOwner::File(file))
     }
     pub(crate) fn untrack_file(file: *mut crate::files::File) {
-        untrack_descriptor(file.cast());
+        let _heap = untrack_descriptor(file.cast());
+        #[cfg(target_env = "gnu")]
+        if let Some(heap) = _heap {
+            activation::closing_file(heap, file);
+        }
     }
 
     pub(crate) fn track_token(token: *mut crate::control::Token) -> bool {
@@ -1338,7 +1341,11 @@ mod native {
             // SAFETY: the owner keeps the detached resource mapped until all
             // its closes finish, and no handler is using it during discard.
             closed += i64::from(match resource {
-                Some(DescriptorOwner::File(file)) => unsafe { crate::files::abandon(file) },
+                Some(DescriptorOwner::File(file)) => {
+                    #[cfg(target_env = "gnu")]
+                    activation::closing_file(index, file);
+                    unsafe { crate::files::abandon(file) }
+                }
                 Some(DescriptorOwner::Token(token)) => unsafe {
                     crate::control::abandon_wake(token)
                 },
@@ -1459,6 +1466,27 @@ mod native {
             _ => crate::fail("std.actor: unknown heap operation"),
         }
     }
+    #[cfg(test)]
+    fn in_probe_process() -> bool {
+        // The global router fixes the serial controller for the process.
+        const CHILD: &str = "PLENTY_ACTOR_HEAP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            unsafe { libc::alarm(20) };
+            return true;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--nocapture",
+                "--exact",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        false
+    }
+
     #[cfg(test)]
     mod initialization_tests {
         use super::*;
@@ -2032,6 +2060,24 @@ pub extern "C" fn plenty_actor_heap(op: i64, argument: i64) -> i64 {
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod tests {
+    #[test]
+    fn actor_release_guards_destructors_through_nested_drop_scopes() {
+        use crate::memory::{Header, plenty_actor_release, plenty_retain};
+        unsafe extern "C" fn destroy(_: *mut Header) {
+            crate::memory::with_nested_drops(|| {
+                assert!(!crate::memory::dropping());
+                assert_eq!(super::NATIVE_DEPTH.with(|depth| depth.get()), 1);
+            });
+        }
+        let mut object = Header::new(destroy);
+        unsafe {
+            plenty_retain(&mut object);
+            plenty_actor_release(&mut object);
+            plenty_actor_release(&mut object);
+        }
+        assert_eq!(super::NATIVE_DEPTH.with(|depth| depth.get()), 0);
+    }
+
     use super::native::*;
     use super::*;
     use std::alloc::Layout;

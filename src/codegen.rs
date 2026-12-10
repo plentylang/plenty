@@ -1425,6 +1425,7 @@ struct Runtime {
     dict_get_or_insert_text: FuncId,
     /// Narrow byte and text queries on a borrowed owner (issue #364); see
     /// `CollectionCodegen::narrow_query`.
+    copy_inline_payload: FuncId,
     bytes_len: FuncId,
     bytes_get: FuncId,
     bytes_set: FuncId,
@@ -1782,6 +1783,12 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             &[PTR_TY, types::I64, types::I64, types::I64],
         )?,
         // Owner or text word, then index and trap site where the query has them.
+        copy_inline_payload: helper(
+            module,
+            "plenty_copy_inline_payload",
+            &[types::I64, types::I64, PTR_TY, PTR_TY],
+            Some(types::I64),
+        )?,
         bytes_len: helper(module, "plenty_bytes_len", &[PTR_TY], Some(types::I64))?,
         bytes_get: helper(
             module,
@@ -2524,7 +2531,7 @@ fn build_user_function_at(
         bcx.finalize(crate::codegen::FRONTEND);
     }
     if runtime.actor_budgets {
-        actor_budget::instrument(&mut func, &mut module)?;
+        actor_budget::instrument(&mut func, &mut module, runtime)?;
     }
     if !out.define(decl.id, func, module) {
         return build_user_function_at(
@@ -2956,7 +2963,8 @@ impl Lowerer<'_, '_> {
             // on every iteration. A value read from the stack frame may be
             // known empty once the function is built; `remove_empty_releases`
             // then folds this test, or removes a bare call (issue #549).
-            let done = user.then(|| {
+            // Actor-instrumented std also cleans up moved-out ownership slots.
+            let done = (user || self.runtime.actor_budgets).then(|| {
                 let release = self.bcx.create_block();
                 let done = self.bcx.create_block();
                 self.bcx.ins().brif(value, release, &[], done, &[]);

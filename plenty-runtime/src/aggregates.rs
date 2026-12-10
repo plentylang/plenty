@@ -78,8 +78,7 @@ pub(crate) struct Type {
     /// wrapper names the field and links its own descriptor for formatting
     /// and the columnar-list schema. See book/src/proposals/flat-class-layout.md.
     pub(crate) wrapper: Option<&'static Variant>,
-    /// Layout facts the compiler records for a class with a record, so
-    /// release and relocation can skip their field walks (issue #550).
+    /// Precomputed class release/relocation facts or enum payload move actions.
     pub(crate) plan: Option<&'static Plan>,
     /// A `@redacted` class or enum: rendering writes `name(@redacted)` and reads
     /// nothing from the value. See
@@ -126,8 +125,7 @@ pub(crate) struct Finite {
 /// A formatting adapter: it takes a reference to the value, as Plenty code
 /// passes one, and stores the method's `Result[str, FormatError]`.
 pub(crate) type Format = unsafe extern "C" fn(*const u128, *mut u128);
-/// What releasing and moving a class record involves, precomputed from its
-/// field types. Mirrors `codegen::metadata::plan`.
+/// Class release/relocation facts and enum move actions from `codegen::metadata`.
 #[repr(C)]
 pub(crate) struct Plan {
     /// Word offsets, from the record's first byte, of the strings it owns,
@@ -139,6 +137,11 @@ pub(crate) struct Plan {
     /// The record holds no addresses into its own bytes, so moving them
     /// needs no repair.
     pub(crate) fixed: bool,
+    /// Number of low discriminant bits in the high word of an inline enum.
+    pub(crate) tag_bits: u8,
+    /// For an inline enum, index by tag. Nonnegative entries count raw
+    /// bytes, -1 selects descriptor relocation, and -2 selects a nested enum.
+    pub(crate) variant_copies: Option<&'static [i64]>,
 }
 const _: () = {
     assert!(size_of::<Type>() == 152);
@@ -155,9 +158,11 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, redacted) == 80);
     assert!(std::mem::offset_of!(Type, transparent) == 81);
     assert!(std::mem::offset_of!(Type, decimal_key) == 82);
-    assert!(size_of::<Plan>() == 24);
+    assert!(size_of::<Plan>() == 40);
+    assert!(std::mem::offset_of!(Plan, variant_copies) == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
     assert!(std::mem::offset_of!(Plan, fixed) == 17);
+    assert!(std::mem::offset_of!(Plan, tag_bits) == 18);
     assert!(std::mem::offset_of!(Type, key) == 8);
     assert!(std::mem::offset_of!(Type, name) == 24);
     assert!(std::mem::offset_of!(Type, variants) == 40);
@@ -952,10 +957,11 @@ fn try_collection_new(ty: &'static Type, capacity: usize) -> Result<*mut Collect
     // Validate and reserve before publishing an owner. Until the header is
     // allocated, ordinary Rust drops reclaim these empty buffers on any error.
     // No payloads exist yet and no user destructor can run on a partial object.
-    unsafe {
-        collection.try_reserve(capacity)?;
+    if capacity != 0 {
+        unsafe { collection.try_reserve(capacity)? };
     }
-    let pointer = memory::try_allocate::<Collection, u8>(0)?;
+    // The following write initializes the complete header before publication.
+    let pointer = memory::try_allocate_uninit::<Collection, u8>(0)?;
     unsafe {
         pointer.write(collection);
     }
@@ -3622,7 +3628,7 @@ operation_entries! {
 // `std.tls`.
 operation_entries! {
     470 471 472 473 474 475 476 477 478 479 480 481 482 483 484 485 486 487 488 489
-    490 491 492 493 494 495
+    490 491 492 493 494 495 496
 }
 // Primitive column storage.
 operation_entries! {

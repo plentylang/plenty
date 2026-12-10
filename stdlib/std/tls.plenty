@@ -1,6 +1,6 @@
 # TLS 1.2 and 1.3 over std.net TCP streams, with certificates verified
 # against chosen trust roots. rustls with the ring provider is vendored in the
-# runtime; a session there never touches a socket. This module moves
+# runtime. This module moves
 # ciphertext between the session and the TCP stream, so the stream's deadlines
 # and cancellation bound every handshake and transfer.
 # Windows trust anchors are read through the Crypt32 system store API.
@@ -8,7 +8,7 @@
 import std.bytes
 from std.bytes import Bytes, BytesError
 from std.io import StreamError
-from std.net import NetError, Shutdown, TcpStream
+from std.net import NetError, Shutdown, TcpStream, from_io_error
 from std.ready import Interest, Selector
 from std.sync import CancellationToken
 from std.time import Deadline
@@ -708,7 +708,7 @@ pub class TlsStream:
             # Ordinary partial writes keep their single-fragment contract.
             remaining = &source[at:]
             count = if len(remaining) <= buffer_size + 256:
-                counted(__tls_write(&self._state._session, remaining))?
+                counted(__tls_write(self._state._session, remaining))?
             else:
                 counted(encrypted(&self._state._session, remaining))?
             self.flush_before(deadline, cancel)?
@@ -850,7 +850,7 @@ pub def accept(tcp: TcpStream, config: &ServerConfig, deadline: &Deadline, cance
     Ok(stream)
 
 # A TLS session over caller buffers, for event loops such as std.actor.tls.
-# It never touches a socket and never waits: `feed` takes ciphertext the
+# It owns no socket. `feed` takes ciphertext the
 # caller received, `take` gives ciphertext the caller must send, and `read`
 # and `write` move plaintext. Each step reports how far it got, so an empty
 # result means the session wants more input (`wants_read`) or has output to
@@ -873,6 +873,16 @@ pub class Session:
     pub def feed_end(self: &mut Session) -> Result[(), TlsError]:
         counted(fed(&self._handle, b""))?
         Ok(())
+
+    # Attempts one nonblocking transfer of queued ciphertext. Zero means
+    # the caller can use take to drain the queue into its own storage.
+    pub def send_now(self: &mut Session, socket: &mut TcpStream) -> Result[i64, NetError]:
+        file = socket.descriptor()
+        match __tls_send_now(self._handle, file):
+            case Ok(count):
+                Ok(count)
+            case Err(error):
+                Err(from_io_error(error))
 
     # Moves ciphertext to send into target[start:stop]; the count, 0 when
     # none waits.

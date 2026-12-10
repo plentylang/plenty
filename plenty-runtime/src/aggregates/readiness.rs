@@ -5,8 +5,8 @@
 //! descriptor (see `control::wake`), so `cancel()` wakes it directly. A
 //! selector is an epoll instance owned by a `File`. Registrations are
 //! level-triggered and keyed by a caller-chosen `u64`; closing a registered
-//! handle removes it. A selector wait polls the epoll descriptor with the
-//! token's wake descriptor, then collects ready events without blocking.
+//! handle removes it. A blocking selector wait polls the epoll descriptor with
+//! the token's wake descriptor. An immediate wait collects events directly.
 //! Deadlines, retries and event decoding are checked Plenty in std.ready.
 use super::Type;
 use crate::text_io::{self, Kind};
@@ -141,8 +141,14 @@ mod native {
         if capacity == 0 {
             return Err(Kind::InvalidInput.into());
         }
-        // SAFETY: the caller holds a live token loan.
-        if unsafe { poll(selector, POLLIN, timeout, token)? } & POLLIN == 0 {
+        // An immediate epoll_wait samples readiness itself. It cannot sleep,
+        // so cancellation needs only its flag, without a wake descriptor.
+        if timeout == 0 {
+            // SAFETY: the caller holds a live token loan throughout select.
+            if unsafe { &*(token as *const crate::control::Token) }.is_cancelled() {
+                return Ok(0);
+            }
+        } else if unsafe { poll(selector, POLLIN, timeout, token)? } & POLLIN == 0 {
             return Ok(0);
         }
         let mut events = [EpollEvent { events: 0, u64: 0 }; BATCH];
@@ -152,20 +158,20 @@ mod native {
         decode(
             &mut slots[..capacity],
             &events[..count as usize],
-            |key, scratch| {
+            |event, scratch| {
                 #[cfg(all(
                     target_env = "gnu",
                     any(target_arch = "aarch64", target_arch = "x86_64")
                 ))]
                 {
-                    crate::actor_heap::expand_event(selector, key, scratch)
+                    crate::actor_heap::expand_event(selector, event, scratch)
                 }
                 #[cfg(not(all(
                     target_env = "gnu",
                     any(target_arch = "aarch64", target_arch = "x86_64")
                 )))]
                 {
-                    let _ = (key, scratch);
+                    let _ = (event, scratch);
                     None
                 }
             },
@@ -175,7 +181,7 @@ mod native {
     fn decode(
         slots: &mut [[u8; EVENT_SIZE]],
         events: &[EpollEvent],
-        mut expand: impl FnMut(u64, &mut [EpollEvent]) -> Option<Result<usize, Error>>,
+        mut expand: impl FnMut(&EpollEvent, &mut [EpollEvent]) -> Option<Result<usize, Error>>,
     ) -> Result<u128, Error> {
         let mut scratch = [EpollEvent { events: 0, u64: 0 }; BATCH];
         let mut written = 0;
@@ -183,7 +189,7 @@ mod native {
             // Reserve a slot for each remaining outer event, including private
             // wakes. One busy group cannot exceed the stage's batch limit.
             let room = slots.len() - written - (events.len() - index - 1);
-            let batch = match expand(event.u64, &mut scratch[..room]) {
+            let batch = match expand(event, &mut scratch[..room]) {
                 None => std::slice::from_ref(event),
                 Some(Ok(count)) => &scratch[..count],
                 // An earlier group may already be muted. Deliver its decoded
@@ -237,7 +243,8 @@ mod native {
                     ))]
                     if let Some(result) = crate::actor_heap::actor_watch(
                         selector,
-                        &(*(b as *const crate::files::File)).actor_watch_owner,
+                        &*(b as *const crate::files::File),
+                        None,
                         d as u8,
                         change,
                     ) {
@@ -260,7 +267,8 @@ mod native {
                     let target = file(a)?;
                     crate::actor_heap::actor_watch(
                         selector,
-                        &(*(a as *const crate::files::File)).actor_watch_owner,
+                        &*(a as *const crate::files::File),
+                        Some((target, b as u64)),
                         c as u8,
                         |fd, bits| control(fd, target, b as u64, bits),
                     )
@@ -306,8 +314,8 @@ mod native {
                 },
             ];
             let mut slots = [[0; EVENT_SIZE]; 3];
-            let expand = |key, buf: &mut [EpollEvent]| {
-                if key == 4 {
+            let expand = |event: &EpollEvent, buf: &mut [EpollEvent]| {
+                if event.u64 == 4 {
                     return Some(Err(
                         std::io::Error::from(std::io::ErrorKind::Interrupted).into()
                     ));

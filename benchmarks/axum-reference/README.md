@@ -1,4 +1,4 @@
-# Single-worker HTTPS reference
+# Equal-core HTTPS reference
 
 Build the Plenty compiler from this checkout, then run these commands from
 the repository root on x86-64 Linux. The driver requires CPU IDs 0, 2, 4,
@@ -26,4 +26,13 @@ alongside throughput to expose client or host limits.
 
 To compare two ordinary-server revisions, supply the Axum and candidate
 executables followed by `--previous-ordinary /path/to/parent-server`.
-The actor executable is optional.
+For actor changes, pass the candidate as the actor executable and
+`--previous-actor /path/to/parent-actor`. Both actor builds use the parallel
+entry point with one worker. Compute actor/Axum and actor/ordinary ratios for
+each route separately.
+
+Pass `--workers 4` to give each server four physical cores and put the
+clients on four other physical cores. Axum uses four Tokio runtime workers
+for connections and Plenty uses four workers. With the default
+`--workers 1`, Axum uses its current-thread runtime. Compare the median
+actor/Axum throughput separately at each worker count and on each route.

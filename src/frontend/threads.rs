@@ -735,7 +735,10 @@ impl Lower<'_> {
         if !option.is_option() {
             return Err(at.error("expected a mutable optional stage state witness"));
         }
-        let state = option.get().variants[1].fields[0].clone();
+        let Ty::Box(state) = &option.get().variants[1].fields[0] else {
+            return Err(at.error("expected a boxed stage state witness"));
+        };
+        let state = (**state).clone();
         ops.push(Op::Thread(ThreadOp::StageAccess(
             state.clone(),
             method.clone(),

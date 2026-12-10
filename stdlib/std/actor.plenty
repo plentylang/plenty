@@ -376,12 +376,13 @@ def clock_now() -> u64:
     monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
 
 # A handler owns its context capability for the duration of its activation.
-# The type witness ties each short stage loan to this mailbox and error type.
+# Empty boxed witnesses name each loan type without reserving stage-sized
+# inline payloads in the callback frame. No witness box is allocated.
 pub class Context[M, E]:
     _identity: Address
     _heap: i64
-    _witness: Option[StageState[M, E]]
-    _operations: Option[WorkerOperations]
+    _witness: Option[Box[StageState[M, E]]]
+    _operations: Option[Box[WorkerOperations]]
     _parallel: bool
 
     # The running actor's address.
@@ -391,14 +392,14 @@ pub class Context[M, E]:
     # Increments a stage-local counter, saturating at u64.MAX.
     pub def increment(self: &mut Context[M, E], counter: StageCounter) -> bool:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             return __actor_operation(&mut witness, "increment", counter)
         __actor_operation(&mut self._operations, "increment", counter)
 
     def blocking_route(self: &mut Context[M, E], pool: offload.PoolKey) -> (i64, i64, i64):
         actor = self._identity
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             return __actor_operation(&mut witness, "blocking_route", actor, pool)
         __actor_operation(&mut self._witness, "blocking_route", actor, pool)
 
@@ -432,7 +433,7 @@ pub class Context[M, E]:
     # is dropped on success and returned on failure.
     pub def send(self: &mut Context[M, E], to: Address, message: M) -> Result[(), Undelivered[M]]:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             return __actor_operation(&mut witness, "send", to, message)
         __actor_operation(&mut self._witness, "send", to, message)
 
@@ -440,7 +441,7 @@ pub class Context[M, E]:
     # mailbox is full.
     pub def stop_actor(self: &mut Context[M, E], to: Address) -> bool:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             return __actor_operation(&mut witness, "stop_actor", to)
         __actor_operation(&mut self._witness, "stop_actor", to)
 
@@ -453,7 +454,7 @@ pub class Context[M, E]:
         if self._parallel:
             if limit.get() > max_heap_limit:
                 __trap("std.actor: child heap limit is above max_heap_limit")
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             isolated = False
             actor = self._identity
             return __actor_operation(&mut witness, "request_child", actor, tag, limit, isolated)
@@ -466,7 +467,7 @@ pub class Context[M, E]:
         if self._parallel:
             if limit.get() > max_heap_limit:
                 __trap("std.actor: child heap limit is above max_heap_limit")
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             isolated = True
             actor = self._identity
             return __actor_operation(&mut witness, "request_child", actor, tag, limit, isolated)
@@ -481,7 +482,7 @@ pub class Context[M, E]:
     # restarting off. False when `child` is not a live child of this actor.
     pub def restart(self: &mut Context[M, E], child: Address, limit: i64, window: &Duration) -> bool:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             nanos = window.as_nanoseconds()
             actor = self._identity
             return __actor_operation(&mut witness, "supervise", actor, child, limit, nanos)
@@ -490,7 +491,7 @@ pub class Context[M, E]:
     # Delivers `Mail.Timer` once, after `delay`.
     pub def after(self: &mut Context[M, E], delay: &Duration, tag: i64) -> Result[Timer, TimerError]:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             actor = self._identity
             nanos = delay.as_nanoseconds()
             once = 0u64
@@ -501,7 +502,7 @@ pub class Context[M, E]:
     # tick that is still undelivered when the next falls due absorbs it.
     pub def every(self: &mut Context[M, E], period: &Duration, tag: i64) -> Result[Timer, TimerError]:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             actor = self._identity
             nanos = period.as_nanoseconds()
             if nanos == 0u64:
@@ -513,7 +514,7 @@ pub class Context[M, E]:
     # delivered afterwards. False when it has already ended.
     pub def cancel(self: &mut Context[M, E], timer: Timer) -> bool:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             actor = self._identity
             return __actor_operation(&mut witness, "cancel_timer", actor, timer)
         __actor_operation(&mut self._witness, "cancel", timer)
@@ -525,7 +526,7 @@ pub class Context[M, E]:
     # then.
     pub def request(self: &mut Context[M, E], to: Address, message: M, timeout: &Duration) -> Result[Request, RequestError[M]]:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             actor = self._identity
             nanos = timeout.as_nanoseconds()
             return __actor_operation(&mut witness, "request", actor, to, message, nanos)
@@ -537,7 +538,7 @@ pub class Context[M, E]:
     # it was not sent to this actor.
     pub def reply(self: &mut Context[M, E], request: Request, message: M) -> Result[(), Undelivered[M]]:
         if self._parallel:
-            mut witness: Option[ParallelOperations[M, E]] = Nothing
+            mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
             actor = self._identity
             return __actor_operation(&mut witness, "reply", actor, request, message)
         __actor_operation(&mut self._witness, "reply", request, message)
@@ -2469,6 +2470,7 @@ class PinnedWorker[N, M, E]:
     roots: dict[u64, PinnedRoot[N, M, E]]
     selector: Selector
     poll_token: CancellationToken
+    ready_turns: i64
     children: Option[Shared[Mutex[ChildTransfers[N, M, E]]]]
 
     local: HomeTickets
@@ -2652,6 +2654,7 @@ class PinnedWorker[N, M, E]:
                     return
 
     def collect_events(self: &mut PinnedWorker[N, M, E]) -> Result[(), WaitError]:
+        self.ready_turns = 0
         immediate = deadline_at(&instant_at(0u64))
         count = match self.selector.wait(&immediate, &self.poll_token):
             case Ok(value):
@@ -2660,9 +2663,12 @@ class PinnedWorker[N, M, E]:
                 return Ok(())
             case Err(reason):
                 return Err(reason)
-        for position in range(count):
-            event = self.selector.event(position)?
-            with self.shared.directory.lock() as slots:
+        # Level-triggered descriptors remain readable until their actors run.
+        # Service a bounded batch before asking the selector for them again.
+        self.ready_turns = count if count < len(self.local.items) else len(self.local.items)
+        with self.shared.directory.lock() as slots:
+            for position in range(count):
+                event = self.selector.event(position)?
                 slots.event(self.home, event)
         Ok(())
 
@@ -2681,15 +2687,19 @@ class PinnedWorker[N, M, E]:
                 with self.shared.directory.lock() as slots:
                     running = not epoch or (slots.barrier.running and slots.placements.occupied > 0)
             if running:
-                match self.collect_events():
-                    case Err(reason):
-                        if not epoch:
-                            return Nothing
-                        with self.shared.directory.lock() as slots:
-                            slots.barrier.pause(Err(reason))
-                        continue
-                    case Ok(_):
-                        pass
+                if not epoch or self.local.count == 0 or self.ready_turns == 0:
+                    match self.collect_events():
+                        case Err(reason):
+                            if not epoch:
+                                return Nothing
+                            with self.shared.directory.lock() as slots:
+                                slots.barrier.pause(Err(reason))
+                            continue
+                        case Ok(_):
+                            pass
+                if self.ready_turns > 0:
+                    unchecked:
+                        self.ready_turns -= 1
                 if epoch and not scan and self.local.count > 0 and not self.changed.load(Ordering.Acquire) and (self.local.due == 0u64 or self.local.due > clock_now()):
                     return Some(self.local.pop())
             mut deadline = 0
@@ -2751,7 +2761,7 @@ def pinned_worker[N, M, E](home: i64, ops: ParallelOperations[M, E], events: i64
         slots.ready.changes.flags[home].share()
     empty = TurnTicket(address(0, 0u32), -1)
     tickets = array[TurnTicket, 8].filled(empty)
-    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, Nothing, HomeTickets(tickets, 0, 0, 0u64), changed, -1, 0u64, False))
+    Ok(PinnedWorker[N, M, E](home, ops, roots, selector(events)?, token, 0, Nothing, HomeTickets(tickets, 0, 0, 0u64), changed, -1, 0u64, False))
 
 enum WorkerCommand[N, M, E]:
     Run(Shared[AtomicCounters])
@@ -3156,7 +3166,7 @@ class HttpWorkers[N, M, E]:
 def http_retry[M, E](context: &mut Context[M, E], resume: M) -> bool:
     if not context._parallel:
         return False
-    mut witness: Option[ParallelOperations[M, E]] = Nothing
+    mut witness: Option[Box[ParallelOperations[M, E]]] = Nothing
     actor = context._identity
     return __actor_operation(&mut witness, "arm_http_retry", actor, resume)
 
@@ -3164,7 +3174,9 @@ def http_workers[N, M, E](slots: i64, homes: i64, clocks: i64) -> Result[HttpWor
     control = parallel_control[N, M, E](slots, homes, clocks)?
     with control.directory.lock() as directory:
         directory.http_retry_slot = True
-    match start_workers(control, 64):
+    # HomeTickets can service eight turns between polls. A larger HTTP
+    # batch repeatedly expands level-triggered watches still awaiting service.
+    match start_workers(control, 8):
         case Ok(pool):
             Ok(HttpWorkers[N, M, E](pool))
         case Err(ParallelStageError.Allocation(error)):

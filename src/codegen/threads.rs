@@ -197,7 +197,7 @@ pub(super) fn build_adapter(
         lower.seal_joins();
         bcx.finalize(crate::codegen::FRONTEND);
         if runtime.actor_budgets {
-            super::actor_budget::instrument(&mut func, &mut module)?;
+            super::actor_budget::instrument(&mut func, &mut module, runtime)?;
         }
         out.define(id, func, module);
     }
@@ -341,7 +341,7 @@ impl Lowerer<'_, '_> {
                 self.stack.push((heap, Ty::I64));
             }
             ThreadOp::StageAccess(state, _) => {
-                let input = Ty::Ref(Arc::new(crate::sum::option(state.clone())), true);
+                let input = crate::threading::stage_witness(state);
                 self.pop_typed(input)?;
                 let tag = self.stage_tag(state);
                 let pointer = self.actor_native("plenty_actor_access", &[tag])?;

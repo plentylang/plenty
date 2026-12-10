@@ -1,0 +1,742 @@
+{
+  "parent": "009f617f1",
+  "timed_requests_per_trial": 51200,
+  "connections": 64,
+  "trials": [
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/",
+      "server": "previous",
+      "rps": 56258.7844403363,
+      "server_cpu": 0.8131152438642355,
+      "client_cpu": 0.5494021918001591,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/",
+      "server": "candidate",
+      "rps": 62316.42958279477,
+      "server_cpu": 0.8032977250907137,
+      "client_cpu": 0.6085588826444802,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 36810.47897723211,
+      "server_cpu": 0.8627456010288775,
+      "client_cpu": 0.7620919475755086,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 37392.66314613935,
+      "server_cpu": 0.8544807789254498,
+      "client_cpu": 0.7668417246766859,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 51378.703350693664,
+      "server_cpu": 0.8128271428527708,
+      "client_cpu": 0.5318498589036649,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 1,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 52893.53237235746,
+      "server_cpu": 0.8057999072351331,
+      "client_cpu": 0.5681922422811837,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/",
+      "server": "previous",
+      "rps": 174418.7339836529,
+      "server_cpu": 2.793425036456941,
+      "client_cpu": 1.5670433131343815,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/",
+      "server": "candidate",
+      "rps": 185824.0892422218,
+      "server_cpu": 2.6131512549687437,
+      "client_cpu": 1.4880444646349793,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 124024.88252371673,
+      "server_cpu": 2.931056794017524,
+      "client_cpu": 2.2285721078480347,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 122485.63984699774,
+      "server_cpu": 2.727219324718309,
+      "client_cpu": 2.081298958337657,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 151113.8836078489,
+      "server_cpu": 2.5087265833334293,
+      "client_cpu": 1.3871782284314254,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 1,
+      "workers": 4,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 158075.58926182528,
+      "server_cpu": 2.716924190437622,
+      "client_cpu": 1.5128327878573122,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/",
+      "server": "candidate",
+      "rps": 60924.30478417367,
+      "server_cpu": 0.7972516446366475,
+      "client_cpu": 0.5711653573516281,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/",
+      "server": "previous",
+      "rps": 60239.99134910413,
+      "server_cpu": 0.811828008415661,
+      "client_cpu": 0.5059218023459918,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 35077.27354479583,
+      "server_cpu": 0.8563787486522421,
+      "client_cpu": 0.6782519689325757,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 35504.994446069235,
+      "server_cpu": 0.8529520150129914,
+      "client_cpu": 0.6934569227747898,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 50511.48397266662,
+      "server_cpu": 0.8089729854997387,
+      "client_cpu": 0.5130072590973953,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 1,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 50309.97014196392,
+      "server_cpu": 0.8155717815982432,
+      "client_cpu": 0.4913083021676164,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/",
+      "server": "candidate",
+      "rps": 178892.54668438717,
+      "server_cpu": 2.585556338797783,
+      "client_cpu": 1.3975980209717749,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/",
+      "server": "previous",
+      "rps": 187330.91829747777,
+      "server_cpu": 2.8538694584381377,
+      "client_cpu": 1.5001108691790213,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 135322.78227293634,
+      "server_cpu": 2.960185862220482,
+      "client_cpu": 2.3258603203160937,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 118459.23707369866,
+      "server_cpu": 3.054027205806293,
+      "client_cpu": 2.197974125390893,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 153158.1488465592,
+      "server_cpu": 2.8118878889797974,
+      "client_cpu": 1.465771346383086,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 2,
+      "workers": 4,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 136875.8613417192,
+      "server_cpu": 2.726823800167062,
+      "client_cpu": 1.3366783334152263,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/",
+      "server": "candidate",
+      "rps": 51865.889612038176,
+      "server_cpu": 0.8104045251880965,
+      "client_cpu": 0.6078033938910723,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/",
+      "server": "previous",
+      "rps": 40767.40996104401,
+      "server_cpu": 0.8201256300756902,
+      "client_cpu": 0.5414421635451158,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 29030.10624261915,
+      "server_cpu": 0.8448214512012213,
+      "client_cpu": 0.7370925413165017,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 28002.040777680617,
+      "server_cpu": 0.8586563285343469,
+      "client_cpu": 0.7656808025147043,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 44425.70628323277,
+      "server_cpu": 0.8156282012937266,
+      "client_cpu": 0.5813520158157413,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 1,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 40515.35150460265,
+      "server_cpu": 0.8229680774372413,
+      "client_cpu": 0.5460076667612466,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/",
+      "server": "candidate",
+      "rps": 176947.02623842747,
+      "server_cpu": 2.7993572510376223,
+      "client_cpu": 1.555198472798679,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/",
+      "server": "previous",
+      "rps": 171914.49426597529,
+      "server_cpu": 2.686163972905864,
+      "client_cpu": 1.477390185098225,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 115483.35686350882,
+      "server_cpu": 2.9321946078625287,
+      "client_cpu": 2.2555343137404065,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 106161.61582809137,
+      "server_cpu": 2.9443260639822215,
+      "client_cpu": 2.1149384403252576,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 179834.6882236562,
+      "server_cpu": 2.845040966038311,
+      "client_cpu": 1.6508262395530942,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 3,
+      "workers": 4,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 148420.83492592466,
+      "server_cpu": 2.898844432146966,
+      "client_cpu": 1.4784106603949527,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/",
+      "server": "previous",
+      "rps": 45792.38536328585,
+      "server_cpu": 0.8228319244965425,
+      "client_cpu": 0.4740227391121387,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/",
+      "server": "candidate",
+      "rps": 36463.05461723119,
+      "server_cpu": 0.818994390816716,
+      "client_cpu": 0.39169296952103816,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 30682.168695624296,
+      "server_cpu": 0.8629359945644334,
+      "client_cpu": 0.6831576623635097,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 31339.05223910964,
+      "server_cpu": 0.850806301022703,
+      "client_cpu": 0.7039044936518766,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 39475.39808126129,
+      "server_cpu": 0.8095540622133665,
+      "client_cpu": 0.4780223986402735,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 1,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 35709.285169124814,
+      "server_cpu": 0.8160129618725787,
+      "client_cpu": 0.48821288317162825,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/",
+      "server": "previous",
+      "rps": 129589.5187957661,
+      "server_cpu": 2.860081176547181,
+      "client_cpu": 1.3667644560490957,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/",
+      "server": "candidate",
+      "rps": 105328.5952312847,
+      "server_cpu": 2.3246350119404626,
+      "client_cpu": 1.131459519086066,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/16k",
+      "server": "previous",
+      "rps": 73600.03702039365,
+      "server_cpu": 2.8031264099563984,
+      "client_cpu": 1.796875903818204,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/16k",
+      "server": "candidate",
+      "rps": 83702.42451526491,
+      "server_cpu": 2.975359621441057,
+      "client_cpu": 2.027168093729072,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/echo",
+      "server": "previous",
+      "rps": 120098.68893991066,
+      "server_cpu": 3.0962943242320713,
+      "client_cpu": 1.4074065110145781,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    },
+    {
+      "round": 4,
+      "workers": 4,
+      "path": "/echo",
+      "server": "candidate",
+      "rps": 122414.03870025813,
+      "server_cpu": 2.8212610481700113,
+      "client_cpu": 1.4345395160186498,
+      "report": {
+        "requests": "51265",
+        "rejected": "0",
+        "errors": "0",
+        "drained": "True"
+      }
+    }
+  ],
+  "small_get_instruction_counts": {
+    "timed_requests": 57600,
+    "parent": [
+      2932593265,
+      2932274835,
+      2930788560,
+      2934161212
+    ],
+    "candidate": [
+      2444053027,
+      2442270521,
+      2443531474,
+      2443628108
+    ]
+  }
+}

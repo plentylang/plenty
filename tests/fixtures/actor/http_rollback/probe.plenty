@@ -2,6 +2,8 @@
 import hooks
 import std.net
 
+type ProbeFactory = StreamingFactory[i64, UnusedHandler, ServerError]
+
 type Rows = list[list[i64]]
 
 pub class UnusedHandler:
@@ -10,7 +12,7 @@ pub class UnusedHandler:
         Err(ServerError.Handler)
 
 pub class Observed:
-    node: Node[i64, UnusedHandler]
+    node: Node[ProbeFactory, UnusedHandler]
     turns: i64
     mixed: bool
 
@@ -91,10 +93,10 @@ def exercise(mixed: bool) -> ():
     mut actors = std.actor.http_qualification_stage[Observed, Notice[Rows], ServerError](2, 2, 0).unwrap()
     counters = admission_counters(&mut actors).unwrap()
     listener = std.net.listen(&std.net.loopback_v4(0u16), 1).unwrap()
-    parent = acceptor_node[i64, UnusedHandler](listener, 0, Nothing, &config(), counters).unwrap()
+    parent = acceptor_node[ProbeFactory, UnusedHandler](listener, ProbeFactory(0), Nothing, &config(), counters).unwrap()
     root = actors.start(Observed(parent, 0, mixed), 1000000).unwrap()
-    client = Client[i64, UnusedHandler](socket=Nothing, factory=0, config=config(), session=Nothing, parent=root, request_counter=counters.requests, handler=Nothing, wire=Nothing, decoder=Nothing, response=Nothing, requests=0, phase=1, timer=Nothing, draining=False, lingering=0, resuming=False, shutdown_pending=True, retiring=True, failure=Nothing, retry=Nothing)
-    child = actors.start(Observed(Node[i64, UnusedHandler](State[i64, UnusedHandler].Serving(client)), 0, mixed), 1000000).unwrap()
+    client = Client[ProbeFactory, UnusedHandler](socket=Nothing, factory=ProbeFactory(0), config=config(), session=Nothing, parent=root, request_counter=counters.requests, active=Nothing, requests=0, phase=1, timer=Nothing, armed_due=0u64, phase_due=0u64, draining=False, lingering=0, resuming=False, shutdown_pending=True, retiring=True, failure=Nothing, retry=Nothing)
+    child = actors.start(Observed(Node[ProbeFactory, UnusedHandler](State[ProbeFactory, UnusedHandler].Serving(client)), 0, mixed), 1000000).unwrap()
     actors.send(child, Notice[Rows].Resume).unwrap()
     send = std.actor.http_qualification_sender(&actors)
     with spawn(producer, send.share(), root, 0, 4, False).unwrap() as parent_fill, spawn(producer, send, child, 1, 4, mixed).unwrap() as child_fill:

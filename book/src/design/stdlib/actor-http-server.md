@@ -103,7 +103,7 @@ For an already borrowed payload, `send` and `respond` still accept a slice.
 | `capacity` | 256 | At most this many connection actors; accepted range 1–1000 |
 | `heap_limit` | 4 MiB | Budget per connection; accepted range 256 KiB–64 MiB |
 | `input_buffer` | 4096 | TCP ciphertext or plaintext input size, at least 64 bytes |
-| `output_buffer` | 16448 | TCP transport output ceiling, at least 64 bytes. Starts with at most 4096 bytes per connection and grows on demand |
+| `output_buffer` | 16704 | TCP transport output ceiling, at least 64 bytes. Starts with at most 4096 bytes per connection and grows on demand |
 | `pending_output` | 65536 | Application response queue, including its head; at least 512 bytes |
 | `limits` | `std.http.limits()` | Maximum line, head, header count and decoded request body |
 | `idle_timeout` | 5 s | Waiting for a request |

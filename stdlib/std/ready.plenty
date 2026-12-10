@@ -7,7 +7,7 @@ import std.bytes
 from std.bytes import Bytes
 from std.io import FileStream, StreamError, classify
 from std.sync import CancellationToken
-from std.time import Deadline, monotonic_now
+from std.time import Deadline, instant_at, monotonic_now
 
 
 # Bytes per event record that the runtime writes, and records per wait.
@@ -162,15 +162,19 @@ pub class Selector:
         while True:
             if cancel.is_cancelled():
                 return Err(WaitError.Cancelled)
-            now = monotonic_now()
-            budget = deadline.remaining(&now).as_nanoseconds()
+            # The clock origin is the earliest possible instant. A deadline
+            # there always means a nonblocking poll.
+            budget = if deadline.expired(&instant_at(0u64)):
+                0u64
+            else:
+                deadline.remaining(&monotonic_now()).as_nanoseconds()
             count = polled(__ready_select(self._events, &self._file, budget, cancel))?
             if count > 0:
                 self._count = count
                 return Ok(count)
             if cancel.is_cancelled():
                 return Err(WaitError.Cancelled)
-            if deadline.expired(&monotonic_now()):
+            if budget == 0u64 or deadline.expired(&monotonic_now()):
                 return Err(WaitError.TimedOut)
 
     # Event `index` of the last wait, for 0 <= index < its count.

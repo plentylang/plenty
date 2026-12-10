@@ -34,6 +34,7 @@ pub enum TlsOp {
     Version,
     Suite,
     SystemRoots,
+    SendNow,
 }
 
 impl TlsOp {
@@ -47,6 +48,7 @@ impl TlsOp {
             "__tls_client" => Self::Client,
             "__tls_server" => Self::Server,
             "__tls_feed" => Self::Feed,
+            "__tls_send_now" => Self::SendNow,
             "__tls_take" => Self::Take,
             "__tls_read" => Self::Read,
             "__tls_write" => Self::Write,
@@ -74,15 +76,19 @@ impl TlsOp {
     /// return a byte count.
     pub fn signature(self) -> (Vec<Ty>, Ty) {
         let handle = || Ty::ByteStorage;
+        let session = || Ty::Ref(std::sync::Arc::new(handle()), false);
         let opened = || sum::result(handle(), Ty::I64);
         let range = || vec![handle(), handle(), Ty::I64, Ty::I64];
         match self {
             Self::SystemRoots => (vec![], opened()),
+            Self::SendNow => (
+                vec![session(), Ty::Ref(std::sync::Arc::new(Ty::File), false)],
+                sum::result(Ty::I64, sum::io_error()),
+            ),
             // PEM text.
             Self::Roots => (vec![crate::frontend::text_view()], opened()),
-            Self::RootsCount | Self::State | Self::Close | Self::Version | Self::Suite => {
-                (vec![handle()], Ty::I64)
-            }
+            Self::RootsCount => (vec![handle()], Ty::I64),
+            Self::State | Self::Close | Self::Version | Self::Suite => (vec![session()], Ty::I64),
             Self::ClientConfig | Self::Build => (vec![handle()], opened()),
             // Construction can trap on an actor heap's allocation limit. A
             // borrowed handle avoids an abandoned retained configuration
@@ -126,9 +132,12 @@ impl TlsOp {
                 opened(),
             ),
             // Session, buffer, start, stop.
-            Self::Take | Self::Read => (range(), Ty::I64),
+            Self::Take | Self::Read => (
+                vec![session(), Ty::Ref(handle().into(), true), Ty::I64, Ty::I64],
+                Ty::I64,
+            ),
             // Session and the `&[u8]` ciphertext or plaintext read (B90).
-            Self::Feed | Self::Write => (vec![handle(), crate::bytes::byte_view()], Ty::I64),
+            Self::Feed | Self::Write => (vec![session(), crate::bytes::byte_view()], Ty::I64),
         }
     }
 
@@ -143,11 +152,12 @@ impl TlsOp {
     }
 
     /// Starting a session draws randomness; feeding one may verify a
-    /// certificate against the wall clock. The rest is memory and computation.
+    /// certificate against the wall clock. Sending queued records uses a socket.
     pub fn effect(self) -> Effect {
         match self {
             Self::Client | Self::Server => Effect::Entropy,
             Self::Feed => Effect::Clock,
+            Self::SendNow => Effect::Handle,
             Self::SystemRoots => Effect::Environment,
             Self::Roots
             | Self::RootsCount

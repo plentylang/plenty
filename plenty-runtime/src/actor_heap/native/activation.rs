@@ -1,11 +1,13 @@
-// One immovable stack per admitted actor. Only the heap-owner thread can
-// switch or retire it. No Rust borrow of either execution record spans a
+// One guarded stack reservation per admitted actor. Fresh callbacks can reuse
+// a completed stack on the same thread. A parked callback keeps its stack.
+// No Rust borrow of either execution record spans a
 // switch. The compiler adapter's input/output frame also lives until return.
 use super::*;
 use std::os::fd::OwnedFd;
 mod watches;
 use std::mem::{MaybeUninit, size_of};
 use std::ptr;
+pub(super) use watches::closing_file;
 pub(crate) use watches::{actor_watch, expand_event};
 
 type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
@@ -48,6 +50,7 @@ struct Activation {
     selector: i32,
     key: u64,
     watches: Option<OwnedFd>,
+    direct_watch: Option<watches::DirectWatch>,
     watches_quiet: bool,
     wake_delivered: bool,
     wait: Option<super::socket_wait::SocketWait>,
@@ -57,6 +60,7 @@ struct Activation {
     heap: i64,
     status: i64,
     entry: Option<Entry>,
+    stack_guard: *mut libc::c_void,
     header_bytes: usize,
     frame_bytes: usize,
     resident_bytes: usize,
@@ -69,6 +73,7 @@ struct Dispatch {
 }
 
 thread_local! {
+    static LAST_FINISHED: Cell<i64> = const { Cell::new(-1) };
     static ACTIVE: Cell<*mut Activation> = const { Cell::new(ptr::null_mut()) };
 }
 
@@ -78,13 +83,12 @@ pub(in crate::actor_heap) fn stack_bounds() -> Option<(usize, usize)> {
         return None;
     }
     // SAFETY: ACTIVE is initialized before dispatch and cleared before retirement.
-    let low =
-        actor as usize + unsafe { (*actor).header_bytes } + PAGE_BYTES.load(Ordering::Relaxed);
+    let low = unsafe { (*actor).stack_guard as usize } + PAGE_BYTES.load(Ordering::Relaxed);
     Some((low, low + STACK_BYTES))
 }
 
-fn mapping_bytes(header: usize) -> usize {
-    header + 2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
+fn stack_mapping_bytes() -> usize {
+    2 * PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES
 }
 
 fn inline_storage(actor: *mut Activation) -> *mut u8 {
@@ -121,7 +125,7 @@ pub(in crate::actor_heap) fn admit(
         }
         let header = (size_of::<Activation>().next_multiple_of(16) + frame_bytes + resident_bytes)
             .next_multiple_of(page);
-        let bytes = mapping_bytes(header);
+        let bytes = header + stack_mapping_bytes();
         let base = libc::mmap(
             ptr::null_mut(),
             bytes,
@@ -142,6 +146,9 @@ pub(in crate::actor_heap) fn admit(
         }
         let actor = base.cast::<Activation>();
         (*actor).heap = heap;
+        // The header and guarded stack are mapped together. A completed
+        // stack can change owners, so retirement unmaps the two separately.
+        (*actor).stack_guard = base.byte_add(header);
         (*actor).header_bytes = header;
         (*actor).frame_bytes = frame_bytes;
         (*actor).resident_bytes = resident_bytes;
@@ -149,6 +156,7 @@ pub(in crate::actor_heap) fn admit(
         (*actor).selector = selector;
         (*actor).key = key;
         (&raw mut (*actor).watches).write(None);
+        (&raw mut (*actor).direct_watch).write(None);
         (&raw mut (*actor).wait).write(None);
         *slot = actor.cast();
         SLOTS[index].stack_bytes.store(bytes, Ordering::Relaxed);
@@ -185,7 +193,11 @@ pub(super) fn bind_home(heap: i64, selector: i32) -> bool {
     let Some(actor) = (unsafe { actor.as_mut() }) else {
         return false;
     };
-    if actor.selector != -1 || actor.entry.is_some() || actor.watches.is_some() {
+    if actor.selector != -1
+        || actor.entry.is_some()
+        || actor.watches.is_some()
+        || actor.direct_watch.is_some()
+    {
         return false;
     }
     actor.selector = selector;
@@ -207,7 +219,8 @@ pub(super) unsafe fn release(base: *mut libc::c_void) {
         let actor = base.cast::<Activation>();
         ptr::drop_in_place(&raw mut (*actor).wait);
         ptr::drop_in_place(&raw mut (*actor).watches);
-        libc::munmap(base, mapping_bytes((*actor).header_bytes));
+        libc::munmap((*actor).stack_guard, stack_mapping_bytes());
+        libc::munmap(base, (*actor).header_bytes);
     }
 }
 
@@ -302,9 +315,19 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
                 return TrapKind::Other as i64;
             }
             (*actor).entry = Some(entry);
-            (*actor).context.uc_stack.ss_sp = actor
-                .byte_add((*actor).header_bytes + PAGE_BYTES.load(Ordering::Relaxed))
-                .cast();
+            // The previous physical slot may have retired or changed homes.
+            // Look it up under this thread's ownership before touching its
+            // activation. A parked callback still has live stack references.
+            let previous = LAST_FINISHED.with(|last| last.replace(-1));
+            if previous >= 0 && previous != heap {
+                let donor = record(previous);
+                if !donor.is_null() && !(*donor).parked {
+                    ptr::swap(&raw mut (*actor).stack_guard, &raw mut (*donor).stack_guard);
+                }
+            }
+            (*actor).context.uc_stack.ss_sp = (*actor)
+                .stack_guard
+                .byte_add(PAGE_BYTES.load(Ordering::Relaxed));
             (*actor).context.uc_stack.ss_size = STACK_BYTES;
             (*actor).context.uc_stack.ss_flags = 0;
             (*actor).context.uc_link = ptr::null_mut();
@@ -323,6 +346,9 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
         ACTIVE.with(|active| active.set(actor));
         if libc::swapcontext(scheduler.context.as_mut_ptr(), &raw const (*actor).context) != 0 {
             libc::abort();
+        }
+        if !(*actor).parked {
+            LAST_FINISHED.with(|last| last.set(heap));
         }
         let status = (*actor).status;
         if status > 0 {
@@ -357,12 +383,22 @@ pub extern "C" fn plenty_actor_checkpoint() {
             (*actor).remaining -= 1;
             return;
         }
-        if !can_park(actor) {
-            return;
+        yield_at_checkpoint(actor);
+    }
+}
+
+// Most entries only decrement a counter. Keep stack and register saves for
+// yielding on the exhausted-budget path.
+#[cold]
+#[inline(never)]
+unsafe fn yield_at_checkpoint(actor: *mut Activation) {
+    if can_park(actor) {
+        // SAFETY: the current thread owns the live activation.
+        unsafe {
+            (*actor).parked = true;
+            (*actor).status = YIELDED;
+            to_scheduler(actor);
         }
-        (*actor).parked = true;
-        (*actor).status = YIELDED;
-        to_scheduler(actor);
     }
 }
 
@@ -396,6 +432,7 @@ pub(in crate::actor_heap) fn park_io(
     // The activation owns the registration even when shutdown abandons the
     // stack and its locals. No borrow of scheduler state survives the switch.
     unsafe {
+        watches::group_direct(&mut *actor)?;
         (*actor).wake_delivered = false;
         (*actor).wait = Some(super::socket_wait::SocketWait::arm(
             (*actor).selector,
@@ -411,4 +448,58 @@ pub(in crate::actor_heap) fn park_io(
         (*actor).wait = None;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Record the actual stack bounds before and after a checkpoint. With a
+    // budget of one, the scheduler runs peers between these two writes.
+    unsafe extern "C" fn observe(frame: *mut u8) -> *mut u8 {
+        let bounds = stack_bounds().unwrap();
+        let marker = 0u8;
+        let address = (&raw const marker) as usize;
+        assert!((bounds.0..bounds.1).contains(&address));
+        unsafe { frame.cast::<usize>().write(bounds.0) };
+        plenty_actor_checkpoint();
+        assert_eq!(stack_bounds(), Some(bounds));
+        frame
+    }
+
+    #[test]
+    fn completed_stacks_can_change_owners_while_parked_stacks_stay_pinned() {
+        if !in_probe_process() {
+            return;
+        }
+        let admit_actor = |budget| {
+            let heap = create(8192);
+            assert!(admit(heap, 16, budget, -1, 0, 0));
+            heap
+        };
+        let observed = |heap| unsafe { plenty_actor_frame(heap, 16).cast::<usize>().read() };
+        let first = admit_actor(64);
+        let parked = admit_actor(1);
+        let peer = admit_actor(64);
+        unsafe {
+            assert_eq!(step(first, observe), 0);
+            let hot = observed(first);
+            assert_eq!(step(parked, observe), YIELDED);
+            assert_eq!(observed(parked), hot);
+            // The original header can disappear while its old stack is live.
+            assert_eq!(discard(first), 0);
+            assert_eq!(step(peer, observe), 0);
+            assert_ne!(observed(peer), hot);
+            assert_eq!(step(parked, observe), 0);
+            assert_eq!(observed(parked), hot);
+            assert_eq!(step(peer, observe), 0);
+            assert_eq!(observed(peer), hot);
+            // Retirement invalidates the remembered donor. Re-enter a live
+            // peer before that physical slot is admitted again.
+            assert_eq!(discard(peer), 0);
+            assert_eq!(step(parked, observe), YIELDED);
+            assert_eq!(step(parked, observe), 0);
+            assert_eq!(discard(parked), 0);
+        }
+    }
 }
