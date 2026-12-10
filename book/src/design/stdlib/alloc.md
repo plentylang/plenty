@@ -143,13 +143,13 @@ operation that allocates; elements may still allocate while they are built.
 | `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
 | `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T]]` | As `list.insert` within capacity; returns `value` when full. |
 | `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
-| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit; never allocates. A negative `additional` returns `Full(())`: the payload-free error has no `CapacityOverflow` case. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | `Ok` when `additional` more elements fit, otherwise `Full(())`; never allocates. A negative `additional` returns `AllocError.CapacityOverflow`, as `list.reserve` does. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
 | `pop(self: &mut, index: i64 = -1) -> Option[T]`, `get(self, index: i64) -> Option[T]` | As for `list`. |
 | `get_ref(self, index: i64) -> Option[&T]`, `get_mut(self: &mut, index: i64) -> Option[&mut T]` | As for `list`: lend an element in place. |
 | `count(self, value: T) -> i64`, `find(self, value: T)`, `rfind(self, value: T) -> Option[i64]` | As for `list`. |
 | `sort(self: &mut, descending: bool = False) -> ()` | As for `list`; never allocates. |
-| `value in xs`, `xs == ys` | As for `list`: membership searches the elements, and equality compares elements only, not capacities. |
+| `value in xs`, `xs == ys` | As for `list`: membership searches the elements, and equality compares elements only, not capacities, including inside another value's `==`. |
 | `clear()`, `swap(i, j)`, `reverse()` | As for `list`; never allocate or release storage. There is no `truncate`. |
 | `copy(xs)?` | A new `FixedList` of the same capacity from the system allocator, with copied elements. |
 

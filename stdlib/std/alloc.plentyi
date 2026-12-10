@@ -121,9 +121,12 @@ pub class FixedList[T]:
         _within(self._items.extend(other))
         Ok(())
 
-    pub def reserve(self: &mut FixedList[T], additional: i64) -> Result[(), CapacityError[()]]:
-        # A negative count is never room, as `list.reserve` rejects it too.
-        if additional < 0 or additional > self.remaining():
+    # A negative count is `CapacityOverflow`, as for `list.reserve`; running
+    # out of room is `Full`.
+    pub def reserve(self: &mut FixedList[T], additional: i64) -> Result[(), CapacityError[()] | AllocError]:
+        if additional < 0:
+            return Err(AllocError.CapacityOverflow)
+        if additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 

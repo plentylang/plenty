@@ -2127,6 +2127,23 @@ unsafe extern "C" fn get_or_insert_bytes_probed(
     byte_storage::Words::new(result)
 }
 
+/// Whether `ty` has a `@storage` class's layout: the class itself, or a
+/// one-field wrapper whose descriptor carries its field's layout.
+fn storage_layout(ty: &Type) -> bool {
+    let mut ty = ty;
+    // Wrapper chains are as deep as the frontend's nesting limit of 64.
+    for _ in 0..64 {
+        if ty.transparent {
+            return true;
+        }
+        match ty.wrapper {
+            Some(wrapper) => ty = wrapper.fields[0],
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Structural equality. Every value has one owner, so traversal is bounded by
 /// the value's own size; nothing is shared except immutable strings.
 unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
@@ -2145,6 +2162,13 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                     return false;
                 }
                 match (ty.record(a), ty.record(b)) {
+                    // A `@storage` value is its elements: a FixedList's
+                    // capacity is not part of its equality, as with `==`.
+                    (Some(left), Some(right)) if storage_layout(ty) => left
+                        .slots()
+                        .zip(right.slots())
+                        .take(1)
+                        .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty)),
                     (Some(left), Some(right)) => left
                         .slots()
                         .zip(right.slots())

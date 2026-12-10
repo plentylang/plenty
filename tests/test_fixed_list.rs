@@ -272,6 +272,13 @@ fn list_search_sort_membership_and_equality() {
     native(
         r#"from std.alloc import FixedList
 
+class Wrapper:
+    items: FixedList[i64]
+
+class Pair:
+    id: i64
+    items: FixedList[i64]
+
 def main() -> Result[(), AllocError | IoError]:
     mut xs = FixedList[i64].with_capacity(5)?
     for value in [3, 1, 3]?:
@@ -298,16 +305,20 @@ def main() -> Result[(), AllocError | IoError]:
     print(xs == ys, xs != ys, &xs == &ys)?
     ys.clear()
     print(xs == ys)?
+    mut zs = FixedList[i64].with_capacity(9)?
+    for value in [1, 3, 7]?:
+        zs.append(value).unwrap()
+    print(Wrapper(copy(xs)?) == Wrapper(copy(zs)?), Pair(1, copy(xs)?) == Pair(1, zs))?
     Ok(())
 "#,
-        "2 Option[i64].Some(0) Option[i64].Some(2) Option[i64].Nothing\n3\n[1, 3, 7] True True\n[1, 3, 7]\nTrue False True\nFalse",
+        "2 Option[i64].Some(0) Option[i64].Some(2) Option[i64].Nothing\n3\n[1, 3, 7] True True\n[1, 3, 7]\nTrue False True\nFalse\nTrue True",
     );
 }
 
 #[test]
 fn reserve_matches_a_growth_protocol_and_copy_accepts_references() {
     native(
-        r#"from std.alloc import FixedList
+        r#"from std.alloc import FixedList, CapacityError
 
 protocol Grow:
     type Error
@@ -330,14 +341,24 @@ def main() -> Result[(), AllocError | IoError]:
     mut grows: list[i64] = []?
     prep(&mut grows, 2)?
     mut fixed = FixedList[i64].with_capacity(3)?
-    print(prep(&mut fixed, 3).is_ok(), prep(&mut fixed, 4).is_ok(), fixed.reserve(-5).is_ok())?
+    print(prep(&mut fixed, 3).is_ok(), prep(&mut fixed, 4).is_ok())?
+    for n in [-5, 4]?:
+        match fixed.reserve(n):
+            case Ok(_):
+                print("ok")?
+            case Err(AllocError.CapacityOverflow):
+                print("overflow")?
+            case Err(CapacityError.Full(_)):
+                print("full")?
+            case Err(_):
+                print("other")?
     fixed.append(1).unwrap()
     a = copy(&fixed)?
     b = dup(&fixed)?
     print(a, a.capacity(), b, b.capacity())?
     Ok(())
 "#,
-        "True False False\n[1] 3 [1] 3",
+        "True False\noverflow\nfull\n[1] 3 [1] 3",
     );
 }
 

@@ -426,7 +426,8 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    be copied with `copy`, `copy(xs)?` uses the system allocator,
    `pop(index = -1)` does not satisfy a protocol requirement `pop(self)`, and
    `sort_by_key` and `sort_stable_by_key` are reached through a view,
-   `(&mut xs[:])`.
+   `(&mut xs[:])`. `reserve` returns `CapacityError[()] | AllocError`: a
+   negative count is `CapacityOverflow`, as for `list.reserve`.
 4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
    `StaticDict` and `StaticBytes`, reusing the fixed collections'
    implementations over the inline store.
