@@ -48,6 +48,22 @@ afterwards and 80,743 for Axum. All 57,600 timed responses per binary
 passed body verification. The ordinary server reached 27% of Axum.
 [Individual follow-up trials](../../assets/https-axum-combined.json)
 
+### Reusing a recently active connection on one worker
+
+The ordinary worker can take a recently served connection directly from a
+bounded queue shared with admission. Admission enforces idle limits and
+can reclaim a connection while the handler blocks. The table gives median
+requests/s over four x86-64 rounds. Each binary completed 57,600 verified
+responses per route. All server threads shared one logical CPU.
+
+| Route | Before reuse | With reuse | Axum | With reuse / Axum |
+| --- | ---: | ---: | ---: | ---: |
+| Small GET | 25,046 | 51,525 | 113,745 | 45% |
+| 16 KiB GET | 20,457 | 40,874 | 75,339 | 54% |
+| 1 KiB echo | 23,077 | 47,297 | 93,431 | 51% |
+
+[Per-trial throughput, server CPU, latency and shutdown counts](../../assets/https-axum-worker-reuse.json)
+
 ## Equal-core parallel HTTPS on x86-64
 
 On 2026-12-10, the ordinary and parallel whole-request actor servers used

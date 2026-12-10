@@ -403,6 +403,14 @@ or once it is bound to fail: a line over `max_line`, a head over
 `max_head`, a line ending in a bare LF, or a field line past
 `max_headers`. A parked connection with a partial head holds those bytes,
 at most `max_head` (64 KiB by default) and usually a 4 KiB buffer.
+With one worker, up to 16 connections that have just served a request can
+wait in a queue shared with admission. Each counts toward the same idle
+limit. The worker prioritizes admitted requests, then checks a queued
+connection once for the next head. Admission moves a connection to its
+selector if it has waited 1 ms or its idle deadline arrives sooner.
+Admission retains access to the queue during blocking handlers and shutdown.
+Partial heads, handshakes and lingering closes go directly to the selector.
+
 Parked connections close at `idle_timeout`, or answer `408` at
 `head_timeout` once a head has started.
 

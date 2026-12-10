@@ -986,6 +986,50 @@ connections=2 requests=1 handler_errors=0 protocol_errors=0 timeouts=0 cancelled
     );
 }
 
+/// A completed keep-alive response still expires while the only worker is
+/// inside another handler. The admission cap includes that idle connection.
+#[test]
+fn idle_reuse_keeps_admission_live_during_a_blocked_handler() {
+    runs(
+        LOOPBACK,
+        r##"
+def probe(port: u16, entered: CancellationToken, gate: CancellationToken, stop: CancellationToken) -> ():
+    mut idle = connect_to(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap()
+    print(until(&mut idle, "home").unwrap().endswith("home")).unwrap()
+    mut busy = connect_to(port, "GET /wait HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap()
+    drop(entered.wait_timeout(1000u64))
+    spare = connect_to(port, "").unwrap()
+    print(fetch(port, "").unwrap().startswith("HTTP/1.1 503 ")).unwrap()
+    # The handler is gated for five seconds. Admission should close the
+    # idle socket well before then, while the gate is still held.
+    soon = std.time.deadline_after(&std.time.monotonic_now(), &std.time.seconds(2u32)).unwrap()
+    mut byte = std.bytes.with_capacity(1).unwrap()
+    byte.resize(1, 0u8).unwrap()
+    print(idle.read_before(&mut byte, 0, 1, &soon, &stop).unwrap()).unwrap()
+    gate.cancel()
+    print(until(&mut busy, "").unwrap().endswith("waited")).unwrap()
+    drop(spare)
+    stop.cancel()
+
+def main() -> Result[(), std.net.NetError | std.http.server.ServerError | SpawnError[()] | AllocError | IoError]:
+    table = routes()?
+    app = gated()?
+    mut config = std.http.server.config()
+    config.workers = 1
+    config.idle_connections = 2
+    config.idle_timeout = std.time.milliseconds(400u32)
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16)?
+    port = listener.local_address()?.port
+    stop = CancellationToken()?
+    with spawn(probe, port, app.entered.share(), app.gate.share(), stop.share()).drop_job()? as task:
+        report = std.http.server.serve(listener, &table, &app, &config, &stop)?
+        print(report.requests, report.rejected)?
+    Ok(())
+"##,
+        "True\nTrue\n0\nTrue\n2 1",
+    );
+}
+
 /// A request head that arrives in pieces is gathered on the accepting
 /// thread, so three partial heads leave the only worker free: a head that
 /// completes is served, one that reaches `max_head` is refused at once, and

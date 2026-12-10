@@ -1004,7 +1004,10 @@ records ordinary and actor reference throughput. Immediate TCP transfers, a larg
 ciphertext output buffer and fixed-width date formatting raised ordinary 16 KiB
 throughput from 16,602 to 20,384 requests/s in the paired run (issue #1080).
 A follow-up combines short buffered heads with 4–16 KiB body writes and flushes
-the TLS records together. The comparison records before and after results.
+the TLS records together. Single-worker servers can now reuse an idle
+connection through an admission-visible bounded queue. The [matched three-route
+results](../design/stdlib/actor-http-tls-comparison.md#reusing-a-recently-active-connection-on-one-worker)
+record the remaining gap to Axum.
 
 
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.

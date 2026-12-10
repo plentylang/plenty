@@ -13,12 +13,13 @@ import std.text
 import std.time
 import std.url
 from std.bytes import Bytes
+from std.deque import Deque
 from std.http import BodyReader, Framing, Header, HttpError, Limits, RequestHead, ResponseHead
 from std.io import BufReader, StreamError
 from std.log import ChannelSink, Field, Level
 from std.net import NetError, Shutdown, SocketAddress, TcpListener, TcpStream, UdpSocket
 from std.ready import Interest, Selector, WaitError
-from std.sync import CancellationToken
+from std.sync import CancellationToken, Mutex
 from std.time import Deadline, Duration, deadline_at, instant_at, monotonic_now, seconds
 
 @copy
@@ -2094,7 +2095,83 @@ def take[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](received: Job[T]
         case Nothing:
             Nothing
 
-def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receiver[Job[T]], done: Sender[Report], back: Sender[Job[T]], wake: SocketAddress, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: Option[ChannelSink]) -> ():
+# Bound the connections awaiting one local retry and the delay before
+# admission moves a stalled worker's connections onto the selector.
+const warm_capacity: i64 = 16
+const warm_reclaim_ns: u64 = 1000000u64
+
+class WarmEntry[T]:
+    job: Job[T]
+    reclaim_at: u64
+
+class Warm[T]:
+    jobs: Deque[WarmEntry[T]]
+    closing: bool
+    occupied: i64
+    until: u64
+
+    def take(self: &mut Warm[T]) -> Option[Job[T]]:
+        match self.jobs.popleft():
+            case Some(job):
+                # Each published job reserved one idle slot.
+                unchecked:
+                    self.occupied -= 1
+                Some(job.job)
+            case Nothing:
+                Nothing
+
+# Workers always prefer admitted work. An idle connection gets one local
+# attempt; if the next head is incomplete, it returns to the selector.
+def received[T](inbox: &Receiver[Job[T]], warm: &Option[Shared[Mutex[Warm[T]]]], stop: &CancellationToken) -> Result[Job[T], RecvError]:
+    match warm:
+        case Some(shared):
+            while not stop.is_cancelled():
+                match inbox.recv_nowait():
+                    case Ok(job):
+                        return Ok(job)
+                    case Err(RecvError.Disconnected):
+                        return Err(RecvError.Disconnected)
+                    case Err(RecvError.Empty):
+                        pass
+                mut next: Option[Job[T]] = Nothing
+                with shared.lock() as pool:
+                    next = pool.take()
+                match next:
+                    case Some(job):
+                        if now_ns() < job.until:
+                            return Ok(job)
+                    case Nothing:
+                        break
+        case Nothing:
+            pass
+    inbox.recv()
+
+# The first earlier deadline wakes admission. Subsequent returns share
+# that wakeup. A full local queue falls back to the ordinary return path.
+def returned[T](job: Job[T], previous: i64, warm: &Option[Shared[Mutex[Warm[T]]]], cap: i64, back: &Sender[Job[T]], stop: &CancellationToken) -> bool:
+    if job.served > previous and job.input.is_none() and job.linger == 0 and not stop.is_cancelled():
+        match warm:
+            case Some(shared):
+                limit = least(job.until, after(now_ns(), warm_reclaim_ns))
+                with shared.lock() as pool:
+                    if not pool.closing:
+                        if pool.occupied >= cap:
+                            return False
+                        if pool.jobs.len() < warm_capacity:
+                            if pool.jobs.append(WarmEntry(job, limit)).is_err():
+                                return False
+                            # The reservation is below idle_connections.
+                            unchecked:
+                                pool.occupied += 1
+                            if limit < pool.until:
+                                pool.until = limit
+                                return True
+                            return False
+            case Nothing:
+                pass
+    back.send_nowait(job).is_ok()
+
+def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receiver[Job[T]], done: Sender[Report], back: Sender[Job[T]], warm: Option[Shared[Mutex[Warm[T]]]], wake: SocketAddress, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: Option[ChannelSink]) -> ():
     mut report = empty_report()
     mut sink = events
     mut ring = bell()
@@ -2105,12 +2182,12 @@ def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receive
             Nothing
     park = config.idle_connections > 0 and ring.is_some() and chime.is_some()
     while True:
-        match inbox.recv():
+        match received(&inbox, &warm, stop):
             case Ok(received):
+                previous = received.served
                 match take(received, park, opener, router, handler, config, stop, cancel, &mut sink, &mut report):
                     case Some(parked):
-                        # A full return channel closes the connection.
-                        if back.send_nowait(parked).is_ok():
+                        if returned(parked, previous, &warm, config.idle_connections, &back, stop):
                             match &mut ring:
                                 case Some(socket):
                                     match &chime:
@@ -2202,11 +2279,12 @@ class Admission[T]:
     selector: Selector
     bell: UdpSocket
     returns: Receiver[Job[T]]
+    warm: Option[Shared[Mutex[Warm[T]]]]
+    parked: i64
     slots: list[Option[Job[T]]]
     # Indices of empty slots. Its capacity covers every slot, so recording
     # a vacancy never allocates.
     free: list[i64]
-    parked: i64
     total: Report
     events: Option[ChannelSink]
     # Wake datagrams and lingering connections' discarded input land here.
@@ -2278,9 +2356,41 @@ def send_job[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Job[T], 
 # queue, the workers and the return channel hold connections that are not
 # parked, so they bound how far past `cap` this goes.
 def park[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], cap: i64, opener: &O) -> ():
-    if state.parked >= cap and parked.input.is_none() and not parked.opening:
-        drop(parked)
-        return
+    if reserve_slot(state, cap, parked.input.is_some() or parked.opening):
+        park_reserved(state, parked, opener)
+
+def reserve_slot[T](state: &mut Admission[T], cap: i64, partial: bool) -> bool:
+    match &state.warm:
+        case Some(shared):
+            with shared.lock() as pool:
+                if pool.occupied >= cap and not partial:
+                    return False
+                # Idle, queue, worker and return capacities bound this count.
+                unchecked:
+                    pool.occupied += 1
+        case Nothing:
+            if state.parked >= cap and not partial:
+                return False
+            unchecked:
+                state.parked += 1
+    True
+
+def park_reserved[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], opener: &O) -> ():
+    if not insert_parked(state, parked, opener):
+        release_slot(state)
+
+# The caller removed an occupied slot or abandoned its reservation.
+def release_slot[T](state: &mut Admission[T]) -> ():
+    match &state.warm:
+        case Some(shared):
+            with shared.lock() as pool:
+                unchecked:
+                    pool.occupied -= 1
+        case Nothing:
+            unchecked:
+                state.parked -= 1
+
+def insert_parked[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], opener: &O) -> bool:
     mut index = len(state.slots)
     match state.free.pop():
         case Some(vacant):
@@ -2293,22 +2403,20 @@ def park[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], cap: i64, op
                     value
                 case Err(_):
                     drop(parked)
-                    return
+                    return False
             if state.free.reserve(size).is_err():
                 drop(parked)
-                return
+                return False
             empty: Option[Job[T]] = Nothing
             if state.slots.append(empty).is_err():
                 drop(parked)
-                return
+                return False
     if not watch_job(&parked, &mut state.selector, slot_key(index), opener):
         drop(state.free.append(index))
         drop(parked)
-        return
+        return False
     state.slots[index] = Some(parked)
-    # The slot is allocated and was empty, so parked + 1 <= len(slots).
-    unchecked:
-        state.parked += 1
+    True
 
 # Takes the connection out of slot `index`, if any.
 def unpark[T, O: Opener[T]](state: &mut Admission[T], index: i64, opener: &O) -> Option[Job[T]]:
@@ -2316,9 +2424,7 @@ def unpark[T, O: Opener[T]](state: &mut Admission[T], index: i64, opener: &O) ->
         return Nothing
     match replace(state.slots[index], Nothing):
         case Some(parked):
-            # Removing an occupied slot proves parked >= 1.
-            unchecked:
-                state.parked -= 1
+            release_slot(state)
             drop(state.free.append(index))
             unwatch_job(&parked, &mut state.selector, opener)
             Some(parked)
@@ -2467,10 +2573,49 @@ def collect[T, O: Opener[T]](state: &mut Admission[T], cap: i64, cancel: &Cancel
             case Err(_):
                 break
 
+def warm_limit[T](state: &Admission[T]) -> u64:
+    match &state.warm:
+        case Some(shared):
+            with shared.lock() as pool:
+                return pool.until
+        case Nothing:
+            u64.MAX
+
+def sweep_warm[T, O: Opener[T]](state: &mut Admission[T], force: bool, opener: &O) -> ():
+    shared = match &state.warm:
+        case Some(handle):
+            handle.share()
+        case Nothing:
+            return
+    now = now_ns()
+    with shared.lock() as pool:
+        if not force and now < pool.until:
+            return
+        pool.closing = force
+        pool.until = u64.MAX
+    for _ in range(warm_capacity):
+        mut next: Option[Job[T]] = Nothing
+        with shared.lock() as pool:
+            match pool.jobs.popleft():
+                case Some(entry):
+                    if not force and now < entry.reclaim_at:
+                        pool.until = least(pool.until, entry.reclaim_at)
+                        # popleft made room in the already allocated ring.
+                        drop(pool.jobs.appendleft(entry))
+                        return
+                    next = Some(entry.job)
+                case Nothing:
+                    return
+        match next:
+            case Some(job):
+                park_reserved(state, job, opener)
+            case Nothing:
+                pass
+
 def admitted[T: Transport, O: Opener[T]](state: &mut Admission[T], tcp: TcpStream, outbox: &Sender[Job[T]], config: &Config, opener: &O) -> ():
     now = now_ns()
     cap = config.idle_connections
-    if cap > 0 and state.parked >= cap:
+    if cap > 0 and not reserve_slot(state, cap, False):
         state.total.rejected = counted(state.total.rejected, 1u64)
         problem(&mut state.events, "too many connections", 503, &mut state.total)
         turn_away(opener, tcp, state.reject_ns)
@@ -2480,7 +2625,7 @@ def admitted[T: Transport, O: Opener[T]](state: &mut Admission[T], tcp: TcpStrea
     if cap == 0:
         send_job(state, job, outbox, opener)
         return
-    park(state, job, cap, opener)
+    park_reserved(state, job, opener)
 
 def accept_some[T: Transport, O: Opener[T]](state: &mut Admission[T], listener: &TcpListener, outbox: &Sender[Job[T]], config: &Config, stop: &CancellationToken, opener: &O) -> ():
     for _ in range(accept_batch):
@@ -2519,7 +2664,7 @@ def admit[T: Transport, O: Opener[T]](listener: TcpListener, outbox: Sender[Job[
     mut open = listener
     cap = config.idle_connections
     while not stop.is_cancelled():
-        limit = least(after(now_ns(), accept_poll_ns), earliest(&state.slots))
+        limit = least(warm_limit(&state), least(after(now_ns(), accept_poll_ns), earliest(&state.slots)))
         match state.selector.wait(&deadline_of(limit), stop):
             case Ok(count):
                 ready_events(&mut state, count, &open, &outbox, config, stop, cancel, opener)
@@ -2532,8 +2677,10 @@ def admit[T: Transport, O: Opener[T]](listener: TcpListener, outbox: Sender[Job[
                 problem(&mut state.events, "accept failed", 0, &mut state.total)
                 std.time.sleep(&std.time.milliseconds(accept_backoff_ms))
         collect(&mut state, cap, cancel, opener)
+        sweep_warm(&mut state, False, opener)
         expire_parked(&mut state, cap, cancel, opener)
     drop(open.close())
+    sweep_warm(&mut state, True, opener)
     # A parked connection whose request has started arriving is still
     # served; the rest are idle and close at once, as do any returned from
     # now on.
@@ -2616,7 +2763,13 @@ def launch[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](count: i64, li
         drop(back)
         return Ok(admit(listener, outbox, reports, admission, opener, config, stop, cancel, workers))
     mut result: Result[Report, SpawnError[()]] = Ok(empty_report())
-    with spawn(worker, inbox.share(), done.share(), back.share(), copy_address(wake), opener, router, handler, config, stop, cancel, shared_sink(&config.events))? as task:
+    mut warm: Option[Shared[Mutex[Warm[T]]]] = Nothing
+    match &admission.warm:
+        case Some(shared):
+            warm = Some(shared.share())
+        case Nothing:
+            pass
+    with spawn(worker, inbox.share(), done.share(), back.share(), warm, copy_address(wake), opener, router, handler, config, stop, cancel, shared_sink(&config.events))? as task:
         # count is nonzero here and never exceeds config.workers <= 1024.
         remaining = unchecked:
             count - 1
@@ -2668,7 +2821,11 @@ def run[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](listener: TcpList
     free = allocated(list[i64].new())?
     # Rejections must not hold up accepting, so they get a short write budget.
     reject_ns = least(config.write_timeout.as_nanoseconds(), 100000000u64)
-    admission = Admission(selector, wake, returns, slots, free, 0, empty_report(), shared_sink(&config.events), scratch, reject_ns, linger_span(config))
+    mut warm: Option[Shared[Mutex[Warm[T]]]] = Nothing
+    if config.workers == 1 and config.idle_connections > 0:
+        jobs = allocated(Deque[WarmEntry[T]]())?
+        warm = Some(allocated(Shared(Mutex(Warm(jobs, False, 0, u64.MAX))))?)
+    admission = Admission(selector, wake, returns, warm, 0, slots, free, empty_report(), shared_sink(&config.events), scratch, reject_ns, linger_span(config))
     match launch(config.workers, listener, inbox, outbox, done, reports, back, &address, admission, opener, router, handler, config, stop, &cancel, config.workers):
         case Ok(report):
             Ok(report)

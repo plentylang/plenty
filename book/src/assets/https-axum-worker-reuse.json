@@ -1,0 +1,1745 @@
+{
+  "machine": {
+    "system": "Linux",
+    "node": "lavender",
+    "release": "7.3.8-300.fc45.x86_64",
+    "version": "#1 SMP PREEMPT_DYNAMIC Sun Dec  6 18:01:07 UTC 2026",
+    "machine": "x86_64",
+    "processor": ""
+  },
+  "sha256": {
+    "axum": "e43b6dbb25d04e3485b0ce4946965c6cfd3f974c58de6064cbad2e1d96a8ec57",
+    "ordinary": "8fe65a0cf8c4bd25fc8db3a1b375d9f9b6e733592c1ecf0e0bfa4a0e29f8b691",
+    "previous_ordinary": "21bbb0f81a53e29e1942e355a012d3610967b59fcb921dc0ecdcdc3b6dc46a7c"
+  },
+  "trials": [
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.22 avg60=1.38 avg300=1.40 total=3774474734",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249292873",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210341098"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68262684,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.137389132,
+      "requests_s": 104811.78380252086,
+      "server_cpu_s": 0.08,
+      "client_cpu_s": 0.373482505,
+      "peak_rss_kib": 4624,
+      "service_p99_ms": 0.229428,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.22 avg60=1.38 avg300=1.40 total=3774478290",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249292877",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210341102"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68244148,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.318594382,
+      "requests_s": 45198.53711670283,
+      "server_cpu_s": 0.27,
+      "client_cpu_s": 0.5166706999999999,
+      "peak_rss_kib": 5988,
+      "service_p99_ms": 1.794242,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.22 avg60=1.38 avg300=1.40 total=3774503566",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249296751",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210343034"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68183280,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.564749811,
+      "requests_s": 25498.01650132823,
+      "server_cpu_s": 0.47,
+      "client_cpu_s": 0.563781789,
+      "peak_rss_kib": 6200,
+      "service_p99_ms": 1.020006,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.36 avg60=1.40 avg300=1.40 total=3774567905",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249297492",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210343607"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68153356,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.19538445,
+      "requests_s": 73700.84978615238,
+      "server_cpu_s": 0.13,
+      "client_cpu_s": 0.529644893,
+      "peak_rss_kib": 4792,
+      "service_p99_ms": 0.27868,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.36 avg60=1.40 avg300=1.40 total=3774574519",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249297495",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210343610"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68126348,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.356325551,
+      "requests_s": 40412.48223594271,
+      "server_cpu_s": 0.3,
+      "client_cpu_s": 0.60896077,
+      "peak_rss_kib": 5988,
+      "service_p99_ms": 0.6316,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=1.36 avg60=1.40 avg300=1.40 total=3774586896",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249297500",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210343615"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68179968,
+          "SwapFree": 39452396
+        },
+        "load_1m": 3.32
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.717951574,
+      "requests_s": 20057.063068713323,
+      "server_cpu_s": 0.61,
+      "client_cpu_s": 0.694262912,
+      "peak_rss_kib": 6240,
+      "service_p99_ms": 2.011177,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=2.02 avg60=1.52 avg300=1.43 total=3774657825",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298673",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344323"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 68022944,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.15655612,
+      "requests_s": 91979.79612678189,
+      "server_cpu_s": 0.1,
+      "client_cpu_s": 0.40875287699999996,
+      "peak_rss_kib": 4692,
+      "service_p99_ms": 0.415276,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=2.02 avg60=1.52 avg300=1.43 total=3774666418",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298674",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344324"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67938748,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.310636344,
+      "requests_s": 46356.45595931943,
+      "server_cpu_s": 0.26,
+      "client_cpu_s": 0.46292406700000005,
+      "peak_rss_kib": 5848,
+      "service_p99_ms": 0.690871,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 1,
+      "before": {
+        "cpu": [
+          "some avg10=2.02 avg60=1.52 avg300=1.43 total=3774677193",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298674",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344324"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67887344,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.616434098,
+      "requests_s": 23360.1613647271,
+      "server_cpu_s": 0.51,
+      "client_cpu_s": 0.568876277,
+      "peak_rss_kib": 6240,
+      "service_p99_ms": 1.519268,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=2.02 avg60=1.52 avg300=1.43 total=3774741356",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298675",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344324"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67826784,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.585506509,
+      "requests_s": 24594.090379275356,
+      "server_cpu_s": 0.49,
+      "client_cpu_s": 0.45639459199999993,
+      "peak_rss_kib": 6196,
+      "service_p99_ms": 1.652767,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=2.56 avg60=1.63 avg300=1.45 total=3774814174",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298885",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344515"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67675768,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.272258596,
+      "requests_s": 52890.892010623604,
+      "server_cpu_s": 0.22,
+      "client_cpu_s": 0.358410282,
+      "peak_rss_kib": 5904,
+      "service_p99_ms": 0.695178,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=2.56 avg60=1.63 avg300=1.45 total=3774820156",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249298896",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210344520"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67606744,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.129750551,
+      "requests_s": 110982.18765945743,
+      "server_cpu_s": 0.08,
+      "client_cpu_s": 0.34097874399999994,
+      "peak_rss_kib": 4808,
+      "service_p99_ms": 0.210033,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=2.56 avg60=1.63 avg300=1.45 total=3774823075",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249299906",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210345505"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67570080,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.716444509,
+      "requests_s": 20099.253772074062,
+      "server_cpu_s": 0.6,
+      "client_cpu_s": 0.606493573,
+      "peak_rss_kib": 6208,
+      "service_p99_ms": 2.217914,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=3.18 avg60=1.78 avg300=1.48 total=3774894252",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249299908",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210345507"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67525012,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.373884335,
+      "requests_s": 38514.584998593215,
+      "server_cpu_s": 0.31,
+      "client_cpu_s": 0.509897152,
+      "peak_rss_kib": 5912,
+      "service_p99_ms": 0.864897,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=3.18 avg60=1.78 avg300=1.48 total=3774903642",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249300053",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210345599"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67554924,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.01
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.187070287,
+      "requests_s": 76976.41475260045,
+      "server_cpu_s": 0.14,
+      "client_cpu_s": 0.449986616,
+      "peak_rss_kib": 4740,
+      "service_p99_ms": 0.337891,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=3.18 avg60=1.78 avg300=1.48 total=3774907967",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249300059",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210345604"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682789",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67651508,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.631750002,
+      "requests_s": 22793.826599782107,
+      "server_cpu_s": 0.53,
+      "client_cpu_s": 0.48163289099999995,
+      "peak_rss_kib": 6196,
+      "service_p99_ms": 1.951075,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=3.51 avg60=1.88 avg300=1.51 total=3774976027",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249300319",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210345800"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67600636,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.326443084,
+      "requests_s": 44111.824406119136,
+      "server_cpu_s": 0.27,
+      "client_cpu_s": 0.412819691,
+      "peak_rss_kib": 5900,
+      "service_p99_ms": 0.799804,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 2,
+      "before": {
+        "cpu": [
+          "some avg10=3.51 avg60=1.88 avg300=1.51 total=3774987253",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249302149",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210347100"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67388792,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.155316765,
+      "requests_s": 92713.75179620822,
+      "server_cpu_s": 0.1,
+      "client_cpu_s": 0.3772273159999999,
+      "peak_rss_kib": 4792,
+      "service_p99_ms": 0.291775,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.51 avg60=1.88 avg300=1.51 total=3774992164",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249302510",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210347375"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67208544,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.600069014,
+      "requests_s": 23997.239757492294,
+      "server_cpu_s": 0.5,
+      "client_cpu_s": 0.530460183,
+      "peak_rss_kib": 6196,
+      "service_p99_ms": 2.121293,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.51 avg60=1.88 avg300=1.51 total=3775055749",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249302909",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210347695"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67078624,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.283952072,
+      "requests_s": 50712.78367005542,
+      "server_cpu_s": 0.23,
+      "client_cpu_s": 0.37354006700000003,
+      "peak_rss_kib": 5924,
+      "service_p99_ms": 0.815443,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.78 avg60=1.98 avg300=1.53 total=3775094374",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249311978",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350131"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67055516,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.123597126,
+      "requests_s": 116507.56345256766,
+      "server_cpu_s": 0.07,
+      "client_cpu_s": 0.32473093399999997,
+      "peak_rss_kib": 4804,
+      "service_p99_ms": 0.189584,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.78 avg60=1.98 avg300=1.53 total=3775102377",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249311983",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350135"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67265288,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.691788857,
+      "requests_s": 20815.599809523963,
+      "server_cpu_s": 0.58,
+      "client_cpu_s": 0.5334061139999999,
+      "peak_rss_kib": 6304,
+      "service_p99_ms": 2.138355,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.78 avg60=1.98 avg300=1.53 total=3775185277",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249311988",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350140"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67344616,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.338795071,
+      "requests_s": 42503.56995305873,
+      "server_cpu_s": 0.28,
+      "client_cpu_s": 0.44897304299999996,
+      "peak_rss_kib": 5908,
+      "service_p99_ms": 0.700208,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=3.78 avg60=1.98 avg300=1.53 total=3775191133",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312147",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350297"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67520004,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.25
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.20370277,
+      "requests_s": 70691.23311381578,
+      "server_cpu_s": 0.15,
+      "client_cpu_s": 0.46922952100000004,
+      "peak_rss_kib": 4828,
+      "service_p99_ms": 0.444441,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.08 avg300=1.55 total=3775196989",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312158",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350308"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67466868,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.588979558,
+      "requests_s": 24449.06585365735,
+      "server_cpu_s": 0.49,
+      "client_cpu_s": 0.475833502,
+      "peak_rss_kib": 6212,
+      "service_p99_ms": 1.682754,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.08 avg300=1.55 total=3775266869",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312162",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350312"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67495200,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.287721615,
+      "requests_s": 50048.37749155551,
+      "server_cpu_s": 0.23,
+      "client_cpu_s": 0.417142471,
+      "peak_rss_kib": 5880,
+      "service_p99_ms": 0.411239,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 3,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.08 avg300=1.55 total=3775271652",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312169",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350319"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67487096,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "axum",
+      "server_cpus": [
+        0
+      ],
+      "client_cpus": [
+        8,
+        10,
+        12,
+        14
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.152703172,
+      "requests_s": 94300.59514415327,
+      "server_cpu_s": 0.09,
+      "client_cpu_s": 0.374605836,
+      "peak_rss_kib": 4628,
+      "service_p99_ms": 0.240229,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.08 avg300=1.55 total=3775273636",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312179",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350329"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67485280,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.121568295,
+      "requests_s": 118451.93683106273,
+      "server_cpu_s": 0.07,
+      "client_cpu_s": 0.322294566,
+      "peak_rss_kib": 4680,
+      "service_p99_ms": 0.162513,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.08 avg300=1.55 total=3775276685",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249312186",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210350337"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67429280,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.275137435,
+      "requests_s": 52337.479994316294,
+      "server_cpu_s": 0.23,
+      "client_cpu_s": 0.315348854,
+      "peak_rss_kib": 5940,
+      "service_p99_ms": 0.805685,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.14 avg300=1.57 total=3775285542",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249313507",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351297"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67403780,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.54338667,
+      "requests_s": 26500.466049341994,
+      "server_cpu_s": 0.45,
+      "client_cpu_s": 0.373984256,
+      "peak_rss_kib": 6196,
+      "service_p99_ms": 1.140561,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.14 avg300=1.57 total=3775356479",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249313976",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351651"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67376040,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.179854316,
+      "requests_s": 80064.80089140592,
+      "server_cpu_s": 0.13,
+      "client_cpu_s": 0.427875796,
+      "peak_rss_kib": 4844,
+      "service_p99_ms": 0.295823,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.14 avg300=1.57 total=3775358836",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249313986",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351661"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67474168,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.348371892,
+      "requests_s": 41335.13733651049,
+      "server_cpu_s": 0.3,
+      "client_cpu_s": 0.435202666,
+      "peak_rss_kib": 5920,
+      "service_p99_ms": 0.595122,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.14 avg300=1.57 total=3775365285",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249313989",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351663"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67479580,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/16k",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.662392439,
+      "requests_s": 21739.378580074645,
+      "server_cpu_s": 0.56,
+      "client_cpu_s": 0.5041891510000001,
+      "peak_rss_kib": 6176,
+      "service_p99_ms": 1.057656,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.21 avg300=1.59 total=3775449086",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249313996",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351670"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67429680,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "axum",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.152950504,
+      "requests_s": 94148.10427823108,
+      "server_cpu_s": 0.1,
+      "client_cpu_s": 0.374283399,
+      "peak_rss_kib": 4852,
+      "service_p99_ms": 0.217387,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "errors": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.21 avg300=1.59 total=3775450568",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249314006",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210351680"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67350912,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.47
+      },
+      "server": "ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.298518826,
+      "requests_s": 48238.16371299812,
+      "server_cpu_s": 0.24,
+      "client_cpu_s": 0.392369788,
+      "peak_rss_kib": 5876,
+      "service_p99_ms": 0.532896,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    },
+    {
+      "round": 4,
+      "before": {
+        "cpu": [
+          "some avg10=4.00 avg60=2.21 avg300=1.59 total=3775454785",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+        ],
+        "io": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=249314542",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=210352159"
+        ],
+        "memory": [
+          "some avg10=0.00 avg60=0.00 avg300=0.00 total=6682790",
+          "full avg10=0.00 avg60=0.00 avg300=0.00 total=5857385"
+        ],
+        "memory_kib": {
+          "MemAvailable": 67299512,
+          "SwapFree": 39452396
+        },
+        "load_1m": 4.6
+      },
+      "server": "previous_ordinary",
+      "server_cpus": [
+        8
+      ],
+      "client_cpus": [
+        0,
+        2,
+        4,
+        6
+      ],
+      "path": "/echo",
+      "rate": 0,
+      "requests": 14400,
+      "elapsed_s": 0.646497503,
+      "requests_s": 22273.86793170646,
+      "server_cpu_s": 0.54,
+      "client_cpu_s": 0.536530038,
+      "peak_rss_kib": 6208,
+      "service_p99_ms": 1.411697,
+      "scheduled_p99_ms": null,
+      "report": {
+        "connections": "17",
+        "requests": "14417",
+        "rejected": "0",
+        "timeouts": "0"
+      }
+    }
+  ]
+}

@@ -22,3 +22,8 @@ most one outstanding request. To compare throughput, compute the median
 requests/s separately for each route and server. An ordinary/Axum ratio
 of 0.80 meets the target for that route. Record per-request server CPU time
 alongside throughput to expose client or host limits.
+
+
+To compare two ordinary-server revisions, supply the Axum and candidate
+executables followed by `--previous-ordinary /path/to/parent-server`.
+The actor executable is optional.

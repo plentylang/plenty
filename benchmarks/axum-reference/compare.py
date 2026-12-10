@@ -15,12 +15,16 @@ from resource_pressure import host_pressure
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for server in ("axum", "ordinary", "actor"):
+    for server in ("axum", "ordinary"):
         parser.add_argument(server, type=Path)
+    parser.add_argument("actor", type=Path, nargs="?")
+    parser.add_argument("--previous-ordinary", type=Path, help="ordinary server from the parent revision")
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--count", type=int, default=900, help="timed requests per connection")
     args = parser.parse_args()
-    binaries = [(name, getattr(args, name).resolve()) for name in ("axum", "ordinary", "actor")]
+    binaries = [(name, binary.resolve()) for name, binary in
+                (("axum", args.axum), ("ordinary", args.ordinary), ("actor", args.actor),
+                 ("previous_ordinary", args.previous_ordinary)) if binary is not None]
     groups = ([0, 2, 4, 6], [8, 10, 12, 14])
     cpus = groups[0] + groups[1]
     siblings = {Path(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read_text() for c in cpus}
