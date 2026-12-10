@@ -7,8 +7,9 @@ and [`FixedBytes`](../design/stdlib/alloc.md#fixed-capacity-byte-buffers)
 (steps 1 to 3 of the [implementation sequence](#implementation-sequence)), the
 [static collections](../design/stdlib/alloc.md#static-lists) (step 4) and the
 [growth protocols](../design/stdlib/alloc.md#growth-protocols) `ListLike`,
-`SetLike` and `DictLike` (step 5) are delivered; storage providers are not
-implemented.** This page is the design record for collections
+`SetLike` and `DictLike` (step 5) and the
+[byte budget and startup pool](../design/stdlib/alloc.md#budgets-and-pools)
+(step 6) are delivered: the proposal is implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -563,6 +564,37 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `CapacityError` `Error` without a separate variant.
 6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
    the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
+   *Delivered*: `budget(parent, max_bytes)` and
+   `pool(parent, max_bytes, max_blocks)`, both private provider classes in
+   Plenty registered through `allocator`. See the
+   [reference](../design/stdlib/alloc.md#budgets-and-pools), the
+   [lesson](../tutorial/04-collections/budgets-and-pools.md) and
+   `tests/test_alloc_pool_budget.rs`. No compiler or runtime change was
+   needed. The budget counts the extent of each block it grants, which
+   `Allocator.block` makes exactly the request, so release restores the same
+   amount; growth is a new request plus a release, so a refused growth leaves
+   the count unchanged. `max_bytes` is `NonNegative[i64]`, and zero refuses
+   everything. `ByteBlock` has no join, so the pool cannot coalesce: it uses
+   segregated free lists over size classes (16-byte steps to 256, then four
+   per doubling) and reuses blocks whole, falling back to a larger free
+   block. Its bookkeeping lists are reserved for `max_blocks` at
+   construction, at 88 bytes per block, so it never asks its parent again;
+   tests check this with the allocation markers. The region is aligned to 64
+   bytes, since a page-aligned region cost the parent 4 KiB of padding;
+   stricter requests are refused. Registration inside an actor or arena
+   context traps instead of returning the provider, because that context is
+   unreachable from compiled Plenty programs.
+   `perf stat -e instructions:u` per iteration: building a
+   `FixedList[i64]` of capacity 64, appending one value and dropping it costs
+   1,512 from the system root, 17,911 from a budget and 24,185 from a pool;
+   allocating and dropping a 64-byte block costs 2,571, 8,015 and 9,758.
+   A profile puts most of the provider overhead in the runtime's dispatch and
+   `ByteBlock` record handling (`Payload::relocate`, `Type::active_payload`),
+   not in the budget or pool logic.
+   Limits: no remaining-bytes query (see [later work](#later-work)); no
+   coalescing, so a region carved into small blocks cannot serve a large
+   request; alignment above 64 is refused; provider dispatch makes pool
+   construction slower than system allocation.
 
 ### Acceptance checks
 
@@ -583,7 +615,7 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
   `DictLike`; see step 5.
 - A budget refuses a request that would exceed its limit, restores space on
   release, and never asks its parent after refusal; nested budgets enforce the
-  tighter limit.
+  tighter limit. *Met*; see step 6.
 - Generated `append` within capacity, for both families, matches
   `list.append` within capacity in instruction count, per the [emitted-code procedure](../development/emitted-code.md).
 

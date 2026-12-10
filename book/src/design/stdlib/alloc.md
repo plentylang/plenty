@@ -16,6 +16,7 @@ storage. Choose a different allocator only for the storage you want to control.
 | --- | --- |
 | Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
 | Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists), [`StaticSet[T, N]()`, `StaticDict[K, V, N]()` or `StaticBytes[N]()`](#static-sets-dictionaries-and-byte-buffers) keeps its storage inline and never allocates. |
+| Cap memory or avoid system allocation | Build owners from a [budget](#budgets-and-pools), `alloc.budget(&parent, max_bytes)?`, to cap the bytes they hold together, or from a [pool](#budgets-and-pools), `alloc.pool(&parent, max_bytes, max_blocks)?`, to reserve storage once at startup. |
 | Accept any of these in one function | Bound a parameter by a [growth protocol](#growth-protocols), `ListLike[T]`, `SetLike[T]` or `DictLike[K, V]`. Each collection keeps its own error type. |
 | Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
 | Return a separate value | Consult the operation that creates it. For example, [Base64 encoding](encoding.md) returns ordinary bytes even if its input is selected. Copying those bytes into a selected buffer does not avoid the intermediate. |
@@ -910,6 +911,101 @@ cyclic dependencies between providers have no deadlock-freedom guarantee.
 See the [custom-provider lesson](../../tutorial/04-collections/allocation.md#register-a-custom-provider)
 for a minimal forwarding policy.
 
+### Budgets and pools
+
+Two providers written in Plenty cover the common policies. Each registers a
+[custom provider](#custom-providers) through `parent` and returns its handle.
+
+| Signature | Behavior |
+| --- | --- |
+| `budget(parent: &Allocator, max_bytes: NonNegative[i64]) -> Result[Allocator, AllocError]` | Forwards each request to `parent` and counts the bytes granted. A request that would take the count past `max_bytes` returns `OutOfMemory` without reaching `parent`. Releasing a block subtracts its extent. A limit of `0` refuses every request. |
+| `pool(parent: &Allocator, max_bytes: NonNegative[i64], max_blocks: NonNegative[i64]) -> Result[Allocator, AllocError]` | Reserves a region of `max_bytes` (rounded down to a multiple of 16) and bookkeeping for `max_blocks` blocks from `parent`, then serves every request from them. It returns `OutOfMemory` when no suitable space or block remains, and never asks `parent` again. `max_bytes` above 2<sup>62</sup>, or `max_blocks` too large to count, returns `CapacityOverflow`. |
+
+Construction allocates through `parent` and fails with its `AllocError`:
+a budget makes the two [registration](#custom-providers) allocations; a pool
+also reserves its region and two bookkeeping lists. Neither falls back to the
+system allocator. Each handle retains `parent` until the last owner built
+from it is dropped.
+
+```plenty
+import std.alloc as alloc
+from std.alloc import CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    root = alloc.system()
+    slots = alloc.pool(&root, 16384, 32)?
+    per_request = alloc.budget(&slots, 2048)?
+    mut queue = per_request.fixed_list[str](4)?
+    for name in ["ada", "bo", "cy", "di", "ed"]?:
+        match queue.append(name):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(rejected)):
+                print("full:", rejected)?
+    print(queue)?
+    print(per_request.fixed_list[i64](1000).is_err())?
+    Ok(())
+```
+```output
+full: ed
+["ada", "bo", "cy", "di"]
+True
+```
+
+**Budget counting.** A budget counts the full backing requests it grants,
+including each block's private metadata and alignment padding, not payload
+bytes. Every block from `Allocator.block` and every collection's storage
+counts; storage selected elsewhere, such as an element built with an ordinary
+constructor, does not. Growing a list asks for the new storage while the old
+storage is still held, so both count until the copy finishes; a refused growth
+leaves the count and the list unchanged. `share()` hands the same budget to
+several owners. A budget whose parent is another budget enforces both limits:
+the outer one also counts the inner one's registration and the metadata
+added when the inner budget forwards a request. There is no query for the
+bytes remaining, so a caller cannot tell the budget's refusal from its
+parent's.
+
+**Pool layout.** Blocks are carved from the end of the region and rounded up
+to a size class: multiples of 16 bytes up to 256, then four classes per
+doubling (320, 384, 448, 512, 640, ...). Rounding wastes at most 15 bytes
+below 256 and at most a fifth of a larger block. A released block goes to the
+free list of its class and is reused whole; a request takes a block of its own
+class, carves a new one, or takes a free block of a larger class whole, in
+that order. Every step does a bounded amount of work on storage reserved at
+construction.
+
+`ByteBlock` ranges cannot be rejoined, so the pool never splits or merges
+free blocks. A region carved into small blocks cannot later serve a large
+request, even when every block is free: size the region for the mix of
+requests the program makes, or use one pool per size. Each of `max_blocks`
+costs 88 bytes of bookkeeping, besides the region; an alignment gap left
+while carving uses one too. `max_blocks` bounds the blocks ever carved, not
+the blocks live at once, since released blocks are reused rather than
+carved again.
+
+The region is aligned to 64 bytes. A request for a larger alignment returns
+`OutOfMemory`, and a free block is reused only if its address meets the
+request's alignment. A pool receives back only blocks it granted, because
+each block retains the provider that allocated it.
+
+**Threads and contexts.** Both handles can move to workers like any
+`Allocator`. Provider callbacks are serialized, so a budget or pool shared by
+several workers is a point of contention; give each worker its own, with a
+shared parent if needed. Registering either inside an actor or arena context
+traps, which compiled Plenty programs cannot reach: retained allocators and
+actors are already rejected in the same program.
+
+**Costs.** Each request through a provider costs more than one through the
+system root. Measured with `perf stat -e instructions:u` on a release build,
+per iteration: building a `FixedList[i64]` of capacity 64, appending one
+value and dropping it takes 1,512 instructions from the system root, 17,911
+from a budget and 24,185 from a pool. Allocating and dropping a 64-byte
+block takes 2,571 from the system root, 8,015 from a budget and 9,758 from a
+pool. Most of the difference is the runtime's provider dispatch and
+`ByteBlock` handling, not the budget's or pool's own logic. A pool trades
+speed for its guarantees: no system call after startup and a fixed memory
+ceiling.
+
 ### Safe byte blocks
 
 | Signature | Behavior |
@@ -1097,6 +1193,8 @@ byte buffers.
 `ByteBlock` is allocator backing, not a replacement for the general-purpose
 [`Bytes`](bytes.md) transport buffer. There is no general typed-storage consumer,
 byte-view API, reset arena or raw callback registration here.
+A [budget](#budgets-and-pools) cannot report its remaining bytes, and a
+[pool](#budgets-and-pools) cannot rejoin released blocks.
 
 Retained allocator use cannot coexist with actor execution, abandonment or heap
 operations anywhere in the same lowered program, including unrelated lowered

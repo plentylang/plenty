@@ -1046,6 +1046,223 @@ pub def allocator[P: Provider](bootstrap: &Allocator, provider: P) -> Result[All
                 return Err(RegistrationError[P].UnsupportedContext(state))
             __trap("invalid allocator registration status")
 
+# Registers a std provider. Its private type stays out of the error: on
+# failure the provider is dropped, releasing what it reserved, and only the
+# cause is returned.
+def _registered[P: Provider](parent: &Allocator, provider: P) -> Result[Allocator, AllocError]:
+    match allocator(parent, provider):
+        case Ok(handle):
+            Ok(handle)
+        case Err(RegistrationError.Allocation(original, error)):
+            drop(original)
+            Err(error)
+        case Err(RegistrationError.UnsupportedContext(original)):
+            drop(original)
+            __trap("std.alloc: a budget or pool cannot be registered inside an actor or arena context")
+
+# A byte budget. It counts the extent of every block it grants, so a refusal
+# never reaches the parent and a release restores exactly what was counted.
+class _Budget:
+    _parent: Allocator
+    _limit: i64
+    _used: i64
+
+    pub def allocate(self: &mut _Budget, request: &Layout) -> Result[ByteBlock, AllocError]:
+        # `_used <= _limit` holds throughout, so the room is never negative.
+        room = unchecked:
+            self._limit - self._used
+        if request.size() > room:
+            return Err(AllocError.OutOfMemory)
+        block = self._parent.block(request)?
+        # `Allocator.block` grants exactly the requested range, so the count
+        # stays within the limit and `release` subtracts the same extent.
+        unchecked:
+            self._used += block.len()
+        Ok(block)
+
+    pub def release(self: &mut _Budget, storage: ByteBlock) -> ():
+        unchecked:
+            self._used -= storage.len()
+        drop(storage)
+
+pub def budget(parent: &Allocator, max_bytes: NonNegative[i64]) -> Result[Allocator, AllocError]:
+    _registered(parent, _Budget(parent.share(), max_bytes.get(), 0))
+
+# Size classes of the startup pool: multiples of 16 bytes up to 256 (classes
+# 0 to 15), then four per doubling (320, 384, 448, 512, 640, ...). Rounding a
+# request up wastes at most 15 bytes, or a fifth of a larger block.
+const _POOL_CLASSES: i64 = 232
+# A larger region alignment would cost the parent up to that many bytes of
+# padding; 64 covers cache lines and every scalar type.
+const _POOL_REGION_ALIGNMENT: i64 = 64
+
+# The class of a request of `size` bytes, `size <= 2**62`.
+def _pool_class(size: i64) -> i64:
+    unchecked:
+        if size <= 16:
+            return 0
+        if size <= 256:
+            return (size + 15) // 16 - 1
+        mut top = 256
+        mut index = 16
+        while top * 2 < size:
+            top *= 2
+            index += 4
+        step = top // 4
+        index + (size - top + step - 1) // step - 1
+
+def _pool_class_size(index: i64) -> i64:
+    unchecked:
+        if index < 16:
+            return (index + 1) * 16
+        top = 256 << ((index - 16) // 4)
+        top + top // 4 * ((index - 16) % 4 + 1)
+
+# A pool over one region reserved at construction. Blocks are carved from the
+# region's end, rounded up to a size class, and come back to a free list per
+# class on release; the region cannot be rejoined, so a block is reused
+# whole and never split again. Every step is a fixed amount of work on storage
+# reserved at construction, so the pool never asks its parent after that.
+class _Pool:
+    # The uncarved prefix of the region; its start never moves.
+    _region: ByteBlock
+    _max_size: i64
+    _carved: i64
+    _max_blocks: i64
+    # Released blocks, densely, with three words each in `_links`: class,
+    # previous and next free block of that class (or -1). Both are reserved
+    # for `_max_blocks`, the most blocks that can ever be carved.
+    _free: list[ByteBlock]
+    _links: list[i64]
+    _heads: array[i64, 232]
+
+    pub def allocate(self: &mut _Pool, request: &Layout) -> Result[ByteBlock, AllocError]:
+        size = request.size()
+        alignment = request.alignment()
+        if size > self._max_size:
+            return Err(AllocError.OutOfMemory)
+        group = _pool_class(size)
+        at = self._heads[group]
+        if at >= 0 and self._free[at].alignment() >= alignment:
+            return Ok(self._take(at))
+        match self._carve(_pool_class_size(group), alignment):
+            case Some(block):
+                return Ok(block)
+            case Nothing:
+                pass
+        # A released block of a larger class is granted whole and returns to
+        # that class on release.
+        # A class index is below `_POOL_CLASSES`.
+        mut larger = unchecked:
+            group + 1
+        while larger < _POOL_CLASSES:
+            next = self._heads[larger]
+            if next >= 0 and self._free[next].alignment() >= alignment:
+                return Ok(self._take(next))
+            unchecked:
+                larger += 1
+        Err(AllocError.OutOfMemory)
+
+    pub def release(self: &mut _Pool, storage: ByteBlock) -> ():
+        self._keep(storage)
+
+    def _carve(self: &mut _Pool, size: i64, alignment: i64) -> Option[ByteBlock]:
+        length = self._region.len()
+        if self._carved >= self._max_blocks or size > length or alignment > _POOL_REGION_ALIGNMENT:
+            return Nothing
+        granule = alignment if alignment > 16 else 16
+        # Lengths and sizes are multiples of 16 and `size <= length`.
+        start = unchecked:
+            (length - size) // granule * granule
+        end = unchecked:
+            start + size
+        if end < length:
+            # Alignment left a gap after the block. Keep it as a free block if
+            # a slot remains for both; otherwise it stays unused.
+            gap = self._region.split_off(end)
+            # `_carved < _max_blocks` was checked above.
+            spare = unchecked:
+                self._max_blocks - self._carved
+            if spare > 1:
+                unchecked:
+                    self._carved += 1
+                self._keep(gap)
+            else:
+                drop(gap)
+        unchecked:
+            self._carved += 1
+        Some(self._region.split_off(start))
+
+    # Adds a block to the free list of the largest class it covers.
+    def _keep(self: &mut _Pool, block: ByteBlock) -> ():
+        mut group = _pool_class(block.len())
+        if _pool_class_size(group) > block.len():
+            unchecked:
+                group -= 1
+        at = len(self._free)
+        head = self._heads[group]
+        self._free.__push_within(block)
+        self._links.__push_within(group)
+        self._links.__push_within(-1)
+        self._links.__push_within(head)
+        unchecked:
+            if head >= 0:
+                self._links[3 * head + 1] = at
+        self._heads[group] = at
+
+    # Removes free block `at`, moving the last free block into its place.
+    def _take(self: &mut _Pool, at: i64) -> ByteBlock:
+        unchecked:
+            group = self._links[3 * at]
+            previous = self._links[3 * at + 1]
+            next = self._links[3 * at + 2]
+            if previous >= 0:
+                self._links[3 * previous + 2] = next
+            else:
+                self._heads[group] = next
+            if next >= 0:
+                self._links[3 * next + 1] = previous
+            last = len(self._free) - 1
+            if at != last:
+                self._free.swap(at, last)
+                moved_group = self._links[3 * last]
+                moved_previous = self._links[3 * last + 1]
+                moved_next = self._links[3 * last + 2]
+                self._links[3 * at] = moved_group
+                self._links[3 * at + 1] = moved_previous
+                self._links[3 * at + 2] = moved_next
+                if moved_previous >= 0:
+                    self._links[3 * moved_previous + 2] = at
+                else:
+                    self._heads[moved_group] = at
+                if moved_next >= 0:
+                    self._links[3 * moved_next + 1] = at
+        self._links.pop()
+        self._links.pop()
+        self._links.pop()
+        match self._free.pop():
+            case Some(block):
+                block
+            case Nothing:
+                __trap("std.alloc pool: free list is empty")
+
+pub def pool(parent: &Allocator, max_bytes: NonNegative[i64], max_blocks: NonNegative[i64]) -> Result[Allocator, AllocError]:
+    # Size classes cover requests up to 2**62 bytes.
+    if max_blocks.get() > i64.MAX // 3 or max_bytes.get() > 1 << 62:
+        return Err(AllocError.CapacityOverflow)
+    size = max_bytes.get() // 16 * 16
+    words = unchecked:
+        max_blocks.get() * 3
+    request = match layout(size, _POOL_REGION_ALIGNMENT):
+        case Ok(request):
+            request
+        case Err(_):
+            return Err(AllocError.CapacityOverflow)
+    region = parent.block(&request)?
+    free = parent.list_with_capacity[ByteBlock](max_blocks.get())?
+    links = parent.list_with_capacity[i64](words)?
+    _registered(parent, _Pool(region, size, 0, max_blocks.get(), free, links, array[i64, 232].filled(-1)))
+
 # The native walk uses the handle; nested debug adapters borrow the same allocator.
 def _field_repr[T](scratch: &Allocator, value: &T) -> Result[str, AllocError | FormatError]:
     Ok(__allocator_field_repr[T](scratch._handle, value, scratch)?)
