@@ -1329,8 +1329,12 @@ impl Checker<'_, '_> {
                     let Some((name, field)) = class.get().fields.get(index).cloned() else {
                         break;
                     };
-                    path.push('.');
-                    path.push_str(&name);
+                    // A `@storage` value's elements are written `xs[i]`,
+                    // without its private storage field.
+                    if !(index == 0 && class.get().storage) {
+                        path.push('.');
+                        path.push_str(&name);
+                    }
                     Some(field)
                 }
                 Some(Ty::Enum(t)) if t.tuple() => {

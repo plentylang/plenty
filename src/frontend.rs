@@ -2373,6 +2373,17 @@ impl Lower<'_> {
         if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
         }
+        // List-backed `@storage` values compare their elements, as lists do;
+        // the capacity is not part of the value.
+        if matches!(op.as_str(), "==" | "!=")
+            && let (Some(l), Some(r)) = (self.storage_operand(left), self.storage_operand(right))
+        {
+            let projected = Expr {
+                at: e.at.clone(),
+                kind: Expression::Binary(op.clone(), Box::new(l), Box::new(r)),
+            };
+            return self.binary_expression(&projected, ops);
+        }
         if op == "*"
             && let Some(display) = [left, right].into_iter().find_map(|e| list_display(e))
         {
@@ -2465,13 +2476,15 @@ impl Lower<'_> {
                             "take it with replace(value.field, replacement) on a mutable owner"
                         };
                         let copies = ty.copy_facts();
-                        let rest =
-                            if copies.copyable && !copies.recursive && !matches!(ty, Ty::Shared(_))
-                            {
-                                format!("{replace}, or copy it with copy(value.field)?")
-                            } else {
-                                format!("or {replace}")
-                            };
+                        let rest = if (copies.copyable
+                            && !copies.recursive
+                            && !matches!(ty, Ty::Shared(_)))
+                            || storage::list_storage(&ty).is_some()
+                        {
+                            format!("{replace}, or copy it with copy(value.field)?")
+                        } else {
+                            format!("or {replace}")
+                        };
                         let message = if matches!(owner, classes::FieldOwner::Reference) {
                             format!(
                                 "cannot move out of a field through a reference; {borrow}, {rest}"
@@ -2743,6 +2756,14 @@ impl Lower<'_> {
         };
         if let Some(result) = self.byte_membership(op, left, right, ops)? {
             return Ok(result);
+        }
+        // `x in xs` on a list-backed `@storage` value searches its elements.
+        if let Some(items) = self.storage_operand(right) {
+            let projected = Expr {
+                at: e.at.clone(),
+                kind: Expression::Binary(op.clone(), left.clone(), Box::new(items)),
+            };
+            return self.membership_expression(&projected, ops);
         }
         if let Some(Ty::View(element, _)) = self.list_view_type(right) {
             return self.view_membership(op, left, right, &element, &e.at, ops);

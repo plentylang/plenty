@@ -2428,12 +2428,19 @@ impl Lower<'_> {
             ops.push(Op::Drop);
             return Ok(None);
         }
-        if let Some(class) = self
-            .place_type(arg)
-            .or_else(|| self.expression_type_hint(arg))
-            .and_then(|ty| storage::list_storage(&ty))
+        // `copy(&xs)` and `copy(r)` copy the referent, as for a list.
+        let (place, explicit_borrow) = match &arg.kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => (inner.as_ref(), true),
+            _ => (arg, false),
+        };
+        if let Some(ty) = self
+            .place_type(place)
+            .or_else(|| self.expression_type_hint(place))
         {
-            return self.copy_storage(arg, &class, at, ops);
+            let borrowed = explicit_borrow || matches!(ty, Ty::Ref(..));
+            if let Some(class) = storage::list_storage(&ty.referent_or_self()) {
+                return self.copy_storage(arg, borrowed, &class, at, ops);
+            }
         }
         let (ty, loans) = self.observe(arg, ops)?;
         Self::check_explicit_copy(&ty, at)?;

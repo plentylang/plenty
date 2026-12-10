@@ -415,12 +415,18 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
      in `FixedList[T].with_capacity(n)`.
    `FixedList.append` stores through a std-only list primitive that never
    grows. Within capacity it runs 210 instructions per append against 502 for
-   `list.append` (10⁸ appends into a reserved list, `--release`, x86-64): the
-   primitive skips the generic insertion path that `list.append` takes even
+   `list.append`, counted with `perf stat -e instructions:u` on x86-64 with a
+   `--release` compiler. The kernel is a function taking `&mut` of a list
+   reserved for 10⁸ elements and running
+   `for i in range(n): match xs.append(i): case Ok(_): pass case Err(_): return`;
+   the figures include construction and the final `print(len(xs))`, and other
+   loops give other absolute counts. The primitive skips the generic insertion path that `list.append` takes even
    when room exists. `insert` and `extend` use the ordinary list operations
    within reserved room. Limits: a `FixedList` nested in another value cannot
-   be copied with `copy`, `copy(xs)?` uses the system allocator, and
-   `pop(index = -1)` does not satisfy a protocol requirement `pop(self)`.
+   be copied with `copy`, `copy(xs)?` uses the system allocator,
+   `pop(index = -1)` does not satisfy a protocol requirement `pop(self)`, and
+   `sort_by_key` and `sort_stable_by_key` are reached through a view,
+   `(&mut xs[:])`.
 4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
    `StaticDict` and `StaticBytes`, reusing the fixed collections'
    implementations over the inline store.

@@ -44,6 +44,7 @@ standard library.
 | `from_<source>` | Convert from another representation | `std.bytes.from_text`, `std.complex.from_polar`, `std.io.from_file` |
 | `parse` / `parse_text` | Decode a value from bytes / from `str` | `std.json.parse`, `std.json.parse_text` |
 | `with_capacity(capacity)` | Empty container with reserved storage | `std.bytes.with_capacity` |
+| `Class[T].with_capacity(capacity)` | Generic std container built on the class, with no receiver | `FixedList[i64].with_capacity(8)` |
 | `__init__` | Containers built with the class name | `Deque[T]()`, `LruCache(capacity)` |
 
 A format defined over text alone takes `parse(text: &strview)` (`std.url`,

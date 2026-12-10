@@ -75,6 +75,21 @@ impl Lower<'_> {
         Some(field(base, &class.get()))
     }
 
+    /// An operand of `==` or `in` projected to its element list, keeping an
+    /// explicit borrow: `&xs` becomes `&xs._items`.
+    pub(super) fn storage_operand(&self, e: &Expr) -> Option<Expr> {
+        if let Expression::Unary(op, inner) = &ungroup(e).kind
+            && (op == "&" || op == "&mut")
+        {
+            let items = self.storage_list(inner)?;
+            return Some(Expr {
+                at: e.at.clone(),
+                kind: Expression::Unary(op.clone(), Box::new(items)),
+            });
+        }
+        self.storage_list(e)
+    }
+
     /// `e` with a list-backed `@storage` base of an index or slice replaced
     /// by its element list.
     pub(super) fn storage_element(&self, e: &Expr) -> Option<Expr> {
@@ -96,10 +111,12 @@ impl Lower<'_> {
     /// `copy(value)` of a list-backed `@storage` value. Its class's `_copy`
     /// method keeps the reserved capacity, which a structural copy would not;
     /// for that reason such classes are not structurally copyable, so they
-    /// cannot be copied inside another value.
+    /// cannot be copied inside another value. `borrowed` means `value`
+    /// already evaluates to a reference, as in `copy(&xs)` or `copy(r)`.
     pub(super) fn copy_storage(
         &mut self,
         value: &Expr,
+        borrowed: bool,
         class: &Nominal<ClassType>,
         at: &Token,
         ops: &mut Vec<Op>,
@@ -108,9 +125,13 @@ impl Lower<'_> {
             Self::check_explicit_copy(element, at)?;
         }
         self.sync_data()?;
-        let receiver = Expr {
-            at: value.at.clone(),
-            kind: Expression::Unary("&".into(), Box::new(value.clone())),
+        let receiver = if borrowed {
+            value.clone()
+        } else {
+            Expr {
+                at: value.at.clone(),
+                kind: Expression::Unary("&".into(), Box::new(value.clone())),
+            }
         };
         self.call_named(
             &crate::record::method(&class.name, "_copy"),

@@ -121,8 +121,9 @@ pub class FixedList[T]:
         _within(self._items.extend(other))
         Ok(())
 
-    pub def reserve(self, additional: i64) -> Result[(), CapacityError[()]]:
-        if additional > self.remaining():
+    pub def reserve(self: &mut FixedList[T], additional: i64) -> Result[(), CapacityError[()]]:
+        # A negative count is never room, as `list.reserve` rejects it too.
+        if additional < 0 or additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 
@@ -131,6 +132,24 @@ pub class FixedList[T]:
 
     pub def get(self, index: i64) -> Option[T]:
         self._items.get(index)
+
+    pub def get_ref(self, index: i64) -> Option[&T]:
+        self._items.get_ref(index)
+
+    pub def get_mut(self: &mut FixedList[T], index: i64) -> Option[&mut T]:
+        self._items.get_mut(index)
+
+    pub def count(self, value: T) -> i64:
+        self._items.count(value)
+
+    pub def find(self, value: T) -> Option[i64]:
+        self._items.find(value)
+
+    pub def rfind(self, value: T) -> Option[i64]:
+        self._items.rfind(value)
+
+    pub def sort(self: &mut FixedList[T], descending: bool = False) -> ():
+        self._items.sort(descending)
 
     pub def clear(self: &mut FixedList[T]) -> ():
         self._items.clear()
@@ -156,7 +175,7 @@ def _within(result: Result[(), AllocError]) -> ():
         case Ok(_):
             pass
         case Err(_):
-            __trap("FixedList: storage grew beyond its reserved capacity")
+            __trap("FixedList: insert or extend needed growth beyond its reserved capacity")
 
 @copy
 pub enum Unset:

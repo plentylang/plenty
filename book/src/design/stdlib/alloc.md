@@ -138,14 +138,18 @@ operation that allocates; elements may still allocate while they are built.
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |
-| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list with storage for exactly `capacity` elements from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
+| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with its storage reserved from the system allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
 | `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
 | `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
 | `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T]]` | As `list.insert` within capacity; returns `value` when full. |
 | `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
-| `reserve(self, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit; never allocates. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit; never allocates. A negative `additional` returns `Full(())`: the payload-free error has no `CapacityOverflow` case. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
 | `pop(self: &mut, index: i64 = -1) -> Option[T]`, `get(self, index: i64) -> Option[T]` | As for `list`. |
+| `get_ref(self, index: i64) -> Option[&T]`, `get_mut(self: &mut, index: i64) -> Option[&mut T]` | As for `list`: lend an element in place. |
+| `count(self, value: T) -> i64`, `find(self, value: T)`, `rfind(self, value: T) -> Option[i64]` | As for `list`. |
+| `sort(self: &mut, descending: bool = False) -> ()` | As for `list`; never allocates. |
+| `value in xs`, `xs == ys` | As for `list`: membership searches the elements, and equality compares elements only, not capacities. |
 | `clear()`, `swap(i, j)`, `reverse()` | As for `list`; never allocate or release storage. There is no `truncate`. |
 | `copy(xs)?` | A new `FixedList` of the same capacity from the system allocator, with copied elements. |
 
@@ -160,7 +164,10 @@ A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
 and `&xs[a:b]` a narrower one. So `len(xs)`, `xs[i]`, `xs[i] = v`,
 `for x in &xs`, `for x in &mut xs`, `rng.shuffle(&mut xs)` and any function
 taking a view work as they do for a list. `print(xs)` shows the elements as a
-list, `[1, 2]`.
+list, `[1, 2]`. `FixedList` has no `sort_by_key` or `sort_stable_by_key`
+methods; sort through a view instead, as
+`(&mut xs[:]).sort_by_key(def(x: &i64) -> i64: *x)` or
+`(&mut xs[:]).sort_stable_by_key(key)?`.
 
 A generic function can grow a `list[T]` or a `FixedList[T]` through one
 [protocol](../language/07-generics/protocols.md#builtin-collections) whose

@@ -40,8 +40,9 @@ returns `AllocError.CapacityOverflow`.
 ## Read and change it like a list
 
 `capacity()` is exactly the requested capacity. `remaining()` and `is_full()`
-report the room left. `pop`, `get`, `clear`, `swap` and `reverse` work as for
-a list, and none of them allocate, so a cleared list can be refilled without
+report the room left. `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`,
+`rfind`, `sort`, `clear`, `swap`, `reverse`, `in` and `==` work as for a list,
+and none of them allocate, so a cleared list can be refilled without
 new storage. Borrowing a `FixedList` gives a
 [slice view](../../design/language/04-expressions/slices.md#slice-views), so
 indexing, loops and functions that take `&[T]` accept it:
@@ -49,20 +50,18 @@ indexing, loops and functions that take `&[T]` accept it:
 ```plenty
 from std.alloc import FixedList
 
-def total(values: &[i64]) -> i64:
+def total(values: &[i64]) -> Result[i64, OverflowError[i64]]:
     mut sum = 0
     for value in values:
-        # Three small readings; the sum cannot overflow.
-        unchecked:
-            sum += *value
-    sum
+        sum += *value
+    Ok(sum)
 
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     mut readings = FixedList[i64].with_capacity(3)?
     for value in [4, 8, 15]?:
         readings.append(value).unwrap()
     readings[0] = 5
-    print(readings[-1], total(&readings), total(&readings[1:]))?
+    print(readings[-1], total(&readings)?, total(&readings[1:])?)?
     readings.clear()
     print(readings.is_empty(), readings.capacity())?
     Ok(())
@@ -73,7 +72,9 @@ def main() -> Result[(), AllocError | IoError]:
 True 3
 ```
 
-`readings.append(value).unwrap()` is safe here because three values fit in a
+`total` is the checked sum from
+[borrowing part of a list](element-borrows.md#borrow-part-of-a-list); it takes the `FixedList` as a view
+unchanged. `readings.append(value).unwrap()` is safe here because three values fit in a
 capacity of three; a fourth would trap. Handle the `Err` whenever the list
 might be full.
 

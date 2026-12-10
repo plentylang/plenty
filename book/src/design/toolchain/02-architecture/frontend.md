@@ -201,6 +201,35 @@ parameter or field requires an argument the module-constant evaluator can fold
 compile errors with the builtin's diagnostic. Like `__max`, it is reserved for
 std declarations and hidden from public signatures.
 
+## Std storage classes and type functions
+
+`frontend/storage.rs` implements `@storage`, a class marker accepted only in
+std source. Field 0 of a `@storage` class holds its elements:
+`std.bytes.Bytes` stores `ByteStorage`, and `std.alloc.FixedList[T]` stores a
+`list[T]`. The marker replaces name checks for `Bytes`. A list-backed class is
+projected to its field at the expression level: `xs[i]`, `xs[a:b]`, `&xs`,
+`for x in &xs`, `x in xs` and `xs == ys` lower as the same expressions on
+`xs._items`, so list lowering, loans and checks apply unchanged. Borrow
+diagnostics name such places `xs[0]`, without the private field. Native
+metadata marks the class, so the runtime prints field 0 as the value. `Bytes`
+keeps its own lowering, because its storage is not a list. User code has no
+index or iteration hooks, and the projection bypasses field privacy, so the
+marker is std-only.
+
+`copy(xs)` of a list-backed class calls its private `_copy` method, which keeps
+the reserved capacity; `copy(&xs)` and `copy(r)` copy the referent the same
+way. A structural copy would size the new storage to the length, so these
+classes are not structurally copyable: a value that contains one is rejected
+by `copy` and by `Allocator.copy`.
+
+A std method without a `self` receiver is a *type function*, called on the
+class: `FixedList[T].with_capacity(n)`. It resolves like a static method of the
+generic instance. User classes still require a receiver for every method.
+
+The list method `__push_within` lowers to `CollectionOp::ListPushWithin`, which
+appends within reserved capacity without the growth path and traps if the list
+is full; it is std-only and is what `FixedList.append` uses.
+
 ## Embedding APIs
 
 Source-string checking and compilation accept Plenty source and reject imports.
