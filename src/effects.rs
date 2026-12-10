@@ -202,6 +202,7 @@ impl CollectionOp {
             | TryInsert(_)
             | SetTryInsert(_)
             | ListTryInsert(_)
+            | ListPushWithin(_)
             | TryExtend(_)
             | DictTryUpdate(_)
             | SetTryUpdate(_)

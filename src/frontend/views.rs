@@ -106,6 +106,12 @@ impl Lower<'_> {
             ref view if *view == text_view() => (!mutable).then(text_view),
             Ty::List(element) | Ty::View(element, _) => Some(Ty::View(element, mutable)),
             Ty::ByteStr if !mutable => Some(Ty::View(Arc::new(Ty::U8), false)),
+            ref owner if let Some(class) = storage::list_storage(owner) => {
+                match &class.get().fields[0].1 {
+                    Ty::List(element) => Some(Ty::View(element.clone(), mutable)),
+                    _ => None,
+                }
+            }
             ref owner if byte_buffers::byte_buffer(owner).is_some() => {
                 Some(Ty::View(Arc::new(Ty::U8), mutable))
             }
@@ -148,6 +154,9 @@ impl Lower<'_> {
                 return Err(base.at.error(shared::MUTATION));
             }
             return self.slice_view(&shared::content(base), bounds, mutable, ops);
+        }
+        if let Some(list) = self.storage_list(base) {
+            return self.slice_view(&list, bounds, mutable, ops);
         }
         let bytes = owner.as_ref().and_then(byte_buffers::byte_buffer);
         let text = matches!(&owner, Some(Ty::Str)) || owner == Some(text_view());
@@ -356,10 +365,10 @@ impl Lower<'_> {
         }
     }
 
-    /// The named `Bytes` buffer that a loop over `&buffer`, `&mut buffer`, or
-    /// a `&Bytes` binding borrows, and whether the borrow is exclusive. A
-    /// temporary buffer is not a place, so it has no view.
-    pub(super) fn borrowed_byte_buffer<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, bool)> {
+    /// The named `@storage` value (`Bytes`, `FixedList`) that a loop over
+    /// `&owner`, `&mut owner`, or a reference binding borrows, and whether
+    /// the borrow is exclusive. A temporary is not a place, so it has no view.
+    pub(super) fn borrowed_storage<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, bool)> {
         let (base, mutable) = match &ungroup(e).kind {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => (&**inner, op == "&mut"),
             Expression::Name(n) => match self.names.get(n)?.ty {
@@ -369,7 +378,7 @@ impl Lower<'_> {
             _ => return None,
         };
         let owner = self.place_type(base).map(classes::unbox)?;
-        byte_buffers::byte_buffer(&owner).map(|_| (base, mutable))
+        storage::storage_class(&owner).map(|_| (base, mutable))
     }
 
     /// Lowers a view operand `e` that [`Self::is_view`] accepts. A written
@@ -427,7 +436,7 @@ impl Lower<'_> {
         }
         let viewable = |ty: &Ty| {
             matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
-                || byte_buffers::byte_buffer(ty).is_some()
+                || storage::storage_class(ty).is_some()
         };
         let converts = match self.place_type(&base).map(classes::unbox) {
             Some(Ty::Shared(content)) => viewable(&classes::unbox(Ty::clone(&content))),
@@ -511,7 +520,7 @@ impl Lower<'_> {
             Ty::Ref(owner, _) => {
                 let owner = classes::unbox(Ty::clone(owner));
                 matches!(owner, Ty::List(_) | Ty::ByteStr)
-                    || byte_buffers::byte_buffer(&owner).is_some()
+                    || storage::storage_class(&owner).is_some()
             }
             _ => false,
         };
@@ -524,7 +533,7 @@ impl Lower<'_> {
             (coerce_str && bounds.is_none() && self.aliases.coerced_field(&ty, &Ty::Str).is_some())
                 || view_loan.is_some()
                 || matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
-                || byte_buffers::byte_buffer(&ty).is_some();
+                || storage::storage_class(&ty).is_some();
         if !viewable {
             return Err(owner.at.error(format!(
                 "this parameter takes a slice view of a list, Bytes, bytes, or str value, got {ty}"
@@ -600,8 +609,8 @@ impl Lower<'_> {
             Ty::Shared(content) => classes::unbox(Ty::clone(&content)),
             owner => owner,
         };
-        let viewable = matches!(owner, Ty::List(_) | Ty::ByteStr)
-            || byte_buffers::byte_buffer(&owner).is_some();
+        let viewable =
+            matches!(owner, Ty::List(_) | Ty::ByteStr) || storage::storage_class(&owner).is_some();
         viewable.then(lend).flatten()
     }
 
@@ -628,8 +637,8 @@ impl Lower<'_> {
         };
         let owner_ref = owner.clone();
         let owner = classes::unbox(Ty::clone(&owner));
-        let viewable = matches!(owner, Ty::List(_) | Ty::ByteStr)
-            || byte_buffers::byte_buffer(&owner).is_some();
+        let viewable =
+            matches!(owner, Ty::List(_) | Ty::ByteStr) || storage::storage_class(&owner).is_some();
         if !viewable {
             return Ok(None);
         }

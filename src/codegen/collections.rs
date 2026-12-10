@@ -1434,6 +1434,7 @@ impl Lowerer<'_, '_> {
                 | CollectionOp::TryInsert(_)
                 | CollectionOp::SetTryInsert(_)
                 | CollectionOp::ListTryInsert(_)
+                | CollectionOp::ListPushWithin(_)
                 | CollectionOp::DictGetOrInsert(_)
                 | CollectionOp::DictGetOrInsertBytes(_)
         );

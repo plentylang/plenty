@@ -295,12 +295,14 @@ impl SliceBounds {
     }
 }
 
-/// Only the outer field access synthesized for an opted-in newtype has
-/// declaration-authorized visibility. Its base keeps its own access sites.
+/// Only the outer field access synthesized for an opted-in newtype, or for
+/// the elements of a `@storage` class, has declaration-authorized visibility.
+/// Its base keeps its own access sites.
 #[derive(Clone, Copy)]
 pub(super) enum MemberSite {
     Ordinary(Pos),
     NewtypeArgument,
+    Storage,
 }
 
 /// A token position within an expression, such as a member name or a closing

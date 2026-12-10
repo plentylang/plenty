@@ -845,7 +845,8 @@ impl Items<'_, '_> {
                 annotations::Annotation::Coerce
                 | annotations::Annotation::Newtype
                 | annotations::Annotation::NoEquality
-                | annotations::Annotation::ZeroTest => token.is("class"),
+                | annotations::Annotation::ZeroTest
+                | annotations::Annotation::Storage => token.is("class"),
             });
             if !applies {
                 let hint = if *annotation == annotations::Annotation::ThreadSafe
@@ -1010,6 +1011,15 @@ impl Items<'_, '_> {
                     return Err(at.error("`@zero_test` requires a non-generic `@copy` class"));
                 }
                 c.zero_test = Some(at.clone());
+            }
+            if let Some((at, _)) = annotations
+                .iter()
+                .find(|(_, a)| *a == annotations::Annotation::Storage)
+            {
+                if !self.parser.standard {
+                    return Err(at.error("`@storage` is reserved for the standard library"));
+                }
+                c.storage = Some(at.clone());
             }
             if let Some(f) = c
                 .methods
@@ -3854,7 +3864,7 @@ impl MemberSite {
     ) -> Result<()> {
         match self {
             Self::Ordinary(_) => check_member(access, class, name, at),
-            Self::NewtypeArgument => Ok(()),
+            Self::NewtypeArgument | Self::Storage => Ok(()),
         }
     }
 }

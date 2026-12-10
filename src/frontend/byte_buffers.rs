@@ -11,17 +11,11 @@ use crate::record::{ClassOp, ClassType};
 
 pub(crate) const BYTES_CLASS: &str = "std.bytes.Bytes";
 
-/// The `Bytes` class when `ty` is a byte buffer value.
+/// The `Bytes` class when `ty` is a byte buffer value: a `@storage` class
+/// whose storage is `ByteStorage`. See `storage.rs`.
 pub(super) fn byte_buffer(ty: &Ty) -> Option<Nominal<ClassType>> {
-    match ty {
-        Ty::Class(class)
-            if &*class.name == BYTES_CLASS
-                && class.get().fields.first().map(|f| &f.1) == Some(&Ty::ByteStorage) =>
-        {
-            Some(class.clone())
-        }
-        _ => None,
-    }
+    super::storage::storage_class(ty)
+        .filter(|class| class.get().fields.first().map(|f| &f.1) == Some(&Ty::ByteStorage))
 }
 
 /// Ops reading a byte buffer's storage from the `Bytes` value in `slot`.

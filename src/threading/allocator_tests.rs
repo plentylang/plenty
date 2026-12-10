@@ -65,6 +65,7 @@ fn owner(field: Ty, destructor: bool) -> Ty {
         fallible_init: false,
         copy: false,
         forwards_operators: false,
+        storage: false,
         redacted: false,
         no_equality: false,
         quantity: None,

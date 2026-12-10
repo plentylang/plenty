@@ -564,15 +564,19 @@ fn safe_caller_body(
         for (index, op) in ops.iter().enumerate() {
             eligible &= match op {
                 // A discarded byte primitive result, such as `Bytes.set`'s
-                // unit; the stack value's type is otherwise unknown here.
-                Op::Drop => matches!(
-                    ops[..index].iter().rev().find(|op| !matches!(
-                        op,
-                        Op::Site(_) | Op::UseLoan(_) | Op::EndLoan(_)
-                    )),
-                    Some(Op::Collection(C::Bytes(primitive)))
-                        if !primitive.signature().1.release_runs_code(providers)
-                ),
+                // unit, or `FixedList.append`'s push; the stack value's type
+                // is otherwise unknown here.
+                Op::Drop => match ops[..index]
+                    .iter()
+                    .rev()
+                    .find(|op| !matches!(op, Op::Site(_) | Op::UseLoan(_) | Op::EndLoan(_)))
+                {
+                    Some(Op::Collection(C::Bytes(primitive))) => {
+                        !primitive.signature().1.release_runs_code(providers)
+                    }
+                    Some(Op::Collection(C::ListPushWithin(_))) => true,
+                    _ => false,
+                },
                 Op::Call(callee) | Op::TailCall(callee) => callees(callee),
                 Op::Collection(C::Bytes(primitive)) if providers.bytes && primitive.may_grow() => {
                     false
@@ -619,7 +623,11 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
                 .chain(std::iter::once(&output))
                 .all(|ty| !ty.release_runs_code(providers))
         }),
-        Op::Collection(C::ViewNew(..) | C::ViewLen(_)) => true,
+        // Never grows, so no allocator code runs; a full list traps at its
+        // own site. Reading a list's length runs nothing.
+        Op::Collection(
+            C::ViewNew(..) | C::ViewLen(_) | C::ListPushWithin(_) | C::ListLenRef(_),
+        ) => true,
         Op::Site(_)
         | Op::CallerSite(_)
         | Op::Loan(_)

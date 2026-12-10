@@ -1,8 +1,11 @@
 # Fixed-capacity collections
 
-**Status: Builtin protocol conformance and view parameters (steps 1 and 2 of
-the [implementation sequence](#implementation-sequence)) are delivered; the
-collections are not implemented.** This page is the design record for collections
+**Status: Builtin protocol conformance, view parameters and
+[`FixedList[T]`](../design/stdlib/alloc.md#fixed-capacity-lists) (steps 1, 2
+and the first part of step 3 of the
+[implementation sequence](#implementation-sequence)) are delivered;
+`FixedSet`, `FixedDict`, `FixedBytes` and the static collections are not
+implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -397,10 +400,27 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    argument compiles to the same transfer code as
    before. About 100 other public std functions still take `&list[T]` where a
    `&[T]` view would serve; retyping them is a later sweep.
-3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and
-   `FixedBytes`. Write them in Plenty over selected storage where possible.
-   Reference pages, a lesson in the collections chapter, and a cheat sheet
-   entry.
+3. **`FixedList[T]` and `CapacityError[T]` (delivered)**, then `FixedSet`,
+   `FixedDict` and `FixedBytes`. `FixedList` is a std class in Plenty
+   wrapping a `list[T]` and its exact capacity; see the
+   [reference](../design/stdlib/alloc.md#fixed-capacity-lists) and the
+   [lesson](../tutorial/04-collections/fixed-lists.md). Two std-only
+   mechanisms support it and should serve the other fixed types:
+   - **`@storage`** marks a class whose first field is its storage. The
+     compiler views, indexes, iterates and prints the class as that field,
+     and copies it through the class's `_copy` method; `Bytes` uses the same
+     marker. It replaces a list of names of std classes with this behavior,
+     and it is std-only because it lets field access bypass privacy.
+   - **Type functions**: a receiver-less std method called on the class, as
+     in `FixedList[T].with_capacity(n)`.
+   `FixedList.append` stores through a std-only list primitive that never
+   grows. Within capacity it runs 210 instructions per append against 502 for
+   `list.append` (10⁸ appends into a reserved list, `--release`, x86-64): the
+   primitive skips the generic insertion path that `list.append` takes even
+   when room exists. `insert` and `extend` use the ordinary list operations
+   within reserved room. Limits: a `FixedList` nested in another value cannot
+   be copied with `copy`, `copy(xs)?` uses the system allocator, and
+   `pop(index = -1)` does not satisfy a protocol requirement `pop(self)`.
 4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
    `StaticDict` and `StaticBytes`, reusing the fixed collections'
    implementations over the inline store.

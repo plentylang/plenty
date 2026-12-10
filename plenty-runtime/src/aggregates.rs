@@ -84,8 +84,9 @@ pub(crate) struct Type {
     /// nothing from the value. See
     /// book/src/design/language/03-types/classes.md#redacted-types.
     pub(crate) redacted: bool,
-    /// A wrapper that renders as its field alone: `std.bytes.Bytes` prints
-    /// as a byte literal. See book/src/design/stdlib/bytes.md#printing.
+    /// A `@storage` class that renders as its first field alone:
+    /// `std.bytes.Bytes` prints as a byte literal and `std.alloc.FixedList`
+    /// as a list. See book/src/design/stdlib/bytes.md#printing.
     pub(crate) transparent: bool,
     /// A standard Decimal record, whose key identity ignores trailing zeros.
     pub(crate) decimal_key: bool,
@@ -3085,6 +3086,15 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
                 out.push(b']');
             }
             b'C' => {
+                // A transparent record prints as its first field, the
+                // storage of a `@storage` class such as `FixedList`.
+                if ty.transparent
+                    && let Some(record) = ty.record(value)
+                    && let Some((slot, field)) = record.slots().next()
+                {
+                    render(slot.read(), field, out);
+                    return;
+                }
                 out.extend_from_slice(ty.name.as_bytes());
                 match ty.record(value) {
                     Some(record) => render_fields(record, Some(ty.variants), out),
@@ -3561,7 +3571,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
-    689 690 691
+    689 690 691 692
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -4806,6 +4816,18 @@ pub(crate) unsafe fn collection_at(
             SET_INSERT => {
                 let c = &mut *(a as *mut Collection);
                 fallible(c.try_adopt(b, 0).map(u128::from))
+            }
+            LIST_PUSH_WITHIN => {
+                // `FixedList` checks its capacity first; growing here would
+                // break its promise of no allocation after construction.
+                let c = &mut *(a as *mut Collection);
+                if c.entries.len() >= c.entries.capacity() {
+                    crate::fail("FixedList: append beyond its reserved storage");
+                }
+                // A list has no hash table or bit rows, and the row is
+                // reserved, so this skips `try_adopt`'s reservation path.
+                c.entries.push(Entry { key: b, value: 0 });
+                0
             }
             28 | 29 => {
                 let c = &mut *(a as *mut Collection);

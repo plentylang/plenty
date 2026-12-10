@@ -1612,6 +1612,9 @@ impl Lower<'_> {
             Expression::Unary(op, base) if op == "*" => {
                 self.access_indices(base, slots, ops, mutating)
             }
+            Expression::Index(..) if let Some(element) = self.storage_element(e) => {
+                self.access_indices(&element, slots, ops, mutating)
+            }
             Expression::Index(base, index) => {
                 if mutating && matches!(self.place_type(base), Some(Ty::Shared(_))) {
                     return Err(e.at.error(shared::MUTATION));
@@ -1675,6 +1678,9 @@ impl Lower<'_> {
         }
         if let Expression::Slice(base, bounds) = &ungroup(e).kind {
             return self.slice_view(base, bounds, mutable, ops);
+        }
+        if let Some(element) = self.storage_element(e) {
+            return self.borrow_with_indices(&element, mutable, indices, ops);
         }
         if let Expression::Index(base, index) = &ungroup(e).kind {
             if matches!(self.place_type(base), Some(Ty::Shared(_))) {
@@ -2310,6 +2316,9 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Some(element) = self.storage_element(e) {
+            return self.observe_index(&element, expected, ops);
+        }
         let Expression::Index(base, index) = &e.kind else {
             unreachable!("observe_index observes index expressions")
         };
@@ -2419,6 +2428,13 @@ impl Lower<'_> {
             ops.push(Op::Drop);
             return Ok(None);
         }
+        if let Some(class) = self
+            .place_type(arg)
+            .or_else(|| self.expression_type_hint(arg))
+            .and_then(|ty| storage::list_storage(&ty))
+        {
+            return self.copy_storage(arg, &class, at, ops);
+        }
         let (ty, loans) = self.observe(arg, ops)?;
         Self::check_explicit_copy(&ty, at)?;
         ops.push(Op::Collection(CollectionOp::TryCopy(ty.clone())));
@@ -2446,6 +2462,11 @@ impl Lower<'_> {
             ));
         }
         if !facts.copyable {
+            if storage::holds_list_storage(ty, 0) {
+                return Err(at.error(
+                    "a FixedList is copied only on its own, as `copy(xs)?`, which keeps its capacity; copy the enclosing value's parts explicitly",
+                ));
+            }
             return Err(at.error("this resource cannot be copied"));
         }
         if ty.layout_depth() >= 64 {

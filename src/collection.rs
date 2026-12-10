@@ -310,6 +310,10 @@ pub enum CollectionOp {
     /// Exclusive list, index, owned element -> Result[(), AllocError]. An
     /// index outside `-len..=len` traps (issue #798).
     ListTryInsert(Ty),
+    /// std-only: exclusive list, owned element -> (). Stores into a reserved
+    /// row without growth, so it never allocates or runs allocator code; a
+    /// full list traps. `FixedList.append` uses it.
+    ListPushWithin(Ty),
     SetTryInsert(Ty),
     TryExtend(Ty),     // exclusive list + consumed list -> Result[(), AllocError]
     DictTryUpdate(Ty), // exclusive dictionary + consumed dictionary
@@ -1048,6 +1052,10 @@ impl CollectionOp {
                 }
                 (args, crate::sum::allocation_result())
             }
+            ListPushWithin(t) => (
+                vec![t.clone(), t.element().expect("list element")],
+                Ty::Unit,
+            ),
             SetTryInsert(t) => (
                 vec![t.clone(), t.element().expect("set member")],
                 crate::sum::result(Ty::Bool, crate::sum::alloc_error()),
@@ -1319,6 +1327,7 @@ impl CollectionOp {
                 | Self::SetTryInsert(_)
                 | Self::TryInsert(_)
                 | Self::ListTryInsert(_)
+                | Self::ListPushWithin(_)
                 | Self::TryExtend(_)
                 | Self::DictTryUpdate(_)
                 | Self::SetTryUpdate(_)
@@ -1412,6 +1421,7 @@ impl CollectionOp {
                 | Self::ElementRef(..)
                 | Self::ListSwap(_)
                 | Self::ListTryInsert(_)
+                | Self::ListPushWithin(_)
                 | Self::ListUnpack(_)
                 | Self::Range(_)
                 | Self::TextIndex
@@ -1547,6 +1557,7 @@ impl CollectionOp {
             Self::Clear(_) => 58,
             Self::Len(_) => 5,
             Self::ListCapacity(_) => opcode::LIST_CAPACITY,
+            Self::ListPushWithin(_) => opcode::LIST_PUSH_WITHIN,
             Self::ListLenRef(_)
             | Self::ListScalarGetRef(_)
             | Self::ListScalarGetView(_)

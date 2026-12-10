@@ -82,6 +82,7 @@ mod shared;
 mod slices;
 mod sorting;
 mod sqlite_rows;
+mod storage;
 mod sum_methods;
 mod tail_calls;
 mod target;

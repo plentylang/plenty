@@ -70,6 +70,94 @@ pub class ByteBlock:
 pub enum BoxError[T]:
     Allocation(T, AllocError)
 
+# Rejection by a fixed-capacity container. `Full` gives back the value that did
+# not fit, so an affine value is never dropped by a failed insertion.
+pub enum CapacityError[T]:
+    Full(T)
+
+# A list whose capacity is chosen once. Insertion beyond it is an `Err` that
+# returns the value, never a reallocation. `_capacity` is kept separately
+# because list storage rounds reservations up.
+@storage
+pub class FixedList[T]:
+    _items: list[T]
+    _capacity: i64
+
+    pub def with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]:
+        Ok(FixedList[T](list[T].with_capacity(capacity)?, capacity))
+
+    pub def len(self) -> i64:
+        len(self._items)
+
+    pub def is_empty(self) -> bool:
+        len(self._items) == 0
+
+    pub def capacity(self) -> i64:
+        self._capacity
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds the capacity, so this cannot overflow.
+        unchecked:
+            self._capacity - len(self._items)
+
+    pub def is_full(self) -> bool:
+        len(self._items) >= self._capacity
+
+    pub def append(self: &mut FixedList[T], value: T) -> Result[(), CapacityError[T]]:
+        if len(self._items) >= self._capacity:
+            return Err(CapacityError[T].Full(value))
+        self._items.__push_within(value)
+        Ok(())
+
+    pub def insert(self: &mut FixedList[T], index: i64, value: T) -> Result[(), CapacityError[T]]:
+        if len(self._items) >= self._capacity:
+            return Err(CapacityError[T].Full(value))
+        _within(self._items.insert(index, value))
+        Ok(())
+
+    pub def extend(self: &mut FixedList[T], other: list[T]) -> Result[(), CapacityError[list[T]]]:
+        if len(other) > self.remaining():
+            return Err(CapacityError[list[T]].Full(other))
+        _within(self._items.extend(other))
+        Ok(())
+
+    pub def reserve(self, additional: i64) -> Result[(), CapacityError[()]]:
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def pop(self: &mut FixedList[T], index: i64 = -1) -> Option[T]:
+        self._items.pop(index)
+
+    pub def get(self, index: i64) -> Option[T]:
+        self._items.get(index)
+
+    pub def clear(self: &mut FixedList[T]) -> ():
+        self._items.clear()
+
+    pub def swap(self: &mut FixedList[T], i: i64, j: i64) -> ():
+        self._items.swap(i, j)
+
+    pub def reverse(self: &mut FixedList[T]) -> ():
+        self._items.reverse()
+
+    # `copy(xs)` calls this: a structural copy would size the new storage to
+    # the length, so a later `append` within capacity would allocate.
+    def _copy(self) -> Result[FixedList[T], AllocError]:
+        mut out = FixedList[T].with_capacity(self._capacity)?
+        for x in &self._items:
+            out._items.__push_within(copy(*x)?)
+        Ok(out)
+
+# Growth within reserved capacity performs no allocation, so the list
+# operation cannot fail.
+def _within(result: Result[(), AllocError]) -> ():
+    match result:
+        case Ok(_):
+            pass
+        case Err(_):
+            __trap("FixedList: storage grew beyond its reserved capacity")
+
 @copy
 pub enum Unset:
     Unset
@@ -356,6 +444,9 @@ pub class Allocator:
         for handle in source:
             output.append(handle.share())?
         Ok(output)
+
+    pub def fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]:
+        Ok(FixedList[T](__allocator_list[T](self._handle, capacity)?, capacity))
 
     pub def empty_list[T](self) -> Result[list[T], AllocError]:
         __allocator_list[T](self._handle, 0)

@@ -41,6 +41,7 @@
         - [Borrow instead of transferring ownership](tutorial/04-collections/borrowing.md)
         - [Borrowing collection elements](tutorial/04-collections/element-borrows.md)
         - [Handle allocation failures](tutorial/04-collections/allocation.md)
+        - [Limit how many values a list holds](tutorial/04-collections/fixed-lists.md)
         - [Associate keys with values](tutorial/04-collections/dictionaries.md)
         - [Look up a value that may be absent](tutorial/04-collections/lookup.md)
         - [Keep distinct values in a set](tutorial/04-collections/sets.md)

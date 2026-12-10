@@ -4,6 +4,10 @@ use crate::collection::Query;
 use crate::collection_opcodes as opcode;
 use crate::interval::Interval;
 
+/// std's list append into a reserved row, for `FixedList`; see
+/// [`CollectionOp::ListPushWithin`].
+pub(super) const PUSH_WITHIN: &str = "__push_within";
+
 const KEY_VIEW_COLLECTION: &str = "collection constructors do not accept borrowed KeyView values; use view.to_set() for duplicable keys, dictionary.keys_snapshot(), or consume the dictionary with into_keys()";
 
 /// Per-loop row metadata (length, row-0 address) for scalar lists already in
@@ -2711,10 +2715,9 @@ impl Lower<'_> {
         let counted = range_args
             .zip(range_element.clone())
             .filter(|(_, element)| std::ptr::eq(range_expr, iterable) && element.is_int());
-        let (ty, mut loans) = if let Some((buffer, exclusive)) = self.borrowed_byte_buffer(iterable)
-        {
-            // Issue #594: a borrowed Bytes buffer loops over a view of all of
-            // it, as `for b in &buffer[:]` does, so each `&u8` or `&mut u8`
+        let (ty, mut loans) = if let Some((buffer, exclusive)) = self.borrowed_storage(iterable) {
+            // Issue #594: a borrowed `@storage` value loops over a view of all
+            // of it, as `for b in &buffer[:]` does, so each `&u8` or `&mut u8`
             // points into the buffer rather than at an iteration-local copy.
             let whole = SliceBounds {
                 start: None,
@@ -4136,6 +4139,9 @@ impl Lower<'_> {
                 "clist rows are not contiguous objects; use items[i].field or items.copy_row(i)",
             ));
         }
+        if let Some(element) = self.storage_element(e) {
+            return self.index(&element, ops);
+        }
         let Expression::Index(base, index) = &e.kind else {
             unreachable!()
         };
@@ -4288,6 +4294,9 @@ impl Lower<'_> {
     ) -> Result<()> {
         if self.dict_index_target(target) {
             return Err(target.at.error(references::DICT_INDEX_ASSIGNMENT));
+        }
+        if let Some(element) = self.storage_element(target) {
+            return self.set_index(&element, value, ops);
         }
         if let Expression::Index(base, index) = &ungroup(target).kind
             && let Some(class) = self.byte_place(base)
@@ -4830,6 +4839,20 @@ impl Lower<'_> {
                 return Ok(Some(Some(output)));
             }
             if let Ty::Class(class) = &ty {
+                let symbol = crate::record::method(&class.name, name);
+                if name != "new" {
+                    self.sync_data()?;
+                }
+                if name != "new"
+                    && !name.starts_with("__")
+                    && self
+                        .sigs
+                        .get(&symbol)
+                        .is_some_and(|s| s.inputs.first().is_none_or(|(n, _)| n != "self"))
+                {
+                    modules::check_member(self.access, &class.name, name, &base.at)?;
+                    return self.call_named(&symbol, args, &base.at, ops).map(Some);
+                }
                 if name != "new" {
                     return Err(base
                         .at
@@ -4979,7 +5002,7 @@ impl Lower<'_> {
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
         }
-        if matches!(name, "reserve" | "append" | "add" | "insert") {
+        if matches!(name, "reserve" | "append" | "add" | "insert" | PUSH_WITHIN) {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
                 if matches!(observed.0, Ty::Ref(_, true)) {
@@ -6187,9 +6210,22 @@ impl Lower<'_> {
             base.at
                 .error("mutation requires a named binding or class field")
         })?;
+        if name == PUSH_WITHIN
+            && !base
+                .at
+                .source()
+                .as_ref()
+                .is_some_and(|source| self.generics.source_facts(source).1)
+        {
+            return Err(base.at.error(format!(
+                "`{PUSH_WITHIN}` is reserved for the standard library"
+            )));
+        }
         let inputs = match (&ty, name) {
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _), "reserve") => vec![Ty::I64],
-            (Ty::List(t), "append") | (Ty::Set(t), "add" | "insert") => vec![(**t).clone()],
+            (Ty::List(t), "append" | PUSH_WITHIN) | (Ty::Set(t), "add" | "insert") => {
+                vec![(**t).clone()]
+            }
             (Ty::List(_), "extend") => vec![ty.clone()],
             (Ty::Dict(..) | Ty::Set(_), "update") => vec![ty.clone()],
             (Ty::Dict(k, v), "insert") => vec![(**k).clone(), (**v).clone()],
@@ -6234,6 +6270,8 @@ impl Lower<'_> {
             }
         } else if name == "insert" && matches!(ty, Ty::Set(_)) {
             CollectionOp::SetTryInsert(ty)
+        } else if name == PUSH_WITHIN {
+            CollectionOp::ListPushWithin(ty)
         } else {
             CollectionOp::TryInsert(ty)
         };

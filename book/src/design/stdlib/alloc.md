@@ -15,6 +15,7 @@ storage. Choose a different allocator only for the storage you want to control.
 | Task | Where to choose |
 | --- | --- |
 | Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
+| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists): `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; an `append` beyond `n` returns the value in `CapacityError.Full` instead of growing. |
 | Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
 | Return a separate value | Consult the operation that creates it. For example, [Base64 encoding](encoding.md) returns ordinary bytes even if its input is selected. Copying those bytes into a selected buffer does not avoid the intermediate. |
 | Choose temporary storage | A stable sort can use [selected merge workspace](#select-stable-sort-workspace) without changing the list's storage or the key function's allocations. For [collected formatting](fmt.md#select-storage-for-collected-text), choose collector buffers at construction, field temporaries at `format_in`, and the returned string at `finish_in`. Select just the roles you need. |
@@ -54,6 +55,30 @@ def main() -> Result[(), AllocError | IoError]:
 ```
 ```output
 [7, 8]
+```
+
+### A queue with a hard limit
+
+```plenty
+from std.alloc import FixedList, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut queue = FixedList[str].with_capacity(2)?
+    for name in ["a", "b", "c"]?:
+        match queue.append(name):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(rejected)):
+                print(f"busy: {rejected}"?)?
+    print(queue, queue.remaining())?
+    queue.clear()
+    print(queue.is_empty(), queue.capacity())?
+    Ok(())
+```
+```output
+busy: c
+["a", "b"] 0
+True 2
 ```
 
 ### Safe byte blocks
@@ -103,6 +128,77 @@ for invalid configuration rather than requiring a prevalidated integer domain.
 | `Allocator.share(self) -> Allocator` | Borrows the handle and returns another owning handle without allocation. Custom handles atomically retain their state; the system root has no reference count to increment. |
 | `Allocator.empty_list[T](self) -> Result[list[T], AllocError]` | Borrows the allocator and creates an empty builtin list with zero row capacity. Object and bookkeeping storage still allocate. |
 | `Allocator.list_with_capacity[T](self, capacity: i64) -> Result[list[T], AllocError]` | Borrows the allocator and creates an empty builtin list with at least the requested element capacity. Zero is valid; negative or unrepresentable capacity returns `CapacityOverflow`. |
+
+### Fixed-capacity lists
+
+`FixedList[T]` is a list whose capacity is chosen at construction and never
+changes. Use it where exceeding a limit is an expected outcome the caller
+handles, such as rejecting work when a queue is full. Construction is the only
+operation that allocates; elements may still allocate while they are built.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list with storage for exactly `capacity` elements from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
+| `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
+| `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
+| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T]]` | As `list.insert` within capacity; returns `value` when full. |
+| `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
+| `reserve(self, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit; never allocates. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
+| `pop(self: &mut, index: i64 = -1) -> Option[T]`, `get(self, index: i64) -> Option[T]` | As for `list`. |
+| `clear()`, `swap(i, j)`, `reverse()` | As for `list`; never allocate or release storage. There is no `truncate`. |
+| `copy(xs)?` | A new `FixedList` of the same capacity from the system allocator, with copied elements. |
+
+`CapacityError[T]` has one variant, `Full(T)`, which owns the rejected value,
+following the
+[convention for returning moved inputs](conventions.md#returning-moved-inputs).
+A rejected affine value is returned, not dropped, so its destructor runs once,
+when the caller drops it.
+
+A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
+`&mut [T]` [slice views](../language/04-expressions/slices.md#slice-views),
+and `&xs[a:b]` a narrower one. So `len(xs)`, `xs[i]`, `xs[i] = v`,
+`for x in &xs`, `for x in &mut xs`, `rng.shuffle(&mut xs)` and any function
+taking a view work as they do for a list. `print(xs)` shows the elements as a
+list, `[1, 2]`.
+
+A generic function can grow a `list[T]` or a `FixedList[T]` through one
+[protocol](../language/07-generics/protocols.md#builtin-collections) whose
+associated `Error` type is `AllocError` for a list and `CapacityError[T]` for a
+`FixedList`:
+
+```plenty
+from std.alloc import FixedList
+
+protocol Buffer:
+    type Item
+    type Error
+
+    def append(self: &mut Buffer, value: Item) -> Result[(), Error]:
+        pass
+
+def push_two[B: Buffer](out: &mut B, a: B.Item, b: B.Item) -> Result[(), B.Error]:
+    out.append(a)?
+    out.append(b)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut grows: list[i64] = []?
+    push_two(&mut grows, 1, 2)?
+    mut fixed = FixedList[i64].with_capacity(3)?
+    print(push_two(&mut fixed, 1, 2).is_ok(), push_two(&mut fixed, 3, 4).is_ok())?
+    print(grows, fixed)?
+    Ok(())
+```
+```output
+True False
+[1, 2] [1, 2, 3]
+```
+
+A failed `append` leaves earlier successful ones in place, as `[1, 2, 3]`
+shows. `FixedList.pop` takes an optional index, so a protocol requirement
+`pop(self) -> Option[Item]` does not match it; protocol conformance requires
+the same parameters.
 
 ### Consume dictionary values
 
@@ -682,6 +778,14 @@ example, ordinary `copy(value)`, `view.to_set()`, bracket slices,
 sorting scratch space and allocations made while producing elements or boxed
 content are not redirected. `out.copy(&value)` selects only the copy itself;
 it does not select storage for an expression that constructs `value`.
+
+`FixedList` copies are limited. `copy(xs)?` keeps the capacity but takes its
+storage from the system allocator, even for a list built with
+`out.fixed_list`. A value holding a `FixedList`, such as a `list[FixedList[T]]`
+or a class with a `FixedList` field, cannot be copied with `copy`: a
+structural copy would size the new storage to the length. Copy its parts
+explicitly. `FixedSet`, `FixedDict` and `FixedBytes` are not implemented yet;
+see the [fixed-capacity collections proposal](../../proposals/fixed-capacity.md).
 
 `ByteBlock` is allocator backing, not a replacement for the general-purpose
 [`Bytes`](bytes.md) transport buffer. There is no general typed-storage consumer,

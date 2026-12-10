@@ -256,7 +256,10 @@ impl Ty {
                         facts.affine |= !t.copy;
                         facts.no_equality |= t.no_equality;
                         facts.destructor |= t.destructor.is_some();
-                        facts.copyable &= t.destructor.is_none();
+                        // A list-backed `@storage` class copies only through
+                        // its own method, which keeps the reserved capacity.
+                        facts.copyable &= t.destructor.is_none()
+                            && !(t.storage && matches!(t.fields.first(), Some((_, Self::List(_)))));
                         t.fields.iter().map(|(_, t)| t.clone()).collect()
                     }
                     _ => {
@@ -434,6 +437,7 @@ mod tests {
             fallible_init: false,
             copy: false,
             forwards_operators: false,
+            storage: false,
             redacted: false,
             no_equality: false,
             quantity: None,
