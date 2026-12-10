@@ -6,7 +6,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
-#include <signal.h>
+#include <sys/epoll.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -64,12 +64,12 @@ void control_finish_boundary(void) {
     boundary = OFF;
 }
 
-extern int __real_ppoll(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *);
-int __wrap_ppoll(struct pollfd *fds, nfds_t count, const struct timespec *timeout, const sigset_t *mask) {
-    int result = __real_ppoll(fds, count, timeout, mask);
+extern int __real_epoll_wait(int, struct epoll_event *, int, int);
+int __wrap_epoll_wait(int fd, struct epoll_event *events, int count, int timeout) {
+    int result = __real_epoll_wait(fd, events, count, timeout);
     if (boundary == BEFORE_ARM) {
         // next_ticket's immediate selector probe has found no events.
-        assert(count == 2 && timeout && timeout->tv_sec == 0 && timeout->tv_nsec == 0 && result == 0);
+        assert(timeout == 0 && result == 0);
         publish_at_gate(MUST_NOT_SLEEP);
     }
     return result;

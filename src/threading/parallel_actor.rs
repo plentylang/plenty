@@ -440,7 +440,7 @@ def main() -> ():
         run_worker_fixture(
             "stage_control",
             &[
-                "-Wl,--wrap=ppoll,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd",
+                "-Wl,--wrap=epoll_wait,--wrap=poll,--wrap=pthread_create,--wrap=plenty_actor_heap,--wrap=plenty_actor_admit_with_selector,--wrap=eventfd",
             ],
             concat!(
                 "1 1\n8192 18446744073709551615 0 0\n1 1\n16384 18446744073709551615 0 0\n",
