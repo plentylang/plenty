@@ -758,29 +758,37 @@ pub class TcpStream:
             case Err(error):
                 Err(streamed(classify(error)))
 
-    # Waits for input, then makes one read. Zero is the end of the peer's
-    # output.
+    # Reads available input, waiting only when needed. Zero from a nonempty
+    # range is the end of the peer's output.
     pub def read_before(self: &mut TcpStream, buffer: &mut Bytes, start: i64, stop: i64, deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, NetError]:
         if not (0 <= start and start <= stop and stop <= buffer.len()):
             __trap("read: start/stop outside buffer")
-        while True:
+        if cancel.is_cancelled():
+            return Err(NetError.Cancelled)
+        if start == stop:
             ready_for(&self._stream.file, Interest.Read, deadline, cancel)?
+        while True:
             match __net_read_now(buffer, start, stop, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
                     retry_transfer(classify(error), deadline, cancel)?
+                    ready_for(&self._stream.file, Interest.Read, deadline, cancel)?
 
-    # Waits for space, then offers the whole range in one nonblocking write.
-    # The returned count can be smaller than stop - start.
+    # Offers the whole view, waiting for space only when needed. The
+    # returned count can be smaller than the offered length.
     pub def write_before(self: &mut TcpStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, NetError]:
-        while True:
+        if cancel.is_cancelled():
+            return Err(NetError.Cancelled)
+        if len(source) == 0:
             ready_for(&self._stream.file, Interest.Write, deadline, cancel)?
+        while True:
             match __net_write_now(source, self._stream.file):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
                     retry_transfer(classify(error), deadline, cancel)?
+                    ready_for(&self._stream.file, Interest.Write, deadline, cancel)?
 
     # Writes all of source[start:stop]. On failure, an unknown prefix has
     # been sent.

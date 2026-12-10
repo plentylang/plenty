@@ -208,6 +208,31 @@ def main() -> Result[(), std.bytes.BytesError | NetError | RangeError | AllocErr
 }
 
 #[test]
+fn ready_tcp_transfers_respect_precancellation_and_expired_deadlines() {
+    runs(
+        r#"
+def main() -> Result[(), std.bytes.BytesError | NetError | RangeError | AllocError | IoError]:
+    fresh = CancellationToken()?
+    cancelled = CancellationToken()?
+    cancelled.cancel()
+    listener = listen(&loopback_v4(0u16), 1)?
+    deadline = within(5000u32)?
+    mut client = connect(&listener.local_address()?, &deadline, &fresh)?
+    mut server = listener.accept(&deadline, &fresh)?
+    expired = within(0u32)?
+    mut byte = zeroed(1)?
+    print(outcome(client.write_before(b"x", &expired, &cancelled))?)?
+    print(outcome(server.read_before(&mut byte, 0, 0, &expired, &fresh))?)?
+    print(client.write_before(b"y", &expired, &fresh)?)?
+    print(outcome(server.read_before(&mut byte, 0, 1, &deadline, &cancelled))?)?
+    print(server.read_before(&mut byte, 0, 1, &deadline, &fresh)?, byte[0])?
+    Ok(())
+"#,
+        "std.net.NetError.Cancelled\nstd.net.NetError.TimedOut\n1\nstd.net.NetError.Cancelled\n1 121\n",
+    );
+}
+
+#[test]
 fn addresses_parse_and_format() {
     runs(
         r#"

@@ -82,6 +82,9 @@ const wants_read: i64 = 4
 
 # Each stream's ciphertext buffers. A record may span several transfers.
 const buffer_size: i64 = 16384
+# Leave room for record framing and authentication when encrypting a full
+# plaintext fragment. Multiple records still drain across successive writes.
+const ciphertext_capacity: i64 = buffer_size + 256
 
 def failure(code: i64) -> TlsError:
     match code:
@@ -472,7 +475,7 @@ pub class TlsStream:
         self._out_stop = 0
         if (__tls_state(self._session) & wants_write) == 0:
             return Ok(0)
-        self._out_stop = counted(taken(&self._session, &mut self._outgoing, 0, buffer_size))?
+        self._out_stop = counted(taken(&self._session, &mut self._outgoing, 0, ciphertext_capacity))?
         Ok(self._out_stop)
 
     def flush_before(self: &mut TlsStream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
@@ -802,8 +805,8 @@ def flowed_net(result: Result[(), StreamError]) -> Result[(), NetError]:
 def started(tcp: TcpStream, session: ByteStorage, server: bool) -> Result[TlsStream, TlsError]:
     mut incoming = std.bytes.with_capacity(buffer_size).map_error(TlsError.Allocation)?
     incoming.resize(buffer_size, 0u8).map_error(TlsError.Allocation)?
-    mut outgoing = std.bytes.with_capacity(buffer_size).map_error(TlsError.Allocation)?
-    outgoing.resize(buffer_size, 0u8).map_error(TlsError.Allocation)?
+    mut outgoing = std.bytes.with_capacity(ciphertext_capacity).map_error(TlsError.Allocation)?
+    outgoing.resize(ciphertext_capacity, 0u8).map_error(TlsError.Allocation)?
     Ok(TlsStream(tcp, session, incoming, 0, 0, outgoing, 0, 0, False, False, server))
 
 # Starts a client session on a connected stream without waiting; the

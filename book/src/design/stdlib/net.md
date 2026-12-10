@@ -142,8 +142,9 @@ Both distinctions survive the network-error wrappers in
 - `connect` starts a non-blocking connection and waits for it within the
   deadline. A refused or unreachable peer is an error value.
 - Accepted and connected descriptors stay nonblocking. `read_before` and
-  `write_before` wait for readiness, attempt the transfer, and retry `EAGAIN`
-  or interruption against the original deadline and cancellation token. A
+  `write_before` check cancellation and attempt nonempty transfers immediately.
+  After `EAGAIN` or interruption they wait against the original deadline
+  and cancellation token before retrying. Empty transfers still wait for readiness. A
   stale readiness report or a full send buffer cannot turn that transfer
   into an unbounded kernel wait. Plain `read` and `write` retain their
   `std.io` contract by waiting without a deadline when the socket would

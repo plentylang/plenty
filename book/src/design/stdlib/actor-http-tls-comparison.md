@@ -5,6 +5,43 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Single-core Axum reference
+
+On a Ryzen 7 7840HS, a release Axum 0.8.9 server with Tokio's current-thread
+runtime and the ordinary Plenty server both served the same prebuilt 16 KiB
+body over HTTP/1.1 and TLS 1.3. They used rustls 0.23.48 with ring and the
+same certificate. The entire server process ran on one logical CPU. Four
+client processes on separate physical cores checked all 14,400 response
+bodies per trial, across 16 persistent connections. The clients warmed each
+connection before timing. Each placement ran in both server orders.
+
+| Four-round 16 KiB comparison | Median requests/s | Median server CPU µs/request |
+| --- | ---: | ---: |
+| Axum | 77,483 | 8.7 |
+| Ordinary Plenty before the changes | 16,602 | 48.6 |
+| With fixed-width HTTP date formatting | 16,972 | 47.2 |
+| With immediate TCP transfers and room for TLS record overhead | 20,384 | 39.6 |
+
+In a separate diagnostic, processing requests on the admission thread
+reached 30,976 requests/s. This version prevented admission from advancing
+during blocking handlers. The shipping server keeps its dedicated admission
+thread. Deferring body-reader construction alone gave essentially the same
+throughput as the ordinary worker.
+
+A separate three-route run showed substantial host variability. The 16 KiB
+Axum samples ranged from 19,252 to 32,750 requests/s. The table gives
+within-run medians and the individual samples retain elapsed and CPU times.
+Absolute rates from these two runs should be compared only within each run.
+
+| HTTPS workload | Axum requests/s | Ordinary Plenty requests/s | One actor worker requests/s |
+| --- | ---: | ---: | ---: |
+| Small GET | 41,861 | 11,782 | 10,270 |
+| 16 KiB GET | 22,976 | 8,049 | 6,067 |
+| 1 KiB echo | 26,850 | 9,315 | 8,407 |
+
+The ordinary server remains below 80% of Axum on every route.
+[Individual trials and binary hashes](../../assets/https-axum-single.json)
+
 ## Equal-core parallel HTTPS on x86-64
 
 On 2026-12-10, the ordinary and parallel whole-request actor servers used

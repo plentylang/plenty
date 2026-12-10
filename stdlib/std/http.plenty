@@ -1083,17 +1083,11 @@ pub def write_body[W: Writer](writer: &mut W, framing: &Framing, source: &[u8]) 
             deliver(writer, source)
 
 # Dates shared by server-generated Date and static-file Last-Modified.
-def date_day_names() -> str:
-    return "ThuFriSatSunMonTueWed"
-
-def date_month_names() -> str:
-    return "JanFebMarAprMayJunJulAugSepOctNovDec"
-
-def date_two(out: &strview, value: i64) -> Result[str, HttpError]:
-    mut text = listed(str.from(value))?
-    if value < 10:
-        text = listed("0".concat(&text))?
-    listed(out.concat(&text))
+# Every caller passes a two-digit calendar or clock component (0..99).
+def date_two(out: &mut Bytes, offset: i64, value: i64) -> ():
+    unchecked:
+        out.set(offset, u8(48 + value // 10))
+        out.set(offset + 1, u8(48 + value % 10))
 
 pub def http_date(timestamp: &Timestamp) -> Result[Option[str], HttpError]:
     # The guard bounds seconds to 0..253402300799. days<=2932896,
@@ -1121,20 +1115,15 @@ pub def http_date(timestamp: &Timestamp) -> Result[Option[str], HttpError]:
         if month <= 2:
             year += 1
         weekday = days % 7
-        names = listed(std.bytes.from_text(date_day_names()))?
-        mut out = text_of(&names, weekday * 3, weekday * 3 + 3, HttpError.InvalidHeader)?
-        out = listed(out.concat(", "))?
-        out = date_two(&out, day)?
-        months = listed(std.bytes.from_text(date_month_names()))?
-        out = listed(out.concat(" "))?
-        out = listed(out.concat(&text_of(&months, month * 3 - 3, month * 3, HttpError.InvalidHeader)?))?
-        out = listed(out.concat(" "))?
-        out = listed(out.concat(&listed(str.from(year))?))?
-        out = listed(out.concat(" "))?
-        out = date_two(&out, clock // 3600)?
-        out = listed(out.concat(":"))?
-        out = date_two(&out, clock % 3600 // 60)?
-        out = listed(out.concat(":"))?
-        out = date_two(&out, clock % 60)?
-        out = listed(out.concat(" GMT"))?
-        Ok(Some(out))
+        names = b"ThuFriSatSunMonTueWed"
+        months = b"JanFebMarAprMayJunJulAugSepOctNovDec"
+        mut out = listed(std.bytes.from_bytes(b"Thu, 01 Jan 1970 00:00:00 GMT"))?
+        out.overwrite(0, &names[weekday * 3:weekday * 3 + 3])
+        date_two(&mut out, 5, day)
+        out.overwrite(8, &months[month * 3 - 3:month * 3])
+        date_two(&mut out, 12, year // 100)
+        date_two(&mut out, 14, year % 100)
+        date_two(&mut out, 17, clock // 3600)
+        date_two(&mut out, 20, clock // 60 % 60)
+        date_two(&mut out, 23, clock % 60)
+        Ok(Some(text_of(&out, 0, out.len(), HttpError.InvalidHeader)?))
