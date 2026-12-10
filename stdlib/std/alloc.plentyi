@@ -75,6 +75,43 @@ pub enum BoxError[T]:
 pub enum CapacityError[T]:
     Full(T)
 
+# Growth protocols. A function bounded by one grows an ordinary, fixed or
+# static collection, or a user class with the same methods. `Error` is the
+# collection's own failure (`AllocError` for builtins, `CapacityError` for the
+# fixed and static ones), so a caller passing a builtin sees no capacity error.
+# `reserve` is left out: its errors differ by family, and views already cover
+# reading and rewriting. `DictLike` requires `pop`, not `get`: conformance
+# instantiates each method, and `get` is rejected for affine values.
+pub protocol ListLike[T]:
+    type Error
+
+    def append(self: &mut ListLike[T], value: T) -> Result[(), Error]:
+        pass
+    def len(self) -> i64:
+        pass
+    def capacity(self) -> i64:
+        pass
+
+pub protocol SetLike[T]:
+    type Error
+
+    def add(self: &mut SetLike[T], value: T) -> Result[(), Error]:
+        pass
+    def insert(self: &mut SetLike[T], value: T) -> Result[bool, Error]:
+        pass
+    def len(self) -> i64:
+        pass
+
+pub protocol DictLike[K, V]:
+    type Error
+
+    def insert(self: &mut DictLike[K, V], key: K, value: V) -> Result[(), Error]:
+        pass
+    def pop(self: &mut DictLike[K, V], key: &K) -> Option[V]:
+        pass
+    def len(self) -> i64:
+        pass
+
 # A list whose capacity is chosen once. Insertion beyond it is an `Err` that
 # returns the value, never a reallocation. `_capacity` is kept separately
 # because list storage rounds reservations up.

@@ -263,6 +263,10 @@ slots. See [static lists](../stdlib/alloc.md#static-lists).
 `StaticSet[T, N]()`, `StaticDict[K, V, N]()` and `StaticBytes[N]()` do the
 same for sets, dictionaries and bytes; see
 [static sets, dictionaries and byte buffers](../stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers).
+To grow any of the three list kinds in one function, bound it by
+`ListLike[T]` from `std.alloc` and return `Result[_, L.Error]`; `SetLike[T]`
+and `DictLike[K, V]` do the same for sets and dictionaries. See
+[growth protocols](../stdlib/alloc.md#growth-protocols).
 
 ## Fixed inline arrays
 

@@ -4,9 +4,11 @@
 [`FixedList[T]`](../design/stdlib/alloc.md#fixed-capacity-lists),
 [`FixedSet[T]`, `FixedDict[K, V]`](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
 and [`FixedBytes`](../design/stdlib/alloc.md#fixed-capacity-byte-buffers)
-(steps 1 to 3 of the [implementation sequence](#implementation-sequence)) are
-delivered; the static collections, growth protocols and storage providers are
-not implemented.** This page is the design record for collections
+(steps 1 to 3 of the [implementation sequence](#implementation-sequence)), the
+[static collections](../design/stdlib/alloc.md#static-lists) (step 4) and the
+[growth protocols](../design/stdlib/alloc.md#growth-protocols) `ListLike`,
+`SetLike` and `DictLike` (step 5) are delivered; storage providers are not
+implemented.** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -231,24 +233,24 @@ A function that appends to a caller's collection is generic over a protocol.
 The protocol names an associated error type, so each collection keeps its own:
 
 ```text
-protocol ListProtocol[T]:
+protocol ListLike[T]:
     type Error
 
-    def append(self: &mut Self, value: T) -> Result[(), Error]:
+    def append(self: &mut ListLike[T], value: T) -> Result[(), Error]:
         pass
     def len(self) -> i64:
         pass
     def capacity(self) -> i64:
         pass
 
-def read_into[L: ListProtocol[Row]](source: &mut Source, out: &mut L) -> Result[(), ReadError[L.Error]]:
+def read_into[L: ListLike[Row]](source: &mut Source, out: &mut L) -> Result[(), ReadError[L.Error]]:
     ...
 ```
 
 `list[T]` satisfies it with `Error = AllocError`; `FixedList[T]` and
 `StaticList[T, N]` with `Error = CapacityError[T]`. A caller passing an ordinary list never sees a
 capacity error. Bounds resolve at compile time, so there is no runtime
-dispatch. `SetProtocol[T]` and `DictProtocol[K, V]` follow the same pattern.
+dispatch. `SetLike[T]` and `DictLike[K, V]` follow the same pattern.
 
 The protocols carry only operations that views cannot provide. A protocol
 mirroring every list method would duplicate the views.
@@ -292,7 +294,7 @@ function that grows a caller's `list`. It exists for selected storage:
   directly into it, with new text and byte fields using the destination's
   storage policy.
 
-Making it generic over `ListProtocol` would need more than `append`: reserving a
+Making it generic over `ListLike` would need more than `append`: reserving a
 slot, writing fields in place, publishing the row, and reaching the
 destination's allocator. That would widen the protocol for one function.
 Alternatives are to keep it list-only, with fixed-list users looping over
@@ -523,11 +525,39 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    are `Bytes` runtime operations. A builtin `dict` cannot be drained
    without allocating, so `StaticDict.update(dict)` is not provided.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
-   showing one generic function used with all three kinds. The design must
-   resolve that `FixedList.append` fails with `CapacityError[T]` and
-   `FixedList.reserve` with `CapacityError[()] | AllocError`, so one associated
-   `Error` cannot cover both today. `StaticList.reserve` differs again: it
-   returns `CapacityError[()]` only, and `Ok` for a negative count.
+   showing one generic function used with all three kinds. *Delivered* in
+   `std.alloc`: `ListLike[T]` (`append`, `len`, `capacity`), `SetLike[T]`
+   (`add`, `insert`, `len`) and `DictLike[K, V]` (`insert`, `pop`, `len`),
+   each with an associated `Error`: `AllocError` for the builtin collections,
+   `CapacityError[T]` or `CapacityError[(K, V)]` for the fixed and static ones.
+   See the [reference](../design/stdlib/alloc.md#growth-protocols), the
+   [lesson](../tutorial/09-generics/growth-protocols.md) and
+   `tests/test_growth_protocols.rs`. No compiler change was needed.
+   The `reserve` error split is resolved by leaving `reserve` out: its failure
+   is `AllocError`, `CapacityError[()] | AllocError` or `CapacityError[()]`
+   by family, and one associated `Error` would have to merge them. A generic
+   caller appends and handles the per-element error, which returns the value.
+   No existing signature changed, so `StaticList.reserve(-1)` still returns
+   `Ok` while `FixedList.reserve(-1)` returns `CapacityOverflow`. `DictLike`
+   requires `pop` rather than `get`: a bound check instantiates every required
+   method, and `get` is rejected for a value type that moves, so a `get`
+   requirement would exclude such dictionaries even from functions that never
+   read. `SetLike` has no `capacity`, since the builtin `set` has none, and no
+   membership test, since `in` does not dispatch to methods.
+   Generic and direct calls compile to the same machine code: for a kernel
+   that clears and then adds 1,000 `i64` values, repeated, the user functions'
+   disassembly is identical for all nine collections (one function differed
+   only in alignment padding). `perf stat -e instructions:u` per operation,
+   including the clear, generic/direct: `list` 598/598, `FixedList` 301/301,
+   `StaticList` 26/26; `set` 931/930, `FixedSet` 690/690, `StaticSet` 245/245;
+   `dict` 1,049/1,049, `FixedDict` 814/814, `StaticDict` 288/288. Set and
+   dictionary counts vary by about 0.2% between runs of the same binary
+   because of seeded hashing.
+   Limits: no `reserve`, so a generic caller cannot preflight room;
+   `collect_into` and byte output ranges remain open; adding to a set or
+   dictionary in a generic function moves owned keys in, because copying a
+   borrowed `str` allocates and that `AllocError` does not fit a
+   `CapacityError` `Error` without a separate variant.
 6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
    the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
 
@@ -544,9 +574,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
   drops exactly its live elements, and borrowing it copies nothing.
 - A fixed dictionary or set with repeated insert/remove cycles at capacity never
   allocates and keeps its lookup cost bounded.
-- One generic function over `ListProtocol` compiles for `list[T]`,
+- One generic function over `ListLike` compiles for `list[T]`,
   `FixedList[T]` and `StaticList[T, N]`, and its error type for an ordinary
-  list contains no capacity error.
+  list contains no capacity error. *Met*, and likewise for `SetLike` and
+  `DictLike`; see step 5.
 - A budget refuses a request that would exceed its limit, restores space on
   release, and never asks its parent after refusal; nested budgets enforce the
   tighter limit.
@@ -555,8 +586,12 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
 
 ## Open questions
 
-- **Protocol names.** `ListProtocol`, `SetProtocol` and `DictProtocol` are
-  working names; check them against the
+- **Protocol names (answered).** `ListLike`, `SetLike` and `DictLike`. Std
+  protocols name a role without a `Protocol` suffix (`Reader`, `Writer`,
+  `Sink`); `-Like` says the bound accepts anything list-like, follows Python's
+  "bytes-like object", extends to a later `BytesLike`, and does not differ from
+  the builtin `list`, `set` and `dict` by case alone. They live in `std.alloc`
+  beside `CapacityError` and the collections that satisfy them. See the
   [std naming conventions](../design/stdlib/conventions.md#naming).
 - **`collect_into`.** Keep it list-only, make it generic, or remove it in favor
   of `next()` loops and `Allocator.list`?
