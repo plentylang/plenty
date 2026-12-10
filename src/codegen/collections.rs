@@ -399,6 +399,9 @@ impl Lowerer<'_, '_> {
             CollectionOp::Bytes(BytesOp::Get) => (runtime.bytes_get, false, Site::None),
             CollectionOp::Bytes(BytesOp::Set) => (runtime.bytes_set, false, Site::None),
             CollectionOp::Bytes(BytesOp::Len) => (runtime.bytes_len, false, Site::None),
+            CollectionOp::Bytes(BytesOp::PushWithin) => {
+                (runtime.bytes_push_within, true, Site::None)
+            }
             CollectionOp::Len(Ty::Str) => (runtime.text_len, false, Site::None),
             CollectionOp::TextByteLen => (runtime.text_byte_len, false, Site::None),
             CollectionOp::TextIsAscii => (runtime.text_is_ascii, false, Site::None),
@@ -1449,6 +1452,7 @@ impl Lowerer<'_, '_> {
                 | CollectionOp::SetTryInsert(_)
                 | CollectionOp::ListTryInsert(_)
                 | CollectionOp::ListPushWithin(_)
+                | CollectionOp::HashInsertWithin(_)
                 | CollectionOp::DictGetOrInsert(_)
                 | CollectionOp::DictGetOrInsertBytes(_)
         );

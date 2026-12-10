@@ -44,6 +44,9 @@ pub enum BytesOp {
     // buffer by its header.
     SliceLiteral,
     RFindBytes,
+    /// std-only, for `FixedBytes`: append within a byte limit no larger than
+    /// the reserved capacity -> whether there was room. Never reallocates.
+    PushWithin,
 }
 
 impl BytesOp {
@@ -64,6 +67,7 @@ impl BytesOp {
             "__bytes_reserve" => Self::Reserve,
             "__bytes_resize" => Self::Resize,
             "__bytes_push" => Self::Push,
+            "__bytes_push_within" => Self::PushWithin,
             "__bytes_append" => Self::Append,
             "__bytes_overwrite" => Self::Overwrite,
             "__bytes_from_list" => Self::FromList,
@@ -139,6 +143,9 @@ impl BytesOp {
             Self::Reserve => (vec![storage_ref(true), Ty::I64], Ty::Unit),
             Self::Resize => (vec![storage_ref(true), Ty::I64, Ty::U8], Ty::Unit),
             Self::Push => (vec![storage_ref(true), Ty::U8], Ty::Unit),
+            Self::PushWithin => {
+                return (vec![storage_ref(true), Ty::U8, Ty::I64], Ty::Bool);
+            }
             Self::Append => (vec![storage_ref(true), view()], Ty::Unit),
             Self::FromList => (vec![list()], storage()),
             Self::ToList => (vec![storage()], list()),
@@ -160,6 +167,7 @@ impl BytesOp {
                 | Self::Reserve
                 | Self::Resize
                 | Self::Push
+                | Self::PushWithin
                 | Self::Append
                 | Self::Overwrite
                 | Self::WriteFloat
@@ -180,6 +188,7 @@ impl BytesOp {
             Self::WriteFloatSpec => 281,
             Self::CopyWithin => 282,
             Self::RFindBytes => crate::collection_opcodes::BYTES_RFIND,
+            Self::PushWithin => crate::collection_opcodes::BYTES_PUSH_WITHIN,
             Self::Slice | Self::SliceLiteral => crate::collection_opcodes::BYTES_SLICE,
             Self::Fill => 237,
             Self::Item | Self::ValueItem => 238,

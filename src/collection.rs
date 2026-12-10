@@ -314,6 +314,11 @@ pub enum CollectionOp {
     /// row without growth, so it never allocates or runs allocator code; a
     /// full list traps. `FixedList.append` uses it.
     ListPushWithin(Ty),
+    /// std-only: exclusive set and owned member, or exclusive dictionary and
+    /// owned key and value -> whether the key was new. Stores into reserved
+    /// rows and buckets as `ListPushWithin` does; `FixedSet` and `FixedDict`
+    /// use it.
+    HashInsertWithin(Ty),
     SetTryInsert(Ty),
     TryExtend(Ty),     // exclusive list + consumed list -> Result[(), AllocError]
     DictTryUpdate(Ty), // exclusive dictionary + consumed dictionary
@@ -1059,6 +1064,13 @@ impl CollectionOp {
                 vec![t.clone(), t.element().expect("list element")],
                 Ty::Unit,
             ),
+            HashInsertWithin(t) => {
+                let mut args = vec![t.clone(), t.element().expect("collection element")];
+                if let Ty::Dict(_, v) = t {
+                    args.push((**v).clone());
+                }
+                (args, Ty::Bool)
+            }
             SetTryInsert(t) => (
                 vec![t.clone(), t.element().expect("set member")],
                 crate::sum::result(Ty::Bool, crate::sum::alloc_error()),
@@ -1331,6 +1343,7 @@ impl CollectionOp {
                 | Self::TryInsert(_)
                 | Self::ListTryInsert(_)
                 | Self::ListPushWithin(_)
+                | Self::HashInsertWithin(_)
                 | Self::TryExtend(_)
                 | Self::DictTryUpdate(_)
                 | Self::SetTryUpdate(_)
@@ -1425,6 +1438,7 @@ impl CollectionOp {
                 | Self::ListSwap(_)
                 | Self::ListTryInsert(_)
                 | Self::ListPushWithin(_)
+                | Self::HashInsertWithin(_)
                 | Self::ListUnpack(_)
                 | Self::Range(_)
                 | Self::TextIndex
@@ -1561,6 +1575,7 @@ impl CollectionOp {
             Self::Len(_) => 5,
             Self::ListCapacity(_) => opcode::LIST_CAPACITY,
             Self::ListPushWithin(_) => opcode::LIST_PUSH_WITHIN,
+            Self::HashInsertWithin(_) => opcode::HASH_INSERT_WITHIN,
             Self::ListLenRef(_)
             | Self::HashLenRef(_)
             | Self::ListScalarGetRef(_)

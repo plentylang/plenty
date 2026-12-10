@@ -1614,6 +1614,38 @@ impl Collection {
             self.try_add(key, value, slot).map(|_| true)
         }
     }
+    /// `try_store` without `try_reserve`, for `FixedSet` and `FixedDict`,
+    /// whose constructors reserved every row and bucket they may fill:
+    /// whether `key` was new. Running out of reserved room traps, since
+    /// growing would break their promise of no allocation after construction.
+    unsafe fn store_within(&mut self, key: u128, value: u128) -> bool {
+        unsafe {
+            if let Some(new) = self.entries.insert_bit(key) {
+                return new;
+            }
+            let slot = self.locate(key);
+            if let Some(i) = slot.found {
+                if let Some(ty) = &self.ty().value {
+                    release(self.entries.get(i).value, ty);
+                }
+                release(key, self.ty().key());
+                self.entries.set(i, true, value);
+                return false;
+            }
+            // The load limit `try_reserve` keeps: at most half the buckets.
+            let len = self.entries.len();
+            if len >= self.entries.capacity() || (slot.hashed && len + 1 > self.table.len() / 2) {
+                crate::fail("fixed collection: insert beyond its reserved storage");
+            }
+            if slot.hashed {
+                // A nonempty table, so `locate` probed to the empty bucket.
+                let bucket = slot.vacant.unwrap_or_else(|| self.table.vacant(slot.hash));
+                self.table.set(bucket, slot.hash, self.entries.vacant());
+            }
+            self.entries.push(Entry { key, value });
+            true
+        }
+    }
     /// `dict.get_or_insert`: the row of `key` and whether it was present. A
     /// miss inserts the owned `key` and `value` as `try_adopt` does, adjusting
     /// no reference counts (issues #748, #762). A hit keeps the stored entry
@@ -3596,7 +3628,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
-    689 690 691 692
+    689 690 691 692 693
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -3609,7 +3641,7 @@ operation_entries! {
 operation_entries! {
     142 143 144 145 146 147 148 149 170 171 172 173 174 175 176 177 178 179 180 181
     182 183 188 189 190 191 425 426 230 231 232 233 234 235 236 237 238 239 248 280 281 282
-    283 284
+    283 284 285
 }
 // `std.fs` paths and descriptors, file seeking and file readiness.
 operation_entries! {
@@ -3844,7 +3876,7 @@ pub(crate) unsafe fn operation(
             out.write(clist::call(op, operands, &*descriptor, site));
             return;
         }
-        if matches!(op, 170..=183 | 188..=191 | 425..=426 | 230..=239 | 248 | 280..=284) {
+        if matches!(op, 170..=183 | 188..=191 | 425..=426 | 230..=239 | 248 | 280..=285) {
             let operands = read_operands::<5>(op, args);
             out.write(byte_storage::call(op, operands, descriptor, site));
             return;
@@ -4841,6 +4873,12 @@ pub(crate) unsafe fn collection_at(
             SET_INSERT => {
                 let c = &mut *(a as *mut Collection);
                 fallible(c.try_adopt(b, 0).map(u128::from))
+            }
+            HASH_INSERT_WITHIN => {
+                // A set passes no value operand; its payload word is zero.
+                let c = &mut *(a as *mut Collection);
+                let value = if (*c.ty).value.is_some() { value } else { 0 };
+                u128::from(c.store_within(b, value))
             }
             LIST_PUSH_WITHIN => {
                 // `FixedList` checks its capacity first; growing here would

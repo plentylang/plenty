@@ -454,8 +454,138 @@ fn growth_outside_the_class_and_shape_mismatches_are_rejected() {
         ),
         "a fixed-capacity collection is copied only on its own",
     );
+    // The within-capacity primitives skip the capacity check, so only std
+    // may call them.
+    check_error(
+        &program("    mut t: set[i64] = {1}?\n    t.__insert_within(2)\n"),
+        "reserved for the standard library",
+    );
     check_error(
         &program("    k = d.keys()\n    d.insert(\"a\", 1).unwrap()\n    print(len(k))?\n"),
         "while it is borrowed",
+    );
+}
+
+#[test]
+fn reference_bindings_iterate_as_their_storage() {
+    native(
+        r#"from std.alloc import FixedSet, FixedDict
+
+def walk(r: &FixedDict[str, i64], s: &FixedSet[i64]) -> Result[(), IoError]:
+    for k in r:
+        print(k)?
+    for x in s:
+        print(x)?
+    for k, v in r.items():
+        print(k, v)?
+    Ok(())
+
+def walk_mut(r: &mut FixedDict[str, i64], s: &mut FixedSet[i64]) -> Result[(), IoError]:
+    for k in r:
+        print("mut", k)?
+    for x in s:
+        print("mut", x)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[str, i64].with_capacity(2)?
+    d.insert("a", 1).unwrap()
+    d.insert("b", 2).unwrap()
+    mut s = FixedSet[i64].with_capacity(2)?
+    s.add(5).unwrap()
+    walk(&d, &s)?
+    walk_mut(&mut d, &mut s)?
+    Ok(())
+"#,
+        "a\nb\n5\na 1\nb 2\nmut a\nmut b\nmut 5",
+    );
+}
+
+#[test]
+fn small_enum_sets_keep_the_constructed_capacity() {
+    native(
+        r#"from std.alloc import FixedSet
+
+@copy
+enum Small:
+    A
+    B
+    C
+
+def main() -> Result[(), AllocError | IoError]:
+    mut e = FixedSet[Small].with_capacity(2)?
+    print(e.insert(Small.B).unwrap(), e.insert(Small.B).unwrap())?
+    e.add(Small.A).unwrap()
+    print(e.add(Small.C).is_err(), len(e), e.is_full(), Small.A in e, Small.C in e)?
+    print(e.discard(Small.A), e.remaining())?
+    e.add(Small.C).unwrap()
+    for x in &e:
+        print(x)?
+    print(e, FixedSet[Small].with_capacity(0)?.add(Small.A).is_err())?
+    Ok(())
+"#,
+        "True False\nTrue 2 True True False\nTrue 1\nSmall.B\nSmall.C\n{Small.B, Small.C} True",
+    );
+}
+
+#[test]
+fn every_capacity_fills_exactly() {
+    // Table sizes are powers of two, so test each side of several.
+    native(
+        r#"from std.alloc import FixedSet, FixedDict, FixedBytes
+
+def fill(n: i64) -> Result[bool, AllocError | IoError]:
+    mut s = FixedSet[i64].with_capacity(n)?
+    mut d = FixedDict[i64, str].with_capacity(n)?
+    mut b = FixedBytes.with_capacity(n)?
+    for k in range(n):
+        mut key = 0
+        unchecked:
+            key = k * 7919
+        s.add(key).unwrap()
+        d.insert(key, "x").unwrap()
+        b.push(1).unwrap()
+    exact = len(s) == n and len(d) == n and len(b) == n
+    full = s.is_full() and d.is_full() and b.is_full()
+    rejected = s.add(-1).is_err() and d.insert(-1, "y").is_err() and b.push(0).is_err()
+    Ok(exact and full and rejected)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut failed = 0
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 4096]?:
+        if not fill(n)?:
+            print("failed", n)?
+            unchecked:
+                failed += 1
+    print(failed)?
+    Ok(())
+"#,
+        "0",
+    );
+}
+
+#[test]
+fn byte_writers_and_dict_conversions_are_forwarded() {
+    native(
+        r#"from std.alloc import FixedDict, FixedBytes
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[str, i64].with_capacity(3)?
+    d.insert("a", 1).unwrap()
+    d.insert("b", 2).unwrap()
+    mut e = FixedDict[str, i64].with_capacity(3)?
+    e.insert("c", 3).unwrap()
+    print(d.into_keys()?, e.into_values()?)?
+    mut b = FixedBytes.with_capacity(40)?
+    b.resize(32, 0u8).unwrap()
+    n = b.write_float_spec(1.25, 1, 3, 0)
+    print(n, b.to_text_range(0, n).unwrap())?
+    # A spelling longer than the buffer reports the room it needs and
+    # writes nothing past len().
+    print(b.write_float_spec(1.25, 1, 40, 0), b.len(), b.capacity())?
+    print(b.write_float(2.5) > 0, b.len())?
+    Ok(())
+"#,
+        "[\"a\", \"b\"] [3]\n5 1.250\n-42 32 40\nTrue 32",
     );
 }

@@ -439,11 +439,16 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    covers indexing, `in`, borrowed iteration, views and `==`. Builtin methods
    that cannot grow, including the local-only `keys()`, `values()` and
    `items()` views and set algebra, are forwarded to the field, because a std
-   wrapper could not return a local-only view. Growing methods without a
-   capacity check (`d[k] = v`, `get_or_insert_with`,
-   `symmetric_difference_update`) are rejected. Adding checks `remaining()`
-   only for a new entry, then calls the builtin insert, which cannot grow
-   within the reserved table; a growth report traps as an internal error.
+   wrapper could not return a local-only view. Builtin methods that grow
+   without a capacity check, such as `get_or_insert_with` and
+   `symmetric_difference_update`, are not provided; `d[k] = v` is rejected
+   for every dictionary, fixed or not. Adding checks `remaining()` only for a
+   new entry, then calls a std-only within-capacity insert, `__insert_within`,
+   which stores into the reserved table without the builtin growth check; a
+   full table there traps as an internal error. `FixedBytes.push` is one
+   std-only runtime call, `__bytes_push_within`, that checks the limit and
+   appends into reserved storage. It is a call rather than inline code
+   because the byte buffer's native layout is not fixed for Cranelift.
    Construction allocates 5 blocks per table and 2 per byte buffer; filling,
    removing and refilling allocate nothing, checked by a budget-allocator test.
 
@@ -454,20 +459,16 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
 
    | Operation within capacity | Fixed | Builtin |
    | --- | ---: | ---: |
-   | `FixedDict.insert` / `dict.insert` | 1078 | 1049 |
-   | `FixedSet.add` / `set.add` | 950 | 931 |
-   | `FixedBytes.push` / `Bytes.push` | 91 | 78 |
+   | `FixedDict.insert` / `dict.insert` | 823 | 1049 |
+   | `FixedSet.add` / `set.add` | 695 | 932 |
+   | `FixedBytes.push` / `Bytes.push` | 77 | 78 |
 
-   The fixed operations are 2–3% slower for tables and 17% slower for bytes,
-   so the "not slower" target is not met. The difference is the wrapper's
-   call, its length check and the generic `CapacityError[(K, V)]` result
-   (about 16 instructions per operation for a dictionary). Within-capacity
-   primitives for hash insertion and byte pushes, like `FixedList`'s, would
-   remove the builtin growth checks that the fixed types repeat. Two compiler
-   changes made in this step narrowed the gap from 11–50%: `len` of a
-   dictionary or set reference reads the shared runtime collection directly
-   (82 to 18 instructions in a loop), and a std call whose body only inserts
-   into or tests a hash table no longer enters a caller-context frame.
+   The fixed operations meet the "not slower" target: the tables skip the
+   growth check that a builtin insert repeats, and the byte push replaces the
+   wrapper's length check and the builtin push with one call. Two earlier
+   compiler changes also apply: `len` of a dictionary or set reference reads
+   the shared runtime collection directly, and a std call whose body only
+   inserts into or tests a hash table enters no caller-context frame.
    Limits: owned iteration (`for x in s`) is not available, `FixedDict` has no
    two-argument `get(key, default)`, a nested fixed collection cannot be
    copied, and `copy` uses the system allocator.

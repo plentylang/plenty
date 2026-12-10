@@ -7,6 +7,9 @@ use crate::interval::Interval;
 /// std's list append into a reserved row, for `FixedList`; see
 /// [`CollectionOp::ListPushWithin`].
 pub(super) const PUSH_WITHIN: &str = "__push_within";
+/// std's set or dictionary insert into reserved rows, for `FixedSet` and
+/// `FixedDict`; see [`CollectionOp::HashInsertWithin`].
+pub(super) const INSERT_WITHIN: &str = "__insert_within";
 
 const KEY_VIEW_COLLECTION: &str = "collection constructors do not accept borrowed KeyView values; use view.to_set() for duplicable keys, dictionary.keys_snapshot(), or consume the dictionary with into_keys()";
 
@@ -5009,7 +5012,10 @@ impl Lower<'_> {
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
         }
-        if matches!(name, "reserve" | "append" | "add" | "insert" | PUSH_WITHIN) {
+        if matches!(
+            name,
+            "reserve" | "append" | "add" | "insert" | PUSH_WITHIN | INSERT_WITHIN
+        ) {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
                 if matches!(observed.0, Ty::Ref(_, true)) {
@@ -6217,25 +6223,26 @@ impl Lower<'_> {
             base.at
                 .error("mutation requires a named binding or class field")
         })?;
-        if name == PUSH_WITHIN
+        if matches!(name, PUSH_WITHIN | INSERT_WITHIN)
             && !base
                 .at
                 .source()
                 .as_ref()
                 .is_some_and(|source| self.generics.source_facts(source).1)
         {
-            return Err(base.at.error(format!(
-                "`{PUSH_WITHIN}` is reserved for the standard library"
-            )));
+            return Err(base
+                .at
+                .error(format!("`{name}` is reserved for the standard library")));
         }
         let inputs = match (&ty, name) {
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _), "reserve") => vec![Ty::I64],
-            (Ty::List(t), "append" | PUSH_WITHIN) | (Ty::Set(t), "add" | "insert") => {
+            (Ty::List(t), "append" | PUSH_WITHIN)
+            | (Ty::Set(t), "add" | "insert" | INSERT_WITHIN) => {
                 vec![(**t).clone()]
             }
             (Ty::List(_), "extend") => vec![ty.clone()],
             (Ty::Dict(..) | Ty::Set(_), "update") => vec![ty.clone()],
-            (Ty::Dict(k, v), "insert") => vec![(**k).clone(), (**v).clone()],
+            (Ty::Dict(k, v), "insert" | INSERT_WITHIN) => vec![(**k).clone(), (**v).clone()],
             _ => {
                 return Err(self.value_demand_error(
                     &base.at,
@@ -6279,6 +6286,8 @@ impl Lower<'_> {
             CollectionOp::SetTryInsert(ty)
         } else if name == PUSH_WITHIN {
             CollectionOp::ListPushWithin(ty)
+        } else if name == INSERT_WITHIN {
+            CollectionOp::HashInsertWithin(ty)
         } else {
             CollectionOp::TryInsert(ty)
         };

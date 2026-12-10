@@ -564,8 +564,8 @@ fn safe_caller_body(
         for (index, op) in ops.iter().enumerate() {
             eligible &= match op {
                 // A discarded byte primitive result, such as `Bytes.set`'s
-                // unit, or `FixedList.append`'s push; the stack value's type
-                // is otherwise unknown here.
+                // unit, `FixedList.append`'s push, or `FixedSet.add`'s
+                // `bool`; the stack value's type is otherwise unknown here.
                 Op::Drop => match ops[..index]
                     .iter()
                     .rev()
@@ -574,7 +574,7 @@ fn safe_caller_body(
                     Some(Op::Collection(C::Bytes(primitive))) => {
                         !primitive.signature().1.release_runs_code(providers)
                     }
-                    Some(Op::Collection(C::ListPushWithin(_))) => true,
+                    Some(Op::Collection(C::ListPushWithin(_) | C::HashInsertWithin(_))) => true,
                     _ => false,
                 },
                 Op::Call(callee) | Op::TailCall(callee) => callees(callee),
@@ -632,16 +632,14 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
             | C::ListLenRef(_)
             | C::HashLenRef(_),
         ) => true,
-        // A hash insert reports allocation failure as its result, and any
-        // provider it grows through is a runtime callback, which restores the
-        // caller context. Keys hash structurally, without Plenty code; the
-        // caller has already excluded inputs whose release runs code. A
-        // membership test only reads.
+        // Neither grows, and keys hash structurally, without Plenty code. A
+        // membership test only reads; an insert within capacity traps at its
+        // own site when full, and replacing a present key releases the old
+        // value and the new key, which must not run code.
         Op::Collection(
-            C::TryInsert(Ty::Dict(..) | Ty::Set(_))
-            | C::SetTryInsert(_)
-            | C::Contains(Ty::Dict(..) | Ty::Set(_)),
-        ) => true,
+            C::HashInsertWithin(ty @ (Ty::Dict(..) | Ty::Set(_)))
+            | C::Contains(ty @ (Ty::Dict(..) | Ty::Set(_))),
+        ) => !ty.release_runs_code(providers),
         Op::Site(_)
         | Op::CallerSite(_)
         | Op::Loan(_)

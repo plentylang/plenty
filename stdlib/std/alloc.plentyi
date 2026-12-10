@@ -205,21 +205,14 @@ pub class FixedSet[T: KeyType]:
     pub def add(self: &mut FixedSet[T], value: T) -> Result[(), CapacityError[T]]:
         if len(self._items) >= self._capacity and value not in self._items:
             return Err(CapacityError[T].Full(value))
-        # Matched inline: a call to `_within` costs more than the insert.
-        match self._items.add(value):
-            case Ok(_):
-                Ok(())
-            case Err(_):
-                __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
+        # Rows and buckets were reserved at construction; this never grows.
+        self._items.__insert_within(value)
+        Ok(())
 
     pub def insert(self: &mut FixedSet[T], value: T) -> Result[bool, CapacityError[T]]:
         if len(self._items) >= self._capacity and value not in self._items:
             return Err(CapacityError[T].Full(value))
-        match self._items.insert(value):
-            case Ok(added):
-                Ok(added)
-            case Err(_):
-                __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
+        Ok(self._items.__insert_within(value))
 
     # All or nothing, as `FixedList.extend`: members already present need no
     # room, so only the absent ones are counted.
@@ -288,12 +281,8 @@ pub class FixedDict[K: KeyType, V]:
     pub def insert(self: &mut FixedDict[K, V], key: K, value: V) -> Result[(), CapacityError[(K, V)]]:
         if len(self._items) >= self._capacity and key not in self._items:
             return Err(CapacityError[(K, V)].Full((key, value)))
-        # Matched inline: a call to `_within` costs more than the insert.
-        match self._items.insert(key, value):
-            case Ok(_):
-                Ok(())
-            case Err(_):
-                __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
+        self._items.__insert_within(key, value)
+        Ok(())
 
     # As `dict.get_or_insert`; a missing key on a full dictionary returns the
     # key and default.
@@ -340,6 +329,13 @@ pub class FixedDict[K: KeyType, V]:
     pub def clear(self: &mut FixedDict[K, V]) -> ():
         self._items.clear()
 
+    # The lists are ordinary system-backed lists, as for `dict.into_keys`.
+    pub def into_keys(self: FixedDict[K, V]) -> Result[list[K], AllocError]:
+        self._items.into_keys()
+
+    pub def into_values(self: FixedDict[K, V]) -> Result[list[V], AllocError]:
+        self._items.into_values()
+
     def _copy(self) -> Result[FixedDict[K, V], AllocError]:
         mut out = FixedDict[K, V].with_capacity(self._capacity)?
         for key, value in self._items.items():
@@ -374,14 +370,10 @@ pub class FixedBytes:
         self._bytes.len() >= self._capacity
 
     pub def push(self: &mut FixedBytes, value: u8) -> Result[(), CapacityError[u8]]:
-        if self._bytes.len() >= self._capacity:
-            return Err(CapacityError[u8].Full(value))
-        # Matched inline: a call to `_within` costs more than the insert.
-        match self._bytes.push(value):
-            case Ok(_):
-                Ok(())
-            case Err(_):
-                __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
+        # One native call checks the limit and appends into reserved storage.
+        if __bytes_push_within(self._bytes, value, self._capacity):
+            return Ok(())
+        Err(CapacityError[u8].Full(value))
 
     # All or nothing. `source` is borrowed, so the error carries no bytes.
     pub def extend(self: &mut FixedBytes, source: &[u8]) -> Result[(), CapacityError[()]]:
@@ -475,6 +467,19 @@ pub class FixedBytes:
 
     pub def to_text_lossy_range(self, start: i64, stop: i64) -> Result[str, AllocError]:
         self._bytes.to_text_lossy_range(start, stop)
+
+    # These write into bytes already within `len()`, so none can grow.
+    pub def write_float(self: &mut FixedBytes, value: f64) -> i64:
+        self._bytes.write_float(value)
+
+    pub def write_float_spec(self: &mut FixedBytes, value: f64, style: i64, precision: i64, offset: i64) -> i64:
+        self._bytes.write_float_spec(value, style, precision, offset)
+
+    pub def read_file(self: &mut FixedBytes, file: &mut File, start: i64, stop: i64) -> Result[i64, IoError]:
+        self._bytes.read_file(file, start, stop)
+
+    pub def read_stdin(self: &mut FixedBytes, start: i64, stop: i64) -> Result[i64, IoError]:
+        self._bytes.read_stdin(start, stop)
 
     def _copy(self) -> Result[FixedBytes, AllocError]:
         mut out = FixedBytes.with_capacity(self._capacity)?

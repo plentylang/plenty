@@ -799,13 +799,16 @@ capacity returns the rejected input instead of growing.
 | Set `discard(&value) -> bool`, `pop() -> Option[T]`; dictionary `pop(&key) -> Option[V]`, `get(&key) -> Option[V]`, `get_ref`, `get_mut`; `clear()` | As for `set` and `dict`. Removing an entry frees its slot in place. |
 | `keys()`, `values()`, `items()`, `keys_snapshot()`, `values_snapshot()`; set algebra such as `union`, `issubset` and `intersection_update` | As for the builtin collection, which receives the call. A `FixedSet` is also accepted as the other operand. Results such as `s.union(&t)?` are ordinary `set`s. |
 | `value in s`, `key in d`, `d[key]`, `s == t` | As for `set` and `dict`; equality ignores capacities. |
+| Dictionary `into_keys(self) -> Result[list[K], AllocError]`, `into_values(self) -> Result[list[V], AllocError]` | As for `dict`: consumes the dictionary and returns a system-backed list. |
 | `copy(s)?` | A new fixed collection of the same capacity from the system allocator, with copied entries. |
 
 `for x in &s`, `for k in &d` and `for k, v in d.items()` iterate in insertion
-order, and `print` shows the entries as a `set` or `dict` does. Methods that grow
-without a capacity check, such as `get_or_insert_with`,
-`symmetric_difference_update` and `d[key] = value`, are not available; use
-`insert` and `get_or_insert`.
+order, and `print` shows the entries as a `set` or `dict` does; so do
+`for k in r` and `for x in r` through a `&` or `&mut` reference binding `r`.
+Builtin methods that grow without a capacity check, such as
+`get_or_insert_with` and `symmetric_difference_update`, are not provided; use
+`insert`, `get_or_insert` and `update`. As for every dictionary, there is no
+`d[key] = value`.
 
 The table is sized for the capacity once. Removal backward-shifts the probe
 cluster and recycles the entry's row, so repeated insert and remove cycles at
@@ -840,10 +843,16 @@ busy: cy 4
 ### Fixed-capacity byte buffers
 
 `FixedBytes` is a [`Bytes`](bytes.md) buffer with the same contract. It is
-accepted wherever a `&[u8]` view is, and every `Bytes` method that cannot grow
-works as for `Bytes`: `get`, `set`, `pop`, `truncate`, `clear`, `fill`,
-`overwrite`, `copy_within`, `slice`, the `find` family, `count`, `matches`,
-`matches_text`, the run counters, `to_list` and the `to_text` family.
+accepted wherever a `&[u8]` view is. These `Bytes` methods cannot grow and
+work as for `Bytes`: `get`, `set`, `pop`, `truncate`, `clear`, `fill`,
+`overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`,
+`find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`,
+`to_list`, `to_text`, `to_text_range`, `to_text_lossy`,
+`to_text_lossy_range`, `write_float`, `write_float_spec`, `read_file` and
+`read_stdin`. The last four write only within `len()`, so `resize` the buffer
+first. `push`, `extend`, `resize` and `reserve` are replaced by the checked
+methods below. `Bytes.copy()` is not provided; use `copy(b)?` for a
+`FixedBytes` or `b.slice(0, len(b))?` for a `Bytes`.
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |

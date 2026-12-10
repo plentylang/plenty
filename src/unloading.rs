@@ -252,7 +252,8 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
                 New | Len | Capacity | Get | Set | Reserve | Resize | Push | Append | Overwrite
                 | FromList | ToList | FromText | ToText | WriteFloat | WriteFloatSpec | Find
                 | FindIn | FindBytes | Count | Matches | MatchesText | Run | Fill | Item
-                | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes => true,
+                | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes
+                | PushWithin => true,
             }
         }
         // Unbuffered stderr: a call-scoped lock and restored signal mask,
@@ -277,6 +278,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | SetTryInsert(_)
         | ListTryInsert(_)
         | ListPushWithin(_)
+        | HashInsertWithin(_)
         | TryExtend(_)
         | DictTryUpdate(_)
         | SetTryUpdate(_)

@@ -1433,6 +1433,8 @@ struct Runtime {
     bytes_set_item: FuncId,
     /// `plenty_bytes_push(owner, byte) -> high word of Result[(), AllocError]`.
     bytes_push: FuncId,
+    /// `plenty_bytes_push_within(owner, byte, limit) -> 1 if pushed, else 0`.
+    bytes_push_within: FuncId,
     text_len: FuncId,
     text_byte_len: FuncId,
     text_is_ascii: FuncId,
@@ -1818,6 +1820,12 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             module,
             "plenty_bytes_push",
             &[PTR_TY, types::I64],
+            Some(types::I64),
+        )?,
+        bytes_push_within: helper(
+            module,
+            "plenty_bytes_push_within",
+            &[PTR_TY, types::I64, types::I64],
             Some(types::I64),
         )?,
         text_len: helper(module, "plenty_text_len", &[PTR_TY], Some(types::I64))?,

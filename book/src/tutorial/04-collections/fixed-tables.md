@@ -31,8 +31,8 @@ no room for cy
 
 `insert` returns `Result[(), CapacityError[(str, i64)]]`; `Full` carries the
 key and value as a tuple. Only a new key needs room, so replacing a value
-never fails. Use `insert` rather than `sessions[name] = value`, which has no
-way to report a full table and is rejected for a `FixedDict`.
+never fails. As for every [dictionary](dictionaries.md), there is no
+`sessions[name] = value`; `insert` is the only way to add an entry.
 
 Removing an entry frees its slot, so the table can be filled again without
 allocating:
@@ -45,7 +45,7 @@ def main() -> Result[(), AllocError | IoError]:
     ports.add(3).unwrap()
     ports.add(5).unwrap()
     print(ports.add(7).is_err())?
-    ports.discard(&3)
+    ports.discard(3)
     ports.add(7).unwrap()
     for port in &ports:
         print(port)?

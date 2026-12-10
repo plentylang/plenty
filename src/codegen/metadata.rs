@@ -163,7 +163,8 @@ fn define_type(
         _ => None,
     };
     // A `@storage` class (`Bytes`, `FixedList`, `FixedDict`) prints as its
-    // storage, such as a byte literal, list or dictionary, rather than exposing private fields (issue #596).
+    // storage, such as a byte literal, list or dictionary, rather than
+    // exposing private fields (issue #596).
     bytes[81] = u8::from(matches!(ty, Ty::Class(class) if class.get().storage));
     let base;
     let (display_name, ty) = match &newtype {

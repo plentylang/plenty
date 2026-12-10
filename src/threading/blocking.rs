@@ -122,6 +122,7 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
                 | BytesOp::Resize
                 | BytesOp::Append
                 | BytesOp::Push
+                | BytesOp::PushWithin
                 | BytesOp::Overwrite
                 | BytesOp::Fill
                 | BytesOp::FromText

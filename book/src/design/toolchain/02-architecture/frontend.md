@@ -207,9 +207,9 @@ std declarations and hidden from public signatures.
 std source. Field 0 of a `@storage` class holds its elements:
 `std.bytes.Bytes` stores `ByteStorage`; `std.alloc.FixedList[T]`,
 `FixedSet[T]` and `FixedDict[K, V]` store a `list[T]`, `set[T]` and
-`dict[K, V]`; and `FixedBytes` stores a `Bytes`. The marker replaces name checks for `Bytes`. A list-backed class is
-projected to its field at the expression level: `xs[i]`, `xs[a:b]`, `&xs`,
-`for x in &xs`, `x in xs` and `xs == ys` lower as the same expressions on
+`dict[K, V]`; and `FixedBytes` stores a `Bytes`. The marker replaces name
+checks for `Bytes`. A list-backed class is projected to its field at the
+expression level: `xs[i]`, `xs[a:b]`, `&xs`, `for x in &xs`, `x in xs` and `xs == ys` lower as the same expressions on
 `xs._items`, so list lowering, loans and checks apply unchanged. Borrow
 diagnostics name such places `xs[0]`, without the private field. Native
 metadata marks the class, so the runtime prints field 0 as the value. `Bytes`
@@ -222,7 +222,8 @@ The same projection applies to set, dictionary and byte storage: `d[k]`,
 method the class does not declare, such as `keys()` or `union`, is forwarded
 to the field when it cannot grow it. Dictionary and set views are local-only,
 so a std wrapper method could not return them; forwarding keeps their loans on
-the class value. Growing methods without a capacity check are rejected.
+the class value. Builtin methods that grow without a capacity check are not
+provided.
 `len` of a dictionary or set reference uses `CollectionOp::HashLenRef`, which
 reads the shared runtime collection without retaining the receiver.
 
@@ -238,9 +239,14 @@ generic instance. User classes still require a receiver for every method.
 
 The list method `__push_within` lowers to `CollectionOp::ListPushWithin`, which
 appends within reserved capacity without the growth path and traps if the list
-is full; it is std-only and is what `FixedList.append` uses. The set, dictionary
-and byte classes check `remaining()` first and then call the builtin insert,
-trapping if it reports growth, because the table was sized at construction.
+is full; it is std-only and is what `FixedList.append` uses. The set and
+dictionary method `__insert_within` lowers to `CollectionOp::HashInsertWithin`:
+it stores into the table reserved at construction without the builtin growth
+check, after the class has checked `remaining()` for a new key, and traps if
+the table is full. `__bytes_push_within(storage, value, limit)` is
+`BytesOp::PushWithin`, one call to the runtime's `plenty_bytes_push_within`,
+which returns false at `limit` and otherwise appends into reserved storage.
+Both are std-only.
 
 ## Embedding APIs
 

@@ -98,8 +98,6 @@ const FORWARDED: &[&str] = &[
     "items",
     "keys_snapshot",
     "values_snapshot",
-    "get_ref",
-    "get_mut",
 ];
 
 /// Set methods whose argument may be another set: a fixed set passed there
@@ -213,6 +211,7 @@ impl Lower<'_> {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => (ungroup(inner), Some(op)),
             _ => (e, None),
         };
+        let mut field_of_reference = false;
         let projected = if let Expression::Method(base, name, args, pos) = &inner.kind {
             let (base, args) = self.forwarded_method(base, name, args)?;
             Expr {
@@ -220,18 +219,27 @@ impl Lower<'_> {
                 kind: Expression::Method(Box::new(base), name.clone(), args, *pos),
             }
         } else if self.keyed_operand(inner)
-            && (op.is_some() || matches!(self.place_type(inner), Some(Ty::Ref(..))))
+            // `place_type` strips a reference binding's `Ty::Ref`, so check
+            // the binding's declared type for `for k in r`.
+            && (op.is_some()
+                || self.reference_binding(inner)
+                || matches!(self.place_type(inner), Some(Ty::Ref(..))))
         {
+            field_of_reference = op.is_none();
             self.storage_field(inner)?
         } else {
             return None;
         };
-        Some(match op {
-            Some(op) => Expr {
-                at: e.at.clone(),
-                kind: Expression::Unary(op.clone(), Box::new(projected)),
-            },
-            None => projected,
+        // A reference iterates by borrow, so its field is reborrowed rather
+        // than read, which would move out of the referent.
+        let op = match op {
+            Some(op) => op.clone(),
+            None if field_of_reference => "&".to_string(),
+            None => return Some(projected),
+        };
+        Some(Expr {
+            at: e.at.clone(),
+            kind: Expression::Unary(op, Box::new(projected)),
         })
     }
 

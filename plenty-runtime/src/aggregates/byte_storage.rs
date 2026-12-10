@@ -392,6 +392,9 @@ pub(super) unsafe fn call(
             232 => found(byte_scan::find_bytes(view_bytes(a), view_bytes(b))),
             // memchr guarantees linear time and constant space even for
             // repetitive input. The dependency already serves regex searches.
+            crate::collection_opcodes::BYTES_PUSH_WITHIN => {
+                u128::from(plenty_bytes_push_within(a as *mut u8, b as u64, c as i64))
+            }
             crate::collection_opcodes::BYTES_RFIND => {
                 found(memchr::memmem::rfind(view_bytes(a), view_bytes(b)))
             }
@@ -634,6 +637,27 @@ pub(crate) unsafe extern "C" fn plenty_bytes_push(owner: *mut u8, value: u64) ->
         0
     });
     (result(pushed) >> 64) as u64
+}
+
+/// `FixedBytes.push`: append `value` if the length is below `limit`, which
+/// std keeps at most the reserved capacity, and return 1; otherwise return 0.
+/// One call replaces a length query and `plenty_bytes_push`'s reservation.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_bytes_push_within(
+    owner: *mut u8,
+    value: u64,
+    limit: i64,
+) -> u64 {
+    // SAFETY: the caller holds an exclusive loan of a live storage owner.
+    let bytes = unsafe { &mut *owner.cast::<Storage>() };
+    if bytes.as_slice().len() as i64 >= limit {
+        return 0;
+    }
+    if bytes.as_slice().len() >= bytes.capacity() {
+        crate::fail("FixedBytes: push beyond its reserved storage");
+    }
+    bytes.extend_reserved(&[value as u8]);
+    1
 }
 
 #[cfg(test)]
