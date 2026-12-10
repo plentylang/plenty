@@ -475,8 +475,13 @@ fn neovim_uses_the_server() {
         .env("PLENTY_BIN", env!("CARGO_BIN_EXE_plenty"))
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success() && text.contains("ok"), "{text}");
+    // `print` under `-l` writes to stderr before Neovim 0.13 and to stdout from 0.13.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && (stdout.contains("ok") || stderr.contains("ok")),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
 }
 
 fn hints(client: &mut Client, path: &Path, start: (u32, u32), end: (u32, u32)) -> Value {
