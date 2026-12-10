@@ -64,6 +64,31 @@ responses per route. All server threads shared one logical CPU.
 
 [Per-trial throughput, server CPU, latency and shutdown counts](../../assets/https-axum-worker-reuse.json)
 
+### Reusing worker buffers and parsed input
+
+On x86-64, the ordinary server keeps one set of request and response buffers
+per worker. The request job and TLS stream state stay in stable allocations
+as a connection moves between the worker and admission. A worker parses
+complete gathered heads in place and can append a complete fixed-length
+request body directly to the handler's destination. Literal routes preserve
+registration order. Repeated fixed responses can reuse a validated header
+for the current second.
+
+The three binaries ran in interleaved order over eight rounds with alternating
+CPU placement. Each served 115,200 verified responses per route. The table
+gives median requests/s from the single-core HTTPS harness.
+
+| Route | Parent Plenty | Revised Plenty | Axum | Revised Plenty / Axum |
+| --- | ---: | ---: | ---: | ---: |
+| Small GET | 55,179 | 93,394 | 104,012 | 89.8% |
+| 16 KiB GET | 40,055 | 61,721 | 73,719 | 83.7% |
+| 1 KiB echo | 47,782 | 80,808 | 92,192 | 87.7% |
+
+The parent includes the borrowed enum-tag compiler change. This comparison
+covers warm ordinary HTTPS on one x86-64 machine. Host load affects both
+servers. The [individual trials](../../assets/https-axum-worker-buffers.json) include binary
+hashes, server CPU time, placement, latency and shutdown counts.
+
 ## Equal-core parallel HTTPS on x86-64
 
 On 2026-12-10, the ordinary and parallel whole-request actor servers used

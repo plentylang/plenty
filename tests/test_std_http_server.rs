@@ -1030,6 +1030,49 @@ def main() -> Result[(), std.net.NetError | std.http.server.ServerError | SpawnE
     );
 }
 
+/// Two complete fixed request bodies and a HEAD arrive together. A worker
+/// must leave each subsequent head intact and select the right cached fields.
+#[test]
+fn buffered_echo_preserves_the_next_request_and_response_framing() {
+    runs(
+        LOOPBACK,
+        r##"
+pub class Echo:
+    prefix: str
+
+    pub def handle(self, route: &Route, exchange: &mut Exchange[TcpStream]) -> Result[(), AllocError | std.bytes.BytesError | std.http.HttpError]:
+        mut out = std.bytes.from_text(&self.prefix)?
+        drop(exchange.read_all(&mut out)?)
+        if exchange.read_all(&mut out)? != 0:
+            return Err(std.http.HttpError.Broken)
+        if exchange.path == "/empty":
+            exchange.send(204, "text/plain", b"")?
+        else:
+            exchange.send(200, "application/octet-stream", &out)?
+        Ok(())
+
+def client(port: u16, stop: CancellationToken) -> ():
+    print(fetch(port, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcPOST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\ndeHEAD /echo HTTP/1.1\r\nHost: x\r\n\r\nGET /empty HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap()).unwrap()
+    stop.cancel()
+
+def main() -> Result[(), std.net.NetError | std.http.server.ServerError | SpawnError[()] | AllocError | IoError]:
+    mut table = std.http.server.router[Route]()?
+    table.add("*", "/echo", Route.Home)?
+    table.add("GET", "/empty", Route.Home)?
+    mut config = std.http.server.config()
+    config.workers = 1
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16)?
+    port = listener.local_address()?.port
+    stop = CancellationToken()?
+    with spawn(client, port, stop.share()).drop_job()? as task:
+        report = std.http.server.serve(listener, &table, &Echo(">"), &config, &stop)?
+        print(report.requests, report.handler_errors)?
+    Ok(())
+"##,
+        "HTTP/1.1 200 OK|Content-Type: application/octet-stream|Content-Length: 4||>abcHTTP/1.1 200 OK|Content-Type: application/octet-stream|Content-Length: 3||>deHTTP/1.1 200 OK|Content-Type: application/octet-stream|Content-Length: 1||HTTP/1.1 204 No Content|Content-Type: text/plain|Connection: close||\n4 0",
+    );
+}
+
 /// A request head that arrives in pieces is gathered on the accepting
 /// thread, so three partial heads leave the only worker free: a head that
 /// completes is served, one that reaches `max_head` is refused at once, and
@@ -1855,7 +1898,7 @@ def main() -> Result[(), IoError | AllocError]:
     mut short = Writer(1)
     mut zero = Writer(0)
     limits = Limits(i64.MAX, i64.MAX, NonNegative.try_from(i64.MAX).unwrap(), 0)
-    mut input = Gathered(std.bytes.from_text("X: y\r\n\r\n")?, 0, 0, i64.MAX, 9223372036854775806)
+    mut input = Gathered(std.bytes.from_text("X: y\r\n\r\n")?, 0, 0, i64.MAX, 9223372036854775806, False)
     mut total = Report(18446744073709551614u64, 0u64, u64.MAX, 1u64, 5u64, 6u64, 7u64, 8u64, 9u64)
     part = Report(1u64, u64.MAX, 1u64, u64.MAX, 2u64, 3u64, 4u64, 5u64, 6u64)
     mut stream = Probe(chunked, 0, i64.MAX, False, False)

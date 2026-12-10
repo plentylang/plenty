@@ -395,8 +395,9 @@ def content_length(value: &strview) -> Result[i64, HttpError]:
     if value.byte_len() == 0:
         return Err(HttpError.InvalidContentLength)
     mut total = 0
-    for scalar in value:
-        code = folded(scalar)
+    raw = value.as_bytes()
+    for index in range(len(raw)):
+        code = i64(raw[index])
         if not digit(code):
             return Err(HttpError.InvalidContentLength)
         # Subtract ASCII bias before accumulation: adding code first can
@@ -504,8 +505,11 @@ def valid_authority(value: &strview) -> bool:
         mut escape = 0
         mut first = True
         mut inside = 0
-        for scalar in value:
-            code = folded(scalar)
+        raw = value.as_bytes()
+        for index in range(len(raw)):
+            mut code = i64(raw[index])
+            if code >= 65 and code <= 90:
+                code += 32
             if escape > 0:
                 if hex_value(code) < 0:
                     return False
@@ -593,6 +597,8 @@ pub def request_target(head: &RequestHead) -> Result[RequestTarget, HttpError]:
         if target.startswith("/"):
             if host >= 0:
                 authority = head.headers[host].value
+            if not "?" in target:
+                return Ok(RequestTarget(authority, head.target, ""))
         else:
             begin = authority_start(target)?
             start = begin
@@ -865,8 +871,15 @@ pub def read_to_end[R: Reader](body: &mut BodyReader[R], out: &mut Bytes) -> Res
     unchecked:
         mut total = 0
         while True:
+            if body.is_done():
+                return Ok(total)
             filled = out.len()
-            end = body_extent(filled)?
+            end = if body._state == sized and body._remaining < 4096:
+                extent = checked:
+                    filled + body._remaining
+                extent.map_error(def(error: OverflowError[i64]) -> HttpError: HttpError.Allocation(AllocError.CapacityOverflow))?
+            else:
+                body_extent(filled)?
             listed(out.resize(end, 0u8))?
             outcome = body.read_body(out, filled, end)
             match outcome:

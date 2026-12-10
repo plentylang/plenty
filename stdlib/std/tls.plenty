@@ -441,12 +441,7 @@ def text_detail(session: &ByteStorage, which: i64) -> Result[Option[str], TlsErr
         case Nothing:
             Ok(Nothing)
 
-# An encrypted, authenticated stream over a TCP connection. The `_before`
-# methods take a deadline and a cancellation token; `read`, `write`, `flush`
-# and `close` make it a std.io Reader and Writer that block as TcpStream's do;
-# the `try_` methods never wait, for use with a std.ready selector.
-@redacted
-pub class TlsStream:
+class StreamState:
     _tcp: TcpStream
     _session: ByteStorage
     # Ciphertext received; [_in_start, _in_stop) is not yet consumed.
@@ -464,49 +459,57 @@ pub class TlsStream:
     # `feed_pending`).
     _acknowledge_handshake: bool
 
+# An encrypted, authenticated stream over a TCP connection. The `_before`
+# methods take a deadline and a cancellation token; `read`, `write`, `flush`
+# and `close` make it a std.io Reader and Writer that block as TcpStream's do;
+# the `try_` methods never wait, for use with a std.ready selector.
+@redacted
+pub class TlsStream:
+    _state: Box[StreamState]
+
     # Ciphertext waiting in the outgoing buffer, refilled from the session
     # once the last batch is sent.
     def outgoing(self: &mut TlsStream) -> Result[i64, TlsError]:
-        if self._out_start < self._out_stop:
+        if self._state._out_start < self._state._out_stop:
             # Both cursors are ordered offsets in the fixed ciphertext buffer.
             unchecked:
-                return Ok(self._out_stop - self._out_start)
-        self._out_start = 0
-        self._out_stop = 0
-        if (__tls_state(self._session) & wants_write) == 0:
+                return Ok(self._state._out_stop - self._state._out_start)
+        self._state._out_start = 0
+        self._state._out_stop = 0
+        if (__tls_state(self._state._session) & wants_write) == 0:
             return Ok(0)
-        self._out_stop = counted(taken(&self._session, &mut self._outgoing, 0, ciphertext_capacity))?
-        Ok(self._out_stop)
+        self._state._out_stop = counted(taken(&self._state._session, &mut self._state._outgoing, 0, ciphertext_capacity))?
+        Ok(self._state._out_stop)
 
     def flush_before(self: &mut TlsStream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         while True:
             if self.outgoing()? == 0:
                 return Ok(())
-            written = net(self._tcp.write_before(&self._outgoing[self._out_start:self._out_stop], deadline, cancel))?
+            written = net(self._state._tcp.write_before(&self._state._outgoing[self._state._out_start:self._state._out_stop], deadline, cancel))?
             # TCP consumes at most the remaining ciphertext buffer.
             unchecked:
-                self._out_start += written
+                self._state._out_start += written
 
     def flush_blocking(self: &mut TlsStream) -> Result[(), StreamError]:
         while True:
             if flowed(self.outgoing())? == 0:
                 return Ok(())
-            written = self._tcp.write(&self._outgoing[self._out_start:self._out_stop])?
+            written = self._state._tcp.write(&self._state._outgoing[self._state._out_start:self._state._out_stop])?
             if written == 0:
                 return Err(StreamError.WriteZero)
             # TCP consumes at most the remaining ciphertext buffer.
             unchecked:
-                self._out_start += written
+                self._state._out_start += written
 
     # Feeds buffered ciphertext; false when none is buffered.
     def feed_pending(self: &mut TlsStream) -> Result[bool, TlsError]:
-        if self._in_start == self._in_stop:
+        if self._state._in_start == self._state._in_stop:
             return Ok(False)
-        used = counted(fed(&self._session, &self._incoming[self._in_start:self._in_stop]))?
+        used = counted(fed(&self._state._session, &self._state._incoming[self._state._in_start:self._state._in_stop]))?
         # rustls consumes at most the pending input slice.
         unchecked:
-            self._in_start += used
-        if self._acknowledge_handshake:
+            self._state._in_start += used
+        if self._state._acknowledge_handshake:
             self.acknowledge_handshake()
         Ok(True)
 
@@ -517,21 +520,21 @@ pub class TlsStream:
     # and no reply, plaintext or ciphertext is waiting to carry the
     # acknowledgement.
     def acknowledge_handshake(self: &mut TlsStream) -> ():
-        state = __tls_state(self._session)
+        state = __tls_state(self._state._session)
         if (state & handshaking) != 0:
             return
-        self._acknowledge_handshake = False
-        if (state & wants_write) == 0 and (state & wants_read) != 0 and self._in_start == self._in_stop:
-            drop(self._tcp.acknowledge_now())
+        self._state._acknowledge_handshake = False
+        if (state & wants_write) == 0 and (state & wants_read) != 0 and self._state._in_start == self._state._in_stop:
+            drop(self._state._tcp.acknowledge_now())
 
     # Takes `count` bytes just read into the incoming buffer; 0 is the end
     # of the peer's stream.
     def received(self: &mut TlsStream, count: i64) -> Result[(), TlsError]:
-        self._in_start = 0
-        self._in_stop = count
+        self._state._in_start = 0
+        self._state._in_stop = count
         if count == 0:
-            self._eof = True
-            counted(fed(&self._session, b""))?
+            self._state._eof = True
+            counted(fed(&self._state._session, b""))?
             return Ok(())
         self.feed_pending()?
         Ok(())
@@ -539,17 +542,17 @@ pub class TlsStream:
     def receive_before(self: &mut TlsStream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         if self.feed_pending()?:
             return Ok(())
-        if self._eof:
+        if self._state._eof:
             return Err(TlsError.Truncated)
-        count = net(self._tcp.read_before(&mut self._incoming, 0, buffer_size, deadline, cancel))?
+        count = net(self._state._tcp.read_before(&mut self._state._incoming, 0, buffer_size, deadline, cancel))?
         self.received(count)
 
     def receive_blocking(self: &mut TlsStream) -> Result[(), TlsError]:
         if self.feed_pending()?:
             return Ok(())
-        if self._eof:
+        if self._state._eof:
             return Err(TlsError.Truncated)
-        match self._tcp.read(&mut self._incoming, 0, buffer_size):
+        match self._state._tcp.read(&mut self._state._incoming, 0, buffer_size):
             case Ok(count):
                 self.received(count)
             case Err(cause):
@@ -559,9 +562,9 @@ pub class TlsStream:
     def try_receive(self: &mut TlsStream) -> Result[bool, TlsError]:
         if self.feed_pending()?:
             return Ok(True)
-        if self._eof:
+        if self._state._eof:
             return Err(TlsError.Truncated)
-        match self._tcp.read_now(&mut self._incoming, 0, buffer_size):
+        match self._state._tcp.read_now(&mut self._state._incoming, 0, buffer_size):
             case Ok(count):
                 self.received(count)?
                 Ok(True)
@@ -577,7 +580,7 @@ pub class TlsStream:
     pub def handshake_before(self: &mut TlsStream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         while True:
             self.flush_before(deadline, cancel)?
-            if (__tls_state(self._session) & handshaking) == 0:
+            if (__tls_state(self._state._session) & handshaking) == 0:
                 return Ok(())
             match self.receive_before(deadline, cancel):
                 case Ok(_):
@@ -595,7 +598,7 @@ pub class TlsStream:
     pub def try_handshake(self: &mut TlsStream) -> Result[bool, TlsError]:
         while True:
             self.try_flush()?
-            if (__tls_state(self._session) & handshaking) == 0:
+            if (__tls_state(self._state._session) & handshaking) == 0:
                 return Ok(True)
             match self.try_receive():
                 case Ok(progressed):
@@ -614,11 +617,11 @@ pub class TlsStream:
         while True:
             if self.outgoing()? == 0:
                 return Ok(True)
-            match self._tcp.write_now(&self._outgoing[self._out_start:self._out_stop]):
+            match self._state._tcp.write_now(&self._state._outgoing[self._state._out_start:self._state._out_stop]):
                 case Ok(count):
                     # TCP consumes at most the remaining ciphertext buffer.
                     unchecked:
-                        self._out_start += count
+                        self._state._out_start += count
                 case Err(NetError.WouldBlock) | Err(NetError.Stream(StreamError.Interrupted)):
                     return Ok(False)
                 case Err(error):
@@ -635,7 +638,7 @@ pub class TlsStream:
         if not self.try_handshake()?:
             return Ok(Nothing)
         while True:
-            count = counted(decrypted(&self._session, buffer, start, stop))?
+            count = counted(decrypted(&self._state._session, buffer, start, stop))?
             if count != would_block:
                 return Ok(Some(count))
             self.try_flush()?
@@ -647,29 +650,29 @@ pub class TlsStream:
     # handshake is incomplete or earlier ciphertext is still unsent. What the
     # socket did not take is sent by later `try_` calls.
     pub def try_write(self: &mut TlsStream, source: &[u8]) -> Result[Option[i64], TlsError]:
-        if self._closed:
+        if self._state._closed:
             return Err(TlsError.Closed)
         if not self.try_handshake()?:
             return Ok(Nothing)
         if not self.try_flush()?:
             return Ok(Nothing)
-        count = counted(encrypted(&self._session, source))?
+        count = counted(encrypted(&self._state._session, source))?
         self.try_flush()?
         Ok(Some(count))
 
     # What to wait for after a `try_` method returned Nothing or false:
     # ReadWrite while ciphertext waits to be sent, otherwise Read.
     pub def interest(self) -> Interest:
-        if self._out_start < self._out_stop or (__tls_state(self._session) & wants_write) != 0:
+        if self._state._out_start < self._state._out_stop or (__tls_state(self._state._session) & wants_write) != 0:
             return Interest.ReadWrite
         Interest.Read
 
     # Registers the TCP stream with a selector under `key`.
     pub def watch(self, selector: &mut Selector, key: u64, interest: Interest) -> Result[(), TlsError]:
-        net(self._tcp.watch(selector, key, interest))
+        net(self._state._tcp.watch(selector, key, interest))
 
     pub def unwatch(self, selector: &mut Selector) -> Result[(), TlsError]:
-        net(self._tcp.unwatch(selector))
+        net(self._state._tcp.unwatch(selector))
 
     # Decrypted bytes into buffer[start:stop], waiting for at least one.
     # Zero is the peer's close_notify; a stream that ends without one is
@@ -680,7 +683,7 @@ pub class TlsStream:
         if start == stop:
             return Ok(0)
         while True:
-            count = counted(decrypted(&self._session, buffer, start, stop))?
+            count = counted(decrypted(&self._state._session, buffer, start, stop))?
             if count != would_block:
                 return Ok(count)
             self.flush_before(deadline, cancel)?
@@ -690,24 +693,24 @@ pub class TlsStream:
     # deadline; the count taken. On failure, an unknown prefix has been sent
     # and the rest stays buffered for the next call.
     pub def write_before(self: &mut TlsStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[i64, TlsError]:
-        if self._closed:
+        if self._state._closed:
             return Err(TlsError.Closed)
-        count = counted(encrypted(&self._session, source))?
+        count = counted(encrypted(&self._state._session, source))?
         self.flush_before(deadline, cancel)?
         Ok(count)
 
     pub def write_all_before(self: &mut TlsStream, source: &[u8], deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         mut at = 0
         while at < len(source):
-            if self._closed:
+            if self._state._closed:
                 return Err(TlsError.Closed)
             # Queue one full fragment and a small tail before draining TCP.
             # Ordinary partial writes keep their single-fragment contract.
             remaining = &source[at:]
             count = if len(remaining) <= buffer_size + 256:
-                counted(__tls_write(&self._session, remaining))?
+                counted(__tls_write(&self._state._session, remaining))?
             else:
-                counted(encrypted(&self._session, remaining))?
+                counted(encrypted(&self._state._session, remaining))?
             self.flush_before(deadline, cancel)?
             # Encryption consumes at most the remaining source slice.
             unchecked:
@@ -719,11 +722,11 @@ pub class TlsStream:
     # sending close_notify fails; that error is returned first.
     pub def close_before(self: &mut TlsStream, deadline: &Deadline, cancel: &CancellationToken) -> Result[(), TlsError]:
         mut flushed: Result[(), TlsError] = Ok(())
-        if not self._closed:
-            self._closed = True
-            __tls_close(self._session)
+        if not self._state._closed:
+            self._state._closed = True
+            __tls_close(self._state._session)
             flushed = self.flush_before(deadline, cancel)
-        closed = net(flowed_net(self._tcp.close()))
+        closed = net(flowed_net(self._state._tcp.close()))
         flushed?
         closed
 
@@ -736,11 +739,11 @@ pub class TlsStream:
                 False
             case _:
                 True
-        if writes and not self._closed:
-            self._closed = True
-            __tls_close(self._session)
+        if writes and not self._state._closed:
+            self._state._closed = True
+            __tls_close(self._state._session)
             drop(self.try_flush())
-        net(self._tcp.shutdown(direction))
+        net(self._state._tcp.shutdown(direction))
 
     pub def read(self: &mut TlsStream, buffer: &mut Bytes, start: i64, stop: i64) -> Result[i64, StreamError]:
         if not (0 <= start and start <= stop and stop <= buffer.len()):
@@ -748,16 +751,16 @@ pub class TlsStream:
         if start == stop:
             return Ok(0)
         while True:
-            count = flowed(counted(decrypted(&self._session, buffer, start, stop)))?
+            count = flowed(counted(decrypted(&self._state._session, buffer, start, stop)))?
             if count != would_block:
                 return Ok(count)
             self.flush_blocking()?
             flowed(self.receive_blocking())?
 
     pub def write(self: &mut TlsStream, source: &[u8]) -> Result[i64, StreamError]:
-        if self._closed:
+        if self._state._closed:
             return Err(StreamError.Io(IoError.Closed))
-        count = flowed(counted(encrypted(&self._session, source)))?
+        count = flowed(counted(encrypted(&self._state._session, source)))?
         self.flush_blocking()?
         Ok(count)
 
@@ -768,32 +771,32 @@ pub class TlsStream:
     # Like `close_before`, without a deadline.
     pub def close(self: &mut TlsStream) -> Result[(), StreamError]:
         mut flushed: Result[(), StreamError] = Ok(())
-        if not self._closed:
-            self._closed = True
-            __tls_close(self._session)
+        if not self._state._closed:
+            self._state._closed = True
+            __tls_close(self._state._session)
             flushed = self.flush_blocking()
-        closed = self._tcp.close()
+        closed = self._state._tcp.close()
         flushed?
         closed
 
     # The application protocol both sides chose (ALPN), or Nothing.
     pub def application_protocol(self) -> Result[Option[str], TlsError]:
-        text_detail(&self._session, 0)
+        text_detail(&self._state._session, 0)
 
     # On a server, the host name the client asked for (SNI); Nothing on a
     # client or when the client sent none.
     pub def server_name(self) -> Result[Option[str], TlsError]:
-        text_detail(&self._session, 1)
+        text_detail(&self._state._session, 1)
 
     # The DER encoding of the peer's verified leaf certificate: the server's
     # on a client, the client's on a server that verifies clients. Nothing
     # when the peer presented none.
     pub def peer_certificate(self) -> Result[Option[Bytes], TlsError]:
-        detail(&self._session, 2)
+        detail(&self._state._session, 2)
 
     # Nothing until the handshake has chosen one.
     pub def version(self) -> Option[TlsVersion]:
-        match __tls_version(self._session):
+        match __tls_version(self._state._session):
             case 12:
                 Some(TlsVersion.Tls12)
             case 13:
@@ -802,7 +805,7 @@ pub class TlsStream:
                 Nothing
 
     pub def cipher_suite(self) -> Option[CipherSuite]:
-        suite_named(__tls_suite(self._session))
+        suite_named(__tls_suite(self._state._session))
 
 def flowed_net(result: Result[(), StreamError]) -> Result[(), NetError]:
     match result:
@@ -816,7 +819,8 @@ def started(tcp: TcpStream, session: ByteStorage, server: bool) -> Result[TlsStr
     incoming.resize(buffer_size, 0u8).map_error(TlsError.Allocation)?
     mut outgoing = std.bytes.with_capacity(ciphertext_capacity).map_error(TlsError.Allocation)?
     outgoing.resize(ciphertext_capacity, 0u8).map_error(TlsError.Allocation)?
-    Ok(TlsStream(tcp, session, incoming, 0, 0, outgoing, 0, 0, False, False, server))
+    state = StreamState(tcp, session, incoming, 0, 0, outgoing, 0, 0, False, False, server)
+    Ok(TlsStream(Box(state).map_error(TlsError.Allocation)?))
 
 # Starts a client session on a connected stream without waiting; the
 # handshake runs in the stream's first reads and writes, or `try_handshake`.

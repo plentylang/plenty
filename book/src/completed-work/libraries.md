@@ -1018,6 +1018,13 @@ echoes/s. This compiler change removes the payload ownership calls. The
 three route measurements showed no consistent throughput improvement.
 
 
+The ordinary single-worker HTTPS server reached the [80% Axum throughput
+target on all three x86-64 routes](../design/stdlib/actor-http-tls-comparison.md#reusing-worker-buffers-and-parsed-input)
+(issue #1080). Workers reuse connection storage and validated response heads.
+They parse complete request heads from gathered input and preserve remaining
+body and pipeline bytes. The paired measurements cover warm HTTP/1.1 over
+TLS with sixteen persistent connections.
+
 The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
 
 The [mixed numeric HTTP GET qualification](../design/stdlib/actor-http-resource-pressure.md#numeric-http-get-under-mixed-traffic) uses a controlled upstream alongside five healthy HTTP clients. The driver verifies typed upstream timeouts, worker-budget refusal, successful reuse of the same pool, client and actor-delivery latency, and complete resource drain on x86-64 GNU/Linux.

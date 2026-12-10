@@ -172,6 +172,7 @@ class Segment:
 class Entry[R]:
     method: str
     segments: list[Segment]
+    literal_path: str
     route: R
 
 # `Found` holds the index of the matched route, in the order routes were
@@ -304,12 +305,33 @@ pub class Router[R]:
             entry = &self._routes[index]
             if entry.method == method and same_segments(&entry.segments, &segments):
                 return Err(ServerError.DuplicateRoute)
-        allocated(self._routes.append(Entry(*method, segments, route)))
+        literal_path = if "{" in pattern:
+            ""
+        else:
+            allocated(pattern.slice(0, len(pattern)))?
+        allocated(self._routes.append(Entry(*method, segments, literal_path, route)))
 
     # The first route whose pattern matches `path` and whose method is
     # `method` or `*`; a GET route also answers HEAD. Captures are returned
     # percent-encoded, as they appear in the path.
     pub def find(self, method: &strview, path: &strview) -> Result[Match, ServerError]:
+        index = self.literal(method, path)
+        if index >= 0:
+            return Ok(Match.Found(index, allocated(list[str].new())?))
+        self.find_pattern(method, path)
+
+    # Stop at the first parameterized route to preserve registration order.
+    def literal(self, method: &strview, path: &strview) -> i64:
+        if path.startswith("/"):
+            for index in range(len(self._routes)):
+                entry = &self._routes[index]
+                if entry.literal_path == "":
+                    break
+                if entry.literal_path == path and (entry.method == "*" or entry.method == method or (method == "HEAD" and entry.method == "GET")):
+                    return index
+        -1
+
+    def find_pattern(self, method: &strview, path: &strview) -> Result[Match, ServerError]:
         pieces = allocated(path.split("/"))?
         mut allowed: list[str] = allocated(list[str].new())?
         for index in range(len(self._routes)):
@@ -483,9 +505,10 @@ class Gathered:
     left: i64
     # -1 before the request line, then the field lines seen.
     fields: i64
+    complete: bool
 
 def gathered(data: Bytes, limits: &Limits) -> Gathered:
-    Gathered(data, 0, 0, limits.max_head, -1)
+    Gathered(data, 0, 0, limits.max_head, -1, False)
 
 # Whether std.http.read_request could finish on `input.data` without
 # reading more, as it will once the head's final empty line has arrived or
@@ -495,6 +518,8 @@ def gathered(data: Bytes, limits: &Limits) -> Gathered:
 # its LF, a line over its bound, and a field line past `max_headers` are
 # rejected. Searching resumes where the last call stopped.
 def scanned(input: &mut Gathered, limits: &Limits) -> bool:
+    if input.complete:
+        return True
     # line + left == max_head; found indices are below size/end, and fields increments only below max_headers.
     unchecked:
         size = input.data.len()
@@ -518,6 +543,7 @@ def scanned(input: &mut Gathered, limits: &Limits) -> bool:
                     input.searched = input.line
                     if count == 2:
                         if input.fields >= 0:
+                            input.complete = True
                             return True
                     elif input.fields < 0:
                         input.fields = 0
@@ -528,6 +554,24 @@ def scanned(input: &mut Gathered, limits: &Limits) -> bool:
                 case Nothing:
                     input.searched = end
                     return end == bound
+
+# scanned has validated the CRLF boundaries and line, head and field limits.
+# Parse owned fields directly from those lines; body bytes stay in the input.
+def complete_head(input: &Gathered) -> Result[RequestHead, HttpError]:
+    mut at = 0
+    unchecked:
+        mut lf = input.data.find(line_feed, at, input.line).unwrap()
+        while lf - at == 1:
+            at = lf + 1
+            lf = input.data.find(line_feed, at, input.line).unwrap()
+        mut head = std.http.parse_request_line(&input.data[at:lf - 1])?
+        at = lf + 1
+        while at < input.line - 2:
+            lf = input.data.find(line_feed, at, input.line).unwrap()
+            field = std.http.parse_field(&input.data[at:lf - 1])?
+            head.headers.append(field).map_error(HttpError.Allocation)?
+            at = lf + 1
+        Ok(head)
 
 # Appends input that has already arrived to `input.data`, without waiting.
 # Zero is the end of the peer's stream; TimedOut means nothing has arrived.
@@ -665,13 +709,18 @@ def discard[T: Transport](stream: &mut T, buffer: &mut Bytes, left: i64, until: 
                 return 0
     0
 
-# A std.io Reader and Writer over a Transport, bounded by the deadline of the
-# current phase. Reads take gathered input first. Waiting for a request uses
-# the idle deadline and wakes on `stop`; reading a request and writing a
-# response use phase deadlines and wake on `cancel`. Writes are staged in
-# `out` and sent by `flush`. The cause of a failed read or write is kept in
-# `failure`.
-pub class Conn[T]:
+class FixedHead:
+    second: i64
+    status: i64
+    size: i64
+    media: str
+    connection: str
+    wire: Bytes
+
+class WorkerBuffers[T]:
+    spare: Option[BufReader[Conn[T]]]
+
+class ConnectionState[T]:
     # Nothing once the stream has been handed back for parking.
     _stream: Option[T]
     # Input read ahead of the parser; data[_at:] is not yet read.
@@ -688,9 +737,53 @@ pub class Conn[T]:
     _out: Bytes
     _out_limit: i64
     _failure: Option[NetError]
+    _head: Option[Box[FixedHead]]
+
+# A std.io Reader and Writer over a Transport, bounded by the deadline of the
+# current phase. Reads take gathered input first. Waiting for a request uses
+# the idle deadline and wakes on `stop`; reading a request and writing a
+# response use phase deadlines and wake on `cancel`. Writes are staged in
+# `out` and sent by `flush`. The cause of a failed read or write is kept in
+# `failure`.
+pub class Conn[T]:
+    _state: Box[ConnectionState[T]]
+
+    def fixed(self: &mut Conn[T], status: i64, size: i64, media: &str, connection: &str, started: &mut bool) -> Result[(), HttpError]:
+        now = std.time.wall_now()
+        match &self._state._head:
+            case Some(last):
+                if last.second == now.seconds and last.status == status and last.size == size and last.media == *media and last.connection == *connection:
+                    # Each completed response flushes the bounded output buffer.
+                    # Cached heads fit it when empty.
+                    if self._state._out.len() == 0:
+                        *started = True
+                        return http_allocated(self._state._out.extend(&last.wire))
+            case Nothing:
+                pass
+        mut head = std.http.response(status, reason(status))?
+        head.add("Content-Type", *media)?
+        if status != 204 and status != 304:
+            head.add("Content-Length", http_allocated(str.from(size))?)?
+        dated(&mut head, &now)?
+        if *connection != "":
+            head.add("Connection", *connection)?
+        *started = True
+        wire = std.http.encode_response(&head)?
+        match std.io.write_all(self, &wire):
+            case Err(partial):
+                return flushed(Err(partial.cause))
+            case Ok(_):
+                pass
+        if wire.len() <= 512:
+            match Box(FixedHead(now.seconds, status, size, *media, *connection, wire)):
+                case Ok(entry):
+                    self._state._head = Some(entry)
+                case Err(_):
+                    pass
+        Ok(())
 
     def noted(self: &mut Conn[T], error: NetError) -> StreamError:
-        self._failure = Some(error)
+        self._state._failure = Some(error)
         StreamError.Io(IoError.Other)
 
     pub def read(self: &mut Conn[T], buffer: &mut Bytes, start: i64, stop: i64) -> Result[i64, StreamError]:
@@ -699,32 +792,32 @@ pub class Conn[T]:
         # _at is a cursor in the gathered bytes; count is bounded by both
         # the validated destination range and the unread source suffix.
         unchecked:
-            unread = self._input.data.len() - self._at
+            unread = self._state._input.data.len() - self._state._at
             if unread > 0 and stop > start:
                 mut count = stop - start
                 if count > unread:
                     count = unread
-                buffer.overwrite(start, &self._input.data[self._at:self._at + count])
-                self._at += count
+                buffer.overwrite(start, &self._state._input.data[self._state._at:self._state._at + count])
+                self._state._at += count
                 return Ok(count)
-        if not self._idle:
-            match read_some(&mut self._stream, buffer, start, stop, &deadline_of(self._until), &self._cancel):
+        if not self._state._idle:
+            match read_some(&mut self._state._stream, buffer, start, stop, &deadline_of(self._state._until), &self._state._cancel):
                 case Ok(count):
                     return Ok(count)
                 case Err(error):
                     return Err(self.noted(error))
         mut outcome: Result[i64, NetError] = Err(NetError.Cancelled)
-        if not self._stop.is_cancelled():
-            outcome = read_some(&mut self._stream, buffer, start, stop, &deadline_of(self._idle_until), &self._stop)
-        if self._stop.is_cancelled() and outcome.is_err():
+        if not self._state._stop.is_cancelled():
+            outcome = read_some(&mut self._state._stream, buffer, start, stop, &deadline_of(self._state._idle_until), &self._state._stop)
+        if self._state._stop.is_cancelled() and outcome.is_err():
             # Stopping: serve a request that has already arrived, but wait
             # for nothing.
-            outcome = read_some(&mut self._stream, buffer, start, stop, &deadline_of(0u64), &self._cancel)
+            outcome = read_some(&mut self._state._stream, buffer, start, stop, &deadline_of(0u64), &self._state._cancel)
         match outcome:
             case Ok(count):
                 if count > 0:
-                    self._idle = False
-                    self._until = after(now_ns(), self._head_span)
+                    self._state._idle = False
+                    self._state._until = after(now_ns(), self._state._head_span)
                 Ok(count)
             case Err(error):
                 Err(self.noted(error))
@@ -733,34 +826,34 @@ pub class Conn[T]:
         count = len(source)
         # Between writes the buffer holds at most the ordinary output limit.
         room = unchecked:
-            self._out_limit - self._out.len()
+            self._state._out_limit - self._state._out.len()
         if count > room:
             # Combine a buffered head with a body of up to one TLS fragment.
             # On allocation failure the existing two-write path still works.
-            buffered = self._out.len()
-            if buffered > 0 and buffered <= 256 and self._out_limit <= count and count <= 16384:
-                if self._out.extend(source).is_ok():
+            buffered = self._state._out.len()
+            if buffered > 0 and buffered <= 256 and self._state._out_limit <= count and count <= 16384:
+                if self._state._out.extend(source).is_ok():
                     self.flush()?
                     return Ok(count)
             self.flush()?
-            if count >= self._out_limit:
-                match send_some(&mut self._stream, source, self._write_span, self._write_until, &self._cancel):
+            if count >= self._state._out_limit:
+                match send_some(&mut self._state._stream, source, self._state._write_span, self._state._write_until, &self._state._cancel):
                     case Ok(_):
                         return Ok(count)
                     case Err(error):
                         return Err(self.noted(error))
-        match self._out.extend(source):
+        match self._state._out.extend(source):
             case Ok(_):
                 Ok(count)
             case Err(cause):
                 Err(StreamError.Allocation(cause))
 
     pub def flush(self: &mut Conn[T]) -> Result[(), StreamError]:
-        size = self._out.len()
+        size = self._state._out.len()
         if size == 0:
             return Ok(())
-        outcome = send_some(&mut self._stream, &self._out, self._write_span, self._write_until, &self._cancel)
-        self._out.clear()
+        outcome = send_some(&mut self._state._stream, &self._state._out, self._state._write_span, self._state._write_until, &self._state._cancel)
+        self._state._out.clear()
         match outcome:
             case Ok(_):
                 Ok(())
@@ -874,6 +967,27 @@ pub class Exchange[T]:
 
     # Appends the rest of the request body to `out`, within `max_body`.
     pub def read_all(self: &mut Exchange[T], out: &mut Bytes) -> Result[i64, HttpError]:
+        # A complete sized body may already follow the parsed head. Consume
+        # only those bytes so the next pipelined request keeps its position.
+        if self._state == unanswered and not self._expects:
+            match self._framing:
+                case Framing.Length(size):
+                    match &mut self._conn:
+                        case Some(reader):
+                            at = reader.inner._state._at
+                            available = unchecked:
+                                reader.inner._state._input.data.len() - at
+                            if reader.buffered() == 0 and size <= available:
+                                stop = unchecked:
+                                    at + size
+                                http_allocated(out.extend(&reader.inner._state._input.data[at:stop]))?
+                                reader.inner._state._at = stop
+                                self._framing = Framing.Empty
+                                return Ok(size)
+                        case Nothing:
+                            pass
+                case _:
+                    pass
         self.interim()?
         outcome: Result[i64, HttpError] = match &mut self._body:
             case Some(body):
@@ -900,38 +1014,48 @@ pub class Exchange[T]:
                 pass
         outcome
 
-    # Sends `100 Continue` before the first body read when the client asked
-    # for it. Nothing has been read yet, so the body reader is rebuilt fresh.
+    # Construct the body reader only when the handler asks for input.
+    # An expected interim response precedes that first read.
     def interim(self: &mut Exchange[T]) -> Result[(), HttpError]:
-        if not self._expects:
+        if self._body.is_some():
             return Ok(())
-        self._expects = False
-        mut taken: Option[BufReader[Conn[T]]] = Nothing
-        match &mut self._body:
-            case Some(body):
-                taken = std.http.release(body)
-            case Nothing:
-                return Err(HttpError.Broken)
-        match taken:
+        if self._state != unanswered:
+            return Err(HttpError.Broken)
+        match replace(self._conn, Nothing):
             case Some(conn):
                 mut owned = conn
-                head = std.http.response(100, reason(100))?
-                std.http.write_response(&mut owned.inner, &head)?
-                flushed(owned.inner.flush())?
+                if self._expects:
+                    self._expects = False
+                    head = std.http.response(100, reason(100))?
+                    std.http.write_response(&mut owned.inner, &head)?
+                    flushed(owned.inner.flush())?
                 self._body = Some(std.http.body_reader(owned, &self._framing, &self._limits)?)
                 Ok(())
             case Nothing:
                 Err(HttpError.Broken)
 
+    def has_unread_body(self) -> bool:
+        match &self._framing:
+            case Framing.Empty:
+                False
+            case Framing.Length(size):
+                *size != 0
+            case _:
+                True
+
     # Takes the connection from the body reader to write the response. An
     # unread body leaves the connection unusable for another request.
     def connection(self: &mut Exchange[T]) -> Result[(), HttpError]:
         if self._conn.is_some():
+            if self.has_unread_body():
+                self._keep = False
+                self._unread = True
             return Ok(())
         mut taken: Option[BufReader[Conn[T]]] = Nothing
         match &mut self._body:
             case Some(body):
                 if body.is_done():
+                    self._framing = Framing.Empty
                     match std.http.finish(body):
                         case Ok(conn):
                             taken = Some(conn)
@@ -1018,9 +1142,37 @@ pub class Exchange[T]:
 
     # Sends `body` with the given status and Content-Type.
     pub def send(self: &mut Exchange[T], status: i64, content_type: &str, body: &[u8]) -> Result[(), HttpError]:
-        mut head = std.http.response(status, reason(status))?
-        head.add("Content-Type", *content_type)?
-        self.respond(head, body)
+        if (status == 204 or status == 304) and len(body) != 0:
+            return Err(HttpError.LengthMismatch)
+        if self._state != unanswered:
+            return Err(HttpError.Broken)
+        if status < 200 or status > 999:
+            return Err(HttpError.InvalidStatusLine)
+        self.connection()?
+        if self._stop.is_cancelled():
+            self._keep = False
+        connection_field = if not self._keep:
+            "close"
+        elif self.request.minor == 0:
+            "keep-alive"
+        else:
+            ""
+        mut started = False
+        result = match &mut self._conn:
+            case Some(conn):
+                conn.inner.fixed(status, len(body), content_type, &connection_field, &mut started)
+            case Nothing:
+                Err(HttpError.Broken)
+        if started:
+            self._status = status
+            self._state = broken
+        result?
+        self.put(body, False)?
+        self.flush()?
+        if not self._head_only:
+            self._sent = len(body)
+        self._state = ended
+        Ok(())
 
     # Sends UTF-8 text as text/plain.
     pub def send_text(self: &mut Exchange[T], status: i64, text: &strview) -> Result[(), HttpError]:
@@ -1147,7 +1299,10 @@ pub class Exchange[T]:
                 if not body.is_done():
                     return Err(HttpError.Unfinished)
             case Nothing:
-                return Err(HttpError.Broken)
+                if self._conn.is_none():
+                    return Err(HttpError.Broken)
+                if self.has_unread_body():
+                    return Err(HttpError.Unfinished)
         self.connection()?
         self._keep = False
         self._status = head.status
@@ -1160,7 +1315,7 @@ pub class Exchange[T]:
         std.http.write_response(&mut taken.inner, head)?
         flushed(taken.inner.flush())?
         held = taken.buffered()
-        extent = http_allocated(unread_extent(held, taken.inner._input.data.len(), taken.inner._at))?
+        extent = http_allocated(unread_extent(held, taken.inner._state._input.data.len(), taken.inner._state._at))?
         mut input = http_allocated(std.bytes.with_capacity(extent))?
         http_allocated(input.resize(held, 0u8))?
         if held > 0:
@@ -1169,8 +1324,8 @@ pub class Exchange[T]:
                     pass
                 case Err(cause):
                     return Err(HttpError.Stream(cause))
-        http_allocated(input.extend(&taken.inner._input.data[taken.inner._at:]))?
-        stream = match replace(taken.inner._stream, Nothing):
+        http_allocated(input.extend(&taken.inner._state._input.data[taken.inner._state._at:]))?
+        stream = match replace(taken.inner._state._stream, Nothing):
             case Some(found):
                 found
             case Nothing:
@@ -1502,6 +1657,7 @@ const close_connection: i64 = 1
 
 # Restarts the search for the end of a head at input.data[0].
 def restart(input: &mut Gathered, limits: &Limits) -> ():
+    input.complete = False
     input.line = 0
     input.searched = 0
     input.left = limits.max_head
@@ -1512,10 +1668,10 @@ def restart(input: &mut Gathered, limits: &Limits) -> ():
 # when that cannot allocate.
 def unread[T](reader: &mut BufReader[Conn[T]], limits: &Limits) -> bool:
     held = reader.buffered()
-    at = reader.inner._at
-    size = reader.inner._input.data.len()
+    at = reader.inner._state._at
+    size = reader.inner._state._input.data.len()
     if held == 0 and at == size:
-        reader.inner._input.data.clear()
+        reader.inner._state._input.data.clear()
     elif held > 0 or at > 0:
         extent = match unread_extent(held, size, at):
             case Ok(value):
@@ -1532,27 +1688,27 @@ def unread[T](reader: &mut BufReader[Conn[T]], limits: &Limits) -> bool:
         # Taken from the reader's buffer; the stream is not read.
         if held > 0 and reader.read(&mut merged, 0, held).is_err():
             return False
-        if merged.extend(&reader.inner._input.data[at:size]).is_err():
+        if merged.extend(&reader.inner._state._input.data[at:size]).is_err():
             return False
-        reader.inner._input.data = merged
-    reader.inner._at = 0
-    restart(&mut reader.inner._input, limits)
+        reader.inner._state._input.data = merged
+    reader.inner._state._at = 0
+    restart(&mut reader.inner._state._input, limits)
     True
 
 # A connection handed back to wait on the accepting thread: the stream,
 # what has arrived of its next request, and when to stop waiting. The
 # partial head is copied to fit, as it may wait long.
 def waiting[T](conn: &mut Conn[T], idle_ns: u64) -> Option[tuple[T, Option[Gathered], u64, i64]]:
-    stream = match replace(conn._stream, Nothing):
+    stream = match replace(conn._state._stream, Nothing):
         case Some(open):
             open
         case Nothing:
             return Nothing
-    if conn._input.data.len() == 0:
+    if conn._state._input.data.len() == 0:
         return Some((stream, Nothing, after(now_ns(), idle_ns), 0))
-    match conn._input.data.copy():
+    match conn._state._input.data.copy():
         case Ok(data):
-            Some((stream, Some(Gathered(data, conn._input.line, conn._input.searched, conn._input.left, conn._input.fields)), conn._until, 0))
+            Some((stream, Some(Gathered(data, conn._state._input.line, conn._state._input.searched, conn._state._input.left, conn._state._input.fields, conn._state._input.complete)), conn._state._until, 0))
         case Err(_):
             Nothing
 
@@ -1561,7 +1717,7 @@ def waiting[T](conn: &mut Conn[T], idle_ns: u64) -> Option[tuple[T, Option[Gathe
 # stream is returned instead, to discard on the accepting thread with the
 # deadline and byte budget it carries.
 def linger[T: Transport](conn: &mut Conn[T], park: bool, config: &Config) -> Option[tuple[T, Option[Gathered], u64, i64]]:
-    mut stream = match replace(conn._stream, Nothing):
+    mut stream = match replace(conn._state._stream, Nothing):
         case Some(open):
             open
         case Nothing:
@@ -1575,7 +1731,7 @@ def linger[T: Transport](conn: &mut Conn[T], park: bool, config: &Config) -> Opt
         case Ok(scratch):
             mut buffer = scratch
             if buffer.resize(discard_chunk, 0u8).is_ok():
-                drop(discard(&mut stream, &mut buffer, linger_bytes, until, &conn._cancel))
+                drop(discard(&mut stream, &mut buffer, linger_bytes, until, &conn._state._cancel))
         case Err(_):
             pass
     Nothing
@@ -1588,65 +1744,103 @@ def linger[T: Transport](conn: &mut Conn[T], park: bool, config: &Config) -> Opt
 # thread, as is one to close lingering, with its discard budget (otherwise
 # 0). `input` is a head that arrived while it waited there, and `until`
 # that head's deadline. `served` counts its requests.
-def connection[T: Transport, R, E, H: Handler[T, R, E]](stream: T, input: Option[Gathered], until: u64, served: &mut i64, park: bool, peer: &Option[SocketAddress], router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: &mut Option[ChannelSink], report: &mut Report) -> Option[tuple[T, Option[Gathered], u64, i64]]:
-    out = match std.bytes.with_capacity(4096):
-        case Ok(bytes):
-            bytes
-        case Err(_):
-            return Nothing
+def connection[T: Transport, R, E, H: Handler[T, R, E]](stream: T, heads: &mut WorkerBuffers[T], input: Option[Gathered], until: u64, served: &mut i64, park: bool, defer_probe: bool, peer: &Option[SocketAddress], router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: &mut Option[ChannelSink], report: &mut Report) -> Option[tuple[T, Option[Gathered], u64, i64]]:
     head_span = config.head_timeout.as_nanoseconds()
-    mut carried = False
-    start = match input:
-        case Some(found):
-            carried = found.data.len() > 0
-            found
+    mut carried = input.is_some()
+    mut reader = match replace(heads.spare, Nothing):
+        case Some(spare):
+            mut reused = spare
+            reused.inner._state._stream = Some(stream)
+            reused.inner._state._at = 0
+            reused.inner._state._until = until
+            reused.inner._state._idle = True
+            reused.inner._state._idle_until = 0u64
+            reused.inner._state._write_until = u64.MAX
+            reused.inner._state._failure = Nothing
+            match input:
+                case Some(found):
+                    reused.inner._state._input = found
+                case Nothing:
+                    reused.inner._state._input.data.clear()
+            reused
         case Nothing:
-            match std.bytes.empty():
+            out = match std.bytes.with_capacity(4096):
                 case Ok(bytes):
-                    gathered(bytes, &config.limits)
+                    bytes
                 case Err(_):
                     return Nothing
-    conn = Conn(Some(stream), start, 0, stop.share(), cancel.share(), True, 0u64, head_span, until, config.write_timeout.as_nanoseconds(), u64.MAX, out, 4096, Nothing)
-    mut reader = match std.io.buffered_reader(conn, 4096):
-        case Ok(buffered):
-            buffered
-        case Err(_):
-            return Nothing
+            start = match input:
+                case Some(found):
+                    found
+                case Nothing:
+                    match std.bytes.empty():
+                        case Ok(bytes):
+                            gathered(bytes, &config.limits)
+                        case Err(_):
+                            return Nothing
+            state = ConnectionState(Some(stream), start, 0, stop.share(), cancel.share(), True, 0u64, head_span, until, config.write_timeout.as_nanoseconds(), u64.MAX, out, 4096, Nothing, Nothing)
+            conn = match Box(state):
+                case Ok(owned):
+                    Conn(owned)
+                case Err(_):
+                    return Nothing
+            match std.io.buffered_reader(conn, 4096):
+                case Ok(buffered):
+                    buffered
+                case Err(_):
+                    return Nothing
+    initial_served = *served
     while *served < config.max_requests:
         if not unread(&mut reader, &config.limits):
             return Nothing
         # Input left by the previous request has started the next one, so
         # its head deadline runs from now and an end or stall inside it is
         # answered. A carried head keeps the deadline it was parked with.
-        if reader.inner._input.data.len() > 0 and not carried:
-            reader.inner._until = after(now_ns(), head_span)
+        if reader.inner._state._input.data.len() > 0 and not carried:
+            reader.inner._state._until = after(now_ns(), head_span)
         carried = False
         if park and not stop.is_cancelled():
-            had = reader.inner._input.data.len()
-            gathering = match &mut reader.inner._stream:
+            had = reader.inner._state._input.data.len()
+            if defer_probe and *served > initial_served and had == 0:
+                parked = waiting(&mut reader.inner, config.idle_timeout.as_nanoseconds())
+                heads.spare = Some(reader)
+                return parked
+            gathering = match &mut reader.inner._state._stream:
                 case Some(open):
-                    gather(open, &mut reader.inner._input, &config.limits, &reader.inner._cancel)
+                    gather(open, &mut reader.inner._state._input, &config.limits, &reader.inner._state._cancel)
                 case Nothing:
                     return Nothing
-            if had == 0 and reader.inner._input.data.len() > 0:
-                reader.inner._until = after(now_ns(), head_span)
+            if had == 0 and reader.inner._state._input.data.len() > 0:
+                reader.inner._state._until = after(now_ns(), head_span)
             match gathering:
                 case Ok(True):
                     pass
                 case Ok(False):
-                    return waiting(&mut reader.inner, config.idle_timeout.as_nanoseconds())
+                    parked = waiting(&mut reader.inner, config.idle_timeout.as_nanoseconds())
+                    heads.spare = Some(reader)
+                    return parked
                 case Err(error):
-                    if reader.inner._input.data.len() > 0:
+                    if reader.inner._state._input.data.len() > 0:
                         count_failure(&Some(error), events, report)
                     return Nothing
             # Whatever the head needs is here, or the input has ended.
-            reader.inner._idle_until = 0u64
+            reader.inner._state._idle_until = 0u64
         else:
-            reader.inner._idle_until = after(now_ns(), config.idle_timeout.as_nanoseconds())
-        reader.inner._idle = reader.inner._input.data.len() == 0
-        reader.inner._write_until = u64.MAX
-        reader.inner._failure = Nothing
-        head = match std.http.read_request(&mut reader, &config.limits):
+            reader.inner._state._idle_until = after(now_ns(), config.idle_timeout.as_nanoseconds())
+        reader.inner._state._idle = reader.inner._state._input.data.len() == 0
+        reader.inner._state._write_until = u64.MAX
+        reader.inner._state._failure = Nothing
+        mut parsed: Result[Option[RequestHead], HttpError] = Ok(Nothing)
+        if reader.inner._state._input.complete:
+            reader.inner._state._at = reader.inner._state._input.line
+            parsed = match complete_head(&reader.inner._state._input):
+                case Ok(found):
+                    Ok(Some(found))
+                case Err(cause):
+                    Err(cause)
+        else:
+            parsed = std.http.read_request(&mut reader, &config.limits)
+        head = match parsed:
             case Ok(Some(found)):
                 found
             case Ok(Nothing):
@@ -1654,23 +1848,23 @@ def connection[T: Transport, R, E, H: Handler[T, R, E]](stream: T, input: Option
             case Err(error):
                 # Waiting for a request that never starts is not an error;
                 # a failure after its first byte is.
-                if reader.inner._idle:
+                if reader.inner._state._idle:
                     return Nothing
-                if reader.inner._failure.is_some():
-                    count_failure(&reader.inner._failure, events, report)
-                    timed_out = match &reader.inner._failure:
+                if reader.inner._state._failure.is_some():
+                    count_failure(&reader.inner._state._failure, events, report)
+                    timed_out = match &reader.inner._state._failure:
                         case Some(NetError.TimedOut):
                             True
                         case _:
                             False
                     if timed_out:
-                        reader.inner._write_until = after(now_ns(), config.write_timeout.as_nanoseconds())
+                        reader.inner._state._write_until = after(now_ns(), config.write_timeout.as_nanoseconds())
                         if refuse(&mut reader.inner, 408, "").is_ok():
                             return linger(&mut reader.inner, park and not stop.is_cancelled(), config)
                     return Nothing
                 report.protocol_errors = counted(report.protocol_errors, 1u64)
                 status = error_status(&error)
-                reader.inner._write_until = after(now_ns(), config.write_timeout.as_nanoseconds())
+                reader.inner._state._write_until = after(now_ns(), config.write_timeout.as_nanoseconds())
                 answered = refuse(&mut reader.inner, status, "").is_ok()
                 problem(events, "bad request", status, report)
                 if answered:
@@ -1708,8 +1902,8 @@ def refused[T: Transport](reader: BufReader[Conn[T]], status: i64, lingering: &m
 def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]], head: RequestHead, peer: &Option[SocketAddress], router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, more: bool, lingering: &mut bool, events: &mut Option[ChannelSink], report: &mut Report) -> Option[BufReader[Conn[T]]]:
     started = now_ns()
     mut conn = reader
-    conn.inner._until = after(started, config.body_timeout.as_nanoseconds())
-    conn.inner._write_until = after(started, config.response_timeout.as_nanoseconds())
+    conn.inner._state._until = after(started, config.body_timeout.as_nanoseconds())
+    conn.inner._state._write_until = after(started, config.response_timeout.as_nanoseconds())
     # Framing faults are answered before a body reader takes the connection.
     mut refusal = 0
     framing = match std.http.request_framing(&head):
@@ -1738,7 +1932,7 @@ def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]],
     expects = wants_continue(&head)
     head_only = head.method == "HEAD"
     mut path_refusal = PathRefusal.InvalidEscape
-    mut route = -1
+    mut route = router.literal(&head.method, &target.path)
     mut allow = ""
     mut location = ""
     mut params: list[str] = match list[str].new():
@@ -1746,51 +1940,47 @@ def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]],
             empty
         case Err(_):
             return Nothing
-    match router.find(&head.method, &target.path):
-        case Ok(Match.Found(key, raw)):
-            match decoded(&raw):
-                case Ok(Ok(values)):
-                    route = key
-                    params = values
-                case Ok(Err(why)):
-                    route = -3
-                    path_refusal = why
-                case Err(_):
-                    return Nothing
-        case Ok(Match.NotFound):
-            # Query bytes are copied verbatim, including an empty trailing ?.
-            # A literal fragment marker is not safe in a Location reference.
-            if not "#" in head.target:
-                match router.redirect_path(&head.method, &target.path):
-                    case Ok(Some(path)):
-                        location = path
-                        if "?" in head.target:
-                            location = match path.concat("?"):
-                                case Ok(prefix):
-                                    match prefix.concat(&target.query):
-                                        case Ok(value):
-                                            value
-                                        case Err(_):
-                                            return Nothing
-                                case Err(_):
-                                    return Nothing
-                        route = -4
-                    case Ok(Nothing):
-                        pass
+    if route < 0:
+        match router.find_pattern(&head.method, &target.path):
+            case Ok(Match.Found(key, raw)):
+                match decoded(&raw):
+                    case Ok(Ok(values)):
+                        route = key
+                        params = values
+                    case Ok(Err(why)):
+                        route = -3
+                        path_refusal = why
                     case Err(_):
                         return Nothing
-        case Ok(Match.MethodNotAllowed(methods)):
-            route = -2
-            allow = methods
-        case Err(_):
-            return Nothing
-    body = match std.http.body_reader(conn, &framing, &config.limits):
-        case Ok(made):
-            made
-        case Err(_):
-            return Nothing
-    unclaimed: Option[BufReader[Conn[T]]] = Nothing
-    mut exchange = Exchange(head, target.authority, target.path, target.query, params, allow, copy_peer(peer), Some(body), unclaimed, framing, copy_limits(&config.limits), stop.share(), cancel.share(), unanswered, 0, head_only, keep, 0, 0, expects, False, 0)
+            case Ok(Match.NotFound):
+                # Query bytes are copied verbatim, including an empty trailing ?.
+                # A literal fragment marker is not safe in a Location reference.
+                if not "#" in head.target:
+                    match router.redirect_path(&head.method, &target.path):
+                        case Ok(Some(path)):
+                            location = path
+                            if "?" in head.target:
+                                location = match path.concat("?"):
+                                    case Ok(prefix):
+                                        match prefix.concat(&target.query):
+                                            case Ok(value):
+                                                value
+                                            case Err(_):
+                                                return Nothing
+                                    case Err(_):
+                                        return Nothing
+                            route = -4
+                        case Ok(Nothing):
+                            pass
+                        case Err(_):
+                            return Nothing
+            case Ok(Match.MethodNotAllowed(methods)):
+                route = -2
+                allow = methods
+            case Err(_):
+                return Nothing
+    body: Option[BodyReader[Conn[T]]] = Nothing
+    mut exchange = Exchange(head, target.authority, target.path, target.query, params, allow, copy_peer(peer), body, Some(conn), framing, copy_limits(&config.limits), stop.share(), cancel.share(), unanswered, 0, head_only, keep, 0, 0, expects, False, 0)
     custom = route >= 0 or (route == -1 and router._fallback.is_some()) or (route == -2 and router._method_not_allowed.is_some())
     if custom:
         match handler.handle(router.dispatch_route(route), &mut exchange):
@@ -1842,13 +2032,13 @@ def request[T: Transport, R, E, H: Handler[T, R, E]](reader: BufReader[Conn[T]],
     returned = replace(exchange._conn, Nothing)
     match &returned:
         case Some(found):
-            count_failure(&found.inner._failure, events, report)
+            count_failure(&found.inner._state._failure, events, report)
         case Nothing:
             match &mut exchange._body:
                 case Some(left):
                     match std.http.release(left):
                         case Some(found):
-                            count_failure(&found.inner._failure, events, report)
+                            count_failure(&found.inner._state._failure, events, report)
                         case Nothing:
                             pass
                 case Nothing:
@@ -1893,7 +2083,8 @@ pub def serve_connection_from[T: Transport, R, E, H: Handler[T, R, E]](stream: T
     report.connections = 1u64
     mut events = shared_sink(&config.events)
     mut served = 0
-    drop(connection(stream, Nothing, 0u64, &mut served, False, &peer, router, handler, config, stop, cancel, &mut events, &mut report))
+    mut heads = WorkerBuffers[T](Nothing)
+    drop(connection(stream, &mut heads, Nothing, 0u64, &mut served, False, False, &peer, router, handler, config, stop, cancel, &mut events, &mut report))
     report
 
 def copy_peer(peer: &Option[SocketAddress]) -> Option[SocketAddress]:
@@ -2038,6 +2229,7 @@ class Job[T]:
     input: Option[Gathered]
     opening: bool
     linger: i64
+    probe: bool
 
 def copy_address(address: &SocketAddress) -> SocketAddress:
     SocketAddress(address.ip, address.port, address.scope)
@@ -2055,7 +2247,7 @@ def bell() -> Option[UdpSocket]:
 # handshake, then serves its requests. With `park`, neither a handshake nor
 # a request head is waited for here: the connection is returned, to wait
 # parked for its peer.
-def take[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](received: Job[T], park: bool, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: &mut Option[ChannelSink], report: &mut Report) -> Option[Job[T]]:
+def take[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](received: Box[Job[T]], heads: &mut WorkerBuffers[T], park: bool, defer_probe: bool, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: &mut Option[ChannelSink], report: &mut Report) -> Option[Box[Job[T]]]:
     mut job = received
     accepted = job.accepted
     mut served = job.served
@@ -2079,19 +2271,30 @@ def take[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](received: Job[T]
             found
         case Nothing:
             return Nothing
-    fresh: Option[TcpStream] = Nothing
     if opening:
         # Once shutdown has begun a handshake finishes here, as a head does.
         until = after(accepted, config.handshake_timeout.as_nanoseconds())
         step = advanced(opener, &mut open, park and not stop.is_cancelled(), until, cancel, events, report)
         if step == wait_parked:
-            return Some(Job(fresh, Some(open), served, peer, accepted, until, Nothing, True, 0))
+            job.resumed = Some(open)
+            job.peer = peer
+            job.until = until
+            job.opening = True
+            return Some(job)
         if step == give_up:
             return Nothing
-    match connection(open, replace(job.input, Nothing), job.until, &mut served, park, &peer, router, handler, config, stop, cancel, events, report):
+    match connection(open, heads, replace(job.input, Nothing), job.until, &mut served, park, defer_probe, &peer, router, handler, config, stop, cancel, events, report):
         case Some(returned):
             (idle, started, wait_until, left) = returned
-            Some(Job(fresh, Some(idle), served, peer, accepted, wait_until, started, False, left))
+            job.probe = defer_probe and served > job.served and left == 0
+            job.served = served
+            job.resumed = Some(idle)
+            job.peer = peer
+            job.until = wait_until
+            job.input = started
+            job.opening = False
+            job.linger = left
+            Some(job)
         case Nothing:
             Nothing
 
@@ -2101,7 +2304,7 @@ const warm_capacity: i64 = 16
 const warm_reclaim_ns: u64 = 1000000u64
 
 class WarmEntry[T]:
-    job: Job[T]
+    job: Box[Job[T]]
     reclaim_at: u64
 
 class Warm[T]:
@@ -2110,7 +2313,7 @@ class Warm[T]:
     occupied: i64
     until: u64
 
-    def take(self: &mut Warm[T]) -> Option[Job[T]]:
+    def take(self: &mut Warm[T]) -> Option[Box[Job[T]]]:
         match self.jobs.popleft():
             case Some(job):
                 # Each published job reserved one idle slot.
@@ -2122,7 +2325,7 @@ class Warm[T]:
 
 # Workers always prefer admitted work. An idle connection gets one local
 # attempt; if the next head is incomplete, it returns to the selector.
-def received[T](inbox: &Receiver[Job[T]], warm: &Option[Shared[Mutex[Warm[T]]]], stop: &CancellationToken) -> Result[Job[T], RecvError]:
+def received[T](inbox: &Receiver[Box[Job[T]]], warm: &Option[Shared[Mutex[Warm[T]]]], stop: &CancellationToken) -> Result[Box[Job[T]], RecvError]:
     match warm:
         case Some(shared):
             while not stop.is_cancelled():
@@ -2133,7 +2336,7 @@ def received[T](inbox: &Receiver[Job[T]], warm: &Option[Shared[Mutex[Warm[T]]]],
                         return Err(RecvError.Disconnected)
                     case Err(RecvError.Empty):
                         pass
-                mut next: Option[Job[T]] = Nothing
+                mut next: Option[Box[Job[T]]] = Nothing
                 with shared.lock() as pool:
                     next = pool.take()
                 match next:
@@ -2148,7 +2351,7 @@ def received[T](inbox: &Receiver[Job[T]], warm: &Option[Shared[Mutex[Warm[T]]]],
 
 # The first earlier deadline wakes admission. Subsequent returns share
 # that wakeup. A full local queue falls back to the ordinary return path.
-def returned[T](job: Job[T], previous: i64, warm: &Option[Shared[Mutex[Warm[T]]]], cap: i64, back: &Sender[Job[T]], stop: &CancellationToken) -> bool:
+def returned[T](job: Box[Job[T]], previous: i64, warm: &Option[Shared[Mutex[Warm[T]]]], cap: i64, back: &Sender[Box[Job[T]]], stop: &CancellationToken) -> bool:
     if job.served > previous and job.input.is_none() and job.linger == 0 and not stop.is_cancelled():
         match warm:
             case Some(shared):
@@ -2171,9 +2374,10 @@ def returned[T](job: Job[T], previous: i64, warm: &Option[Shared[Mutex[Warm[T]]]
                 pass
     back.send_nowait(job).is_ok()
 
-def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receiver[Job[T]], done: Sender[Report], back: Sender[Job[T]], warm: Option[Shared[Mutex[Warm[T]]]], wake: SocketAddress, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: Option[ChannelSink]) -> ():
+def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receiver[Box[Job[T]]], done: Sender[Report], back: Sender[Box[Job[T]]], warm: Option[Shared[Mutex[Warm[T]]]], wake: SocketAddress, opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, events: Option[ChannelSink]) -> ():
     mut report = empty_report()
     mut sink = events
+    mut heads = WorkerBuffers[T](Nothing)
     mut ring = bell()
     chime: Option[Bytes] = match std.bytes.from_text("!"):
         case Ok(bytes):
@@ -2185,7 +2389,7 @@ def worker[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](inbox: Receive
         match received(&inbox, &warm, stop):
             case Ok(received):
                 previous = received.served
-                match take(received, park, opener, router, handler, config, stop, cancel, &mut sink, &mut report):
+                match take(received, &mut heads, park, warm.is_some(), opener, router, handler, config, stop, cancel, &mut sink, &mut report):
                     case Some(parked):
                         if returned(parked, previous, &warm, config.idle_connections, &back, stop):
                             match &mut ring:
@@ -2278,10 +2482,10 @@ const accept_batch: i64 = 16
 class Admission[T]:
     selector: Selector
     bell: UdpSocket
-    returns: Receiver[Job[T]]
+    returns: Receiver[Box[Job[T]]]
     warm: Option[Shared[Mutex[Warm[T]]]]
     parked: i64
-    slots: list[Option[Job[T]]]
+    slots: list[Option[Box[Job[T]]]]
     # Indices of empty slots. Its capacity covers every slot, so recording
     # a vacancy never allocates.
     free: list[i64]
@@ -2302,7 +2506,7 @@ def slot_key(index: i64) -> u64:
     unchecked:
         first_slot + u64(index)
 
-def watch_job[T, O: Opener[T]](job: &Job[T], selector: &mut Selector, key: u64, opener: &O) -> bool:
+def watch_job[T, O: Opener[T]](job: &Box[Job[T]], selector: &mut Selector, key: u64, opener: &O) -> bool:
     match &job.fresh:
         case Some(tcp):
             return tcp.watch(selector, key, Interest.Read).is_ok()
@@ -2314,7 +2518,7 @@ def watch_job[T, O: Opener[T]](job: &Job[T], selector: &mut Selector, key: u64, 
         case Nothing:
             False
 
-def unwatch_job[T, O: Opener[T]](job: &Job[T], selector: &mut Selector, opener: &O) -> ():
+def unwatch_job[T, O: Opener[T]](job: &Box[Job[T]], selector: &mut Selector, opener: &O) -> ():
     match &job.fresh:
         case Some(tcp):
             drop(tcp.unwatch(selector))
@@ -2327,7 +2531,7 @@ def unwatch_job[T, O: Opener[T]](job: &Job[T], selector: &mut Selector, opener: 
             pass
 
 # Hands a connection to the workers, or answers 503 when the queue is full.
-def send_job[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Job[T], outbox: &Sender[Job[T]], opener: &O) -> ():
+def send_job[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Box[Job[T]], outbox: &Sender[Box[Job[T]]], opener: &O) -> ():
     match outbox.send_nowait(job):
         case Ok(_):
             pass
@@ -2355,7 +2559,7 @@ def send_job[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Job[T], 
 # is parked anyway: it was admitted while there was room, and only the
 # queue, the workers and the return channel hold connections that are not
 # parked, so they bound how far past `cap` this goes.
-def park[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], cap: i64, opener: &O) -> ():
+def park[T, O: Opener[T]](state: &mut Admission[T], parked: Box[Job[T]], cap: i64, opener: &O) -> ():
     if reserve_slot(state, cap, parked.input.is_some() or parked.opening):
         park_reserved(state, parked, opener)
 
@@ -2375,7 +2579,7 @@ def reserve_slot[T](state: &mut Admission[T], cap: i64, partial: bool) -> bool:
                 state.parked += 1
     True
 
-def park_reserved[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], opener: &O) -> ():
+def park_reserved[T, O: Opener[T]](state: &mut Admission[T], parked: Box[Job[T]], opener: &O) -> ():
     if not insert_parked(state, parked, opener):
         release_slot(state)
 
@@ -2390,7 +2594,7 @@ def release_slot[T](state: &mut Admission[T]) -> ():
             unchecked:
                 state.parked -= 1
 
-def insert_parked[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], opener: &O) -> bool:
+def insert_parked[T, O: Opener[T]](state: &mut Admission[T], parked: Box[Job[T]], opener: &O) -> bool:
     mut index = len(state.slots)
     match state.free.pop():
         case Some(vacant):
@@ -2407,7 +2611,7 @@ def insert_parked[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], ope
             if state.free.reserve(size).is_err():
                 drop(parked)
                 return False
-            empty: Option[Job[T]] = Nothing
+            empty: Option[Box[Job[T]]] = Nothing
             if state.slots.append(empty).is_err():
                 drop(parked)
                 return False
@@ -2419,7 +2623,7 @@ def insert_parked[T, O: Opener[T]](state: &mut Admission[T], parked: Job[T], ope
     True
 
 # Takes the connection out of slot `index`, if any.
-def unpark[T, O: Opener[T]](state: &mut Admission[T], index: i64, opener: &O) -> Option[Job[T]]:
+def unpark[T, O: Opener[T]](state: &mut Admission[T], index: i64, opener: &O) -> Option[Box[Job[T]]]:
     if index < 0 or index >= len(state.slots):
         return Nothing
     match replace(state.slots[index], Nothing):
@@ -2434,7 +2638,7 @@ def unpark[T, O: Opener[T]](state: &mut Admission[T], index: i64, opener: &O) ->
 # Closes a parked connection. A new one counts as a connection, as it would
 # had a worker waited for it; one whose handshake did not finish in time
 # counts as a timeout.
-def retire[T, O: Opener[T]](state: &mut Admission[T], job: Job[T], expired: bool, opener: &O) -> ():
+def retire[T, O: Opener[T]](state: &mut Admission[T], job: Box[Job[T]], expired: bool, opener: &O) -> ():
     fresh = job.fresh.is_some()
     if fresh:
         state.total.connections = counted(state.total.connections, 1u64)
@@ -2446,7 +2650,7 @@ def retire[T, O: Opener[T]](state: &mut Admission[T], job: Job[T], expired: bool
 # Answers `408` to a parked connection whose head has not arrived by its
 # deadline, as a worker reading it would have, then parks it again to close
 # lingering.
-def time_out[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Job[T], cap: i64, token: &CancellationToken, opener: &O) -> ():
+def time_out[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Box[Job[T]], cap: i64, token: &CancellationToken, opener: &O) -> ():
     mut closing = job
     state.total.timeouts = counted(state.total.timeouts, 1u64)
     problem(&mut state.events, "timed out", 408, &mut state.total)
@@ -2455,13 +2659,16 @@ def time_out[T: Transport, O: Opener[T]](state: &mut Admission[T], job: Job[T], 
             mut owned = stream
             answer(&mut owned, 408, state.reject_ns, token)
             if owned.shutdown(Shutdown.Write).is_ok():
-                fresh: Option[TcpStream] = Nothing
-                until = after(now_ns(), state.linger_ns)
-                park(state, Job(fresh, Some(owned), closing.served, Nothing, closing.accepted, until, Nothing, False, linger_bytes), cap, opener)
+                closing.resumed = Some(owned)
+                closing.input = Nothing
+                closing.until = after(now_ns(), state.linger_ns)
+                closing.linger = linger_bytes
+                closing.probe = False
+                park(state, closing, cap, opener)
         case Nothing:
             pass
 
-def earliest[T](slots: &list[Option[Job[T]]]) -> u64:
+def earliest[T](slots: &list[Option[Box[Job[T]]]]) -> u64:
     mut soonest = u64.MAX
     for index in range(len(slots)):
         match &slots[index]:
@@ -2493,7 +2700,7 @@ def expire_parked[T: Transport, O: Opener[T]](state: &mut Admission[T], cap: i64
 # the parser could take it without waiting or the input has ended,
 # `wait_parked` while more is needed, `give_up` if reading failed. Any
 # other parked connection is ready for a worker when anything arrives.
-def read_parked[T: Transport](job: &mut Job[T], limits: &Limits, token: &CancellationToken) -> i64:
+def read_parked[T: Transport](job: &mut Box[Job[T]], limits: &Limits, token: &CancellationToken) -> i64:
     match &mut job.resumed:
         case Some(stream):
             match &mut job.input:
@@ -2513,7 +2720,7 @@ def read_parked[T: Transport](job: &mut Job[T], limits: &Limits, token: &Cancell
 
 # Discards what has arrived for a connection closing lingering: the bytes
 # it may still discard, or 0 once it should close.
-def discarded[T: Transport](job: &mut Job[T], buffer: &mut Bytes, token: &CancellationToken) -> i64:
+def discarded[T: Transport](job: &mut Box[Job[T]], buffer: &mut Bytes, token: &CancellationToken) -> i64:
     match &mut job.resumed:
         case Some(stream):
             discard(stream, buffer, job.linger, 0u64, token)
@@ -2524,7 +2731,7 @@ def discarded[T: Transport](job: &mut Job[T], buffer: &mut Bytes, token: &Cancel
 # and goes to a worker once the head can be parsed without waiting; one
 # closing lingering discards it here and closes once that is done; any
 # other goes to a worker at once.
-def readied[T: Transport, O: Opener[T]](state: &mut Admission[T], index: i64, outbox: &Sender[Job[T]], config: &Config, cancel: &CancellationToken, opener: &O) -> ():
+def readied[T: Transport, O: Opener[T]](state: &mut Admission[T], index: i64, outbox: &Sender[Box[Job[T]]], config: &Config, cancel: &CancellationToken, opener: &O) -> ():
     if index < 0 or index >= len(state.slots):
         return
     mut job = match replace(state.slots[index], Nothing):
@@ -2558,7 +2765,40 @@ def readied[T: Transport, O: Opener[T]](state: &mut Admission[T], index: i64, ou
 
 # Takes connections workers have returned, and the datagrams that announced
 # them.
-def collect[T, O: Opener[T]](state: &mut Admission[T], cap: i64, cancel: &CancellationToken, opener: &O) -> ():
+def probe_or_park[T: Transport, O: Opener[T]](state: &mut Admission[T], parked: Box[Job[T]], outbox: &Sender[Box[Job[T]]], config: &Config, cancel: &CancellationToken, opener: &O) -> ():
+    mut job = parked
+    if job.probe and job.input.is_none():
+        job.probe = False
+        now = now_ns()
+        if now >= job.until:
+            release_slot(state)
+            return
+        bytes = match std.bytes.empty():
+            case Ok(data):
+                data
+            case Err(_):
+                release_slot(state)
+                return
+        job.input = Some(gathered(bytes, &config.limits))
+        step = read_parked(&mut job, &config.limits, cancel)
+        if step == give_up:
+            release_slot(state)
+            return
+        match &job.input:
+            case Some(input):
+                if input.data.len() > 0:
+                    job.until = after(now, config.head_timeout.as_nanoseconds())
+                else:
+                    job.input = Nothing
+            case Nothing:
+                pass
+        if step == proceed:
+            release_slot(state)
+            send_job(state, job, outbox, opener)
+            return
+    park_reserved(state, job, opener)
+
+def collect[T: Transport, O: Opener[T]](state: &mut Admission[T], outbox: &Sender[Box[Job[T]]], config: &Config, cancel: &CancellationToken, opener: &O) -> ():
     size = state.scratch.len()
     while True:
         match state.bell.receive_from(&mut state.scratch, 0, size, &deadline_of(0u64), cancel):
@@ -2569,7 +2809,8 @@ def collect[T, O: Opener[T]](state: &mut Admission[T], cap: i64, cancel: &Cancel
     while True:
         match state.returns.recv_nowait():
             case Ok(parked):
-                park(state, parked, cap, opener)
+                if reserve_slot(state, config.idle_connections, parked.input.is_some() or parked.opening):
+                    probe_or_park(state, parked, outbox, config, cancel, opener)
             case Err(_):
                 break
 
@@ -2581,7 +2822,7 @@ def warm_limit[T](state: &Admission[T]) -> u64:
         case Nothing:
             u64.MAX
 
-def sweep_warm[T, O: Opener[T]](state: &mut Admission[T], force: bool, opener: &O) -> ():
+def sweep_warm[T: Transport, O: Opener[T]](state: &mut Admission[T], force: bool, outbox: &Sender[Box[Job[T]]], config: &Config, cancel: &CancellationToken, opener: &O) -> ():
     shared = match &state.warm:
         case Some(handle):
             handle.share()
@@ -2594,7 +2835,7 @@ def sweep_warm[T, O: Opener[T]](state: &mut Admission[T], force: bool, opener: &
         pool.closing = force
         pool.until = u64.MAX
     for _ in range(warm_capacity):
-        mut next: Option[Job[T]] = Nothing
+        mut next: Option[Box[Job[T]]] = Nothing
         with shared.lock() as pool:
             match pool.jobs.popleft():
                 case Some(entry):
@@ -2608,11 +2849,11 @@ def sweep_warm[T, O: Opener[T]](state: &mut Admission[T], force: bool, opener: &
                     return
         match next:
             case Some(job):
-                park_reserved(state, job, opener)
+                probe_or_park(state, job, outbox, config, cancel, opener)
             case Nothing:
                 pass
 
-def admitted[T: Transport, O: Opener[T]](state: &mut Admission[T], tcp: TcpStream, outbox: &Sender[Job[T]], config: &Config, opener: &O) -> ():
+def admitted[T: Transport, O: Opener[T]](state: &mut Admission[T], tcp: TcpStream, outbox: &Sender[Box[Job[T]]], config: &Config, opener: &O) -> ():
     now = now_ns()
     cap = config.idle_connections
     if cap > 0 and not reserve_slot(state, cap, False):
@@ -2621,13 +2862,20 @@ def admitted[T: Transport, O: Opener[T]](state: &mut Admission[T], tcp: TcpStrea
         turn_away(opener, tcp, state.reject_ns)
         return
     resumed: Option[T] = Nothing
-    job = Job(Some(tcp), resumed, 0, Nothing, now, after(now, patience(opener, config)), Nothing, False, 0)
+    job = match Box(Job(Some(tcp), resumed, 0, Nothing, now, after(now, patience(opener, config)), Nothing, False, 0, False)):
+        case Ok(owned):
+            owned
+        case Err(_):
+            if cap > 0:
+                release_slot(state)
+            state.total.rejected = counted(state.total.rejected, 1u64)
+            return
     if cap == 0:
         send_job(state, job, outbox, opener)
         return
     park_reserved(state, job, opener)
 
-def accept_some[T: Transport, O: Opener[T]](state: &mut Admission[T], listener: &TcpListener, outbox: &Sender[Job[T]], config: &Config, stop: &CancellationToken, opener: &O) -> ():
+def accept_some[T: Transport, O: Opener[T]](state: &mut Admission[T], listener: &TcpListener, outbox: &Sender[Box[Job[T]]], config: &Config, stop: &CancellationToken, opener: &O) -> ():
     for _ in range(accept_batch):
         match listener.accept(&deadline_of(0u64), stop):
             case Ok(accepted):
@@ -2648,7 +2896,7 @@ def accept_some[T: Transport, O: Opener[T]](state: &mut Admission[T], listener: 
                 return
 
 # Dispatches every connection the last selector wait found ready.
-def ready_events[T: Transport, O: Opener[T]](state: &mut Admission[T], count: i64, listener: &TcpListener, outbox: &Sender[Job[T]], config: &Config, stop: &CancellationToken, cancel: &CancellationToken, opener: &O) -> ():
+def ready_events[T: Transport, O: Opener[T]](state: &mut Admission[T], count: i64, listener: &TcpListener, outbox: &Sender[Box[Job[T]]], config: &Config, stop: &CancellationToken, cancel: &CancellationToken, opener: &O) -> ():
     for index in range(count):
         match state.selector.event(index):
             case Ok(event):
@@ -2659,7 +2907,7 @@ def ready_events[T: Transport, O: Opener[T]](state: &mut Admission[T], count: i6
             case Err(_):
                 pass
 
-def admit[T: Transport, O: Opener[T]](listener: TcpListener, outbox: Sender[Job[T]], reports: Receiver[Report], admission: Admission[T], opener: &O, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, workers: i64) -> Report:
+def admit[T: Transport, O: Opener[T]](listener: TcpListener, outbox: Sender[Box[Job[T]]], reports: Receiver[Report], admission: Admission[T], opener: &O, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, workers: i64) -> Report:
     mut state = admission
     mut open = listener
     cap = config.idle_connections
@@ -2676,15 +2924,15 @@ def admit[T: Transport, O: Opener[T]](listener: TcpListener, outbox: Sender[Job[
                 state.total.accept_errors = counted(state.total.accept_errors, 1u64)
                 problem(&mut state.events, "accept failed", 0, &mut state.total)
                 std.time.sleep(&std.time.milliseconds(accept_backoff_ms))
-        collect(&mut state, cap, cancel, opener)
-        sweep_warm(&mut state, False, opener)
+        collect(&mut state, &outbox, config, cancel, opener)
+        sweep_warm(&mut state, False, &outbox, config, cancel, opener)
         expire_parked(&mut state, cap, cancel, opener)
     drop(open.close())
-    sweep_warm(&mut state, True, opener)
+    sweep_warm(&mut state, True, &outbox, config, cancel, opener)
     # A parked connection whose request has started arriving is still
     # served; the rest are idle and close at once, as do any returned from
     # now on.
-    collect(&mut state, cap, cancel, opener)
+    collect(&mut state, &outbox, config, cancel, opener)
     match state.selector.wait(&deadline_of(0u64), cancel):
         case Ok(count):
             for index in range(count):
@@ -2756,7 +3004,7 @@ def drop_returns[T](state: &mut Admission[T]) -> ():
 
 # Starts `count` workers, each in its own scope, then admits connections on
 # this thread. Every worker is joined before this returns.
-def launch[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](count: i64, listener: TcpListener, inbox: Receiver[Job[T]], outbox: Sender[Job[T]], done: Sender[Report], reports: Receiver[Report], back: Sender[Job[T]], wake: &SocketAddress, admission: Admission[T], opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, workers: i64) -> Result[Report, SpawnError[()]]:
+def launch[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](count: i64, listener: TcpListener, inbox: Receiver[Box[Job[T]]], outbox: Sender[Box[Job[T]]], done: Sender[Report], reports: Receiver[Report], back: Sender[Box[Job[T]]], wake: &SocketAddress, admission: Admission[T], opener: &O, router: &Router[R], handler: &H, config: &Config, stop: &CancellationToken, cancel: &CancellationToken, workers: i64) -> Result[Report, SpawnError[()]]:
     if count == 0:
         drop(inbox)
         drop(done)
@@ -2804,12 +3052,12 @@ def run[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](listener: TcpList
     if not valid(config):
         return Err(ServerError.InvalidConfig)
     cancel = allocated(CancellationToken())?
-    (outbox, inbox) = channeled(channel[Job[T]](Positive.try_from(config.queue).unwrap()))?
+    (outbox, inbox) = channeled(channel[Box[Job[T]]](Positive.try_from(config.queue).unwrap()))?
     (done, reports) = channeled(channel[Report](Positive.try_from(config.workers).unwrap()))?
     # valid(config) proves 1 <= workers <= 1024.
     return_slots = unchecked:
         config.workers + 64
-    (back, returns) = channeled(channel[Job[T]](Positive.try_from(return_slots).unwrap()))?
+    (back, returns) = channeled(channel[Box[Job[T]]](Positive.try_from(return_slots).unwrap()))?
     mut selector = selected(std.ready.selector(64))?
     netted(listener.watch(&mut selector, listener_key))?
     mut wake = netted(std.net.bind_udp(&std.net.loopback_v4(0u16)))?
@@ -2817,7 +3065,7 @@ def run[T: Transport, O: Opener[T], R, E, H: Handler[T, R, E]](listener: TcpList
     address = netted(wake.local_address())?
     mut scratch = allocated(std.bytes.with_capacity(discard_chunk))?
     allocated(scratch.resize(discard_chunk, 0u8))?
-    slots = allocated(list[Option[Job[T]]].new())?
+    slots = allocated(list[Option[Box[Job[T]]]].new())?
     free = allocated(list[i64].new())?
     # Rejections must not hold up accepting, so they get a short write budget.
     reject_ns = least(config.write_timeout.as_nanoseconds(), 100000000u64)

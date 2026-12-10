@@ -313,6 +313,11 @@ a write that would make `sent()` exceed `i64.MAX` returns `BodyTooLarge`
 before output or response-state mutation, leaving the earlier progress intact.
 `HEAD` does not accumulate body bytes.
 
+A worker can reuse one serialized response head up to 512 bytes for
+`send` and `send_text`. A hit requires the same wall-clock second, status,
+content type, body length and Connection field. The cache holds only the
+validated head. Each call writes the body supplied by its handler.
+
 The first body read sends `100 Continue` when the request asked for it. A
 response sent before the body is read to its end closes the connection after
 the response, since the next request cannot be found.
@@ -409,7 +414,10 @@ limit. The worker prioritizes admitted requests, then checks a queued
 connection once for the next head. Admission moves a connection to its
 selector if it has waited 1 ms or its idle deadline arrives sooner.
 Admission retains access to the queue during blocking handlers and shutdown.
-Partial heads, handshakes and lingering closes go directly to the selector.
+Before registering a returned connection, admission checks for request
+bytes already buffered in its transport. A complete head can go straight
+to the worker even when TLS has already consumed the socket readiness
+event. Partial heads, handshakes and lingering closes use the selector.
 
 Parked connections close at `idle_timeout`, or answer `408` at
 `head_timeout` once a head has started.
