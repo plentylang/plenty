@@ -15,7 +15,7 @@ storage. Choose a different allocator only for the storage you want to control.
 | Task | Where to choose |
 | --- | --- |
 | Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
-| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists) keeps its storage inline and never allocates. |
+| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists), [`StaticSet[T, N]()`, `StaticDict[K, V, N]()` or `StaticBytes[N]()`](#static-sets-dictionaries-and-byte-buffers) keeps its storage inline and never allocates. |
 | Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
 | Return a separate value | Consult the operation that creates it. For example, [Base64 encoding](encoding.md) returns ordinary bytes even if its input is selected. Copying those bytes into a selected buffer does not avoid the intermediate. |
 | Choose temporary storage | A stable sort can use [selected merge workspace](#select-stable-sort-workspace) without changing the list's storage or the key function's allocations. For [collected formatting](fmt.md#select-storage-for-collected-text), choose collector buffers at construction, field temporaries at `format_in`, and the returned string at `finish_in`. Select just the roles you need. |
@@ -261,6 +261,59 @@ def main() -> Result[(), AllocError | IoError]:
 ```output
 full, got back )
 ["(", "x"] 2
+```
+
+### Static sets, dictionaries and byte buffers
+
+`StaticSet[T, const N: i64]`, `StaticDict[K, V, const N: i64]` and
+`StaticBytes[const N: i64]` are to [`FixedSet`, `FixedDict`](#fixed-capacity-sets-and-dictionaries)
+and [`FixedBytes`](#fixed-capacity-byte-buffers) what `StaticList` is to
+`FixedList`: the capacity is a type argument, the storage is part of the
+value, and nothing they do allocates. A set or dictionary also holds its hash
+index inline. Keys hash and compare as in the builtin `set` and `dict`.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `StaticSet[T, N]()`, `StaticDict[K, V, N]()`, `StaticBytes[N]()` | Empty. `N` must be a nonnegative constant. The 65,536-byte inline limit applies to the whole value, index included: a `StaticSet[i64, 4094]` fits and a `StaticSet[i64, 4095]` is a compile error that points to `FixedSet`. Over-large `StaticDict` and `StaticBytes` errors point to `FixedDict` and `FixedBytes`. |
+| Set `add`, `insert`, `update(set[T])`, `discard`, `pop`, `clear` | As for `FixedSet`, with the same `CapacityError` values. `pop()` removes the last row. |
+| Dictionary `insert`, `get_or_insert`, `get`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
+| `StaticBytes` `push`, `extend`, `resize` | As for `FixedBytes`, except that `resize` returns `CapacityError[()]` alone and traps on a negative `count`. |
+| `StaticBytes` `get`, `set`, `pop`, `truncate`, `clear`, `fill`, `overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`, `find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`, `to_list`, `to_text`, `to_text_range`, `to_text_lossy`, `to_text_lossy_range` | As for `FixedBytes`. A `StaticBytes` is accepted wherever a `&[u8]` view is, and `b[i]` reads a byte. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(x)?` | As for `StaticList`: `capacity()` is `N`, and a negative `additional` returns `Ok`. |
+| `x in s`, `k in d`, `d[k]`, `==` | `d[k]` traps when the key is missing; use `get` to test. `==` ignores order but needs the same type, capacity included. As for every dictionary, there is no `d[k] = v`. |
+
+`for x in &s`, `for k in &d`, `for v in d.values()`, `for k in d.keys()` and
+`for k, v in d.items()` iterate in insertion order until an entry is removed:
+removal moves the last row into the vacated one. `print` shows a set or
+dictionary as the builtin does and a byte buffer as `b"..."`. Destructors run
+once for each live entry, when it is replaced, removed, rejected or dropped
+with the collection.
+
+Each table has at most `N` rows and a power-of-two index of at least `2N`
+entries, so probes stay short. Removal backward-shifts the probe run and
+leaves no tombstones, so repeated insertion and removal at capacity never
+degrades. Moving one by value copies all of its storage, as for `StaticList`.
+
+```plenty
+from std.alloc import StaticDict, StaticSet, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut seen = StaticSet[str, 4]()
+    mut counts = StaticDict[str, i64, 2]()
+    for word in ["to", "be", "or", "to"]?:
+        seen.add(word).unwrap()
+        match counts.get_or_insert(word, 0):
+            case Ok(n):
+                unchecked:
+                    *n += 1
+            case Err(CapacityError.Full((w, _))):
+                print("no room for", w)?
+    print(seen, counts, counts["to"])?
+    Ok(())
+```
+```output
+no room for or
+{"to", "be", "or"} {"to": 2, "be": 1} 2
 ```
 
 ### Consume dictionary values
@@ -935,7 +988,9 @@ structural copy would size the new storage to the length. Copy its parts
 explicitly. The same applies to `FixedSet`, `FixedDict` and `FixedBytes`.
 Owned iteration, `for x in s`, is not available for a fixed set or dictionary;
 iterate a borrow. A `FixedDict` has no two-argument `get(key, default)`.
-Static collections with inline storage are not implemented; see the
+Static collections do not provide set algebra, `keys_snapshot`,
+`values_snapshot`, a `StaticDict.update`, or the `StaticBytes` methods
+`write_float`, `write_float_spec`, `read_file` and `read_stdin`; see the
 [fixed-capacity collections proposal](../../proposals/fixed-capacity.md).
 
 `ByteBlock` is allocator backing, not a replacement for the general-purpose

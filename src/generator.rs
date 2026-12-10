@@ -502,7 +502,7 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 /// The bytes before a `__Slots` store's first row: its live count.
 pub const SLOTS_HEADER: usize = 16;
 
-pub const SLOTS_LIMIT: &str = "a static collection's storage exceeds the inline storage limit of 65536 bytes; use the fixed collection, such as `FixedList[T].with_capacity(n)`, for a larger capacity";
+pub const SLOTS_LIMIT: &str = "a static collection's storage exceeds the inline storage limit of 65536 bytes; use the fixed collection, such as `FixedList[T].with_capacity(n)` or `FixedBytes.with_capacity(n)`, for a larger capacity";
 
 pub fn layout(ty: &Ty, active: &mut Vec<String>) -> Result<usize, String> {
     measure(ty, active).map(|m| m.bytes)
@@ -696,6 +696,14 @@ fn nested(
     active.pop();
     let Measured { bytes, reach } = measured?;
     if bytes > INLINE_LIMIT {
+        // The limit covers a whole static collection, including its bucket
+        // index; its heap-backed counterpart has no such limit.
+        if let Some(rest) = name.strip_prefix("std.alloc.Static") {
+            let kind = rest.split('[').next().unwrap_or(rest);
+            return Err(format!(
+                "`{name}` needs {bytes} bytes of inline storage, more than the limit of {INLINE_LIMIT}; use `Fixed{kind}` for a larger capacity"
+            ));
+        }
         return Err(format!(
             "`{name}` needs {bytes} bytes of inline storage, more than the limit of {INLINE_LIMIT}; store large fields in a `Box`"
         ));

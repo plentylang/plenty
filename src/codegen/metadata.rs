@@ -166,6 +166,11 @@ fn define_type(
     // storage, such as a byte literal, list or dictionary, rather than
     // exposing private fields (issue #596).
     bytes[81] = u8::from(matches!(ty, Ty::Class(class) if class.get().storage));
+    // Taken before the newtype replacement too: `StaticBytes` wraps its store.
+    bytes[83] = match ty {
+        Ty::Class(class) => keyed_code(&class.name),
+        _ => 0,
+    };
     let base;
     let (display_name, ty) = match &newtype {
         Some((class, _)) => {
@@ -454,4 +459,17 @@ pub(crate) fn list_row_bytes(element: &Ty) -> usize {
         ty => ty,
     };
     crate::list_layout::row_bytes(kind_code(ty), ty.inline_bytes(), ty.has_inline_range())
+}
+
+/// The runtime's `keyed` code for a static collection of `std.alloc` whose
+/// rows print and compare as a set, dictionary or byte string rather than as
+/// a list. See plenty-runtime's `KEYED_SET`.
+fn keyed_code(name: &str) -> u8 {
+    let base = name.split_once('[').map_or(name, |(base, _)| base);
+    match base {
+        "std.alloc.StaticSet" => b's',
+        "std.alloc.StaticDict" => b'd',
+        "std.alloc.StaticBytes" => b'b',
+        _ => 0,
+    }
 }

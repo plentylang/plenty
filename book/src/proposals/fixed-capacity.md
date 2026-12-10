@@ -473,8 +473,8 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    two-argument `get(key, default)`, a nested fixed collection cannot be
    copied, and `copy` uses the system allocator.
 4. **The uninitialized-slot store and `StaticList[T, N]` (4a, delivered)**,
-   then `StaticSet`, `StaticDict` and `StaticBytes` (4b), reusing the fixed
-   collections' implementations over the inline store. `StaticList` is a
+   then `StaticSet`, `StaticDict` and `StaticBytes` (4b, delivered), reusing
+   the fixed collections' contracts over the inline store. `StaticList` is a
    `@storage` class over `__Slots[T, N]`, a std-only inline store: a 16-byte
    header holding the live count, then `N` rows laid out as a list's, zeroed
    at construction; see the
@@ -498,10 +498,29 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `StaticList[i64, N]` holds at most 8,190 elements.
 
    For 4b, `StaticBytes[N]` is `__Slots[u8, N]` with the `FixedBytes`
-   operations. `StaticSet` and `StaticDict` would keep their entries densely
-   in a `__Slots` of entry rows, so iteration and the runtime walks reuse the
-   store, and add an inline index array of `N`-scaled buckets holding row
-   numbers; removal moves the last row into the hole and updates one bucket.
+   operations. `StaticSet` keeps its members densely in one `__Slots`, and
+   `StaticDict` its keys and values in two with matching rows, so iteration,
+   views and the runtime walks reuse the store. Each adds `__Buckets[N]`, an
+   inline `array[u32, B]` with `B` the least power of two of at least `2N`;
+   a bucket holds 16 bits of the key's hash and the row number. Lookup is
+   linear probing in Plenty over the std-only `__key_hash` and `__key_equal`,
+   which give the builtin collections' hashing and key equality; removal
+   backward-shifts the probe run, moves the last row into the hole and
+   renames its one bucket. See the
+   [reference](../design/stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers)
+   and the [lesson](../tutorial/04-collections/static-tables.md). Kernels of
+   2·10⁷ operations each (clear, then 1,000 operations, 20,000 times; `perf stat -e instructions:u`, optimized build) count, per
+   operation including the clear: `add` of `i64` keys 253 instructions for
+   `StaticSet[i64, 1000]`, against 704 for `FixedSet` and 939 for `set`;
+   dictionary `insert` 297, against 829 and 1,058; `push` 27 for
+   `StaticBytes[1000]`, against 78 for `FixedBytes` and 79 for `Bytes`.
+   Limits: the inline limit covers the index, so `StaticSet[i64, N]` holds
+   at most 4,094 members and `StaticDict[i64, i64, N]` 2,048 entries;
+   iteration order is insertion order only until a removal; there is no set
+   algebra, `keys_snapshot`, `values_snapshot` or `StaticDict.update`;
+   `items()` is available only as a `for` source; `StaticBytes` lacks
+   `write_float`, `write_float_spec`, `read_file` and `read_stdin`, and its
+   `resize` traps on a negative count.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
    showing one generic function used with all three kinds. The design must
    resolve that `FixedList.append` fails with `CapacityError[T]` and

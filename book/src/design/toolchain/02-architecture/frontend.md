@@ -257,6 +257,24 @@ parser rejects the name outside std. `__push(value)` lowers to
 of the live slots, so indexing and iteration reuse view lowering. Its layout
 is in [static slot stores](values.md#static-slot-stores).
 
+`StaticSet`, `StaticDict` and `StaticBytes` keep their rows in slot stores
+(`_items`; `_keys` and `_values`; `_bytes`). A set or dictionary adds
+`_index: __Buckets[N]`, the std-only name for `array[u32, B]`, where `B` is
+the least power of two of at least `2N` (one when `N` is 0). A bucket is 0
+when empty, otherwise the top 16 bits of the key's hash above the row number
+plus one. `__key_hash(&key) -> u64` (`CollectionOp::KeyHash`) and
+`__key_equal(&a, &b) -> bool` (`KeyEqual`) give the builtin collections' hash
+and key equality; integer and boolean equality is inline, other keys call the
+runtime. The frontend recognises these classes as a storage class whose first
+field is a slot store and which has more fields: `x in s` calls the private
+`_contains`, `d[k]` reads `_values[_row(&k)]`, `for` over a borrow iterates
+the first store, `keys()` and `values()` are views of the stores, and
+`items()` in a `for` is a `zip` of both. Comparing two different static
+types is a compile error. The runtime type descriptor's `keyed` byte marks
+the three classes so that printing and equality treat the rows as a set,
+dictionary or byte string, with order-insensitive equality for the first
+two.
+
 ## Embedding APIs
 
 Source-string checking and compilation accept Plenty source and reject imports.

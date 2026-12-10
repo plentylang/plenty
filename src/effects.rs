@@ -252,6 +252,8 @@ impl CollectionOp {
             | ListSwap(_)
             | ListSort(_)
             | OrderCompare(_)
+            | KeyHash(_)
+            | KeyEqual(_)
             | Clear(_)
             | Len(_)
             | ListCapacity(_)

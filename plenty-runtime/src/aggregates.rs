@@ -90,6 +90,10 @@ pub(crate) struct Type {
     pub(crate) transparent: bool,
     /// A standard Decimal record, whose key identity ignores trailing zeros.
     pub(crate) decimal_key: bool,
+    /// For a transparent static collection of `std.alloc` whose rows are not
+    /// a list's: [`KEYED_SET`], [`KEYED_DICT`] or [`KEYED_BYTES`]; otherwise
+    /// zero. See [`render_keyed`] and [`keyed_equal`].
+    pub(crate) keyed: u8,
     /// The adapter calling the type's `debug` method, which `print` and
     /// `str.repr` use for this type inside an aggregate. See
     /// book/src/design/facilities/01-builtins/formatting.md.
@@ -175,6 +179,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, redacted) == 80);
     assert!(std::mem::offset_of!(Type, transparent) == 81);
     assert!(std::mem::offset_of!(Type, decimal_key) == 82);
+    assert!(std::mem::offset_of!(Type, keyed) == 83);
     assert!(size_of::<Plan>() == 40);
     assert!(std::mem::offset_of!(Plan, variant_copies) == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
@@ -2219,6 +2224,9 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                     return false;
                 }
                 match (ty.record(a), ty.record(b)) {
+                    (Some(left), Some(right)) if ty.keyed != 0 => {
+                        keyed_equal(left, right, ty.keyed)
+                    }
                     // A `@storage` value is its elements: a FixedList's
                     // capacity is not part of its equality, as with `==`.
                     (Some(left), Some(right)) if storage_layout(ty) => left
@@ -3118,6 +3126,18 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
         return;
     }
     if let Some(wrapper) = ty.wrapper {
+        // A `StaticBytes` wraps its byte store alone.
+        if ty.keyed == KEYED_BYTES
+            && let Some(rows) = wrapper.fields[0].record(value)
+        {
+            // SAFETY: the store's live rows are bytes.
+            let bytes: Vec<u8> = rows
+                .slots()
+                .map(|(field, _)| unsafe { field.read() } as u8)
+                .collect();
+            byte_storage::render_slice(&bytes, out);
+            return;
+        }
         if ty.transparent {
             unsafe { render(value, wrapper.fields[0], out) };
             return;
@@ -3173,6 +3193,12 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
                 out.push(b']');
             }
             b'C' => {
+                if ty.keyed != 0
+                    && let Some(record) = ty.record(value)
+                {
+                    render_keyed(record, ty.keyed, out);
+                    return;
+                }
                 // A transparent record prints as its first field, the
                 // storage of a `@storage` class such as `FixedList`.
                 if ty.transparent
@@ -3414,6 +3440,147 @@ pub(crate) unsafe extern "C" fn plenty_order_compare(
     let b = u128::from(b_high) << 64 | u128::from(b_low);
     // SAFETY: the compiler passes two live values of the orderable descriptor.
     unsafe { compare(a, b, &*descriptor) as i64 }
+}
+
+/// [`Type::keyed`] for a `StaticSet`: field 0's rows are its members.
+pub(crate) const KEYED_SET: u8 = b's';
+/// [`Type::keyed`] for a `StaticDict`: fields 0 and 1 hold its keys and
+/// values in matching rows.
+pub(crate) const KEYED_DICT: u8 = b'd';
+/// [`Type::keyed`] for a `StaticBytes`: field 0's rows are its bytes.
+pub(crate) const KEYED_BYTES: u8 = b'b';
+
+/// The live rows of the store in field `index` of a static collection.
+fn store_rows(record: Record<'_>, index: usize) -> Option<Record<'static>> {
+    let (field, ty) = record.slots().nth(index)?;
+    // SAFETY: a static collection's store field is a flat array record.
+    unsafe { ty.record(field.read()) }
+}
+
+/// Print a static set as `{a, b}`, a static dictionary as `{k: v}` and
+/// static bytes as a byte literal, as their builtin counterparts print.
+unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_buffer::Buffer) {
+    let Some(first) = store_rows(record, 0) else {
+        return;
+    };
+    if keyed == KEYED_BYTES {
+        let bytes: Vec<u8> = first
+            .slots()
+            .map(|(field, _)| unsafe { field.read() } as u8)
+            .collect();
+        byte_storage::render_slice(&bytes, out);
+        return;
+    }
+    // An empty set prints as the builtin one does: `{}` is a dictionary.
+    if keyed == KEYED_SET && first.len() == 0 {
+        out.extend_from_slice(b"set()");
+        return;
+    }
+    let values = if keyed == KEYED_DICT {
+        store_rows(record, 1)
+    } else {
+        None
+    };
+    out.push(b'{');
+    for (i, (key, key_ty)) in first.slots().enumerate() {
+        if i != 0 {
+            out.extend_from_slice(b", ");
+        }
+        unsafe { render(key.read(), key_ty, out) };
+        if let Some(values) = &values
+            && let Some((value, value_ty)) = values.slots().nth(i)
+        {
+            out.extend_from_slice(b": ");
+            unsafe { render(value.read(), value_ty, out) };
+        }
+    }
+    out.push(b'}');
+}
+
+/// Equality of two static collections of one type. Bytes compare in order.
+/// Set members and dictionary keys are unique, so with equal counts the
+/// collections are equal when each left entry has an equal right entry;
+/// rows usually share their order, which is checked first.
+unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
+    let (Some(a), Some(b)) = (store_rows(left, 0), store_rows(right, 0)) else {
+        return false;
+    };
+    if a.len() != b.len() {
+        return false;
+    }
+    let values = if keyed == KEYED_DICT {
+        match (store_rows(left, 1), store_rows(right, 1)) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => return false,
+        }
+    } else {
+        None
+    };
+    let row = |record: &Record<'_>, i: usize| -> (u128, &'static Type) {
+        let (field, ty) = record.slots().nth(i).expect("a live row");
+        // SAFETY: the row is live in its store.
+        (unsafe { field.read() }, ty)
+    };
+    // SAFETY: both records are live stores of the same descriptor.
+    let entry_equal = |i: usize, j: usize| unsafe {
+        let ((x, ty), (y, _)) = (row(&a, i), row(&b, j));
+        if !equal(x, y, ty) {
+            return false;
+        }
+        match &values {
+            Some((va, vb)) => {
+                let ((x, ty), (y, _)) = (row(va, i), row(vb, j));
+                equal(x, y, ty)
+            }
+            None => true,
+        }
+    };
+    if (0..a.len()).all(|i| entry_equal(i, i)) {
+        return true;
+    }
+    if keyed == KEYED_BYTES {
+        return false;
+    }
+    (0..a.len()).all(|i| {
+        // The key at `i` matches at most one right row; its entry decides.
+        (0..b.len())
+            .find(|&j| {
+                let ((x, ty), (y, _)) = (row(&a, i), row(&b, j));
+                // SAFETY: as above.
+                unsafe { equal(x, y, ty) }
+            })
+            .is_some_and(|j| entry_equal(i, j))
+    })
+}
+
+/// Narrow ABI: the builtin dictionary and set hash of a key of
+/// `descriptor`'s type, for the static sets and dictionaries of `std.alloc`.
+/// The key arrives as 64-bit halves and keeps its owner.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_key_hash(
+    low: u64,
+    high: u64,
+    descriptor: *const Type,
+) -> u64 {
+    let key = u128::from(high) << 64 | u128::from(low);
+    // SAFETY: the compiler passes a live key of the hashable descriptor.
+    unsafe { hashing::hash(key, &*descriptor) }
+}
+
+/// Narrow ABI: whether two keys of `descriptor`'s type are one key to a
+/// builtin dictionary or set. Neither changes ownership.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_key_equal(
+    a_low: u64,
+    a_high: u64,
+    b_low: u64,
+    b_high: u64,
+    descriptor: *const Type,
+) -> bool {
+    let a = u128::from(a_high) << 64 | u128::from(a_low);
+    let b = u128::from(b_high) << 64 | u128::from(b_low);
+    // SAFETY: the compiler passes two live keys of the descriptor.
+    unsafe { equal(a, b, &*descriptor) }
 }
 
 /// Narrow ABI: the operator order of two values of `descriptor`'s type as -1,

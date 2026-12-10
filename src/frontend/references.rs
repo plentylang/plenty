@@ -1655,10 +1655,11 @@ impl Lower<'_> {
         let Expression::Index(base, _) = &ungroup(target).kind else {
             return false;
         };
-        matches!(
-            self.place_type(base).map(classes::unbox),
-            Some(Ty::Dict(..))
-        )
+        match self.place_type(base).map(classes::unbox) {
+            Some(Ty::Dict(..)) => true,
+            Some(ty) => storage::static_keyed(&ty.referent_or_self()).is_some(),
+            None => false,
+        }
     }
 
     pub(super) fn borrow_with_indices(

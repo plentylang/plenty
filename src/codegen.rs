@@ -1386,6 +1386,10 @@ struct Runtime {
     list_sort_stable_by: FuncId,
     /// `plenty_order_compare(a_low, a_high, b_low, b_high, descriptor) -> i64`.
     order_compare: FuncId,
+    /// `plenty_key_hash(low, high, descriptor) -> u64`.
+    key_hash: FuncId,
+    /// `plenty_key_equal(a_low, a_high, b_low, b_high, descriptor) -> bool`.
+    key_equal: FuncId,
     /// `plenty_order_partial(a_low, a_high, b_low, b_high, descriptor) -> i64`:
     /// the tuple operator order, with 2 for unordered.
     order_partial: FuncId,
@@ -1718,6 +1722,22 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             sig.params.push(AbiParam::new(PTR_TY));
             sig.returns.push(AbiParam::new(types::I64));
             module.declare_function("plenty_order_compare", Linkage::Import, &sig)?
+        },
+        key_hash: {
+            let mut sig = module.make_signature();
+            sig.call_conv = crate::target::native_call_conv();
+            sig.params.extend([AbiParam::new(types::I64); 2]);
+            sig.params.push(AbiParam::new(PTR_TY));
+            sig.returns.push(AbiParam::new(types::I64));
+            module.declare_function("plenty_key_hash", Linkage::Import, &sig)?
+        },
+        key_equal: {
+            let mut sig = module.make_signature();
+            sig.call_conv = crate::target::native_call_conv();
+            sig.params.extend([AbiParam::new(types::I64); 4]);
+            sig.params.push(AbiParam::new(PTR_TY));
+            sig.returns.push(AbiParam::new(types::I8));
+            module.declare_function("plenty_key_equal", Linkage::Import, &sig)?
         },
         order_partial: {
             let mut sig = module.make_signature();

@@ -52,6 +52,8 @@ mod test_fixed_list;
 mod test_fixed_set_dict_bytes;
 #[path = "test_static_list.rs"]
 mod test_static_list;
+#[path = "test_static_set_dict_bytes.rs"]
+mod test_static_set_dict_bytes;
 
 #[path = "test_pipelines.rs"]
 mod test_pipelines;

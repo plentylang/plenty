@@ -388,6 +388,11 @@ impl Parser {
                 name.push('.');
                 name.push_str(&self.name()?);
             }
+            if name == BUCKETS_TYPE && !self.standard {
+                return Err(at.error(format!(
+                    "`{BUCKETS_TYPE}` is reserved for the standard library; use `StaticSet[T, N]` or `StaticDict[K, V, N]` from `std.alloc`"
+                )));
+            }
             if name == SLOTS_TYPE && !self.standard {
                 return Err(at.error(format!(
                     "`{SLOTS_TYPE}` is reserved for the standard library; use `StaticList[T, N]` from `std.alloc`"
@@ -1786,7 +1791,15 @@ impl Parser {
                     Expression::Type(Box::new(self.ty()?))
                 } else if matches!(
                     &**s,
-                    "list" | "dict" | "set" | "range" | "channel" | "clist" | "array" | SLOTS_TYPE
+                    "list"
+                        | "dict"
+                        | "set"
+                        | "range"
+                        | "channel"
+                        | "clist"
+                        | "array"
+                        | SLOTS_TYPE
+                        | BUCKETS_TYPE
                 ) && self.peek().is("[")
                 {
                     self.pos -= 1;

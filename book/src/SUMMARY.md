@@ -50,6 +50,7 @@
         - [Returning and unpacking tuples](tutorial/04-collections/tuples.md)
         - [Keep a fixed number of values inline](tutorial/04-collections/arrays.md)
         - [Keep a bounded list inline](tutorial/04-collections/static-lists.md)
+        - [Keep a bounded set or dictionary inline](tutorial/04-collections/static-tables.md)
         - [Print, unpack, and use tuple keys](tutorial/04-collections/conveniences.md)
         - [Keep a queue with two ends](tutorial/04-collections/deque.md)
         - [Sort and reorder a list](tutorial/04-collections/reordering.md)

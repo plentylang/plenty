@@ -108,7 +108,10 @@ impl Lower<'_> {
                 Some(Ty::View(element, mutable))
             }
             Ty::ByteStr if !mutable => Some(Ty::View(Arc::new(Ty::U8), false)),
-            ref owner if let Some(class) = storage::projected_storage(owner) => {
+            ref owner
+                if let Some(class) = storage::projected_storage(owner)
+                    && storage::static_keyed(owner).is_none() =>
+            {
                 match &class.get().fields[0].1 {
                     Ty::List(element) | Ty::Slots(element, _) => {
                         Some(Ty::View(element.clone(), mutable))

@@ -376,6 +376,12 @@ pub enum CollectionOp {
     ListSwap(Ty),     // exclusive list, two indices -> ()
     ListSort(Ty),     // exclusive list, descending bool -> ()
     OrderCompare(Ty), // two ordered keys -> i64
+    /// A key -> u64: the builtin dictionary and set hash, for the static
+    /// sets and dictionaries of `std.alloc`.
+    KeyHash(Ty),
+    /// Two keys -> bool: whether a builtin dictionary or set treats them as
+    /// one key, as Decimal values of different scales are.
+    KeyEqual(Ty),
     /// Exclusive list, callback reference, descending -> () or public Result[(), E].
     ListSortBy(Arc<KeySort>),
     Clear(Ty), // exclusive list/dict/set -> ()
@@ -988,6 +994,8 @@ impl CollectionOp {
             }
             TextCompare => (vec![Ty::Str, Ty::Str], Ty::I64),
             OrderCompare(t) => (vec![t.clone(), t.clone()], Ty::I64),
+            KeyHash(t) => (vec![t.clone()], Ty::U64),
+            KeyEqual(t) => (vec![t.clone(), t.clone()], Ty::Bool),
             TextOrd => (
                 vec![Ty::Str],
                 crate::sum::result(Ty::U32, crate::sum::parse_error()),
@@ -1624,6 +1632,8 @@ impl CollectionOp {
             | Self::ViewSort(_)
             | Self::ListSortBy(_)
             | Self::OrderCompare(_)
+            | Self::KeyHash(_)
+            | Self::KeyEqual(_)
             | Self::QueryRef(_) => {
                 unreachable!(
                     "borrowed list access, slice views, queries, key sorts, and ordering use narrow runtime helpers"

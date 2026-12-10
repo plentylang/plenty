@@ -1241,6 +1241,38 @@ impl Lowerer<'_, '_> {
             self.stack.push((unit, Ty::Unit));
             return Ok(());
         }
+        if let CollectionOp::KeyHash(ty) = operation {
+            let (key, _) = self.pop_typed(ty.clone())?;
+            let packed = self.pack(key, ty);
+            let (low, high) = self.bcx.ins().isplit(packed);
+            let id = self.module.metadata(ty);
+            let gv = self.module.declare_data_in_func(id, self.bcx.func);
+            let descriptor = self.bcx.ins().symbol_value(PTR_TY, gv);
+            let function = self
+                .module
+                .declare_func_in_func(self.runtime.key_hash, self.bcx.func);
+            let call = self.bcx.ins().call(function, &[low, high, descriptor]);
+            let hash = self.bcx.inst_results(call)[0];
+            self.release(key, ty);
+            self.stack.push((hash, Ty::U64));
+            return Ok(());
+        }
+        if let CollectionOp::KeyEqual(ty) = operation {
+            let (b, _) = self.pop_typed(ty.clone())?;
+            let (a, _) = self.pop_typed(ty.clone())?;
+            // Integer and bool keys are equal exactly when their bits are;
+            // other keys use the runtime's key identity.
+            let equal = if ty.is_int() || *ty == Ty::Bool {
+                self.bcx.ins().icmp(IntCC::Equal, a, b)
+            } else {
+                let equal = self.order_call(self.runtime.key_equal, a, b, ty);
+                self.release(a, ty);
+                self.release(b, ty);
+                equal
+            };
+            self.stack.push((equal, Ty::Bool));
+            return Ok(());
+        }
         if let CollectionOp::OrderCompare(ty) = operation {
             let (b, _) = self.pop_typed(ty.clone())?;
             let (a, _) = self.pop_typed(ty.clone())?;
@@ -1538,7 +1570,10 @@ impl Lowerer<'_, '_> {
             {
                 Some(t)
             }
-            CollectionOp::TryCopy(ty) | CollectionOp::OrderCompare(ty) => Some(ty),
+            CollectionOp::TryCopy(ty)
+            | CollectionOp::OrderCompare(ty)
+            | CollectionOp::KeyHash(ty)
+            | CollectionOp::KeyEqual(ty) => Some(ty),
             CollectionOp::TryNew(ty)
             | CollectionOp::ListTrySlice(ty)
             | CollectionOp::ListSlice(ty) => Some(ty),

@@ -286,6 +286,24 @@ impl TypeRef {
                 Ty::Callable(Arc::new(signature))
             }));
         }
+        if name == BUCKETS_TYPE {
+            let params = vec![(
+                "N".into(),
+                Some(value_generics::parameter_type(&Ty::I64, &self.at)),
+            )];
+            let arguments =
+                value_generics::resolve_arguments(&params, &self.args, aliases, &self.at)?;
+            let [value_generics::Argument::Value(count)] = arguments.as_slice() else {
+                unreachable!()
+            };
+            let capacity = usize::try_from(count.value).map_err(|_| {
+                self.at
+                    .error("a static collection's capacity must be nonnegative")
+            })?;
+            let index = Ty::Array(Arc::new(Ty::U32), buckets(capacity));
+            aliases.check_array_layout(&index, &self.at)?;
+            return Ok(Some(index));
+        }
         if name == "array" || name == SLOTS_TYPE {
             let params = vec![
                 ("T".into(), None),
@@ -717,6 +735,8 @@ fn std_only_intrinsic(name: &str) -> bool {
         || name == "__system_available_parallelism"
         || name == BYTES_ADOPT
         || name == TRAP
+        || name == KEY_HASH
+        || name == KEY_EQUAL
         || crate::numeric::FloatBits::named(name).is_some()
         || name == "__io_entropy_read"
         || [
@@ -765,6 +785,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | BYTES_ADOPT
                 | TRAP
                 | "__min_replaces"
+                | KEY_HASH
+                | KEY_EQUAL
                 | "__max_replaces"
                 | "__test_fault"
                 | fstrings::REPR_IF_FORMATTABLE
@@ -815,6 +837,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "clist"
                 | "array"
                 | SLOTS_TYPE
+                | BUCKETS_TYPE
                 | "AppendError"
                 | "DictInitError"
                 | "OverflowError"
@@ -2383,6 +2406,9 @@ impl Lower<'_> {
         if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
         }
+        if matches!(op.as_str(), "==" | "!=") {
+            self.check_static_comparison(left, right)?;
+        }
         // List-backed `@storage` values compare their elements, as lists do;
         // the capacity is not part of the value.
         if matches!(op.as_str(), "==" | "!=")
@@ -2768,6 +2794,9 @@ impl Lower<'_> {
         if let Some(result) = self.byte_membership(op, left, right, ops)? {
             return Ok(result);
         }
+        if let Some(call) = self.static_membership(op, left, right, &e.at) {
+            return self.expr(&call, ops);
+        }
         // `x in xs` on a list-backed `@storage` value searches its elements.
         if let Some(items) = self.storage_operand(right) {
             let projected = Expr {
@@ -3139,6 +3168,11 @@ impl Lower<'_> {
                 }
                 if name == BYTES_ADOPT {
                     return self.bytes_adopt(args, &e.at, ops).map(Some);
+                }
+                if matches!(name.as_str(), KEY_HASH | KEY_EQUAL) {
+                    return self
+                        .key_call(name, args, &e.at, ops)
+                        .map(|ty| Some(Some(ty)));
                 }
                 if name == TRAP {
                     return Err(e
@@ -4941,6 +4975,28 @@ pub(crate) const VIEW_TYPE: &str = "&[]";
 pub(crate) const MUT_VIEW_TYPE: &str = "&mut []";
 /// The std-only store behind the static collections; see `Ty::Slots`.
 pub(crate) const SLOTS_TYPE: &str = "__Slots";
+/// `__key_hash(key)`: the builtin dictionary and set hash of an observed key,
+/// as a `u64`. `__key_equal(a, b)`: whether they are one key there. Only the
+/// static sets and dictionaries of `std.alloc` call them, so their tables
+/// agree with the builtin ones.
+pub(crate) const KEY_HASH: &str = "__key_hash";
+pub(crate) const KEY_EQUAL: &str = "__key_equal";
+
+/// The std-only hash index of a static set or dictionary of capacity `N`:
+/// an `array[u32, M]` of [`buckets`]`(N)` zeroed buckets. Only std names it.
+pub(crate) const BUCKETS_TYPE: &str = "__Buckets";
+
+/// The bucket count of a static set or dictionary of `capacity` entries: a
+/// power of two at least twice the capacity, so the load stays at most 1/2.
+/// A capacity too large for the inline limit saturates; the array's layout
+/// check then rejects it.
+pub(crate) fn buckets(capacity: usize) -> usize {
+    capacity
+        .checked_mul(2)
+        .and_then(usize::checked_next_power_of_two)
+        .unwrap_or(usize::MAX / 4)
+        .max(1)
+}
 
 /// `&[T]` (shared) or `&mut [T]` (exclusive): a view of list rows, or of
 /// bytes when `T` is `u8`. Its elements are list elements, which never hold

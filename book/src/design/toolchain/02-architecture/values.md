@@ -137,7 +137,8 @@ describe the remaining space used by sum and record elements.
 ## Static slot stores
 
 `__Slots[T, const N: i64]`, the std-only storage of
-[`StaticList[T, N]`](../../stdlib/alloc.md#static-lists), is an inline
+[`StaticList[T, N]`](../../stdlib/alloc.md#static-lists) and of the
+[static sets, dictionaries and byte buffers](../../stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers), is an inline
 aggregate described by the array descriptor with a row count. It holds a
 16-byte header whose low word counts live rows, then `N` rows laid out as a
 list's: primitive numeric and boolean elements at their native width, other

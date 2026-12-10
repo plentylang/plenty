@@ -15,6 +15,7 @@ static INTEGER: Type = Type {
     plan: None,
     redacted: false,
     transparent: false,
+    keyed: 0,
     decimal_key: false,
     debug: None,
     display: None,

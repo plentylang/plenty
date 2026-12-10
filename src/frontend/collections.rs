@@ -2568,6 +2568,9 @@ impl Lower<'_> {
         if let Some(plan) = self.window_iteration(names, iterable, ops)? {
             return Ok(plan);
         }
+        if let Some(zipped) = self.static_items(iterable) {
+            return self.iteration(names, &zipped, hint, ops);
+        }
         if self.is_clist_column(iterable) {
             return self.clist_iteration(names, iterable, ops);
         }
@@ -4571,6 +4574,9 @@ impl Lower<'_> {
     ) -> Result<Type> {
         if let Some((base, args)) = self.forwarded_method(base, name, args) {
             return self.method(&base, name, &args, ops);
+        }
+        if let Some(view) = self.static_view_method(base, name, args)? {
+            return self.expr(&view, ops);
         }
         if let Some(result) = self.method_before_receiver(base, name, args, ops)? {
             return Ok(result);

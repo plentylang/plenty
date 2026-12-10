@@ -260,6 +260,9 @@ and [byte buffers](../stdlib/alloc.md#fixed-capacity-byte-buffers).
 `StaticList[T, N]()` has the same operations with inline storage: construction
 returns the list directly, never allocates, and moving it copies all `N`
 slots. See [static lists](../stdlib/alloc.md#static-lists).
+`StaticSet[T, N]()`, `StaticDict[K, V, N]()` and `StaticBytes[N]()` do the
+same for sets, dictionaries and bytes; see
+[static sets, dictionaries and byte buffers](../stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers).
 
 ## Fixed inline arrays
 

@@ -2,7 +2,7 @@
 # runtime ABI; construction wrappers and policy-independent adapters use Plenty.
 # Explicit allocator passing is modelled on Zig (https://ziglang.org/).
 # No Zig code is included.
-from std.bytes import Bytes, BytesError, with_capacity as bytes_with_capacity
+from std.bytes import Bytes, BytesError, with_capacity as bytes_with_capacity, from_bytes as bytes_from_view, to_text as text_from_view
 from std.fmt import FormatError
 
 @thread_shareable
@@ -1015,3 +1015,618 @@ def _field_repr[T](scratch: &Allocator, value: &T) -> Result[str, AllocError | F
 
 def _view_field_repr[T](scratch: &Allocator, value: &[T]) -> Result[str, AllocError | FormatError]:
     Ok(__allocator_view_field_repr[T](scratch._handle, value, scratch)?)
+
+# A set whose capacity `N` is part of its type. Members live inside the value
+# in a std-private `__Slots` store, indexed by `__Buckets[N]`, an open-address
+# table of `u32` buckets at most half full. A bucket is zero when empty;
+# otherwise its high 16 bits are the top 16 bits of the member's hash and its
+# low 16 bits are its row plus one. The high bits alone give a bucket's home,
+# so removal shifts later buckets back without hashing them again. Hashing
+# and key identity are the builtin set's. Rows keep insertion order until a
+# removal moves the last row into the vacated one.
+@storage
+pub class StaticSet[T: KeyType, const N: i64]:
+    _items: __Slots[T, N]
+    _index: __Buckets[N]
+
+    pub def __init__(self) -> ():
+        self._items = __Slots[T, N]()
+        self._index = __Buckets[N].filled(0u32)
+
+    pub def len(self) -> i64:
+        len(&self._items[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._items[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._items[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._items[:]) >= N
+
+    # A present member never needs room, so only a new one is rejected. The
+    # set keeps the member it holds, as the builtin set does.
+    pub def add(self: &mut StaticSet[T, N], value: T) -> Result[(), CapacityError[T]]:
+        hash = __key_hash(value)
+        slot = self._find(&value, hash)
+        if slot >= 0:
+            return Ok(())
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._place(-1 - slot, hash)
+        self._items.__push(value)
+        Ok(())
+
+    pub def insert(self: &mut StaticSet[T, N], value: T) -> Result[bool, CapacityError[T]]:
+        hash = __key_hash(value)
+        slot = self._find(&value, hash)
+        if slot >= 0:
+            return Ok(False)
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._place(-1 - slot, hash)
+        self._items.__push(value)
+        Ok(True)
+
+    # All or nothing, as `StaticList.extend`: members already present need no
+    # room, so only the absent ones are counted.
+    pub def update(self: &mut StaticSet[T, N], other: set[T]) -> Result[(), CapacityError[set[T]]]:
+        mut absent = 0
+        for value in &other:
+            if not self._contains(value):
+                unchecked:
+                    absent += 1
+        if absent > self.remaining():
+            return Err(CapacityError[set[T]].Full(other))
+        mut rest = other
+        while True:
+            match rest.pop():
+                case Some(value):
+                    hash = __key_hash(value)
+                    slot = self._find(&value, hash)
+                    if slot < 0:
+                        self._place(-1 - slot, hash)
+                        self._items.__push(value)
+                case Nothing:
+                    break
+        Ok(())
+
+    # Nothing here allocates, so a negative count is room always available.
+    pub def reserve(self: &mut StaticSet[T, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def discard(self: &mut StaticSet[T, N], value: &T) -> bool:
+        slot = self._find(value, __key_hash(value))
+        if slot < 0:
+            return False
+        self._take(slot)
+        True
+
+    # Removes the last row, which needs no other row to move.
+    pub def pop(self: &mut StaticSet[T, N]) -> Option[T]:
+        length = len(&self._items[:])
+        if length == 0:
+            return Nothing
+        unchecked:
+            self._vacate(self._bucket_of(length - 1))
+        Some(self._items.__pop())
+
+    pub def clear(self: &mut StaticSet[T, N]) -> ():
+        while len(&self._items[:]) > 0:
+            self._items.__pop()
+        self._index = __Buckets[N].filled(0u32)
+
+    # `x in s` calls this.
+    def _contains(self, value: &T) -> bool:
+        self._find(value, __key_hash(value)) >= 0
+
+    # The bucket holding `value`, or `-1 - b` for the empty bucket `b` that
+    # ends its probe sequence. The table is at most half full, so one exists.
+    def _find(self, value: &T, hash: u64) -> i64:
+        buckets = len(&self._index)
+        tag = hash >> 48
+        unchecked:
+            mut at = i64((tag * u64(buckets)) >> 16)
+            while True:
+                entry = self._index[at]
+                if entry == 0:
+                    return -1 - at
+                if u64(entry >> 16) == tag and __key_equal(self._items[i64(entry & 0xffff) - 1], value):
+                    return at
+                at = (at + 1) & (buckets - 1)
+
+    # The bucket naming `row`, found by probing from the row's home.
+    def _bucket_of(self, row: i64) -> i64:
+        buckets = len(&self._index)
+        unchecked:
+            mut at = i64(((__key_hash(self._items[row]) >> 48) * u64(buckets)) >> 16)
+            while i64(self._index[at] & 0xffff) != row + 1:
+                at = (at + 1) & (buckets - 1)
+            at
+
+    # Points empty bucket `at` at the next row, which the caller then pushes.
+    def _place(self: &mut StaticSet[T, N], at: i64, hash: u64) -> ():
+        unchecked:
+            self._index[at] = u32((hash >> 48) << 16) | u32(len(&self._items[:]) + 1)
+
+    # Empties bucket `at`, shifting each later bucket of its probe cluster
+    # back when that does not move it before its home.
+    def _vacate(self: &mut StaticSet[T, N], at: i64) -> ():
+        buckets = len(&self._index)
+        unchecked:
+            mask = buckets - 1
+            mut hole = at
+            mut next = (at + 1) & mask
+            while True:
+                entry = self._index[next]
+                if entry == 0:
+                    break
+                home = i64((u64(entry >> 16) * u64(buckets)) >> 16)
+                if ((next - home) & mask) >= ((next - hole) & mask):
+                    self._index[hole] = entry
+                    hole = next
+                next = (next + 1) & mask
+            self._index[hole] = 0u32
+
+    # Removes the row named by bucket `at` and returns its member. The last
+    # row moves into the vacated row, and its bucket is renamed.
+    def _take(self: &mut StaticSet[T, N], at: i64) -> T:
+        unchecked:
+            row = i64(self._index[at] & 0xffff) - 1
+            last = len(&self._items[:]) - 1
+            self._vacate(at)
+            if row != last:
+                moved = self._bucket_of(last)
+                self._index[moved] = (self._index[moved] & 0xffff0000u32) | u32(row + 1)
+                (&mut self._items[:]).swap(row, last)
+        self._items.__pop()
+
+    # `copy(s)` calls this. Rows keep their positions, so the index copies.
+    def _copy(self) -> Result[StaticSet[T, N], AllocError]:
+        mut out = StaticSet[T, N]()
+        for x in &self._items[:]:
+            out._items.__push(copy(x)?)
+        out._index = self._index
+        Ok(out)
+
+# A dictionary whose capacity `N` is part of its type. Keys and values live in
+# two `__Slots` stores whose rows correspond, indexed by buckets as for
+# `StaticSet`. Hashing and key identity are the builtin dictionary's. Rows
+# keep insertion order until a removal moves the last row into the vacated
+# one.
+@storage
+pub class StaticDict[K: KeyType, V, const N: i64]:
+    _keys: __Slots[K, N]
+    _values: __Slots[V, N]
+    _index: __Buckets[N]
+
+    pub def __init__(self) -> ():
+        self._keys = __Slots[K, N]()
+        self._values = __Slots[V, N]()
+        self._index = __Buckets[N].filled(0u32)
+
+    pub def len(self) -> i64:
+        len(&self._keys[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._keys[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._keys[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._keys[:]) >= N
+
+    # Replacing the value of a present key never needs room; the dictionary
+    # keeps the key it holds, as the builtin dictionary does.
+    pub def insert(self: &mut StaticDict[K, V, N], key: K, value: V) -> Result[(), CapacityError[(K, V)]]:
+        hash = __key_hash(key)
+        slot = self._find(&key, hash)
+        if slot >= 0:
+            row = unchecked:
+                i64(self._index[slot] & 0xffff) - 1
+            match (&mut self._values[:]).get_mut(row):
+                case Some(held):
+                    drop(replace(*held, value))
+                case Nothing:
+                    pass
+            return Ok(())
+        if len(&self._keys[:]) >= N:
+            return Err(CapacityError[(K, V)].Full((key, value)))
+        self._place(-1 - slot, hash)
+        self._keys.__push(key)
+        self._values.__push(value)
+        Ok(())
+
+    # As `dict.get_or_insert`; a missing key on a full dictionary returns the
+    # key and default.
+    pub def get_or_insert(self: &mut StaticDict[K, V, N], key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]:
+        hash = __key_hash(key)
+        slot = self._find(&key, hash)
+        mut row = 0
+        if slot >= 0:
+            unchecked:
+                row = i64(self._index[slot] & 0xffff) - 1
+        else:
+            if len(&self._keys[:]) >= N:
+                return Err(CapacityError[(K, V)].Full((key, default)))
+            row = len(&self._keys[:])
+            self._place(-1 - slot, hash)
+            self._keys.__push(key)
+            self._values.__push(default)
+        match (&mut self._values[:]).get_mut(row):
+            case Some(value):
+                Ok(value)
+            case Nothing:
+                __trap("StaticDict.get_or_insert: a found row is outside the store")
+
+    # Nothing here allocates, so a negative count is room always available.
+    pub def reserve(self: &mut StaticDict[K, V, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, key: &K) -> Option[V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&self._values[:]).get(row)
+
+    pub def get_ref(self, key: &K) -> Option[&V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&self._values[:]).get_ref(row)
+
+    pub def get_mut(self: &mut StaticDict[K, V, N], key: &K) -> Option[&mut V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&mut self._values[:]).get_mut(row)
+
+    pub def pop(self: &mut StaticDict[K, V, N], key: &K) -> Option[V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        Some(self._take(slot))
+
+    pub def clear(self: &mut StaticDict[K, V, N]) -> ():
+        while len(&self._keys[:]) > 0:
+            self._keys.__pop()
+            self._values.__pop()
+        self._index = __Buckets[N].filled(0u32)
+
+    # The lists are ordinary system-backed lists, as for `dict.into_keys`,
+    # in row order.
+    pub def into_keys(self: StaticDict[K, V, N]) -> Result[list[K], AllocError]:
+        mut source = self
+        mut out = list[K].with_capacity(len(&source._keys[:]))?
+        while len(&source._keys[:]) > 0:
+            out.append(source._keys.__pop())?
+        out.reverse()
+        Ok(out)
+
+    pub def into_values(self: StaticDict[K, V, N]) -> Result[list[V], AllocError]:
+        mut source = self
+        mut out = list[V].with_capacity(len(&source._values[:]))?
+        while len(&source._values[:]) > 0:
+            out.append(source._values.__pop())?
+        out.reverse()
+        Ok(out)
+
+    # `k in d` calls this.
+    def _contains(self, key: &K) -> bool:
+        self._find(key, __key_hash(key)) >= 0
+
+    # `d[k]` reads the value row this returns; a missing key traps, as for
+    # the builtin dictionary.
+    def _row(self, key: &K) -> i64:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            __trap("StaticDict: key is not present")
+        unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+
+    # The probing below is `StaticSet`'s, over the key store.
+    def _find(self, key: &K, hash: u64) -> i64:
+        buckets = len(&self._index)
+        tag = hash >> 48
+        unchecked:
+            mut at = i64((tag * u64(buckets)) >> 16)
+            while True:
+                entry = self._index[at]
+                if entry == 0:
+                    return -1 - at
+                if u64(entry >> 16) == tag and __key_equal(self._keys[i64(entry & 0xffff) - 1], key):
+                    return at
+                at = (at + 1) & (buckets - 1)
+
+    def _bucket_of(self, row: i64) -> i64:
+        buckets = len(&self._index)
+        unchecked:
+            mut at = i64(((__key_hash(self._keys[row]) >> 48) * u64(buckets)) >> 16)
+            while i64(self._index[at] & 0xffff) != row + 1:
+                at = (at + 1) & (buckets - 1)
+            at
+
+    def _place(self: &mut StaticDict[K, V, N], at: i64, hash: u64) -> ():
+        unchecked:
+            self._index[at] = u32((hash >> 48) << 16) | u32(len(&self._keys[:]) + 1)
+
+    def _vacate(self: &mut StaticDict[K, V, N], at: i64) -> ():
+        buckets = len(&self._index)
+        unchecked:
+            mask = buckets - 1
+            mut hole = at
+            mut next = (at + 1) & mask
+            while True:
+                entry = self._index[next]
+                if entry == 0:
+                    break
+                home = i64((u64(entry >> 16) * u64(buckets)) >> 16)
+                if ((next - home) & mask) >= ((next - hole) & mask):
+                    self._index[hole] = entry
+                    hole = next
+                next = (next + 1) & mask
+            self._index[hole] = 0u32
+
+    # Removes the entry named by bucket `at`, drops its key and returns its
+    # value; the last row moves into the vacated one.
+    def _take(self: &mut StaticDict[K, V, N], at: i64) -> V:
+        unchecked:
+            row = i64(self._index[at] & 0xffff) - 1
+            last = len(&self._keys[:]) - 1
+            self._vacate(at)
+            if row != last:
+                moved = self._bucket_of(last)
+                self._index[moved] = (self._index[moved] & 0xffff0000u32) | u32(row + 1)
+                (&mut self._keys[:]).swap(row, last)
+                (&mut self._values[:]).swap(row, last)
+        drop(self._keys.__pop())
+        self._values.__pop()
+
+    def _copy(self) -> Result[StaticDict[K, V, N], AllocError]:
+        mut out = StaticDict[K, V, N]()
+        for k in &self._keys[:]:
+            out._keys.__push(copy(k)?)
+        for v in &self._values[:]:
+            out._values.__push(copy(v)?)
+        out._index = self._index
+        Ok(out)
+
+# A byte buffer whose capacity `N` is part of its type, with its bytes inside
+# the value. Growth beyond it is an `Err`. Ranges follow `Bytes`: `start` and
+# `stop` satisfy `0 <= start <= stop <= len()`, or the call traps.
+@storage
+pub class StaticBytes[const N: i64]:
+    _bytes: __Slots[u8, N]
+
+    pub def __init__(self) -> ():
+        self._bytes = __Slots[u8, N]()
+
+    pub def len(self) -> i64:
+        len(&self._bytes[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._bytes[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._bytes[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._bytes[:]) >= N
+
+    pub def push(self: &mut StaticBytes[N], value: u8) -> Result[(), CapacityError[u8]]:
+        if len(&self._bytes[:]) >= N:
+            return Err(CapacityError[u8].Full(value))
+        self._bytes.__push(value)
+        Ok(())
+
+    # All or nothing. `source` is borrowed, so the error carries no bytes.
+    pub def extend(self: &mut StaticBytes[N], source: &[u8]) -> Result[(), CapacityError[()]]:
+        if len(source) > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        for byte in source:
+            self._bytes.__push(*byte)
+        Ok(())
+
+    # Shrinking always succeeds; growing past the capacity is `Full`. A
+    # negative count traps, as an out-of-range `truncate` does.
+    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()]]:
+        if count < 0:
+            __trap("StaticBytes.resize: count is negative")
+        if count > N:
+            return Err(CapacityError[()].Full(()))
+        while len(&self._bytes[:]) > count:
+            self._bytes.__pop()
+        while len(&self._bytes[:]) < count:
+            self._bytes.__push(fill)
+        Ok(())
+
+    # Nothing here allocates, so a negative count is room always available.
+    pub def reserve(self: &mut StaticBytes[N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, index: i64) -> u8:
+        if index < 0 or index >= len(&self._bytes[:]):
+            __trap("StaticBytes.get: index is outside 0..len()")
+        self._bytes[index]
+
+    pub def set(self: &mut StaticBytes[N], index: i64, value: u8) -> ():
+        if index < 0 or index >= len(&self._bytes[:]):
+            __trap("StaticBytes.set: index is outside 0..len()")
+        self._bytes[index] = value
+
+    pub def pop(self: &mut StaticBytes[N]) -> Option[u8]:
+        if len(&self._bytes[:]) == 0:
+            return Nothing
+        Some(self._bytes.__pop())
+
+    pub def truncate(self: &mut StaticBytes[N], count: i64) -> ():
+        if count < 0 or count > len(&self._bytes[:]):
+            __trap("StaticBytes.truncate: count is outside 0..=len()")
+        while len(&self._bytes[:]) > count:
+            self._bytes.__pop()
+
+    pub def clear(self: &mut StaticBytes[N]) -> ():
+        while len(&self._bytes[:]) > 0:
+            self._bytes.__pop()
+
+    pub def fill(self: &mut StaticBytes[N], start: i64, stop: i64, value: u8) -> ():
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.fill: start..stop is outside 0..=len()")
+        for byte in &mut self._bytes[start:stop]:
+            *byte = value
+
+    pub def overwrite(self: &mut StaticBytes[N], offset: i64, source: &[u8]) -> ():
+        # Both lengths are in 0..=N, so their signed difference fits.
+        available = unchecked:
+            len(&self._bytes[:]) - len(source)
+        if offset < 0 or offset > available:
+            __trap("StaticBytes.overwrite: offset..offset + len(source) is outside 0..=len()")
+        mut at = offset
+        for byte in source:
+            self._bytes[at] = *byte
+            unchecked:
+                at += 1
+
+    pub def copy_within(self: &mut StaticBytes[N], start: i64, stop: i64, to: i64) -> ():
+        count = len(&self._bytes[:])
+        if not _range_within(start, stop, count):
+            __trap("StaticBytes.copy_within: start..stop is outside 0..=len()")
+        # Validated bounds give 0 <= stop - start <= count <= N.
+        width = unchecked:
+            stop - start
+        available = unchecked:
+            count - width
+        if to < 0 or to > available:
+            __trap("StaticBytes.copy_within: to..to + (stop - start) is outside 0..=len()")
+        # Copy away from the overlap, as memmove does.
+        unchecked:
+            if to <= start:
+                mut i = 0
+                while i < width:
+                    self._bytes[to + i] = self._bytes[start + i]
+                    i += 1
+            else:
+                mut i = width
+                while i > 0:
+                    i -= 1
+                    self._bytes[to + i] = self._bytes[start + i]
+
+    pub def slice(self, start: i64, stop: i64) -> Result[Bytes, AllocError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.slice: start..stop is outside 0..=len()")
+        bytes_from_view(&self._bytes[start:stop])
+
+    pub def find(self, value: u8, start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find(&self._bytes[start:stop], value))
+
+    pub def find_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_in: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_in(&self._bytes[start:stop], set, 1u8))
+
+    pub def find_not_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_not_in: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_in(&self._bytes[start:stop], set, 0u8))
+
+    pub def find_bytes(self, needle: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_bytes: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_bytes(&self._bytes[start:stop], needle))
+
+    pub def count(self, value: u8, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.count: start..stop is outside 0..=len()")
+        __bytes_count(&self._bytes[start:stop], value)
+
+    pub def matches(self, offset: i64, source: &[u8]) -> bool:
+        if offset < 0 or offset > len(&self._bytes[:]):
+            __trap("StaticBytes.matches: offset is outside 0..=len()")
+        __bytes_matches(&self._bytes[:], offset, source)
+
+    pub def matches_text(self, offset: i64, text: &strview) -> bool:
+        if offset < 0 or offset > len(&self._bytes[:]):
+            __trap("StaticBytes.matches_text: offset is outside 0..=len()")
+        __bytes_matches_text(&self._bytes[:], offset, text)
+
+    pub def ascii_run(self, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.ascii_run: start..stop is outside 0..=len()")
+        # The native run length is at most stop - start, so the sum <= stop.
+        unchecked:
+            start + __bytes_run(&self._bytes[start:stop], 0u8)
+
+    pub def utf8_run(self, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.utf8_run: start..stop is outside 0..=len()")
+        unchecked:
+            start + __bytes_run(&self._bytes[start:stop], 1u8)
+
+    pub def to_list(self) -> Result[list[u8], AllocError]:
+        list(&self._bytes[:])
+
+    pub def to_text(self) -> Result[str, BytesError]:
+        text_from_view(&self._bytes[:])
+
+    pub def to_text_range(self, start: i64, stop: i64) -> Result[str, BytesError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.to_text_range: start..stop is outside 0..=len()")
+        text_from_view(&self._bytes[start:stop])
+
+    # The lossy decoders are `Bytes`'s, reached through one temporary copy.
+    pub def to_text_lossy(self) -> Result[str, AllocError]:
+        bytes_from_view(&self._bytes[:])?.to_text_lossy()
+
+    pub def to_text_lossy_range(self, start: i64, stop: i64) -> Result[str, AllocError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.to_text_lossy_range: start..stop is outside 0..=len()")
+        bytes_from_view(&self._bytes[start:stop])?.to_text_lossy()
+
+    def _copy(self) -> Result[StaticBytes[N], AllocError]:
+        mut out = StaticBytes[N]()
+        for byte in &self._bytes[:]:
+            out._bytes.__push(*byte)
+        Ok(out)
+
+# The range rule of `Bytes`: 0 <= start <= stop <= count.
+def _range_within(start: i64, stop: i64, count: i64) -> bool:
+    start >= 0 and start <= stop and stop <= count
+
+# A scan's index into a view starting at `start`, or Nothing for -1.
+def _found_after(start: i64, index: i64) -> Option[i64]:
+    if index < 0:
+        return Nothing
+    # Callers scan validated start..stop; a found index is <= stop - start.
+    unchecked:
+        Some(start + index)
