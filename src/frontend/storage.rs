@@ -84,6 +84,18 @@ fn static_dict(class: &ClassType) -> bool {
     name.split_once('[').map_or(name, |(base, _)| base) == "std.alloc.StaticDict"
 }
 
+/// The field of `@storage` class `class` that holds what `value[i]` reads:
+/// a static dictionary's values, or a sequence's items. A static set has
+/// nothing to index.
+pub(super) fn indexed_store(class: &ClassType) -> Option<&Ty> {
+    let keyed = matches!(class.fields.first(), Some((_, Ty::Slots(..)))) && class.fields.len() > 1;
+    match keyed {
+        true if static_dict(class) => Some(&class.fields[1].1),
+        true => None,
+        false => Some(&class.fields[0].1),
+    }
+}
+
 /// The borrow a static dictionary's value view takes for receiver `base`:
 /// exclusive only when written `(&mut d)`, as for `dict.values()`.
 fn receiver_op(base: &Expr) -> &'static str {
@@ -360,6 +372,11 @@ impl Lower<'_> {
             && (op == "&" || op == "&mut")
         {
             let items = self.storage_field(inner)?;
+            // A temporary has no field to borrow: its storage is read as
+            // `temporary == place` reads it.
+            if op == "&" && self.place_type(inner).is_none() {
+                return Some(items);
+            }
             return Some(Expr {
                 at: e.at.clone(),
                 kind: Expression::Unary(op.clone(), Box::new(items)),

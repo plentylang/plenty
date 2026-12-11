@@ -12,8 +12,9 @@
 //! selected text can run a compiled provider on final release. Ending an ordinary last
 //! owner earlier changes no observable cleanup, and the ownership checker has
 //! already accepted the frontend's operations, so diagnostics are unchanged.
-//! A reference reads the slot without naming it, so a read of a borrowed
-//! local becomes a move only where no loan of it is live afterwards, by the
+//! A reference reads the slot without naming it, and a value read under a
+//! loan can be a view into the slot's storage, so a read of a borrowed or
+//! loaned local becomes a move only where no loan of it is live afterwards, by the
 //! ownership checker's own loan liveness (issue #755): every reference to the
 //! slot has been used for the last time, as for a move the frontend emits.
 //! Generator bodies are left alone.
@@ -68,8 +69,15 @@ fn function(f: &CompiledFn, providers: ProviderEffects) -> Option<Box<CompiledFn
         .map(|(_, ty)| ty)
         .chain(f.locals.iter())
         .collect();
+    // A loan roots at a slot that `BorrowLocal` addresses or, for a value
+    // read out of the slot that still depends on it, such as an element
+    // view from `xs[i]`, at a slot that `LoadLocal` reads.
     let mut borrowed = vec![false; types.len()];
-    super::mark_borrowed_locals(&f.body, &mut borrowed);
+    super::mark_locals(&f.body, &mut borrowed, &|op| match op {
+        Op::BorrowLocal(slot, _) => Some(*slot),
+        Op::Loan(loan) => Some(loan.root),
+        _ => None,
+    });
     let mut liveness = Liveness {
         providers,
         ..Liveness::default()
@@ -105,8 +113,8 @@ struct Liveness {
     providers: ProviderEffects,
     /// Copyable, managed slots.
     eligible: Slots,
-    /// Eligible slots that some operation borrows. A read of one is its last
-    /// only if it is also in `unborrowed`.
+    /// Eligible slots that some operation borrows or some loan roots at. A
+    /// read of one is its last only if it is also in `unborrowed`.
     borrowed: Slots,
     /// The reads, by address, after which no reference to the slot they
     /// read is used; see [`crate::ownership::unborrowed_reads`].

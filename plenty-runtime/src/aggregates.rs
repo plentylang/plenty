@@ -2255,7 +2255,12 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                     // capacity is not part of its equality, as with `==`.
                     // A wrapper has the inner class's layout, so a static
                     // set or dictionary inside one still compares as keyed.
-                    (Some(left), Some(right)) if storage_layout(ty).is_some() => {
+                    // A class that wraps one store alone, such as
+                    // `StaticList`, is described as that store: its record
+                    // is the rows, which the arm below compares.
+                    (Some(left), Some(right))
+                        if ty.kind != b'a' && storage_layout(ty).is_some() =>
+                    {
                         let keyed = storage_layout(ty).map_or(0, |inner| inner.keyed);
                         if keyed != 0 {
                             keyed_equal(left, right, keyed)

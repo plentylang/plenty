@@ -2289,36 +2289,47 @@ fn addressed_locals(ops: &[Op], locals: &[(Variable, Ty)]) -> Vec<bool> {
 
 /// Mark each local borrowed anywhere in `ops`, including nested bodies.
 fn mark_borrowed_locals(ops: &[Op], addressed: &mut [bool]) {
+    mark_locals(ops, addressed, &|op| match op {
+        Op::BorrowLocal(i, _) => Some(*i),
+        _ => None,
+    });
+}
+
+/// Mark each local that `slot` names for an operation anywhere in `ops`,
+/// including nested bodies.
+fn mark_locals(ops: &[Op], marked: &mut [bool], slot: &impl Fn(&Op) -> Option<u8>) {
     for op in ops {
         match op {
-            Op::BorrowLocal(i, _) => addressed[*i as usize] = true,
             Op::Match(arms) => arms
                 .iter()
-                .for_each(|arm| mark_borrowed_locals(&arm.body, addressed)),
+                .for_each(|arm| mark_locals(&arm.body, marked, slot)),
             Op::Loop { condition, body } => {
-                mark_borrowed_locals(condition, addressed);
-                mark_borrowed_locals(body, addressed);
+                mark_locals(condition, marked, slot);
+                mark_locals(body, marked, slot);
             }
             Op::If {
                 then,
                 elifs,
                 otherwise,
             } => {
-                mark_borrowed_locals(then, addressed);
+                mark_locals(then, marked, slot);
                 for arm in elifs.iter() {
-                    mark_borrowed_locals(&arm.condition, addressed);
-                    mark_borrowed_locals(&arm.body, addressed);
+                    mark_locals(&arm.condition, marked, slot);
+                    mark_locals(&arm.body, marked, slot);
                 }
-                mark_borrowed_locals(otherwise, addressed);
+                mark_locals(otherwise, marked, slot);
             }
             Op::Try { cleanup, .. } | Op::CheckedArith { cleanup, .. } => {
-                mark_borrowed_locals(cleanup, addressed)
+                mark_locals(cleanup, marked, slot)
             }
             Op::CheckedBlock { body, .. } | Op::CheckedFunction { body, .. } => {
-                mark_borrowed_locals(body, addressed)
+                mark_locals(body, marked, slot)
             }
-
-            _ => {}
+            _ => {
+                if let Some(i) = slot(op) {
+                    marked[i as usize] = true;
+                }
+            }
         }
     }
 }

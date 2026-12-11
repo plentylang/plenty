@@ -1246,6 +1246,248 @@ def main() -> Result[(), AllocError | IoError]:
     }
 }
 
+/// `==` and `!=` answer by contents for every operand shape of every
+/// family, the builtin `list` included: a name, an element at a literal,
+/// computed or negative index, a field, a temporary, a whole list of them
+/// and a class holding one. `one()` and `stale()` hold the same element,
+/// `stale()` over a row left by a removal; `two()` holds one more. Each
+/// comparison runs in its own function, as an assigned value and as an `if`
+/// condition, and is the last use of the places it names.
+#[test]
+fn comparisons_of_every_operand_shape_answer_by_contents() {
+    // (type, empty value, add `V`, remove 2)
+    let families = [
+        ("list[i64]", "list[i64]()?", "xs.append(V)?", "xs.pop()"),
+        (
+            "FixedList[i64]",
+            "FixedList[i64].with_capacity(2)?",
+            "xs.append(V).unwrap()",
+            "xs.pop()",
+        ),
+        (
+            "StaticList[i64, 2]",
+            "StaticList[i64, 2]()",
+            "xs.append(V).unwrap()",
+            "xs.pop()",
+        ),
+        (
+            "StaticBytes[2]",
+            "StaticBytes[2]()",
+            "xs.push(V).unwrap()",
+            "xs.pop()",
+        ),
+        (
+            "StaticSet[i64, 2]",
+            "StaticSet[i64, 2]()",
+            "xs.add(V).unwrap()",
+            "xs.discard(&2)",
+        ),
+        (
+            "StaticDict[i64, i64, 2]",
+            "StaticDict[i64, i64, 2]()",
+            "xs.insert(V, V).unwrap()",
+            "xs.pop(&2)",
+        ),
+    ];
+    let rows = "rows = [one()?]?\n    n = 0";
+    let pair = |other: &str| format!("rows = [one()?]?\n    more = [{other}()?]?\n    n = 0");
+    let held = "hs = [Holder(one()?)]?\n    h = Holder(stale()?)\n    n = 0";
+    // (places, comparison, answer)
+    let cases: Vec<(String, &str, bool)> = vec![
+        (rows.into(), "rows[n] == one()?", true),
+        (rows.into(), "rows[-1] == one()?", true),
+        (rows.into(), "rows[n + 0] == one()?", true),
+        (rows.into(), "rows[0] == one()?", true),
+        (rows.into(), "one()? == rows[n]", true),
+        (rows.into(), "one()? == rows[-1]", true),
+        (rows.into(), "rows[n] == &one()?", true),
+        (rows.into(), "&rows[n] == one()?", true),
+        (rows.into(), "rows[n] != one()?", false),
+        (rows.into(), "one()? != rows[n]", false),
+        (rows.into(), "rows[n] == stale()?", true),
+        (rows.into(), "stale()? == rows[n]", true),
+        (rows.into(), "rows[n] != stale()?", false),
+        (rows.into(), "rows[n] == two()?", false),
+        (rows.into(), "two()? == rows[n]", false),
+        (rows.into(), "rows[-1] == two()?", false),
+        (rows.into(), "rows[n] != two()?", true),
+        (rows.into(), "two()? != rows[n]", true),
+        (rows.into(), "rows == [stale()?]?", true),
+        (rows.into(), "[two()?]? == rows", false),
+        (rows.into(), "rows != [two()?]?", true),
+        ("n = 0".into(), "one()? == stale()?", true),
+        ("n = 0".into(), "one()? != stale()?", false),
+        ("n = 0".into(), "one()? == two()?", false),
+        ("n = 0".into(), "stale()? != two()?", true),
+        ("x = one()?".into(), "x == stale()?", true),
+        ("x = one()?".into(), "two()? == x", false),
+        ("x = one()?".into(), "x != two()?", true),
+        ("x = one()?".into(), "x == &stale()?", true),
+        ("x = one()?".into(), "&two()? == x", false),
+        ("x = one()?".into(), "&x != &two()?", true),
+        ("n = 0".into(), "&one()? == &stale()?", true),
+        (pair("stale"), "rows[n] == more[n]", true),
+        (pair("stale"), "rows[n] != more[-1]", false),
+        (pair("stale"), "rows == more", true),
+        (pair("stale"), "rows != more", false),
+        (pair("two"), "rows[n] == more[n]", false),
+        (pair("two"), "more[n] != rows[n]", true),
+        (pair("two"), "rows == more", false),
+        (pair("two"), "rows != more", true),
+        (held.into(), "hs[n] == h", true),
+        (held.into(), "h == hs[n]", true),
+        (held.into(), "hs[-1] != h", false),
+        (held.into(), "hs[n] == Holder(one()?)", true),
+        (held.into(), "Holder(stale()?) == hs[n]", true),
+        (held.into(), "hs[n] == Holder(two()?)", false),
+        (held.into(), "Holder(two()?) != hs[n]", true),
+        (held.into(), "hs[n].xs == h.xs", true),
+        (held.into(), "hs[n].xs == stale()?", true),
+        (held.into(), "two()? == hs[n].xs", false),
+        (held.into(), "h.xs != two()?", true),
+        (held.into(), "hs == [Holder(stale()?)]?", true),
+        (held.into(), "hs != [Holder(two()?)]?", true),
+    ];
+    for (ty, empty, add, remove) in families {
+        let add = |value: &str| add.replace('V', value);
+        let mut source = format!(
+            r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict, StaticBytes
+
+class Holder:
+    xs: {ty}
+
+def one() -> Result[{ty}, AllocError]:
+    mut xs = {empty}
+    {one}
+    Ok(xs)
+
+def two() -> Result[{ty}, AllocError]:
+    mut xs = {empty}
+    {one}
+    {two}
+    Ok(xs)
+
+def stale() -> Result[{ty}, AllocError]:
+    mut xs = {empty}
+    {one}
+    {two}
+    {remove}
+    Ok(xs)
+"#,
+            one = add("1"),
+            two = add("2"),
+        );
+        let mut main = String::new();
+        let mut expected = String::new();
+        for (i, (places, comparison, answer)) in cases.iter().enumerate() {
+            source.push_str(&format!(
+                r#"
+def value{i}() -> Result[bool, AllocError]:
+    {places}
+    answer = {comparison}
+    Ok(answer)
+
+def condition{i}() -> Result[bool, AllocError]:
+    {places}
+    if {comparison}:
+        return Ok(True)
+    Ok(False)
+"#
+            ));
+            main.push_str(&format!(
+                "    print(\"{comparison}:\", value{i}()?, condition{i}()?)?\n"
+            ));
+            let answer = if *answer { "True" } else { "False" };
+            expected.push_str(&format!("{comparison}: {answer} {answer}\n"));
+        }
+        source.push_str(&format!(
+            "\ndef main() -> Result[(), AllocError | IoError]:\n{main}    Ok(())\n"
+        ));
+        assert_eq!(support::run_stdout(&source), expected, "{ty}");
+    }
+}
+
+/// A static dictionary's value that is itself a static collection is read
+/// in place by `d[k]`, as a `dict` value is: compared, searched and indexed.
+/// It is changed through `get_mut`, as a `dict` value is.
+#[test]
+fn static_dictionary_values_are_read_in_place() {
+    let program = |body: &str| {
+        format!(
+            r#"from std.alloc import StaticDict, StaticList, StaticSet
+
+def main() -> Result[(), AllocError | IoError]:
+    mut items = StaticList[i64, 2]()
+    items.append(7).unwrap()
+    mut lists = StaticDict[i64, StaticList[i64, 2], 2]()
+    lists.insert(1, items).unwrap()
+    lists.insert(2, StaticList[i64, 2]()).unwrap()
+    mut members = StaticSet[i64, 2]()
+    members.add(7).unwrap()
+    mut sets = StaticDict[i64, StaticSet[i64, 2], 2]()
+    sets.insert(1, members).unwrap()
+    mut inner = StaticDict[i64, i64, 2]()
+    inner.insert(7, 8).unwrap()
+    mut dicts = StaticDict[i64, StaticDict[i64, i64, 2], 2]()
+    dicts.insert(1, inner).unwrap()
+    n = 1
+{body}
+    Ok(())
+"#
+        )
+    };
+    let reads = [
+        ("lists[1] == lists[n]", "True"),
+        ("lists[1] == lists[n + 1]", "False"),
+        ("lists[1] != lists[2]", "True"),
+        ("lists[n][0]", "7"),
+        ("lists[1][-1]", "7"),
+        ("lists[&1][0]", "7"),
+        ("7 in lists[n]", "True"),
+        ("7 in lists[2]", "False"),
+        ("8 not in lists[1]", "True"),
+        ("lists[n].len()", "1"),
+        ("sets[1] == sets[n]", "True"),
+        ("sets[n] != sets[1]", "False"),
+        ("7 in sets[1]", "True"),
+        ("8 in sets[n]", "False"),
+        ("7 not in sets[1]", "False"),
+        ("sets[1].len()", "1"),
+        ("dicts[1] == dicts[n]", "True"),
+        ("dicts[1][7]", "8"),
+        ("dicts[n][7] == 8", "True"),
+        ("7 in dicts[n]", "True"),
+        ("8 in dicts[1]", "False"),
+    ];
+    let body: String = reads
+        .iter()
+        .map(|(read, _)| format!("    print({read})?\n"))
+        .collect();
+    let expected: String = reads
+        .iter()
+        .map(|(_, answer)| format!("{answer}\n"))
+        .collect();
+    assert_eq!(support::run_stdout(&program(&body)), expected);
+
+    let by_index = "dictionary values cannot be borrowed mutably by index";
+    for (statement, message) in [
+        ("lists[1].append(8).unwrap()", by_index),
+        ("lists[1][0] = 8", by_index),
+        ("sets[1].add(8).unwrap()", by_index),
+        (
+            "taken = lists[1]",
+            "cannot move an element out of a static collection",
+        ),
+        (
+            "kept = &lists[1]\n    lists.insert(3, StaticList[i64, 2]()).unwrap()\n    print(kept[0])?",
+            "conflicting borrow",
+        ),
+    ] {
+        let error = support::check_file_error(&program(&format!("    {statement}")));
+        assert!(error.contains(message), "{statement}: {error}");
+    }
+}
+
 /// `in`, `not in` and indexing accept a static collection returned by a
 /// call, a generic call, a method call or a conditional expression, as for
 /// `list`. A copyable left operand of `in` is read before the call, so a
