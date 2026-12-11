@@ -347,7 +347,9 @@ def main() -> Result[(), AllocError | IoError]:
     print("--")?
     attempt(&mut xs, 4, 8)?
     print("--")?
-    attempt(&mut xs, -9223372036854775807, 9)?
+    attempt(&mut xs, i64.MIN, 9)?
+    print("--")?
+    attempt(&mut xs, i64.MAX, 12)?
     print("--")?
     attempt(&mut xs, 3, 10)?
     print("--")?
@@ -359,11 +361,12 @@ def main() -> Result[(), AllocError | IoError]:
 "#
     .replace("TOKEN", TOKEN);
     // Not full: `-len - 1`, `len + 1` and far out of range; then a valid
-    // insertion fills the list. Full: the same three, then valid indexes.
+    // insertion fills the list. Full: `-len - 1`, `len + 1`, `i64.MIN` and
+    // `i64.MAX`, then valid indexes.
     let expected = "out of range 3\ndrop 3\n--\nout of range 4\ndrop 4\n--\n\
                     out of range 5\ndrop 5\n--\ninserted 6\n--\n\
                     out of range 7\ndrop 7\n--\nout of range 8\ndrop 8\n--\n\
-                    out of range 9\ndrop 9\n--\nfull 10\ndrop 10\n--\n\
+                    out of range 9\ndrop 9\n--\nout of range 12\ndrop 12\n--\nfull 10\ndrop 10\n--\n\
                     full 11\ndrop 11\n--\n3 6 1 2\n--\ndrop 6\ndrop 1\ndrop 2\n";
     for (list, make) in [
         ("FixedList[Token]", "FixedList[Token].with_capacity(3)?"),
@@ -680,8 +683,10 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 /// Each temporary operand of `==` drops once, at the end of its statement.
-/// An operand skipped by `and`, `or` or a conditional expression is never
-/// made, and a loop condition drops both temporaries on every test.
+/// When `?` returns from the right operand, the held left temporary drops
+/// once, and a left place only at the end of its function. An operand
+/// skipped by `and`, `or` or a conditional expression is never made, and a
+/// loop condition, `break` or `continue` drops both temporaries each time.
 #[test]
 fn temporary_static_operands_drop_once() {
     let program = r#"from std.alloc import StaticList, StaticDict
@@ -703,8 +708,46 @@ def table(n: i64) -> StaticDict[i64, Token, 2]:
     d.insert(n, Token(n)).unwrap()
     d
 
+def fails(n: i64, fail: bool) -> Result[StaticList[Token, 2], IoError]:
+    if fail:
+        return Err(IoError.Other)
+    Ok(make(n))
+
+def left_temporary(fail: bool) -> Result[bool, IoError]:
+    r = make(10) == fails(11, fail)?
+    Ok(r)
+
+def left_place(fail: bool) -> Result[bool, IoError]:
+    a = make(12)
+    r = a == fails(13, fail)?
+    Ok(r)
+
+def loops() -> Result[(), AllocError | IoError]:
+    mut i = 0
+    while i < 3:
+        unchecked:
+            i += 1
+        if make(20) == make(21):
+            break
+        if i == 2:
+            continue
+        print("while", i)?
+        print("--")?
+    for j in range(3):
+        if make(j) != make(1):
+            continue
+        print("for", j)?
+        break
+    Ok(())
+
 def main() -> Result[(), AllocError | IoError]:
     flag = len(args()?) > 5
+    print("failed", left_temporary(True).is_err())?
+    print("--")?
+    print("failed", left_place(True).is_err())?
+    print("--")?
+    loops()?
+    print("--")?
     named = make(5)
     print("--")?
     print("eq", make(1) == make(1), make(2) != named)?
@@ -730,12 +773,85 @@ def main() -> Result[(), AllocError | IoError]:
     .replace("TOKEN", TOKEN);
     assert_segments(
         &program,
-        "make 5\n--\nmake 1\nmake 1\nmake 2\ndrop 1\ndrop 1\ndrop 2\neq True True\n--\n\
+        "make 10\ndrop 10\nfailed True\n--\nmake 12\ndrop 12\nfailed True\n--\n\
+         make 20\nmake 21\ndrop 20\ndrop 21\nwhile 1\n--\n\
+         make 20\nmake 21\ndrop 20\ndrop 21\n\
+         make 20\nmake 21\ndrop 20\ndrop 21\nwhile 3\n--\n\
+         make 0\nmake 1\ndrop 0\ndrop 1\n\
+         make 1\nmake 1\ndrop 1\ndrop 1\nfor 1\n--\n\
+         make 5\n--\nmake 1\nmake 1\nmake 2\ndrop 1\ndrop 1\ndrop 2\neq True True\n--\n\
          table 3\ntable 3\ntable 4\ntable 6\ndrop 3\ndrop 3\ndrop 4\ndrop 6\ndict True True\n--\n\
          and False\n--\nor True\n--\ncond False\n--\n\
          make 0\nmake 2\ndrop 0\ndrop 2\nloop 0\n--\n\
          make 1\nmake 2\ndrop 1\ndrop 2\nloop 1\n--\n\
          make 2\nmake 2\ndrop 2\ndrop 2\n--\nend\ndrop 5\n",
+    );
+}
+
+/// A left operand of `==`, `!=`, `in` or `not in` that is a generic call, a
+/// method call or a conditional expression is evaluated once, before a
+/// temporary static collection on the right. Evaluating it twice would count
+/// twice, or use `owned` after moving it.
+#[test]
+fn left_operands_beside_temporary_static_collections_are_evaluated_once() {
+    native(
+        r#"from std.alloc import StaticList, StaticSet
+
+def one() -> StaticList[i64, 2]:
+    mut xs = StaticList[i64, 2]()
+    xs.append(1).unwrap()
+    xs
+
+def ones() -> StaticSet[i64, 2]:
+    mut s = StaticSet[i64, 2]()
+    s.add(1).unwrap()
+    s
+
+def tick(c: &mut i64) -> StaticList[i64, 2]:
+    unchecked:
+        *c += 1
+    one()
+
+def count(c: &mut i64) -> i64:
+    unchecked:
+        *c += 1
+    1
+
+def ident[T](x: T) -> T:
+    x
+
+class Counter:
+    n: i64
+
+    def list(self: &mut Counter) -> StaticList[i64, 2]:
+        unchecked:
+            self.n += 1
+        one()
+
+    def item(self: &mut Counter) -> i64:
+        unchecked:
+            self.n += 1
+        1
+
+def main() -> Result[(), AllocError | IoError]:
+    flag = len(args()?) > 5
+    mut c = 0
+    print(ident(tick(&mut c)) == one(), ident(tick(&mut c)) != one(), c)?
+    mut k = Counter(0)
+    print(k.list() == one(), k.list() != one(), k.n)?
+    mut d = 0
+    print((tick(&mut d) if flag else tick(&mut d)) == one(), (tick(&mut d) if flag else tick(&mut d)) != one(), d)?
+    mut e = 0
+    print(ident(count(&mut e)) in one(), ident(count(&mut e)) not in ones(), e)?
+    mut m = Counter(0)
+    print(m.item() in ones(), m.item() not in one(), m.n)?
+    mut f = 0
+    print((count(&mut f) if flag else count(&mut f)) in one(), (count(&mut f) if flag else count(&mut f)) not in ones(), f)?
+    owned = one()
+    print(ident(owned) == one())?
+    Ok(())
+"#,
+        "True False 2\nTrue False 2\nTrue False 2\nTrue False 2\nTrue False 2\nTrue False 2\nTrue",
     );
 }
 
@@ -787,9 +903,11 @@ def main() -> Result[(), AllocError | IoError]:
     }
 }
 
-/// `in`, `not in` and indexing accept a static collection returned by a call,
-/// as for `list`. A copyable left operand of `in` is read before the call,
-/// so a call that changes it does not affect the test.
+/// `in`, `not in` and indexing accept a static collection returned by a
+/// call, a generic call, a method call or a conditional expression, as for
+/// `list`. A copyable left operand of `in` is read before the call, so a
+/// call that changes it does not affect the test, and one returned by
+/// reference keeps its origin.
 #[test]
 fn temporary_static_collections_support_in_and_indexing() {
     native(
@@ -826,6 +944,36 @@ def grow(n: &mut i64) -> StaticList[i64, 2]:
     xs.append(5).unwrap()
     xs
 
+def ident[T](x: T) -> T:
+    x
+
+def fresh[const N: i64](a: &mut StaticList[i64, N]) -> StaticList[i64, N]:
+    a.clear()
+    mut xs = StaticList[i64, N]()
+    xs.append(N).unwrap()
+    xs
+
+def sized[const N: i64]() -> bool:
+    mut b = StaticList[i64, N]()
+    N in fresh(&mut b) and 0 not in fresh(&mut b) and fresh(&mut b)[0] == N
+
+class Holder:
+    n: i64
+
+    def list(self: &Holder) -> StaticList[i64, 2]:
+        make()
+
+    def table(self: &Holder) -> StaticDict[i64, i64, 2]:
+        sd()
+
+def first(xs: &list[str]) -> &str:
+    &xs[0]
+
+def word_set() -> Result[StaticSet[str, 2], AllocError]:
+    mut s = StaticSet[str, 2]()
+    s.add(f"a word long enough to need its own storage"?).unwrap()
+    Ok(s)
+
 def main() -> Result[(), AllocError | IoError]:
     print(1 in make(), 2 not in make(), 1 in ss(), 2 in ss(), 1 in sd(), 2 not in sd(), 97 in sb())?
     print(make()[0], sd()[&1], sb()[0], make()[-1])?
@@ -833,10 +981,19 @@ def main() -> Result[(), AllocError | IoError]:
     print(w in words()?, "x" in words()?, words()?[0])?
     mut n = 1
     print(n in grow(&mut n), n)?
+    flag = len(args()?) > 5
+    h = Holder(0)
+    print(sized[2](), 1 in ident(make()), 2 not in ident(ss()), 1 in h.list(), 1 in h.table())?
+    print(1 in (make() if flag else make()), 2 not in (ss() if flag else ss()))?
+    print(ident(make())[0], ident(sd())[&1], h.list()[0], h.table()[&1])?
+    print((make() if flag else make())[0], (sd() if flag else sd())[&1])?
+    ws = [f"a word long enough to need its own storage"?]?
+    print(first(&ws) in word_set()?, first(&ws) not in StaticSet[str, 2]())?
     Ok(())
 "#,
         "True True True False True True True\n1 2 97 1\n\
-         True False a word long enough to need its own storage\nFalse 5",
+         True False a word long enough to need its own storage\nFalse 5\n\
+         True True True True True\nTrue True\n1 2 1 2\n1 2\nTrue True",
     );
 }
 

@@ -2325,15 +2325,6 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
-        if let Expression::Index(base, index) = &ungroup(e).kind
-            && let Some(held) = self.held_static_operand(base, true, ops)?
-        {
-            let element = Expr {
-                at: e.at.clone(),
-                kind: Expression::Index(Box::new(held), index.clone()),
-            };
-            return self.observe_index(&element, expected, ops);
-        }
         if let Some(element) = self.storage_element(e) {
             return self.observe_index(&element, expected, ops);
         }
@@ -2376,6 +2367,15 @@ impl Lower<'_> {
             return self.index(e, ops).map(|ty| (ty, vec![]));
         }
         let (ty, loans) = self.observe(base, ops)?;
+        if let Some((held, reads)) = self.static_temporary_base(base, &ty, &loans, ops)? {
+            let element = Expr {
+                at: e.at.clone(),
+                kind: Expression::Index(Box::new(held), index.clone()),
+            };
+            let (value, mut loans) = self.observe_index(&element, expected, ops)?;
+            loans.extend(reads);
+            return Ok((value, loans));
+        }
         if let Ty::Enum(t) = &ty
             && t.tuple()
         {
