@@ -30,6 +30,9 @@ pub(crate) struct TypeAliases {
 pub(super) struct DataTypes {
     pub(super) has_coercions: bool,
     pub(super) operator_hooks: Arc<HashSet<String>>,
+    /// Whether the program declares a static collection: a `@storage` class
+    /// over a `__Slots` store. Only then can an operand evaluate to one.
+    pub(super) static_storage: bool,
     enums: Arc<HashMap<String, enums::EnumDecl>>,
     classes: Arc<HashMap<String, classes::ClassDecl>>,
     instances: RefCell<HashMap<(String, Vec<Argument>), Ty>>,
@@ -500,6 +503,12 @@ impl TypeAliases {
             enums: Arc::new(enum_declarations),
             classes: Arc::new(class_declarations),
             has_coercions: classes.iter().any(|c| c.coerce),
+            static_storage: classes.iter().any(|c| {
+                c.storage.is_some()
+                    && c.fields
+                        .first()
+                        .is_some_and(|(_, ty)| ty.name.as_deref() == Some(SLOTS_TYPE))
+            }),
             operator_hooks: Arc::new(
                 classes
                     .iter()

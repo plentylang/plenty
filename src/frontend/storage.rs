@@ -197,7 +197,7 @@ impl Lower<'_> {
             .map(classes::unbox)?;
         let ty = ty.referent_or_self();
         // Slot storage has no view without a named owner; a temporary is
-        // named once it has been evaluated (see [`Self::name_observed`]).
+        // held first (see [`Self::hold`]).
         if static_keyed(&ty).is_some() || slot_storage(&ty) && self.place_type(base).is_none() {
             return None;
         }
@@ -368,193 +368,167 @@ impl Lower<'_> {
         self.storage_field(e)
     }
 
-    /// Names an operand that `observe` left on the stack, so a static
-    /// collection's storage can be read through a view or a private method,
-    /// which need a named owner. The operand is evaluated once, and the
-    /// caller decides from its checked type `ty` whether to call this.
-    /// `end` is the length of `ops` just after the operand was observed; any
-    /// later operations have since taken their own values off the stack.
-    ///
-    /// - A place or literal is used as written: the observed value is
-    ///   discarded and its loans are returned, to be ended after the
-    ///   operation, so `a == bump(&mut a)` still conflicts as for `list`.
-    ///   With `copy`, a copyable place is read now instead, as `n in
-    ///   f(&mut n)` reads `n` before the call.
-    /// - An owned temporary moves into a full-expression local, dropped at
-    ///   the end of the statement.
-    /// - A value read through a reference, such as `first(&xs)`, is named as
-    ///   that reference, keeping its origin.
-    ///
-    /// `None` leaves the stack unchanged: the value has loans but was not
-    /// read through a reference.
-    pub(super) fn name_observed(
-        &mut self,
-        e: &Expr,
-        (ty, loans): (Ty, Vec<usize>),
-        end: usize,
-        copy: bool,
-        ops: &mut Vec<Op>,
-    ) -> Result<Option<(Expr, Vec<usize>)>> {
+    /// The checked type of operand `e`, or of what it borrows, when that is a
+    /// static collection. A place has a declared type; any other operand is
+    /// checked without being lowered, which only a program declaring such a
+    /// class pays for.
+    fn static_operand(&self, e: &Expr) -> Option<Ty> {
         let inner = unborrowed(e);
-        let literal = literal(e);
-        if self.place_type(inner).is_some() || literal {
-            if copy && !literal && std::ptr::eq(inner, e) && !ty.affine() && loans.is_empty() {
-                let slot = self.slot(ty.clone(), &e.at)?;
-                ops.push(Op::StoreLocal(slot));
-                return Ok(Some((self.held_name(slot, ty, &e.at), vec![])));
-            }
-            ops.push(Op::Drop);
-            return Ok(Some((e.clone(), loans)));
-        }
-        if loans.is_empty() {
-            // `observe` already saved a temporary with a destructor: take
-            // back its reload rather than owning the value twice.
-            if let [.., Op::StoreLocal(a), Op::LoadLocal(b)] = &ops[..end]
-                && a == b
-                && self.expression_temps.contains(a)
-            {
-                let slot = *a;
-                ops.remove(end - 1);
-                return Ok(Some((self.held_name(slot, ty, &e.at), vec![])));
-            }
-            let slot = self.slot(ty.clone(), &e.at)?;
-            ops.push(Op::StoreLocal(slot));
-            self.expression_temps.push(slot);
-            return Ok(Some((self.held_name(slot, ty, &e.at), vec![])));
-        }
-        if let [loan] = loans[..]
-            && matches!(ops[..end].last(), Some(Op::ReadRef(_)))
-        {
-            ops.remove(end - 1);
-            let ty = Ty::Ref(Arc::new(ty), false);
-            let slot = self.slot(ty.clone(), &e.at)?;
-            ops.push(Op::StoreLocal(slot));
-            let name = self.held_name(slot, ty, &e.at);
-            self.bind_reference(slot, loan, false, ops);
-            return Ok(Some((name, vec![])));
-        }
-        Ok(None)
+        let ty = self.place_type(inner).or_else(|| {
+            (self.aliases.data.static_storage && !literal(e))
+                .then(|| self.standalone_operand_type(e))
+                .flatten()
+        })?;
+        let ty = classes::unbox(ty).referent_or_self();
+        (slot_storage(&ty) || static_keyed(&ty).is_some()).then_some(ty)
     }
 
-    /// `xs == f()` with a slot-backed place `xs` and an operand that is not
-    /// a place: `xs` is borrowed first, as evaluating it would, and the
-    /// loan stays live past the comparison; `f()` is then evaluated once and
-    /// named. `None` leaves other operands to the general lowering.
-    pub(super) fn slot_place_comparison(
+    /// Whether `e` is a name or a field path of one: lowering it has no
+    /// effect, so an expression may read it more than once, in any order.
+    fn stable_place(&self, e: &Expr) -> bool {
+        match &ungroup(e).kind {
+            Expression::Name(_) => self.place_type(e).is_some(),
+            Expression::Member(base, _, _) => {
+                self.place_type(e).is_some() && self.stable_place(base)
+            }
+            _ => false,
+        }
+    }
+
+    /// Evaluates operand `e` once, where it stands, into a hidden reference
+    /// binding, and returns that binding's name with its loan. A static
+    /// collection's operations are expressions over its stores, which may
+    /// name the collection more than once; over the held name they are free
+    /// of effects, so `e` is evaluated once and in source order whatever its
+    /// type. The operand is lent as a call argument is: a place is borrowed
+    /// (`&mut place` exclusively), a reference is forwarded, and a temporary
+    /// lives to the end of the full expression. The loan lasts until the
+    /// name's last use, so a later operand that conflicts with it is
+    /// rejected, as `a == bump(&mut a)` is for `list`.
+    fn hold(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<(Expr, usize)> {
+        let (ty, loan) = match &ungroup(e).kind {
+            Expression::Unary(op, place) if op == "&mut" && self.place_type(place).is_some() => {
+                self.borrow(place, true, ops)?
+            }
+            Expression::Unary(op, inner) if op == "&" => self.lend(inner, expected, ops)?,
+            _ => self.lend(e, expected, ops)?,
+        };
+        let mutable = matches!(ty, Ty::Ref(_, true) | Ty::View(_, true));
+        let slot = self.slot(ty.clone(), &e.at)?;
+        ops.push(Op::StoreLocal(slot));
+        let name = self.held_name(slot, ty, &e.at);
+        self.bind_reference(slot, loan, mutable, ops);
+        Ok((name, loan))
+    }
+
+    /// A shared reference to the value of `e`. A field or element of a
+    /// temporary is borrowed in place from the held temporary, since it
+    /// cannot move out of it.
+    fn lend(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<(Ty, usize)> {
+        if self.place_type(e).is_some() {
+            return self.borrow(e, false, ops);
+        }
+        let projection = match &ungroup(e).kind {
+            Expression::Member(base, name, site) if self.qualified_type(base)?.is_none() => {
+                let (base, _) = self.hold(base, None, ops)?;
+                Some(Expression::Member(Box::new(base), name.clone(), *site))
+            }
+            Expression::Index(base, index) if self.element_storage(base) => {
+                let (base, _) = self.hold(base, None, ops)?;
+                Some(Expression::Index(Box::new(base), index.clone()))
+            }
+            _ => None,
+        };
+        match projection {
+            Some(kind) => {
+                let at = e.at.clone();
+                self.borrow(&Expr { at, kind }, false, ops)
+            }
+            None => self.shared_argument(e, expected, ops),
+        }
+    }
+
+    /// Whether the temporary `base` stores elements that an index borrows
+    /// in place: a list or dictionary, or a static collection.
+    fn element_storage(&self, base: &Expr) -> bool {
+        if self.static_operand(base).is_some() {
+            return true;
+        }
+        self.standalone_operand_type(base)
+            .map(|ty| classes::unbox(ty).referent_or_self())
+            .is_some_and(|ty| matches!(ty, Ty::List(_) | Ty::Dict(..)))
+    }
+
+    /// The left operand of `in` beside a held collection: evaluated first,
+    /// as written, and named. A value that owns nothing is read now, so
+    /// `n in f(&mut n)` tests the value `n` had before the call, as for
+    /// `list`. Any other value is held by reference, so its owner stays
+    /// borrowed through the search. A literal stays as written and takes
+    /// the element type. Returns the loans to end after the search.
+    fn hold_needle(
         &mut self,
         e: &Expr,
+        element: &Ty,
         ops: &mut Vec<Op>,
-    ) -> Result<Option<Type>> {
-        let Expression::Binary(op, left, right) = &e.kind else {
-            unreachable!("slot_place_comparison lowers binary nodes")
-        };
-        let Some((place, _)) = self.slot_place(left) else {
-            return Ok(None);
-        };
-        if self.place_type(unborrowed(right)).is_some() || literal(right) {
-            return Ok(None);
+    ) -> Result<(Expr, Vec<usize>)> {
+        if literal(e) {
+            return Ok((e.clone(), vec![]));
         }
-        let (_, guard) = self.borrow(place, false, ops)?;
-        ops.push(Op::Drop);
-        let (b, loans) = self.observe(right, ops)?;
-        let Some((right, mut reads)) =
-            self.name_observed(right, (b.clone(), loans), ops.len(), false, ops)?
-        else {
-            return Err(right.at.error(format!(
-                "expected {}, got {b}",
-                self.place_type(place)
-                    .map(classes::unbox)
-                    .unwrap()
-                    .referent_or_self()
+        let plain = |ty: &Ty| !ty.affine() && !ty.facts().owned_text;
+        let ty = self
+            .place_type(unborrowed(e))
+            .or_else(|| self.standalone_operand_type(e))
+            .map(|ty| ty.referent_or_self());
+        if ty.is_some_and(|ty| !plain(&ty)) {
+            let (name, loan) = self.hold(e, Some(element.clone()), ops)?;
+            return Ok((name, vec![loan]));
+        }
+        let (ty, loans) = self.observe_expected(e, Some(element.clone()), ops)?;
+        if !plain(&ty) {
+            return Err(e.at.error(format!(
+                "`in` cannot hold this {ty} while it searches a temporary collection; bind it to a name first"
             )));
-        };
-        let named = Expr {
-            at: e.at.clone(),
-            kind: Expression::Binary(op.clone(), left.clone(), Box::new(right)),
-        };
-        let result = self.binary_expression(&named, ops)?;
-        reads.push(guard);
-        Self::end_reads(reads, ops);
-        Ok(Some(result))
+        }
+        let slot = self.slot(ty.clone(), &e.at)?;
+        ops.push(Op::StoreLocal(slot));
+        Ok((self.held_name(slot, ty, &e.at), loans))
     }
 
-    /// `f() == g()` where `f()` evaluated to the slot-backed value of type
-    /// `ty` with `loans`, now on the stack: names it, then evaluates and
-    /// names `g()` unless it is a place or literal, and compares the views.
-    /// `None` leaves the stack unchanged for the general lowering: a place
-    /// on the left, or a value that cannot be named.
-    pub(super) fn slot_temporary_comparison(
-        &mut self,
-        e: &Expr,
-        ty: &Ty,
-        loans: &[usize],
-        ops: &mut Vec<Op>,
-    ) -> Result<Option<Type>> {
+    /// `x in s` or `x not in s` where the static collection `s` is not a
+    /// name its search can repeat: a temporary, or for a set or dictionary
+    /// any operand with effects. Both operands are held in source order and
+    /// the search reads their names. `None` leaves other operands to the
+    /// ordinary lowering.
+    pub(super) fn held_membership(&mut self, e: &Expr, ops: &mut Vec<Op>) -> Result<Option<Type>> {
         let Expression::Binary(op, left, right) = &e.kind else {
-            unreachable!("slot_temporary_comparison lowers binary nodes")
+            unreachable!("held_membership lowers binary nodes")
         };
-        if self.place_type(unborrowed(left)).is_some() {
+        let place = unborrowed(right);
+        let stable = self.stable_place(place);
+        if stable && (literal(left) || self.stable_place(unborrowed(left))) {
             return Ok(None);
         }
-        let Some((left, mut reads)) =
-            self.name_observed(left, (ty.clone(), loans.to_vec()), ops.len(), false, ops)?
-        else {
+        let Some(collection) = self.static_operand(right) else {
             return Ok(None);
         };
-        let right = if self.place_type(unborrowed(right)).is_some() || literal(right) {
+        // A slot-backed place is read once, after the left operand, through
+        // its view.
+        if static_keyed(&collection).is_none() && self.place_type(place).is_some() {
+            return Ok(None);
+        }
+        let Some((_, Ty::Slots(element, _))) =
+            storage_class(&collection).and_then(|class| class.get().fields.first().cloned())
+        else {
+            unreachable!("a static collection stores its elements in field 0")
+        };
+        let (left, mut reads) = self.hold_needle(left, &element, ops)?;
+        let right = if stable {
             (**right).clone()
         } else {
-            let (b, loans) = self.observe(right, ops)?;
-            let Some((right, more)) =
-                self.name_observed(right, (b.clone(), loans), ops.len(), false, ops)?
-            else {
-                return Err(right.at.error(format!("expected {ty}, got {b}")));
-            };
-            reads.extend(more);
+            let (right, loan) = self.hold(right, None, ops)?;
+            reads.push(loan);
             right
         };
-        let named = Expr {
-            at: e.at.clone(),
-            kind: Expression::Binary(op.clone(), Box::new(left), Box::new(right)),
-        };
-        let result = self.binary_expression(&named, ops)?;
-        Self::end_reads(reads, ops);
-        Ok(Some(result))
-    }
-
-    /// `x in f()` where `f()` evaluated to a static collection: both
-    /// operands, now on the stack, are named, and the membership test reads
-    /// the named collection. `None` leaves the stack unchanged for the
-    /// general lowering.
-    pub(super) fn static_temporary_membership(
-        &mut self,
-        e: &Expr,
-        (a, left_loans, left_end): (Ty, &[usize], usize),
-        (b, right_loans): (Ty, &[usize]),
-        ops: &mut Vec<Op>,
-    ) -> Result<Option<Type>> {
-        let Expression::Binary(op, left, right) = &e.kind else {
-            unreachable!("static_temporary_membership lowers binary nodes")
-        };
-        let collection = classes::unbox(b.clone()).referent_or_self();
-        if !(slot_storage(&collection) || static_keyed(&collection).is_some())
-            || self.place_type(unborrowed(right)).is_some()
-        {
-            return Ok(None);
-        }
-        let Some((right, mut reads)) =
-            self.name_observed(right, (b, right_loans.to_vec()), ops.len(), false, ops)?
-        else {
-            return Ok(None);
-        };
-        let Some((left, more)) =
-            self.name_observed(left, (a, left_loans.to_vec()), left_end, true, ops)?
-        else {
-            return Err(left
-                .at
-                .error(format!("`{op}` cannot hold this operand while it searches a temporary {collection}; bind it to a name first")));
-        };
-        reads.extend(more);
         let named = Expr {
             at: e.at.clone(),
             kind: Expression::Binary(op.clone(), Box::new(left), Box::new(right)),
@@ -564,23 +538,63 @@ impl Lower<'_> {
         Ok(Some(result))
     }
 
-    /// `base[i]` where `base`, not a place, evaluated to a static
-    /// collection of type `ty` with `loans`, now on the stack: names it and
-    /// indexes the name. `None` leaves the stack unchanged.
-    pub(super) fn static_temporary_base(
+    /// `base[i]` with `base` held, when it is a static collection whose
+    /// indexing could evaluate it twice or has no named owner to read: a
+    /// temporary, or a static dictionary other than a stable place, whose
+    /// `d[k]` names `d` for the row and for the value. Returns the index
+    /// expression over the held name, with the loan to end after the read.
+    pub(super) fn held_index(
         &mut self,
-        base: &Expr,
-        ty: &Ty,
-        loans: &[usize],
+        e: &Expr,
         ops: &mut Vec<Op>,
-    ) -> Result<Option<(Expr, Vec<usize>)>> {
-        let collection = classes::unbox(ty.clone()).referent_or_self();
-        if !(slot_storage(&collection) || static_keyed(&collection).is_some())
-            || self.place_type(unborrowed(base)).is_some()
+    ) -> Result<Option<(Expr, usize)>> {
+        let Expression::Index(base, index) = &ungroup(e).kind else {
+            return Ok(None);
+        };
+        let place = unborrowed(base);
+        if self.stable_place(place) {
+            return Ok(None);
+        }
+        let Some(collection) = self.static_operand(base) else {
+            return Ok(None);
+        };
+        if self.place_type(place).is_some()
+            && !static_keyed(&collection).is_some_and(|class| static_dict(&class.get()))
         {
             return Ok(None);
         }
-        self.name_observed(base, (ty.clone(), loans.to_vec()), ops.len(), false, ops)
+        let (held, loan) = self.hold(base, None, ops)?;
+        let element = Expr {
+            at: e.at.clone(),
+            kind: Expression::Index(Box::new(held), index.clone()),
+        };
+        Ok(Some((element, loan)))
+    }
+
+    /// The place `e` with each static collection that [`Self::held_index`]
+    /// holds, anywhere along its path, evaluated and replaced by its held
+    /// name, so borrowing the result evaluates every index once, in source
+    /// order. `None` when the path holds nothing.
+    pub(super) fn held_path(&mut self, e: &Expr, ops: &mut Vec<Op>) -> Result<Option<Expr>> {
+        let rebuilt = |kind| Expr {
+            at: e.at.clone(),
+            kind,
+        };
+        Ok(match &ungroup(e).kind {
+            Expression::Index(base, index) => match self.held_index(e, ops)? {
+                Some((held, _)) => Some(held),
+                None => self
+                    .held_path(base, ops)?
+                    .map(|base| rebuilt(Expression::Index(Box::new(base), index.clone()))),
+            },
+            Expression::Member(base, name, at) => self
+                .held_path(base, ops)?
+                .map(|base| rebuilt(Expression::Member(Box::new(base), name.clone(), *at))),
+            Expression::Unary(op, base) if op == "*" => self
+                .held_path(base, ops)?
+                .map(|base| rebuilt(Expression::Unary(op.clone(), Box::new(base)))),
+            _ => None,
+        })
     }
 
     fn held_name(&mut self, slot: u8, ty: Ty, at: &Token) -> Expr {
@@ -601,7 +615,7 @@ impl Lower<'_> {
 
     /// The type of a slot-backed operand `e`, `&base` or `&mut base`, with
     /// its place. A temporary is not one: its view needs a named owner, so
-    /// it is evaluated first and then named (see [`Self::name_observed`]).
+    /// it is held first (see [`Self::hold`]).
     fn slot_place<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, Ty)> {
         let place = match &ungroup(e).kind {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,

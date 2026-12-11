@@ -2422,11 +2422,6 @@ impl Lower<'_> {
             };
             return self.binary_expression(&projected, ops);
         }
-        if matches!(op.as_str(), "==" | "!=")
-            && let Some(result) = self.slot_place_comparison(e, ops)?
-        {
-            return Ok(result);
-        }
         if op == "*"
             && let Some(display) = [left, right].into_iter().find_map(|e| list_display(e))
         {
@@ -2439,12 +2434,6 @@ impl Lower<'_> {
         }
         self.interval = None;
         let (a, mut loans) = self.observe(left, ops)?;
-        if matches!(op.as_str(), "==" | "!=")
-            && storage::slot_storage(&classes::unbox(a.clone()).referent_or_self())
-            && let Some(result) = self.slot_temporary_comparison(e, &a, &loans, ops)?
-        {
-            return Ok(result);
-        }
         let left_interval = self.operand_interval(left, &a);
         let mut rhs = Vec::new();
         self.interval = None;
@@ -2806,6 +2795,9 @@ impl Lower<'_> {
         if let Some(result) = self.byte_membership(op, left, right, ops)? {
             return Ok(result);
         }
+        if let Some(result) = self.held_membership(e, ops)? {
+            return Ok(result);
+        }
         if let Some(call) = self.static_membership(op, left, right, &e.at) {
             return self.expr(&call, ops);
         }
@@ -2843,27 +2835,8 @@ impl Lower<'_> {
             return Ok(Some(Ty::Bool));
         }
         Ok({
-            // A copyable place is read before a right operand that could
-            // change it, as `n in f(&mut n)` reads `n` first; an element of
-            // a static list then keeps no loan, as one of a `list` keeps none.
-            let copied = self.place_type(left).is_some_and(|ty| !ty.affine())
-                && self.place_type(storage::unborrowed(right)).is_none()
-                && !storage::literal(right);
-            let (a, mut loans) = if copied {
-                (self.value(left, ops)?, vec![])
-            } else {
-                self.observe(left, ops)?
-            };
-            let left_end = ops.len();
+            let (a, mut loans) = self.observe(left, ops)?;
             let (b, other_loans) = self.observe(right, ops)?;
-            if let Some(result) = self.static_temporary_membership(
-                e,
-                (a.clone(), &loans, left_end),
-                (b.clone(), &other_loans),
-                ops,
-            )? {
-                return Ok(result);
-            }
             loans.extend(other_loans);
             if b == text_view() {
                 let needle_text = match a {

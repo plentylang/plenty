@@ -1545,6 +1545,11 @@ impl Lower<'_> {
             ));
         }
         self.ide_member(e);
+        // A mutable borrow through a static dictionary's `d[k]` is rejected
+        // below, so only a shared one needs its indices evaluated once.
+        if !mutable && let Some(held) = self.held_path(e, ops)? {
+            return self.borrow(&held, false, ops);
+        }
         // Named projections evaluate keys in source order before borrowing the
         // owner, just like assignment. This permits an exclusive projection's
         // index to read its owner and keeps element addresses out of user calls.
@@ -2325,6 +2330,11 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Some((held, loan)) = self.held_index(e, ops)? {
+            let (value, mut loans) = self.observe_index(&held, expected, ops)?;
+            loans.push(loan);
+            return Ok((value, loans));
+        }
         if let Some(element) = self.storage_element(e) {
             return self.observe_index(&element, expected, ops);
         }
@@ -2367,15 +2377,6 @@ impl Lower<'_> {
             return self.index(e, ops).map(|ty| (ty, vec![]));
         }
         let (ty, loans) = self.observe(base, ops)?;
-        if let Some((held, reads)) = self.static_temporary_base(base, &ty, &loans, ops)? {
-            let element = Expr {
-                at: e.at.clone(),
-                kind: Expression::Index(Box::new(held), index.clone()),
-            };
-            let (value, mut loans) = self.observe_index(&element, expected, ops)?;
-            loans.extend(reads);
-            return Ok((value, loans));
-        }
         if let Ty::Enum(t) = &ty
             && t.tuple()
         {

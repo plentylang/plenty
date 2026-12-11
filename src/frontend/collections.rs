@@ -4149,6 +4149,11 @@ impl Lower<'_> {
                 "clist rows are not contiguous objects; use items[i].field or items.copy_row(i)",
             ));
         }
+        if let Some((held, loan)) = self.held_index(e, ops)? {
+            let value = self.index(&held, ops)?;
+            Self::end_reads(vec![loan], ops);
+            return Ok(value);
+        }
         if let Some(element) = self.storage_element(e) {
             return self.index(&element, ops);
         }
@@ -4233,15 +4238,6 @@ impl Lower<'_> {
             return Ok(Ty::Str);
         }
         let (ty, loans) = self.observe(base, ops)?;
-        if let Some((held, reads)) = self.static_temporary_base(base, &ty, &loans, ops)? {
-            let element = Expr {
-                at: e.at.clone(),
-                kind: Expression::Index(Box::new(held), index.clone()),
-            };
-            let value = self.index(&element, ops)?;
-            Self::end_reads(reads, ops);
-            return Ok(value);
-        }
         if let Ty::Enum(t) = &ty
             && t.tuple()
         {

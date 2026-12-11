@@ -684,12 +684,13 @@ def main() -> Result[(), AllocError | IoError]:
 
 /// Each temporary operand of `==` drops once, at the end of its statement.
 /// When `?` returns from the right operand, the held left temporary drops
-/// once, and a left place only at the end of its function. An operand
+/// once, as does a temporary whose element is the left operand of `in`,
+/// and a left place drops only at the end of its function. An operand
 /// skipped by `and`, `or` or a conditional expression is never made, and a
 /// loop condition, `break` or `continue` drops both temporaries each time.
 #[test]
 fn temporary_static_operands_drop_once() {
-    let program = r#"from std.alloc import StaticList, StaticDict
+    let program = r#"from std.alloc import StaticList, StaticSet, StaticDict
 
 TOKEN
 def make(n: i64) -> StaticList[Token, 2]:
@@ -722,6 +723,20 @@ def left_place(fail: bool) -> Result[bool, IoError]:
     r = a == fails(13, fail)?
     Ok(r)
 
+def ids(n: i64) -> StaticSet[i64, 2]:
+    mut s = StaticSet[i64, 2]()
+    s.add(n).unwrap()
+    s
+
+def failing_ids(fail: bool) -> Result[StaticSet[i64, 2], IoError]:
+    if fail:
+        return Err(IoError.Other)
+    Ok(ids(14))
+
+def left_element(fail: bool) -> Result[bool, IoError]:
+    r = make(14)[0].id in failing_ids(fail)?
+    Ok(r)
+
 def loops() -> Result[(), AllocError | IoError]:
     mut i = 0
     while i < 3:
@@ -745,6 +760,12 @@ def main() -> Result[(), AllocError | IoError]:
     print("failed", left_temporary(True).is_err())?
     print("--")?
     print("failed", left_place(True).is_err())?
+    print("--")?
+    print("failed", left_element(True).is_err())?
+    print("--")?
+    print("part", make(30)[0].id in ids(30), table(31)[&31].id not in ids(30))?
+    print("--")?
+    print("index", table(33)[&33].id, make(34)[-1].id)?
     print("--")?
     loops()?
     print("--")?
@@ -774,6 +795,9 @@ def main() -> Result[(), AllocError | IoError]:
     assert_segments(
         &program,
         "make 10\ndrop 10\nfailed True\n--\nmake 12\ndrop 12\nfailed True\n--\n\
+         make 14\ndrop 14\nfailed True\n--\n\
+         make 30\ntable 31\ndrop 30\ndrop 31\npart True True\n--\n\
+         table 33\nmake 34\ndrop 33\ndrop 34\nindex 33 34\n--\n\
          make 20\nmake 21\ndrop 20\ndrop 21\nwhile 1\n--\n\
          make 20\nmake 21\ndrop 20\ndrop 21\n\
          make 20\nmake 21\ndrop 20\ndrop 21\nwhile 3\n--\n\
@@ -898,6 +922,325 @@ def main() -> Result[(), AllocError | IoError]:
         );
         assert!(
             error.contains(":9:11: note: the shared borrow of `a` starts here"),
+            "{ty}: {error}"
+        );
+    }
+}
+
+/// Every family of `i64` collections holding one `1`, with the statements
+/// that build it in a function returning `Result[_, AllocError]`.
+const INT_FAMILIES: [(&str, &str); 8] = [
+    ("list[i64]", "xs = [1]?"),
+    ("set[i64]", "mut xs = set[i64]()?\n    xs.add(1)?"),
+    (
+        "dict[i64, i64]",
+        "mut xs = dict[i64, i64]()?\n    xs.insert(1, 1)?",
+    ),
+    (
+        "FixedList[i64]",
+        "mut xs = FixedList[i64].with_capacity(2)?\n    xs.append(1).unwrap()",
+    ),
+    (
+        "StaticList[i64, 2]",
+        "mut xs = StaticList[i64, 2]()\n    xs.append(1).unwrap()",
+    ),
+    (
+        "StaticSet[i64, 2]",
+        "mut xs = StaticSet[i64, 2]()\n    xs.add(1).unwrap()",
+    ),
+    (
+        "StaticDict[i64, i64, 2]",
+        "mut xs = StaticDict[i64, i64, 2]()\n    xs.insert(1, 1).unwrap()",
+    ),
+    (
+        "StaticBytes[2]",
+        "mut xs = StaticBytes[2]()\n    xs.push(1).unwrap()",
+    ),
+];
+
+/// Every family of `str` collections holding the one string `word()`
+/// returns, built as for [`INT_FAMILIES`].
+const STR_FAMILIES: [(&str, &str); 7] = [
+    ("list[str]", "xs = [word()?]?"),
+    ("set[str]", "mut xs = set[str]()?\n    xs.add(word()?)?"),
+    (
+        "dict[str, i64]",
+        "mut xs = dict[str, i64]()?\n    xs.insert(word()?, 1)?",
+    ),
+    (
+        "FixedList[str]",
+        "mut xs = FixedList[str].with_capacity(2)?\n    xs.append(word()?).unwrap()",
+    ),
+    (
+        "StaticList[str, 2]",
+        "mut xs = StaticList[str, 2]()\n    xs.append(word()?).unwrap()",
+    ),
+    (
+        "StaticSet[str, 2]",
+        "mut xs = StaticSet[str, 2]()\n    xs.add(word()?).unwrap()",
+    ),
+    (
+        "StaticDict[str, i64, 2]",
+        "mut xs = StaticDict[str, i64, 2]()\n    xs.insert(word()?, 1).unwrap()",
+    ),
+];
+
+/// A place whose index has a side effect evaluates that index once on
+/// either side of `==`, `!=`, `in` and `not in` and as an indexing base,
+/// beside a temporary collection of every family, whether the place is in
+/// a `list` or a `StaticList`.
+#[test]
+fn computed_place_indices_beside_temporaries_are_evaluated_once() {
+    for (ty, fill) in INT_FAMILIES {
+        let keyed = ty.contains("Set") || ty.contains("set") || ty.contains("ict");
+        let (element, expected) = if keyed {
+            // A dictionary's `d[k]` reads its owner for the row and the value.
+            if ty.contains("ict") {
+                ("print(rows[at(&mut e)][&1], e)?", "1 1")
+            } else {
+                ("print(e)?", "0")
+            }
+        } else {
+            (
+                "print(rows[at(&mut e)][at(&mut e)] in make()?, rows[at(&mut e)][at(&mut e)], e)?",
+                "True 1 4",
+            )
+        };
+        let mut outers = vec!["rows = [make()?]?".to_owned()];
+        if ty.starts_with("Static") {
+            outers.push(format!(
+                "mut rows = StaticList[{ty}, 2]()\n    rows.append(make()?).unwrap()"
+            ));
+        }
+        for outer in outers {
+            let source = format!(
+                r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict, StaticBytes
+
+def make() -> Result[{ty}, AllocError]:
+    {fill}
+    Ok(xs)
+
+def at(count: &mut i64) -> i64:
+    unchecked:
+        *count += 1
+    0
+
+def main() -> Result[(), AllocError | IoError]:
+    {outer}
+    mut c = 0
+    print(rows[at(&mut c)] == make()?, make()? != rows[at(&mut c)], &rows[at(&mut c)] == make()?, c)?
+    mut d = 0
+    print(1 in rows[at(&mut d)], 2 not in rows[at(&mut d)], d)?
+    mut e = 0
+    {element}
+    Ok(())
+"#
+            );
+            let output = support::run_stdout(&source);
+            assert_eq!(
+                output.trim_end(),
+                format!("True False True 3\nTrue True 2\n{expected}"),
+                "{ty} in {outer}"
+            );
+        }
+    }
+}
+
+/// A reference is the left operand of `in` and `not in` beside a temporary
+/// collection of every family: a named reference, one returned by a call
+/// and a borrowed element, with the element itself for comparison.
+#[test]
+fn references_are_left_operands_of_in_beside_temporary_collections() {
+    for (ty, fill) in STR_FAMILIES {
+        let source = format!(
+            r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict
+
+def word() -> Result[str, AllocError]:
+    f"a word long enough to need its own storage {{1}}"
+
+def make() -> Result[{ty}, AllocError]:
+    {fill}
+    Ok(xs)
+
+def first(xs: &list[str]) -> &str:
+    &xs[0]
+
+def main() -> Result[(), AllocError | IoError]:
+    ws = [word()?, "other"]?
+    r = first(&ws)
+    other = &ws[1]
+    print(r in make()?, r not in make()?, other in make()?, other not in make()?)?
+    print(first(&ws) in make()?, &ws[0] in make()?, ws[0] in make()?, &ws[1] not in make()?)?
+    Ok(())
+"#
+        );
+        let output = support::run_stdout(&source);
+        assert_eq!(
+            output.trim_end(),
+            "True False False True\nTrue True True True",
+            "{ty}"
+        );
+    }
+    for (ty, fill) in INT_FAMILIES {
+        if ty == "StaticBytes[2]" {
+            continue;
+        }
+        let source = format!(
+            r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict
+
+def make() -> Result[{ty}, AllocError]:
+    {fill}
+    Ok(xs)
+
+def first(xs: &list[i64]) -> &i64:
+    &xs[0]
+
+def main() -> Result[(), AllocError | IoError]:
+    ns = [1, 2]?
+    r = first(&ns)
+    other = &ns[1]
+    print(r in make()?, r not in make()?, other in make()?, first(&ns) in make()?, &ns[1] not in make()?)?
+    Ok(())
+"#
+        );
+        let output = support::run_stdout(&source);
+        assert_eq!(output.trim_end(), "True False False True True", "{ty}");
+    }
+}
+
+/// The owner of a left operand of `in` stays borrowed while the right
+/// operand is evaluated, so a call that modifies it is rejected: for an
+/// element in place beside every family, and for a named reference to one
+/// beside a static collection.
+#[test]
+fn searching_a_call_that_modifies_the_left_operand_is_rejected() {
+    for (ty, fill) in STR_FAMILIES {
+        for (setup, needle) in [("", "ws[0]"), ("r = &ws[0]", "r")] {
+            // Beside a builtin or `FixedList` temporary, a named reference
+            // to a string is read before the call without holding its owner.
+            if needle == "r" && !ty.starts_with("Static") {
+                continue;
+            }
+            let source = format!(
+                r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict
+
+def word() -> Result[str, AllocError]:
+    f"a word long enough to need its own storage {{1}}"
+
+def wipe(ws: &mut list[str]) -> Result[{ty}, AllocError]:
+    ws.clear()
+    {fill}
+    Ok(xs)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut ws = [word()?]?
+    {setup}
+    print({needle} in wipe(&mut ws)?)?
+    Ok(())
+"#
+            );
+            let error = support::check_file_error(&source);
+            assert!(
+                error.contains(
+                    "conflicting borrow: cannot modify or exclusively borrow `ws` while `ws[0]` is borrowed"
+                ),
+                "{ty} {needle}: {error}"
+            );
+        }
+    }
+}
+
+/// A field or element of a temporary is the left operand of `in` and
+/// `not in` beside a temporary collection of every family.
+#[test]
+fn parts_of_temporaries_are_left_operands_of_in() {
+    for (ty, fill) in INT_FAMILIES {
+        if ty == "StaticBytes[2]" {
+            continue;
+        }
+        let source = format!(
+            r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict
+
+class Point:
+    id: i64
+    name: str
+
+def make() -> Result[{ty}, AllocError]:
+    {fill}
+    Ok(xs)
+
+def point(id: i64) -> Result[Point, AllocError]:
+    Ok(Point(id, f"point {{id}}"?))
+
+def points(id: i64) -> Result[list[Point], AllocError]:
+    [point(id)?]
+
+def fixed(id: i64) -> Result[FixedList[Point], AllocError]:
+    mut ps = FixedList[Point].with_capacity(2)?
+    ps.append(point(id)?).unwrap()
+    Ok(ps)
+
+def static(id: i64) -> Result[StaticList[Point, 2], AllocError]:
+    mut ps = StaticList[Point, 2]()
+    ps.append(point(id)?).unwrap()
+    Ok(ps)
+
+def table(id: i64) -> Result[StaticDict[i64, Point, 2], AllocError]:
+    mut ps = StaticDict[i64, Point, 2]()
+    ps.insert(id, point(id)?).unwrap()
+    Ok(ps)
+
+def main() -> Result[(), AllocError | IoError]:
+    print(point(1)?.id in make()?, point(2)?.id not in make()?)?
+    print(points(1)?[0].id in make()?, points(2)?[0].id in make()?)?
+    print(fixed(1)?[0].id in make()?, fixed(2)?[0].id in make()?)?
+    print(static(1)?[0].id in make()?, static(2)?[0].id in make()?)?
+    print(table(1)?[&1].id in make()?, table(2)?[&2].id in make()?)?
+    Ok(())
+"#
+        );
+        let output = support::run_stdout(&source);
+        assert_eq!(
+            output.trim_end(),
+            "True True\nTrue False\nTrue False\nTrue False\nTrue False",
+            "{ty}"
+        );
+    }
+}
+
+/// `&mut a` on the left of `==` borrows `a` exclusively until the
+/// comparison ends, so a right operand that reads `a` is rejected for every
+/// family, and one that does not is compared.
+#[test]
+fn an_exclusively_borrowed_left_operand_stays_borrowed() {
+    for (ty, fill) in INT_FAMILIES {
+        let program = |right: &str| {
+            format!(
+                r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict, StaticBytes
+
+def make() -> Result[{ty}, AllocError]:
+    {fill}
+    Ok(xs)
+
+def peek(xs: &{ty}) -> Result[{ty}, AllocError]:
+    make()
+
+def main() -> Result[(), AllocError | IoError]:
+    mut a = make()?
+    print(&mut a == {right}, &mut a != {right})?
+    Ok(())
+"#
+            )
+        };
+        assert_eq!(
+            support::run_stdout(&program("make()?")).trim_end(),
+            "True False",
+            "{ty}"
+        );
+        let error = support::check_file_error(&program("peek(&a)?"));
+        assert!(
+            error.contains(":27: conflicting borrow: cannot read or borrow `a` while it is exclusively borrowed")
+                && error.contains(":16: note: the exclusive borrow of `a` starts here"),
             "{ty}: {error}"
         );
     }
