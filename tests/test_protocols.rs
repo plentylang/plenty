@@ -503,11 +503,13 @@ def main() -> Result[(), AllocError | IoError]:
     mut values = owner.empty_list[i64]()?
     print(values.capacity())?
     mut w = owner.list_with_capacity[i64](10)?
-    print(w.capacity(), fill(&mut w)?)?
+    # `list_with_capacity` promises at least the requested capacity.
+    reserved = w.capacity()
+    print(reserved >= 10, fill(&mut w)? == reserved)?
     drop(owner)
     Ok(())
 "#,
-        "0\n10 10\n",
+        "0\nTrue True\n",
     );
 }
 

@@ -8,7 +8,10 @@ use rstest::rstest;
 use std::process::Command;
 
 /// Compile `files` with `main.plenty` as the entry and its directory as the
-/// source root, and return what the program wrote to standard error.
+/// source root, and return what the program wrote to standard error, with
+/// positions inside the standard library removed: they move whenever std
+/// source changes, while the file, message and user caller note are the
+/// contract.
 fn trap(files: &[(&str, &str)]) -> String {
     trap_with_tail_calls(files, &[], None)
 }
@@ -86,7 +89,15 @@ fn trap_with_tail_calls(
         }
         error = Some(stderr);
     }
-    error.unwrap()
+    without_std_positions(&error.unwrap())
+}
+
+/// Replace `error: std/<file>.plenty:<line>:<col>:` with
+/// `error: std/<file>.plenty:`. A user module under `app/std/` keeps its
+/// position.
+fn without_std_positions(error: &str) -> String {
+    let pattern = regex::Regex::new(r"(?m)^error: (std/[\w/]+\.plenty):\d+:\d+:").unwrap();
+    pattern.replace_all(error, "error: $1:").into_owned()
 }
 
 fn main_trap(body: &str) -> String {
@@ -378,7 +389,7 @@ fn an_invalid_graph_handle_names_the_actual_call_not_its_first_instantiation() {
         "from std.graph import DiGraph\ndef main() -> Result[(), AllocError | IoError]:\n    mut full = DiGraph[i64, i64]()?\n    node = full.add_node(1)?\n    print(*full.node(node))?\n    empty = DiGraph[i64, i64]()?\n    print(*empty.node(node))?\n    Ok(())\n",
     )]);
     assert!(
-        error.starts_with("error: std/graph.plenty:118:20: index out of bounds"),
+        error.starts_with("error: std/graph.plenty: index out of bounds"),
         "{error}"
     );
     assert!(
@@ -405,7 +416,7 @@ fn standard_traps_keep_the_nearest_imported_user_caller_through_tail_calls() {
     );
     assert_eq!(
         error,
-        "error: std/bytes.plenty:50:13: Bytes.get: index is outside 0..len()\nnote: called from numbers.plenty:7:5\n"
+        "error: std/bytes.plenty: Bytes.get: index is outside 0..len()\nnote: called from numbers.plenty:7:5\n"
     );
 }
 
@@ -416,9 +427,7 @@ fn indirect_standard_calls_keep_the_dynamic_call_site() {
         "from std.encoding import unpack_i64, Endian\ndef main() -> Result[(), IoError]:\n    f = unpack_i64\n    print(f(b\"12345678\", 1, Endian.Little))?\n    Ok(())\n",
     )]);
     assert!(
-        error.starts_with(
-            "error: std/encoding.plenty:841:13: unpack: offset outside source buffer\n"
-        ),
+        error.starts_with("error: std/encoding.plenty: unpack: offset outside source buffer\n"),
         "{error}"
     );
     assert!(
@@ -448,7 +457,7 @@ fn a_callback_can_enter_std_again_from_a_standard_call() {
     );
     assert_eq!(
         error,
-        "error: std/bytes.plenty:50:13: Bytes.get: index is outside 0..len()\nnote: called from main.plenty:4:5\n"
+        "error: std/bytes.plenty: Bytes.get: index is outside 0..len()\nnote: called from main.plenty:4:5\n"
     );
 }
 
@@ -482,7 +491,7 @@ fn worker_calls_report_the_worker_source_without_inheriting_the_parent() {
     );
     assert_eq!(
         error,
-        "error: std/bytes.plenty:50:13: Bytes.get: index is outside 0..len()\nnote: called from main.plenty:4:5\n"
+        "error: std/bytes.plenty: Bytes.get: index is outside 0..len()\nnote: called from main.plenty:4:5\n"
     );
 }
 
@@ -496,20 +505,11 @@ fn directly_scheduled_std_jobs_do_not_inherit_an_earlier_jobs_tail_caller() {
         &["read_tail"],
         Some("42\n"),
     );
-    // The guard can move as the formatter implementation changes. Keep the
-    // assertion exact so an inherited caller note still fails this regression.
-    let guard = include_str!("../stdlib/std/fmt.plenty")
-        .lines()
-        .position(|line| {
-            line.contains("__trap(\"std.fmt.string_formatter: max_depth is above 64\")")
-        })
-        .expect("string_formatter depth guard")
-        + 1;
+    // Exact apart from the std position, so an inherited caller note still
+    // fails this regression.
     assert_eq!(
         error,
-        format!(
-            "error: std/fmt.plenty:{guard}:9: std.fmt.string_formatter: max_depth is above 64\n"
-        )
+        "error: std/fmt.plenty: std.fmt.string_formatter: max_depth is above 64\n"
     );
 }
 
@@ -536,17 +536,17 @@ fn scheduled_integer_abs_returns_its_declared_overflow(#[case] optimize: bool) {
 #[case::direct(
     "    print(unpack_i64(b\"12345678\", 1 + 0, Endian.Little))?\n",
     "4:11",
-    "error: std/encoding.plenty:841:13: unpack: offset outside source buffer\n"
+    "error: std/encoding.plenty: unpack: offset outside source buffer\n"
 )]
 #[case::boxed(
     "    f = BoxedCallable(unpack_i64)?\n    print(f(b\"12345678\", 1 + 0, Endian.Little))?\n",
     "5:11",
-    "error: std/encoding.plenty:841:13: unpack: offset outside source buffer\n"
+    "error: std/encoding.plenty: unpack: offset outside source buffer\n"
 )]
 #[case::closure(
     "    source = from_bytes(b\"*\")?\n    k = 0\n    f = def [k](source: &Bytes, x: i64) -> u8:\n        offset = unchecked:\n            x + k\n        source.get(offset)\n    print(f(source, 1))?\n",
     "9:9",
-    "error: std/bytes.plenty:50:13: Bytes.get: index is outside 0..len()\n"
+    "error: std/bytes.plenty: Bytes.get: index is outside 0..len()\n"
 )]
 fn caller_positions_name_the_call_after_argument_evaluation(
     #[case] body: &str,
@@ -644,7 +644,7 @@ fn standard_library_code_makes_no_caller_context_calls() {
     );
     let error = trap(&[("main.plenty", source)]);
     assert!(
-        error.starts_with("error: std/graph.plenty:118:20: index out of bounds"),
+        error.starts_with("error: std/graph.plenty: index out of bounds"),
         "{error}"
     );
     assert!(
@@ -793,7 +793,7 @@ fn text_range_traps_name_their_call_site(#[case] starts: [i64; 3], #[case] calle
     assert_eq!(
         error,
         format!(
-            "error: std/bytes.plenty:212:13: Bytes.to_text_range: start..stop is outside 0..=len()\nnote: called from {caller}\n"
+            "error: std/bytes.plenty: Bytes.to_text_range: start..stop is outside 0..=len()\nnote: called from {caller}\n"
         )
     );
 }
@@ -806,10 +806,10 @@ fn text_range_traps_name_their_call_site(#[case] starts: [i64; 3], #[case] calle
 /// runs an unoptimized build, which inlines nothing and so checks only the
 /// unchanged caller-scope path.
 #[rstest]
-#[case::first_get([9, 1, 0, 0], "50:13: Bytes.get", "numbers.plenty:5:17")]
-#[case::second_get([0, 9, 0, 0], "50:13: Bytes.get", "numbers.plenty:6:25")]
-#[case::set([0, 1, 9, 0], "55:13: Bytes.set", "numbers.plenty:7:9")]
-#[case::main_get([0, 1, 0, 9], "50:13: Bytes.get", "main.plenty:6:11")]
+#[case::first_get([9, 1, 0, 0], "Bytes.get", "numbers.plenty:5:17")]
+#[case::second_get([0, 9, 0, 0], "Bytes.get", "numbers.plenty:6:25")]
+#[case::set([0, 1, 9, 0], "Bytes.set", "numbers.plenty:7:9")]
+#[case::main_get([0, 1, 0, 9], "Bytes.get", "main.plenty:6:11")]
 fn inlined_standard_traps_name_their_call_site_without_a_caller_scope(
     #[case] indexes: [i64; 4],
     #[case] site: &str,
@@ -824,7 +824,7 @@ fn inlined_standard_traps_name_their_call_site_without_a_caller_scope(
     assert_eq!(
         error,
         format!(
-            "error: std/bytes.plenty:{site}: index is outside 0..len()\nnote: called from {caller}\n"
+            "error: std/bytes.plenty: {site}: index is outside 0..len()\nnote: called from {caller}\n"
         )
     );
     let dir = tempfile::tempdir().unwrap();

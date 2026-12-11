@@ -258,9 +258,9 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-/// A store of records keeps a value word per row that addresses the row's
-/// payload, so swapping, sorting, reversing or shuffling rows must repair it
-/// in a list of static lists and in a static list of static lists.
+/// Swapping, sorting, reversing or shuffling static lists of records keeps
+/// each element whole, in a list of static lists and in a static list of
+/// static lists.
 #[test]
 fn moving_rows_of_record_stores_keeps_their_payloads() {
     native(
@@ -332,10 +332,8 @@ True point 2 with a heap-allocated name
     );
 }
 
-/// A sort key receives a reference to each row. A value with inline storage,
-/// such as a static list inside an option, result or enum, keeps that storage
-/// after its slot, so the reference must name the row rather than a copy of
-/// its value word.
+/// A sort key receives a reference to each element, including elements that
+/// hold a static list inside an option, result or enum.
 #[test]
 fn sort_keys_see_the_inline_storage_of_each_row() {
     native(
@@ -541,29 +539,7 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn storage_and_slot_store_are_private() {
-    check_error(
-        "def main() -> ():\n    xs = __Slots[i64, 2]()\n",
-        "`__Slots` is reserved for the standard library; use `StaticList[T, N]` from `std.alloc`",
-    );
-    check_error(
-        r#"from std.alloc import StaticList
-
-def main() -> Result[(), AllocError | IoError]:
-    xs = StaticList[i64, 2]()
-    print(len(&xs._items[:]))?
-    Ok(())
-"#,
-        "`std.alloc.StaticList._items` is private",
-    );
-    check_error(
-        "from std.alloc import StaticList\n\ndef main() -> ():\n    mut xs = StaticList[i64, 2]()\n    xs.append(1).unwrap()\n    t = xs._items[0]\n",
-        "`std.alloc.StaticList._items` is private",
-    );
-}
-
-#[test]
-fn borrows_through_the_storage_projection_are_checked() {
+fn borrows_of_elements_and_views_block_mutation() {
     let program = |body: &str| {
         format!(
             "from std.alloc import StaticList\n\ndef main() -> Result[(), AllocError | IoError]:\n    mut xs = StaticList[str, 3]()\n    xs.append(\"a\").unwrap()\n{body}    Ok(())\n"

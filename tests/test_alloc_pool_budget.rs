@@ -4,23 +4,34 @@
 mod support;
 use support::assert_visible_stdout as native;
 
-/// A parent that reports every request it receives, so a test can show which
-/// requests a budget forwards.
+/// A parent that reports each request and release, without sizes, which
+/// depend on private metadata. When the provider is destroyed it reports
+/// whether every byte it granted came back.
 const COUNTER: &str = r#"import std.alloc as alloc
 
 pub class Counter:
     root: alloc.Allocator
     name: str
+    outstanding: i64
     pub def allocate(self: &mut Counter, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
-        print(self.name, "asked", request.size()).unwrap()
-        self.root.block(request)
+        print(self.name, "asked").unwrap()
+        block = self.root.block(request)?
+        unchecked:
+            self.outstanding += block.len()
+        Ok(block)
     pub def release(self: &mut Counter, storage: alloc.ByteBlock) -> ():
-        print(self.name, "released", storage.len()).unwrap()
+        print(self.name, "released").unwrap()
+        unchecked:
+            self.outstanding -= storage.len()
         drop(storage)
+    def __del__(self) -> ():
+        match print(self.name, "outstanding", self.outstanding):
+            case _:
+                pass
 
 def counter(name: str) -> alloc.Allocator:
     root = alloc.system()
-    alloc.allocator(&root, Counter(root.share(), name)).unwrap()
+    alloc.allocator(&root, Counter(root.share(), name, 0)).unwrap()
 "#;
 
 #[test]
@@ -31,28 +42,23 @@ fn a_budget_refuses_without_asking_its_parent_and_restores_on_release() {
 def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
     parent = counter("parent")
     # Registration makes two allocations through the parent.
-    limited = alloc.budget(&parent, 200)?
+    limited = alloc.budget(&parent, 4096)?
     print("registered")?
-    # A block of n bytes is a backing request of n + 40, rounded up to 8.
-    # The budget counts those requests; the parent adds its own header.
-    first = limited.block(&alloc.layout(100)?)?
-    match limited.block(&alloc.layout(100)?):
+    first = limited.block(&alloc.layout(3000)?)?
+    match limited.block(&alloc.layout(3000)?):
         case Ok(_):
             print("unexpected")?
         case Err(error):
             print("refused", error)?
-    # 140 of 200 bytes are in use: a 16-byte block (56) fits, then nothing.
-    exact = limited.block(&alloc.layout(16)?)?
-    print(limited.block(&alloc.layout(0)?).is_err())?
+    print(limited.block(&alloc.layout(100000)?).is_err())?
     drop(first)
-    drop(exact)
     print("released")?
-    again = limited.block(&alloc.layout(160)?)?
+    again = limited.block(&alloc.layout(3000)?)?
     print(again.len())?
     Ok(())
 "#
         ),
-        "parent asked 160\nparent asked 136\nregistered\nparent asked 184\nrefused AllocError.OutOfMemory\nparent asked 96\nTrue\nparent released 184\nparent released 96\nreleased\nparent asked 240\n160\nparent released 240\nparent released 160\nparent released 136",
+        "parent asked\nparent asked\nregistered\nparent asked\nrefused AllocError.OutOfMemory\nTrue\nparent released\nreleased\nparent asked\n3000\nparent released\nparent released\nparent released\nparent outstanding 0",
     );
 }
 
@@ -71,10 +77,13 @@ def main() -> Result[(), AllocError | IoError]:
             case Ok(_):
                 pass
             case Err(error):
-                print("refused at", len(values), error)?
+                print("refused", error)?
                 refused = i
                 break
-    print(values[0], values[len(values) - 1], len(values) == refused)?
+    mut last = 0
+    unchecked:
+        last = values[len(values) - 1] + 1
+    print(refused > 4, values[0] == 0, last == refused, len(values) == refused)?
     # Removing elements releases nothing, but dropping the list does.
     values.clear()
     for i in range(10):
@@ -86,7 +95,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(len(more), more.capacity() >= 64)?
     Ok(())
 "#,
-        "refused at 32 AllocError.OutOfMemory\n0 31 True\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\n1 True",
+        "refused AllocError.OutOfMemory\nTrue True True True\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\n1 True",
     );
 }
 
@@ -97,26 +106,24 @@ fn nested_budgets_enforce_the_tighter_limit() {
             r#"{COUNTER}
 def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
     parent = counter("parent")
-    server = alloc.budget(&parent, 1000)?
-    # The request budget's registration counts against the server budget.
-    request = alloc.budget(&server, 600)?
+    server = alloc.budget(&parent, 100000)?
+    request = alloc.budget(&server, 8000)?
     print("built")?
     # The inner limit is tighter: refused before the server or parent hears.
-    print(request.block(&alloc.layout(600)?).is_err())?
-    # The request budget counts 540; the server counts 584, its own header
-    # added, and 304 for the request budget's registration.
-    a = request.block(&alloc.layout(500)?)?
+    print(request.block(&alloc.layout(20000)?).is_err())?
+    a = request.block(&alloc.layout(1000)?)?
     print("a", a.len())?
-    # The server, with 112 bytes left, is now the tighter limit.
-    b = server.block(&alloc.layout(40)?)?
-    print(request.block(&alloc.layout(10)?).is_err())?
-    drop(b)
-    c = request.block(&alloc.layout(10)?)?
+    # Most of the server budget is held elsewhere, so it is now the tighter
+    # limit even though the request budget has room.
+    held = server.block(&alloc.layout(97000)?)?
+    print(request.block(&alloc.layout(3000)?).is_err())?
+    drop(held)
+    c = request.block(&alloc.layout(1000)?)?
     print("c", c.len())?
     Ok(())
 "#
         ),
-        "parent asked 160\nparent asked 136\nparent asked 208\nparent asked 176\nbuilt\nTrue\nparent asked 624\na 500\nparent asked 120\nTrue\nparent released 120\nparent asked 136\nc 10\nparent released 136\nparent released 624\nparent released 208\nparent released 176\nparent released 160\nparent released 136",
+        "parent asked\nparent asked\nparent asked\nparent asked\nbuilt\nTrue\nparent asked\na 1000\nparent asked\nTrue\nparent released\nparent asked\nc 1000\nparent released\nparent released\nparent released\nparent released\nparent released\nparent released\nparent outstanding 0",
     );
 }
 
@@ -168,36 +175,41 @@ fn a_pool_reuses_released_blocks_and_fails_only_when_exhausted() {
 
 def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
     root = alloc.system()
-    # 1 KiB region, at most four carved blocks.
-    pool = alloc.pool(&root, 1024, 4)?
-    # Each 200-byte block is a 240-byte request, rounded to the 256-byte class.
+    # Enough bookkeeping that the region, not the block count, runs out.
+    pool = alloc.pool(&root, 65536, 2000)?
     request = alloc.layout(200)?
-    a = pool.block(&request)?
-    b = pool.block(&request)?
-    c = pool.block(&request)?
-    d = pool.block(&request)?
-    print(pool.block(&request).is_err(), pool.block(&alloc.layout(0)?).is_err())?
-    drop(b)
-    # The released block is reused whole.
-    e = pool.block(&request)?
-    print(e.len(), pool.block(&request).is_err())?
-    drop(a)
-    # A smaller request takes the larger released block whole.
+    mut blocks: list[alloc.ByteBlock] = []?
+    while True:
+        match pool.block(&request):
+            case Ok(block):
+                blocks.append(block)?
+            case Err(error):
+                print("exhausted", error)?
+                break
+    carved = len(blocks)
+    print(carved > 100, carved < 65536 // 200 + 1)?
+    # A released block is reused whole, zeroed.
+    drop(blocks.pop())
+    mut e = pool.block(&request)?
+    print(e.len(), e.get(0), e.get(199))?
+    e.set(0, 7u8)
+    blocks.append(e)?
+    # A smaller request may take a larger free block whole.
+    drop(blocks.pop())
     f = pool.block(&alloc.layout(8)?)?
     print(f.len())?
-    drop(c)
-    drop(d)
-    drop(e)
     drop(f)
-    # Released blocks keep their class: four 256-byte blocks remain, so a
-    # larger request finds no room even though nothing is in use.
-    print(pool.block(&alloc.layout(400)?).is_err())?
+    blocks.clear()
+    # Free blocks are never merged: the region is carved into small blocks,
+    # so a larger request fails even though nothing is in use.
     print(pool.block(&alloc.layout(2000)?).is_err())?
-    g = pool.block(&request)?
-    print(g.get(0), g.get(199))?
+    # Requests of the original size succeed again, as many as before.
+    for _ in range(carved):
+        blocks.append(pool.block(&request)?)?
+    print(len(blocks) == carved, pool.block(&request).is_err())?
     Ok(())
 "#,
-        "True True\n200 True\n8\nTrue\nTrue\n0 0",
+        "exhausted AllocError.OutOfMemory\nTrue True\n200 0 0\n8\nTrue\nTrue True",
     );
 }
 

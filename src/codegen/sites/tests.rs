@@ -401,6 +401,8 @@ def main() -> ():
 
 /// A std body that only inserts into a hash table needs no caller context,
 /// even when a key or value is owned text: its release runs no Plenty code.
+/// An emitted-code performance guard rather than a behavior contract; codegen
+/// changes may update it by design (see book/src/development/emitted-code.md).
 #[test]
 fn plain_hash_inserts_need_no_caller_context() {
     let source = r#"

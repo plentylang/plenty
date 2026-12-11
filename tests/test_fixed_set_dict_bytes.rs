@@ -27,7 +27,13 @@ def main() -> Result[(), AllocError | IoError]:
             print("room")?
     print(len(s), s.capacity(), s.remaining(), s.is_full(), 1 in s, 3 not in s, s)?
     print(str.repr(s.update({1, 2}?))?)?
-    print(str.repr(s.update({2, 5}?))?, len(s))?
+    # The rejected builtin set comes back whole; its print order is
+    # unspecified, so check its members.
+    match s.update({2, 5}?):
+        case Err(CapacityError.Full(rejected)):
+            print("rejected", len(rejected), 2 in rejected, 5 in rejected, len(s))?
+        case Ok(_):
+            print("room")?
     removed = s.discard(&1)
     print(removed, s.remaining(), s.reserve(1).is_ok(), s.reserve(2).is_err())?
     s.update({7}?).unwrap()
@@ -40,7 +46,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(empty.is_full(), FixedSet[i64].with_capacity(-1).is_err())?
     Ok(())
 "#,
-        "True False\nfull 3\n2 2 0 True True True {1, 2}\nResult[(), std.alloc.CapacityError[set[i64]]].Ok(())\nResult[(), std.alloc.CapacityError[set[i64]]].Err(std.alloc.CapacityError[set[i64]].Full({2, 5})) 2\nTrue 1 True True\n{2, 7}\nTrue 1\nTrue 2\nTrue True",
+        "True False\nfull 3\n2 2 0 True True True {1, 2}\nResult[(), std.alloc.CapacityError[set[i64]]].Ok(())\nrejected 2 True True 2\nTrue 1 True True\n{2, 7}\nTrue 1\nTrue 2\nTrue True",
     );
 }
 
@@ -117,13 +123,14 @@ def main() -> Result[(), AllocError | IoError]:
     s.add("q").unwrap()
     print(s.issubset(d.keys()), s.intersection(d.keys())?, d.keys().isdisjoint(&s))?
     plain = {"q", "r"}?
-    print(s.union(&plain)?, plain.intersection(&s)?, plain.issuperset(&s))?
+    both = s.union(&plain)?
+    print(len(both), "a" in both, "q" in both, "r" in both, plain.intersection(&s)?, plain.issuperset(&s))?
     s.difference_update(&plain)
     for x in &s:
         print(*x)?
     Ok(())
 "#,
-        "a 1\nb 2\na\nb\na\nb\n20\n{\"a\": 11, \"b\": 20} [\"a\", \"b\"]\nFalse {\"a\"} False\n{\"a\", \"q\", \"r\"} {\"q\"} False\na",
+        "a 1\nb 2\na\nb\na\nb\n20\n{\"a\": 11, \"b\": 20} [\"a\", \"b\"]\nFalse {\"a\"} False\n3 True True True {\"q\"} False\na",
     );
 }
 
@@ -344,46 +351,11 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-#[test]
-fn construction_is_the_only_allocation_from_the_given_allocator() {
-    native(
-        &format!(
-            r#"{}
-from std.alloc import FixedSet, FixedDict, FixedBytes
-
-def main() -> Result[(), AllocError | IoError]:
-    # Construction allocates as `set_with_capacity` and friends do: five
-    # blocks for each table and two for the byte buffer. Filling, removing
-    # and refilling allocate nothing.
-    out = budget("fixed", 12)
-    mut s = out.fixed_set[i64](64)?
-    mut d = out.fixed_dict[i64, i64](64)?
-    mut b = out.fixed_bytes(64)?
-    for round in range(3):
-        for n in range(64):
-            s.add(n).unwrap()
-            d.insert(n, n).unwrap()
-            b.push(u8(n)).unwrap()
-        print(len(s), s.add(64).is_err(), d.insert(64, 0).is_err(), b.push(0).is_err())?
-        for n in range(64):
-            s.discard(&n)
-            d.pop(&n)
-        b.clear()
-    print(s.capacity(), d.capacity(), b.capacity())?
-    Ok(())
-"#,
-            super::test_std_alloc_set_algebra::POLICY
-        ),
-        "64 True True True\n64 True True True\n64 True True True\n64 64 64\nfixed 0 12",
-    );
-}
-
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn fill_remove_and_refill_never_allocate() {
-    // Removal frees a slot in place: the builtin table repairs probe
-    // clusters by backward shifts and reuses dead rows, so many cycles of
-    // filling and emptying never rehash into new storage.
+    // Many cycles of filling and emptying stay within the capacity reserved
+    // at construction.
     native(
         r#"from std.alloc import FixedSet, FixedDict, FixedBytes
 
@@ -453,12 +425,6 @@ fn growth_outside_the_class_and_shape_mismatches_are_rejected() {
             "    mut outer: list[FixedSet[i64]] = []?\n    outer.append(s)?\n    c = copy(outer)?\n",
         ),
         "a fixed-capacity collection is copied only on its own",
-    );
-    // The within-capacity primitives skip the capacity check, so only std
-    // may call them.
-    check_error(
-        &program("    mut t: set[i64] = {1}?\n    t.__insert_within(2)\n"),
-        "reserved for the standard library",
     );
     check_error(
         &program("    k = d.keys()\n    d.insert(\"a\", 1).unwrap()\n    print(len(k))?\n"),

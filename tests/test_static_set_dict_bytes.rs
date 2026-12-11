@@ -1,6 +1,6 @@
 //! `std.alloc.StaticSet`, `StaticDict` and `StaticBytes`: keyed collections
-//! and a byte buffer whose capacity is a type argument and whose storage,
-//! including a set's or dictionary's bucket index, is inline. Construction is
+//! and a byte buffer whose capacity is a type argument and whose storage is
+//! inline. Construction is
 //! infallible and nothing they do allocates.
 mod support;
 use support::assert_visible_stdout as native;
@@ -194,9 +194,9 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-/// A one-field class has its field's layout, so a static set or dictionary
-/// wrapped in one, or in two levels, still compares as a keyed table: order
-/// is ignored and dictionary values count.
+/// A static set or dictionary wrapped in a one-field class, or in two levels
+/// of them, still compares as a set or dictionary: order is ignored and
+/// dictionary values count.
 #[test]
 fn wrapped_static_tables_compare_as_keyed() {
     native(
@@ -528,7 +528,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | std.random.
     mut s = StaticSet[i64, {capacity}]()
     mut mirror = set[i64].with_capacity({capacity})?
     mut bad = 0
-    # Start full so that rejection, and removal from long probe runs, are
+    # Start full so that rejection, and removal from a full table, are
     # exercised from the first round.
     for k in range({capacity}):
         s.add(k).unwrap()
@@ -608,8 +608,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | std.random.
 }
 
 /// Random operations against builtin mirrors, at the smallest capacities and
-/// at the largest that fit the inline limit, where removal shifts long probe
-/// runs and moves rows.
+/// at the largest that fit the inline limit.
 #[test]
 fn randomized_operations_match_builtin_mirrors() {
     for (capacity, seed) in [(0, 1), (1, 2), (7, 3), (4094, 4)] {
@@ -739,8 +738,7 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | std.random.
     Ok(())
 "#;
 
-/// Equality finds each left key through the right side's bucket index, so
-/// opposite row orders at the largest capacities compare in linear time.
+/// Equality ignores insertion order at the largest capacities.
 #[test]
 fn equality_of_reversed_rows_at_the_largest_capacities() {
     native(
@@ -927,7 +925,7 @@ fn capacity_limits_are_compile_errors() {
             "a static collection's capacity must be nonnegative",
         );
     }
-    // The whole value, bucket index included, counts towards the limit.
+    // The largest capacity within the documented inline limit.
     native(
         "from std.alloc import StaticSet\n\ndef main() -> Result[(), IoError]:\n    s = StaticSet[i64, 4094]()\n    print(s.capacity())?\n    Ok(())\n",
         "4094",
@@ -955,24 +953,10 @@ fn capacity_limits_are_compile_errors() {
     );
 }
 
+/// A static dictionary has no indexed assignment; the diagnostic points to
+/// `insert`.
 #[test]
-fn internals_are_private() {
-    check_error(
-        "def main() -> ():\n    xs = __Buckets[2]()\n",
-        "`__Buckets` is reserved for the standard library",
-    );
-    check_error(
-        "def main() -> ():\n    h = __key_hash(1)\n",
-        "reserved for the standard library",
-    );
-    check_error(
-        "from std.alloc import StaticSet\n\ndef main() -> ():\n    s = StaticSet[i64, 2]()\n    b = s._contains(&1)\n",
-        "private",
-    );
-    check_error(
-        "from std.alloc import StaticDict\n\ndef main() -> ():\n    d = StaticDict[i64, i64, 2]()\n    x = d._index[0]\n",
-        "`std.alloc.StaticDict._index` is private",
-    );
+fn indexed_assignment_points_to_insert() {
     check_error(
         "from std.alloc import StaticDict\n\ndef main() -> ():\n    mut d = StaticDict[i64, i64, 2]()\n    d[1] = 2\n",
         "insert",

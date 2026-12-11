@@ -1061,8 +1061,10 @@ fn list_transfers_are_packed_without_calls_or_enum_storage() {
         ),
     ] {
         let lane = &vector[..3];
-        // List references convert to the view parameters without a clamp,
-        // so both spellings compile to the same packed code.
+        // Emitted-code performance guard, not a behavior contract: list
+        // references convert to the view parameters without a clamp, so both
+        // spellings compile to the same packed code. Codegen changes may
+        // update it by design; see book/src/development/emitted-code.md.
         for (input_ty, output_ty) in [
             (format!("&list[{lane}]"), format!("&mut list[{lane}]")),
             (format!("&[{lane}]"), format!("&mut [{lane}]")),

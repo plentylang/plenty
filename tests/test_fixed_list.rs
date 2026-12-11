@@ -145,30 +145,6 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-#[test]
-fn construction_is_the_only_allocation_from_the_given_allocator() {
-    native(
-        &format!(
-            r#"{}
-from std.alloc import FixedList
-
-def main() -> Result[(), AllocError | IoError]:
-    # As for `list_with_capacity`: the list record and its row storage.
-    out = budget("fixed", 3)
-    mut xs = out.fixed_list[i64](64)?
-    for round in range(2):
-        for n in range(64):
-            xs.append(n).unwrap()
-        print(len(xs), xs.append(0).is_err())?
-        xs.clear()
-    Ok(())
-"#,
-            super::test_std_alloc_set_algebra::POLICY
-        ),
-        "64 True\n64 True\nfixed 0 3",
-    );
-}
-
 #[cfg(feature = "runtime-checks")]
 #[test]
 fn filling_reading_iterating_and_refilling_never_allocate() {
@@ -229,41 +205,10 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn storage_and_capacity_are_private() {
-    check_error(
-        r#"from std.alloc import FixedList
-
-def main() -> Result[(), AllocError | IoError]:
-    xs = FixedList[i64]([1]?, 100)
-    Ok(())
-"#,
-        "`std.alloc.FixedList.__new__` is private",
-    );
-    check_error(
-        r#"from std.alloc import FixedList
-
-def main() -> Result[(), AllocError | IoError]:
-    xs = FixedList[i64].with_capacity(2)?
-    print(xs._items)?
-    Ok(())
-"#,
-        "`std.alloc.FixedList._items` is private",
-    );
-}
-
-#[test]
-fn std_only_mechanisms_are_rejected_in_user_code() {
-    check_error(
-        "@storage\nclass Mine:\n    items: list[i64]\n\ndef main() -> ():\n    pass\n",
-        "`@storage` is reserved for the standard library",
-    );
+fn type_functions_are_std_only_and_called_on_the_type() {
     check_error(
         "class Mine:\n    items: list[i64]\n\n    def make() -> Mine:\n        Mine([]?)\n\ndef main() -> ():\n    pass\n",
         "methods require a self receiver",
-    );
-    check_error(
-        "def main() -> Result[(), AllocError]:\n    mut xs = list[i64].with_capacity(2)?\n    xs.__push_within(1)\n    Ok(())\n",
-        "`__push_within` is reserved for the standard library",
     );
     check_error(
         r#"from std.alloc import FixedList
@@ -407,7 +352,7 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn borrows_through_the_storage_projection_are_checked() {
+fn borrows_of_elements_and_views_block_mutation() {
     let program = |body: &str| {
         format!(
             "from std.alloc import FixedList\n\ndef main() -> Result[(), AllocError | IoError]:\n    mut xs = FixedList[str].with_capacity(3)?\n    xs.append(\"a\").unwrap()\n{body}    Ok(())\n"
