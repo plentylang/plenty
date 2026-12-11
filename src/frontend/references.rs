@@ -2411,6 +2411,13 @@ impl Lower<'_> {
         self.same(Some(actual), Some(key), &index.at)?;
         self.mark(&e.at, ops);
         ops.push(Op::Collection(CollectionOp::Get(ty)));
+        // The element is a view into the collection's storage, not a new
+        // owner: it reads each root through the base's loan, which tells
+        // the last-use pass to keep the collection owned while that loan
+        // is live.
+        for &loan in &loans {
+            ops.push(Op::Access(self.loans[loan].root, false, Some(loan)));
+        }
         let mut loans = loans;
         loans.extend(reads);
         Ok((value, loans))

@@ -1247,7 +1247,7 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 /// `==` and `!=` answer by contents for every operand shape of every
-/// family, the builtin `list` included: a name, an element at a literal,
+/// family and element type, the builtin `list` included: a name, an element at a literal,
 /// computed or negative index, a field, a temporary, a whole list of them
 /// and a class holding one. `one()` and `stale()` hold the same element,
 /// `stale()` over a row left by a removal; `two()` holds one more. Each
@@ -1255,40 +1255,67 @@ def main() -> Result[(), AllocError | IoError]:
 /// condition, and is the last use of the places it names.
 #[test]
 fn comparisons_of_every_operand_shape_answer_by_contents() {
-    // (type, empty value, add `V`, remove 2)
-    let families = [
-        ("list[i64]", "list[i64]()?", "xs.append(V)?", "xs.pop()"),
+    // (type, empty value, add `V`, remove the second value, the two values)
+    let mut families: Vec<(String, String, &str, &str, &str, &str)> = vec![
         (
-            "FixedList[i64]",
-            "FixedList[i64].with_capacity(2)?",
-            "xs.append(V).unwrap()",
-            "xs.pop()",
-        ),
-        (
-            "StaticList[i64, 2]",
-            "StaticList[i64, 2]()",
-            "xs.append(V).unwrap()",
-            "xs.pop()",
-        ),
-        (
-            "StaticBytes[2]",
-            "StaticBytes[2]()",
+            "StaticBytes[2]".into(),
+            "StaticBytes[2]()".into(),
             "xs.push(V).unwrap()",
             "xs.pop()",
+            "1",
+            "2",
         ),
         (
-            "StaticSet[i64, 2]",
-            "StaticSet[i64, 2]()",
+            "StaticSet[i64, 2]".into(),
+            "StaticSet[i64, 2]()".into(),
             "xs.add(V).unwrap()",
             "xs.discard(&2)",
+            "1",
+            "2",
         ),
         (
-            "StaticDict[i64, i64, 2]",
-            "StaticDict[i64, i64, 2]()",
+            "StaticDict[i64, i64, 2]".into(),
+            "StaticDict[i64, i64, 2]()".into(),
             "xs.insert(V, V).unwrap()",
             "xs.pop(&2)",
+            "1",
+            "2",
         ),
     ];
+    // Sequences of plain, heap-owning, nested static and float elements.
+    for (element, first, second) in [
+        ("i64", "1", "2"),
+        ("str", "\"a\".upper()?", "\"b\".upper()?"),
+        ("StaticList[i64, 2]", "inner(1)", "inner(2)"),
+        ("f64", "1.5", "2.5"),
+    ] {
+        families.extend([
+            (
+                format!("list[{element}]"),
+                format!("list[{element}]()?"),
+                "xs.append(V)?",
+                "xs.pop()",
+                first,
+                second,
+            ),
+            (
+                format!("FixedList[{element}]"),
+                format!("FixedList[{element}].with_capacity(2)?"),
+                "xs.append(V).unwrap()",
+                "xs.pop()",
+                first,
+                second,
+            ),
+            (
+                format!("StaticList[{element}, 2]"),
+                format!("StaticList[{element}, 2]()"),
+                "xs.append(V).unwrap()",
+                "xs.pop()",
+                first,
+                second,
+            ),
+        ]);
+    }
     let rows = "rows = [one()?]?\n    n = 0";
     let pair = |other: &str| format!("rows = [one()?]?\n    more = [{other}()?]?\n    n = 0");
     let held = "hs = [Holder(one()?)]?\n    h = Holder(stale()?)\n    n = 0";
@@ -1348,13 +1375,18 @@ fn comparisons_of_every_operand_shape_answer_by_contents() {
         (held.into(), "hs == [Holder(stale()?)]?", true),
         (held.into(), "hs != [Holder(two()?)]?", true),
     ];
-    for (ty, empty, add, remove) in families {
+    for (ty, empty, add, remove, first, second) in families {
         let add = |value: &str| add.replace('V', value);
         let mut source = format!(
             r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict, StaticBytes
 
 class Holder:
     xs: {ty}
+
+def inner(value: i64) -> StaticList[i64, 2]:
+    mut xs = StaticList[i64, 2]()
+    xs.append(value).unwrap()
+    xs
 
 def one() -> Result[{ty}, AllocError]:
     mut xs = {empty}
@@ -1374,8 +1406,8 @@ def stale() -> Result[{ty}, AllocError]:
     {remove}
     Ok(xs)
 "#,
-            one = add("1"),
-            two = add("2"),
+            one = add(first),
+            two = add(second),
         );
         let mut main = String::new();
         let mut expected = String::new();
@@ -1404,6 +1436,57 @@ def condition{i}() -> Result[bool, AllocError]:
             "\ndef main() -> Result[(), AllocError | IoError]:\n{main}    Ok(())\n"
         ));
         assert_eq!(support::run_stdout(&source), expected, "{ty}");
+    }
+}
+
+/// A NaN element equals nothing, itself included, in every sequence family
+/// as in `list`: by name, element, temporary, field, membership and inside
+/// a class or a list.
+#[test]
+fn nan_elements_compare_unequal_in_every_family() {
+    for (ty, empty, add) in [
+        ("list[f64]", "list[f64]()?", "xs.append(nan)?"),
+        (
+            "FixedList[f64]",
+            "FixedList[f64].with_capacity(2)?",
+            "xs.append(nan).unwrap()",
+        ),
+        (
+            "StaticList[f64, 2]",
+            "StaticList[f64, 2]()",
+            "xs.append(nan).unwrap()",
+        ),
+    ] {
+        let source = format!(
+            r#"from std.alloc import FixedList, StaticList
+from std.math import nan
+
+class Holder:
+    xs: {ty}
+
+def nans() -> Result[{ty}, AllocError]:
+    mut xs = {empty}
+    {add}
+    Ok(xs)
+
+def main() -> Result[(), AllocError | IoError]:
+    xs = nans()?
+    rows = [nans()?]?
+    n = 0
+    h = Holder(nans()?)
+    print(xs == xs, xs != xs, nans()? == nans()?, nans()? != xs, xs == nans()?)?
+    print(rows[n] == xs, rows[n] != nans()?, nans()? == rows[-1], rows == rows, rows[n] == rows[n])?
+    print(nan in xs, nan not in nans()?, h == h, h.xs == xs, Holder(nans()?) != h)?
+    if rows[n] == nans()?:
+        print("equal")?
+    Ok(())
+"#
+        );
+        assert_eq!(
+            support::run_stdout(&source),
+            "False True False True False\nFalse True False False False\nFalse True False False True\n",
+            "{ty}"
+        );
     }
 }
 
