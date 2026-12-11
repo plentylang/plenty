@@ -44,7 +44,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(zero, zero.capacity(), zero.is_full())?
     Ok(())
 "#,
-        "True True False True\nrejected 11\nTrue True 0 3 3\nTrue False True\nTrue False True {5, 7, 9}\nTrue False {5, 9}\nupdate rejected 2\nOption[i64].Some(9) {5} False\nset() {5} True 3\nset() 0 True",
+        "True True False True\nrejected 11\nTrue True 0 3 3\nTrue False False\nTrue False True {5, 7, 9}\nTrue False {5, 9}\nupdate rejected 2\nOption[i64].Some(9) {5} False\nset() {5} True 3\nset() 0 True",
     );
 }
 
@@ -92,7 +92,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(c.into_values()?)?
     Ok(())
 "#,
-        "True True\nrejected c 3\nTrue {\"a\": 10, \"b\": 2} 10 2 True\nOption[i64].Some(11) Option[i64].Nothing True False {\"a\": 11, \"b\": 7}\nFalse True\na 11\nb 7\na\nb\n11\n7\na\nb\nOption[i64].Some(11) Option[i64].Nothing {\"b\": 7} False {\"a\": 11, \"b\": 7}\n{} True 2\n[11, 7]",
+        "True True\nrejected c 3\nTrue {\"a\": 10, \"b\": 2} 10 2 True\nOption[i64].Some(11) Option[i64].Nothing True False {\"a\": 11, \"b\": 7}\nFalse False\na 11\nb 7\na\nb\n11\n7\na\nb\nOption[i64].Some(11) Option[i64].Nothing {\"b\": 7} False {\"a\": 11, \"b\": 7}\n{} True 2\n[11, 7]",
     );
 }
 
@@ -771,8 +771,9 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-/// `StaticBytes` reports a negative size as `FixedBytes` does, and shrinks
-/// by lowering its live count.
+/// `StaticBytes` never reports `AllocError`: a negative size is `Full(())`,
+/// where `FixedBytes` reports `CapacityOverflow`. Shrinking lowers the live
+/// count.
 #[test]
 fn static_bytes_sizes_match_fixed_bytes() {
     native(
@@ -782,12 +783,11 @@ def main() -> Result[(), AllocError | IoError]:
     mut b = StaticBytes[8]()
     b.extend(b"abcdef").unwrap()
     match b.resize(-1, 0):
-        case Err(AllocError.CapacityOverflow):
-            print("overflow")?
-        case Err(_):
-            print("other")?
+        case Err(CapacityError.Full(_)):
+            print("full")?
         case Ok(_):
             print("resized")?
+    print(b.reserve(-1).is_err())?
     b.truncate(4)
     print(b, len(b))?
     b.resize(2, 0).unwrap()
@@ -799,7 +799,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(b, len(b))?
     Ok(())
 "#,
-        "overflow\nb\"abcd\" 4\nb\"abxxx\"\nTrue\nb\"\\x01\" 1",
+        "full\nTrue\nb\"abcd\" 4\nb\"abxxx\"\nTrue\nb\"\\x01\" 1",
     );
     support::assert_file_traps(
         "from std.alloc import StaticBytes\n\ndef main() -> ():\n    mut b = StaticBytes[4]()\n    b.truncate(1)\n",

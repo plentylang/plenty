@@ -9,7 +9,8 @@ and [`FixedBytes`](../design/stdlib/alloc.md#fixed-capacity-byte-buffers)
 [growth protocols](../design/stdlib/alloc.md#growth-protocols) `ListLike`,
 `SetLike` and `DictLike` (step 5) and the
 [byte budget and startup pool](../design/stdlib/alloc.md#budgets-and-pools)
-(step 6) are delivered: the proposal is implemented.** This page is the design record for collections
+(step 6) are delivered: the proposal is implemented. Remaining work,
+including the [open questions](#open-questions), is in [B13](../backlog.md).** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -52,7 +53,8 @@ caller rejects, delays or sheds work. That needs:
    copies its storage, as moving an `array[T, N]` does.
 3. **Both families share operations, errors and protocols.** A full
    collection returns `CapacityError[T]` carrying the rejected
-   value,** never `AllocError`.
+   value, never `AllocError`. A static collection never returns `AllocError`
+   at all.
 4. **Fixed collection storage comes from any `std.alloc` allocator,** including a pool
    reserved at startup, so a program can avoid the system allocator entirely
    after initialization.
@@ -113,7 +115,7 @@ Every operation of the ordinary type keeps its meaning, with these changes:
 | Set `insert(value)` | `Result[bool, AllocError]` | `Result[bool, CapacityError[T]]` |
 | Dictionary `insert(key, value)` | `Result[(), AllocError]` | `Result[(), CapacityError[(K, V)]]`; replacing an existing key never fails |
 | `FixedBytes` `push`, `extend`, `resize` | `Result[(), AllocError]` | A capacity error, without allocation |
-| `reserve(additional)` | May allocate | Succeeds if the room already exists; otherwise a payload-free capacity error |
+| `reserve(additional)` | May allocate | Succeeds if the room already exists; otherwise a payload-free capacity error. A negative count is `CapacityOverflow` for a fixed collection, as for `list.reserve`, and `Full(())` for a static one |
 | `capacity()` | At least the requested room | Exactly the constructed capacity |
 | `remaining()`, `is_full()` | Not present | `capacity() - len()` and `len() == capacity()` |
 | `copy(x)` | Allocates a new collection | Allocates a new fixed collection of the same capacity |
@@ -128,7 +130,7 @@ List `extend(other)` keeps its all-or-nothing contract: it checks room for the
 whole source before moving anything, and on failure returns the source list in
 the error.
 
-`clear`, `pop`, `remove` and `truncate` never allocate or release storage.
+`clear`, `pop` and `FixedBytes.truncate` never allocate or release storage.
 
 ### Dictionaries and sets
 
@@ -408,7 +410,7 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    previously rejected at any view parameter, now convert too. A whole-list
    argument compiles to the same transfer code as
    before. About 100 other public std functions still take `&list[T]` where a
-   `&[T]` view would serve; retyping them is a later sweep.
+   `&[T]` view would serve; retyping them is a later sweep, recorded in B13.
 3. **`FixedList[T]` and `CapacityError[T]` (delivered)**, then `FixedSet`,
    `FixedDict` and `FixedBytes` (delivered). `FixedList` is a std class in Plenty
    wrapping a `list[T]` and its exact capacity; see the
@@ -496,8 +498,8 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    `list.append` in the same loop; the figures include the per-element
    `clear`. `capacity()` is `N`, which generic code reads as a constant
    through a value parameter. Limits: `reserve` returns
-   `CapacityError[()]` only, and a negative count is `Ok`, since nothing can
-   allocate; moving a store, or a row within one, repairs the address each
+   `CapacityError[()]` only, since nothing can allocate, and a negative count
+   is `Full(())` (it was `Ok` when step 4 landed; see step 5); moving a store, or a row within one, repairs the address each
    record row keeps for its inline payload, so a store of records is never
    moved as a flat record; `N` is
    bounded by the 65,536-byte inline limit including the header, so
@@ -541,8 +543,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    is `AllocError`, `CapacityError[()] | AllocError` or `CapacityError[()]`
    by family, and one associated `Error` would have to merge them. A generic
    caller appends and handles the per-element error, which returns the value.
-   No existing signature changed, so `StaticList.reserve(-1)` still returns
-   `Ok` while `FixedList.reserve(-1)` returns `CapacityOverflow`. `DictLike`
+   No signature changed for the protocols. A later review settled negative
+   counts: static `reserve` and `StaticBytes.resize` return `Full(())`, and
+   `StaticBytes.resize` no longer names `AllocError`, so static collections
+   never report it; `FixedList.reserve(-1)` still returns `CapacityOverflow`. `DictLike`
    requires `pop` rather than `get`: a bound check instantiates every required
    method, and `get` is rejected for a value type that moves, so a `get`
    requirement would exclude such dictionaries even from functions that never
@@ -561,7 +565,7 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    in-place update, since protocols cannot require reference-returning
    methods such as `get_or_insert`, so an update through `DictLike` is
    `pop` then `insert` and moves the key to the end of the order;
-   `collect_into` and byte output ranges remain open; adding to a set or
+   `collect_into` and byte output ranges are deferred to B13; adding to a set or
    dictionary in a generic function moves owned keys in, because copying a
    borrowed `str` allocates and that `AllocError` does not fit a
    `CapacityError` `Error` without a separate variant.
@@ -605,21 +609,37 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    coalescing, so a region carved into small blocks cannot serve a large
    request; alignment above 64 is refused; only the head of each free list
    is checked for alignment; `ByteBlock` moves make pool construction about
-   16 times slower than system allocation until issue #1083 is fixed.
+   12 to 16 times slower than system allocation until issue #1083 is fixed.
 
 ### Acceptance checks
 
 - After construction, filling, reading, iterating, clearing and refilling a
   fixed collection performs no allocation besides the elements' own, checked by
-  the allocation-accounting tests.
+  the allocation-accounting tests. *Met*: the `runtime-checks` tests
+  `filling_reading_iterating_and_refilling_never_allocate` in
+  `tests/test_fixed_list.rs` and `fill_remove_and_refill_never_allocate` in
+  `tests/test_fixed_set_dict_bytes.rs` fail any allocation.
 - A growth method on a full collection returns the original value unchanged,
   including an affine value with a destructor, whose destructor runs exactly
-  once.
+  once. *Met* for both families: the affine-element tests in
+  `tests/test_fixed_list.rs`, `tests/test_fixed_set_dict_bytes.rs`,
+  `tests/test_static_list.rs` and `tests/test_static_set_dict_bytes.rs`.
 - Moving a fixed collection costs the same as moving its ordinary counterpart.
+  *Unverified*: a fixed collection is a class holding the builtin collection
+  and its capacity, but no move was measured against a `list`.
 - A static collection performs no allocation at all, including construction,
-  drops exactly its live elements, and borrowing it copies nothing.
+  drops exactly its live elements, and borrowing it copies nothing. *Met* for
+  allocation and drops: the `runtime-checks` tests
+  `construction_filling_moving_and_dropping_never_allocate` in
+  `tests/test_static_list.rs` and `tests/test_static_set_dict_bytes.rs`, and
+  the affine-element tests. Borrowing passes the address of the inline store;
+  no test measures it.
 - A fixed dictionary or set with repeated insert/remove cycles at capacity never
-  allocates and keeps its lookup cost bounded.
+  allocates and keeps its lookup cost bounded. *Met* for allocation:
+  `fill_remove_and_refill_never_allocate` runs 200 fill and empty cycles with
+  allocation failing. Lookup cost is bounded by the design (backward-shift
+  removal, no tombstones; see the open questions) but was not measured across
+  cycles.
 - One generic function over `ListLike` compiles for `list[T]`,
   `FixedList[T]` and `StaticList[T, N]`, and its error type for an ordinary
   list contains no capacity error. *Met*, and likewise for `SetLike` and
@@ -629,6 +649,11 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
   tighter limit. *Met*; see step 6.
 - Generated `append` within capacity, for both families, matches
   `list.append` within capacity in instruction count, per the [emitted-code procedure](../development/emitted-code.md).
+  *Met* by whole-kernel counts, which are lower than `list.append`'s:
+  `FixedList` 210 against 502 instructions per append (step 3) and
+  `StaticList` 31 against 598 in a loop that also clears (step 4). The
+  difference was not attributed instruction by instruction against C as the
+  procedure describes.
 
 ## Open questions
 
@@ -639,10 +664,10 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
   the builtin `list`, `set` and `dict` by case alone. They live in `std.alloc`
   beside `CapacityError` and the collections that satisfy them. See the
   [std naming conventions](../design/stdlib/conventions.md#naming).
-- **`collect_into`.** Keep it list-only, make it generic, or remove it in favor
-  of `next()` loops and `Allocator.list`?
-- **Byte output ranges.** Should the `&mut Bytes, start, stop` convention move
-  to `&mut [u8]` views?
+- **`collect_into` (deferred to B13).** Keep it list-only, make it generic, or
+  remove it in favor of `next()` loops and `Allocator.list`?
+- **Byte output ranges (deferred to B13).** Should the `&mut Bytes, start, stop`
+  convention move to `&mut [u8]` views?
 - **Fixed dictionary layout (answered).** The fixed types reuse the builtin
   [table](../design/toolchain/02-architecture/collections.md#hash-storage):
   open addressing over a bucket array sized at construction for a load factor

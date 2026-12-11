@@ -176,6 +176,99 @@ methods; sort through a view instead, as
 protocol requirement `pop(self) -> Option[T]` does not match it; protocol
 conformance requires the same parameters.
 
+### Fixed-capacity sets and dictionaries
+
+`FixedSet[T]` and `FixedDict[K, V]` are a `set` and a `dict` with the
+[`FixedList`](#fixed-capacity-lists) contract: the capacity is chosen at
+construction, construction is the only allocation, and adding beyond the
+capacity returns the rejected input instead of growing.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedSet[T].with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]`, `FixedDict[K, V].with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]` | An empty table for at most `capacity` entries, from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call them on the class. |
+| `Allocator.fixed_set[T](self, capacity: i64)`, `Allocator.fixed_dict[K, V](self, capacity: i64)` | The same, with the table from this allocator, retained for release. |
+| Set `add(self: &mut, value: T) -> Result[(), CapacityError[T]]`, `insert(self: &mut, value: T) -> Result[bool, CapacityError[T]]` | As for `set`; `insert` reports whether `value` was new. Adding a present member needs no room and never fails. |
+| Dictionary `insert(self: &mut, key: K, value: V) -> Result[(), CapacityError[(K, V)]]` | Replacing an existing key never fails. A new key on a full dictionary returns `Full((key, value))`. |
+| Dictionary `get_or_insert(self: &mut, key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]` | As for `dict`; a missing key on a full dictionary returns `Full((key, default))`. |
+| `update(self: &mut, other)` | All or nothing: entries already present need no room. If the absent ones do not fit, returns `other` unchanged in `Full`. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | As for `FixedList`. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | As for `FixedList`. |
+| Set `discard(&value) -> bool`, `pop() -> Option[T]`; dictionary `pop(&key) -> Option[V]`, `get(&key) -> Option[V]`, `get_ref`, `get_mut`; `clear()` | As for `set` and `dict`. Removing an entry frees its slot in place. |
+| `keys()`, `values()`, `items()`, `keys_snapshot()`, `values_snapshot()`; set algebra such as `union`, `issubset` and `intersection_update` | As for the builtin collection, which receives the call. A `FixedSet` is also accepted as the other operand. Results such as `s.union(&t)?` are ordinary `set`s. |
+| `value in s`, `key in d`, `d[key]`, `s == t` | As for `set` and `dict`; equality ignores capacities. |
+| Dictionary `into_keys(self) -> Result[list[K], AllocError]`, `into_values(self) -> Result[list[V], AllocError]` | As for `dict`: consumes the dictionary and returns a system-backed list. |
+| `copy(s)?` | A new fixed collection of the same capacity from the system allocator, with copied entries. |
+
+`FixedSet[T]` satisfies [`SetLike[T]`](#growth-protocols) with
+`Error = CapacityError[T]`, and `FixedDict[K, V]` satisfies `DictLike[K, V]`
+with `Error = CapacityError[(K, V)]`.
+
+`for x in &s`, `for k in &d` and `for k, v in d.items()` iterate in insertion
+order, and `print` shows the entries as a `set` or `dict` does; so do
+`for k in r` and `for x in r` through a `&` or `&mut` reference binding `r`.
+Builtin methods that grow without a capacity check, such as
+`get_or_insert_with` and `symmetric_difference_update`, are not provided; use
+`insert`, `get_or_insert` and `update`. As for every dictionary, there is no
+`d[key] = value`.
+
+The table is sized for the capacity once. Removal backward-shifts the probe
+cluster and recycles the entry's row, so repeated insert and remove cycles at
+capacity never allocate and leave no tombstones. A set of a
+[small enum](../facilities/01-builtins/sets.md#small-enum-bitsets) uses the
+builtin bitset, but its capacity is still the constructed one.
+
+```plenty
+from std.alloc import FixedDict, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut sessions = FixedDict[str, i64].with_capacity(2)?
+    sessions.insert("ada", 1).unwrap()
+    sessions.insert("bob", 2).unwrap()
+    # Replacing an existing key needs no room.
+    sessions.insert("ada", 3).unwrap()
+    match sessions.insert("cy", 4):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full((name, id))):
+            print(f"busy: {name} {id}"?)?
+    sessions.pop(&"bob")
+    sessions.insert("cy", 4).unwrap()
+    print(sessions, sessions.is_full())?
+    Ok(())
+```
+```output
+busy: cy 4
+{"ada": 3, "cy": 4} True
+```
+
+### Fixed-capacity byte buffers
+
+`FixedBytes` is a [`Bytes`](bytes.md) buffer with the same contract. It is
+accepted wherever a `&[u8]` view is. These `Bytes` methods cannot grow and
+work as for `Bytes`: `get`, `set`, `pop`, `truncate`, `clear`, `fill`,
+`overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`,
+`find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`,
+`to_list`, `to_text`, `to_text_range`, `to_text_lossy`,
+`to_text_lossy_range`, `write_float`, `write_float_spec`, `read_file` and
+`read_stdin`. The last four write only within `len()`, so `resize` the buffer
+first. `push`, `extend`, `resize` and `reserve` are replaced by the checked
+methods below. `Bytes.copy()` is not provided; use `copy(b)?` for a
+`FixedBytes` or `b.slice(0, len(b))?` for a `Bytes`.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedBytes.with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]`, `Allocator.fixed_bytes(self, capacity: i64)` | An empty buffer holding at most `capacity` bytes, from the system allocator or this allocator. |
+| `push(self: &mut, value: u8) -> Result[(), CapacityError[u8]]` | Appends one byte, or returns it when full. |
+| `extend(self: &mut, source: &[u8]) -> Result[(), CapacityError[()]]` | All or nothing. `source` is borrowed, so the error carries nothing. |
+| `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()] \| AllocError]` | Shrinking always succeeds; a `count` beyond the capacity is `Full(())`, a negative one `CapacityOverflow`. |
+| `reserve`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(b)?`, `==` | As for `FixedList`. |
+
+`print(b)` shows `b"..."`, and `b[i]` reads a byte.
+
+`FixedBytes` and `StaticBytes` satisfy no [growth protocol](#growth-protocols):
+`Bytes` names its growth `push`, not `append`. Code that only reads or
+rewrites bytes takes a `&[u8]` or `&mut [u8]` view.
+
 ### Static lists
 
 `StaticList[T, const N: i64]` is a list of at most `N` elements whose storage
@@ -189,9 +282,13 @@ allocator.
 | --- | --- |
 | `StaticList[T, N]()` | An empty list. `N` must be a nonnegative constant; a negative `N`, or storage over the 65,536-byte inline limit, is a compile error that points to `FixedList`. |
 | `append`, `insert`, `extend`, `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`, `rfind`, `sort`, `clear`, `swap`, `reverse`, `in`, `==` | As for [`FixedList`](#fixed-capacity-lists), with the same signatures and `CapacityError[T]` and `CapacityError[list[T]]` errors. None allocates. `==` and `!=` need both sides to have the same type, capacity included, as for arrays: comparing `StaticList[i64, 3]` with `StaticList[i64, 4]` or a `FixedList` is a compile error. |
-| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit, otherwise `Full(())`. Unlike `FixedList.reserve`, its error type has no `AllocError`, and a negative `additional` returns `Ok`: there is nothing to allocate. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit, otherwise `Full(())`. A static collection never reports `AllocError`, so a negative `additional`, which `FixedList.reserve` reports as `CapacityOverflow`, is `Full(())` too. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | `capacity()` is `N`. A generic function reads `N` as a constant through a value parameter, as in `def room[T, const N: i64](xs: &StaticList[T, N]) -> i64: N`. |
 | `copy(xs)?` | Another `StaticList[T, N]` with copied elements. It allocates only for elements whose copies do; the `Result` reports their failure. A value containing static lists copies structurally. |
+
+Equality differs between the families: a `FixedList` compares equal to
+another `FixedList` with the same elements whatever their capacities, while a
+`StaticList` compares only with a `StaticList` of the same type, `N` included.
 
 Views, indexing, `for`, `rng.shuffle(&mut xs)` and printing work as for a
 `FixedList`. `StaticList[T, N]` satisfies [`ListLike[T]`](#growth-protocols)
@@ -244,9 +341,10 @@ index inline. Keys hash and compare as in the builtin `set` and `dict`.
 | `StaticSet[T, N]()`, `StaticDict[K, V, N]()`, `StaticBytes[N]()` | Empty. `N` must be a nonnegative constant. The 65,536-byte inline limit applies to the whole value, index included: a `StaticSet[i64, 4094]` fits and a `StaticSet[i64, 4095]` is a compile error that points to `FixedSet`. Over-large `StaticDict` and `StaticBytes` errors point to `FixedDict` and `FixedBytes`. |
 | Set `add`, `insert`, `update(set[T])`, `discard`, `pop`, `clear` | As for `FixedSet`, with the same `CapacityError` values. `pop()` removes the last row. |
 | Dictionary `insert`, `get_or_insert`, `get`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
-| `StaticBytes` `push`, `extend`, `resize` | As for `FixedBytes`: `resize` reports a `count` beyond `N` as `Full(())` and a negative one as `AllocError.CapacityOverflow`. Shrinking only lowers the length. |
+| `StaticBytes` `push`, `extend` | As for `FixedBytes`. |
+| `StaticBytes` `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()]]` | As for `FixedBytes`, except that a negative `count`, like one beyond `N`, is `Full(())`: a static collection never reports `AllocError`. Shrinking only lowers the length. |
 | `StaticBytes` `get`, `set`, `pop`, `truncate`, `clear`, `fill`, `overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`, `find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`, `to_list`, `to_text`, `to_text_range`, `to_text_lossy`, `to_text_lossy_range` | As for `FixedBytes`. A `StaticBytes` is accepted wherever a `&[u8]` view is, and `b[i]` reads a byte. |
-| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(x)?` | As for `StaticList`: `capacity()` is `N`, and a negative `additional` returns `Ok`. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(x)?` | As for `StaticList`: `capacity()` is `N`, and a negative `additional` is `Full(())`. |
 | `x in s`, `k in d`, `d[k]`, `==` | `d[k]` traps when the key is missing; use `get` to test. `==` ignores order but needs the same type, capacity included; it finds each entry through the other's index, so it takes linear time. As for every dictionary, there is no `d[k] = v` or `&mut d[k]`; use `get_mut`. |
 
 `for x in &s`, `for k in &d`, `for v in d.values()`, `for k in d.keys()` and
@@ -1085,99 +1183,6 @@ def main() -> Result[(), AllocError | IoError | SpawnError[()]]:
 ```output
 1
 ```
-
-### Fixed-capacity sets and dictionaries
-
-`FixedSet[T]` and `FixedDict[K, V]` are a `set` and a `dict` with the
-[`FixedList`](#fixed-capacity-lists) contract: the capacity is chosen at
-construction, construction is the only allocation, and adding beyond the
-capacity returns the rejected input instead of growing.
-
-| Signature | Ownership, allocation and errors |
-| --- | --- |
-| `FixedSet[T].with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]`, `FixedDict[K, V].with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]` | An empty table for at most `capacity` entries, from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call them on the class. |
-| `Allocator.fixed_set[T](self, capacity: i64)`, `Allocator.fixed_dict[K, V](self, capacity: i64)` | The same, with the table from this allocator, retained for release. |
-| Set `add(self: &mut, value: T) -> Result[(), CapacityError[T]]`, `insert(self: &mut, value: T) -> Result[bool, CapacityError[T]]` | As for `set`; `insert` reports whether `value` was new. Adding a present member needs no room and never fails. |
-| Dictionary `insert(self: &mut, key: K, value: V) -> Result[(), CapacityError[(K, V)]]` | Replacing an existing key never fails. A new key on a full dictionary returns `Full((key, value))`. |
-| Dictionary `get_or_insert(self: &mut, key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]` | As for `dict`; a missing key on a full dictionary returns `Full((key, default))`. |
-| `update(self: &mut, other)` | All or nothing: entries already present need no room. If the absent ones do not fit, returns `other` unchanged in `Full`. |
-| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | As for `FixedList`. |
-| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | As for `FixedList`. |
-| Set `discard(&value) -> bool`, `pop() -> Option[T]`; dictionary `pop(&key) -> Option[V]`, `get(&key) -> Option[V]`, `get_ref`, `get_mut`; `clear()` | As for `set` and `dict`. Removing an entry frees its slot in place. |
-| `keys()`, `values()`, `items()`, `keys_snapshot()`, `values_snapshot()`; set algebra such as `union`, `issubset` and `intersection_update` | As for the builtin collection, which receives the call. A `FixedSet` is also accepted as the other operand. Results such as `s.union(&t)?` are ordinary `set`s. |
-| `value in s`, `key in d`, `d[key]`, `s == t` | As for `set` and `dict`; equality ignores capacities. |
-| Dictionary `into_keys(self) -> Result[list[K], AllocError]`, `into_values(self) -> Result[list[V], AllocError]` | As for `dict`: consumes the dictionary and returns a system-backed list. |
-| `copy(s)?` | A new fixed collection of the same capacity from the system allocator, with copied entries. |
-
-`FixedSet[T]` satisfies [`SetLike[T]`](#growth-protocols) with
-`Error = CapacityError[T]`, and `FixedDict[K, V]` satisfies `DictLike[K, V]`
-with `Error = CapacityError[(K, V)]`.
-
-`for x in &s`, `for k in &d` and `for k, v in d.items()` iterate in insertion
-order, and `print` shows the entries as a `set` or `dict` does; so do
-`for k in r` and `for x in r` through a `&` or `&mut` reference binding `r`.
-Builtin methods that grow without a capacity check, such as
-`get_or_insert_with` and `symmetric_difference_update`, are not provided; use
-`insert`, `get_or_insert` and `update`. As for every dictionary, there is no
-`d[key] = value`.
-
-The table is sized for the capacity once. Removal backward-shifts the probe
-cluster and recycles the entry's row, so repeated insert and remove cycles at
-capacity never allocate and leave no tombstones. A set of a
-[small enum](../facilities/01-builtins/sets.md#small-enum-bitsets) uses the
-builtin bitset, but its capacity is still the constructed one.
-
-```plenty
-from std.alloc import FixedDict, CapacityError
-
-def main() -> Result[(), AllocError | IoError]:
-    mut sessions = FixedDict[str, i64].with_capacity(2)?
-    sessions.insert("ada", 1).unwrap()
-    sessions.insert("bob", 2).unwrap()
-    # Replacing an existing key needs no room.
-    sessions.insert("ada", 3).unwrap()
-    match sessions.insert("cy", 4):
-        case Ok(_):
-            pass
-        case Err(CapacityError.Full((name, id))):
-            print(f"busy: {name} {id}"?)?
-    sessions.pop(&"bob")
-    sessions.insert("cy", 4).unwrap()
-    print(sessions, sessions.is_full())?
-    Ok(())
-```
-```output
-busy: cy 4
-{"ada": 3, "cy": 4} True
-```
-
-### Fixed-capacity byte buffers
-
-`FixedBytes` is a [`Bytes`](bytes.md) buffer with the same contract. It is
-accepted wherever a `&[u8]` view is. These `Bytes` methods cannot grow and
-work as for `Bytes`: `get`, `set`, `pop`, `truncate`, `clear`, `fill`,
-`overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`,
-`find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`,
-`to_list`, `to_text`, `to_text_range`, `to_text_lossy`,
-`to_text_lossy_range`, `write_float`, `write_float_spec`, `read_file` and
-`read_stdin`. The last four write only within `len()`, so `resize` the buffer
-first. `push`, `extend`, `resize` and `reserve` are replaced by the checked
-methods below. `Bytes.copy()` is not provided; use `copy(b)?` for a
-`FixedBytes` or `b.slice(0, len(b))?` for a `Bytes`.
-
-| Signature | Ownership, allocation and errors |
-| --- | --- |
-| `FixedBytes.with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]`, `Allocator.fixed_bytes(self, capacity: i64)` | An empty buffer holding at most `capacity` bytes, from the system allocator or this allocator. |
-| `push(self: &mut, value: u8) -> Result[(), CapacityError[u8]]` | Appends one byte, or returns it when full. |
-| `extend(self: &mut, source: &[u8]) -> Result[(), CapacityError[()]]` | All or nothing. `source` is borrowed, so the error carries nothing. |
-| `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()] \| AllocError]` | Shrinking always succeeds; a `count` beyond the capacity is `Full(())`, a negative one `CapacityOverflow`. |
-| `reserve`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(b)?`, `==` | As for `FixedList`. |
-
-`print(b)` shows `b"..."`, and `b[i]` reads a byte.
-
-`FixedBytes` and `StaticBytes` satisfy no [growth protocol](#growth-protocols):
-`Bytes` names its growth `push`, not `append`. Code that only reads or
-rewrites bytes takes a `&[u8]` or `&mut [u8]` view.
 
 ## Current boundaries
 

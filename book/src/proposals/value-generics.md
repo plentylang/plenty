@@ -64,7 +64,7 @@ without a runtime field.
 | Code | Today | With value parameters |
 | --- | --- | --- |
 | `std.simd` lane types | Hand-written payload fields per shape; native lowering matches six names (`src/codegen/portable_simd.rs`) | An internal `Lanes[T, const N: i64]` over `array[T, N]` could share bodies, with the public names kept as aliases. Lowering would match instance identities. The [SIMD API](std-simd/api.md) keeps a closed public set; that decision stands. |
-| Bounded containers (B13) | Not expressible without allocation | `BoundedList[T, const N: i64]` over inline storage reports capacity exhaustion without allocating |
+| Bounded containers (B13) | Not expressible without allocation | `BoundedList[T, const N: i64]` over inline storage reports capacity exhaustion without allocating; delivered as [`StaticList[T, N]`](../design/stdlib/alloc.md#static-lists) |
 | `std.archive` 512-byte tar blocks (`block_size`) | Heap `Bytes` | `array[u8, block_size]` once reads can target a borrowed byte view (B11/B39) |
 | `std.random` `state() -> (u64, u64, u64, u64)` | Tuple | No real gain: tuples cover small fixed groups in non-generic code |
 | `std.sketch` `HyperLogLog` precision | Runtime field, validated, checked on merge, read from serialized data | Worse: `from_bytes` reads the precision from data, so it must stay a runtime value |
@@ -436,7 +436,8 @@ main.plenty:18:9: `sum_all` expects `array[T, N]` for `xs`, found `list[i64]`
    literals with an expected type or at array-typed generic parameters, checked
    indexing, borrowed iteration, equality, printing, drop of affine elements.
    Reference page, tutorial lesson in the generics chapter, cheat sheet entry.
-4. **Library use.** `BoundedList[T, N]` under B13. Measure an internal
+4. **Library use.** `BoundedList[T, N]` under B13, delivered as
+   [`StaticList[T, N]`](fixed-capacity.md#the-static-collections). Measure an internal
    `std.simd` rewrite against the current code: native lowering must still
    recognize the shapes, and object code must not regress.
 5. **Deferred: derived sizes.** Only if stage 4 code shows a need: expressions

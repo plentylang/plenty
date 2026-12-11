@@ -83,5 +83,8 @@ all fit, returns `other` unchanged. `reserve(n)` checks for room and never
 allocates. `copy(queue)?` makes a new `FixedList` with the same capacity.
 
 The [`std.alloc` reference](../../design/stdlib/alloc.md#fixed-capacity-lists)
-lists every operation, shows one generic function that grows both a `list` and
-a `FixedList`, and gives the current limits.
+lists every operation and gives the current
+[limits](../../design/stdlib/alloc.md#current-boundaries). Its
+[growth protocols](../../design/stdlib/alloc.md#growth-protocols) section
+shows one generic function that grows both a `list` and a `FixedList`, which
+the [growth protocols lesson](../09-generics/growth-protocols.md) teaches.

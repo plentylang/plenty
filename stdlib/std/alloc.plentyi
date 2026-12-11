@@ -277,10 +277,10 @@ pub class StaticList[T, const N: i64]:
                     break
         Ok(())
 
-    # Unlike `FixedList.reserve`, nothing here allocates, so a negative count
-    # is simply room that is always available.
+    # Static types never report `AllocError`, so a negative count, which
+    # `FixedList.reserve` reports as `CapacityOverflow`, is `Full(())` here.
     pub def reserve(self: &mut StaticList[T, N], additional: i64) -> Result[(), CapacityError[()]]:
-        if additional > self.remaining():
+        if additional < 0 or additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 
@@ -1359,9 +1359,9 @@ pub class StaticSet[T: KeyType, const N: i64]:
                     break
         Ok(())
 
-    # Nothing here allocates, so a negative count is room always available.
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
     pub def reserve(self: &mut StaticSet[T, N], additional: i64) -> Result[(), CapacityError[()]]:
-        if additional > self.remaining():
+        if additional < 0 or additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 
@@ -1537,9 +1537,9 @@ pub class StaticDict[K: KeyType, V, const N: i64]:
             case Nothing:
                 __trap("StaticDict.get_or_insert: a found row is outside the store")
 
-    # Nothing here allocates, so a negative count is room always available.
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
     pub def reserve(self: &mut StaticDict[K, V, N], additional: i64) -> Result[(), CapacityError[()]]:
-        if additional > self.remaining():
+        if additional < 0 or additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 
@@ -1720,12 +1720,11 @@ pub class StaticBytes[const N: i64]:
             self._bytes.__push(*byte)
         Ok(())
 
-    # Shrinking always succeeds; growing past the capacity is `Full`. A
-    # negative count is `CapacityOverflow`, as for `FixedBytes.resize`.
-    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()] | AllocError]:
-        if count < 0:
-            return Err(AllocError.CapacityOverflow)
-        if count > N:
+    # Shrinking always succeeds; growing past the capacity is `Full`. Static
+    # types never report `AllocError`, so a negative count is `Full(())` too,
+    # where `FixedBytes.resize` reports `CapacityOverflow`.
+    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()]]:
+        if count < 0 or count > N:
             return Err(CapacityError[()].Full(()))
         if count < len(&self._bytes[:]):
             self._bytes.__truncate(count)
@@ -1733,9 +1732,9 @@ pub class StaticBytes[const N: i64]:
             self._bytes.__push(fill)
         Ok(())
 
-    # Nothing here allocates, so a negative count is room always available.
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
     pub def reserve(self: &mut StaticBytes[N], additional: i64) -> Result[(), CapacityError[()]]:
-        if additional > self.remaining():
+        if additional < 0 or additional > self.remaining():
             return Err(CapacityError[()].Full(()))
         Ok(())
 

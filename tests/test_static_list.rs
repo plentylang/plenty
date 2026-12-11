@@ -40,7 +40,7 @@ def main() -> Result[(), AllocError | IoError]:
     print(words)?
     Ok(())
 "#,
-        "rejected [5, 6]\nTrue False True\n[0, 1] [0, 1, 9] 3 0 True 3\nTrue Option[i64].Some(9) Option[i64].Some(0) Option[i64].Some(1) Option[i64].Nothing\n[] 3 True\nTrue 0 []\n[\"b\", \"a\"]\n[\"a\", \"b\"]",
+        "rejected [5, 6]\nTrue False False\n[0, 1] [0, 1, 9] 3 0 True 3\nTrue Option[i64].Some(9) Option[i64].Some(0) Option[i64].Some(1) Option[i64].Nothing\n[] 3 True\nTrue 0 []\n[\"b\", \"a\"]\n[\"a\", \"b\"]",
     );
 }
 

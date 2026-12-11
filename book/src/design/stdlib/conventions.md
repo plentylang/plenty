@@ -282,8 +282,12 @@ the system root imposes no finite budget. Allocation errors still propagate; see
   specific variant (`TooLarge`).
 
 A cap that defines the object, rather than bounding an input, is a required
-parameter with no default: `channel[T](capacity)`, `fixed_list(capacity)`,
+parameter with no default: `channel[T](capacity)`,
 `budget(parent, max_bytes)` and `pool(parent, max_bytes, max_blocks)`.
+A collection's capacity is an allocation size instead, under
+[integer types](#integer-types): `FixedList[T].with_capacity(capacity)` and
+`Allocator.fixed_list(capacity)` take a required `i64`, as `list.with_capacity`
+does, and report a negative capacity as `CapacityOverflow`.
 
 `std.json`, `std.toml`, `std.markdown`, `std.template`, `std.regex` and
 `std.xml` name the parameter `bounds: &Limits`; `std.http` and `std.image` use
@@ -382,6 +386,7 @@ modern formatting hook is selected. See
 | Containers | `in` does not dispatch to std container methods | B49; issue #623 records the length/diagnostic fix |
 | Bytes | `list[u8]` OS strings | B39 |
 | Streams | `TcpStream.close` returns `StreamError` | Issue #533 (intentional) |
+| Allocation failure | `std.alloc` `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` `reserve`, and `FixedBytes.resize`, return the union `CapacityError[()] \| AllocError`: a full collection is `Full(())` and a negative count `CapacityOverflow` | Adopted policy, not a defect: fixed collections allocate their storage once, and `reserve` mirrors `list.reserve`. Static collections never return `AllocError`; see [static sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers) |
 | Returning moved inputs | `std.alloc` `Allocator.list` drops its generator on failure instead of returning it | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |
 | Limits | `bounds:` spelling; `std.actor.net.Limits` shape | Not yet tracked |
 | Limits | `std.alloc` `Allocator.list` is an unbounded collector without a cap | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |

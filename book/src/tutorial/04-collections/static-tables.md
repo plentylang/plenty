@@ -38,7 +38,10 @@ bob 3
 3 Option[i64].Nothing
 ```
 
-Adding `80` a second time succeeds without using room, as for a `FixedSet`.
+`for name, count in retries.items()` unpacks each entry into two names;
+[dictionary key/value loops](../05-iteration/02-unpack-items.md) explain this
+form. Adding `80` a second time succeeds without using room, as for a
+`FixedSet`.
 Entries come out in the order they were added until one is removed: removal
 moves the last entry into the gap. The capacity is part of the type, so two
 static sets compare with `==` only when their capacities match; the order of
