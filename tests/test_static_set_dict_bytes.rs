@@ -194,6 +194,52 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
+/// A one-field class has its field's layout, so a static set or dictionary
+/// wrapped in one, or in two levels, still compares as a keyed table: order
+/// is ignored and dictionary values count.
+#[test]
+fn wrapped_static_tables_compare_as_keyed() {
+    native(
+        r#"from std.alloc import StaticSet, StaticDict
+
+class WS:
+    s: StaticSet[i64, 3]
+
+class WD:
+    d: StaticDict[str, i64, 4]
+
+class WWD:
+    w: WD
+
+class WWS:
+    w: WS
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s = StaticSet[i64, 3]()
+    mut t = StaticSet[i64, 3]()
+    s.add(1).unwrap()
+    s.add(2).unwrap()
+    t.add(2).unwrap()
+    t.add(1).unwrap()
+    print(WS(copy(s)?) == WS(copy(t)?), WWS(WS(copy(s)?)) == WWS(WS(copy(t)?)))?
+    t.add(3).unwrap()
+    print(WS(copy(s)?) == WS(copy(t)?))?
+    mut a = StaticDict[str, i64, 4]()
+    mut b = StaticDict[str, i64, 4]()
+    a.insert("k", 1).unwrap()
+    a.insert("j", 2).unwrap()
+    b.insert("j", 2).unwrap()
+    b.insert("k", 1).unwrap()
+    print(WD(copy(a)?) == WD(copy(b)?), WWD(WD(copy(a)?)) == WWD(WD(copy(b)?)))?
+    b.insert("k", 9).unwrap()
+    print(WD(copy(a)?) == WD(copy(b)?), WWD(WD(copy(a)?)) == WWD(WD(copy(b)?)))?
+    print(WWD(WD(a)), WS(s))?
+    Ok(())
+"#,
+        "True True\nFalse\nTrue True\nFalse False\nWWD(w=WD(d={\"k\": 1, \"j\": 2})) WS(s={1, 2})",
+    );
+}
+
 /// Hashing and equality match the builtin collections for enum, record,
 /// bool and tuple keys.
 #[test]

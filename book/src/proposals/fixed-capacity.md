@@ -53,8 +53,9 @@ caller rejects, delays or sheds work. That needs:
    copies its storage, as moving an `array[T, N]` does.
 3. **Both families share operations, errors and protocols.** A full
    collection returns `CapacityError[T]` carrying the rejected
-   value, never `AllocError`. A static collection never returns `AllocError`
-   at all.
+   value, never `AllocError`. Capacity operations on a static collection
+   never return `AllocError` at all; `copy()` and operations that build a
+   heap collection, such as `StaticDict.into_keys`, still can.
 4. **Fixed collection storage comes from any `std.alloc` allocator,** including a pool
    reserved at startup, so a program can avoid the system allocator entirely
    after initialization.

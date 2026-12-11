@@ -2215,21 +2215,19 @@ unsafe extern "C" fn get_or_insert_bytes_probed(
     byte_storage::Words::new(result)
 }
 
-/// Whether `ty` has a `@storage` class's layout: the class itself, or a
-/// one-field wrapper whose descriptor carries its field's layout.
-fn storage_layout(ty: &Type) -> bool {
+/// The `@storage` class whose layout `ty` has: the class itself, or the
+/// innermost class of a chain of one-field wrappers whose descriptors carry
+/// their field's layout.
+fn storage_layout(ty: &Type) -> Option<&Type> {
     let mut ty = ty;
     // Wrapper chains are as deep as the frontend's nesting limit of 64.
     for _ in 0..64 {
         if ty.transparent {
-            return true;
+            return Some(ty);
         }
-        match ty.wrapper {
-            Some(wrapper) => ty = wrapper.fields[0],
-            None => return false,
-        }
+        ty = ty.wrapper?.fields[0];
     }
-    false
+    None
 }
 
 /// Structural equality. Every value has one owner, so traversal is bounded by
@@ -2255,11 +2253,19 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                     }
                     // A `@storage` value is its elements: a FixedList's
                     // capacity is not part of its equality, as with `==`.
-                    (Some(left), Some(right)) if storage_layout(ty) => left
-                        .slots()
-                        .zip(right.slots())
-                        .take(1)
-                        .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty)),
+                    // A wrapper has the inner class's layout, so a static
+                    // set or dictionary inside one still compares as keyed.
+                    (Some(left), Some(right)) if storage_layout(ty).is_some() => {
+                        let keyed = storage_layout(ty).map_or(0, |inner| inner.keyed);
+                        if keyed != 0 {
+                            keyed_equal(left, right, keyed)
+                        } else {
+                            left.slots()
+                                .zip(right.slots())
+                                .take(1)
+                                .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty))
+                        }
+                    }
                     // Stores of one type can hold different live counts.
                     (Some(left), Some(right)) => {
                         left.len() == right.len()
