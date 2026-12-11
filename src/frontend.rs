@@ -2411,6 +2411,18 @@ impl Lower<'_> {
         }
         // List-backed `@storage` values compare their elements, as lists do;
         // the capacity is not part of the value.
+        let held_left;
+        let held_right;
+        let (left, right) = if matches!(op.as_str(), "==" | "!=") {
+            held_left = self.held_slot_operand(left, ops)?;
+            held_right = self.held_slot_operand(right, ops)?;
+            (
+                held_left.as_ref().unwrap_or(&**left),
+                held_right.as_ref().unwrap_or(&**right),
+            )
+        } else {
+            (&**left, &**right)
+        };
         if matches!(op.as_str(), "==" | "!=")
             && let (Some(l), Some(r)) = (self.storage_operand(left), self.storage_operand(right))
         {

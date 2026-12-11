@@ -3535,6 +3535,17 @@ unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_bu
 /// usually share their order, which is checked first; otherwise each left
 /// key is found through the right collection's bucket index, the last field.
 unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
+    if keyed == KEYED_BYTES {
+        // A `StaticBytes` wraps its byte store alone, so its record, and
+        // that of any one-field wrapper around it, is the store's live rows.
+        // SAFETY: both records are live stores of the same descriptor.
+        return left.len() == right.len()
+            && unsafe {
+                left.slots()
+                    .zip(right.slots())
+                    .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
+            };
+    }
     let (Some(a), Some(b)) = (store_rows(left, 0), store_rows(right, 0)) else {
         return false;
     };
@@ -3560,8 +3571,8 @@ unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
                     .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
             })
     };
-    if same_order || keyed == KEYED_BYTES {
-        return same_order;
+    if same_order {
+        return true;
     }
     let Some(index) = store_rows(right, if keyed == KEYED_DICT { 2 } else { 1 }) else {
         return false;

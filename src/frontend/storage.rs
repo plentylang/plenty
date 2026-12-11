@@ -345,6 +345,49 @@ impl Lower<'_> {
         self.storage_field(e)
     }
 
+    /// A slot-backed `==` operand that is a temporary, such as `make()`,
+    /// held in a full-expression local, since its storage is compared through
+    /// a view and a view needs a named owner. `None` leaves `e` as written.
+    pub(super) fn held_slot_operand(
+        &mut self,
+        e: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
+        let (inner, op) = match &ungroup(e).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => (&**inner, Some(op)),
+            _ => (e, None),
+        };
+        if self.place_type(inner).is_some() || self.slot_place(inner).is_none() {
+            return Ok(None);
+        }
+        let ty = self
+            .expr(inner, ops)?
+            .ok_or_else(|| inner.at.error("expected a value, got ()"))?;
+        let slot = self.slot(ty.clone(), &inner.at)?;
+        ops.push(Op::StoreLocal(slot));
+        self.expression_temps.push(slot);
+        let name = format!("$held{slot}");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+            },
+        );
+        let held = Expr {
+            at: inner.at.clone(),
+            kind: Expression::Name(name),
+        };
+        Ok(Some(match op {
+            Some(op) => Expr {
+                at: e.at.clone(),
+                kind: Expression::Unary(op.clone(), Box::new(held)),
+            },
+            None => held,
+        }))
+    }
+
     /// The type of a slot-backed operand `e`, `&base` or `&mut base`, with
     /// its place.
     fn slot_place<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, Ty)> {
