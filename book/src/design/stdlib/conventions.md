@@ -387,6 +387,7 @@ modern formatting hook is selected. See
 | Bytes | `list[u8]` OS strings | B39 |
 | Streams | `TcpStream.close` returns `StreamError` | Issue #533 (intentional) |
 | Allocation failure | `std.alloc` `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` `reserve`, and `FixedBytes.resize`, return the union `CapacityError[()] \| AllocError`: a full collection is `Full(())` and a negative count `CapacityOverflow` | Adopted policy, not a defect: fixed collections allocate their storage once, and `reserve` mirrors `list.reserve`. Capacity operations on static collections never return `AllocError`; see [static sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers) |
+| Invalid arguments | `std.alloc` `FixedList.insert` and `StaticList.insert` return an out-of-range index as `IndexError.OutOfRange(value)`, in the union `CapacityError[T] \| IndexError[T]`, instead of trapping | Adopted policy: both errors give the value back, and `append` and `ListLike.Error` keep `CapacityError[T]`. Issue #1084 tracks the same change for `list.insert` |
 | Returning moved inputs | `std.alloc` `Allocator.list` drops its generator on failure instead of returning it | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |
 | Limits | `bounds:` spelling; `std.actor.net.Limits` shape | Not yet tracked |
 | Limits | `std.alloc` `Allocator.list` is an unbounded collector without a cap | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |

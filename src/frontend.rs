@@ -2413,9 +2413,13 @@ impl Lower<'_> {
         // the capacity is not part of the value.
         let held_left;
         let held_right;
+        let mut guard = None;
         let (left, right) = if matches!(op.as_str(), "==" | "!=") {
-            held_left = self.held_slot_operand(left, ops)?;
-            held_right = self.held_slot_operand(right, ops)?;
+            held_left = self.held_static_operand(left, false, ops)?;
+            if held_left.is_none() && self.static_temporary(right, false) {
+                guard = self.guard_operand(left, false, ops)?.1;
+            }
+            held_right = self.held_static_operand(right, false, ops)?;
             (
                 held_left.as_ref().unwrap_or(&**left),
                 held_right.as_ref().unwrap_or(&**right),
@@ -2431,7 +2435,9 @@ impl Lower<'_> {
                 at: e.at.clone(),
                 kind: Expression::Binary(op.clone(), Box::new(l), Box::new(r)),
             };
-            return self.binary_expression(&projected, ops);
+            let result = self.binary_expression(&projected, ops)?;
+            Self::end_operand_guard(guard, ops);
+            return Ok(result);
         }
         if op == "*"
             && let Some(display) = [left, right].into_iter().find_map(|e| list_display(e))
@@ -2804,6 +2810,21 @@ impl Lower<'_> {
             unreachable!("membership_expression lowers its own expression kind")
         };
         if let Some(result) = self.byte_membership(op, left, right, ops)? {
+            return Ok(result);
+        }
+        if self.static_temporary(right, true) {
+            let (held_left, guard) = self.guard_operand(left, true, ops)?;
+            let held_right = self.held_static_operand(right, true, ops)?;
+            let held = Expr {
+                at: e.at.clone(),
+                kind: Expression::Binary(
+                    op.clone(),
+                    Box::new(held_left.unwrap_or_else(|| (**left).clone())),
+                    Box::new(held_right.expect("a static temporary is held")),
+                ),
+            };
+            let result = self.membership_expression(&held, ops)?;
+            Self::end_operand_guard(guard, ops);
             return Ok(result);
         }
         if let Some(call) = self.static_membership(op, left, right, &e.at) {

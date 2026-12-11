@@ -4149,6 +4149,15 @@ impl Lower<'_> {
                 "clist rows are not contiguous objects; use items[i].field or items.copy_row(i)",
             ));
         }
+        if let Expression::Index(base, index) = &ungroup(e).kind
+            && let Some(held) = self.held_static_operand(base, true, ops)?
+        {
+            let element = Expr {
+                at: e.at.clone(),
+                kind: Expression::Index(Box::new(held), index.clone()),
+            };
+            return self.index(&element, ops);
+        }
         if let Some(element) = self.storage_element(e) {
             return self.index(&element, ops);
         }

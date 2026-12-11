@@ -345,25 +345,56 @@ impl Lower<'_> {
         self.storage_field(e)
     }
 
-    /// A slot-backed `==` operand that is a temporary, such as `make()`,
-    /// held in a full-expression local, since its storage is compared through
-    /// a view and a view needs a named owner. `None` leaves `e` as written.
-    pub(super) fn held_slot_operand(
+    /// A static collection operand that is a temporary, such as `make()`,
+    /// held in a full-expression local: its storage is read through a view or
+    /// a private method, which needs a named owner. `keyed` includes static
+    /// sets and dictionaries; slot-backed values are always included. `None`
+    /// leaves `e` as written.
+    pub(super) fn held_static_operand(
         &mut self,
         e: &Expr,
+        keyed: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Option<Expr>> {
         let (inner, op) = match &ungroup(e).kind {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => (&**inner, Some(op)),
             _ => (e, None),
         };
-        if self.place_type(inner).is_some() || self.slot_place(inner).is_none() {
+        if !self.static_temporary(inner, keyed) {
             return Ok(None);
         }
+        let held = self.hold_value(inner, ops)?;
+        Ok(Some(match op {
+            Some(op) => Expr {
+                at: e.at.clone(),
+                kind: Expression::Unary(op.clone(), Box::new(held)),
+            },
+            None => held,
+        }))
+    }
+
+    /// Whether `e`, `&e` or `&mut e` is a static collection that is not a
+    /// place, so [`Self::held_static_operand`] holds it.
+    pub(super) fn static_temporary(&self, e: &Expr, keyed: bool) -> bool {
+        let inner = match &ungroup(e).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,
+            _ => e,
+        };
+        if self.place_type(inner).is_some() {
+            return false;
+        }
+        self.expression_type_hint(inner)
+            .map(|ty| classes::unbox(ty).referent_or_self())
+            .is_some_and(|ty| slot_storage(&ty) || (keyed && static_keyed(&ty).is_some()))
+    }
+
+    /// Evaluates `e` into a full-expression local, dropped at the end of the
+    /// statement, and names it.
+    fn hold_value(&mut self, e: &Expr, ops: &mut Vec<Op>) -> Result<Expr> {
         let ty = self
-            .expr(inner, ops)?
-            .ok_or_else(|| inner.at.error("expected a value, got ()"))?;
-        let slot = self.slot(ty.clone(), &inner.at)?;
+            .expr(e, ops)?
+            .ok_or_else(|| e.at.error("expected a value, got ()"))?;
+        let slot = self.slot(ty.clone(), &e.at)?;
         ops.push(Op::StoreLocal(slot));
         self.expression_temps.push(slot);
         let name = format!("$held{slot}");
@@ -375,17 +406,54 @@ impl Lower<'_> {
                 mutable: false,
             },
         );
-        let held = Expr {
-            at: inner.at.clone(),
+        Ok(Expr {
+            at: e.at.clone(),
             kind: Expression::Name(name),
+        })
+    }
+
+    /// Prepares the operand evaluated before a held static temporary, so
+    /// that holding it first does not reorder evaluation or hide a conflict.
+    /// A place, `p`, `&p` or `&mut p`, takes a shared loan that
+    /// [`Self::end_operand_guard`] keeps live past the operation, as
+    /// evaluating it as written would: `a == bump(&mut a)` then conflicts as
+    /// for `list`. With `copy`, a place of a copyable type is read now
+    /// instead, as `n in f(&mut n)` reads `n` before the call. Another
+    /// expression with effects is held as a value. Literals stay as written
+    /// so they still take the expected type.
+    pub(super) fn guard_operand(
+        &mut self,
+        e: &Expr,
+        copy: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Option<Expr>, Option<usize>)> {
+        let inner = match &ungroup(e).kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => &**inner,
+            _ => e,
         };
-        Ok(Some(match op {
-            Some(op) => Expr {
-                at: e.at.clone(),
-                kind: Expression::Unary(op.clone(), Box::new(held)),
-            },
-            None => held,
-        }))
+        if let Some(ty) = self.place_type(inner) {
+            if copy && std::ptr::eq(inner, e) && !ty.affine() {
+                return Ok((Some(self.hold_value(e, ops)?), None));
+            }
+            let (_, loan) = self.borrow(inner, false, ops)?;
+            ops.push(Op::Drop);
+            return Ok((None, Some(loan)));
+        }
+        match &ungroup(e).kind {
+            Expression::Number(_)
+            | Expression::Decimal(_)
+            | Expression::Text(_)
+            | Expression::Bytes(_)
+            | Expression::Bool(_) => Ok((None, None)),
+            _ => Ok((Some(self.hold_value(e, ops)?), None)),
+        }
+    }
+
+    /// Ends the loan [`Self::guard_operand`] took, after the operation.
+    pub(super) fn end_operand_guard(guard: Option<usize>, ops: &mut Vec<Op>) {
+        if let Some(loan) = guard {
+            ops.push(Op::UseLoan(loan));
+        }
     }
 
     /// The type of a slot-backed operand `e`, `&base` or `&mut base`, with

@@ -320,7 +320,7 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn insert_and_extend_return_rejected_affine_values() {
     native(
-        r#"from std.alloc import FixedList, CapacityError
+        r#"from std.alloc import FixedList, CapacityError, IndexError
 
 class Token:
     id: i64
@@ -344,6 +344,8 @@ def main() -> Result[(), AllocError | IoError]:
             pass
         case Err(CapacityError.Full(t)):
             print("insert back", t.id)?
+        case Err(IndexError.OutOfRange(_)):
+            print("unreachable")?
     print("end", ts[0].id, ts[1].id)?
     Ok(())
 "#,

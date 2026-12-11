@@ -47,7 +47,7 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn affine_elements_are_destroyed_once() {
     native(
-        r#"from std.alloc import StaticList, CapacityError
+        r#"from std.alloc import StaticList, CapacityError, IndexError
 
 class Token:
     id: i64
@@ -75,6 +75,8 @@ def main() -> Result[(), AllocError | IoError]:
             pass
         case Err(CapacityError.Full(t)):
             print("insert back", t.id)?
+        case Err(IndexError.OutOfRange(_)):
+            print("unreachable")?
     match ts.extend([Token(5)]?):
         case Ok(_):
             pass

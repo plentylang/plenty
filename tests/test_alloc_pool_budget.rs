@@ -421,3 +421,51 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | RangeError 
         "True True True True",
     );
 }
+
+/// Collections built by `Allocator.fixed_list`, `fixed_set`, `fixed_dict` and
+/// `fixed_bytes` request their storage once: filling, clearing, refilling and
+/// overflowing them asks the provider for nothing, and dropping them returns
+/// every byte. The construction requests are not counted, because their
+/// number depends on private layout.
+#[test]
+fn fixed_collections_from_an_allocator_make_no_later_requests() {
+    let source = format!(
+        r#"{COUNTER}
+def fill(provider: &alloc.Allocator) -> Result[(), AllocError | IoError]:
+    mut xs = provider.fixed_list[i64](3)?
+    mut s = provider.fixed_set[i64](3)?
+    mut d = provider.fixed_dict[i64, i64](3)?
+    mut b = provider.fixed_bytes(3)?
+    print("built")?
+    for round in range(2):
+        for i in range(3):
+            xs.append(i).unwrap()
+            s.add(i).unwrap()
+            d.insert(i, round).unwrap()
+            b.push(97).unwrap()
+        print(xs.append(9).is_err(), s.add(9).is_err(), d.insert(9, 9).is_err(), b.push(98).is_err())?
+        xs.clear()
+        s.clear()
+        d.clear()
+        b.clear()
+    print("filled")?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    provider = counter("provider")
+    fill(&provider)?
+    Ok(())
+"#
+    );
+    let output = support::run_stdout(&source);
+    let after = output
+        .split_once("built\n")
+        .unwrap_or_else(|| panic!("{output}"))
+        .1;
+    assert!(!after.contains("asked"), "{output}");
+    assert!(
+        after.starts_with("True True True True\nTrue True True True\nfilled\n"),
+        "{output}"
+    );
+    assert!(after.ends_with("provider outstanding 0\n"), "{output}");
+}

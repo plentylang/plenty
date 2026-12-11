@@ -143,7 +143,7 @@ operation that allocates; elements may still allocate while they are built.
 | `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with its storage reserved from the system allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
 | `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
 | `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
-| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T]]` | As `list.insert` within capacity; returns `value` when full. A full list returns `Full(value)` before checking `index`, so an out-of-range index traps only when there is room. |
+| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T] \| IndexError[T]]` | Takes `list.insert`'s positions, `-len()..=len()`. The index is checked first: outside that range returns `value` in `IndexError.OutOfRange(value)`, whether or not the list is full. A valid index on a full list returns `Full(value)`. Builtin `list.insert` traps on an out-of-range index instead (issue #1084). |
 | `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
 | `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | `Ok` when `additional` more elements fit, otherwise `Full(())`; never allocates. A negative `additional` returns `AllocError.CapacityOverflow`, as `list.reserve` does. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
@@ -158,8 +158,9 @@ operation that allocates; elements may still allocate while they are built.
 `CapacityError[T]` has one variant, `Full(T)`, which owns the rejected value,
 following the
 [convention for returning moved inputs](conventions.md#returning-moved-inputs).
-A rejected affine value is returned, not dropped, so its destructor runs once,
-when the caller drops it.
+`IndexError[T]` has one variant, `OutOfRange(T)`, which owns the value an
+out-of-range `insert` did not place. A rejected affine value is returned, not
+dropped, so its destructor runs once, when the caller drops it.
 
 A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
 `&mut [T]` [slice views](../language/04-expressions/slices.md#slice-views),
@@ -281,7 +282,7 @@ allocator.
 | Signature | Ownership, allocation and errors |
 | --- | --- |
 | `StaticList[T, N]()` | An empty list. `N` must be a nonnegative constant; a negative `N`, or storage over the 65,536-byte inline limit, is a compile error that points to `FixedList`. |
-| `append`, `insert`, `extend`, `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`, `rfind`, `sort`, `clear`, `swap`, `reverse`, `in`, `==` | As for [`FixedList`](#fixed-capacity-lists), with the same signatures and `CapacityError[T]` and `CapacityError[list[T]]` errors. None allocates. `==` and `!=` need both sides to have the same type, capacity included, as for arrays: comparing `StaticList[i64, 3]` with `StaticList[i64, 4]` or a `FixedList` is a compile error. |
+| `append`, `insert`, `extend`, `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`, `rfind`, `sort`, `clear`, `swap`, `reverse`, `in`, `==` | As for [`FixedList`](#fixed-capacity-lists), with the same signatures and `CapacityError[T]`, `IndexError[T]` and `CapacityError[list[T]]` errors. None allocates. `==` and `!=` need both sides to have the same type, capacity included, as for arrays: comparing `StaticList[i64, 3]` with `StaticList[i64, 4]` or a `FixedList` is a compile error. |
 | `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit, otherwise `Full(())`. Capacity operations on a static collection never report `AllocError`, so a negative `additional`, which `FixedList.reserve` reports as `CapacityOverflow`, is `Full(())` too. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | `capacity()` is `N`. A generic function reads `N` as a constant through a value parameter, as in `def room[T, const N: i64](xs: &StaticList[T, N]) -> i64: N`. |
 | `copy(xs)?` | Another `StaticList[T, N]` with copied elements. It allocates only for elements whose copies do; the `Result` reports their failure. A value containing static lists copies structurally. |

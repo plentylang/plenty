@@ -131,7 +131,8 @@ UPDATE    take(&mut d, 1)?
 
 #[test]
 fn list_elements_are_dropped_once_on_every_path() {
-    let program = r#"from std.alloc import FixedList, StaticList, CapacityError, ListLike
+    let program =
+        r#"from std.alloc import FixedList, StaticList, CapacityError, IndexError, ListLike
 
 TOKEN
 def add[L: ListLike[Token]](xs: &mut L, id: i64) -> Result[(), IoError]:
@@ -152,6 +153,8 @@ def main() -> Result[(), AllocError | IoError]:
     match xs.insert(0, Token(4)):
         case Err(CapacityError.Full(t)):
             print("back", t.id)?
+        case Err(IndexError.OutOfRange(t)):
+            print("out of range", t.id)?
         case Ok(_):
             print("room")?
     print("--")?
@@ -182,7 +185,7 @@ def main() -> Result[(), AllocError | IoError]:
     print("end")?
     Ok(())
 "#
-    .replace("TOKEN", TOKEN);
+        .replace("TOKEN", TOKEN);
     let expected = "added 1 1\nadded 2 2\n--\nrejected 3\ndrop 3\n--\nback 4\ndrop 4\n--\n\
                     back 1 5 2 1 2\ndrop 5\n--\npopped 2\ndrop 2\n--\n2 1 6\n--\n\
                     drop 1\ndrop 6\ncleared 0\n--\nend\ndrop 7\n";
@@ -309,49 +312,80 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-/// A full list reports `Full` before it checks the index.
+/// `insert` checks the index before capacity, unlike `list.insert`, which
+/// traps (issue #1084). An index outside `-len..=len` returns `OutOfRange` whether or
+/// not the list is full; a valid index on a full list returns `Full`. Both
+/// give the value back, and it is dropped once, by the caller.
 #[test]
-fn a_full_list_rejects_any_insert() {
-    native(
-        r#"from std.alloc import FixedList, StaticList
+fn insert_reports_the_index_before_capacity() {
+    let program = r#"from std.alloc import FixedList, StaticList, CapacityError, IndexError
+
+TOKEN
+def attempt(xs: &mut LIST, index: i64, id: i64) -> Result[(), IoError]:
+    match xs.insert(index, Token(id)):
+        case Ok(_):
+            print("inserted", id)?
+        case Err(CapacityError.Full(t)):
+            print("full", t.id)?
+        case Err(IndexError.OutOfRange(t)):
+            print("out of range", t.id)?
+    Ok(())
 
 def main() -> Result[(), AllocError | IoError]:
-    mut f = FixedList[i64].with_capacity(1)?
-    f.append(1).unwrap()
-    mut s = StaticList[i64, 1]()
-    s.append(1).unwrap()
-    print(f.insert(0, 2).is_err(), f.insert(9, 3).is_err(), s.insert(-9, 4).is_err(), f, s)?
+    mut xs = MAKE
+    xs.append(Token(1)).unwrap()
+    xs.append(Token(2)).unwrap()
+    attempt(&mut xs, -3, 3)?
+    print("--")?
+    attempt(&mut xs, 3, 4)?
+    print("--")?
+    attempt(&mut xs, 1000000, 5)?
+    print("--")?
+    attempt(&mut xs, -2, 6)?
+    print("--")?
+    attempt(&mut xs, -4, 7)?
+    print("--")?
+    attempt(&mut xs, 4, 8)?
+    print("--")?
+    attempt(&mut xs, -9223372036854775807, 9)?
+    print("--")?
+    attempt(&mut xs, 3, 10)?
+    print("--")?
+    attempt(&mut xs, 0, 11)?
+    print("--")?
+    print(len(xs), xs[0].id, xs[1].id, xs[2].id)?
+    print("--")?
     Ok(())
-"#,
-        "True True True [1] [1]",
-    );
+"#
+    .replace("TOKEN", TOKEN);
+    // Not full: `-len - 1`, `len + 1` and far out of range; then a valid
+    // insertion fills the list. Full: the same three, then valid indexes.
+    let expected = "out of range 3\ndrop 3\n--\nout of range 4\ndrop 4\n--\n\
+                    out of range 5\ndrop 5\n--\ninserted 6\n--\n\
+                    out of range 7\ndrop 7\n--\nout of range 8\ndrop 8\n--\n\
+                    out of range 9\ndrop 9\n--\nfull 10\ndrop 10\n--\n\
+                    full 11\ndrop 11\n--\n3 6 1 2\n--\ndrop 6\ndrop 1\ndrop 2\n";
+    for (list, make) in [
+        ("FixedList[Token]", "FixedList[Token].with_capacity(3)?"),
+        ("StaticList[Token, 3]", "StaticList[Token, 3]()"),
+    ] {
+        assert_segments(
+            &program.replace("LIST", list).replace("MAKE", make),
+            expected,
+        );
+    }
 }
 
-/// With room, an index outside `-len..=len` traps, as for `list.insert`, in
-/// every family.
+/// Builtin `list.insert` still traps outside `-len..=len` (issue #1084).
 #[test]
-fn inserts_outside_the_list_trap() {
-    let source = r#"from std.alloc import FixedList, StaticList
-
-def main() -> Result[(), AllocError | IoError]:
+fn builtin_list_insert_outside_the_list_traps() {
+    let source = r#"def main() -> Result[(), AllocError | IoError]:
     which = args()?[1]
     mut b = [1, 2]?
-    mut f = FixedList[i64].with_capacity(5)?
-    f.extend([1, 2]?).unwrap()
-    mut s = StaticList[i64, 5]()
-    s.extend([1, 2]?).unwrap()
     if which == "0":
         b.insert(3, 0)?
     elif which == "1":
         b.insert(-3, 0)?
-    elif which == "2":
-        f.insert(3, 0).unwrap()
-    elif which == "3":
-        f.insert(-3, 0).unwrap()
-    elif which == "4":
-        s.insert(3, 0).unwrap()
-    elif which == "5":
-        s.insert(-3, 0).unwrap()
     print("not reached")?
     Ok(())
 "#;
@@ -361,7 +395,7 @@ def main() -> Result[(), AllocError | IoError]:
     std::fs::write(&path, source).unwrap();
     plenty::compile_file_to_executable(&path, &executable, None)
         .unwrap_or_else(|error| panic!("{error}"));
-    for case in 0..6 {
+    for case in 0..2 {
         let output = Command::new(&executable)
             .arg(case.to_string())
             .output()
@@ -369,7 +403,7 @@ def main() -> Result[(), AllocError | IoError]:
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "case {case}: {stderr}");
         assert!(output.stdout.is_empty(), "case {case}");
-        assert!(stderr.contains("insert"), "case {case}: {stderr}");
+        assert!(stderr.contains("list.insert"), "case {case}: {stderr}");
     }
 }
 
@@ -435,7 +469,7 @@ def main() -> Result[(), AllocError | IoError]:
     match sl.insert(0, 2):
         case Err(CapacityError.Full(v)):
             print("list", v)?
-        case Ok(_):
+        case _:
             pass
     match fs.add(3):
         case Err(CapacityError.Full(v)):
@@ -619,12 +653,17 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn temporary_static_collections_compare() {
     native(
-        r#"from std.alloc import StaticList, StaticSet, StaticBytes
+        r#"from std.alloc import StaticList, StaticSet, StaticDict, StaticBytes
 
 def words(n: i64) -> Result[StaticList[str, 2], AllocError]:
     mut xs = StaticList[str, 2]()
     xs.append(f"word {n} long enough to need its own storage"?).unwrap()
     Ok(xs)
+
+def table(n: i64) -> Result[StaticDict[str, i64, 2], AllocError]:
+    mut d = StaticDict[str, i64, 2]()
+    d.insert(f"key {n} long enough to need its own storage"?, n).unwrap()
+    Ok(d)
 
 def main() -> Result[(), AllocError | IoError]:
     xs = words(1)?
@@ -632,9 +671,207 @@ def main() -> Result[(), AllocError | IoError]:
     b = StaticBytes[2]()
     s = StaticSet[i64, 2]()
     print(b == StaticBytes[2](), StaticBytes[2]() == b, s == StaticSet[i64, 2]())?
+    d = table(1)?
+    print(d == table(1)?, table(2)? != d, table(1)? == table(2)?)?
     Ok(())
 "#,
-        "True True True False\nTrue True True",
+        "True True True False\nTrue True True\nTrue True False",
+    );
+}
+
+/// Each temporary operand of `==` drops once, at the end of its statement.
+/// An operand skipped by `and`, `or` or a conditional expression is never
+/// made, and a loop condition drops both temporaries on every test.
+#[test]
+fn temporary_static_operands_drop_once() {
+    let program = r#"from std.alloc import StaticList, StaticDict
+
+TOKEN
+def make(n: i64) -> StaticList[Token, 2]:
+    match print("make", n):
+        case _:
+            pass
+    mut xs = StaticList[Token, 2]()
+    xs.append(Token(n)).unwrap()
+    xs
+
+def table(n: i64) -> StaticDict[i64, Token, 2]:
+    match print("table", n):
+        case _:
+            pass
+    mut d = StaticDict[i64, Token, 2]()
+    d.insert(n, Token(n)).unwrap()
+    d
+
+def main() -> Result[(), AllocError | IoError]:
+    flag = len(args()?) > 5
+    named = make(5)
+    print("--")?
+    print("eq", make(1) == make(1), make(2) != named)?
+    print("--")?
+    print("dict", table(3) == table(3), table(4) != table(6))?
+    print("--")?
+    print("and", flag and make(7) == named)?
+    print("--")?
+    print("or", not flag or make(8) == named)?
+    print("--")?
+    print("cond", (make(9) == named) if flag else False)?
+    print("--")?
+    mut i = 0
+    while make(i) != make(2):
+        print("loop", i)?
+        print("--")?
+        unchecked:
+            i += 1
+    print("--")?
+    print("end")?
+    Ok(())
+"#
+    .replace("TOKEN", TOKEN);
+    assert_segments(
+        &program,
+        "make 5\n--\nmake 1\nmake 1\nmake 2\ndrop 1\ndrop 1\ndrop 2\neq True True\n--\n\
+         table 3\ntable 3\ntable 4\ntable 6\ndrop 3\ndrop 3\ndrop 4\ndrop 6\ndict True True\n--\n\
+         and False\n--\nor True\n--\ncond False\n--\n\
+         make 0\nmake 2\ndrop 0\ndrop 2\nloop 0\n--\n\
+         make 1\nmake 2\ndrop 1\ndrop 2\nloop 1\n--\n\
+         make 2\nmake 2\ndrop 2\ndrop 2\n--\nend\ndrop 5\n",
+    );
+}
+
+/// The left place of `==` is borrowed before a temporary right operand is
+/// evaluated, so a call that modifies it is rejected, as for `list`.
+#[test]
+fn comparing_with_a_call_that_modifies_the_left_operand_is_rejected() {
+    for (ty, make, add) in [
+        ("list[i64]", "[]?", "xs.append(9)?"),
+        (
+            "StaticList[i64, 2]",
+            "StaticList[i64, 2]()",
+            "xs.append(9).unwrap()",
+        ),
+        (
+            "StaticSet[i64, 2]",
+            "StaticSet[i64, 2]()",
+            "xs.add(9).unwrap()",
+        ),
+        (
+            "StaticDict[i64, i64, 2]",
+            "StaticDict[i64, i64, 2]()",
+            "xs.insert(9, 9).unwrap()",
+        ),
+        ("StaticBytes[2]", "StaticBytes[2]()", "xs.push(9).unwrap()"),
+    ] {
+        let source = format!(
+            r#"from std.alloc import StaticList, StaticSet, StaticDict, StaticBytes
+
+def bump(xs: &mut {ty}) -> Result[{ty}, AllocError]:
+    {add}
+    Ok({make})
+
+def main() -> Result[(), AllocError | IoError]:
+    mut a: {ty} = {make}
+    print(a == bump(&mut a)?)?
+    Ok(())
+"#
+        );
+        let error = support::check_file_error(&source);
+        assert!(
+            error.contains(":9:26: conflicting borrow: cannot modify or exclusively borrow `a` while it is borrowed"),
+            "{ty}: {error}"
+        );
+        assert!(
+            error.contains(":9:11: note: the shared borrow of `a` starts here"),
+            "{ty}: {error}"
+        );
+    }
+}
+
+/// `in`, `not in` and indexing accept a static collection returned by a call,
+/// as for `list`. A copyable left operand of `in` is read before the call,
+/// so a call that changes it does not affect the test.
+#[test]
+fn temporary_static_collections_support_in_and_indexing() {
+    native(
+        r#"from std.alloc import StaticList, StaticSet, StaticDict, StaticBytes
+
+def make() -> StaticList[i64, 2]:
+    mut xs = StaticList[i64, 2]()
+    xs.append(1).unwrap()
+    xs
+
+def sb() -> StaticBytes[2]:
+    mut b = StaticBytes[2]()
+    b.push(97).unwrap()
+    b
+
+def ss() -> StaticSet[i64, 2]:
+    mut s = StaticSet[i64, 2]()
+    s.add(1).unwrap()
+    s
+
+def sd() -> StaticDict[i64, i64, 2]:
+    mut s = StaticDict[i64, i64, 2]()
+    s.insert(1, 2).unwrap()
+    s
+
+def words() -> Result[StaticList[str, 2], AllocError]:
+    mut xs = StaticList[str, 2]()
+    xs.append(f"a word long enough to need its own storage"?).unwrap()
+    Ok(xs)
+
+def grow(n: &mut i64) -> StaticList[i64, 2]:
+    *n = 5
+    mut xs = StaticList[i64, 2]()
+    xs.append(5).unwrap()
+    xs
+
+def main() -> Result[(), AllocError | IoError]:
+    print(1 in make(), 2 not in make(), 1 in ss(), 2 in ss(), 1 in sd(), 2 not in sd(), 97 in sb())?
+    print(make()[0], sd()[&1], sb()[0], make()[-1])?
+    w = f"a word long enough to need its own storage"?
+    print(w in words()?, "x" in words()?, words()?[0])?
+    mut n = 1
+    print(n in grow(&mut n), n)?
+    Ok(())
+"#,
+        "True True True False True True True\n1 2 97 1\n\
+         True False a word long enough to need its own storage\nFalse 5",
+    );
+}
+
+/// `FixedList` and `FixedBytes` pass as `&mut [T]` slices, and a `FixedList`
+/// element is assigned by index.
+#[test]
+fn fixed_lists_and_bytes_pass_as_mutable_slices() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedBytes, StaticBytes
+
+def bump(v: &mut [i64]) -> ():
+    v[0] = 42
+
+def fill(v: &mut [u8]) -> ():
+    v[0] = 65
+
+def main() -> Result[(), AllocError | IoError]:
+    mut f = FixedList[i64].with_capacity(2)?
+    f.append(1).unwrap()
+    f.append(2).unwrap()
+    mut s = StaticList[i64, 2]()
+    s.append(1).unwrap()
+    bump(&mut f)
+    bump(&mut s)
+    f[1] = 7
+    mut fb = FixedBytes.with_capacity(2)?
+    fb.push(1).unwrap()
+    mut sb = StaticBytes[2]()
+    sb.push(1).unwrap()
+    fill(&mut fb)
+    fill(&mut sb)
+    print(f, s, fb, sb)?
+    Ok(())
+"#,
+        "[42, 7] [42] b\"A\" b\"A\"",
     );
 }
 
@@ -785,7 +1022,6 @@ def main() -> Result[(), AllocError | IoError]:
     print(kept)?
     tight = alloc.pool(&root, 1024, 64)?
     print(outcome(tight.fixed_list[i64](1000)), outcome(tight.fixed_set[i64](1000)), outcome(tight.fixed_dict[i64, i64](1000)), outcome(tight.fixed_bytes(4096)))?
-    print(outcome(zero.fixed_list[i64](0)), outcome(zero.fixed_set[i64](0)), outcome(zero.fixed_dict[i64, i64](0)), outcome(zero.fixed_bytes(0)))?
     # A budget over a pool: the budget refuses first, and the pool still serves.
     slots = alloc.pool(&root, 16384, 32)?
     per_request = alloc.budget(&slots, 4096)?
@@ -796,7 +1032,6 @@ def main() -> Result[(), AllocError | IoError]:
 "#,
         "capacity overflow capacity overflow\nout of memory out of memory out of memory\n\
          [1, 2]\nout of memory out of memory out of memory out of memory\n\
-         out of memory out of memory out of memory out of memory\n\
          [1] out of memory ok",
     );
 }

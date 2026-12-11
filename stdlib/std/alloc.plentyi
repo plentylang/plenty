@@ -75,6 +75,13 @@ pub enum BoxError[T]:
 pub enum CapacityError[T]:
     Full(T)
 
+# An index outside the positions an operation accepts. `OutOfRange` gives
+# back the value that was not placed. `FixedList.insert` and
+# `StaticList.insert` return it; builtin `list.insert` still traps
+# (issue #1084).
+pub enum IndexError[T]:
+    OutOfRange(T)
+
 # Growth protocols. A function bounded by one grows an ordinary, fixed or
 # static collection, or a user class with the same methods. `Error` is the
 # collection's own failure (`AllocError` for builtins, `CapacityError` for the
@@ -146,8 +153,13 @@ pub class FixedList[T]:
         self._items.__push_within(value)
         Ok(())
 
-    pub def insert(self: &mut FixedList[T], index: i64, value: T) -> Result[(), CapacityError[T]]:
-        if len(self._items) >= self._capacity:
+    pub def insert(self: &mut FixedList[T], index: i64, value: T) -> Result[(), CapacityError[T] | IndexError[T]]:
+        length = len(self._items)
+        # Negating a nonnegative length cannot overflow.
+        unchecked:
+            if index < -length or index > length:
+                return Err(IndexError[T].OutOfRange(value))
+        if length >= self._capacity:
             return Err(CapacityError[T].Full(value))
         _within(self._items.insert(index, value))
         Ok(())
@@ -243,11 +255,9 @@ pub class StaticList[T, const N: i64]:
         Ok(())
 
     # Appends, then rotates the new last row into place, so no row is ever
-    # vacant; the index rules are `list.insert`'s.
-    pub def insert(self: &mut StaticList[T, N], index: i64, value: T) -> Result[(), CapacityError[T]]:
+    # vacant. The index is checked before capacity, as for `FixedList`.
+    pub def insert(self: &mut StaticList[T, N], index: i64, value: T) -> Result[(), CapacityError[T] | IndexError[T]]:
         length = len(&self._items[:])
-        if length >= N:
-            return Err(CapacityError[T].Full(value))
         mut at = index
         # A negative index plus a nonnegative length cannot overflow, and the
         # loop stays within `0..=length`.
@@ -255,7 +265,9 @@ pub class StaticList[T, const N: i64]:
             if at < 0:
                 at += length
             if at < 0 or at > length:
-                __trap("StaticList.insert: index is out of range")
+                return Err(IndexError[T].OutOfRange(value))
+            if length >= N:
+                return Err(CapacityError[T].Full(value))
             self._items.__push(value)
             mut i = length
             while i > at:

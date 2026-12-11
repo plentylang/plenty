@@ -2325,6 +2325,15 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Expression::Index(base, index) = &ungroup(e).kind
+            && let Some(held) = self.held_static_operand(base, true, ops)?
+        {
+            let element = Expr {
+                at: e.at.clone(),
+                kind: Expression::Index(Box::new(held), index.clone()),
+            };
+            return self.observe_index(&element, expected, ops);
+        }
         if let Some(element) = self.storage_element(e) {
             return self.observe_index(&element, expected, ops);
         }

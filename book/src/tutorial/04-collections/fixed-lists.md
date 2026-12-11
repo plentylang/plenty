@@ -33,6 +33,11 @@ gives the rejected value back, so the caller decides what happens to it: here
 it reports the name and continues, which is how a server sheds load. An
 ordinary list's failed `append` drops the value instead.
 
+`insert(index, value)` also gives the value back: in `Full` when the list is
+full, or in `IndexError.OutOfRange` when `index` is outside `-len()..=len()`.
+The index is checked first. An ordinary list's `insert` traps on such an
+index instead.
+
 `with_capacity` is called on the class, `FixedList[str]`, not on a value.
 A capacity of zero is valid and the list is always full; a negative one
 returns `AllocError.CapacityOverflow`.
