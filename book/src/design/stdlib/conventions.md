@@ -281,6 +281,10 @@ the system root imposes no finite budget. Allocation errors still propagate; see
   `InvalidLimits`. An input that exceeds a limit is `LimitExceeded` or a
   specific variant (`TooLarge`).
 
+A cap that defines the object, rather than bounding an input, is a required
+parameter with no default: `channel[T](capacity)`, `fixed_list(capacity)`,
+`budget(parent, max_bytes)` and `pool(parent, max_bytes, max_blocks)`.
+
 `std.json`, `std.toml`, `std.markdown`, `std.template`, `std.regex` and
 `std.xml` name the parameter `bounds: &Limits`; `std.http` and `std.image` use
 `limits:`. A parameter follows its type's name, as `config: &Config` and

@@ -1057,6 +1057,9 @@ def _registered[P: Provider](parent: &Allocator, provider: P) -> Result[Allocato
             drop(original)
             Err(error)
         case Err(RegistrationError.UnsupportedContext(original)):
+            # Unreachable from compiled Plenty: a program that uses retained
+            # allocators cannot also use actors (see "Current boundaries" in
+            # the std.alloc reference), so only a foreign host can get here.
             drop(original)
             __trap("std.alloc: a budget or pool cannot be registered inside an actor or arena context")
 
@@ -1139,9 +1142,14 @@ class _Pool:
     pub def allocate(self: &mut _Pool, request: &Layout) -> Result[ByteBlock, AllocError]:
         size = request.size()
         alignment = request.alignment()
-        if size > self._max_size:
+        # Refusing every stricter alignment, not only when carving, keeps the
+        # answer independent of where released blocks happen to lie.
+        if size > self._max_size or alignment > _POOL_REGION_ALIGNMENT:
             return Err(AllocError.OutOfMemory)
         group = _pool_class(size)
+        # Only the most recently released block of a class is examined, so
+        # the work stays bounded; an older, better aligned block of the same
+        # class can be passed over.
         at = self._heads[group]
         if at >= 0 and self._free[at].alignment() >= alignment:
             return Ok(self._take(at))
@@ -1168,7 +1176,7 @@ class _Pool:
 
     def _carve(self: &mut _Pool, size: i64, alignment: i64) -> Option[ByteBlock]:
         length = self._region.len()
-        if self._carved >= self._max_blocks or size > length or alignment > _POOL_REGION_ALIGNMENT:
+        if self._carved >= self._max_blocks or size > length:
             return Nothing
         granule = alignment if alignment > 16 else 16
         # Lengths and sizes are multiples of 16 and `size <= length`.

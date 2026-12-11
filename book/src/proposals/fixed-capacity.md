@@ -323,8 +323,11 @@ stronger.
 ### A pool reserved at startup
 
 A provider that reserves one region at startup and hands out fixed-size slots
-or bump-allocated blocks makes construction a few instructions with no system
-allocator call. It can fail only when the region is exhausted. A program can
+or bump-allocated blocks makes construction independent of the system
+allocator. Construction could take a few instructions, but the delivered pool
+(step 6) is slower than the system root, because each `ByteBlock` move walks
+the block's fields (issue #1083). It can fail only when the region is
+exhausted. A program can
 construct every fixed collection from such a pool and never reach the system
 allocator after initialization.
 
@@ -581,20 +584,28 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    construction, at 88 bytes per block, so it never asks its parent again;
    tests check this with the allocation markers. The region is aligned to 64
    bytes, since a page-aligned region cost the parent 4 KiB of padding;
-   stricter requests are refused. Registration inside an actor or arena
+   stricter requests are always refused, even when a free block happens to
+   lie on a suitable address. Registration inside an actor or arena
    context traps instead of returning the provider, because that context is
    unreachable from compiled Plenty programs.
    `perf stat -e instructions:u` per iteration: building a
    `FixedList[i64]` of capacity 64, appending one value and dropping it costs
-   1,512 from the system root, 17,911 from a budget and 24,185 from a pool;
-   allocating and dropping a 64-byte block costs 2,571, 8,015 and 9,758.
-   A profile puts most of the provider overhead in the runtime's dispatch and
-   `ByteBlock` record handling (`Payload::relocate`, `Type::active_payload`),
-   not in the budget or pool logic.
+   1,512 from the system root, 17,911 from a budget and 24,191 from a pool;
+   allocating and dropping a 64-byte block costs 2,571, 8,015 and 9,760.
+   Callgrind puts about half of the budget and pool cost in `ByteBlock`
+   moves: a record with `__del__` keeps the field walk
+   (`Payload::relocate`), about 670 instructions per move, and one fixed
+   list moves a block 18 times through a pool and 15 through a budget
+   (issue #1083). The pool's Plenty code is about half of its cost
+   inclusive, mostly those moves; provider dispatch is about 1,000 per
+   request. Storing each free block's alignment beside its links, to avoid
+   reading the block, measured about 400 instructions slower: reading
+   `self._free[at].alignment()` through a borrow costs about 24.
    Limits: no remaining-bytes query (see [later work](#later-work)); no
    coalescing, so a region carved into small blocks cannot serve a large
-   request; alignment above 64 is refused; provider dispatch makes pool
-   construction slower than system allocation.
+   request; alignment above 64 is refused; only the head of each free list
+   is checked for alignment; `ByteBlock` moves make pool construction about
+   16 times slower than system allocation until issue #1083 is fixed.
 
 ### Acceptance checks
 

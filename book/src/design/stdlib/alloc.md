@@ -983,10 +983,22 @@ while carving uses one too. `max_blocks` bounds the blocks ever carved, not
 the blocks live at once, since released blocks are reused rather than
 carved again.
 
-The region is aligned to 64 bytes. A request for a larger alignment returns
-`OutOfMemory`, and a free block is reused only if its address meets the
-request's alignment. A pool receives back only blocks it granted, because
-each block retains the provider that allocated it.
+A list or fixed list with capacity takes three blocks from its provider:
+about 96 bytes and about 272 bytes of collection state, then its data. A
+dictionary or fixed dictionary takes about five. Count these blocks when
+choosing `max_blocks`: whatever its region size, a pool with 16 blocks holds
+5 lists or 3 dictionaries.
+Registering the pool takes about 2 KiB of state from `parent`, besides the
+region and bookkeeping.
+
+The region is aligned to 64 bytes. A request for a larger alignment always
+returns `OutOfMemory`, even when a free block happens to lie on a suitable
+address. A free block is reused only if its address meets the request's
+alignment. Only the most recently released block of each class is examined,
+so a request with a strict alignment can pass over an older, suitably
+aligned block of its class and carve a new one instead. A pool receives back
+only blocks it granted, because each block retains the provider that
+allocated it.
 
 **Threads and contexts.** Both handles can move to workers like any
 `Allocator`. Provider callbacks are serialized, so a budget or pool shared by
@@ -999,12 +1011,16 @@ actors are already rejected in the same program.
 system root. Measured with `perf stat -e instructions:u` on a release build,
 per iteration: building a `FixedList[i64]` of capacity 64, appending one
 value and dropping it takes 1,512 instructions from the system root, 17,911
-from a budget and 24,185 from a pool. Allocating and dropping a 64-byte
-block takes 2,571 from the system root, 8,015 from a budget and 9,758 from a
-pool. Most of the difference is the runtime's provider dispatch and
-`ByteBlock` handling, not the budget's or pool's own logic. A pool trades
-speed for its guarantees: no system call after startup and a fixed memory
-ceiling.
+from a budget and 24,191 from a pool. Allocating and dropping a 64-byte
+block takes 2,571 from the system root, 8,015 from a budget and 9,760 from a
+pool. About half of the budget and pool cost is moving `ByteBlock` values:
+`ByteBlock` has `__del__`, so each move walks its fields, about 670
+instructions per move, and building one fixed list moves a block 18 times
+through a pool and 15 times through a budget (issue #1083). The
+pool's own code is about half of its cost, mostly in those moves; the
+runtime's provider dispatch is about 1,000 instructions per request. A pool
+trades speed for its guarantees: no system call after startup and a fixed
+memory ceiling.
 
 ### Safe byte blocks
 

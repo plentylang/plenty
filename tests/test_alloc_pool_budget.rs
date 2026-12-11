@@ -238,17 +238,19 @@ def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
         block = pool.block(&alloc.layout(24, alignment)?)?
         print(alignment, block.alignment() >= alignment)?
         blocks.append(block)?
-    # The region is aligned to 64 bytes, so a stricter request is refused
-    # however its address happens to fall.
+    # The region is aligned to 64 bytes, so a stricter request is refused.
+    print(pool.block(&alloc.layout(24, 128)?).is_err())?
+    # Released blocks may lie on a 128-byte boundary by chance; the request
+    # is still refused, so the answer does not depend on addresses.
+    drop(blocks.pop())
+    drop(blocks.pop())
     print(pool.block(&alloc.layout(24, 128)?).is_err())?
     # A released block is reused only when it is aligned enough.
-    drop(blocks.pop())
-    drop(blocks.pop())
     again = pool.block(&alloc.layout(24, 64)?)?
     print(again.alignment() >= 64)?
     Ok(())
 "#,
-        "16 True\n64 True\n8 True\n32 True\n64 True\n16 True\nTrue\nTrue",
+        "16 True\n64 True\n8 True\n32 True\n64 True\n16 True\nTrue\nTrue\nTrue",
     );
 }
 
@@ -334,62 +336,76 @@ def main() -> Result[(), AllocError | IoError]:
 
 #[test]
 fn randomized_pool_traffic_matches_a_model() {
-    // Blocks of a few sizes are allocated and released at random, at most
-    // `LIVE` of each size at once. Each size class reuses its own released
-    // blocks before carving, so a region holding `LIVE` blocks of every class
-    // never runs out. Every block carries its own fill byte, checked before
-    // release, so overlapping blocks would show.
+    // Random traffic of mixed sizes and alignments, including empty blocks,
+    // alignments the pool refuses, and pools small enough that the region or
+    // the block count runs out. Refusals are allowed; every granted block
+    // must have the requested length and alignment, start zeroed, and keep
+    // its own fill byte until released, so overlapping blocks would show.
     native(
         r#"import std.alloc as alloc
 import std.random as random
 
-const LIVE: i64 = 12
-
-def main() -> Result[(), AllocError | IoError | OverflowError[i64] | RangeError | alloc.LayoutError | random.RandomError]:
-    sizes = [8, 24, 100, 216, 500, 1000, 3000]?
-    # Backing request (n + 40) rounded to the pool's class for each size.
-    classes = [48, 64, 144, 256, 640, 1280, 3072]?
-    mut region = 0
-    for c in &classes:
-        region += LIVE * *c
+def run(seed: u64, region: i64, slots: i64) -> Result[(i64, i64), AllocError | IoError | OverflowError[i64] | RangeError | alloc.LayoutError | random.RandomError]:
+    sizes = [0, 1, 8, 24, 100, 216, 300, 500, 1000, 3000, 9000]?
+    alignments = [1, 8, 16, 32, 64, 128]?
     root = alloc.system()
-    pool = alloc.pool(&root, NonNegative.try_from(region)?, NonNegative.try_from(LIVE * len(sizes))?)?
-    mut rng = random.seeded(7u64)
-    mut live: list[alloc.ByteBlock] = list[alloc.ByteBlock].with_capacity(LIVE * len(sizes))?
-    mut kinds: list[i64] = []?
+    pool = alloc.pool(&root, NonNegative.try_from(region)?, NonNegative.try_from(slots)?)?
+    mut rng = random.seeded(seed)
+    mut live: list[alloc.ByteBlock] = list[alloc.ByteBlock].with_capacity(512)?
     mut marks: list[u8] = []?
-    mut counts = [0, 0, 0, 0, 0, 0, 0]?
-    mut allocated = 0
-    for step in range(20000):
-        kind = rng.index(len(sizes))?
-        if counts[kind] < LIVE and rng.next_bool():
-            mut block = pool.block(&alloc.layout(sizes[kind])?)?
-            if block.len() != sizes[kind] or block.get(0) != 0u8 or block.get(block.len() - 1) != 0u8:
-                print("bad block", step)?
-            mark = u8(step % 251 + 1)
-            for i in range(block.len()):
-                block.set(i, mark)
-            live.append(block)?
-            kinds.append(kind)?
-            marks.append(mark)?
-            counts[kind] += 1
-            allocated += 1
+    mut granted = 0
+    mut refused = 0
+    for step in range(3000):
+        if len(live) < 500 and rng.next_bool():
+            size = sizes[rng.index(len(sizes))?]
+            alignment = alignments[rng.index(len(alignments))?]
+            match pool.block(&alloc.layout(size, alignment)?):
+                case Ok(block):
+                    mut b = block
+                    if b.len() != size or alignment > 64 or (size > 0 and b.alignment() < alignment):
+                        print("bad block", step)?
+                    mark = u8(step % 251 + 1)
+                    for i in range(b.len()):
+                        if b.get(i) != 0u8:
+                            print("not zeroed", step)?
+                            break
+                        b.set(i, mark)
+                    live.append(b)?
+                    marks.append(mark)?
+                    granted += 1
+                case Err(_):
+                    refused += 1
         elif len(live) > 0:
             at = rng.index(len(live))?
             last = len(live) - 1
             (&mut live[:]).swap(at, last)
-            (&mut kinds[:]).swap(at, last)
             (&mut marks[:]).swap(at, last)
-            block = live.pop().unwrap()
+            b = live.pop().unwrap()
             mark = marks.pop().unwrap()
-            for i in range(block.len()):
-                if block.get(i) != mark:
+            for i in range(b.len()):
+                if b.get(i) != mark:
                     print("overwritten", step)?
                     break
-            counts[kinds.pop().unwrap()] -= 1
-    print(allocated > 5000, len(live) == len(kinds))?
+    for i in range(len(live)):
+        for j in range(live[i].len()):
+            if live[i].get(j) != marks[i]:
+                print("overwritten at end")?
+                break
+    Ok((granted, refused))
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64] | RangeError | alloc.LayoutError | random.RandomError]:
+    # Small regions and block counts exhaust the pool; the last run has room
+    # for most traffic, so its refusals come mainly from 128-byte alignment.
+    mut granted = 0
+    mut refused = 0
+    for seed in range(12):
+        (g, r) = run(u64(seed), 4096 + seed * 9973, 3 + seed * 7)?
+        granted += g
+        refused += r
+    (g, r) = run(99u64, 1048576, 2000)?
+    print(granted > 1000, refused > 1000, g > 1000, r > 100)?
     Ok(())
 "#,
-        "True True",
+        "True True True True",
     );
 }

@@ -97,14 +97,19 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 5 lists, then AllocError.OutOfMemory
 ```
 
-The 1,000 batches reuse the same few blocks. A pool fails only when its
-region or its block count runs out; it never asks the system again.
+The 1,000 batches reuse the same few blocks. The held lists stop at five
+because of the block count, not the bytes: each list takes three blocks, two
+for its bookkeeping and one for its elements, and five lists use 40 KiB of
+the 64 KiB. A pool also refuses a request when its free space is split into
+pieces too small for it, or when the request needs an alignment above 64
+bytes. It never asks the system again.
 
 A pool suits storage whose size is known when it is built, such as a
 [`FixedList`](fixed-lists.md): `slots.fixed_list[i64](64)?` takes its storage
 from the pool and never grows. An ordinary list from a pool can still grow,
-but each growth takes a new block, and released blocks are reused only for
-requests of a similar size.
+but each growth takes a new block. A released block is reused whole, for a
+request of its size or a smaller one, so many small blocks never combine to
+serve a larger request.
 
 See [budgets and pools](../../design/stdlib/alloc.md#budgets-and-pools) for
 the exact counting, the pool's size classes and its alignment limit.
