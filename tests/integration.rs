@@ -49,6 +49,8 @@ mod test_std_alloc_slice_clist;
 mod test_std_alloc_slice_text;
 mod test_std_alloc_split_bytes;
 
+#[path = "test_capacity_contracts.rs"]
+mod test_capacity_contracts;
 #[path = "test_fixed_list.rs"]
 mod test_fixed_list;
 #[path = "test_fixed_set_dict_bytes.rs"]

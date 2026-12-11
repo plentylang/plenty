@@ -1,0 +1,802 @@
+//! The contracts `std.alloc` documents for every fixed-capacity family, run
+//! over each family that has them: `FixedList`/`StaticList`,
+//! `FixedSet`/`StaticSet`, `FixedDict`/`StaticDict` and
+//! `FixedBytes`/`StaticBytes`, with the builtin collection where the contract
+//! is shared. See book/src/design/stdlib/alloc.md.
+mod support;
+use std::process::Command;
+use support::assert_visible_stdout as native;
+
+/// Run `source` and compare its output with `expected` in segments separated
+/// by `--` lines. Lines within a segment compare as a multiset: the order in
+/// which one statement drops several values is unspecified, but each must
+/// be dropped exactly once, within that statement.
+fn assert_segments(source: &str, expected: &str) {
+    let output = support::run_stdout(source);
+    let segments = |text: &str| -> Vec<Vec<String>> {
+        text.trim_end()
+            .split("\n--\n")
+            .map(|segment| {
+                let mut lines: Vec<String> = segment.lines().map(str::to_owned).collect();
+                lines.sort();
+                lines
+            })
+            .collect()
+    };
+    assert_eq!(segments(&output), segments(expected), "{source}\n{output}");
+}
+
+const TOKEN: &str = r#"class Token:
+    id: i64
+
+    def __del__(self) -> ():
+        match print("drop", self.id):
+            case _:
+                pass
+"#;
+
+#[test]
+fn dictionary_values_are_dropped_once_on_every_path() {
+    let program = r#"from std.alloc import FixedDict, StaticDict, CapacityError, DictLike
+
+TOKEN
+def take[D: DictLike[i64, Token]](d: &mut D, key: i64) -> Result[(), IoError]:
+    match d.pop(&key):
+        case Some(t):
+            print("took", t.id)?
+        case Nothing:
+            print("missing", key)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = MAKE
+    d.insert(1, Token(1)).unwrap()
+    d.insert(2, Token(2)).unwrap()
+    print("--")?
+    match d.insert(3, Token(3)):
+        case Err(CapacityError.Full((k, t))):
+            print("back", k, t.id)?
+        case Ok(_):
+            print("room")?
+    print("--")?
+    match d.get_or_insert(4, Token(4)):
+        case Err(CapacityError.Full((k, t))):
+            print("back", k, t.id)?
+        case Ok(_):
+            print("room")?
+    print("--")?
+    match d.get_or_insert(1, Token(10)):
+        case Ok(t):
+            print("found", t.id)?
+        case Err(_):
+            print("full")?
+    print("--")?
+UPDATE    take(&mut d, 1)?
+    take(&mut d, 1)?
+    print("--")?
+    d.clear()
+    print("cleared", len(d))?
+    print("--")?
+    d.insert(6, Token(6)).unwrap()
+    d.insert(7, Token(7)).unwrap()
+    values = d.into_values()?
+    print("values", len(values))?
+    drop(values)
+    print("--")?
+    mut e = MAKE
+    e.insert(8, Token(8)).unwrap()
+    e.insert(9, Token(9)).unwrap()
+    keys = e.into_keys()?
+    print("keys", keys)?
+    print("--")?
+    mut f = MAKE
+    f.insert(11, Token(11)).unwrap()
+    print("end")?
+    Ok(())
+"#
+    .replace("TOKEN", TOKEN);
+    // `StaticDict` has no `update`.
+    let update = r#"    mut other: dict[i64, Token] = {}?
+    other.insert(2, Token(20))?
+    other.insert(5, Token(50))?
+    match d.update(other):
+        case Err(CapacityError.Full(back)):
+            print("back", len(back), back[&2].id, back[&5].id, len(d), d[&2].id)?
+            drop(back)
+        case Ok(_):
+            print("room")?
+    print("--")?
+    mut present: dict[i64, Token] = {}?
+    present.insert(2, Token(21))?
+    d.update(present).unwrap()
+    print("replaced", d[&2].id)?
+    print("--")?
+"#;
+    let updated = "back 2 20 50 2 2\ndrop 20\ndrop 50\n--\ndrop 2\nreplaced 21\n--\n";
+    let start = "--\nback 3 3\ndrop 3\n--\nback 4 4\ndrop 4\n--\ndrop 10\nfound 1\n--\n";
+    let rest = "took 1\ndrop 1\nmissing 1\n--\ndrop LAST\ncleared 0\n--\n\
+                values 2\ndrop 6\ndrop 7\n--\ndrop 8\ndrop 9\nkeys [8, 9]\n--\nend\ndrop 11\n";
+    let fixed = program
+        .replace("MAKE", "FixedDict[i64, Token].with_capacity(2)?")
+        .replace("UPDATE", update);
+    assert_segments(
+        &fixed,
+        &format!("{start}{updated}{}", rest.replace("LAST", "21")),
+    );
+    let fixed = program
+        .replace("MAKE", "StaticDict[i64, Token, 2]()")
+        .replace("UPDATE", "");
+    assert_segments(&fixed, &format!("{start}{}", rest.replace("LAST", "2")));
+}
+
+#[test]
+fn list_elements_are_dropped_once_on_every_path() {
+    let program = r#"from std.alloc import FixedList, StaticList, CapacityError, ListLike
+
+TOKEN
+def add[L: ListLike[Token]](xs: &mut L, id: i64) -> Result[(), IoError]:
+    match xs.append(Token(id)):
+        case Ok(_):
+            print("added", id, xs.len())?
+        case Err(_):
+            print("rejected", id)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs = MAKE
+    add(&mut xs, 1)?
+    add(&mut xs, 2)?
+    print("--")?
+    add(&mut xs, 3)?
+    print("--")?
+    match xs.insert(0, Token(4)):
+        case Err(CapacityError.Full(t)):
+            print("back", t.id)?
+        case Ok(_):
+            print("room")?
+    print("--")?
+    mut more: list[Token] = []?
+    more.append(Token(5))?
+    match xs.extend(more):
+        case Err(CapacityError.Full(back)):
+            print("back", len(back), back[0].id, len(xs), xs[0].id, xs[1].id)?
+            drop(back)
+        case Ok(_):
+            print("room")?
+    print("--")?
+    match xs.pop():
+        case Some(t):
+            print("popped", t.id)?
+        case Nothing:
+            print("empty")?
+    print("--")?
+    mut fits: list[Token] = []?
+    fits.append(Token(6))?
+    xs.extend(fits).unwrap()
+    print(len(xs), xs[0].id, xs[1].id)?
+    print("--")?
+    xs.clear()
+    print("cleared", len(xs))?
+    print("--")?
+    xs.append(Token(7)).unwrap()
+    print("end")?
+    Ok(())
+"#
+    .replace("TOKEN", TOKEN);
+    let expected = "added 1 1\nadded 2 2\n--\nrejected 3\ndrop 3\n--\nback 4\ndrop 4\n--\n\
+                    back 1 5 2 1 2\ndrop 5\n--\npopped 2\ndrop 2\n--\n2 1 6\n--\n\
+                    drop 1\ndrop 6\ncleared 0\n--\nend\ndrop 7\n";
+    for make in [
+        "FixedList[Token].with_capacity(2)?",
+        "StaticList[Token, 2]()",
+    ] {
+        assert_segments(&program.replace("MAKE", make), expected);
+    }
+}
+
+/// `extend` and `update` add everything or nothing: a rejected call leaves
+/// the collection as it was and returns the argument whole. Entries already
+/// present need no room, so a set or dictionary can be filled exactly.
+#[test]
+fn bulk_additions_are_all_or_nothing() {
+    let sets = r#"from std.alloc import FixedSet, StaticSet, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut s = MAKE
+    s.update({1, 2}?).unwrap()
+    match s.update({2, 3, 4}?):
+        case Err(CapacityError.Full(back)):
+            print(len(back), 2 in back, 3 in back, 4 in back)?
+        case Ok(_):
+            print("room")?
+    print(len(s), 1 in s, 2 in s, 3 in s, s.remaining())?
+    s.update({1, 2, 3}?).unwrap()
+    print(len(s), 3 in s, s.is_full())?
+    print(s.update({4}?).is_err(), s.update({1, 3}?).is_ok(), len(s))?
+    Ok(())
+"#;
+    for make in ["FixedSet[i64].with_capacity(3)?", "StaticSet[i64, 3]()"] {
+        native(
+            &sets.replace("MAKE", make),
+            "3 True True True\n2 True True False 1\n3 True True\nTrue True 3",
+        );
+    }
+    native(
+        r#"from std.alloc import FixedDict, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = FixedDict[str, i64].with_capacity(3)?
+    d.update({"a": 1, "b": 2}?).unwrap()
+    match d.update({"b": 20, "c": 3, "e": 5}?):
+        case Err(CapacityError.Full(back)):
+            print(len(back), back["b"], back["c"], back["e"])?
+        case Ok(_):
+            print("room")?
+    print(d, d.remaining())?
+    d.update({"b": 20, "c": 3}?).unwrap()
+    print(d, d.is_full())?
+    print(d.update({"e": 5}?).is_err(), d.update({"a": 10}?).is_ok(), d)?
+    Ok(())
+"#,
+        "3 20 3 5\n{\"a\": 1, \"b\": 2} 1\n{\"a\": 1, \"b\": 20, \"c\": 3} True\n\
+         True True {\"a\": 10, \"b\": 20, \"c\": 3}",
+    );
+    let lists = r#"from std.alloc import FixedList, StaticList, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs = MAKE
+    xs.extend([1, 2]?).unwrap()
+    match xs.extend([3, 4]?):
+        case Err(CapacityError.Full(back)):
+            print(back)?
+        case Ok(_):
+            print("room")?
+    print(xs, xs.remaining())?
+    xs.extend([3]?).unwrap()
+    empty_fits = xs.extend([]?).is_ok()
+    one_more = xs.extend([4]?).is_err()
+    print(xs, xs.is_full(), empty_fits, one_more)?
+    Ok(())
+"#;
+    for make in ["FixedList[i64].with_capacity(3)?", "StaticList[i64, 3]()"] {
+        native(
+            &lists.replace("MAKE", make),
+            "[3, 4]\n[1, 2] 1\n[1, 2, 3] True True True",
+        );
+    }
+    let bytes = r#"from std.alloc import FixedBytes, StaticBytes
+
+def main() -> Result[(), AllocError | IoError]:
+    mut b = MAKE
+    b.extend(b"ab").unwrap()
+    rejected = b.extend(b"cd").is_err()
+    print(rejected, b, b.remaining())?
+    b.extend(b"c").unwrap()
+    empty_fits = b.extend(b"").is_ok()
+    one_more = b.push(100).is_err()
+    print(b, b.is_full(), empty_fits, one_more)?
+    Ok(())
+"#;
+    for make in ["FixedBytes.with_capacity(3)?", "StaticBytes[3]()"] {
+        native(
+            &bytes.replace("MAKE", make),
+            "True b\"ab\" 1\nb\"abc\" True True True",
+        );
+    }
+}
+
+/// Within capacity, `insert` takes the builtin list's positions: `0` to
+/// `len`, and negative indexes from the end.
+#[test]
+fn insert_positions_match_the_builtin_list() {
+    native(
+        r#"from std.alloc import FixedList, StaticList
+
+def main() -> Result[(), AllocError | IoError]:
+    mut b: list[i64] = []?
+    mut f = FixedList[i64].with_capacity(6)?
+    mut s = StaticList[i64, 6]()
+    for (index, value) in [(0, 1), (1, 2), (-1, 3), (-3, 4), (4, 5), (0, 6)]?:
+        b.insert(index, value)?
+        f.insert(index, value).unwrap()
+        s.insert(index, value).unwrap()
+    print(b)?
+    print(f)?
+    print(s)?
+    Ok(())
+"#,
+        "[6, 4, 1, 3, 2, 5]\n[6, 4, 1, 3, 2, 5]\n[6, 4, 1, 3, 2, 5]",
+    );
+}
+
+/// A full list reports `Full` before it checks the index.
+#[test]
+fn a_full_list_rejects_any_insert() {
+    native(
+        r#"from std.alloc import FixedList, StaticList
+
+def main() -> Result[(), AllocError | IoError]:
+    mut f = FixedList[i64].with_capacity(1)?
+    f.append(1).unwrap()
+    mut s = StaticList[i64, 1]()
+    s.append(1).unwrap()
+    print(f.insert(0, 2).is_err(), f.insert(9, 3).is_err(), s.insert(-9, 4).is_err(), f, s)?
+    Ok(())
+"#,
+        "True True True [1] [1]",
+    );
+}
+
+/// With room, an index outside `-len..=len` traps, as for `list.insert`, in
+/// every family.
+#[test]
+fn inserts_outside_the_list_trap() {
+    let source = r#"from std.alloc import FixedList, StaticList
+
+def main() -> Result[(), AllocError | IoError]:
+    which = args()?[1]
+    mut b = [1, 2]?
+    mut f = FixedList[i64].with_capacity(5)?
+    f.extend([1, 2]?).unwrap()
+    mut s = StaticList[i64, 5]()
+    s.extend([1, 2]?).unwrap()
+    if which == "0":
+        b.insert(3, 0)?
+    elif which == "1":
+        b.insert(-3, 0)?
+    elif which == "2":
+        f.insert(3, 0).unwrap()
+    elif which == "3":
+        f.insert(-3, 0).unwrap()
+    elif which == "4":
+        s.insert(3, 0).unwrap()
+    elif which == "5":
+        s.insert(-3, 0).unwrap()
+    print("not reached")?
+    Ok(())
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.plenty");
+    let executable = dir.path().join("program");
+    std::fs::write(&path, source).unwrap();
+    plenty::compile_file_to_executable(&path, &executable, None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    for case in 0..6 {
+        let output = Command::new(&executable)
+            .arg(case.to_string())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "case {case}: {stderr}");
+        assert!(output.stdout.is_empty(), "case {case}");
+        assert!(stderr.contains("insert"), "case {case}: {stderr}");
+    }
+}
+
+/// Removing or reading from an empty collection returns `Nothing` in every
+/// family, as for the builtin collections.
+#[test]
+fn empty_collections_return_nothing() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedSet, StaticSet, FixedDict, StaticDict, FixedBytes, StaticBytes
+
+def main() -> Result[(), AllocError | IoError]:
+    mut b: list[i64] = []?
+    mut f = FixedList[i64].with_capacity(2)?
+    mut s = StaticList[i64, 2]()
+    print(b.pop().is_none(), b.pop(0).is_none(), b.get(0).is_none(), b.get(-1).is_none())?
+    print(f.pop().is_none(), f.pop(0).is_none(), f.get(0).is_none(), f.get(-1).is_none())?
+    print(s.pop().is_none(), s.pop(0).is_none(), s.get(0).is_none(), s.get(-1).is_none())?
+    mut bs: set[i64] = set[i64]()?
+    mut fs = FixedSet[i64].with_capacity(2)?
+    mut ss = StaticSet[i64, 2]()
+    print(bs.pop().is_none(), fs.pop().is_none(), ss.pop().is_none())?
+    print(bs.discard(&1), fs.discard(&1), ss.discard(&1))?
+    mut bd: dict[i64, i64] = {}?
+    mut fd = FixedDict[i64, i64].with_capacity(2)?
+    mut sd = StaticDict[i64, i64, 2]()
+    print(bd.pop(&1).is_none(), fd.pop(&1).is_none(), sd.pop(&1).is_none())?
+    print(bd.get(&1).is_none(), fd.get(&1).is_none(), sd.get(&1).is_none())?
+    print(fd.get_ref(&1).is_none(), sd.get_mut(&1).is_none())?
+    mut fb = FixedBytes.with_capacity(2)?
+    mut sb = StaticBytes[2]()
+    print(fb.pop().is_none(), sb.pop().is_none())?
+    Ok(())
+"#,
+        "True True True True\nTrue True True True\nTrue True True True\n\
+         True True True\nFalse False False\nTrue True True\nTrue True True\n\
+         True True\nTrue True",
+    );
+}
+
+/// Capacity zero is valid and always full: every addition is rejected with
+/// its input, and empty additions succeed.
+#[test]
+fn zero_capacity_rejects_every_addition() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedSet, StaticSet, FixedDict, StaticDict, FixedBytes, StaticBytes, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut fl = FixedList[i64].with_capacity(0)?
+    mut sl = StaticList[i64, 0]()
+    mut fs = FixedSet[i64].with_capacity(0)?
+    mut ss = StaticSet[i64, 0]()
+    mut fd = FixedDict[i64, i64].with_capacity(0)?
+    mut sd = StaticDict[i64, i64, 0]()
+    mut fb = FixedBytes.with_capacity(0)?
+    mut sb = StaticBytes[0]()
+    print(fl.is_full(), sl.is_full(), fs.is_full(), ss.is_full(), fd.is_full(), sd.is_full(), fb.is_full(), sb.is_full())?
+    print(fl.capacity(), sl.capacity(), fs.capacity(), ss.capacity(), fd.capacity(), sd.capacity(), fb.capacity(), sb.capacity())?
+    match fl.append(1):
+        case Err(CapacityError.Full(v)):
+            print("list", v)?
+        case Ok(_):
+            pass
+    match sl.insert(0, 2):
+        case Err(CapacityError.Full(v)):
+            print("list", v)?
+        case Ok(_):
+            pass
+    match fs.add(3):
+        case Err(CapacityError.Full(v)):
+            print("set", v)?
+        case Ok(_):
+            pass
+    match ss.insert(4):
+        case Err(CapacityError.Full(v)):
+            print("set", v)?
+        case Ok(_):
+            pass
+    match fd.get_or_insert(5, 50):
+        case Err(CapacityError.Full((k, v))):
+            print("dict", k, v)?
+        case Ok(_):
+            pass
+    match sd.insert(6, 60):
+        case Err(CapacityError.Full((k, v))):
+            print("dict", k, v)?
+        case Ok(_):
+            pass
+    match fb.push(7):
+        case Err(CapacityError.Full(v)):
+            print("bytes", v)?
+        case Ok(_):
+            pass
+    print(fl.append(1).is_err(), sl.append(1).is_err(), fl.insert(0, 1).is_err(), fs.insert(1).is_err(), ss.add(1).is_err())?
+    print(fd.insert(1, 1).is_err(), sd.get_or_insert(1, 1).is_err(), sb.push(1).is_err())?
+    print(fl.extend([1]?).is_err(), sl.extend([1]?).is_err(), fs.update({1}?).is_err(), ss.update({1}?).is_err(), fd.update({1: 1}?).is_err())?
+    print(fb.extend(b"a").is_err(), sb.extend(b"a").is_err(), fb.resize(1, 0).is_err(), sb.resize(1, 0).is_err())?
+    print(fl.extend([]?).is_ok(), sl.extend([]?).is_ok(), fs.update(set[i64]()?).is_ok(), ss.update(set[i64]()?).is_ok(), fd.update(dict[i64, i64]()?).is_ok())?
+    print(fb.extend(b"").is_ok(), sb.extend(b"").is_ok(), fb.resize(0, 0).is_ok(), sb.resize(0, 0).is_ok())?
+    print(fl.reserve(0).is_ok(), sl.reserve(0).is_ok(), fs.reserve(0).is_ok(), ss.reserve(0).is_ok(), fd.reserve(0).is_ok(), sd.reserve(0).is_ok(), fb.reserve(0).is_ok(), sb.reserve(0).is_ok())?
+    print(fl.reserve(1).is_err(), sl.reserve(1).is_err(), fs.reserve(1).is_err(), ss.reserve(1).is_err(), fd.reserve(1).is_err(), sd.reserve(1).is_err(), fb.reserve(1).is_err(), sb.reserve(1).is_err())?
+    fl.clear()
+    sl.sort()
+    fs.clear()
+    sd.clear()
+    fb.clear()
+    print(fl, sl, fs, ss, fd, sd, fb, sb)?
+    print(len(fl), len(sl), len(fs), len(ss), len(fd), len(sd), len(fb), len(sb))?
+    Ok(())
+"#,
+        "True True True True True True True True\n0 0 0 0 0 0 0 0\n\
+         list 1\nlist 2\nset 3\nset 4\ndict 5 50\ndict 6 60\nbytes 7\n\
+         True True True True True\nTrue True True\nTrue True True True True\n\
+         True True True True\nTrue True True True True\nTrue True True True\n\
+         True True True True True True True True\nTrue True True True True True True True\n\
+         [] [] set() set() {} {} b\"\" b\"\"\n0 0 0 0 0 0 0 0",
+    );
+}
+
+/// A negative capacity request is `CapacityOverflow` for a fixed collection
+/// and `Full(())` for a static one, which never reports `AllocError`.
+#[test]
+fn negative_capacity_requests() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedSet, StaticSet, FixedDict, StaticDict, FixedBytes, StaticBytes, CapacityError
+
+def outcome(r: Result[(), CapacityError[()] | AllocError]) -> str:
+    match r:
+        case Ok(_):
+            "ok"
+        case Err(CapacityError.Full(_)):
+            "full"
+        case Err(AllocError.CapacityOverflow):
+            "overflow"
+        case Err(AllocError.OutOfMemory):
+            "out of memory"
+
+def built[T](r: Result[T, AllocError]) -> str:
+    match r:
+        case Ok(_):
+            "ok"
+        case Err(AllocError.CapacityOverflow):
+            "overflow"
+        case Err(AllocError.OutOfMemory):
+            "out of memory"
+
+def main() -> Result[(), AllocError | IoError]:
+    mut fl = FixedList[i64].with_capacity(2)?
+    mut sl = StaticList[i64, 2]()
+    mut fs = FixedSet[i64].with_capacity(2)?
+    mut ss = StaticSet[i64, 2]()
+    mut fd = FixedDict[i64, i64].with_capacity(2)?
+    mut sd = StaticDict[i64, i64, 2]()
+    mut fb = FixedBytes.with_capacity(2)?
+    mut sb = StaticBytes[2]()
+    print(outcome(fl.reserve(-1)), outcome(fs.reserve(-1)), outcome(fd.reserve(-1)), outcome(fb.reserve(-1)), outcome(fb.resize(-1, 0)))?
+    print(outcome(sl.reserve(-1)), outcome(ss.reserve(-1)), outcome(sd.reserve(-1)), outcome(sb.reserve(-1)), outcome(sb.resize(-1, 0)))?
+    print(outcome(fl.reserve(2)), outcome(sl.reserve(2)), outcome(fl.reserve(3)), outcome(sl.reserve(3)))?
+    print(outcome(fb.resize(2, 0)), outcome(sb.resize(2, 0)), outcome(fb.resize(3, 0)), outcome(sb.resize(3, 0)))?
+    print(built(FixedList[i64].with_capacity(-1)), built(FixedSet[i64].with_capacity(-1)), built(FixedDict[i64, i64].with_capacity(-1)))?
+    print(len(fb), len(sb), fb, sb)?
+    Ok(())
+"#,
+        "overflow overflow overflow overflow overflow\nfull full full full full\n\
+         ok ok full full\nok ok full full\noverflow overflow overflow\n\
+         2 2 b\"\\x00\\x00\" b\"\\x00\\x00\"",
+    );
+}
+
+/// Fixed and static collections compare by contents inside a class,
+/// including a one-field wrapper class and a wrapper of a wrapper. A fixed
+/// collection's capacity is not part of its value; a static one's is part of
+/// its type.
+#[test]
+fn collections_inside_classes_compare_by_contents() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedSet, StaticSet, FixedDict, StaticDict, FixedBytes, StaticBytes
+
+class Fixed:
+    rows: FixedList[i64]
+    tags: FixedSet[str]
+    counts: FixedDict[str, i64]
+    raw: FixedBytes
+
+class Inline:
+    rows: StaticList[i64, 2]
+    tags: StaticSet[str, 2]
+    counts: StaticDict[str, i64, 2]
+    raw: StaticBytes[4]
+
+class Raw:
+    raw: StaticBytes[4]
+
+class Tags:
+    tags: FixedSet[str]
+
+class Outer:
+    inner: Raw
+
+def fixed(capacity: i64, last: u8) -> Result[Fixed, AllocError]:
+    mut f = Fixed(FixedList[i64].with_capacity(capacity)?, FixedSet[str].with_capacity(capacity)?, FixedDict[str, i64].with_capacity(capacity)?, FixedBytes.with_capacity(capacity)?)
+    f.rows.append(1).unwrap()
+    f.tags.add("a").unwrap()
+    f.counts.insert("a", 1).unwrap()
+    f.raw.push(last).unwrap()
+    Ok(f)
+
+def inline(last: u8) -> Inline:
+    mut i = Inline(StaticList[i64, 2](), StaticSet[str, 2](), StaticDict[str, i64, 2](), StaticBytes[4]())
+    i.rows.append(1).unwrap()
+    i.tags.add("a").unwrap()
+    i.counts.insert("a", 1).unwrap()
+    i.raw.push(last).unwrap()
+    i
+
+def raw(last: u8) -> Raw:
+    mut r = Raw(StaticBytes[4]())
+    r.raw.push(last).unwrap()
+    r
+
+def tags(capacity: i64, extra: bool) -> Result[Tags, AllocError]:
+    mut t = Tags(FixedSet[str].with_capacity(capacity)?)
+    t.tags.add("x").unwrap()
+    if extra:
+        t.tags.add("y").unwrap()
+    Ok(t)
+
+def main() -> Result[(), AllocError | IoError]:
+    print(fixed(2, 7)? == fixed(5, 7)?, fixed(2, 7)? == fixed(2, 8)?)?
+    print(inline(7) == inline(7), inline(7) != inline(8))?
+    print(raw(7) == raw(7), raw(7) == raw(8), Outer(raw(7)) == Outer(raw(7)), Outer(raw(7)) == Outer(raw(8)))?
+    mut longer = raw(7)
+    longer.raw.push(0).unwrap()
+    print(longer == raw(7))?
+    print(tags(1, False)? == tags(4, False)?, tags(2, False)? == tags(2, True)?)?
+    print(inline(65))?
+    print(Outer(raw(66)), tags(1, False)?)?
+    Ok(())
+"#,
+        "True False\nTrue True\nTrue False True False\nFalse\nTrue False\n\
+         Inline(rows=[1], tags={\"a\"}, counts={\"a\": 1}, raw=b\"A\")\n\
+         Outer(inner=Raw(raw=b\"B\")) Tags(tags={\"x\"})",
+    );
+}
+
+/// A static collection returned by a call compares directly, as a named one
+/// does.
+#[test]
+fn temporary_static_collections_compare() {
+    native(
+        r#"from std.alloc import StaticList, StaticSet, StaticBytes
+
+def words(n: i64) -> Result[StaticList[str, 2], AllocError]:
+    mut xs = StaticList[str, 2]()
+    xs.append(f"word {n} long enough to need its own storage"?).unwrap()
+    Ok(xs)
+
+def main() -> Result[(), AllocError | IoError]:
+    xs = words(1)?
+    print(xs == words(1)?, words(2)? != xs, &xs == &words(1)?, words(1)? == words(2)?)?
+    b = StaticBytes[2]()
+    s = StaticSet[i64, 2]()
+    print(b == StaticBytes[2](), StaticBytes[2]() == b, s == StaticSet[i64, 2]())?
+    Ok(())
+"#,
+        "True True True False\nTrue True True",
+    );
+}
+
+#[test]
+fn fixed_collections_nest_in_options_results_enums_and_lists() {
+    native(
+        r#"from std.alloc import FixedList, FixedDict, FixedSet, StaticList
+
+enum Slot:
+    Empty
+    Held(FixedList[i64])
+
+def main() -> Result[(), AllocError | IoError]:
+    mut held = FixedList[i64].with_capacity(2)?
+    held.append(3).unwrap()
+    maybe: Option[FixedList[i64]] = Some(held)
+    match maybe:
+        case Some(xs):
+            print("some", xs, xs.capacity())?
+        case Nothing:
+            pass
+    mut d = FixedDict[str, i64].with_capacity(1)?
+    d.insert("z", 26).unwrap()
+    r: Result[FixedDict[str, i64], AllocError] = Ok(d)
+    match r:
+        case Ok(found):
+            print("ok", found, found.is_full())?
+        case Err(_):
+            pass
+    mut inner = FixedList[i64].with_capacity(1)?
+    inner.append(9).unwrap()
+    slot = Slot.Held(inner)
+    match slot:
+        case Slot.Held(xs):
+            print("held", xs)?
+        case Slot.Empty:
+            pass
+    mut rows: list[StaticList[i64, 2]] = []?
+    mut row = StaticList[i64, 2]()
+    row.append(1).unwrap()
+    rows.append(row)?
+    mut sets: list[FixedSet[i64]] = []?
+    mut one = FixedSet[i64].with_capacity(1)?
+    one.add(5).unwrap()
+    sets.append(one)?
+    print(rows, sets)?
+    Ok(())
+"#,
+        "some [3] 2\nok {\"z\": 26} True\nheld [9]\n[[1]] [{5}]",
+    );
+}
+
+/// Generic code reads a static list's `N` as a constant; protocol bounds see
+/// `len` and `capacity`; a view parameter accepts either list family.
+#[test]
+fn generic_code_sees_sizes_and_views() {
+    native(
+        r#"from std.alloc import FixedList, StaticList, FixedSet, StaticSet, FixedDict, StaticDict, ListLike, SetLike, DictLike
+
+protocol Summer:
+    def total(self, xs: &[i64]) -> i64:
+        pass
+
+class Plain:
+    start: i64
+
+    def total(self, xs: &[i64]) -> i64:
+        mut sum = self.start
+        unchecked:
+            for x in xs:
+                sum += *x
+        sum
+
+def run[S: Summer](s: &S, xs: &[i64]) -> i64:
+    s.total(xs)
+
+def room[T, const N: i64](xs: &StaticList[T, N]) -> i64:
+    N
+
+def free[L: ListLike[i64]](xs: &L) -> i64:
+    unchecked:
+        xs.capacity() - xs.len()
+
+def members[S: SetLike[str]](s: &S) -> i64:
+    s.len()
+
+def entries[D: DictLike[str, i64]](d: &D) -> i64:
+    d.len()
+
+def main() -> Result[(), AllocError | IoError]:
+    mut f = FixedList[i64].with_capacity(3)?
+    f.append(1).unwrap()
+    f.append(2).unwrap()
+    mut s = StaticList[i64, 4]()
+    s.append(5).unwrap()
+    empty = StaticList[str, 0]()
+    print(room(&s), room(&empty))?
+    print(free(&f), free(&s))?
+    p = Plain(10)
+    print(run(&p, &f), run(&p, &s), p.total(&f[1:]))?
+    mut fs = FixedSet[str].with_capacity(3)?
+    fs.add("q").unwrap()
+    mut ss = StaticSet[str, 3]()
+    ss.add("q").unwrap()
+    ss.add("r").unwrap()
+    mut fd = FixedDict[str, i64].with_capacity(2)?
+    fd.insert("a", 1).unwrap()
+    sd = StaticDict[str, i64, 2]()
+    print(members(&fs), members(&ss), entries(&fd), entries(&sd))?
+    Ok(())
+"#,
+        "4 0\n1 3\n13 15 12\n1 2 1 0",
+    );
+}
+
+/// The documented limits and failures of `alloc.budget` and `alloc.pool`
+/// as seen by fixed collections built from them.
+#[test]
+fn providers_report_their_limits_to_fixed_collections() {
+    native(
+        r#"import std.alloc as alloc
+from std.alloc import FixedList, FixedDict
+
+def outcome[T](r: Result[T, AllocError]) -> str:
+    match r:
+        case Ok(_):
+            "ok"
+        case Err(AllocError.OutOfMemory):
+            "out of memory"
+        case Err(AllocError.CapacityOverflow):
+            "capacity overflow"
+
+# The budget handle is dropped on return; the list it built keeps it alive.
+def from_dropped_budget(root: &alloc.Allocator) -> Result[FixedList[i64], AllocError]:
+    temporary = alloc.budget(root, 100000)?
+    temporary.fixed_list[i64](3)
+
+def main() -> Result[(), AllocError | IoError]:
+    root = alloc.system()
+    print(outcome(alloc.pool(&root, 4611686018427387905, 4)), outcome(alloc.pool(&root, 1024, 9223372036854775807)))?
+    # Construction fails with the parent's error.
+    zero = alloc.budget(&root, 0)?
+    small = alloc.budget(&root, 8192)?
+    print(outcome(alloc.budget(&zero, 1000)), outcome(alloc.pool(&zero, 1024, 4)), outcome(alloc.pool(&small, 65536, 4)))?
+    mut kept = from_dropped_budget(&root)?
+    kept.append(1).unwrap()
+    kept.append(2).unwrap()
+    print(kept)?
+    tight = alloc.pool(&root, 1024, 64)?
+    print(outcome(tight.fixed_list[i64](1000)), outcome(tight.fixed_set[i64](1000)), outcome(tight.fixed_dict[i64, i64](1000)), outcome(tight.fixed_bytes(4096)))?
+    print(outcome(zero.fixed_list[i64](0)), outcome(zero.fixed_set[i64](0)), outcome(zero.fixed_dict[i64, i64](0)), outcome(zero.fixed_bytes(0)))?
+    # A budget over a pool: the budget refuses first, and the pool still serves.
+    slots = alloc.pool(&root, 16384, 32)?
+    per_request = alloc.budget(&slots, 4096)?
+    mut xs = per_request.fixed_list[i64](4)?
+    xs.append(1).unwrap()
+    print(xs, outcome(per_request.fixed_list[i64](1000)), outcome(slots.fixed_list[i64](1000)))?
+    Ok(())
+"#,
+        "capacity overflow capacity overflow\nout of memory out of memory out of memory\n\
+         [1, 2]\nout of memory out of memory out of memory out of memory\n\
+         out of memory out of memory out of memory out of memory\n\
+         [1] out of memory ok",
+    );
+}
