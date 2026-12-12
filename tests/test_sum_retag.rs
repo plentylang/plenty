@@ -14,15 +14,22 @@ fn runs(source: &str, expected: &str) {
         .env("PLENTY_CACHE", "off")
         .output()
         .unwrap();
-    for output in [optimized, support::run_file(source)] {
+    // A failure names its build and shows the unfiltered output, markers
+    // included: one full-suite run once printed the success arm after an
+    // injected allocation failure, and it has not been reproduced.
+    for (build, output) in [
+        ("optimized CLI", optimized),
+        ("unoptimized fixture", support::run_file(source)),
+    ] {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{source}\n{stderr}");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let context = format!("{build} build\n{source}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(output.status.success(), "{context}");
         let visible: Vec<_> = stdout
             .lines()
             .filter(|line| !line.starts_with("__test_"))
             .collect();
-        assert_eq!(visible.join("\n"), expected.trim_end(), "{source}");
+        assert_eq!(visible.join("\n"), expected.trim_end(), "{context}");
     }
 }
 
