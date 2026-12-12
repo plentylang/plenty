@@ -1112,20 +1112,19 @@ shared parent if needed. Registering either inside an actor or arena context
 traps, which compiled Plenty programs cannot reach: retained allocators and
 actors are already rejected in the same program.
 
-**Costs.** Each request through a provider costs more than one through the
-system root. Measured with `perf stat -e instructions:u` on a release build,
-per iteration: building a `FixedList[i64]` of capacity 64, appending one
-value and dropping it takes 1,512 instructions from the system root, 17,911
-from a budget and 24,191 from a pool. Allocating and dropping a 64-byte
-block takes 2,571 from the system root, 8,015 from a budget and 9,760 from a
-pool. About half of the budget and pool cost is moving `ByteBlock` values:
-`ByteBlock` has `__del__`, so each move walks its fields, about 670
-instructions per move, and building one fixed list moves a block 18 times
-through a pool and 15 times through a budget (issue #1083). The
-pool's own code is about half of its cost, mostly in those moves; the
-runtime's provider dispatch is about 1,000 instructions per request. A pool
-trades speed for its guarantees: no system call after startup and a fixed
-memory ceiling.
+**Costs.** A pool reserves storage at startup and imposes a fixed memory
+ceiling. Both providers add work to each request. In an optimized x86-64
+Linux build, constructing a capacity-64 `FixedList[i64]`, appending and
+reading one value, then dropping the list took about 1,516 instructions
+with the system root, 8,313 with a budget and 11,998 with a pool.
+These are whole-program user instruction counts divided by 100,000
+iterations (`experiments/kernels/block-moves/blocks.plenty`).
+
+The compiler moves the block and its raw storage through `Option` and
+`Result` without walking their fields (issue #1083). Each list still makes
+three provider requests. Managing the pool's free blocks and their links
+accounts for about 7,260 instructions per list. The budget requests blocks
+from its parent and releases them when they are returned.
 
 ### Safe byte blocks
 

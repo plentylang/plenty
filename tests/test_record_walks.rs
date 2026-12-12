@@ -95,12 +95,9 @@ fn string_records_release_and_relocate_once() {
     native(PATHS, "50 33\na4 4\na9 4\na6 3\n");
 }
 
-/// Copies of records larger than Cranelift's 32-byte inline limit used to
-/// call `memmove`, and clears `memset`; a `Path` record is 176 bytes.
-#[test]
-fn large_record_copies_stay_inline() {
+fn assembly(source: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("p.plenty"), PATHS).unwrap();
+    std::fs::write(dir.path().join("p.plenty"), source).unwrap();
     let args = ["--release", "--dump", "asm", "p.plenty", "-o", "out"];
     let output = plenty(dir.path(), &args);
     assert!(
@@ -108,7 +105,14 @@ fn large_record_copies_stay_inline() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let text = std::fs::read_to_string(dir.path().join("out").join("asm.txt")).unwrap();
+    std::fs::read_to_string(dir.path().join("out").join("asm.txt")).unwrap()
+}
+
+/// Copies of records larger than Cranelift's 32-byte inline limit used to
+/// call `memmove`, and clears `memset`; a `Path` record is 176 bytes.
+#[test]
+fn large_record_copies_stay_inline() {
+    let text = assembly(PATHS);
     for name in [
         "path ",
         "keep ",
@@ -125,7 +129,7 @@ fn large_record_copies_stay_inline() {
     }
 }
 
-/// A class with `__del__` keeps the field walk: its destructor runs before
+/// A class with `__del__` keeps the release walk: its destructor runs before
 /// its fields are released, in field order, and a string-only sibling record
 /// in the same row is released without it.
 const ORDERED: &str = r#"class Res:
@@ -157,4 +161,85 @@ def main() -> Result[(), AllocError | IoError]:
 #[test]
 fn destructor_records_keep_field_order() {
     native(ORDERED, "yt xw\ndrop xa\ndrop xb\ndrop ya\ndrop yb\n");
+}
+
+/// ByteBlock's destructor needs the release walk. Its array field has no
+/// internal addresses to repair when the enclosing sum moves (issue #1083).
+#[test]
+fn block_moves_through_sums_skip_the_payload_walk() {
+    let source = r#"import std.alloc as alloc
+
+def take(xs: &mut list[alloc.ByteBlock]) -> Option[alloc.ByteBlock]:
+    xs.pop()
+
+def wrap(block: alloc.ByteBlock) -> Result[alloc.ByteBlock, AllocError]:
+    Ok(block)
+
+def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
+    root = alloc.system()
+    mut block = root.block(&alloc.layout(64)?)?
+    block.set(3, 42u8)
+    mut xs = [block]?
+    moved = wrap(take(&mut xs).unwrap())?
+    print(moved.len(), moved.get(3), take(&mut xs).is_none())?
+    Ok(())
+"#;
+    native(source, "64 42 True");
+    let text = assembly(source);
+    for name in ["take ", "wrap "] {
+        let asm = section(&text, name);
+        assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
+    }
+}
+
+/// An array of sums can contain addresses into its own elements.
+#[test]
+fn arrays_with_internal_addresses_still_relocate() {
+    let source = r#"class Point:
+    x: i64
+    y: i64
+
+class Row:
+    points: array[Option[Point], 2]
+    id: i64
+
+def nested(n: i64) -> Option[Row]:
+    Some(Row([Some(Point(n, 2)), Nothing], n))
+
+def main() -> Result[(), IoError]:
+    row = nested(7).unwrap()
+    match &row.points[0]:
+        case Some(p):
+            print(p.x, p.y)?
+        case Nothing:
+            pass
+    Ok(())
+"#;
+    native(source, "7 2");
+    let asm = section(&assembly(source), "nested ");
+    assert!(asm.contains(COPY_PAYLOAD), "{asm}");
+}
+
+/// Allocator.block receives the raw words in a Result before it constructs
+/// the block. Also exercise a payload smaller than a machine word.
+#[test]
+fn flat_array_sum_payloads_skip_the_walk() {
+    let source = r#"def raw(data: array[u64, 3]) -> Result[array[u64, 3], AllocError]:
+    Ok(data)
+
+def short(data: array[u8, 3]) -> Option[array[u8, 3]]:
+    Some(data)
+
+def main() -> Result[(), IoError | AllocError]:
+    words = raw([1u64, 2u64, 3u64])?
+    bytes = short([4u8, 5u8, 6u8]).unwrap()
+    print(words[2], bytes[2])?
+    Ok(())
+"#;
+    native(source, "3 6");
+    let text = assembly(source);
+    for name in ["raw ", "short "] {
+        let asm = section(&text, name);
+        assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
+    }
 }
