@@ -391,10 +391,7 @@ def main() -> Result[(), AllocError]:
 "#,
         "missing method `add`",
     );
-    // An `append` result that does not fit `Result[(), Error]`. The
-    // diagnostic does not yet name the mismatch (issue #1082); tighten this
-    // assertion when that is fixed.
-    check_error(
+    let error = support::check_file_error(
         r#"from std.alloc import ListLike
 
 class Sink:
@@ -417,6 +414,12 @@ def main() -> Result[(), AllocError]:
     drop(fill(&mut s))
     Ok(())
 "#,
-        "ListLike.append",
     );
+    assert!(
+        error.contains(
+            "`append` returns `()`, but `std.alloc.ListLike` requires `Result[(), Error]`"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("supply matching arguments"), "{error}");
 }

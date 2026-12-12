@@ -1934,6 +1934,10 @@ erased-callback payloads are conservatively rejected. See the
 
 ### Static protocol associated types
 
+When a method's return type has the wrong shape for associated type
+inference, the diagnostic names the method, its actual return type and the
+protocol's required return type (issue #1082).
+
 A structural protocol can name a type determined by its required method
 signatures. Generic functions can project the type through a bound and require
 exact equality between projections without exposing another type parameter.

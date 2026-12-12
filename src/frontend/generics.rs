@@ -834,7 +834,15 @@ fn infer(
     aliases: &TypeAliases,
     at: &Token,
 ) -> Result<()> {
-    infer_inner(pattern, actual, template, inferred, aliases, at, true)
+    infer_inner(
+        pattern,
+        actual,
+        template,
+        inferred,
+        aliases,
+        at,
+        Inference::Coercible,
+    )
 }
 
 /// The expected result of a generic call (issue #873). `open_error` marks
@@ -1062,6 +1070,26 @@ fn check_expected(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Inference<'a> {
+    Coercible,
+    Exact,
+    ProtocolReturn {
+        protocol: &'a str,
+        requirement: &'a Function,
+        actual: &'a Ty,
+    },
+}
+
+impl Inference<'_> {
+    fn exact(self) -> Self {
+        match self {
+            Self::Coercible => Self::Exact,
+            other => other,
+        }
+    }
+}
+
 fn infer_inner(
     pattern: &TypeRef,
     actual: &Ty,
@@ -1069,8 +1097,9 @@ fn infer_inner(
     inferred: &mut HashMap<String, Argument>,
     aliases: &TypeAliases,
     at: &Token,
-    coercible: bool,
+    mode: Inference<'_>,
 ) -> Result<()> {
+    let coercible = matches!(mode, Inference::Coercible);
     if let Some(expected) = &pattern.concrete {
         return check_expected(expected, actual, coercible, at, aliases);
     }
@@ -1116,7 +1145,7 @@ fn infer_inner(
                         &mut attempt,
                         aliases,
                         at,
-                        false,
+                        mode.exact(),
                     )
                     .is_ok()
                         && !next.contains(&attempt)
@@ -1169,7 +1198,7 @@ fn infer_inner(
             }
             match argument {
                 Argument::Type(t) => {
-                    infer_inner(pattern, t, template, inferred, aliases, at, false)?
+                    infer_inner(pattern, t, template, inferred, aliases, at, mode.exact())?
                 }
                 Argument::Value(value) => {
                     if let Some(name) = pattern.name.as_ref().filter(|n| {
@@ -1212,7 +1241,15 @@ fn infer_inner(
         && interface.args.len() == protocol.arguments.len()
     {
         for (pattern, argument) in interface.args.iter().zip(&protocol.arguments) {
-            infer_inner(pattern, argument, template, inferred, aliases, at, false)?;
+            infer_inner(
+                pattern,
+                argument,
+                template,
+                inferred,
+                aliases,
+                at,
+                mode.exact(),
+            )?;
         }
         return Ok(());
     }
@@ -1301,19 +1338,27 @@ fn infer_inner(
         _ => None,
     };
     let Some(children) = children.filter(|c| c.len() == pattern.args.len()) else {
+        if let Inference::ProtocolReturn {
+            protocol,
+            requirement,
+            actual,
+        } = mode
+        {
+            return Err(at.error(format!(
+                "`{}` returns `{actual}`, but `{protocol}` requires `{}`",
+                requirement.name,
+                requirement.output.spelling()
+            )));
+        }
         return Err(at.error(format!("argument type {actual} does not match parameter type in `{}`; supply matching arguments", template.name)));
     };
     for (index, (child, concrete)) in pattern.args.iter().zip(children).enumerate() {
-        let child_coercible = coercible && index == 1 && pattern.name.as_deref() == Some("Result");
-        infer_inner(
-            child,
-            concrete,
-            template,
-            inferred,
-            aliases,
-            at,
-            child_coercible,
-        )?;
+        let child_mode = if index == 1 && pattern.name.as_deref() == Some("Result") {
+            mode
+        } else {
+            mode.exact()
+        };
+        infer_inner(child, concrete, template, inferred, aliases, at, child_mode)?;
     }
     Ok(())
 }
@@ -1357,16 +1402,10 @@ pub(super) fn infer_associated(
         }
         observable
     }
-    let mut types: Vec<_> = requirement.inputs.iter().map(|(_, t)| t.clone()).collect();
-    types.push(requirement.output.clone());
-    for (mut ty, actual) in types.into_iter().zip(
-        found
-            .0
-            .iter()
-            .chain(std::iter::once(found.1.as_ref().unwrap_or(&Ty::Unit))),
-    ) {
+    let mut infer_position = |ty: &TypeRef, actual: &Ty, mode| {
+        let mut ty = ty.clone();
         if keep_evidence(&mut ty, &pattern.type_params) {
-            infer_inner(&ty, actual, &pattern, evidence, aliases, at, false).map_err(|error| {
+            infer_inner(&ty, actual, &pattern, evidence, aliases, at, mode).map_err(|error| {
                 let error = Diagnostic::from_boxed(error);
                 at.error(format!(
                     "cannot determine associated types for `{}`: {}",
@@ -1374,8 +1413,21 @@ pub(super) fn infer_associated(
                 ))
             })?;
         }
+        Ok(())
+    };
+    for ((_, ty), actual) in requirement.inputs.iter().zip(&found.0) {
+        infer_position(ty, actual, Inference::Exact)?;
     }
-    Ok(())
+    let actual = found.1.as_ref().unwrap_or(&Ty::Unit);
+    infer_position(
+        &requirement.output,
+        actual,
+        Inference::ProtocolReturn {
+            protocol: &protocol.name,
+            requirement,
+            actual,
+        },
+    )
 }
 
 /// A callable argument carries concrete signature evidence. Follow that evidence
