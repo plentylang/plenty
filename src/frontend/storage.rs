@@ -419,9 +419,11 @@ impl Lower<'_> {
     /// of effects, so `e` is evaluated once and in source order whatever its
     /// type. The operand is lent as a call argument is: a place is borrowed
     /// (`&mut place` exclusively), a reference is forwarded, and a temporary
-    /// lives to the end of the full expression. The loan lasts until the
-    /// name's last use, so a later operand that conflicts with it is
-    /// rejected, as `a == bump(&mut a)` is for `list`.
+    /// lives to the end of the full expression. The name is never
+    /// retargeted, so it is bound as a reference not declared `mut` is: the
+    /// loan covers what the operand names and no more, and lasts until the
+    /// name's last use. A later operand that conflicts with it is rejected,
+    /// as `a == bump(&mut a)` is for `list`.
     fn hold(&mut self, e: &Expr, expected: Type, ops: &mut Vec<Op>) -> Result<(Expr, usize)> {
         let (ty, loan) = match &ungroup(e).kind {
             Expression::Unary(op, place) if op == "&mut" && self.place_type(place).is_some() => {
@@ -433,10 +435,6 @@ impl Lower<'_> {
         let slot = self.slot(ty.clone(), &e.at)?;
         ops.push(Op::StoreLocal(slot));
         let name = self.held_name(slot, ty, &e.at);
-        // The hidden name is never retargeted, so it is bound as a reference
-        // not declared `mut` is, whatever it lends: a precise loan stays
-        // precise, and views of separate stores borrow through it side by
-        // side.
         self.bind_reference(slot, loan, false, ops);
         Ok((name, loan))
     }
@@ -447,8 +445,10 @@ impl Lower<'_> {
     /// such a loan cover the owner too, so a shared view of one store and
     /// an exclusive view of another would conflict. Rooted at the held
     /// name, they are told apart by store, and each depends on `loan`, so
-    /// the owner stays borrowed as `loan` borrows it while any of them
-    /// lives.
+    /// the operand stays borrowed as `loan` borrows it while any of them
+    /// lives, and a conflict reports `loan`. A reference taken through the
+    /// name may be returned where one derived from `loan` may; see
+    /// [`Lower::check_returned_loan`].
     fn root_held(&mut self, name: &Expr, loan: usize, ops: &mut Vec<Op>) {
         let Expression::Name(held) = &name.kind else {
             unreachable!("a held operand is a name")
@@ -462,6 +462,7 @@ impl Lower<'_> {
             *fact = self.loans[root].clone();
         }
         self.reference_locals.insert(slot, root);
+        self.held_origins.insert(slot, loan);
     }
 
     /// A shared reference to the value of `e`. A field or element of a
@@ -919,9 +920,7 @@ impl Lower<'_> {
             place.clone()
         } else {
             let (held, loan) = self.hold(base, None, ops)?;
-            if !self.loans[loan].precise {
-                self.root_held(&held, loan, ops);
-            }
+            self.root_held(&held, loan, ops);
             held
         };
         let keys = Self::store_view(&place, &class, 0, "&");

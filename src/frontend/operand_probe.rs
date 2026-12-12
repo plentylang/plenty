@@ -342,6 +342,7 @@ impl Lower<'_> {
             parameter_referents: self.parameter_referents.clone(),
             generator_items: self.generator_items.clone(),
             item_referents: self.item_referents.clone(),
+            held_origins: self.held_origins.clone(),
             holders: self.holders.clone(),
             branch_joins: self.branch_joins.clone(),
             branch_adapter: self.branch_adapter,

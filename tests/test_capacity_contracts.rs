@@ -2734,6 +2734,282 @@ fn exclusive_items_of_an_indexed_static_dictionary_keep_the_list_borrowed() {
                 assert!(error.contains(&format!("cannot {action} `xs")), "{case}");
                 assert!(!error.contains('$'), "{case}");
                 assert!(!error.contains("without `mut`"), "{case}");
+                assert!(error.contains("exclusively borrowed"), "{case}");
+            }
+        }
+    }
+}
+
+/// The dictionary families the element-view tests compare: the type, an
+/// empty value, and the suffix that handles a failed insertion.
+const ELEMENT_FAMILIES: [(&str, &str, &str); 2] = [
+    ("dict[i64, i64]", "dict[i64, i64]()?", "?"),
+    (
+        "StaticDict[i64, i64, 2]",
+        "StaticDict[i64, i64, 2]()",
+        ".unwrap()",
+    ),
+];
+
+/// A program over lists of `family` dictionaries: `declarations`, then a
+/// `main` that runs `body` with `xs = [{1: 10}, {2: 20}]`, `h.ds = [{3:
+/// 30}]`, `i = 0` and `j = 1`, and prints `xs`.
+fn element_program(
+    (family, new, handle): (&str, &str, &str),
+    declarations: &str,
+    body: &str,
+) -> String {
+    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    format!(
+        "from std.alloc import StaticDict\n\n\
+         class H:\n    ds: list[{family}]\n\n\
+         def one(key: i64, value: i64) -> Result[{family}, AllocError]:\n    \
+         mut d = {new}\n    d.insert(key, value){handle}\n    Ok(d)\n\n\
+         def pick(xs: &list[{family}], i: i64) -> &{family}:\n    &xs[i]\n\n\
+         {declarations}\n\
+         def main() -> Result[(), AllocError | IoError]:\n    \
+         mut xs = [one(1, 10)?, one(2, 20)?]?\n    mut h = H([one(3, 30)?]?)\n    \
+         i = 0\n    j = 1\n{body}    print(xs)?\n    Ok(())\n"
+    )
+    .replace("{family}", family)
+}
+
+/// A function may return an item of a static dictionary that is an element
+/// of its reference parameter, exactly where it may for a `dict`: through a
+/// shared or exclusive element at a constant or computed index, a field's
+/// element, a call's result, and a holder filled in the loop. An item of a
+/// local or temporary dictionary is rejected.
+#[test]
+fn a_function_returns_an_item_of_an_indexed_static_dictionary() {
+    let declarations = "\
+def shared(xs: &list[{family}], i: i64) -> Option[&i64]:
+    for k, v in xs[i].items():
+        return Some(v)
+    Nothing
+
+def shared_first(xs: &list[{family}]) -> Option[&i64]:
+    for k, v in xs[0].items():
+        return Some(k)
+    Nothing
+
+def called(xs: &list[{family}], i: i64) -> Option[&i64]:
+    for k, v in pick(xs, i).items():
+        return Some(v)
+    Nothing
+
+def exclusive(xs: &mut list[{family}], i: i64) -> Option[&mut i64]:
+    for k, v in (&mut xs[i]).items():
+        return Some(v)
+    Nothing
+
+def exclusive_first(xs: &mut list[{family}]) -> Option[&mut i64]:
+    for v in (&mut xs[0]).values():
+        return Some(v)
+    Nothing
+
+def field(h: &mut H, i: i64) -> Option[&mut i64]:
+    for k, v in (&mut h.ds[i]).items():
+        return Some(v)
+    Nothing
+
+def held(xs: &mut list[{family}], i: i64) -> Option[&mut i64]:
+    mut r: Option[&mut i64] = Nothing
+    for k, v in (&mut xs[i]).items():
+        r = Some(v)
+        break
+    r
+
+def put(r: Option[&mut i64], value: i64) -> ():
+    match r:
+        case Some(p):
+            *p = value
+        case Nothing:
+            pass
+
+def show(r: Option[&i64]) -> Result[(), IoError]:
+    match r:
+        case Some(p):
+            print(*p)
+        case Nothing:
+            print(\"nothing\")
+";
+    let body = "\
+show(shared(&xs, j))?
+show(shared_first(&xs))?
+show(called(&xs, j))?
+put(exclusive(&mut xs, j), 21)
+put(exclusive_first(&mut xs), 11)
+put(field(&mut h, i), 31)
+print(h.ds)?
+put(held(&mut xs, i), 12)
+";
+    for family in ELEMENT_FAMILIES {
+        let source = element_program(family, declarations, body);
+        assert_eq!(
+            support::run_stdout(&source),
+            "20\n1\n20\n[{3: 31}]\n[{1: 12}, {2: 21}]\n",
+            "{source}"
+        );
+    }
+
+    let local = "ys = [one(1, 2).unwrap()].unwrap()";
+    for (returns, setup, receiver, result) in [
+        ("&i64", local, "ys[i]", "return Some(v)"),
+        ("&i64", local, "ys[0]", "return Some(v)"),
+        ("&i64", local, "pick(&ys, i)", "return Some(v)"),
+        ("&i64", "pass", "one(1, 2).unwrap()", "return Some(v)"),
+        ("&mut i64", local, "(&mut ys[i])", "return Some(v)"),
+        ("&mut i64", local, "(&mut ys[0])", "return Some(v)"),
+        ("&mut i64", local, "(&mut ys[i])", "r = Some(v)"),
+    ] {
+        for family in ELEMENT_FAMILIES {
+            let declarations = format!(
+                "def bad(xs: &mut list[{{family}}], i: i64) -> Option[{returns}]:\n    \
+                 mut {setup}\n    mut r: Option[{returns}] = Nothing\n    \
+                 for k, v in {receiver}.items():\n        {result}\n    r\n"
+            )
+            .replace("mut pass", "pass");
+            let source = element_program(family, &declarations, "");
+            let error = support::check_error(&source);
+            assert!(
+                error.contains(
+                    "returned reference must originate from the first reference parameter, `xs`"
+                ),
+                "{source}\n{error}"
+            );
+        }
+    }
+}
+
+/// An item of an indexed static dictionary kept past its loop keeps the
+/// list borrowed as a `dict` item does: the element at a constant index,
+/// the whole list at a computed one.
+#[test]
+fn a_kept_item_of_an_indexed_static_dictionary_keeps_the_list_borrowed() {
+    let cases = [
+        ("0", "xs[0] = one(7, 70)?", false),
+        ("0", "xs.clear()", false),
+        ("0", "xs[1] = one(7, 70)?", true),
+        ("0", "pass", true),
+        ("i", "xs[0] = one(7, 70)?", false),
+        ("i", "xs.clear()", false),
+        ("i", "xs[1] = one(7, 70)?", false),
+        ("i", "pass", true),
+    ];
+    for (index, access, accepted) in cases {
+        for leave in ["", "    break\n"] {
+            for family in ELEMENT_FAMILIES {
+                let body = format!(
+                    "mut r: Option[&mut i64] = Nothing\n\
+                     for k, v in (&mut xs[{index}]).items():\n    r = Some(v)\n{leave}\
+                     {access}\n\
+                     match r:\n    case Some(p):\n        *p = 5\n    case Nothing:\n        pass\n"
+                );
+                let source = element_program(family, "", &body);
+                if accepted {
+                    let second = if access == "pass" {
+                        "{2: 20}"
+                    } else {
+                        "{7: 70}"
+                    };
+                    assert_eq!(
+                        support::run_stdout(&source),
+                        format!("[{{1: 5}}, {second}]\n"),
+                        "{source}"
+                    );
+                } else {
+                    let error = support::check_error(&source);
+                    let case = format!("{source}\n{error}");
+                    assert!(error.contains("conflicting borrow"), "{case}");
+                    assert!(
+                        error.contains("cannot modify or exclusively borrow `xs"),
+                        "{case}"
+                    );
+                    assert!(error.contains("exclusively borrowed"), "{case}");
+                    assert!(!error.contains('$'), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// While the items of an indexed static dictionary are lent, a second
+/// borrow of the list is accepted or rejected as it is for a `dict`:
+/// elements at different constant indices are separate, a computed index
+/// covers the list, and the list cannot be moved or lent whole.
+#[test]
+fn item_loops_over_indexed_static_dictionaries_nest_like_dict_loops() {
+    let nested = |outer: &str, inner: &str, inner_use: &str, outer_use: &str| {
+        format!(
+            "for k, v in {outer}.items():\n    for a, b in {inner}.items():\n        \
+             {inner_use}\n    {outer_use}\n"
+        )
+    };
+    let within = |index: &str, access: &str| {
+        format!("for k, v in (&mut xs[{index}]).items():\n    {access}\n    *v = 2\n")
+    };
+    let write = ("*b = 1", "*v = 2");
+    let cases = [
+        (
+            nested("(&mut xs[0])", "(&mut xs[1])", write.0, write.1),
+            Ok("[{1: 2}, {2: 1}]\n"),
+        ),
+        (
+            nested("(&mut xs[i])", "(&mut h.ds[i])", write.0, write.1),
+            Ok("[{1: 2}, {2: 20}]\n"),
+        ),
+        (
+            nested("xs[i]", "xs[j]", "print(a, b)?", "print(k, v)?"),
+            Ok("2 20\n1 10\n[{1: 10}, {2: 20}]\n"),
+        ),
+        (
+            within("0", "print(xs[1])?"),
+            Ok("{2: 20}\n[{1: 2}, {2: 20}]\n"),
+        ),
+        (
+            nested("(&mut xs[i])", "(&mut xs[j])", write.0, write.1),
+            Err("conflicting borrow"),
+        ),
+        (
+            nested("(&mut xs[0])", "(&mut xs[0])", write.0, write.1),
+            Err("conflicting borrow"),
+        ),
+        (
+            nested("xs[i]", "(&mut xs[i])", write.0, "print(k, v)?"),
+            Err("conflicting borrow"),
+        ),
+        (
+            nested("(&mut xs[i])", "xs[i]", "print(a, b)?", write.1),
+            Err("conflicting borrow"),
+        ),
+        (
+            "for a in xs[i].keys():\n    for k, v in (&mut xs[i]).items():\n        *v = 1\n    \
+             print(a)?\n"
+                .to_string(),
+            Err("conflicting borrow"),
+        ),
+        (within("0", "xs[0].clear()"), Err("conflicting borrow")),
+        (within("i", "xs[0].clear()"), Err("conflicting borrow")),
+        (within("i", "print(xs[1])?"), Err("conflicting borrow")),
+        (within("0", "w = &mut xs"), Err("conflicting borrow")),
+        (within("i", "w = &mut xs"), Err("conflicting borrow")),
+        (within("0", "ys = xs"), Err("moved")),
+        (within("i", "ys = xs"), Err("moved")),
+    ];
+    for (body, expected) in cases {
+        for family in ELEMENT_FAMILIES {
+            let source = element_program(family, "", &body);
+            match expected {
+                Ok(output) => assert_eq!(support::run_stdout(&source), output, "{source}"),
+                Err(message) => {
+                    let error = support::check_error(&source);
+                    let case = format!("{source}\n{error}");
+                    assert!(error.contains(message), "{case}");
+                    assert!(error.contains("`xs"), "{case}");
+                    assert!(!error.contains('$'), "{case}");
+                    // The note about views of one slice belongs to slices.
+                    assert!(!error.contains("disjoint"), "{case}");
+                }
             }
         }
     }

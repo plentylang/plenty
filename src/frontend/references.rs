@@ -1317,6 +1317,11 @@ impl Lower<'_> {
             ancestor = self.loans[loan].parent;
         }
         let root = self.loans[id].root;
+        // A reference taken through a held one points into what the held
+        // one borrows, so it may be returned exactly when that may be.
+        if let Some(&held) = self.held_origins.get(&root) {
+            return self.check_returned_loan(held, at);
+        }
         if let Some(origin) = self
             .return_origin
             .filter(|origin| *origin != root && self.item_referents.get(origin) != Some(&root))

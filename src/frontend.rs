@@ -1317,6 +1317,10 @@ struct Lower<'a> {
     /// not the parameter, so advancing it again leaves earlier items valid
     /// (issue #912).
     item_referents: HashMap<u8, u8>,
+    /// For a held reference that roots the borrows taken through it, the
+    /// loan it holds; see [`Lower::root_held`]. A reference rooted at the
+    /// slot points into what that loan borrows.
+    held_origins: HashMap<u8, usize>,
     /// `mut` holders that started empty, by declaration loan, and loans
     /// derived from one that some `return` returned; see
     /// [`Lower::retarget_reference`].
@@ -5842,6 +5846,7 @@ fn lower_body(
                 parameter_referents: HashSet::default(),
                 generator_items: HashSet::default(),
                 item_referents: HashMap::default(),
+                held_origins: HashMap::default(),
                 holders: HashMap::default(),
                 branch_joins: Vec::new(),
                 branch_adapter: None,
