@@ -2485,14 +2485,10 @@ fn operations_evaluate_each_written_operand_once() {
             }
             Kind::Dict => {
                 add(&dict);
-                // Static dictionaries have no snapshots, and exclusive
-                // items of one are taken from a named place.
+                add(&["for k, v in (&mut R).items():\n        *v = 3"]);
+                // Static dictionaries have no snapshots.
                 if !family.starts_with("Static") {
-                    add(&[
-                        "for k, v in (&mut R).items():\n        *v = 3",
-                        "print(R.keys_snapshot()?)?",
-                        "print(R.values_snapshot()?)?",
-                    ]);
+                    add(&["print(R.keys_snapshot()?)?", "print(R.values_snapshot()?)?"]);
                 }
             }
             // Static sets have no set algebra.
@@ -2619,8 +2615,128 @@ def main() -> Result[(), AllocError | IoError]:
          shared items 5 55\nshared keys 5\nshared values 55\n3 3\n\
          fresh items 9 1\ndrop 1\nafter 1\n\
          fresh keys 9\ndrop 2\nafter 2\n\
-         fresh values 3\ndrop 3\nafter 3\n";
-    assert!(output.starts_with(expected), "{output}");
+         fresh values 3\ndrop 3\nafter 3\n\
+         drop 55\ndrop 11\ndrop 22\ndrop 33\ndrop 45\n";
+    assert_eq!(output, expected);
+}
+
+/// `(&mut d).items()` lends the values of a static dictionary that is an
+/// element of a list, at a constant or computed index, in a binding or a
+/// field, as it does for a `dict` there. The element is evaluated once, and
+/// `keys()` and `values()` read the same element.
+#[test]
+fn exclusive_items_of_an_indexed_static_dictionary_change_its_values() {
+    for (family, new, unwrap) in [
+        ("dict[i64, i64]", "dict[i64, i64]()?", "?"),
+        (
+            "StaticDict[i64, i64, 2]",
+            "StaticDict[i64, i64, 2]()",
+            ".unwrap()",
+        ),
+    ] {
+        let source = format!(
+            r#"from std.alloc import StaticDict
+
+class Holder:
+    ds: list[{family}]
+
+def one(key: i64, value: i64) -> Result[{family}, AllocError]:
+    mut d = {new}
+    d.insert(key, value){unwrap}
+    unchecked:
+        d.insert(key + 1, value + 1){unwrap}
+    Ok(d)
+
+def step(n: &mut i64) -> i64:
+    index = *n
+    unchecked:
+        *n += 1
+    index
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs = [one(1, 10)?, one(3, 30)?, one(5, 50)?]?
+    for k, v in (&mut xs[0]).items():
+        *v = 9
+    print(xs)?
+    mut i = 1
+    for k, v in (&mut xs[i]).items():
+        unchecked:
+            *v += *k
+    print(xs)?
+    mut n = 1
+    for k, v in (&mut xs[step(&mut n)]).items():
+        unchecked:
+            *v += 100 * *k
+    print(n, xs)?
+    for v in (&mut xs[step(&mut n)]).values():
+        *v = 7
+    n = 2
+    for k in xs[step(&mut n)].keys():
+        print("key", k)?
+    j = 2
+    for k, v in xs[j].items():
+        print("item", k, v, xs[0][1])?
+    print(n, xs)?
+    mut h = Holder([one(1, 10)?, one(3, 30)?]?)
+    for k, v in (&mut h.ds[0]).items():
+        *v = 8
+    for k, v in (&mut h.ds[i]).items():
+        unchecked:
+            *v += *k
+    n = 0
+    for k, v in (&mut h.ds[step(&mut n)]).items():
+        unchecked:
+            *v += 1
+    print(n, h.ds)?
+    Ok(())
+"#
+        );
+        assert_eq!(
+            support::run_stdout(&source),
+            "[{1: 9, 2: 9}, {3: 30, 4: 31}, {5: 50, 6: 51}]\n\
+             [{1: 9, 2: 9}, {3: 33, 4: 35}, {5: 50, 6: 51}]\n\
+             2 [{1: 9, 2: 9}, {3: 333, 4: 435}, {5: 50, 6: 51}]\n\
+             key 5\nkey 6\nitem 5 7 9\nitem 6 7 9\n\
+             3 [{1: 9, 2: 9}, {3: 333, 4: 435}, {5: 7, 6: 7}]\n\
+             1 [{1: 9, 2: 9}, {3: 33, 4: 35}]\n",
+            "{family}"
+        );
+    }
+}
+
+/// While `(&mut xs[i]).items()` of a static dictionary lends its values,
+/// the list stays borrowed, as it does for a `dict` element.
+/// The conflict names the list, never a binding the compiler made.
+#[test]
+fn exclusive_items_of_an_indexed_static_dictionary_keep_the_list_borrowed() {
+    for index in ["0", "i"] {
+        for (family, new) in [
+            ("dict[i64, i64]", "dict[i64, i64]()?"),
+            ("StaticDict[i64, i64, 2]", "StaticDict[i64, i64, 2]()"),
+        ] {
+            for (access, action) in [
+                ("print(xs)?", "read or borrow"),
+                ("print(xs[0])?", "read or borrow"),
+                ("xs.append({new})?", "modify or exclusively borrow"),
+                ("xs[0] = {new}", "modify or exclusively borrow"),
+            ] {
+                let access = access.replace("{new}", new);
+                let source = format!(
+                    "from std.alloc import StaticDict\n\n\
+                     def main() -> Result[(), AllocError | IoError]:\n    \
+                     mut xs = [{new}]?\n    i = 0\n    \
+                     for k, v in (&mut xs[{index}]).items():\n        \
+                     {access}\n        *v = 1\n    Ok(())\n"
+                );
+                let error = support::check_error(&source);
+                let case = format!("{family} [{index}] {access}\n{error}");
+                assert!(error.contains("conflicting borrow"), "{case}");
+                assert!(error.contains(&format!("cannot {action} `xs")), "{case}");
+                assert!(!error.contains('$'), "{case}");
+                assert!(!error.contains("without `mut`"), "{case}");
+            }
+        }
+    }
 }
 
 /// Rendering a byte buffer allocates only the text: a `StaticBytes`, alone
@@ -2712,6 +2828,7 @@ def main() -> Result[(), AllocError | IoError]:
 
 /// A large static dictionary or set prints each entry once, in insertion
 /// order, with every key beside its own value, as the builtin one prints.
+/// This checks the text only; it does not guard against quadratic rendering.
 #[test]
 fn a_large_static_dictionary_prints_like_a_dict() {
     let output = support::run_stdout(

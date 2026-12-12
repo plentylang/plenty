@@ -354,9 +354,9 @@ removal moves the last row into the vacated one. As for `dict`,
 `(&mut d).values()` and `(&mut d).items()` lend the values exclusively.
 A loop evaluates its dictionary once, whatever expression names it: an
 element such as `rows[next()]`, a reference a call returns, or a temporary,
-which is dropped when the loop ends. `(&mut d).items()` needs a dictionary
-the compiler can name without evaluating anything: a binding, a field, or an
-element at a constant index.
+which is dropped when the loop ends. `(&mut d).items()` and
+`(&mut d).values()` take any place, as for `dict`: a binding, a field, or an
+element at a constant or computed index such as `(&mut rows[i]).items()`.
 Unlike `dict`, keys and values are separate stores, so a `d.keys()` view may
 stay live while `(&mut d).values()` changes the values. A
 `keys()` or `values()` result is a slice view of the rows, so it prints as a

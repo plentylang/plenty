@@ -430,14 +430,38 @@ impl Lower<'_> {
             Expression::Unary(op, inner) if op == "&" => self.lend(inner, expected, ops)?,
             _ => self.lend(e, expected, ops)?,
         };
-        let mutable = matches!(ty, Ty::Ref(_, true) | Ty::View(_, true));
         let slot = self.slot(ty.clone(), &e.at)?;
         ops.push(Op::StoreLocal(slot));
         let name = self.held_name(slot, ty, &e.at);
-        // The hidden name is never retargeted, so its loan stays precise:
-        // views of separate stores borrow through it side by side.
-        self.bind_reference(slot, loan, mutable, ops);
+        // The hidden name is never retargeted, so it is bound as a reference
+        // not declared `mut` is, whatever it lends: a precise loan stays
+        // precise, and views of separate stores borrow through it side by
+        // side.
+        self.bind_reference(slot, loan, false, ops);
         Ok((name, loan))
+    }
+
+    /// Makes the held reference `name` the root of the borrows taken through
+    /// it, as a reference parameter is. Its `loan` may cover a whole owner,
+    /// as that of `xs[i]` or of a call's result does; borrows derived from
+    /// such a loan cover the owner too, so a shared view of one store and
+    /// an exclusive view of another would conflict. Rooted at the held
+    /// name, they are told apart by store, and each depends on `loan`, so
+    /// the owner stays borrowed as `loan` borrows it while any of them
+    /// lives.
+    fn root_held(&mut self, name: &Expr, loan: usize, ops: &mut Vec<Op>) {
+        let Expression::Name(held) = &name.kind else {
+            unreachable!("a held operand is a name")
+        };
+        let slot = self.names[held].slot;
+        let mut dependencies = vec![loan];
+        dependencies.extend_from_slice(&self.loans[loan].dependencies);
+        let root = self.new_loan(slot, self.loans[loan].mutable, None, ops);
+        self.loans[root].dependencies = dependencies;
+        if let Some(Op::Loan(fact)) = ops.last_mut() {
+            *fact = self.loans[root].clone();
+        }
+        self.reference_locals.insert(slot, root);
     }
 
     /// A shared reference to the value of `e`. A field or element of a
@@ -626,6 +650,9 @@ impl Lower<'_> {
                 mutable: false,
             },
         );
+        // The name is not the program's, so no diagnostic may report it: a
+        // conflict names the place the held reference borrows.
+        self.slot_names[usize::from(slot)] = None;
         Expr {
             at: at.clone(),
             kind: Expression::Name(name),
@@ -891,7 +918,11 @@ impl Lower<'_> {
         let place = if self.stable_place(place) {
             place.clone()
         } else {
-            self.hold(base, None, ops)?.0
+            let (held, loan) = self.hold(base, None, ops)?;
+            if !self.loans[loan].precise {
+                self.root_held(&held, loan, ops);
+            }
+            held
         };
         let keys = Self::store_view(&place, &class, 0, "&");
         let values = Self::store_view(&place, &class, 1, receiver_op(base));
