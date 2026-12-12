@@ -212,6 +212,9 @@ b 5
 
 Displays, comprehensions, `append`, `insert`, and `add` can fail to allocate,
 so they return `Result`. Empty displays need a type: `xs: list[i64] = []?`.
+For [list insertion](../facilities/01-builtins/lists.md#insertion),
+`items.insert(i, value)?` needs both `AllocError` and `IndexError[T]`.
+An invalid position returns `IndexError.OutOfRange(value)` with the element.
 Indexing a missing element or key traps; `get` returns an `Option` copy, and
 `get_ref`/`get_mut` return an `Option` reference.
 Dictionaries have no indexed assignment: `insert` adds or replaces,

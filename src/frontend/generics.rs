@@ -1275,6 +1275,9 @@ fn infer_inner(
         (Some("AppendError"), Ty::Enum(t)) if t.name.starts_with("AppendError[") => {
             Some(vec![&t.local().variants[0].fields[0]])
         }
+        (Some("IndexError"), Ty::Enum(t)) if t.name.starts_with("IndexError[") => {
+            Some(vec![&t.local().variants[0].fields[0]])
+        }
         (Some("SendTimeoutError"), Ty::Enum(t)) if t.name.starts_with("SendTimeoutError[") => {
             Some(vec![&t.local().variants[0].fields[0]])
         }

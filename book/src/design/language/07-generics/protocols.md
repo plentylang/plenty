@@ -123,7 +123,7 @@ fixed signature below for the concrete collection type, so `list[str]` offers
 | Type | Methods |
 |---|---|
 | All three | `len(self) -> i64`; `clear(self: &mut C) -> ()`; `reserve(self: &mut C, additional: i64) -> Result[(), AllocError]` |
-| `list[T]` | `capacity(self) -> i64`; `append(self: &mut C, value: T)`, `insert(self: &mut C, index: i64, value: T)` and `extend(self: &mut C, other: list[T])`, each `-> Result[(), AllocError]`; `pop(self: &mut C) -> Option[T]` and `pop(self: &mut C, index: i64) -> Option[T]`; `reverse(self: &mut C) -> ()`; `swap(self: &mut C, i: i64, j: i64) -> ()`; `get(self, index: i64) -> Option[T]` when `T` is copyable |
+| `list[T]` | `capacity(self) -> i64`; `append(self: &mut C, value: T)` and `extend(self: &mut C, other: list[T])` both return `Result[(), AllocError]`. [`insert(self: &mut C, index: i64, value: T)`](../../facilities/01-builtins/lists.md#insertion) returns `Result[(), AllocError \| IndexError[T]]`; `pop(self: &mut C) -> Option[T]` and `pop(self: &mut C, index: i64) -> Option[T]`; `reverse(self: &mut C) -> ()`; `swap(self: &mut C, i: i64, j: i64) -> ()`; `get(self, index: i64) -> Option[T]` when `T` is copyable |
 | `set[T]` | `add(self: &mut C, value: T) -> Result[(), AllocError]`; `insert(self: &mut C, value: T) -> Result[bool, AllocError]`; `discard(self: &mut C, value: &T) -> bool`; `pop(self: &mut C) -> Option[T]`; `update(self: &mut C, other: set[T]) -> Result[(), AllocError]` |
 | `dict[K, V]` | `insert(self: &mut C, key: K, value: V) -> Result[(), AllocError]`; `pop(self: &mut C, key: &K) -> Option[V]`; `update(self: &mut C, other: dict[K, V]) -> Result[(), AllocError]`; `get(self, key: &K) -> Option[V]` and `get(self, key: &K, default: V) -> V` when `V` is copyable |
 

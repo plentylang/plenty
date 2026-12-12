@@ -295,7 +295,7 @@ fn insert_positions_match_the_builtin_list() {
     native(
         r#"from std.alloc import FixedList, StaticList
 
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IndexError[i64] | IoError]:
     mut b: list[i64] = []?
     mut f = FixedList[i64].with_capacity(6)?
     mut s = StaticList[i64, 6]()
@@ -312,8 +312,7 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-/// `insert` checks the index before capacity, unlike `list.insert`, which
-/// traps (issue #1084). An index outside `-len..=len` returns `OutOfRange` whether or
+/// As on a builtin list, an index outside `-len..=len` returns `OutOfRange` whether or
 /// not the list is full; a valid index on a full list returns `Full`. Both
 /// give the value back, and it is dropped once, by the caller.
 #[test]
@@ -376,37 +375,6 @@ def main() -> Result[(), AllocError | IoError]:
             &program.replace("LIST", list).replace("MAKE", make),
             expected,
         );
-    }
-}
-
-/// Builtin `list.insert` still traps outside `-len..=len` (issue #1084).
-#[test]
-fn builtin_list_insert_outside_the_list_traps() {
-    let source = r#"def main() -> Result[(), AllocError | IoError]:
-    which = args()?[1]
-    mut b = [1, 2]?
-    if which == "0":
-        b.insert(3, 0)?
-    elif which == "1":
-        b.insert(-3, 0)?
-    print("not reached")?
-    Ok(())
-"#;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("main.plenty");
-    let executable = dir.path().join("program");
-    std::fs::write(&path, source).unwrap();
-    plenty::compile_file_to_executable(&path, &executable, None)
-        .unwrap_or_else(|error| panic!("{error}"));
-    for case in 0..2 {
-        let output = Command::new(&executable)
-            .arg(case.to_string())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "case {case}: {stderr}");
-        assert!(output.stdout.is_empty(), "case {case}");
-        assert!(stderr.contains("list.insert"), "case {case}: {stderr}");
     }
 }
 

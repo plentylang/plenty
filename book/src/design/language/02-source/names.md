@@ -19,7 +19,9 @@ The built-in prelude is available without an import. It provides primitive and
 container type names (including `Box` and `Shared`), standard sums and
 variants (`Option`, `Result`, `Some`, `Nothing`, `Ok`, `Err`), callable and
 generator types, and facility names for
-files, errors, threads, channels, executors, and cancellation. `FormatError`,
+files, errors, threads, channels, executors, and cancellation. [List insertion](../../facilities/01-builtins/lists.md#insertion)
+uses the prelude type `IndexError[T]`, also exported by `std.alloc`.
+`FormatError`,
 the error of user formatting methods and of f-strings that run them, names
 `std.fmt.FormatError`; a module that
 declares or imports its own `FormatError`, such as `std.report`'s, uses that

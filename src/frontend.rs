@@ -496,6 +496,7 @@ impl TypeRef {
             "SpawnError" => Some(SumCtor::One(crate::sum::spawn_error)),
             "SendError" => Some(SumCtor::One(crate::sum::send_error)),
             "AppendError" => Some(SumCtor::One(crate::sum::append_error)),
+            "IndexError" => Some(SumCtor::One(crate::sum::index_error)),
             "DictInitError" => Some(SumCtor::One(crate::sum::dict_init_error)),
             "SendTimeoutError" => Some(SumCtor::One(crate::sum::send_timeout_error)),
             "Selected" => Some(SumCtor::Two(crate::sum::selected)),
@@ -839,6 +840,7 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | SLOTS_TYPE
                 | BUCKETS_TYPE
                 | "AppendError"
+                | "IndexError"
                 | "DictInitError"
                 | "OverflowError"
                 | "ShiftCountError"

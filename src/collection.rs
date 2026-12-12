@@ -307,8 +307,7 @@ pub enum CollectionOp {
     TryNew(Ty),     // initial capacity -> Result[collection, AllocError]
     TryReserve(Ty), // exclusive capacity reservation -> Result[(), AllocError]
     TryInsert(Ty),  // exclusive fallible append/add/insert
-    /// Exclusive list, index, owned element -> Result[(), AllocError]. An
-    /// index outside `-len..=len` traps (issue #798).
+    /// An invalid index returns the owned element in IndexError before growth.
     ListTryInsert(Ty),
     /// std-only: exclusive list, owned element -> (). Stores into a reserved
     /// row without growth, so it never allocates or runs allocator code; a
@@ -1097,7 +1096,7 @@ impl CollectionOp {
             ),
             ListTryInsert(t) => (
                 vec![t.clone(), Ty::I64, t.element().expect("list element")],
-                crate::sum::allocation_result(),
+                crate::sum::list_insert_result(t.element().expect("list element")),
             ),
             Get(t) => match t {
                 Ty::Dict(k, v) => (vec![t.clone(), (**k).clone()], (**v).clone()),
@@ -1467,7 +1466,6 @@ impl CollectionOp {
             Self::Get(_)
                 | Self::ElementRef(..)
                 | Self::ListSwap(_)
-                | Self::ListTryInsert(_)
                 | Self::ListPushWithin(_)
                 | Self::HashInsertWithin(_)
                 | Self::SlotsGrow(_)

@@ -613,7 +613,7 @@ fn builtin_methods(ty: &Ty) -> Option<Vec<(&'static str, generics::Signature)>> 
                     "insert",
                     (
                         vec![writing.clone(), Ty::I64, t.clone()],
-                        fallible(Ty::Unit),
+                        Some(crate::sum::list_insert_result(t.clone())),
                     ),
                 ),
                 (

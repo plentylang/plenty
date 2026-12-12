@@ -151,6 +151,9 @@ pub const DICT_LAZY_FINISH: i64 = 612;
 /// `list.insert(index, element)`: the list, the index and the owned element
 /// (issue #798).
 pub const LIST_INSERT: i64 = 602;
+/// High word distinct from Ok (zero) and Err (odd). The caller still owns
+/// the operand and builds IndexError.OutOfRange from it.
+pub const LIST_INSERT_OUT_OF_RANGE: i64 = 2;
 /// Borrowed list[str] to a private packed C pointer table and string owner.
 pub const C_STRINGS: i64 = 603;
 /// Checked text view, ASCII byte set, membership flag -> scalar position or -1.

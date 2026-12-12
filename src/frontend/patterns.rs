@@ -2540,9 +2540,10 @@ impl Lower<'_> {
     }
 }
 
-const LIBRARY_GENERICS: [&str; 8] = [
+const LIBRARY_GENERICS: [&str; 9] = [
     "SpawnError",
     "AppendError",
+    "IndexError",
     "DictInitError",
     "SendError",
     "SendTimeoutError",

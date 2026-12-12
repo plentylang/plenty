@@ -25,19 +25,20 @@ def main() -> Result[(), AllocError | IoError]:
 
 `copy(original)?` makes an independent list. Updates happen in place and
 require a `mut` owner. `append` grows the list; indexed assignment replaces
-an existing element. Negative indices count from the end, and an invalid index
-is a runtime error.
+an existing element. Negative indices count from the end, and an out-of-range
+read or assignment traps.
 
 List construction, copying, and growth return allocation
 [results](../03-absence/index.md), handled here with `?`.
 
 `insert(index, value)` places a value at a position and moves later elements
-up one place. An index equal to the length appends; negative indices count from
-the end, as for reads. Like `append`, it can grow the list, so it returns an
-allocation result:
+up one place. An index equal to the length appends. Negative indices count
+from the end, as for reads. Using `?` here propagates two possible errors.
+Growth can fail with `AllocError`, and an invalid position returns the
+unused value in `IndexError.OutOfRange`.
 
 ```plenty
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IndexError[str] | IoError]:
     mut letters = ["b", "d"]?
     letters.insert(0, "a")?
     letters.insert(2, "c")?
@@ -50,8 +51,29 @@ def main() -> Result[(), AllocError | IoError]:
 ["a", "b", "c", "d", "e"]
 ```
 
-An index beyond either end, such as `6` or `-6` for this five-element list, is
-a runtime error; Python would instead clamp it to the nearest end.
+Use `match` if you have a fallback. Here an invalid position means the
+name goes at the end of the queue. A storage failure still propagates.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    mut queue = ["Ada"]?
+    match queue.insert(3, "Lin"):
+        case Ok(_):
+            pass
+        case Err(IndexError.OutOfRange(name)):
+            queue.append(name)?
+        case Err(AllocError.OutOfMemory):
+            return Err(AllocError.OutOfMemory)
+        case Err(AllocError.CapacityOverflow):
+            return Err(AllocError.CapacityOverflow)
+    print(queue)?
+    Ok(())
+```
+
+```output
+["Ada", "Lin"]
+```
+
 See [list insertion](../../design/facilities/01-builtins/lists.md#insertion)
 for the full contract.
 

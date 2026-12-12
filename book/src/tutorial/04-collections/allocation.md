@@ -39,8 +39,9 @@ For an existing mutable collection, `values.reserve(n)?` reserves room for
 unchanged if reservation fails.
 
 Growth also returns a result: `append` for lists, `insert` for dictionaries,
-and `add` for sets. A failed insertion keeps existing contents but consumes
-its arguments, cleaning up any owned argument rather than returning it.
+and `add` for sets. When growth fails, these operations keep the existing
+contents and drop owned arguments. [List insertion](lists.md) checks the
+position before growth and gives the value back if the position is invalid.
 
 `AllocError` has two payload-free variants. `OutOfMemory` means the
 allocator rejected a request. `CapacityOverflow` means its size cannot be

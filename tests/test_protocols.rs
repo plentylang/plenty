@@ -348,7 +348,7 @@ protocol L:
     type E
     def append(self: &mut L, value: Item) -> Result[(), E]:
         pass
-    def insert(self: &mut L, index: i64, value: Item) -> Result[(), E]:
+    def insert(self: &mut L, index: i64, value: Item) -> Result[(), E | IndexError[Item]]:
         pass
     def extend(self: &mut L, other: list[Item]) -> Result[(), E]:
         pass
@@ -367,7 +367,7 @@ protocol L:
     def len(self) -> i64:
         pass
 
-def go[X: L](x: &mut X, a: X.Item, b: X.Item, c: list[X.Item]) -> Result[(i64, i64), X.E]:
+def go[X: L](x: &mut X, a: X.Item, b: X.Item, c: list[X.Item]) -> Result[(i64, i64), X.E | IndexError[X.Item]]:
     x.reserve(4)?
     x.append(a)?
     x.insert(0, b)?
@@ -380,7 +380,7 @@ def go[X: L](x: &mut X, a: X.Item, b: X.Item, c: list[X.Item]) -> Result[(i64, i
     x.clear()
     Ok((n, k))
 
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IndexError[Tok] | IndexError[i64] | IoError]:
     mut xs: list[Tok] = []?
     more = [Tok("c"), Tok("d")]?
     print(go(&mut xs, Tok("a"), Tok("b"), more)?)?
