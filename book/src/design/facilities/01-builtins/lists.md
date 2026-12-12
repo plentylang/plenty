@@ -170,10 +170,14 @@ place. Positions run from `0` to `len(items)` inclusive. Inserting at
 before the last element and `-len(items)` at the front. An empty list accepts
 only `0`.
 
-Insertion requires exclusive access and accepts every element type. The index,
-which may be a reference, is evaluated first, then the value, both before the
-list is borrowed, so either may read the list. Both errors leave the list
-unchanged.
+Insertion requires exclusive access. The result must fit the
+[type nesting limit](../../language/03-types/recursive-data.md) of 64.
+`IndexError[T]`, the error union and `Result` add three levels to `T`,
+even when the caller uses `unwrap()` or `?`.
+
+The index, which may be a reference, is evaluated first, then the value.
+Both are evaluated before the list is borrowed, so either may read the list.
+Both errors leave the list unchanged.
 
 - Outside the accepted range, insertion returns
   `Err(IndexError.OutOfRange(value))` before reserving storage. The caller

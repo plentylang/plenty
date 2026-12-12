@@ -6150,6 +6150,13 @@ impl Lower<'_> {
         ops.push(Op::MoveLocal(value_slot));
         let insert = CollectionOp::ListTryInsert(ty);
         let (_, result) = insert.signature();
+        // The inferred result stacks IndexError, the union and Result on
+        // the element. A valid list alone does not guarantee these tags fit.
+        if result.layout_depth() > 64 {
+            return Err(base
+                .at
+                .error("type nesting exceeds the implementation limit of 64"));
+        }
         ops.push(Op::Collection(insert));
         ops.push(Op::UseLoan(loan));
         Ok(Some(result))

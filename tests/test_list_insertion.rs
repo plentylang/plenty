@@ -209,6 +209,39 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
+#[test]
+fn insertion_checks_the_depth_of_the_inferred_error_payload() {
+    // All Some tags must survive. With 62 of them the innermost tag would
+    // be shifted out of the word by OutOfRange, the union and Err.
+    let program = |depth| {
+        let mut source = String::from("type T0 = i64\n");
+        for i in 1..=depth {
+            source.push_str(&format!("type T{i} = Option[T{}]\n", i - 1));
+        }
+        source.push_str(&format!(
+            "def main() -> ():\n    mut items = list[T{depth}]().unwrap()\n    v0 = 7\n"
+        ));
+        for i in 1..=depth {
+            source.push_str(&format!("    v{i}: T{i} = Some(v{})\n", i - 1));
+        }
+        source.push_str(&format!(
+            r#"    match items.insert(1, v{depth}):
+        case Err(IndexError.OutOfRange(back)):
+            print(back == v{depth}).unwrap()
+        case _:
+            print("unexpected").unwrap()
+"#
+        ));
+        source
+    };
+    native(&program(61), "True");
+    let error = support::check_diagnostic(&program(62));
+    assert!(
+        error.contains("type nesting exceeds the implementation limit of 64"),
+        "{error}"
+    );
+}
+
 #[rstest]
 #[case("items = [1].unwrap()\nitems.insert(0, 0).unwrap()", "immutable")]
 #[case(
