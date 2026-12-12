@@ -2935,11 +2935,12 @@ impl Checker<'_, '_> {
 
 fn caller_referents(ops: &[Op]) -> [u64; 4] {
     let mut slots = [0u64; 4];
-    for op in ops {
+    // A held receiver is marked where it is evaluated, in any nested body.
+    in_body(ops, &mut |op| {
         if let Op::CallerReferent(slot) = op {
             slots[*slot as usize / 64] |= 1 << (slot % 64);
         }
-    }
+    });
     slots
 }
 

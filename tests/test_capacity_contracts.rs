@@ -3032,6 +3032,80 @@ fn a_generator_yields_an_item_of_an_indexed_static_dictionary() {
     }
 }
 
+/// The loop that yields may stand in an `if`, a loop or a `match` arm, or
+/// inside another such loop: it is accepted over the generator's shared
+/// parameter and rejected over the frame's own list, for a static
+/// dictionary as for a `dict`.
+#[test]
+fn a_generator_yields_static_dictionary_items_from_nested_blocks() {
+    let shapes = [
+        (
+            "if i == 1:\n        for k, v in {list}[1].items():\n            yield v\n",
+            "20\n",
+        ),
+        (
+            "for n in range(2):\n        for k, v in {list}[i].items():\n            yield v\n",
+            "20\n20\n",
+        ),
+        (
+            "match {option}:\n        case Some(l):\n            for k, v in l[i].items():\n                \
+             yield v\n        case Nothing:\n            pass\n",
+            "20\n",
+        ),
+        (
+            "for a, b in {list}[0].items():\n        for k, v in {list}[i].items():\n            \
+             yield b\n            yield v\n",
+            "10\n20\n",
+        ),
+        (
+            "for a, b in xs[0].items():\n        for k, v in {list}[i].items():\n            \
+             yield *v\n",
+            "20\n",
+        ),
+        (
+            "for a, b in {list}[0].items():\n        for k, v in xs[i].items():\n            \
+             yield *v\n",
+            "20\n",
+        ),
+    ];
+    for (shape, output) in shapes {
+        for family in ELEMENT_FAMILIES {
+            let item = if shape.contains("yield *v") {
+                "i64"
+            } else {
+                "&i64"
+            };
+            let shown = if item == "i64" { "v" } else { "*v" };
+            let declare = |setup: &str, list: &str, option: &str| {
+                format!(
+                    "def gen(xs: &list[{{family}}], o: Option[&list[{{family}}]], i: i64) \
+                     -> Generator[{item}]:\n    {setup}\n    {}",
+                    shape.replace("{list}", list).replace("{option}", option)
+                )
+            };
+            let body = format!("for v in gen(&xs, Some(&xs), j):\n    print({shown})?\n");
+            let source = element_program(family, &declare("pass", "xs", "o"), &body);
+            assert_eq!(
+                support::run_stdout(&source),
+                format!("{output}[{{1: 10}}, {{2: 20}}]\n"),
+                "{source}"
+            );
+
+            let local = "ys = [one(5, 50).unwrap(), one(6, 60).unwrap()].unwrap()\n    \
+                         mut p: Option[&list[{family}]] = Nothing\n    p = Some(&ys)";
+            let source = element_program(family, &declare(local, "ys", "p"), &body);
+            let error = support::check_error(&source);
+            let case = format!("{source}\n{error}");
+            assert!(
+                error.contains("a yielded reference must borrow through the generator's")
+                    || error.contains("cannot remain live across yield"),
+                "{case}"
+            );
+            assert!(!error.contains('$'), "{case}");
+        }
+    }
+}
+
 /// An item of an indexed static dictionary kept past its loop keeps the
 /// list borrowed as a `dict` item does: the element at a constant index,
 /// the whole list at a computed one.

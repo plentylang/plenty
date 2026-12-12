@@ -1530,7 +1530,8 @@ pub enum Op {
     /// The slot stands for the caller's data that a parameter carrying a
     /// reference borrows. The caller keeps that data borrowed while a
     /// generator frame lives, so loans rooted there may stay live across
-    /// `yield` (issue #913). Emitted at the function header; no code.
+    /// `yield` (issue #913). Emitted at the function header, or where a
+    /// held receiver that borrows such data is evaluated; no code.
     CallerReferent(u8),
     /// Leave the current function with its declared results on the stack.
     /// Unlike the end of a match arm, this exits the entire call frame.
