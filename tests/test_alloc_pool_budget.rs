@@ -469,3 +469,76 @@ def main() -> Result[(), AllocError | IoError]:
     );
     assert!(after.ends_with("provider outstanding 0\n"), "{output}");
 }
+
+#[test]
+fn pool_repairs_moved_class_links_and_reuses_all_slots() {
+    native(
+        r#"import std.alloc as alloc
+
+def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
+    root = alloc.system()
+    pool = alloc.pool(&root, 4096, 5)?
+    small = alloc.layout(16)?
+    medium = alloc.layout(128)?
+    large = alloc.layout(512, 16)?
+    for _ in range(32):
+        a = pool.block(&small)?
+        b = pool.block(&medium)?
+        c = pool.block(&large)?
+        d = pool.block(&large)?
+        e = pool.block(&large)?
+        drop(a)
+        drop(b)
+        drop(c)
+        drop(d)
+        drop(e)
+        # Move the head of the large class, then its middle. The
+        # third take must follow the repaired link to the middle
+        # and move the oldest large block into the vacated slot.
+        x = pool.block(&small)?
+        y = pool.block(&medium)?
+        z = pool.block(&large)?
+        w = pool.block(&large)?
+        # Only a larger class can satisfy this request.
+        v = pool.block(&alloc.layout(256)?)?
+        if pool.block(&small).is_ok():
+            print("extra block")?
+        drop(v)
+        drop(w)
+        drop(z)
+        drop(y)
+        drop(x)
+    print("ok")?
+    Ok(())
+"#,
+        "ok",
+    );
+}
+
+/// Only the block itself leaves storage. Popping three link words on
+/// every take used to require three pushes on every return (issue #1087).
+#[test]
+fn pool_take_keeps_the_link_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(support::plenty_bin())
+        .args([
+            "--dump",
+            "ops",
+            "--dump-std",
+            "--dump-filter",
+            "_Pool._take",
+        ])
+        .arg("experiments/kernels/block-moves/blocks.plenty")
+        .arg("-o")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ops = std::fs::read_to_string(dir.path().join("ops.txt")).unwrap();
+    assert!(ops.contains("std.alloc._Pool._take"), "{ops}");
+    assert!(!ops.contains("ListPop(List(I64))"), "{ops}");
+}
