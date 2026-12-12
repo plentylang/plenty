@@ -434,6 +434,8 @@ impl Lower<'_> {
         let slot = self.slot(ty.clone(), &e.at)?;
         ops.push(Op::StoreLocal(slot));
         let name = self.held_name(slot, ty, &e.at);
+        // The hidden name is never retargeted, so its loan stays precise:
+        // views of separate stores borrow through it side by side.
         self.bind_reference(slot, loan, mutable, ops);
         Ok((name, loan))
     }
@@ -701,25 +703,81 @@ impl Lower<'_> {
             .is_some_and(|ty| keyed_storage(&ty.referent_or_self()))
     }
 
+    /// The fixed set or dictionary class of `e`, or of what it borrows, when
+    /// the class leaves method `name` to its storage: `name` is forwarded
+    /// and the class declares no method of that name itself.
+    fn forwards_to_storage(&self, e: &Expr, name: &str) -> bool {
+        if !FORWARDED.contains(&name) {
+            return false;
+        }
+        let place = unborrowed(e);
+        self.place_type(place)
+            .or_else(|| self.expression_type_hint(place))
+            .map(|ty| classes::unbox(ty).referent_or_self())
+            .filter(keyed_storage)
+            .and_then(|ty| storage_class(&ty))
+            .is_some_and(|class| {
+                !self
+                    .sigs
+                    .contains_key(&crate::record::method(&class.name, name))
+            })
+    }
+
+    /// Whether `e`, or what it borrows, is a builtin set or a dictionary's
+    /// key view, which has the set methods that only read. The keys of a
+    /// fixed dictionary are its storage's key view.
+    fn builtin_set(&self, e: &Expr) -> bool {
+        let place = unborrowed(e);
+        if let Expression::Method(dictionary, name, args, _) = &ungroup(place).kind
+            && name == "keys"
+            && args.is_empty()
+            && self.forwards_to_storage(dictionary, name)
+        {
+            return true;
+        }
+        self.place_type(place)
+            .or_else(|| self.expression_type_hint(place))
+            .is_some_and(|ty| {
+                matches!(
+                    classes::unbox(ty).referent_or_self(),
+                    Ty::Set(_) | Ty::KeyView(_)
+                )
+            })
+    }
+
     /// `base.name(args)` forwarded to a fixed set's or dictionary's storage,
     /// with any fixed-set argument of a set method read as its storage too.
     /// `None` leaves the call as written.
+    ///
+    /// Only a builtin method is given storage: the receiver is a builtin
+    /// set, or a fixed collection whose class leaves `name` to its storage.
+    /// Every builtin set method takes its other set by shared reference, so
+    /// an argument is projected only when lent that way. A method of any
+    /// other class is called as written, whatever its name, and a fixed
+    /// collection passed where it expects a builtin one is a type error:
+    /// the storage, which could grow past the capacity, never reaches code
+    /// outside the collection's own class.
     pub(super) fn forwarded_method(
         &self,
         base: &Expr,
         name: &str,
         args: &[Expr],
     ) -> Option<(Expr, Vec<Expr>)> {
-        let receiver = if FORWARDED.contains(&name) && self.keyed_operand(base) {
+        let receiver = if self.forwards_to_storage(base, name) {
             self.storage_operand(base)
         } else {
             None
         };
+        let set_method =
+            SET_ARGUMENTS.contains(&name) && (receiver.is_some() || self.builtin_set(base));
         let mut projected = false;
         let args = args
             .iter()
             .map(|arg| {
-                if SET_ARGUMENTS.contains(&name)
+                let exclusive =
+                    matches!(&ungroup(arg).kind, Expression::Unary(op, _) if op == "&mut");
+                if set_method
+                    && !exclusive
                     && self.keyed_operand(arg)
                     && let Some(storage) = self.storage_operand(arg)
                 {
@@ -800,26 +858,51 @@ impl Lower<'_> {
 
     /// `d.items()` of a static dictionary as a loop source: `zip` of views of
     /// its key and value stores, whose rows correspond. `(&mut d).items()`
-    /// lends the values exclusively, as for `dict`.
-    pub(super) fn static_items(&self, iterable: &Expr) -> Option<Expr> {
+    /// lends the values exclusively, as for `dict`. The two views name the
+    /// dictionary twice, so a receiver other than a stable place is held
+    /// first and evaluated once. Holding also gives the stores of a
+    /// receiver that is no place, such as a call's result, somewhere to be
+    /// viewed, so its `keys()` and `values()` are loop sources too.
+    pub(super) fn static_items(
+        &mut self,
+        iterable: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
         let Expression::Method(base, name, args, _) = &ungroup(iterable).kind else {
-            return None;
+            return Ok(None);
         };
-        let (place, class) = self.static_place(base)?;
-        let class = class.get();
-        if name != "items" || !args.is_empty() || !static_dict(&class) {
-            return None;
+        let items = name == "items";
+        if !(items || name == "keys" || name == "values") || !args.is_empty() {
+            return Ok(None);
         }
-        Some(Expr {
-            at: iterable.at.clone(),
-            kind: Expression::Call(
-                format!("{BUILTIN_CALL}zip"),
-                vec![
-                    Self::store_view(place, &class, 0, "&"),
-                    Self::store_view(place, &class, 1, receiver_op(base)),
-                ],
-            ),
-        })
+        // [`Self::static_view_method`] views the keys or values of a place.
+        if !items && self.static_place(base).is_some() {
+            return Ok(None);
+        }
+        let Some(class) = self
+            .static_operand(base)
+            .and_then(|ty| static_keyed(&ty))
+            .filter(|class| static_dict(&class.get()))
+        else {
+            return Ok(None);
+        };
+        let class = class.get();
+        let place = unborrowed(base);
+        let place = if self.stable_place(place) {
+            place.clone()
+        } else {
+            self.hold(base, None, ops)?.0
+        };
+        let keys = Self::store_view(&place, &class, 0, "&");
+        let values = Self::store_view(&place, &class, 1, receiver_op(base));
+        Ok(Some(match name.as_str() {
+            "keys" => keys,
+            "values" => values,
+            _ => Expr {
+                at: iterable.at.clone(),
+                kind: Expression::Call(format!("{BUILTIN_CALL}zip"), vec![keys, values]),
+            },
+        }))
     }
 
     /// Whether `e` is `d[k]` of a static dictionary.

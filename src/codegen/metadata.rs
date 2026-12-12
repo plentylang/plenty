@@ -445,20 +445,30 @@ fn kind_code(ty: &Ty) -> u8 {
 /// `Entries::new` derives them from the element's descriptor. Slice views
 /// address rows with this constant instead of asking the list.
 pub(crate) fn list_row_bytes(element: &Ty) -> usize {
-    let integer;
-    let ty = match element.domain_element() {
-        Some(inner) => {
-            integer = inner;
-            &integer
-        }
-        None => element,
-    };
-    let base = ty.newtype_base();
-    let ty = match &*base {
-        Ty::Atomic(t) => &**t,
-        ty => ty,
-    };
-    crate::list_layout::row_bytes(kind_code(ty), ty.inline_bytes(), ty.has_inline_range())
+    let ty = row_type(element);
+    crate::list_layout::row_bytes(kind_code(&ty), ty.inline_bytes(), ty.has_inline_range())
+}
+
+/// The type whose descriptor lays out a row of `element`: a domain type,
+/// one-field class or atomic is laid out as what it wraps.
+fn row_type(element: &Ty) -> Ty {
+    let ty = element.domain_element().unwrap_or_else(|| element.clone());
+    match ty.newtype_base().into_owned() {
+        Ty::Atomic(inner) => (*inner).clone(),
+        base => base,
+    }
+}
+
+/// The scalar whose bytes are all of a row of `ty`, when a list packs the
+/// row to that scalar's width (`list_layout::scalar_bytes`): a number, a
+/// `bool` or a foreign pointer, or an atomic or one-field class over one.
+/// Such a row has no slot word, so reading, writing, filling or taking it
+/// must touch only the scalar's bytes. Every such access classifies its
+/// type here, from the kind that sets the row's width, so that none can
+/// write a slot word over a neighboring row or field.
+pub(super) fn scalar_storage(ty: &Ty) -> Option<Ty> {
+    let row = row_type(ty);
+    crate::list_layout::scalar_bytes(kind_code(&row)).map(|_| row)
 }
 
 /// The runtime's `keyed` code for a static collection of `std.alloc` whose

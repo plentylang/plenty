@@ -3167,12 +3167,7 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
         if ty.keyed == KEYED_BYTES
             && let Some(rows) = wrapper.fields[0].record(value)
         {
-            // SAFETY: the store's live rows are bytes.
-            let bytes: Vec<u8> = rows
-                .slots()
-                .map(|(field, _)| unsafe { field.read() } as u8)
-                .collect();
-            byte_storage::render_slice(&bytes, out);
+            render_byte_rows(rows, out);
             return;
         }
         if ty.transparent {
@@ -3494,6 +3489,15 @@ fn store_rows(record: Record<'_>, index: usize) -> Option<Record<'static>> {
     unsafe { ty.record(field.read()) }
 }
 
+/// Print the live rows of a byte store as a byte literal, straight from
+/// the store: no copy of the bytes is made, so printing allocates only the
+/// checked output buffer.
+fn render_byte_rows(rows: Record<'_>, out: &mut crate::render_buffer::Buffer) {
+    // SAFETY: the store's live rows are bytes.
+    let bytes = rows.slots().map(|(field, _)| unsafe { field.read() } as u8);
+    byte_storage::render_bytes(bytes, out);
+}
+
 /// Print a static set as `{a, b}`, a static dictionary as `{k: v}` and
 /// static bytes as a byte literal, as their builtin counterparts print.
 unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_buffer::Buffer) {
@@ -3501,11 +3505,7 @@ unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_bu
         return;
     };
     if keyed == KEYED_BYTES {
-        let bytes: Vec<u8> = first
-            .slots()
-            .map(|(field, _)| unsafe { field.read() } as u8)
-            .collect();
-        byte_storage::render_slice(&bytes, out);
+        render_byte_rows(first, out);
         return;
     }
     // An empty set prints as the builtin one does: `{}` is a dictionary.
@@ -3519,14 +3519,14 @@ unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_bu
         None
     };
     out.push(b'{');
+    // Keys and values share row numbers, so the two stores advance together.
+    let mut values = values.as_ref().map(Record::slots);
     for (i, (key, key_ty)) in first.slots().enumerate() {
         if i != 0 {
             out.extend_from_slice(b", ");
         }
         unsafe { render(key.read(), key_ty, out) };
-        if let Some(values) = &values
-            && let Some((value, value_ty)) = values.slots().nth(i)
-        {
+        if let Some((value, value_ty)) = values.as_mut().and_then(Iterator::next) {
             out.extend_from_slice(b": ");
             unsafe { render(value.read(), value_ty, out) };
         }

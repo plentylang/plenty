@@ -63,10 +63,10 @@ impl Lowerer<'_, '_> {
     /// runtime's list rows do, and a flat class's reference write would
     /// leave that word unset.
     fn fill_row(&mut self, address: NativeValue, value: NativeValue, element: &Ty) {
-        let base = element.newtype_base();
-        if base.is_numeric() || *base == Ty::Bool {
-            let reference = self.bcx.ins().uextend(types::I128, address);
-            self.write_reference(reference, value, element);
+        let flags = MemFlagsData::trusted();
+        if let Some(scalar) = metadata::scalar_storage(element) {
+            let value = self.unpack(value, &scalar);
+            self.bcx.ins().store(flags, value, address, 0);
             return;
         }
         let value = if element.has_inline_storage() {
@@ -76,25 +76,16 @@ impl Lowerer<'_, '_> {
             value
         };
         let packed = self.pack(value, element);
-        self.bcx
-            .ins()
-            .store(MemFlagsData::trusted(), packed, address, 0);
+        self.bcx.ins().store(flags, packed, address, 0);
     }
 
     /// Move the value out of the list-layout row at `address`, leaving the
     /// row empty.
     pub(super) fn take_row(&mut self, address: NativeValue, element: &Ty) -> NativeValue {
         let flags = MemFlagsData::trusted();
-        let base = match element.newtype_base().into_owned() {
-            Ty::Atomic(inner) => (*inner).clone(),
-            base => base,
-        };
-        if base.is_numeric() || base == Ty::Bool {
-            // Affine one-field classes and atomics can still have packed
-            // scalar rows, as `list_row_bytes` lays them out. Taking one
-            // must not read or clear its neighbor's storage.
-            let value = self.scalar_value(address, &base, element);
-            let width = types::Type::int(clif_type(base).bits() as u16).unwrap();
+        if let Some(scalar) = metadata::scalar_storage(element) {
+            let value = self.scalar_value(address, &scalar, element);
+            let width = types::Type::int(clif_type(scalar).bits() as u16).unwrap();
             let zero = self.bcx.ins().iconst(width, 0);
             self.bcx.ins().store(flags, zero, address, 0);
             return value;

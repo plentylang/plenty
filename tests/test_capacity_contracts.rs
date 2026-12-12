@@ -1860,3 +1860,892 @@ def main() -> Result[(), AllocError | IoError]:
          [1] out of memory ok",
     );
 }
+
+/// Compile and run a complete program that must succeed, returning its
+/// stdout. With `PLENTY_TEST_VALGRIND` set it runs under valgrind, where an
+/// invalid read or write fails the test.
+fn run_checked(dir: &std::path::Path, source: &str) -> String {
+    let executable = support::compile_file(dir, source);
+    let mut command = if std::env::var_os("PLENTY_TEST_VALGRIND").is_some() {
+        let mut command = Command::new("valgrind");
+        command
+            .args(["--quiet", "--error-exitcode=99"])
+            .env("DEBUGINFOD_URLS", "")
+            .arg(&executable);
+        command
+    } else {
+        Command::new(&executable)
+    };
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{source}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// An element type whose row is narrower than a 16-byte value: how to
+/// spell it, build the value numbered `n`, read a place of it, and what
+/// that value prints as.
+struct Narrow {
+    ty: String,
+    make: Box<dyn Fn(i64) -> String>,
+    read: &'static str,
+    show: fn(i64) -> String,
+    /// Whether the type is a set member and dictionary key.
+    keyed: bool,
+}
+
+impl Narrow {
+    /// `template` with `TY`, the values `M1` to `M7` and each `READ(place)`
+    /// spelled for this type.
+    fn expand(&self, template: &str) -> String {
+        let mut source = template.replace("TY", &self.ty);
+        for n in (1..=7).rev() {
+            source = source.replace(&format!("M{n}"), &(self.make)(n));
+        }
+        let mut out = String::new();
+        let mut rest = source.as_str();
+        while let Some(start) = rest.find("READ(") {
+            let end = start + rest[start..].find(')').unwrap();
+            out.push_str(&rest[..start]);
+            out.push_str(&self.read.replace("{}", &rest[start + 5..end]));
+            rest = &rest[end + 1..];
+        }
+        out + rest
+    }
+}
+
+/// Every element type stored in a row of its own width: the integers,
+/// floats and `bool`, an `Atomic` of each type it accepts, a `@newtype` of
+/// a scalar and of an atomic, and an integer domain.
+fn narrow_elements() -> Vec<Narrow> {
+    let number = |n: i64| n.to_string();
+    let truth = |n: i64| (if n % 2 == 1 { "True" } else { "False" }).to_string();
+    let atomic = "{}.load(Ordering.Relaxed)";
+    let mut elements = Vec::new();
+    for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+        elements.push(Narrow {
+            ty: ty.into(),
+            make: Box::new(move |n| format!("{ty}({n})")),
+            read: "{}",
+            show: number,
+            keyed: true,
+        });
+        elements.push(Narrow {
+            ty: format!("Atomic[{ty}]"),
+            make: Box::new(move |n| format!("Atomic[{ty}]({n})")),
+            read: atomic,
+            show: number,
+            keyed: false,
+        });
+    }
+    for ty in ["f32", "f64"] {
+        elements.push(Narrow {
+            ty: ty.into(),
+            make: Box::new(move |n| format!("{ty}({n})")),
+            read: "{}",
+            show: |n| format!("{n}.0"),
+            keyed: false,
+        });
+    }
+    elements.push(Narrow {
+        ty: "bool".into(),
+        make: Box::new(truth),
+        read: "{}",
+        show: truth,
+        keyed: true,
+    });
+    elements.push(Narrow {
+        ty: "Atomic[bool]".into(),
+        make: Box::new(move |n| format!("Atomic[bool]({})", truth(n))),
+        read: atomic,
+        show: truth,
+        keyed: false,
+    });
+    elements.push(Narrow {
+        ty: "Id".into(),
+        make: Box::new(|n| format!("Id(u8({n}))")),
+        read: "{}.value",
+        show: number,
+        keyed: false,
+    });
+    elements.push(Narrow {
+        ty: "Cell".into(),
+        make: Box::new(|n| format!("Cell(Atomic[u16]({n}))")),
+        read: "{}.value.load(Ordering.Relaxed)",
+        show: number,
+        keyed: false,
+    });
+    elements.push(Narrow {
+        ty: "NonZero[u8]".into(),
+        make: Box::new(|n| format!("NonZero[u8].try_from(u8({n})).unwrap()")),
+        read: "{}",
+        show: number,
+        keyed: true,
+    });
+    elements
+}
+
+const NARROW_PRELUDE: &str = r#"from std.alloc import FixedList, StaticList, StaticSet, StaticDict
+from std.atomic import Atomic, Ordering
+
+@newtype
+class Id:
+    value: u8
+
+@newtype
+class Cell:
+    value: Atomic[u16]
+"#;
+
+/// A static collection stores each element in a row of the element's own
+/// width, so filling it to capacity, replacing, removing and reordering
+/// elements writes nothing outside its rows: the fields declared before
+/// and after it keep their values, and every element reads back. The same
+/// holds for assigning an element of a `list` and a `FixedList`, whose
+/// neighbouring rows keep theirs.
+#[test]
+fn narrow_rows_leave_neighbouring_storage_alone() {
+    let lists = r#"
+class Holder:
+    before: i64
+    xs: StaticList[TY, 3]
+    between: i64
+    d: StaticDict[i64, TY, 3]
+    after: i64
+
+def show(h: &Holder) -> Result[(), IoError]:
+    print(h.before, h.between, h.after, len(h.xs), len(h.d))?
+    for x in &h.xs:
+        print(READ(x))?
+    for k, v in h.d.items():
+        print(k, READ(v))?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut h = Holder(-1, StaticList[TY, 3](), -1, StaticDict[i64, TY, 3](), -1)
+    h.xs.append(M1).unwrap()
+    h.xs.append(M2).unwrap()
+    h.xs.append(M3).unwrap()
+    h.d.insert(1, M1).unwrap()
+    h.d.insert(2, M2).unwrap()
+    h.d.insert(3, M3).unwrap()
+    show(&h)?
+    h.xs[2] = M4
+    h.xs[0] = M5
+    h.d.insert(3, M4).unwrap()
+    show(&h)?
+    x = h.xs.pop().unwrap()
+    y = h.xs.pop(0).unwrap()
+    z = h.d.pop(&1).unwrap()
+    print(READ(x), READ(y), READ(z))?
+    h.xs.insert(0, M6).unwrap()
+    h.xs.append(M7).unwrap()
+    h.xs.swap(0, 2)
+    h.xs.reverse()
+    h.d.insert(4, M6).unwrap()
+    show(&h)?
+    h.xs.clear()
+    h.d.clear()
+    show(&h)?
+    mut ys = [M1, M2, M3]?
+    ys[1] = M4
+    mut zs = FixedList[TY].with_capacity(3)?
+    zs.append(M1).unwrap()
+    zs.append(M2).unwrap()
+    zs.append(M3).unwrap()
+    zs[1] = M4
+    print(READ(ys[0]), READ(ys[1]), READ(ys[2]), READ(zs[0]), READ(zs[1]), READ(zs[2]))?
+    Ok(())
+"#;
+    let keyed = r#"
+class Holder:
+    before: i64
+    s: StaticSet[TY, 2]
+    between: i64
+    k: StaticDict[TY, i64, 2]
+    after: i64
+
+def show(h: &Holder, one: &TY, two: &TY) -> Result[(), IoError]:
+    print(h.before, h.between, h.after, len(h.s), len(h.k), one in h.s, two in h.s, h.k[one], h.k[two])
+
+def main() -> Result[(), AllocError | IoError]:
+    mut h = Holder(-1, StaticSet[TY, 2](), -1, StaticDict[TY, i64, 2](), -1)
+    one = M1
+    two = M2
+    h.s.add(one).unwrap()
+    h.s.add(two).unwrap()
+    h.k.insert(one, 10).unwrap()
+    h.k.insert(two, 20).unwrap()
+    show(&h, &one, &two)?
+    h.s.discard(&one)
+    removed = h.k.pop(&one)
+    print(h.before, h.between, h.after, len(h.s), len(h.k), one in h.s, two in h.s, removed, h.k[two])?
+    h.s.add(one).unwrap()
+    h.k.insert(one, 30).unwrap()
+    show(&h, &one, &two)?
+    Ok(())
+"#;
+    for element in narrow_elements() {
+        let show = |ns: &[i64], separator: &str| {
+            ns.iter()
+                .map(|n| (element.show)(*n))
+                .collect::<Vec<_>>()
+                .join(separator)
+        };
+        let pairs = |entries: &[(i64, i64)]| {
+            entries
+                .iter()
+                .map(|(key, n)| format!("{key} {}", (element.show)(*n)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let output = run_checked(
+            dir.path(),
+            &element.expand(&format!("{NARROW_PRELUDE}{lists}")),
+        );
+        let expected = [
+            "-1 -1 -1 3 3".to_owned(),
+            show(&[1, 2, 3], "\n"),
+            pairs(&[(1, 1), (2, 2), (3, 3)]),
+            "-1 -1 -1 3 3".to_owned(),
+            show(&[5, 2, 4], "\n"),
+            pairs(&[(1, 1), (2, 2), (3, 4)]),
+            show(&[4, 5, 1], " "),
+            "-1 -1 -1 3 3".to_owned(),
+            show(&[6, 2, 7], "\n"),
+            // Removing key 1 moved the last row, key 3, into its place.
+            pairs(&[(3, 4), (2, 2), (4, 6)]),
+            "-1 -1 -1 0 0".to_owned(),
+            show(&[1, 4, 3, 1, 4, 3], " "),
+        ]
+        .join("\n");
+        assert_eq!(output.trim_end(), expected, "{}", element.ty);
+        if !element.keyed {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = run_checked(
+            dir.path(),
+            &element.expand(&format!("{NARROW_PRELUDE}{keyed}")),
+        );
+        assert_eq!(
+            output.trim_end(),
+            "-1 -1 -1 2 2 True True 10 20\n\
+             -1 -1 -1 1 1 False True Option[i64].Some(10) 20\n\
+             -1 -1 -1 2 2 True True 30 20",
+            "{}",
+            element.ty
+        );
+    }
+}
+
+/// A foreign pointer is stored in an 8-byte row: filling a `StaticList` of
+/// them to capacity and assigning an element leaves the fields around the
+/// list alone, and assigning elements of a `list` stays inside its rows.
+#[test]
+fn foreign_pointer_rows_leave_neighbouring_storage_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    support::write_file(
+        &dir.path().join("raw.plentyi"),
+        "pub opaque Pointer\npub extern def entry() -> Pointer = object \"entry\"(size=8, align=8):\n    0: u64 = 123\n",
+    );
+    let output = run_checked(
+        dir.path(),
+        r#"import raw
+from std.alloc import StaticList
+
+class Holder:
+    before: i64
+    xs: StaticList[raw.Pointer, 2]
+    after: i64
+
+def main() -> Result[(), AllocError | IoError]:
+    mut h = Holder(-1, StaticList[raw.Pointer, 2](), -1)
+    h.xs.append(raw.entry()).unwrap()
+    h.xs.append(raw.entry()).unwrap()
+    print(h.before, h.after, len(h.xs))?
+    h.xs[1] = raw.entry()
+    h.xs.insert(0, raw.entry()).is_err()
+    print(h.before, h.after, len(h.xs))?
+    p = h.xs.pop().unwrap()
+    h.xs.append(p).unwrap()
+    h.xs.swap(0, 1)
+    print(h.before, h.after, len(h.xs))?
+    mut ys: list[raw.Pointer] = []?
+    ys.append(raw.entry())?
+    ys.append(raw.entry())?
+    ys.append(raw.entry())?
+    ys[0] = raw.entry()
+    ys[2] = raw.entry()
+    print(len(ys))?
+    Ok(())
+"#,
+    );
+    assert_eq!(output.trim_end(), "-1 -1 2\n-1 -1 2\n-1 -1 2\n3");
+}
+
+/// A fixed-capacity collection is its own type: no user method or function
+/// receives one where it declares a growable collection, whatever its name
+/// and whether the parameter is exclusive, shared or owned. Only the set
+/// methods of `std` read a fixed set as their other operand.
+#[test]
+fn user_code_cannot_receive_a_fixed_collection_as_a_growable_one() {
+    // Each family: its type, a constructor, the growable type a parameter
+    // declares, and how the diagnostic names the family.
+    let families = [
+        (
+            "FixedList[i64]",
+            "FixedList[i64].with_capacity(1)?",
+            "list[i64]",
+        ),
+        (
+            "FixedSet[i64]",
+            "FixedSet[i64].with_capacity(1)?",
+            "set[i64]",
+        ),
+        (
+            "FixedDict[i64, i64]",
+            "FixedDict[i64, i64].with_capacity(1)?",
+            "dict[i64, i64]",
+        ),
+        ("FixedBytes", "FixedBytes.with_capacity(1)?", "Bytes"),
+        ("StaticList[i64, 1]", "StaticList[i64, 1]()", "list[i64]"),
+        ("StaticSet[i64, 1]", "StaticSet[i64, 1]()", "set[i64]"),
+        (
+            "StaticDict[i64, i64, 1]",
+            "StaticDict[i64, i64, 1]()",
+            "dict[i64, i64]",
+        ),
+        ("StaticBytes[1]", "StaticBytes[1]()", "Bytes"),
+    ];
+    // Every method the fixed families forward to their storage, and other
+    // names `std` gives a collection.
+    let names = [
+        "union",
+        "intersection",
+        "difference",
+        "symmetric_difference",
+        "issubset",
+        "issuperset",
+        "isdisjoint",
+        "intersection_update",
+        "difference_update",
+        "update",
+        "keys",
+        "values",
+        "items",
+        "keys_snapshot",
+        "values_snapshot",
+        "add",
+        "append",
+        "get",
+        "len",
+    ];
+    let modes = [("&mut ", "&mut "), ("&", "&"), ("", "")];
+    // One thread for each family: the cases are independent compilations.
+    std::thread::scope(|scope| {
+        for (family, construct, growable) in families {
+            scope.spawn(move || reject_as_growable(family, construct, growable, &names, &modes));
+        }
+    });
+    // The set methods of `std` do read a fixed set as their other operand,
+    // in either direction.
+    native(
+        r#"from std.alloc import FixedSet
+
+def main() -> Result[(), AllocError | IoError]:
+    mut a = FixedSet[i64].with_capacity(2)?
+    a.add(1).unwrap()
+    mut b = FixedSet[i64].with_capacity(2)?
+    b.add(2).unwrap()
+    mut s: set[i64] = {1, 3}?
+    print(a.union(&b)?, a.isdisjoint(&b), s.union(&a)?, s.issuperset(&a), a.issubset(&s))?
+    r = &a
+    print(s.intersection(r)?, r.union(&s)?)?
+    s.difference_update(&a)
+    a.intersection_update(&b)
+    print(s, a.len())?
+    Ok(())
+"#,
+        "{1, 2} True {1, 3} True True\n{1} {1, 3}\n{3} 0",
+    );
+}
+
+/// Check that neither a method named each of `names` nor a function accepts
+/// a `family` collection for a `growable` parameter in each of `modes`.
+fn reject_as_growable(
+    family: &str,
+    construct: &str,
+    growable: &str,
+    names: &[&str],
+    modes: &[(&str, &str)],
+) {
+    let printed = |ty: &str| ty.replace("Bytes", "std.bytes.Bytes");
+    for &(parameter, argument) in modes {
+        let expected = format!(
+            "expected {parameter}{}, got {parameter}std.alloc.{family}",
+            printed(growable)
+        );
+        let program = |declaration: &str, call: &str| {
+            format!(
+                "from std.alloc import FixedList, FixedSet, FixedDict, FixedBytes, StaticList, StaticSet, StaticDict, StaticBytes\n\
+                 from std.bytes import Bytes\n\n{declaration}\n\
+                 def main() -> Result[(), AllocError | IoError]:\n    mut a = {construct}\n    {call}\n    Ok(())\n"
+            )
+        };
+        for &name in names {
+            let method = program(
+                &format!(
+                    "class Helper:\n    n: i64\n    def {name}(self, s: {parameter}{growable}) -> ():\n        pass\n"
+                ),
+                &format!("Helper(1).{name}({argument}a)"),
+            );
+            let error = support::check_error(&method);
+            assert!(error.contains(&expected), "{method}\n{error}");
+            // A method of the same name on a growable collection of the
+            // family's own kind: the name resolves to `std`'s method only
+            // when the receiver is a `std` collection.
+            let same_kind = program(
+                &format!(
+                    "class Helper:\n    inner: {growable}\n    def {name}(self: &mut Helper, s: {parameter}{growable}) -> ():\n        pass\n\n\
+                     def use(h: &mut Helper, a: {parameter}{family}) -> ():\n    h.{name}(a)\n"
+                ),
+                "pass",
+            );
+            let error = support::check_error(&same_kind);
+            assert!(error.contains(&expected), "{same_kind}\n{error}");
+        }
+        let function = program(
+            &format!("def receive(s: {parameter}{growable}) -> ():\n    pass\n"),
+            &format!("receive({argument}a)"),
+        );
+        let error = support::check_error(&function);
+        assert!(error.contains(&expected), "{function}\n{error}");
+    }
+}
+
+/// An operation evaluates each receiver and operand written in it once,
+/// in every family: here each is a list element whose index expression
+/// counts its evaluations. `R` in an operation stands for that element.
+#[test]
+fn operations_evaluate_each_written_operand_once() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        List,
+        Bytes,
+        Set,
+        Dict,
+    }
+    // Each family, whether it is a `std.alloc` type, and how to build one
+    // holding 1 (for a dictionary, 1 under the key 1).
+    let families = [
+        ("list[i64]", Kind::List, false, "xs = [1]?"),
+        (
+            "set[i64]",
+            Kind::Set,
+            false,
+            "mut xs = set[i64]()?\n    xs.add(1)?",
+        ),
+        (
+            "dict[i64, i64]",
+            Kind::Dict,
+            false,
+            "mut xs = dict[i64, i64]()?\n    xs.insert(1, 1)?",
+        ),
+        (
+            "FixedList[i64]",
+            Kind::List,
+            true,
+            "mut xs = FixedList[i64].with_capacity(2)?\n    xs.append(1).unwrap()",
+        ),
+        (
+            "FixedSet[i64]",
+            Kind::Set,
+            true,
+            "mut xs = FixedSet[i64].with_capacity(2)?\n    xs.add(1).unwrap()",
+        ),
+        (
+            "FixedDict[i64, i64]",
+            Kind::Dict,
+            true,
+            "mut xs = FixedDict[i64, i64].with_capacity(2)?\n    xs.insert(1, 1).unwrap()",
+        ),
+        (
+            "FixedBytes",
+            Kind::Bytes,
+            true,
+            "mut xs = FixedBytes.with_capacity(2)?\n    xs.push(1).unwrap()",
+        ),
+        (
+            "StaticList[i64, 2]",
+            Kind::List,
+            true,
+            "mut xs = StaticList[i64, 2]()\n    xs.append(1).unwrap()",
+        ),
+        (
+            "StaticSet[i64, 2]",
+            Kind::Set,
+            true,
+            "mut xs = StaticSet[i64, 2]()\n    xs.add(1).unwrap()",
+        ),
+        (
+            "StaticDict[i64, i64, 2]",
+            Kind::Dict,
+            true,
+            "mut xs = StaticDict[i64, i64, 2]()\n    xs.insert(1, 1).unwrap()",
+        ),
+        (
+            "StaticBytes[2]",
+            Kind::Bytes,
+            true,
+            "mut xs = StaticBytes[2]()\n    xs.push(1).unwrap()",
+        ),
+    ];
+    let every = [
+        "print(R)?",
+        "t$ = f\"{R}\"?\n    print(t$)?",
+        "print(R.len())?",
+        "print(len(R))?",
+        "c$ = copy(R)?\n    print(c$)?",
+        "print(R == R, R != R)?",
+        "print(&R == &R)?",
+        "print(1 in R, 1 not in R)?",
+        "for x in &R:\n        print(x)?",
+    ];
+    let sequence = [
+        "print(R[0])?",
+        "print(R[-1])?",
+        "R[0] = 5",
+        "s$ = &R[0:1]\n    print(s$)?",
+        "s$ = &mut R[0:1]\n    s$[0] = 3",
+        "for x in &mut R:\n        *x = 2",
+        "for i, x in enumerate(&R):\n        print(i, x)?",
+        "print(R[0] == R[0])?",
+    ];
+    let list = ["r$ = &R[0]\n    print(r$)?", "r$ = &mut R[0]\n    *r$ = 4"];
+    let bytes = [
+        "print(R.to_text()?)?",
+        "print(R.slice(0, 1)?)?",
+        "print(R.find(1, 0, 1))?",
+        "print(R.matches(0, b\"\\x01\"))?",
+        "v$: &[u8] = &R\n    print(v$)?",
+        "R.extend(b\"\\x02\").unwrap()",
+    ];
+    let dict = [
+        "for k in R.keys():\n        print(k)?",
+        "for v in R.values():\n        print(v)?",
+        "for v in (&mut R).values():\n        *v = 3",
+        "for k, v in R.items():\n        print(k, v)?",
+        "for i, k in enumerate(R.keys()):\n        print(i, k)?",
+        "print(R.keys() == R.keys())?",
+        "print(R[1])?",
+        "print(R[1] == R[1])?",
+        "r$ = &R[1]\n    print(r$)?",
+        "print(R.get(&1), R.get_ref(&1))?",
+        "match R.get_mut(&1):\n        case Some(v):\n            *v = 4\n        case Nothing:\n            pass",
+    ];
+    let mut set: Vec<String> = Vec::new();
+    for (receiver, operand) in [("R", "&o"), ("o", "&R"), ("R", "&R")] {
+        for method in [
+            "union",
+            "intersection",
+            "difference",
+            "symmetric_difference",
+        ] {
+            set.push(format!("print({receiver}.{method}({operand})?)?"));
+        }
+        for method in ["issubset", "issuperset", "isdisjoint"] {
+            set.push(format!("print({receiver}.{method}({operand}))?"));
+        }
+        // An in-place update cannot name one set as both operands.
+        if receiver != "R" || operand != "&R" {
+            for method in ["intersection_update", "difference_update"] {
+                set.push(format!("{receiver}.{method}({operand})"));
+            }
+        }
+    }
+    for (family, kind, fixed, fill) in families {
+        let mut operations: Vec<String> = every.iter().map(|op| op.to_string()).collect();
+        if fixed {
+            operations.push("print(R.is_empty())?".into());
+        }
+        let mut add = |ops: &[&str]| operations.extend(ops.iter().map(|op| op.to_string()));
+        match kind {
+            Kind::List => {
+                add(&sequence);
+                add(&list);
+            }
+            Kind::Bytes => {
+                add(&sequence);
+                add(&bytes);
+            }
+            Kind::Dict => {
+                add(&dict);
+                // Static dictionaries have no snapshots, and exclusive
+                // items of one are taken from a named place.
+                if !family.starts_with("Static") {
+                    add(&[
+                        "for k, v in (&mut R).items():\n        *v = 3",
+                        "print(R.keys_snapshot()?)?",
+                        "print(R.values_snapshot()?)?",
+                    ]);
+                }
+            }
+            // Static sets have no set algebra.
+            Kind::Set if family.starts_with("Static") => {}
+            Kind::Set => operations.extend(set.iter().cloned()),
+        }
+        let mut body = String::new();
+        let mut expected = String::new();
+        for (index, operation) in operations.iter().enumerate() {
+            // `$` keeps the names an operation binds apart from the others'.
+            let operation = operation.replace('$', &index.to_string());
+            body += &format!(
+                "    {}\n    print(\"count\", n)?\n    n = 0\n",
+                operation.replace('R', "rows[at(&mut n)]")
+            );
+            expected += &format!("count {}\n", operation.matches('R').count());
+        }
+        let source = format!(
+            "from std.bytes import BytesError\n\
+             from std.alloc import FixedList, FixedSet, FixedDict, FixedBytes, StaticList, StaticSet, StaticDict, StaticBytes\n\n\
+             def make() -> Result[{family}, AllocError]:\n    {fill}\n    Ok(xs)\n\n\
+             def at(n: &mut i64) -> i64:\n    unchecked:\n        *n += 1\n    0\n\n\
+             def main() -> Result[(), AllocError | IoError | BytesError]:\n    \
+             mut rows = [make()?]?\n    mut o = set[i64]()?\n    o.add(1)?\n    mut n = 0\n{body}    Ok(())\n"
+        );
+        let output = support::run_stdout(&source);
+        let counts: String = output
+            .lines()
+            .filter(|line| line.starts_with("count "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(counts, expected, "{family}\n{source}\n{output}");
+    }
+}
+
+/// Iterating the keys, values or items of a static dictionary evaluates
+/// the receiver once and reads that one dictionary, whether the receiver
+/// is an element chosen by an expression with an effect, a reference a
+/// call returns, or a temporary, which is dropped once after the loop.
+#[test]
+fn static_dictionary_iteration_evaluates_its_receiver_once() {
+    let source = format!(
+        r#"from std.alloc import StaticDict
+{TOKEN}
+class Holder:
+    d: StaticDict[i64, Token, 2]
+    n: i64
+
+def one(key: i64, id: i64) -> StaticDict[i64, Token, 2]:
+    mut d = StaticDict[i64, Token, 2]()
+    d.insert(key, Token(id)).unwrap()
+    d
+
+def step(n: &mut i64) -> i64:
+    index = *n
+    unchecked:
+        *n += 1
+    index
+
+def exclusive(h: &mut Holder) -> &mut StaticDict[i64, Token, 2]:
+    unchecked:
+        h.n += 1
+    &mut h.d
+
+def shared(h: &Holder, n: &mut i64) -> &StaticDict[i64, Token, 2]:
+    unchecked:
+        *n += 1
+    &h.d
+
+def fresh(n: &mut i64) -> StaticDict[i64, Token, 2]:
+    unchecked:
+        *n += 1
+    one(9, *n)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs: list[StaticDict[i64, Token, 2]] = []?
+    xs.append(one(1, 11))?
+    xs.append(one(2, 22))?
+    xs.append(one(3, 33))?
+    xs.append(one(4, 44))?
+    mut n = 0
+    for k, v in xs[step(&mut n)].items():
+        print("items", k, v.id)?
+    for k in xs[step(&mut n)].keys():
+        print("keys", k)?
+    for v in xs[step(&mut n)].values():
+        print("values", v.id)?
+    for v in (&mut xs[step(&mut n)]).values():
+        v.id = 45
+    last = &xs[3][4]
+    print(n, last.id)?
+    mut h = Holder(one(5, 55), 0)
+    for k, v in exclusive(&mut h).items():
+        print("exclusive items", k, v.id)?
+    for k in exclusive(&mut h).keys():
+        print("exclusive keys", k)?
+    for v in exclusive(&mut h).values():
+        print("exclusive values", v.id)?
+    n = 0
+    for k, v in shared(&h, &mut n).items():
+        print("shared items", k, v.id)?
+    for k in shared(&h, &mut n).keys():
+        print("shared keys", k)?
+    for v in shared(&h, &mut n).values():
+        print("shared values", v.id)?
+    print(h.n, n)?
+    n = 0
+    for k, v in fresh(&mut n).items():
+        print("fresh items", k, v.id)?
+    print("after", n)?
+    for k in fresh(&mut n).keys():
+        print("fresh keys", k)?
+    print("after", n)?
+    for v in fresh(&mut n).values():
+        print("fresh values", v.id)?
+    print("after", n)?
+    Ok(())
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_checked(dir.path(), &source);
+    let expected = "items 1 11\nkeys 2\nvalues 33\n4 45\n\
+         exclusive items 5 55\nexclusive keys 5\nexclusive values 55\n\
+         shared items 5 55\nshared keys 5\nshared values 55\n3 3\n\
+         fresh items 9 1\ndrop 1\nafter 1\n\
+         fresh keys 9\ndrop 2\nafter 2\n\
+         fresh values 3\ndrop 3\nafter 3\n";
+    assert!(output.starts_with(expected), "{output}");
+}
+
+/// Rendering a byte buffer allocates only the text: a `StaticBytes`, alone
+/// or as a field, takes exactly the allocations a `Bytes` and a
+/// `FixedBytes` of the same content take, and when any of them fails the
+/// operation returns the error and leaves the buffer as it was.
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn rendering_a_byte_buffer_allocates_only_its_text() {
+    let families = [
+        ("Bytes", "raw.with_capacity(48)?", "?"),
+        ("FixedBytes", "FixedBytes.with_capacity(48)?", ".unwrap()"),
+        ("StaticBytes[48]", "StaticBytes[48]()", ".unwrap()"),
+    ];
+    for (value, operation) in [
+        ("b", "str.repr(&b)"),
+        ("b", "print(&b)"),
+        ("h.b", "str.repr(&h)"),
+        ("h.b", "print(&h)"),
+    ] {
+        let mut profiles = Vec::new();
+        for (family, construct, push) in families {
+            // The outcome under each allocation budget, until one succeeds.
+            let mut profile = Vec::new();
+            for budget in 0..=16 {
+                let output = support::run(&format!(
+                    r#"from std.alloc import FixedBytes, StaticBytes
+import std.bytes as raw
+from std.bytes import Bytes
+
+class Holder:
+    b: {family}
+
+def build() -> Result[{family}, AllocError]:
+    mut b = {construct}
+    for i in range(48):
+        b.push(u8(i)){push}
+    Ok(b)
+
+def main() -> Result[(), AllocError | IoError]:
+    b = build()?
+    h = Holder(build()?)
+    print("__test_fail_allocations_after_{budget}__")?
+    result = {operation}
+    print("__test_restore_allocations__")?
+    match result:
+        case Ok(_):
+            print("success")?
+        case Err(_):
+            print("failed")?
+    print(len(&{value}))?
+    Ok(())
+"#
+                ));
+                assert!(
+                    output.status.success(),
+                    "{family} {operation} budget {budget}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let lines: Vec<&str> = stdout
+                    .lines()
+                    .filter(|line| !line.starts_with("__test_") && !line.starts_with("b\""))
+                    .filter(|line| !line.starts_with("Holder("))
+                    .collect();
+                assert_eq!(
+                    lines.len(),
+                    2,
+                    "{family} {operation} budget {budget}: {stdout}"
+                );
+                assert_eq!(lines[1], "48", "{family} {operation} budget {budget}");
+                profile.push(lines[0].to_owned());
+                if lines[0] == "success" {
+                    break;
+                }
+            }
+            assert_eq!(
+                profile.last().map(String::as_str),
+                Some("success"),
+                "{family} {operation}"
+            );
+            profiles.push((family, profile));
+        }
+        for (family, profile) in &profiles[1..] {
+            assert_eq!(profile, &profiles[0].1, "{family} {operation}");
+        }
+    }
+}
+
+/// A large static dictionary or set prints each entry once, in insertion
+/// order, with every key beside its own value, as the builtin one prints.
+#[test]
+fn a_large_static_dictionary_prints_like_a_dict() {
+    let output = support::run_stdout(
+        r#"from std.alloc import StaticDict, StaticSet
+
+class Holder:
+    d: StaticDict[i64, i64, 2000]
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    mut d = dict[i64, i64]()?
+    mut s = set[i64]()?
+    mut h = Holder(StaticDict[i64, i64, 2000]())
+    mut t = StaticSet[i64, 2000]()
+    for i in range(2000):
+        d.insert(i * 7, i)?
+        s.add(i * 7)?
+        h.d.insert(i * 7, i).unwrap()
+        t.add(i * 7).unwrap()
+    for i in range(0, 2000, 3):
+        d.insert(i * 7, -i)?
+        h.d.insert(i * 7, -i).unwrap()
+    print(d)?
+    print(h.d)?
+    print(s)?
+    print(t)?
+    Ok(())
+"#,
+    );
+    let lines: Vec<&str> = output.lines().collect();
+    let entries: Vec<String> = (0..2000)
+        .map(|i| format!("{}: {}", i * 7, if i % 3 == 0 { -i } else { i }))
+        .collect();
+    assert_eq!(lines[0], format!("{{{}}}", entries.join(", ")));
+    assert_eq!(lines[1], lines[0]);
+    assert_eq!(lines[3], lines[2]);
+    assert_eq!(lines.len(), 4);
+}

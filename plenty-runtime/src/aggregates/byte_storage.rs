@@ -56,14 +56,23 @@ pub(super) unsafe fn render(value: u128, out: &mut crate::render_buffer::Buffer)
 /// literal; `\\`, `\"`, LF, CR, and TAB use their escapes; every other byte
 /// is `\xhh`.
 pub(super) fn render_slice(bytes: &[u8], out: &mut crate::render_buffer::Buffer) {
+    render_bytes(bytes.iter().copied(), out);
+}
+
+/// Print `bytes` as a byte literal, reading them where they are stored: the
+/// only allocation is the output buffer's own, which is checked.
+pub(super) fn render_bytes(
+    bytes: impl Iterator<Item = u8>,
+    out: &mut crate::render_buffer::Buffer,
+) {
     out.extend_from_slice(b"b\"");
     for byte in bytes {
         match byte {
-            b'\\' | b'"' => out.extend_from_slice(&[b'\\', *byte]),
+            b'\\' | b'"' => out.extend_from_slice(&[b'\\', byte]),
             b'\n' => out.extend_from_slice(b"\\n"),
             b'\r' => out.extend_from_slice(b"\\r"),
             b'\t' => out.extend_from_slice(b"\\t"),
-            0x20..=0x7e => out.push(*byte),
+            0x20..=0x7e => out.push(byte),
             _ => {
                 const HEX: &[u8; 16] = b"0123456789abcdef";
                 out.extend_from_slice(&[

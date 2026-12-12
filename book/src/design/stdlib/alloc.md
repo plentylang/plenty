@@ -352,6 +352,11 @@ index inline. Keys hash and compare as in the builtin `set` and `dict`.
 `for k, v in d.items()` iterate in insertion order until an entry is removed:
 removal moves the last row into the vacated one. As for `dict`,
 `(&mut d).values()` and `(&mut d).items()` lend the values exclusively.
+A loop evaluates its dictionary once, whatever expression names it: an
+element such as `rows[next()]`, a reference a call returns, or a temporary,
+which is dropped when the loop ends. `(&mut d).items()` needs a dictionary
+the compiler can name without evaluating anything: a binding, a field, or an
+element at a constant index.
 Unlike `dict`, keys and values are separate stores, so a `d.keys()` view may
 stay live while `(&mut d).values()` changes the values. A
 `keys()` or `values()` result is a slice view of the rows, so it prints as a

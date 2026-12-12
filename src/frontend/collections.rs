@@ -2568,8 +2568,8 @@ impl Lower<'_> {
         if let Some(plan) = self.window_iteration(names, iterable, ops)? {
             return Ok(plan);
         }
-        if let Some(zipped) = self.static_items(iterable) {
-            return self.iteration(names, &zipped, hint, ops);
+        if let Some(source) = self.static_items(iterable, ops)? {
+            return self.iteration(names, &source, hint, ops);
         }
         if self.is_clist_column(iterable) {
             return self.clist_iteration(names, iterable, ops);
