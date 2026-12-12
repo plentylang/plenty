@@ -6,8 +6,12 @@ description: For work inside the Plenty compiler repository. Find related Plenty
 # Plenty semantic search
 
 Run commands directly from a Plenty checkout.
-The wrapper uses the primary worktree's `.search/` and indexes the primary
+The executable script uses `#!/usr/bin/env -S plenty script` and needs `plenty` on PATH.
+It uses the primary worktree's `.search/` and indexes the primary
 checkout by default, even when invoked from a task worktree.
+If the sandbox makes the default compiler cache read-only, run
+`export PLENTY_CACHE_DIR="${PLENTY_CACHE_DIR:-$PWD/target/search-cache}"`
+before the commands. This cache is separate from the shared search index.
 
 ## Find and verify
 
@@ -15,9 +19,9 @@ Check freshness once at the start of a related search session, and again after
 source/register changes that matter to the task:
 
 ```sh
-bash scripts/search.sh check
-bash scripts/search.sh find 'How do borrowed values interact with worker threads?'
-bash scripts/search.sh show repo:doc:book/src/design/stdlib/sqlite.md
+examples/search.plenty check
+examples/search.plenty find 'How do borrowed values interact with worker threads?'
+examples/search.plenty show repo:doc:book/src/design/stdlib/sqlite.md
 ```
 
 `check` compares stored SHA-256 hashes with current extracted source text. It
@@ -27,8 +31,8 @@ added/changed/deleted IDs. When those changes affect the task or a refresh was
 requested, run `sync`, then `check` again. Run only one sync at a time.
 
 ```sh
-bash scripts/search.sh sync
-bash scripts/search.sh status
+examples/search.plenty sync
+examples/search.plenty status
 ```
 
 Search with a short concept/question. If results are weak, try the domain terms
@@ -51,15 +55,16 @@ and discussion/code outside the index's coverage.
 
 ## Missing setup and maintenance
 
-If the environment, model or executable is missing during ordinary code search,
+If the compiler, native libraries, model or inference helper is missing during ordinary code search,
 report that briefly and continue with `rg` and direct reads. Do not reinstall
 dependencies or rebuild an otherwise working environment for each search.
 If setting up or repairing semantic search is part of the task, follow the
 [repository search guide](../../../book/src/development/semantic-search-corpus.md):
-`setup` installs the pinned packages/model and builds; `build` only rebuilds the
-executable; `sync` creates/refreshes the database. A missing database alone does
-not require recreating the venv. Treat a model-identity mismatch as a configuration
-problem, not permission to delete the existing index.
+`setup` verifies or installs the pinned native libraries and model and builds
+the inference helper. `build` rebuilds only that helper. Plenty automatically
+recompiles changed script sources. Use `sync` alone to create or refresh the
+database after setup. No Python environment is required. A model-identity
+mismatch indicates a configuration problem. Preserve the existing index.
 
 Keep the shared index pointed at the primary checkout. Use `rg` for task-worktree
 edits; intentionally indexing another corpus requires a separate search home,

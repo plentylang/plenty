@@ -5,8 +5,10 @@ search database. It uses `sqlite-vec` for exact cosine-distance search and
 built-in FTS5 for keyword search, combining their top 30 candidates with
 reciprocal rank fusion and returning up to ten chunks. All parsing, validation,
 hashing, database operations, transactions and ranking are driven by Plenty.
-Only model inference runs in Python, through `scripts/search_embed.py` and
-FastEmbed. Plenty owns the CLI, chunking and document lifecycle.
+The executable `examples/search.plenty` imports this CLI. Its Rust subprocess
+uses Hugging Face Tokenizers and ONNX Runtime for WordPiece tokenization and
+quantized transformer inference. This keeps those specialized engines outside
+the compiler and avoids implementing them in the script.
 
 For the repository corpus, use the [setup and synchronization wrapper](semantic-search-corpus.md),
 which scans documentation, source docs and the local issue register and removes
@@ -15,21 +17,20 @@ document operations. No generated database or model is committed.
 
 ## Setup
 
-Use the compiler built from this checkout and the pinned `sqlite-vec 0.1.9`
-shared library for x86-64 Linux. One way to obtain the extension is its Python
-wheel. Install FastEmbed in the same environment:
+Follow [repository setup](semantic-search-corpus.md#setup-and-use) for the
+pinned sqlite-vec 0.1.9 extension and native inference helper. For direct use
+of the underlying CLI with a separate database, run from the checkout root.
 
 ```sh
-uv venv --python 3.14 --managed-python /tmp/plenty-search-env
-uv pip install --python /tmp/plenty-search-env/bin/python sqlite-vec==0.1.9 fastembed==0.9.0
-export PLENTY_SQLITE_VEC="$(/tmp/plenty-search-env/bin/python -c 'import sqlite_vec; print(sqlite_vec.loadable_path())')"
-cargo run --locked --bin plenty -- --compile examples/semantic_search.plenty -o /tmp/plenty-search
+export SEARCH_CACHE="$(git worktree list --porcelain | sed -n '1s/^worktree //p')/.search"
+export PLENTY_SQLITE_VEC="$SEARCH_CACHE/vec0.so"
+plenty script --compile -o /tmp/plenty-search examples/semantic_search.plenty
 ```
 
 The executable loads that library through
 [`Connection.load_extension`](../design/stdlib/sqlite.md#native-extensions-and-full-text-search).
 Use only a trusted extension. SQLite's SQL loading function remains disabled.
-Storage-only commands do not need a Python process.
+Storage-only commands do not start the inference helper.
 
 ## Search document text
 
@@ -39,16 +40,14 @@ uses only the local cache and CPU. The helper pins the model artifact revision,
 uses 384-dimensional vectors, and refuses input beyond its 512-token limit.
 
 ```sh
-export SEARCH_PYTHON=/tmp/plenty-search-env/bin/python
-export SEARCH_CACHE=/tmp/plenty-search-model-cache
-"$SEARCH_PYTHON" scripts/search_embed.py --setup "$SEARCH_CACHE"
-export SEARCH_MODEL="$("$SEARCH_PYTHON" scripts/search_embed.py --identity)"
+export SEARCH_ENGINE="$SEARCH_CACHE/bin/search-embed"
+export SEARCH_MODEL="bge-small-en-v1.5:aa8f8b060edb00e03bfdd08813a2949946c8ba55:fastembed-0.9.0:chars400-overlap64-v1"
 /tmp/plenty-search "$PLENTY_SQLITE_VEC" /tmp/search.db "$SEARCH_MODEL" init 384
-/tmp/plenty-search "$PLENTY_SQLITE_VEC" /tmp/search.db "$SEARCH_MODEL" index docs:sqlite SQLite book/src/design/stdlib/sqlite.md "$SEARCH_PYTHON" scripts/search_embed.py "$SEARCH_CACHE"
-/tmp/plenty-search "$PLENTY_SQLITE_VEC" /tmp/search.db "$SEARCH_MODEL" find "How do I undo changes when a transaction fails?" "$SEARCH_PYTHON" scripts/search_embed.py "$SEARCH_CACHE"
+/tmp/plenty-search "$PLENTY_SQLITE_VEC" /tmp/search.db "$SEARCH_MODEL" index docs:sqlite SQLite book/src/design/stdlib/sqlite.md "$SEARCH_ENGINE" embed "$SEARCH_CACHE"
+/tmp/plenty-search "$PLENTY_SQLITE_VEC" /tmp/search.db "$SEARCH_MODEL" find "How do I undo changes when a transaction fails?" "$SEARCH_ENGINE" embed "$SEARCH_CACHE"
 ```
 
-`index ID TITLE TEXT_FILE PYTHON SCRIPT CACHE` reads one UTF-8 text document.
+`index ID TITLE TEXT_FILE ENGINE ACTION CACHE` reads one UTF-8 text document.
 Plenty hashes its title and text before inference; unchanged input returns
 immediately. Changed documents are split into 400-character windows with
 64-character overlap, then embedded in one subprocess invocation. This simple
@@ -57,11 +56,14 @@ chunking remains follow-on work. Empty files keep a document with zero chunks.
 All replacement happens in one transaction after successful inference; a failed
 subprocess, invalid response or wrong vector dimension leaves the old document.
 
-`find QUERY PYTHON SCRIPT CACHE` embeds the query and runs hybrid search. The
+`find QUERY ENGINE ACTION CACHE` embeds the query and runs hybrid search. The
 process receives JSON text and returns JSON vectors; it never opens a database
 or reads source files. There is no shell interpolation of paths or queries.
 The helper reports errors on stderr, which Plenty preserves in its error.
-Each indexing/query invocation loads the model anew, trading latency for a
+The `fastembed-0.9.0` identity records the original embedding convention.
+The native helper retains it for existing databases. It pads batches of up
+to 32, takes the first token of each sequence and L2-normalizes that vector
+for both documents and queries. Each inference call loads the model anew, trading latency for a
 simple setup without a background service.
 
 Use `show ID`, `status` and `delete ID` with the same extension, database and

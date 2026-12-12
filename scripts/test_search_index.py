@@ -1,9 +1,11 @@
 """Opt-in end-to-end tests of the compiled Plenty repository search indexer."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -167,6 +169,37 @@ class Owner:
         with sqlite3.connect(self.database) as db:
             self.assertGreater(db.execute("SELECT count(*) FROM chunks WHERE document_id='repo:doc:README.md'").fetchone()[0], 128)
             self.assertEqual(db.execute("SELECT root, revision FROM sync_info").fetchone()[0], str(self.root))
+
+
+@unittest.skipUnless(os.environ.get("PLENTY_SEARCH_HOME"), "set PLENTY_SEARCH_HOME after setup")
+class SearchScript(unittest.TestCase):
+    def test_native_search(self):
+        script = Path(__file__).resolve().parents[1] / "examples/search.plenty"
+        assets = Path(os.environ["PLENTY_SEARCH_HOME"]).resolve()
+        with tempfile.TemporaryDirectory(prefix="search home ") as directory:
+            home = Path(directory)
+            for name in ("bin", "vec0.so", "libonnxruntime.so.1.32.0",
+                         "tokenizer.json", "model_optimized.onnx"):
+                (home / name).symlink_to(assets / name)
+
+            def invoke(*args, success=True):
+                result = subprocess.run([script, *args], cwd=home, capture_output=True, text=True,
+                                        env={**os.environ, "PLENTY_SEARCH_HOME": directory})
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                return result.stdout if success else result.stderr
+
+            invoke("init", "384")
+            (home / "input file").write_text("Hello, Plenty!")
+            invoke("index", "manual", "Greeting", "input file")
+            self.assertIn("manual Greeting", invoke("find", "Hello, Plenty!"))
+            self.assertIn("512-token limit", invoke("find", "word " * 511, success=False))
+            with closing(sqlite3.connect(home / "search.db")) as db:
+                vector, = db.execute("SELECT embedding FROM chunks").fetchone()
+            values = struct.unpack("<384f", vector)
+            self.assertAlmostEqual(sum(x * x for x in values), 1.0, places=5)
+            (home / "bin").unlink()
+            self.assertIn("documents 1", invoke())
+            self.assertIn("setup", invoke("find", "hello", success=False))
 
 
 if __name__ == "__main__":
