@@ -2819,6 +2819,17 @@ def held(xs: &mut list[{family}], i: i64) -> Option[&mut i64]:
         break
     r
 
+def payload(xs: &list[{family}], i: i64) -> Option[&i64]:
+    mut r: Option[&list[{family}]] = Nothing
+    r = Some(xs)
+    match r:
+        case Some(l):
+            for k, v in l[i].items():
+                return Some(v)
+        case Nothing:
+            pass
+    Nothing
+
 def put(r: Option[&mut i64], value: i64) -> ():
     match r:
         case Some(p):
@@ -2837,6 +2848,7 @@ def show(r: Option[&i64]) -> Result[(), IoError]:
 show(shared(&xs, j))?
 show(shared_first(&xs))?
 show(called(&xs, j))?
+show(payload(&xs, j))?
 put(exclusive(&mut xs, j), 21)
 put(exclusive_first(&mut xs), 11)
 put(field(&mut h, i), 31)
@@ -2847,7 +2859,7 @@ put(held(&mut xs, i), 12)
         let source = element_program(family, declarations, body);
         assert_eq!(
             support::run_stdout(&source),
-            "20\n1\n20\n[{3: 31}]\n[{1: 12}, {2: 21}]\n",
+            "20\n1\n20\n20\n[{3: 31}]\n[{1: 12}, {2: 21}]\n",
             "{source}"
         );
     }
@@ -2877,6 +2889,145 @@ put(held(&mut xs, i), 12)
                 ),
                 "{source}\n{error}"
             );
+        }
+    }
+}
+
+/// An item of a dictionary reached through a reference parameter other
+/// than the first, or through a holder that may hold a local list, is not
+/// returned, for a static dictionary as for a `dict`.
+#[test]
+fn a_returned_item_of_an_indexed_static_dictionary_names_its_parameter() {
+    let second = "; this one borrows `xs`: make `xs` the first reference parameter";
+    for receiver in ["xs[i]", "xs[0]", "pick(xs, i)", "xs.ds[i]"] {
+        let parameter = if receiver.contains(".ds") {
+            "H"
+        } else {
+            "list[{family}]"
+        };
+        let declarations = format!(
+            "def bad(a: &list[{{family}}], xs: &{parameter}, i: i64) -> Option[&i64]:\n    \
+             for k, v in {receiver}.items():\n        return Some(v)\n    Nothing\n"
+        );
+        for family in ELEMENT_FAMILIES {
+            let source = element_program(family, &declarations, "");
+            let error = support::check_error(&source);
+            let expected = format!(
+                "returned reference must originate from the first reference parameter, `a`{second}"
+            );
+            assert!(error.contains(&expected), "{source}\n{error}");
+        }
+    }
+
+    let method = "\
+class W:
+    ds: list[{family}]
+
+    def first(self: &W, i: i64) -> Option[&i64]:
+        for k, v in self.ds[i].items():
+            return Some(v)
+        Nothing
+
+    def bad(self: &W, other: &W, i: i64) -> Option[&i64]:
+        for k, v in other.ds[i].items():
+            return Some(v)
+        Nothing
+";
+    let holder = "\
+def bad(xs: &list[{family}], i: i64) -> Option[&i64]:
+    ys = [one(5, 50).unwrap()].unwrap()
+    mut r: Option[&list[{family}]] = Nothing
+    r = Some(xs)
+    match r:
+        case Some(l):
+            for k, v in l[i].items():
+                return Some(v)
+        case Nothing:
+            pass
+    r = Some(&ys)
+    Nothing
+";
+    for (declarations, expected) in [
+        (
+            method,
+            "first reference parameter, `self`; this one borrows `other`",
+        ),
+        (holder, "first reference parameter, `xs`"),
+    ] {
+        for family in ELEMENT_FAMILIES {
+            let source = element_program(family, declarations, "");
+            let error = support::check_error(&source);
+            let case = format!("{source}\n{error}");
+            assert!(
+                error.contains("returned reference must originate"),
+                "{case}"
+            );
+            assert!(error.contains(expected), "{case}");
+        }
+    }
+}
+
+/// A generator yields an item of a static dictionary that is an element of
+/// its shared reference parameter, as it does for a `dict`, and copies of
+/// the items of an exclusive one. An item of the frame's own dictionary, or
+/// one through a `&mut` or owned parameter, is rejected, and so is a loop
+/// over the frame's own dictionary that yields at all.
+#[test]
+fn a_generator_yields_an_item_of_an_indexed_static_dictionary() {
+    let generator = |parameter: &str, item: &str, setup: &str, receiver: &str, value: &str| {
+        format!(
+            "def gen(xs: {parameter}, i: i64) -> Generator[{item}]:\n    {setup}\n    \
+             for k, v in {receiver}.items():\n        yield {value}\n"
+        )
+    };
+    let list = "&list[{family}]";
+    for (parameter, item, receiver, value, argument, shown, output) in [
+        (list, "&i64", "xs[i]", "v", "&xs", "*v", "20\n"),
+        (list, "&i64", "xs[0]", "k", "&xs", "*v", "1\n"),
+        (list, "&i64", "pick(xs, i)", "v", "&xs", "*v", "20\n"),
+        ("&H", "&i64", "xs.ds[0]", "v", "&h", "*v", "30\n"),
+        (
+            "&mut list[{family}]",
+            "i64",
+            "(&mut xs[i])",
+            "*v",
+            "&mut xs",
+            "v",
+            "20\n",
+        ),
+    ] {
+        let declarations = generator(parameter, item, "pass", receiver, value);
+        let body = format!("for v in gen({argument}, j):\n    print({shown})?\n");
+        for family in ELEMENT_FAMILIES {
+            let source = element_program(family, &declarations, &body);
+            assert_eq!(
+                support::run_stdout(&source),
+                format!("{output}[{{1: 10}}, {{2: 20}}]\n"),
+                "{source}"
+            );
+        }
+    }
+
+    let local = "ys = [one(5, 50).unwrap()].unwrap()";
+    let unsound = "a yielded reference must borrow through the generator's shared reference";
+    let live = "cannot remain live across yield";
+    for (parameter, item, setup, receiver, value, expected) in [
+        ("&H", "&i64", local, "ys[0]", "v", unsound),
+        ("&H", "&i64", local, "pick(&ys, i)", "v", unsound),
+        ("&H", "&i64", "pass", "one(5, 50).unwrap()", "v", unsound),
+        ("&mut list[{family}]", "&i64", "pass", "xs[i]", "v", unsound),
+        ("list[{family}]", "&i64", "pass", "xs[i]", "v", unsound),
+        ("&H", "i64", local, "ys[0]", "*v", live),
+        ("&H", "i64", local, "pick(&ys, i)", "*v", live),
+        ("&H", "i64", "pass", "one(5, 50).unwrap()", "*v", live),
+    ] {
+        let declarations = generator(parameter, item, setup, receiver, value);
+        for family in ELEMENT_FAMILIES {
+            let source = element_program(family, &declarations, "");
+            let error = support::check_error(&source);
+            let case = format!("{source}\n{error}");
+            assert!(error.contains(expected), "{case}");
+            assert!(!error.contains('$'), "{case}");
         }
     }
 }

@@ -463,6 +463,9 @@ impl Lower<'_> {
         }
         self.reference_locals.insert(slot, root);
         self.held_origins.insert(slot, loan);
+        // Across a `yield`, what matters is whose data `loan` borrows: it is
+        // live whenever a borrow through the name is, and is checked itself.
+        ops.push(Op::CallerReferent(slot));
     }
 
     /// A shared reference to the value of `e`. A field or element of a

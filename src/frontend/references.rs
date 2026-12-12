@@ -604,6 +604,9 @@ impl Lower<'_> {
             }
             ancestor = self.loans[loan].parent;
         }
+        if let Some(held) = self.held_origin(id) {
+            return self.yielded_loan_sound(held);
+        }
         let root = self.loans[id].root;
         self.parameter_type(root)
             .is_some_and(|ty| matches!(ty, Ty::Ref(_, false) | Ty::View(_, false)))
@@ -642,6 +645,9 @@ impl Lower<'_> {
                     .assigned
                     .iter()
                     .all(|&loan| self.borrows_only_parameters(loan));
+            }
+            if let Some(held) = self.held_origin(id) {
+                return self.borrows_only_parameters(held);
             }
             let fact = &self.loans[id];
             // A `&mut` parameter's data stays writable by this frame while
@@ -1245,9 +1251,17 @@ impl Lower<'_> {
             if self.holders.contains_key(&id) {
                 return Some(id);
             }
-            ancestor = self.loans[id].parent;
+            ancestor = self.loans[id].parent.or_else(|| self.held_origin(id));
         }
         None
+    }
+
+    /// For a loan taken through a held reference that roots its borrows
+    /// (see [`Lower::root_held`]), the loan that reference holds. The loan
+    /// points into what the held one borrows, so a check of where a
+    /// reference comes from continues there.
+    fn held_origin(&self, loan: usize) -> Option<usize> {
+        self.held_origins.get(&self.loans[loan].root).copied()
     }
 
     /// Checks that a value with loan `id`, returned at `at`, borrows from
@@ -1316,12 +1330,10 @@ impl Lower<'_> {
             }
             ancestor = self.loans[loan].parent;
         }
-        let root = self.loans[id].root;
-        // A reference taken through a held one points into what the held
-        // one borrows, so it may be returned exactly when that may be.
-        if let Some(&held) = self.held_origins.get(&root) {
+        if let Some(held) = self.held_origin(id) {
             return self.check_returned_loan(held, at);
         }
+        let root = self.loans[id].root;
         if let Some(origin) = self
             .return_origin
             .filter(|origin| *origin != root && self.item_referents.get(origin) != Some(&root))
