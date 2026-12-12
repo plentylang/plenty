@@ -1141,7 +1141,9 @@ class _Pool:
     _max_blocks: i64
     # Released blocks, densely, with three words each in `_links`: class,
     # previous and next free block of that class (or -1). Both are reserved
-    # for `_max_blocks`, the most blocks that can ever be carved.
+    # for `_max_blocks`, the most blocks that can ever be carved. Only
+    # the first `3 * len(_free)` words are live. Retain the rest
+    # so reusing a slot never pushes or pops link words.
     _free: list[ByteBlock]
     _links: list[i64]
     _heads: array[i64, 232]
@@ -1159,7 +1161,7 @@ class _Pool:
         # class can be passed over.
         at = self._heads[group]
         if at >= 0 and self._free[at].alignment() >= alignment:
-            return Ok(self._take(at))
+            return Ok(self._take(group, at))
         match self._carve(_pool_class_size(group), alignment):
             case Some(block):
                 return Ok(block)
@@ -1173,7 +1175,7 @@ class _Pool:
         while larger < _POOL_CLASSES:
             next = self._heads[larger]
             if next >= 0 and self._free[next].alignment() >= alignment:
-                return Ok(self._take(next))
+                return Ok(self._take(larger, next))
             unchecked:
                 larger += 1
         Err(AllocError.OutOfMemory)
@@ -1217,26 +1219,29 @@ class _Pool:
         at = len(self._free)
         head = self._heads[group]
         self._free.__push_within(block)
-        self._links.__push_within(group)
-        self._links.__push_within(-1)
-        self._links.__push_within(head)
+        # Construction checked that three words per slot fit in i64.
         unchecked:
+            base = 3 * at
+            if base == len(self._links):
+                self._links.__push_within(group)
+                self._links.__push_within(-1)
+                self._links.__push_within(head)
+            else:
+                self._links[base] = group
+                self._links[base + 1] = -1
+                self._links[base + 2] = head
             if head >= 0:
                 self._links[3 * head + 1] = at
         self._heads[group] = at
 
-    # Removes free block `at`, moving the last free block into its place.
-    def _take(self: &mut _Pool, at: i64) -> ByteBlock:
+    # Both callers remove a class head. Unlink it before reading the
+    # tail's links, since the tail can be the new head of this class.
+    def _take(self: &mut _Pool, group: i64, at: i64) -> ByteBlock:
         unchecked:
-            group = self._links[3 * at]
-            previous = self._links[3 * at + 1]
             next = self._links[3 * at + 2]
-            if previous >= 0:
-                self._links[3 * previous + 2] = next
-            else:
-                self._heads[group] = next
+            self._heads[group] = next
             if next >= 0:
-                self._links[3 * next + 1] = previous
+                self._links[3 * next + 1] = -1
             last = len(self._free) - 1
             if at != last:
                 self._free.swap(at, last)
@@ -1252,9 +1257,6 @@ class _Pool:
                     self._heads[moved_group] = at
                 if moved_next >= 0:
                     self._links[3 * moved_next + 1] = at
-        self._links.pop()
-        self._links.pop()
-        self._links.pop()
         match self._free.pop():
             case Some(block):
                 block

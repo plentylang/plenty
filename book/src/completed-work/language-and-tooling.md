@@ -5,6 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Reusable pool links
+
+The [startup pool](../design/stdlib/alloc.md#budgets-and-pools) now keeps
+each free slot’s three link words after handing out its block (issue #1087).
+When a block returns, the pool overwrites those words. Only a new peak
+number of free blocks needs to initialize another triple. The pool still
+reserves 88 bytes per slot at startup. Tests exercise mixed classes, moving
+a chain’s head and middle, exhaustion and reuse without allocation.
+
 ## Inline block moves
 
 The compiler now moves `ByteBlock` through `Option` and `Result` without

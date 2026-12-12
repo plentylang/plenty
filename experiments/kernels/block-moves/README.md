@@ -23,3 +23,11 @@ The Plenty move loop includes list pop, option unwrap and append. Each provider
 loop creates a capacity-64 fixed list, appends and reads one value, then drops
 the list. Divide whole-program counts by iterations, including startup.
 The timer discards one warmup per binary and alternates run order.
+
+For issue #1087, compare the link updates on the single-block class path
+with `gcc -O2 -S links.c -o -`. These C functions omit the list operations
+on the owning block, size classification and bounds checks. In the pool
+Callgrind report, compare calls to `plenty_op_40` (pop) and the reserved
+push operation under `_Pool._take` and `_Pool._keep`. The first release at
+each new free-list length initializes three link words. Subsequent releases
+at that length overwrite them.
