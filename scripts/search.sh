@@ -14,7 +14,12 @@ if (($#)); then shift; fi
 
 if [[ "$action" == setup ]]; then
     mkdir -p "$state"
-    if [[ ! -x "$python" ]]; then uv venv "$state/venv"; fi
+    # onnxruntime (needed by fastembed) publishes wheels only for specific
+    # Python versions, so use a uv-managed interpreter instead of the system
+    # Python, and recreate a venv left on another version by an OS upgrade.
+    if ! "$python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 14))' 2>/dev/null; then
+        uv venv --clear --python 3.14 --managed-python "$state/venv"
+    fi
     uv pip install --python "$python" sqlite-vec==0.1.9 fastembed==0.9.0
     "$python" "$helper" --setup "$cache"
     action=build

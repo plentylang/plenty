@@ -20,7 +20,7 @@ shared library for x86-64 Linux. One way to obtain the extension is its Python
 wheel. Install FastEmbed in the same environment:
 
 ```sh
-uv venv /tmp/plenty-search-env
+uv venv --python 3.14 --managed-python /tmp/plenty-search-env
 uv pip install --python /tmp/plenty-search-env/bin/python sqlite-vec==0.1.9 fastembed==0.9.0
 export PLENTY_SQLITE_VEC="$(/tmp/plenty-search-env/bin/python -c 'import sqlite_vec; print(sqlite_vec.loadable_path())')"
 cargo run --locked --bin plenty -- --compile examples/semantic_search.plenty -o /tmp/plenty-search

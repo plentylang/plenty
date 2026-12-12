@@ -21,7 +21,9 @@ bash scripts/search.sh show repo:doc:book/src/design/stdlib/sqlite.md
 ```
 
 Setup needs `uv`, Cargo and a C linker, plus network access for the initial
-packages and model. Subsequent indexing/search uses the local model. `build`
+packages, model and a uv-managed Python 3.14 (FastEmbed's `onnxruntime`
+dependency has no wheels for newer Pythons yet). Setup recreates a venv left
+on another Python version, for example by an OS upgrade. Subsequent indexing/search uses the local model. `build`
 rebuilds just the executable after changing the Plenty source. The wrapper uses
 `.search/` in the primary worktree for `search.db`, `semantic-search`, `venv/`
 and `models/`. These generated files are ignored by Git. Model weights and the
