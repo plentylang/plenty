@@ -425,6 +425,11 @@ class Grid:
 def named() -> Result[Named, AllocError]:
     Ok(Named("hello".upper()?, 1))
 
+# Longer than any inline or small-size-class text, so a freed row is reused.
+def long(n: i64) -> Result[str, AllocError]:
+    filler = "x".repeat(300)?
+    f"{filler} {n}"
+
 def listed(n: i64) -> Result[bool, AllocError]:
     rows = [named()?]?
     wanted = named()?
@@ -449,6 +454,37 @@ def inline(n: i64) -> Result[bool, AllocError]:
         return Ok(True)
     Ok(False)
 
+def lengthy() -> Result[Named, AllocError]:
+    Ok(Named(long(1)?, 1))
+
+def nested(n: i64, m: i64) -> Result[bool, AllocError]:
+    rows = [[lengthy()?]?]?
+    wanted = lengthy()?
+    Ok(wanted == rows[n][m])
+
+def nested_keyed(key: i64, n: i64) -> Result[bool, AllocError]:
+    rows = {1: [lengthy()?]?}?
+    wanted = lengthy()?
+    Ok(wanted == rows[key][n])
+
+def copied(n: i64) -> Result[bool, AllocError]:
+    rows = [lengthy()?]?
+    wanted = lengthy()?
+    row = copy(rows[n])?
+    Ok(wanted == row)
+
+def last() -> Result[bool, AllocError]:
+    rows = [named()?, lengthy()?]?
+    wanted = lengthy()?
+    Ok(wanted == rows[-1])
+
+def last_first() -> Result[bool, AllocError]:
+    rows = [named()?, lengthy()?]?
+    wanted = lengthy()?
+    if rows[-1] != wanted:
+        return Ok(False)
+    Ok(True)
+
 def shown(n: i64) -> Result[(), AllocError | IoError]:
     rows = [named()?]?
     grids = [Grid([1, 2])]?
@@ -457,6 +493,7 @@ def shown(n: i64) -> Result[(), AllocError | IoError]:
 
 def main() -> Result[(), AllocError | IoError]:
     print(listed(0)?, listed_first(0)?, keyed(1)?, inline(0)?)?
+    print(nested(0, 0)?, nested_keyed(1, 0)?, copied(0)?, last()?, last_first()?)?
     shown(0)
 "#;
 
@@ -464,6 +501,6 @@ def main() -> Result[(), AllocError | IoError]:
 fn an_element_read_keeps_its_collection_owned() {
     native(
         ELEMENTS,
-        "True True True True\nNamed(name=\"HELLO\", rank=1) Named(name=\"HELLO\", rank=1) Grid(cells=array[1, 2])\n",
+        "True True True True\nTrue True True True True\nNamed(name=\"HELLO\", rank=1) Named(name=\"HELLO\", rank=1) Grid(cells=array[1, 2])\n",
     );
 }
