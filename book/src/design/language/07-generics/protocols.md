@@ -186,6 +186,9 @@ def read_once[S: Source](source: &S) -> Option[S.Item]:
     source.read()
 ```
 
+If `read` returns `i64`, the compiler reports that `Source` requires
+`Option[Item]`. A return type of `Option[i64]` lets it infer `Item = i64`.
+
 The implementing type's accessible method signatures determine each
 associated type. Every requirement must match after substitution, even if the
 generic body never calls it. A declaration needs at least one occurrence of

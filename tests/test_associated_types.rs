@@ -118,6 +118,16 @@ def main() -> Result[(), IoError]:
 }
 
 #[test]
+fn nested_return_mismatch_reports_the_whole_requirement() {
+    let source = SOURCE.replace("Option[Item]", "Option[Option[Item]]");
+    assert_error(
+        &source,
+        "drop(read_once(&Counter()))",
+        "`read` returns `Option[i64]`, but `Source` requires `Option[Option[Item]]`",
+    );
+}
+
+#[test]
 fn conflicts_in_unused_requirements_and_associated_bounds_reject_conformance() {
     let conflict = SOURCE.replace(
         "def fallback(self) -> i64:\n        0",
