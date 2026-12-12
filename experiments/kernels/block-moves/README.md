@@ -31,3 +31,10 @@ Callgrind report, compare calls to `plenty_op_40` (pop) and the reserved
 push operation under `_Pool._take` and `_Pool._keep`. The first release at
 each new free-list length initializes three link words. Subsequent releases
 at that length overwrite them.
+
+For issue #1088, `gcc -O2 -S release.c -o -` isolates the observer and
+armed-state checks with a known record layout. Compare the budget provider's
+release adapter in the Callgrind report. Under `plenty_op_27`, look for the
+three destructor calls per list and any recursive releases of the storage
+array and its individual words. The C hook boundary excludes runtime
+caller-context and nested-drop handling.

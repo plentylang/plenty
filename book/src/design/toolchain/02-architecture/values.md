@@ -107,8 +107,12 @@ the array in `ByteBlock`. When the array itself is a variant payload,
 only its logical bytes move. The enclosing record includes field padding.
 A destructor affects release and adds state to
 the record, but moving that state requires no destructor call.
-Collection rows use both plans, and
-a list whose row class owns nothing skips its per-row release entirely.
+The plan also records whether the destructor is the only cleanup. If
+every field is unmanaged, the runtime stops after checking the state and
+running the armed destructor. Observers still consume their count first.
+A partially initialized record with managed fields still releases them
+even when the destructor is disarmed. A list can skip per-row release
+entirely only when the row class owns nothing and has no destructor.
 
 References use two native words: an address and packed inline-sum tag-offset
 information. They point into typed local, frame, field, or collection storage;

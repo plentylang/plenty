@@ -5,6 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Destructor-only cleanup
+
+A [budget](../design/stdlib/alloc.md#budgets-and-pools) returns storage by
+dropping the parent block. The runtime used to visit each integer in that
+block after its destructor ran. It now skips field cleanup for a class
+whose only cleanup is its destructor (issue #1088). Tests cover observer
+counts, disarmed records, nested budgets and refusal followed by reuse.
+See the [record release plan](../design/toolchain/02-architecture/values.md).
+
 ## Reusable pool links
 
 The [startup pool](../design/stdlib/alloc.md#budgets-and-pools) now keeps

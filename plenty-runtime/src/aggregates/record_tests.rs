@@ -326,3 +326,50 @@ fn zero_width_array_record_retains_its_logical_element_count() {
     assert_eq!(record.bytes(), 0);
     assert_eq!(record.slots().count(), 2);
 }
+
+#[test]
+fn destructor_only_release_observes_state_and_skips_fields() {
+    unsafe extern "C" fn count(receiver: *mut u128) {
+        // SAFETY: the receiver is followed by the state and a scalar counter.
+        unsafe {
+            *receiver.add(2) += 1;
+        }
+    }
+    static CLASS: Type = Type {
+        kind: b'C',
+        inline_bytes: 32,
+        variants: &[Variant {
+            name: "count",
+            fields: &[&INTEGER],
+        }],
+        drop: Some(count),
+        plan: Some(&Plan {
+            strings: &[],
+            only_strings: false,
+            fixed: true,
+            tag_bits: 0,
+            hook_only: true,
+            variant_copies: None,
+        }),
+        ..INTEGER
+    };
+    // SAFETY: storage includes the virtual receiver, state and counter.
+    // Start armed with one observer. Only the owner runs the hook.
+    let mut storage = [0u128, 3, 0];
+    let base = storage.as_mut_ptr().wrapping_add(1) as u128;
+    let record = CLASS.record(base).unwrap();
+    unsafe {
+        assert!(!record.begin_release(&CLASS));
+        assert_eq!(storage, [0, 1, 0]);
+        assert!(!record.begin_release(&CLASS));
+        assert_eq!(storage, [0, 0, 1]);
+        assert!(!record.begin_release(&CLASS));
+        assert_eq!(storage, [0, 0, 1]);
+        // Without proof, even an unarmed instance needs field cleanup.
+        let fallback = Type {
+            plan: None,
+            ..CLASS
+        };
+        assert!(record.begin_release(&fallback));
+    }
+}

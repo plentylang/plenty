@@ -160,6 +160,8 @@ pub(crate) struct Plan {
     pub(crate) fixed: bool,
     /// Number of low discriminant bits in the high word of an inline enum.
     pub(crate) tag_bits: u8,
+    /// The class has a destructor but no fields that need release.
+    pub(crate) hook_only: bool,
     /// For an inline enum, index by tag. Nonnegative entries count raw
     /// bytes, -1 selects descriptor relocation, and -2 selects a nested enum.
     pub(crate) variant_copies: Option<&'static [i64]>,
@@ -185,6 +187,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
     assert!(std::mem::offset_of!(Plan, fixed) == 17);
     assert!(std::mem::offset_of!(Plan, tag_bits) == 18);
+    assert!(std::mem::offset_of!(Plan, hook_only) == 19);
     assert!(std::mem::offset_of!(Type, key) == 8);
     assert!(std::mem::offset_of!(Type, name) == 24);
     assert!(std::mem::offset_of!(Type, variants) == 40);
@@ -532,6 +535,9 @@ impl Record<'_> {
                     // class slot's word through a reference.
                     memory::with_nested_drops(|| hook(self.receiver()));
                 }
+                // A disarmed or partially initialized owner still needs its
+                // managed fields released. Only skip a proven empty walk.
+                return !ty.plan.is_some_and(|plan| plan.hook_only);
             }
             true
         }
@@ -989,8 +995,7 @@ unsafe fn release_next_field(field: Field, ty: &'static Type) -> Option<*mut Hea
             }
             child
         } else {
-            // An observer's count was consumed: forget the fields, as
-            // clearing a slot does.
+            // Observer consumed or destructor-only cleanup complete.
             field.clear(ty);
             None
         }

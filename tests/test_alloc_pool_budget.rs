@@ -542,3 +542,34 @@ fn pool_take_keeps_the_link_slots() {
     assert!(ops.contains("std.alloc._Pool._take"), "{ops}");
     assert!(!ops.contains("ListPop(List(I64))"), "{ops}");
 }
+
+#[test]
+fn nested_budget_releases_each_block_before_reusing_its_quota() {
+    native(
+        &format!(
+            r#"{COUNTER}
+# This hook must run before its managed field releases the parent block.
+class Held:
+    storage: alloc.ByteBlock
+    def __del__(self) -> ():
+        print("held").unwrap()
+
+def main() -> Result[(), AllocError | IoError | alloc.LayoutError]:
+    parent = counter("root")
+    outer = alloc.budget(&parent, 65536)?
+    inner = alloc.budget(&outer, 4096)?
+    request = alloc.layout(3000)?
+    print("ready")?
+    first = Held(inner.block(&request)?)
+    print(inner.block(&request).is_err())?
+    drop(first)
+    print("again")?
+    second = inner.block(&request)?
+    drop(second)
+    print("done")?
+    Ok(())
+"#
+        ),
+        "root asked\nroot asked\nroot asked\nroot asked\nready\nroot asked\nTrue\nheld\nroot released\nagain\nroot asked\nroot released\ndone\nroot released\nroot released\nroot released\nroot released\nroot outstanding 0",
+    );
+}

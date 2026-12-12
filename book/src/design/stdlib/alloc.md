@@ -1116,7 +1116,7 @@ actors are already rejected in the same program.
 ceiling. Both providers add work to each request. In an optimized x86-64
 Linux build, constructing a capacity-64 `FixedList[i64]`, appending and
 reading one value, then dropping the list took about 1,516 instructions
-with the system root, 8,313 with a budget and 8,598 with a pool.
+with the system root, 6,546 with a budget and 8,598 with a pool.
 These are whole-program user instruction counts divided by 100,000
 iterations (`experiments/kernels/block-moves/blocks.plenty`).
 
@@ -1125,7 +1125,9 @@ The compiler moves the block and its raw storage through `Option` and
 three provider requests. The pool keeps the link storage for each free
 slot and overwrites it on reuse (issue #1087). Only the block itself moves
 on and off the free list. The budget requests blocks
-from its parent and releases them when they are returned.
+from its parent and releases them when they are returned. After running
+the block destructor, the runtime skips the integer array because its
+elements own nothing (issue #1088).
 
 ### Safe byte blocks
 
