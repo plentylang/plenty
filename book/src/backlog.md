@@ -165,7 +165,7 @@ These belong to B17 and are not scheduled implementation commitments:
   runtime build; generated C adapters are the proposal's recommendation.
 - [Local semantic search](development/semantic-search.md): improve chunk boundaries
   and measure retrieval quality before deciding on committed index snapshots.
-  Prefer Plenty for the interface and record language defects in `issues.db`.
+  The [Plenty script and native inference helper](development/semantic-search-corpus.md) are delivered.
 
 ### Remaining performance work
 

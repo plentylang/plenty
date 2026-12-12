@@ -1,0 +1,139 @@
+#!/usr/bin/env -S plenty script
+# Repository commands for the standalone semantic search example.
+import std.env as env
+import std.path as path
+import std.fs as fs
+import std.process as process
+import std.crypto as crypto
+import std.encoding as encoding
+from semantic_search import SearchError, SearchFailure, git_output, run
+
+def execute(program: &strview, arguments: &list[str]) -> Result[(), SearchFailure]:
+    mut command = process.command(program)?
+    for argument in arguments:
+        command.arg(argument)?
+    mut child = command.spawn()?
+    if not child.wait()?.success():
+        return Err(SearchError.Corpus(f"{program} failed"?))
+    Ok(())
+
+def present(name: &strview) -> Result[bool, IoError]:
+    match fs.metadata(&path.from_text(name)?):
+        case Ok(info):
+            Ok(info.is_file())
+        case Err(IoError.System(2i32)):
+            Ok(False)
+        case Err(error):
+            Err(error)
+
+def verified(name: &str, expected: &str) -> Result[bool, SearchFailure]:
+    if not present(name)?:
+        return Ok(False)
+    data = read_bytes(path.from_text(name)?.as_bytes())?
+    Ok(encoding.hex_text(&crypto.sha256(&data)?)? == expected)
+
+# A wheel is just a ZIP archive here. Extract only the required native library.
+# Verify the unpacked file before installing it, including on an offline upgrade.
+def install(home: &str, name: &str, digest: &str, old: &str, url: &str, member: &str = "", archive_hash: &str = "") -> Result[(), SearchFailure]:
+    destination = f"{home}/{name}"?
+    if verified(destination, digest)?:
+        return Ok(())
+    staging = f"{home}/setup"?
+    fs.create_dirs(&path.from_text(staging)?)?
+    temporary = f"{staging}/{name}"?
+    if verified(old, digest)?:
+        execute("cp", &["--", *old, temporary]?)?
+    elif member == "":
+        execute("curl", &["-fLsS", "-o", temporary, *url]?)?
+    else:
+        archive = f"{staging}/library.zip"?
+        execute("curl", &["-fLsS", "-o", archive, *url]?)?
+        if not verified(archive, archive_hash)?:
+            return Err(SearchError.Corpus(f"unexpected archive SHA-256 for {name}"?))
+        execute("unzip", &["-joq", archive, *member, "-d", staging]?)?
+        execute("unlink", &[archive]?)?
+    if not verified(temporary, digest)?:
+        return Err(SearchError.Corpus(f"unexpected SHA-256 for {name}"?))
+    execute("mv", &["--", temporary, destination]?)
+
+def setup(home: &str, revision: &strview) -> Result[(), SearchFailure]:
+    packages = f"{home}/venv/lib/python3.14/site-packages"?
+    install(
+        home,
+        "vec0.so",
+        "5923730861b86c707cca5602b5f91092f9e52a46706dbc6e269fd4bb9c4498e8",
+        f"{packages}/sqlite_vec/vec0.so"?,
+        "https://files.pythonhosted.org/packages/6f/ad/6afd073b0f817b3e03f9e37ad626ae341805891f23c74b5292818f49ac63/sqlite_vec-0.1.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux1_x86_64.whl",
+        "sqlite_vec/vec0.so",
+        "1515727990b49e79bcaf75fdee2ffc7d461f8b66905013231251f1c8938e7786"
+    )?
+    runtime = "onnxruntime/capi/libonnxruntime.so.1.32.0"
+    install(
+        home,
+        "libonnxruntime.so.1.32.0",
+        "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
+        f"{packages}/{runtime}"?,
+        "https://files.pythonhosted.org/packages/94/b5/cd55e7f1dfcf2e5fbf3a6915a8c6b4cf81df091e81de2db40e58357ffba4/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+        runtime,
+        "48b878f9551d465aa79ee94ecaf49a1f6b5d27f2975efa775ded374db14d0af1"
+    )?
+    cache = f"{home}/models/models--Qdrant--bge-small-en-v1.5-onnx-Q/snapshots/{revision}"?
+    base = f"https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/{revision}"?
+    install(
+        home,
+        "tokenizer.json",
+        "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+        f"{cache}/tokenizer.json"?,
+        f"{base}/tokenizer.json"?
+    )?
+    install(
+        home,
+        "model_optimized.onnx",
+        "51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431",
+        f"{cache}/model_optimized.onnx"?,
+        f"{base}/model_optimized.onnx"?
+    )?
+    Ok(())
+
+def main() -> Result[(), SearchFailure]:
+    argv = args()?
+    directory = path.from_text(argv[0])?.parent()?.ok_or(SearchError.Usage)?.to_text()?
+    checkout = git_output(directory, &["rev-parse", "--show-toplevel"]?)?[:-1]?
+    trees = git_output(checkout, &["worktree", "list", "--porcelain"]?)?
+    primary = trees.split("\n")?[0][9:]?
+    state = env.get("PLENTY_SEARCH_HOME")?.unwrap_or("")
+    home = f"{primary}/.search"? if state == "" else state
+    source = env.get("PLENTY_SEARCH_ROOT")?.unwrap_or("")
+    root = primary if source == "" else source
+    action = argv[1] if len(argv) > 1 else "status"
+    if action == "find" and len(argv) != 3:
+        return Err(SearchError.Corpus("usage: examples/search.plenty find 'query text'"))
+    revision = "aa8f8b060edb00e03bfdd08813a2949946c8ba55"
+    if action == "setup" or action == "build":
+        if len(argv) != 2:
+            return Err(SearchError.Usage)
+        if action == "setup":
+            setup(home, revision)?
+        return execute("cargo", &["install", "--locked", "--force", "--root", home, "--path", f"{checkout}/scripts/search-native"?]?)
+    extension = f"{home}/vec0.so"?
+    engine = f"{home}/bin/search-embed"?
+    if not present(extension)? or ((action == "sync" or action == "find" or action == "index") and not present(engine)?):
+        return Err(SearchError.Corpus("run examples/search.plenty setup first"))
+    database = f"{home}/search.db"?
+    model = f"bge-small-en-v1.5:{revision}:fastembed-0.9.0:chars400-overlap64-v1"?
+    mut command = [argv[0], extension, database, model, action]?
+    if action == "sync" or action == "check":
+        if len(argv) != 2:
+            return Err(SearchError.Usage)
+        if action == "sync" and not present(database)?:
+            run(&[argv[0], extension, database, model, "init", "384"]?)?
+        command.append(root)?
+        command.append(f"{primary}/issues.db"?)?
+    else:
+        for i in range(2, len(argv)):
+            command.append(argv[i])?
+    if action == "sync" or action == "find" or action == "index":
+        command.append(engine)?
+        command.append("embed")?
+        command.append(home)?
+    run(&command)

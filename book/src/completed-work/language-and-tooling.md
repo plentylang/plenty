@@ -1786,7 +1786,9 @@ explains intentional validation imports and target-conditional scope.
 
 The local [semantic-search trial](../development/semantic-search.md) has
 repository extraction, incremental synchronization/deletion detection and hybrid
-queries in Plenty; a pinned Python/FastEmbed subprocess performs inference.
+queries in Plenty. The [repository script](../development/semantic-search-corpus.md)
+runs with `plenty script`, verifies setup assets and uses a native tokenizer
+and ONNX helper while retaining the existing index identity.
 [Packages](../design/toolchain/01-building/packages.md) and
 [linking](../design/toolchain/01-building/linking.md) own current contracts.
 Outstanding tooling/investigation scope stays **B17** in the [backlog](../backlog.md).

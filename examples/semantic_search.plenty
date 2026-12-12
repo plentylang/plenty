@@ -15,7 +15,7 @@ from std.bytes import BytesError
 from std.io import StreamError
 
 @copy
-enum SearchError:
+pub enum SearchError:
     Usage
     InvalidDocument
     InvalidDimensions
@@ -30,7 +30,7 @@ def max_output_bytes() -> NonNegative[i64]:
 
 const max_value_bytes: i64 = 16 * 1024 * 1024
 
-type SearchFailure = SearchError | DbError | JsonError | AllocError | IoError | ParseError | CryptoError | EncodingError | BytesError | StreamError | OverflowError[i64]
+pub type SearchFailure = SearchError | DbError | JsonError | AllocError | IoError | ParseError | CryptoError | EncodingError | BytesError | StreamError | OverflowError[i64]
 
 class Chunk:
     text: str
@@ -148,14 +148,14 @@ def replace_document(db: &mut Connection, id: &str, title: &str, chunks: &list[C
     tx.commit()?
     Ok(True)
 
-def infer(texts: &list[str], model: &str, kind: &str, python: &str, script: &str, cache: &str) -> Result[list[str], SearchFailure]:
+def infer(texts: &list[str], model: &str, kind: &str, engine: &strview, action: &str, cache: &str) -> Result[list[str], SearchFailure]:
     mut input = json.encoder(&json.limits())?
     input.start_array()?
     for text in texts:
         input.text(text)?
     input.end_array()?
-    mut command = process.command(python)?
-    command.arg(script)?
+    mut command = process.command(engine)?
+    command.arg(action)?
     command.arg(model)?
     command.arg(kind)?
     command.arg(cache)?
@@ -177,7 +177,7 @@ def infer(texts: &list[str], model: &str, kind: &str, python: &str, script: &str
             return Err(SearchError.InvalidDocument)
     Ok(vectors)
 
-def index_text(db: &mut Connection, id: &str, title: &str, text: &str, model: &str, python: &str, script: &str, cache: &str) -> Result[bool, SearchFailure]:
+def index_text(db: &mut Connection, id: &str, title: &str, text: &str, model: &str, engine: &str, action: &str, cache: &str) -> Result[bool, SearchFailure]:
     hash = source_hash(title, text)?
     mut old = db.prepare("SELECT hash FROM documents WHERE id=?")?
     old.bind_text(1, id)?
@@ -185,7 +185,7 @@ def index_text(db: &mut Connection, id: &str, title: &str, text: &str, model: &s
         return Ok(False)
     old.reset()
     texts = split_text(text)?
-    vectors = infer(&texts, model, "document", python, script, cache)?
+    vectors = infer(&texts, model, "document", engine, action, cache)?
     mut chunks: list[Chunk] = []?
     for i, body in enumerate(&texts):
         chunks.append(Chunk(*body, vectors[i]))?
@@ -196,7 +196,7 @@ def remove_document(db: &mut Connection, id: &str) -> Result[(), DbError]:
     delete.bind_text(1, id)?
     delete.run()
 
-def git_output(root: &str, arguments: &list[str]) -> Result[str, SearchFailure]:
+pub def git_output(root: &str, arguments: &list[str]) -> Result[str, SearchFailure]:
     mut command = process.command("git")?
     command.arg("-C")?
     command.arg(root)?
@@ -408,7 +408,7 @@ def corpus(root: &str, issues: &str) -> Result[list[Document], SearchFailure]:
     snapshot.commit()?
     Ok(documents)
 
-def index_batch(db: &mut Connection, documents: &list[Document], model: &str, python: &str, script: &str, cache: &str) -> Result[(), SearchFailure]:
+def index_batch(db: &mut Connection, documents: &list[Document], model: &str, engine: &str, action: &str, cache: &str) -> Result[(), SearchFailure]:
     mut texts: list[str] = []?
     mut counts: list[i64] = []?
     for document in documents:
@@ -421,7 +421,7 @@ def index_batch(db: &mut Connection, documents: &list[Document], model: &str, py
     while start < len(texts):
         stop = start + 128 if start + 128 < len(texts) else len(texts)
         batch = texts.slice(start, stop)?
-        for vector in infer(&batch, model, "document", python, script, cache)?:
+        for vector in infer(&batch, model, "document", engine, action, cache)?:
             vectors.append(vector)?
         start = stop
     mut offset = 0
@@ -462,7 +462,7 @@ def check_corpus(db: &mut Connection, root: &str, issues: &str) -> Result[bool, 
     snapshot.commit()?
     Ok(added == 0 and changed == 0 and deleted == 0)
 
-def sync_corpus(db: &mut Connection, root: &str, issues: &str, model: &str, python: &str, script: &str, cache: &str) -> Result[(), SearchFailure]:
+def sync_corpus(db: &mut Connection, root: &str, issues: &str, model: &str, engine: &str, action: &str, cache: &str) -> Result[(), SearchFailure]:
     revision = git_output(root, &["rev-parse", "HEAD"]?)?.strip()?
     documents = corpus(root, issues)?
     print("scanned", len(documents), "documents")?
@@ -485,12 +485,12 @@ def sync_corpus(db: &mut Connection, root: &str, issues: &str, model: &str, pyth
         characters += len(document.text)
         pending.append(document)?
         if characters >= 40000:
-            index_batch(db, &pending, model, python, script, cache)?
+            index_batch(db, &pending, model, engine, action, cache)?
             updated += len(pending)
             print("indexed", updated, "documents")?
             pending = []?
             characters = 0
-    index_batch(db, &pending, model, python, script, cache)?
+    index_batch(db, &pending, model, engine, action, cache)?
     updated += len(pending)
     # Prune only this managed corpus, and only after every scan/inference/write
     # succeeded. A failed run can be resumed without losing untouched documents.
@@ -523,9 +523,11 @@ def search(db: &mut Connection, vector: &str, words: &str) -> Result[(), SearchF
     Ok(())
 
 def main() -> Result[(), SearchFailure]:
-    arguments = args()?
+    run(&args()?)
+
+pub def run(arguments: &list[str]) -> Result[(), SearchFailure]:
     if len(arguments) < 5:
-        print("usage: semantic_search EXTENSION DB MODEL init DIMENSIONS | check ROOT PRIMARY_ISSUES_DB | sync ROOT PRIMARY_ISSUES_DB PYTHON SCRIPT CACHE | index ID TITLE TEXT_FILE PYTHON SCRIPT CACHE | find QUERY PYTHON SCRIPT CACHE | put ID TITLE CHUNKS_JSON | query VECTOR_JSON WORDS | delete ID | show ID | status")?
+        print("usage: semantic_search EXTENSION DB MODEL init DIMENSIONS | check ROOT PRIMARY_ISSUES_DB | sync ROOT PRIMARY_ISSUES_DB ENGINE ACTION CACHE | index ID TITLE TEXT_FILE ENGINE ACTION CACHE | find QUERY ENGINE ACTION CACHE | put ID TITLE CHUNKS_JSON | query VECTOR_JSON WORDS | delete ID | show ID | status")?
         return Err(SearchError.Usage)
     command = arguments[4]
     mode = Mode.Create if command == "init" else Mode.ReadOnly if command == "check" else Mode.ReadWrite

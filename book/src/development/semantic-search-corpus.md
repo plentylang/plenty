@@ -3,8 +3,8 @@
 The local semantic index covers tracked Markdown documentation, source
 documentation, and all local issue/PR titles and descriptions. It is a separate,
 rebuildable database; `issues.db` remains authoritative. The CLI, extraction,
-chunking, invalidation and queries run in Plenty. Python/FastEmbed performs only
-embedding inference. See [the search interface](semantic-search.md) for the
+chunking, invalidation and queries run in Plenty. A native helper handles
+tokenization and ONNX inference. See [the search interface](semantic-search.md) for the
 model identity, storage schema and individual-document commands.
 
 ## Setup and use
@@ -12,22 +12,31 @@ model identity, storage schema and individual-document commands.
 From a checkout, install the pinned dependencies/model and build the executable:
 
 ```sh
-bash scripts/search.sh setup
-bash scripts/search.sh sync
-bash scripts/search.sh find 'How do borrowed values interact with worker threads?'
-bash scripts/search.sh status
-bash scripts/search.sh check
-bash scripts/search.sh show repo:doc:book/src/design/stdlib/sqlite.md
+examples/search.plenty setup
+examples/search.plenty sync
+examples/search.plenty find 'How do borrowed values interact with worker threads?'
+examples/search.plenty status
+examples/search.plenty check
+examples/search.plenty show repo:doc:book/src/design/stdlib/sqlite.md
 ```
 
-Setup needs `uv`, Cargo and a C linker, plus network access for the initial
-packages, model and a uv-managed Python 3.14 (FastEmbed's `onnxruntime`
-dependency has no wheels for newer Pythons yet). Setup recreates a venv left
-on another Python version, for example by an OS upgrade. Subsequent indexing/search uses the local model. `build`
-rebuilds just the executable after changing the Plenty source. The wrapper uses
-`.search/` in the primary worktree for `search.db`, `semantic-search`, `venv/`
-and `models/`. These generated files are ignored by Git. Model weights and the
-environment are never part of an index snapshot.
+The executable uses `#!/usr/bin/env -S plenty script`. You can also run
+`plenty script examples/search.plenty check`. The old `bash scripts/search.sh`
+command forwards to this script. Put a current `plenty` on PATH and have a
+C linker available. Plenty recompiles the script when sources change.
+
+On x86-64 GNU/Linux, setup uses Cargo, curl, unzip and coreutils. It checks
+SHA-256 digests for the model, tokenizer and native libraries. It can reuse
+matching files from the former Python 3.14 environment and model cache.
+Run setup once when upgrading. It leaves the old files and database intact.
+Missing assets and uncached Cargo dependencies require network access.
+Setup extracts only the native libraries from pinned wheel archives. No
+Python interpreter, package manager or virtual environment is needed for search.
+
+The primary worktree's ignored `.search/` holds `search.db`, `vec0.so`,
+the ONNX runtime, tokenizer, model and `bin/search-embed`. Run `build` to
+rebuild just the helper from its own Cargo lockfile. Queries and indexing use
+local files. Only the database belongs in an index snapshot.
 
 The default corpus is the primary checkout, even when running the wrapper from
 a task worktree. Set `PLENTY_SEARCH_ROOT` to index another checkout, or
@@ -82,16 +91,20 @@ the database.
 
 ## Tests
 
-After setup/build, run the extraction/synchronization tests against the real
+After setup, run the extraction/synchronization tests against the real
 SQLite extension and a deterministic fake inference process:
 
 ```sh
-PLENTY_SEARCH_BIN="$PWD/.search/semantic-search" \
-PLENTY_SQLITE_VEC="$(.search/venv/bin/python -c 'import sqlite_vec; print(sqlite_vec.loadable_path())')" \
+export PLENTY_SEARCH_HOME="$(git worktree list --porcelain | sed -n '1s/^worktree //p')/.search"
+plenty script --compile -o /tmp/plenty-search examples/semantic_search.plenty
+PLENTY_SEARCH_BIN=/tmp/plenty-search \
+PLENTY_SQLITE_VEC="$PLENTY_SEARCH_HOME/vec0.so" \
 python3 -B scripts/test_search_index.py
 ```
 
 The tests cover extraction, skipped inference, changed docs/issues, deletion,
 failed inference, stale-register rejection, manual document preservation,
-read-only freshness auditing, foreign keys and FTS cleanup. They need no model download and skip unless both
-environment variables are set.
+read-only freshness auditing, foreign keys and FTS cleanup. The fake tests
+skip unless both binary paths are set. Setting `PLENTY_SEARCH_HOME` also runs
+the script with real inference in an isolated database, using the installed
+assets without downloading anything.
