@@ -34,7 +34,8 @@ fn define(
 }
 /// The class record facts at descriptor byte 72, mirroring
 /// `plenty_runtime::aggregates::Plan`: the strings' word offsets, whether
-/// they are all the record owns, and whether its bytes move without repair.
+/// they are all the record owns, whether its bytes move without repair,
+/// and whether the destructor is the only cleanup.
 fn plan(module: &mut ObjectModule, ty: &Ty, class: &crate::record::ClassType) -> Result<DataId> {
     let mut strings = Vec::new();
     let only_strings = string_words(class, 0, &mut strings);
@@ -46,6 +47,11 @@ fn plan(module: &mut ObjectModule, ty: &Ty, class: &crate::record::ClassType) ->
     word(&mut bytes, 8, len);
     bytes[16] = u8::from(only_strings);
     bytes[17] = u8::from(ty.flat_record());
+    // A destructor makes the class managed even when its fields are not.
+    // Keep this separate from only_strings, which can skip whole list rows.
+    bytes[19] = u8::from(
+        class.destructor.is_some() && class.fields.iter().all(|(_, field)| !field.managed()),
+    );
     let offsets = blob(module, offsets, &[])?;
     blob(module, bytes, &[(0, offsets)])
 }

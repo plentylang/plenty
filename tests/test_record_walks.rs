@@ -163,7 +163,7 @@ fn destructor_records_keep_field_order() {
     native(ORDERED, "yt xw\ndrop xa\ndrop xb\ndrop ya\ndrop yb\n");
 }
 
-/// ByteBlock's destructor needs the release walk. Its array field has no
+/// ByteBlock has a destructor. Its array field has no
 /// internal addresses to repair when the enclosing sum moves (issue #1083).
 #[test]
 fn block_moves_through_sums_skip_the_payload_walk() {
