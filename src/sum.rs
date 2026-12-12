@@ -365,6 +365,29 @@ pub fn send_error(value: Ty) -> Ty {
     structural(ty, format!("SendError[{}]", value.identity_name()))
 }
 
+/// All three list families return the rejected element on an invalid index.
+/// Preserve the original move-only contract of std.alloc.IndexError.
+pub fn index_error(value: Ty) -> Ty {
+    let Ty::Enum(template) = option(value.clone()) else {
+        unreachable!()
+    };
+    let mut ty = (*template.get()).clone();
+    ty.name = format!("IndexError[{value}]");
+    ty.copy = false;
+    ty.variants = vec![Variant {
+        name: "OutOfRange".into(),
+        fields: vec![value.clone()],
+    }];
+    structural(ty, format!("IndexError[{}]", value.identity_name()))
+}
+
+pub fn list_insert_result(element: Ty) -> Ty {
+    result(
+        Ty::Unit,
+        anonymous(vec![alloc_error(), index_error(element)]),
+    )
+}
+
 /// Failed columnar append retains the complete submitted row.
 pub fn append_error(value: Ty) -> Ty {
     let Ty::Enum(template) = send_error(value.clone()) else {

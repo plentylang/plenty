@@ -112,7 +112,7 @@ Every operation of the ordinary type keeps its meaning, with these changes:
 | Operation | Ordinary type | Fixed type |
 | --- | --- | --- |
 | List `append(value)` | `Result[(), AllocError]`; the value is dropped on failure | `Result[(), CapacityError[T]]`; the value is returned |
-| List `insert(index, value)` | `Result[(), AllocError]`; the value is dropped on failure, and an out-of-range index traps | `Result[(), CapacityError[T] \| IndexError[T]]`; the index is checked first, and the value is returned in either error |
+| List `insert(index, value)` | `Result[(), AllocError \| IndexError[T]]`. An invalid index returns the value before growth. Allocation failure drops it. | `Result[(), CapacityError[T] \| IndexError[T]]`; the index is checked first, and the value is returned in either error |
 | Set `add(value)` | `Result[(), AllocError]` | `Result[(), CapacityError[T]]` |
 | Set `insert(value)` | `Result[bool, AllocError]` | `Result[bool, CapacityError[T]]` |
 | Dictionary `insert(key, value)` | `Result[(), AllocError]` | `Result[(), CapacityError[(K, V)]]`; replacing an existing key never fails |

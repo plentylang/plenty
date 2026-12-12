@@ -1455,8 +1455,8 @@ impl Lowerer<'_, '_> {
         // A set update reads its `&set` argument in place (issue #825).
         let argument_in_place = operation.reads_argument_in_place();
         // Inserted operands are owned on the stack, moved or copied alike,
-        // and the runtime adopts them: it stores their counts or drops them
-        // once on a failed insert or a `get_or_insert` hit (issue #762). One
+        // and their counts pass to the runtime or, for an invalid list
+        // index, to the returned error (issues #762 and #1084). One
         // read in place would give the runtime a count it never had, so none
         // is, whatever the rules above say.
         let inserts = matches!(
@@ -1637,6 +1637,22 @@ impl Lowerer<'_, '_> {
         } else {
             self.collection_call_at(operation.opcode(), &arguments, descriptor, site)?
         };
+        let result = if matches!(operation, CollectionOp::ListTryInsert(_)) {
+            let status = self.high_word(result);
+            let rejected = self.bcx.ins().icmp_imm_u(
+                cranelift_codegen::ir::condcodes::IntCC::Equal,
+                status,
+                crate::collection_opcodes::LIST_INSERT_OUT_OF_RANGE,
+            );
+            // Err(IndexError.OutOfRange(value)). Preserve any tags of T
+            // inside the variant, union member and Result tags.
+            let index_error = self.wrap_sum(values[2], 0);
+            let error = self.wrap_sum(index_error, 1);
+            let failure = self.wrap_sum(error, 1);
+            self.bcx.ins().select(rejected, failure, result)
+        } else {
+            result
+        };
         let result = self.unpack(result, &output);
         let (result, output) = match (&formatted, cell) {
             (Some(formatted), Some(cell)) => {
@@ -1651,7 +1667,7 @@ impl Lowerer<'_, '_> {
         } else {
             self.snapshot_inline(result, &output)
         };
-        // The runtime owns the adopted operands now.
+        // Adopted operands have been consumed or returned in the result.
         for (i, (value, ty)) in values.iter().zip(&inputs).enumerate() {
             if !(held[i] || adopts(i)) {
                 self.release(*value, ty);

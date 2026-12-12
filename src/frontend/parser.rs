@@ -1777,6 +1777,7 @@ impl Parser {
                         | "SpawnError"
                         | "SendError"
                         | "AppendError"
+                        | "IndexError"
                         | "DictInitError"
                         | "SendTimeoutError"
                         | "Selected"

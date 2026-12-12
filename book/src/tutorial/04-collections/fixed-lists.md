@@ -35,8 +35,7 @@ ordinary list's failed `append` drops the value instead.
 
 `insert(index, value)` also gives the value back: in `Full` when the list is
 full, or in `IndexError.OutOfRange` when `index` is outside `-len()..=len()`.
-The index is checked first. An ordinary list's `insert` traps on such an
-index instead.
+The index is checked first, just as for [ordinary lists](lists.md).
 
 `with_capacity` is called on the class, `FixedList[str]`, not on a value.
 A capacity of zero is valid and the list is always full; a negative one

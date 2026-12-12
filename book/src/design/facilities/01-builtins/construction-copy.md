@@ -51,9 +51,12 @@ These exclusive methods return `Result[(), AllocError]`:
 | --- | --- | --- |
 | Any collection | `reserve(additional: i64)` | Room for at least this many entries beyond current length |
 | List | `append(value: T)` | Append one element |
-| List | `insert(index: i64, value: T)` | Insert before position `index`; see [list insertion](lists.md#insertion) |
 | Set | `add(value: T)` | Insert if absent |
 | Dictionary | `insert(key: K, value: V)` | Insert or replace without changing existing key order |
+
+For a list, [`insert(index: i64, value: T)`](lists.md#insertion) returns
+`Result[(), AllocError | IndexError[T]]`. An invalid position gives the value
+back in `IndexError.OutOfRange(value)` before any growth.
 
 For a set, [`insert(value: T)`](sets.md#inserting-a-member) follows the same
 growth rules and returns `Result[bool, AllocError]` indicating whether it
@@ -74,7 +77,7 @@ duplicate set insertion do not grow storage. An equal incoming key is destroyed;
 the existing key owner is retained. This can run custom cleanup even when the
 collection length does not change.
 
-Insertion consumes its arguments on both outcomes; failure drops owned inputs.
+A storage failure during insertion drops owned inputs.
 Reserve before moving an input that must survive a storage failure. The Result
 remains fallible even when no growth is needed.
 

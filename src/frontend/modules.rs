@@ -377,6 +377,7 @@ pub(super) fn standard_modules() -> Vec<(&'static str, Vec<&'static str>)> {
 /// owned jobs, and wait diagnostics must reach the existing builtin lowering.
 fn facility_exports(module: &str) -> &'static [&'static str] {
     match module {
+        "std.alloc" => &["IndexError"],
         "std.thread" => &["spawn", "ThreadError", "SpawnError"],
         "std.channel" => &[
             "channel",
@@ -2970,6 +2971,7 @@ fn canonical_facility_expression(e: &mut Expr) {
             name.as_str(),
             "SpawnError"
                 | "AppendError"
+                | "IndexError"
                 | "DictInitError"
                 | "SendError"
                 | "SendTimeoutError"

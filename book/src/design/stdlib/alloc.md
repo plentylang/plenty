@@ -143,7 +143,7 @@ operation that allocates; elements may still allocate while they are built.
 | `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with its storage reserved from the system allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
 | `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
 | `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
-| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T] \| IndexError[T]]` | Takes `list.insert`'s positions, `-len()..=len()`. The index is checked first: outside that range returns `value` in `IndexError.OutOfRange(value)`, whether or not the list is full. A valid index on a full list returns `Full(value)`. Builtin `list.insert` traps on an out-of-range index instead (issue #1084). |
+| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T] \| IndexError[T]]` | Takes `list.insert`'s positions, `-len()..=len()`. The index is checked first: outside that range returns `value` in `IndexError.OutOfRange(value)`, whether or not the list is full. A valid index on a full list returns `Full(value)`. |
 | `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
 | `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | `Ok` when `additional` more elements fit, otherwise `Full(())`; never allocates. A negative `additional` returns `AllocError.CapacityOverflow`, as `list.reserve` does. |
 | `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
@@ -158,9 +158,10 @@ operation that allocates; elements may still allocate while they are built.
 `CapacityError[T]` has one variant, `Full(T)`, which owns the rejected value,
 following the
 [convention for returning moved inputs](conventions.md#returning-moved-inputs).
-`IndexError[T]` has one variant, `OutOfRange(T)`, which owns the value an
-out-of-range `insert` did not place. A rejected affine value is returned, not
-dropped, so its destructor runs once, when the caller drops it.
+`std.alloc` re-exports the prelude type `IndexError[T]` used by
+[builtin list insertion](../facilities/01-builtins/lists.md#insertion).
+Its one variant, `OutOfRange(T)`, owns the value rejected by an invalid
+index. The caller can reuse it or drop it, running its destructor once.
 
 A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
 `&mut [T]` [slice views](../language/04-expressions/slices.md#slice-views),

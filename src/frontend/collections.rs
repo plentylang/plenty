@@ -6125,7 +6125,7 @@ impl Lower<'_> {
         Ok(None)
     }
 
-    /// `items.insert(index, value) -> Result[(), AllocError]` (issue #798).
+    /// `items.insert(index, value) -> Result[(), AllocError | IndexError[T]]`.
     /// The index is observed, then the element evaluated, before the receiver
     /// is borrowed exclusively, as for `swap` and `append`.
     fn list_insert(&mut self, base: &Expr, args: &[Expr], ops: &mut Vec<Op>) -> Result<Type> {
@@ -6148,10 +6148,18 @@ impl Lower<'_> {
         let loan = self.mutation_place(base, ops)?;
         ops.push(Op::MoveLocal(index_slot));
         ops.push(Op::MoveLocal(value_slot));
-        self.mark(&base.at, ops);
-        ops.push(Op::Collection(CollectionOp::ListTryInsert(ty)));
+        let insert = CollectionOp::ListTryInsert(ty);
+        let (_, result) = insert.signature();
+        // The inferred result stacks IndexError, the union and Result on
+        // the element. A valid list alone does not guarantee these tags fit.
+        if result.layout_depth() > 64 {
+            return Err(base
+                .at
+                .error("type nesting exceeds the implementation limit of 64"));
+        }
+        ops.push(Op::Collection(insert));
         ops.push(Op::UseLoan(loan));
-        Ok(Some(crate::sum::allocation_result()))
+        Ok(Some(result))
     }
 
     fn list_swap(&mut self, base: &Expr, args: &[Expr], ops: &mut Vec<Op>) -> Result<Type> {

@@ -5,6 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Recoverable list insertion
+
+[Builtin list insertion](../design/facilities/01-builtins/lists.md#insertion)
+now checks the position before growth and returns the unused value in
+`IndexError.OutOfRange` (issue #1084). Fixed and static lists share this
+prelude type through `std.alloc`. Allocation failure still drops the
+submitted value. Tests cover boundary positions, unchanged contents,
+ownership and allocation refusal.
+
 ## Book navigation and installation
 
 The [setup guide](../tutorial/00-setting-up.md) gives the archive installation steps,

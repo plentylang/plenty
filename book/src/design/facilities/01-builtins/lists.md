@@ -163,23 +163,31 @@ the view.
 
 ## Insertion
 
-`items.insert(index: i64, value: T) -> Result[(), AllocError]` places `value`
-before the element at `index`, so it then occupies that position; later
-elements move up one place. `index` may be any position from `0` to
-`len(items)`, where `len(items)` appends. Negative indices count from the
-end, so `-1` inserts before the last element and `-len(items)` at the front.
-Any other index traps, reporting `list.insert: index 5 is out of range for length 2`
-and the calling line, before the list or its storage changes. Python instead
-clamps such an index to the nearest end; Plenty treats it as a bug in the
-caller, as it does an out-of-range read, write or `swap`.
+`items.insert(index: i64, value: T) -> Result[(), AllocError | IndexError[T]]`
+places `value` before the element at `index` and shifts later elements up one
+place. Positions run from `0` to `len(items)` inclusive. Inserting at
+`len(items)` appends. Negative indices count from the end, so `-1` inserts
+before the last element and `-len(items)` at the front. An empty list accepts
+only `0`.
 
-Insertion requires exclusive access and accepts every element type. The index,
-which may be a reference, is evaluated first, then the value, both before the
-list is borrowed, so either may read the list. Growth follows `append`: storage
-is reserved before any element moves, capacity grows geometrically, and a
-failure leaves the list unchanged and drops `value`. Reserve first to keep an
-owned value that must survive a storage failure. With spare capacity, insertion
-allocates nothing.
+Insertion requires exclusive access. The result must fit the
+[type nesting limit](../../language/03-types/recursive-data.md) of 64.
+`IndexError[T]`, the error union and `Result` add three levels to `T`,
+even when the caller uses `unwrap()` or `?`.
+
+The index, which may be a reference, is evaluated first, then the value.
+Both are evaluated before the list is borrowed, so either may read the list.
+Both errors leave the list unchanged.
+
+- Outside the accepted range, insertion returns
+  `Err(IndexError.OutOfRange(value))` before reserving storage. The caller
+  gets the value back. `IndexError[T]` is the same prelude type used by
+  [fixed and static lists](../../stdlib/alloc.md#fixed-capacity-lists).
+- At a valid position, growth follows `append`. Storage is reserved before
+  any element moves, capacity grows geometrically, and a storage failure
+  returns an `AllocError` and drops `value`. Reserve first to keep an owned
+  value that must survive a storage failure. With spare capacity, insertion
+  allocates nothing.
 
 The later elements shift with one memory move, without copying, retaining, or
 dropping them; inserting at `len(items)` moves none. Inline payload addresses of
@@ -188,7 +196,7 @@ O(n - index) in time, so repeated insertion at the front is quadratic; a
 [deque](../../stdlib/deque.md) adds at either end in amortized constant time.
 
 ```plenty
-def main() -> Result[(), AllocError | IoError]:
+def main() -> Result[(), AllocError | IndexError[str] | IoError]:
     mut steps = ["mix", "bake"]?
     steps.insert(0, "measure")?
     steps.insert(-1, "pour")?

@@ -1170,22 +1170,12 @@ pub(crate) fn slice_positions(
     (first as usize, step, count as usize)
 }
 
-/// `list.insert`'s position: one of `0..=len`, with negative indices counted
-/// from the end as other list indices are. Anything else traps (issue #798).
-pub(crate) fn insertion_index(index: i64, len: usize, site: *const crate::Site) -> usize {
-    let i = if index < 0 {
-        index as i128 + len as i128
+/// As for element access, plus the position just past the last element.
+fn insertion_index(index: i64, len: usize) -> Option<usize> {
+    if index as i128 == len as i128 {
+        Some(len)
     } else {
-        index as i128
-    };
-    if (0..=len as i128).contains(&i) {
-        i as usize
-    } else {
-        crate::fail_kind_at(
-            crate::actor_heap::TrapKind::Index,
-            site,
-            format_args!("list.insert: index {index} is out of range for length {len}"),
-        )
+        checked_index(index, len)
     }
 }
 
@@ -4561,14 +4551,16 @@ pub(crate) unsafe fn collection_at(
                 };
                 c.entries.slot_address(position, c.ty().kind != b'L') as u128
             }
-            // `list.insert`: the position is checked before any reservation,
-            // so an out-of-range index traps with the list unchanged.
+            // Only a valid position transfers ownership to try_insert_at.
             LIST_INSERT => {
                 let c = &mut *(a as *mut Collection);
-                let position = insertion_index(b as i64, c.entries.len(), site);
-                match c.try_insert_at(position, value) {
-                    Ok(()) => wrap(0, 0),
-                    Err(error) => wrap(wrap(0, error as u64), 1),
+                match insertion_index(b as i64, c.entries.len()) {
+                    None => (LIST_INSERT_OUT_OF_RANGE as u128) << 64,
+                    Some(position) => match c.try_insert_at(position, value) {
+                        Ok(()) => wrap(0, 0),
+                        // Err(AllocError | IndexError[T]), allocation is member 0.
+                        Err(error) => wrap(wrap(wrap(0, error as u64), 0), 1),
+                    },
                 }
             }
             // `dict.get_or_insert`: Ok(the value slot's address) or Err(AllocError).
