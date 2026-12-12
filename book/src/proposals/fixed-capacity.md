@@ -328,10 +328,9 @@ stronger.
 
 A provider that reserves one region at startup and hands out fixed-size slots
 or bump-allocated blocks makes construction independent of the system
-allocator. Construction could take a few instructions, but the delivered pool
-(step 6) is slower than the system root, because each `ByteBlock` move walks
-the block's fields (issue #1083). It can fail only when the region is
-exhausted. A program can
+allocator. The delivered pool (step 6) still costs more per construction
+than the system root after [inline block moves](../completed-work/language-and-tooling.md#inline-block-moves).
+A request can fail if the region or block slots are exhausted. A program can
 construct every fixed collection from such a pool and never reach the system
 allocator after initialization.
 
@@ -594,24 +593,16 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
    lie on a suitable address. Registration inside an actor or arena
    context traps instead of returning the provider, because that context is
    unreachable from compiled Plenty programs.
-   `perf stat -e instructions:u` per iteration: building a
-   `FixedList[i64]` of capacity 64, appending one value and dropping it costs
-   1,512 from the system root, 17,911 from a budget and 24,191 from a pool;
-   allocating and dropping a 64-byte block costs 2,571, 8,015 and 9,760.
-   Callgrind puts about half of the budget and pool cost in `ByteBlock`
-   moves: a record with `__del__` keeps the field walk
-   (`Payload::relocate`), about 670 instructions per move, and one fixed
-   list moves a block 18 times through a pool and 15 through a budget
-   (issue #1083). The pool's Plenty code is about half of its cost
-   inclusive, mostly those moves; provider dispatch is about 1,000 per
-   request. Storing each free block's alignment beside its links, to avoid
+   The original measurements attributed about half the provider cost to
+   moving blocks. Issue #1083 removed runtime payload copies from moves
+   through `Option` and `Result`. See [current provider costs](../design/stdlib/alloc.md#budgets-and-pools).
+   Storing each free block's alignment beside its links, to avoid
    reading the block, measured about 400 instructions slower: reading
    `self._free[at].alignment()` through a borrow costs about 24.
    Limits: no remaining-bytes query (see [later work](#later-work)); no
    coalescing, so a region carved into small blocks cannot serve a large
    request; alignment above 64 is refused; only the head of each free list
-   is checked for alignment; `ByteBlock` moves make pool construction about
-   12 to 16 times slower than system allocation until issue #1083 is fixed.
+   is checked for alignment.
 
 ### Acceptance checks
 

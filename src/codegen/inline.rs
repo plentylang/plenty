@@ -474,9 +474,8 @@ impl Lowerer<'_, '_> {
 /// of an actor example by a further 2.5%.
 const INLINE_COPY_LIMIT: u64 = 192;
 
-/// The bytes of a payload that moves without relocation: no field keeps inline
-/// storage, so no internal address points into it. `None` when copying needs
-/// the runtime's descriptor walk.
+/// The bytes of a payload that moves without relocation. Direct array
+/// payloads omit ABI tail padding, unlike arrays embedded in a record.
 fn plain_bytes(ty: &Ty) -> Option<u64> {
     match &*ty.newtype_base() {
         Ty::Range(_) => Some(32),
@@ -484,7 +483,9 @@ fn plain_bytes(ty: &Ty) -> Option<u64> {
         Ty::Closure(t) if t.captures.iter().all(|(_, t)| !t.has_inline_storage()) => {
             Some(t.bytes() as u64)
         }
-        base @ Ty::Class(_) if base.flat_record() => Some(base.inline_bytes() as u64),
+        base @ (Ty::Class(_) | Ty::Array(..) | Ty::Slots(..)) if base.flat_record() => {
+            Some(base.payload_bytes() as u64)
+        }
         _ => None,
     }
 }
@@ -516,10 +517,14 @@ fn record_fixes(ty: &Ty) -> Option<usize> {
 /// The address fixes for a field of a class or multi-field variant record.
 /// A flat field adds only the fixes inside its record.
 fn field_fixes(field: &Ty) -> Option<usize> {
-    if field.flat_field() {
-        record_fixes(&field.newtype_base())
-    } else {
+    if !field.flat_field() {
         slot_fixes(field)
+    } else if field.flat_record() {
+        // Match fix_field: even an array or slot store needs no repair
+        // when its contents have no internal addresses (ByteBlock, #1083).
+        Some(0)
+    } else {
+        record_fixes(&field.newtype_base())
     }
 }
 
@@ -530,7 +535,7 @@ fn slot_fixes(ty: &Ty) -> Option<usize> {
     }
     match &*ty.newtype_base() {
         Ty::Range(_) => Some(1),
-        Ty::Closure(_) => plain_bytes(ty).map(|_| 1),
+        Ty::Closure(_) | Ty::Array(..) | Ty::Slots(..) => plain_bytes(ty).map(|_| 1),
         base @ Ty::Class(_) => Some(1 + record_fixes(base)?),
         Ty::Enum(t) => t
             .get()

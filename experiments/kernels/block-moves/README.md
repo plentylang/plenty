@@ -1,0 +1,25 @@
+# ByteBlock moves (issue #1083)
+
+Build at each revision with `cargo build --locked --release --bin plenty`.
+Use the same source file and distinct output names for both builds.
+
+```sh
+src=experiments/kernels/block-moves
+PLENTY_CACHE=off target/release/plenty --no-strip --compile "$src/blocks.plenty" -o /tmp/after
+target/release/plenty --dump asm,clif-opt --dump-filter moves "$src/blocks.plenty" -o target/moves
+python3 experiments/kernels/loops.py <target/moves/asm.txt
+gcc -O2 -fno-tree-loop-distribute-patterns -c "$src/move.c" -o target/move.o
+objdump -d --no-show-raw-insn target/move.o
+for mode in move root budget pool; do
+    perf stat -e cycles:u,instructions:u taskset -c 2 /tmp/after "$mode" 100000
+    valgrind --tool=callgrind --callgrind-out-file="target/$mode.cg" /tmp/after "$mode" 1000
+    callgrind_annotate --tree=calling --threshold=100 "target/$mode.cg"
+done
+taskset -c 2 python3 "$src/compare.py" /tmp/before /tmp/after
+```
+
+Choose an available CPU. The C function isolates the 48-byte payload transfer.
+The Plenty move loop includes list pop, option unwrap and append. Each provider
+loop creates a capacity-64 fixed list, appends and reads one value, then drops
+the list. Divide whole-program counts by iterations, including startup.
+The timer discards one warmup per binary and alternates run order.

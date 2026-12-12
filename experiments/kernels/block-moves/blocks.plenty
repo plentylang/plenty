@@ -1,0 +1,30 @@
+import std.alloc as alloc
+
+def moves(root: &alloc.Allocator, n: i64) -> Result[i64, AllocError | alloc.LayoutError]:
+    mut blocks = [root.block(&alloc.layout(64)?)?]?
+    for i in range(n):
+        block = blocks.pop().unwrap()
+        blocks.append(block)?
+    Ok(blocks[0].len())
+
+def lists(provider: &alloc.Allocator, n: i64) -> Result[i64, AllocError]:
+    mut last = 0
+    for i in range(n):
+        mut xs = provider.fixed_list[i64](64)?
+        xs.append(i).unwrap()
+        last = xs[0]
+    Ok(last)
+
+def main() -> Result[(), IoError | AllocError | ParseError | alloc.LayoutError]:
+    argv = args()?
+    n = i64.parse(&argv[2])?
+    root = alloc.system()
+    if argv[1] == "move":
+        print(moves(&root, n)?)?
+    elif argv[1] == "pool":
+        print(lists(&alloc.pool(&root, 65536, 32)?, n)?)?
+    elif argv[1] == "budget":
+        print(lists(&alloc.budget(&root, 65536)?, n)?)?
+    else:
+        print(lists(&root, n)?)?
+    Ok(())

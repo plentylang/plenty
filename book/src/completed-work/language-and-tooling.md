@@ -5,6 +5,15 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Inline block moves
+
+The compiler now moves `ByteBlock` through `Option` and `Result` without
+calling the runtime payload copier (issue #1083). The same applies
+to the raw array returned by the allocation primitive. Neither layout
+contains addresses into itself. The destructor still runs on release.
+See [budget and pool costs](../design/stdlib/alloc.md#budgets-and-pools)
+and the comparison in `experiments/kernels/block-moves/`.
+
 ## Recoverable list insertion
 
 [Builtin list insertion](../design/facilities/01-builtins/lists.md#insertion)

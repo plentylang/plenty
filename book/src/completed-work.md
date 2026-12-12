@@ -5,6 +5,7 @@ Delivery history and retired backlog entries live here, separate from the
 
 The [completed proposals archive](https://github.com/plentylang/completed-proposals/blob/main/index.md) holds the design rationale for shipped features and the outcomes of concluded investigations.
 
+- [Inline block moves](completed-work/language-and-tooling.md#inline-block-moves).
 - [Recoverable list insertion](completed-work/language-and-tooling.md#recoverable-list-insertion).
 - [Resident state for parallel actors](design/stdlib/actor-http-fixed-routes.md#resident-actor-state).
 - [Nested matches on a compiler worker stack](completed-work/language-and-tooling.md#nested-matches-on-a-compiler-worker-stack).

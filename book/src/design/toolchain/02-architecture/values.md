@@ -100,7 +100,14 @@ themselves. When the strings are all it owns (no `__del__` at any depth, no
 other managed field), the runtime visits the recorded string offsets instead of walking all fields.
 Ordinary leaves can be freed in place; a selected leaf can run a provider
 callback and must finish before the next field. A record holding no internal addresses moves without
-relocation: only its owner's value word changes. Collection rows use both, and
+relocation. Only its owner's value word changes. When planning moves of
+sum payloads, the compiler counts no address repairs for flat array or
+slot-store fields whose contents have no internal addresses. This includes
+the array in `ByteBlock`. When the array itself is a variant payload,
+only its logical bytes move. The enclosing record includes field padding.
+A destructor affects release and adds state to
+the record, but moving that state requires no destructor call.
+Collection rows use both plans, and
 a list whose row class owns nothing skips its per-row release entirely.
 
 References use two native words: an address and packed inline-sum tag-offset

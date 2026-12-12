@@ -393,8 +393,8 @@ impl Ty {
             _ => false,
         }
     }
-    /// A class, or an enum with one multi-field variant, whose fields keep no
-    /// inline data: copying its storage needs no relocation.
+    /// An aggregate whose storage contains no addresses into itself.
+    /// Inline fields can qualify when stored directly without a value word.
     pub fn flat_record(&self) -> bool {
         match self {
             Self::Array(t, _) => !t.has_inline_storage() || t.flat_field() && t.flat_record(),
