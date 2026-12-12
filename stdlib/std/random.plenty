@@ -84,9 +84,9 @@ pub class Rng:
             __trap("Rng.index: count is negative")
         self.between(0, count)
 
-    # Fisher-Yates over the whole list: every permutation is equally likely
+    # Fisher-Yates over the whole view: every permutation is equally likely
     # up to the generator's period. Elements are exchanged, never copied.
-    pub def shuffle[T](self: &mut Rng, items: &mut list[T]) -> ():
+    pub def shuffle[T](self: &mut Rng, items: &mut [T]) -> ():
         # last runs from len - 1 down to zero; last + 1 never exceeds len(items).
         unchecked:
             mut last = len(items) - 1

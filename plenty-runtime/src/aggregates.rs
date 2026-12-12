@@ -1,6 +1,6 @@
 //! Rust-owned metadata and buffers behind a small, layout-stable native prefix.
 use crate::collection_opcodes::*;
-use crate::entries::sort::Rows;
+use crate::entries::sort::{Row, Rows};
 use crate::entries::{Entries, Entry};
 use crate::generators::{Generator, plenty_generator_resume};
 use crate::memory::{self, AllocError, Header, plenty_release, plenty_retain};
@@ -84,11 +84,16 @@ pub(crate) struct Type {
     /// nothing from the value. See
     /// book/src/design/language/03-types/classes.md#redacted-types.
     pub(crate) redacted: bool,
-    /// A wrapper that renders as its field alone: `std.bytes.Bytes` prints
-    /// as a byte literal. See book/src/design/stdlib/bytes.md#printing.
+    /// A `@storage` class that renders as its first field alone:
+    /// `std.bytes.Bytes` prints as a byte literal and `std.alloc.FixedList`
+    /// as a list. See book/src/design/stdlib/bytes.md#printing.
     pub(crate) transparent: bool,
     /// A standard Decimal record, whose key identity ignores trailing zeros.
     pub(crate) decimal_key: bool,
+    /// For a transparent static collection of `std.alloc` whose rows are not
+    /// a list's: [`KEYED_SET`], [`KEYED_DICT`] or [`KEYED_BYTES`]; otherwise
+    /// zero. See [`render_keyed`] and [`keyed_equal`].
+    pub(crate) keyed: u8,
     /// The adapter calling the type's `debug` method, which `print` and
     /// `str.repr` use for this type inside an aggregate. See
     /// book/src/design/facilities/01-builtins/formatting.md.
@@ -115,6 +120,22 @@ pub(crate) struct Type {
 pub(crate) struct ArrayLayout {
     pub(crate) len: usize,
     pub(crate) stride: usize,
+    /// Nonzero for a `__Slots` store, the storage of a static collection:
+    /// a 16-byte header whose low word counts live rows, then `len` rows
+    /// laid out as a list's (each a value word and its payload, or a
+    /// scalar's native bytes). Walks visit only the live rows: a removed
+    /// row keeps a zero value word but stale payload bytes.
+    pub(crate) rows: usize,
+}
+impl ArrayLayout {
+    /// The bytes before the first element.
+    pub(crate) fn header(&self) -> usize {
+        if self.rows != 0 { 16 } else { 0 }
+    }
+    /// The bytes the array or store occupies, including any header.
+    pub(crate) fn bytes(&self) -> usize {
+        self.header() + self.len * self.stride
+    }
 }
 /// Immutable finite-domain metadata emitted by `codegen::metadata::finite`.
 #[repr(C)]
@@ -149,7 +170,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, finite) == 120);
     assert!(std::mem::offset_of!(Type, destroy) == 128);
     assert!(std::mem::offset_of!(Type, array) == 136);
-    assert!(size_of::<ArrayLayout>() == 16);
+    assert!(size_of::<ArrayLayout>() == 24);
     assert!(size_of::<Finite>() == 32);
     assert!(std::mem::offset_of!(Type, quantity) == 104);
     assert!(std::mem::offset_of!(Type, debug) == 88);
@@ -158,6 +179,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Type, redacted) == 80);
     assert!(std::mem::offset_of!(Type, transparent) == 81);
     assert!(std::mem::offset_of!(Type, decimal_key) == 82);
+    assert!(std::mem::offset_of!(Type, keyed) == 83);
     assert!(size_of::<Plan>() == 40);
     assert!(std::mem::offset_of!(Plan, variant_copies) == 24);
     assert!(std::mem::offset_of!(Plan, only_strings) == 16);
@@ -351,6 +373,10 @@ impl Record<'_> {
         match self.fields {
             Fields::Class(fields) => fields.len(),
             Fields::Variant(fields) => fields.len(),
+            // SAFETY: a store's header holds its live count.
+            Fields::Array(_, layout) if layout.rows != 0 => unsafe {
+                self.base.cast::<u64>().read() as usize
+            },
             Fields::Array(_, layout) => layout.len,
         }
     }
@@ -364,13 +390,13 @@ impl Record<'_> {
     /// Storage size in 16-byte words, including any state word.
     pub(crate) fn bytes(&self) -> usize {
         match self.fields {
-            Fields::Array(_, layout) => layout.len * layout.stride,
+            Fields::Array(_, layout) => layout.bytes(),
             _ => self.words() * 16,
         }
     }
     pub(crate) fn words(&self) -> usize {
         if let Fields::Array(_, layout) = self.fields {
-            return (layout.len * layout.stride).div_ceil(16);
+            return layout.bytes().div_ceil(16);
         }
         usize::from(self.state)
             + (0..self.len())
@@ -380,7 +406,9 @@ impl Record<'_> {
     /// Class records, tuples and multi-field variants all store class fields
     /// with records flat.
     fn flat(&self, ty: &Type) -> bool {
-        ty.flat_field()
+        // A store's row keeps a value word even for a record, as a list's
+        // row does, so a slice view reads it as one.
+        !matches!(self.fields, Fields::Array(_, layout) if layout.rows != 0) && ty.flat_field()
     }
     fn width(&self, ty: &Type) -> usize {
         if self.flat(ty) {
@@ -400,7 +428,10 @@ impl Record<'_> {
             // SAFETY: the owner reserved `words()` words at `base`.
             let at = unsafe {
                 if let Fields::Array(_, layout) = self.fields {
-                    self.base.cast::<u8>().add(index * layout.stride).cast()
+                    self.base
+                        .cast::<u8>()
+                        .add(layout.header() + index * layout.stride)
+                        .cast()
                 } else {
                     self.base.add(*offset)
                 }
@@ -416,6 +447,32 @@ impl Record<'_> {
                 .filter(|t| crate::entries::scalar_bytes(t).is_some());
             Some((Field { at, flat, scalar }, ty))
         })
+    }
+    /// The field at `index`: constant time for an array record, a scan of
+    /// the earlier fields otherwise.
+    pub(crate) fn slot(&self, index: usize) -> Option<(Field, &'static Type)> {
+        let Fields::Array(element, layout) = self.fields else {
+            return self.slots().nth(index);
+        };
+        if index >= self.len() {
+            return None;
+        }
+        // SAFETY: the row is within the store's live count.
+        let at = unsafe {
+            self.base
+                .cast::<u8>()
+                .add(layout.header() + index * layout.stride)
+                .cast()
+        };
+        let scalar = crate::entries::scalar_bytes(element).map(|_| element);
+        Some((
+            Field {
+                at,
+                flat: self.flat(element),
+                scalar,
+            },
+            element,
+        ))
     }
     /// Initialize fields in source order. Roll back completed writes in
     /// reverse order if a later field fails, without running the record's
@@ -1613,6 +1670,38 @@ impl Collection {
             self.try_add(key, value, slot).map(|_| true)
         }
     }
+    /// `try_store` without `try_reserve`, for `FixedSet` and `FixedDict`,
+    /// whose constructors reserved every row and bucket they may fill:
+    /// whether `key` was new. Running out of reserved room traps, since
+    /// growing would break their promise of no allocation after construction.
+    unsafe fn store_within(&mut self, key: u128, value: u128) -> bool {
+        unsafe {
+            if let Some(new) = self.entries.insert_bit(key) {
+                return new;
+            }
+            let slot = self.locate(key);
+            if let Some(i) = slot.found {
+                if let Some(ty) = &self.ty().value {
+                    release(self.entries.get(i).value, ty);
+                }
+                release(key, self.ty().key());
+                self.entries.set(i, true, value);
+                return false;
+            }
+            // The load limit `try_reserve` keeps: at most half the buckets.
+            let len = self.entries.len();
+            if len >= self.entries.capacity() || (slot.hashed && len + 1 > self.table.len() / 2) {
+                crate::fail("fixed collection: insert beyond its reserved storage");
+            }
+            if slot.hashed {
+                // A nonempty table, so `locate` probed to the empty bucket.
+                let bucket = slot.vacant.unwrap_or_else(|| self.table.vacant(slot.hash));
+                self.table.set(bucket, slot.hash, self.entries.vacant());
+            }
+            self.entries.push(Entry { key, value });
+            true
+        }
+    }
     /// `dict.get_or_insert`: the row of `key` and whether it was present. A
     /// miss inserts the owned `key` and `value` as `try_adopt` does, adjusting
     /// no reference counts (issues #748, #762). A hit keeps the stored entry
@@ -2126,6 +2215,21 @@ unsafe extern "C" fn get_or_insert_bytes_probed(
     byte_storage::Words::new(result)
 }
 
+/// The `@storage` class whose layout `ty` has: the class itself, or the
+/// innermost class of a chain of one-field wrappers whose descriptors carry
+/// their field's layout.
+fn storage_layout(ty: &Type) -> Option<&Type> {
+    let mut ty = ty;
+    // Wrapper chains are as deep as the frontend's nesting limit of 64.
+    for _ in 0..64 {
+        if ty.transparent {
+            return Some(ty);
+        }
+        ty = ty.wrapper?.fields[0];
+    }
+    None
+}
+
 /// Structural equality. Every value has one owner, so traversal is bounded by
 /// the value's own size; nothing is shared except immutable strings.
 unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
@@ -2144,10 +2248,37 @@ unsafe fn equal(a: u128, b: u128, ty: &Type) -> bool {
                     return false;
                 }
                 match (ty.record(a), ty.record(b)) {
-                    (Some(left), Some(right)) => left
-                        .slots()
-                        .zip(right.slots())
-                        .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty)),
+                    (Some(left), Some(right)) if ty.keyed != 0 => {
+                        keyed_equal(left, right, ty.keyed)
+                    }
+                    // A `@storage` value is its elements: a FixedList's
+                    // capacity is not part of its equality, as with `==`.
+                    // A wrapper has the inner class's layout, so a static
+                    // set or dictionary inside one still compares as keyed.
+                    // A class that wraps one store alone, such as
+                    // `StaticList`, is described as that store: its record
+                    // is the rows, which the arm below compares.
+                    (Some(left), Some(right))
+                        if ty.kind != b'a' && storage_layout(ty).is_some() =>
+                    {
+                        let keyed = storage_layout(ty).map_or(0, |inner| inner.keyed);
+                        if keyed != 0 {
+                            keyed_equal(left, right, keyed)
+                        } else {
+                            left.slots()
+                                .zip(right.slots())
+                                .take(1)
+                                .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty))
+                        }
+                    }
+                    // Stores of one type can hold different live counts.
+                    (Some(left), Some(right)) => {
+                        left.len() == right.len()
+                            && left
+                                .slots()
+                                .zip(right.slots())
+                                .all(|((a, ty), (b, _))| equal(a.read(), b.read(), ty))
+                    }
                     (None, None) if ty.kind != b'B' => true,
                     (None, None) => ty
                         .payload(a)
@@ -3032,6 +3163,13 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
         return;
     }
     if let Some(wrapper) = ty.wrapper {
+        // A `StaticBytes` wraps its byte store alone.
+        if ty.keyed == KEYED_BYTES
+            && let Some(rows) = wrapper.fields[0].record(value)
+        {
+            render_byte_rows(rows, out);
+            return;
+        }
         if ty.transparent {
             unsafe { render(value, wrapper.fields[0], out) };
             return;
@@ -3073,7 +3211,9 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
                 }
             }
             b'a' => {
-                out.extend_from_slice(b"array[");
+                // A static collection's store prints as a list does.
+                let rows = ty.array.is_some_and(|layout| layout.rows != 0);
+                out.extend_from_slice(if rows { b"[" } else { b"array[" });
                 if let Some(record) = ty.record(value) {
                     for (i, (field, element)) in record.slots().enumerate() {
                         if i != 0 {
@@ -3085,6 +3225,21 @@ unsafe fn render(value: u128, ty: &Type, out: &mut crate::render_buffer::Buffer)
                 out.push(b']');
             }
             b'C' => {
+                if ty.keyed != 0
+                    && let Some(record) = ty.record(value)
+                {
+                    render_keyed(record, ty.keyed, out);
+                    return;
+                }
+                // A transparent record prints as its first field, the
+                // storage of a `@storage` class such as `FixedList`.
+                if ty.transparent
+                    && let Some(record) = ty.record(value)
+                    && let Some((slot, field)) = record.slots().next()
+                {
+                    render(slot.read(), field, out);
+                    return;
+                }
                 out.extend_from_slice(ty.name.as_bytes());
                 match ty.record(value) {
                     Some(record) => render_fields(record, Some(ty.variants), out),
@@ -3231,7 +3386,8 @@ unsafe fn render_view(value: u128, element: &Type, out: &mut crate::render_buffe
     }
 }
 
-/// Narrow ABI: a live borrowed list owner, with no ownership transfer. Besides
+/// Narrow ABI: a live borrowed list, dictionary or set owner, with no
+/// ownership transfer; all three are a [`Collection`]. Besides
 /// these helpers, generated code reads only the dense row fields named in
 /// `list_layout`, to index scalar lists inline.
 #[unsafe(no_mangle)]
@@ -3318,6 +3474,181 @@ pub(crate) unsafe extern "C" fn plenty_order_compare(
     unsafe { compare(a, b, &*descriptor) as i64 }
 }
 
+/// [`Type::keyed`] for a `StaticSet`: field 0's rows are its members.
+pub(crate) const KEYED_SET: u8 = b's';
+/// [`Type::keyed`] for a `StaticDict`: fields 0 and 1 hold its keys and
+/// values in matching rows.
+pub(crate) const KEYED_DICT: u8 = b'd';
+/// [`Type::keyed`] for a `StaticBytes`: field 0's rows are its bytes.
+pub(crate) const KEYED_BYTES: u8 = b'b';
+
+/// The live rows of the store in field `index` of a static collection.
+fn store_rows(record: Record<'_>, index: usize) -> Option<Record<'static>> {
+    let (field, ty) = record.slots().nth(index)?;
+    // SAFETY: a static collection's store field is a flat array record.
+    unsafe { ty.record(field.read()) }
+}
+
+/// Print the live rows of a byte store as a byte literal, straight from
+/// the store: no copy of the bytes is made, so printing allocates only the
+/// checked output buffer.
+fn render_byte_rows(rows: Record<'_>, out: &mut crate::render_buffer::Buffer) {
+    // SAFETY: the store's live rows are bytes.
+    let bytes = rows.slots().map(|(field, _)| unsafe { field.read() } as u8);
+    byte_storage::render_bytes(bytes, out);
+}
+
+/// Print a static set as `{a, b}`, a static dictionary as `{k: v}` and
+/// static bytes as a byte literal, as their builtin counterparts print.
+unsafe fn render_keyed(record: Record<'_>, keyed: u8, out: &mut crate::render_buffer::Buffer) {
+    let Some(first) = store_rows(record, 0) else {
+        return;
+    };
+    if keyed == KEYED_BYTES {
+        render_byte_rows(first, out);
+        return;
+    }
+    // An empty set prints as the builtin one does: `{}` is a dictionary.
+    if keyed == KEYED_SET && first.len() == 0 {
+        out.extend_from_slice(b"set()");
+        return;
+    }
+    let values = if keyed == KEYED_DICT {
+        store_rows(record, 1)
+    } else {
+        None
+    };
+    out.push(b'{');
+    // Keys and values share row numbers, so the two stores advance together.
+    let mut values = values.as_ref().map(Record::slots);
+    for (i, (key, key_ty)) in first.slots().enumerate() {
+        if i != 0 {
+            out.extend_from_slice(b", ");
+        }
+        unsafe { render(key.read(), key_ty, out) };
+        if let Some((value, value_ty)) = values.as_mut().and_then(Iterator::next) {
+            out.extend_from_slice(b": ");
+            unsafe { render(value.read(), value_ty, out) };
+        }
+    }
+    out.push(b'}');
+}
+
+/// Equality of two static collections of one type. Bytes compare in order.
+/// Set members and dictionary keys are unique, so with equal counts the
+/// collections are equal when each left entry has an equal right entry. Rows
+/// usually share their order, which is checked first; otherwise each left
+/// key is found through the right collection's bucket index, the last field.
+unsafe fn keyed_equal(left: Record<'_>, right: Record<'_>, keyed: u8) -> bool {
+    if keyed == KEYED_BYTES {
+        // A `StaticBytes` wraps its byte store alone, so its record, and
+        // that of any one-field wrapper around it, is the store's live rows.
+        // SAFETY: both records are live stores of the same descriptor.
+        return left.len() == right.len()
+            && unsafe {
+                left.slots()
+                    .zip(right.slots())
+                    .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
+            };
+    }
+    let (Some(a), Some(b)) = (store_rows(left, 0), store_rows(right, 0)) else {
+        return false;
+    };
+    if a.len() != b.len() {
+        return false;
+    }
+    let values = if keyed == KEYED_DICT {
+        match (store_rows(left, 1), store_rows(right, 1)) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => return false,
+        }
+    } else {
+        None
+    };
+    // SAFETY: both records are live stores of the same descriptor.
+    let same_order = unsafe {
+        a.slots()
+            .zip(b.slots())
+            .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
+            && values.as_ref().is_none_or(|(va, vb)| {
+                va.slots()
+                    .zip(vb.slots())
+                    .all(|((x, ty), (y, _))| equal(x.read(), y.read(), ty))
+            })
+    };
+    if same_order {
+        return true;
+    }
+    let Some(index) = store_rows(right, if keyed == KEYED_DICT { 2 } else { 1 }) else {
+        return false;
+    };
+    let buckets = index.len();
+    let read = |record: &Record<'_>, row: usize| -> Option<(u128, &'static Type)> {
+        let (field, ty) = record.slot(row)?;
+        // SAFETY: `slot` returns only live rows.
+        Some((unsafe { field.read() }, ty))
+    };
+    a.slots().enumerate().all(|(i, (key, ty))| {
+        // SAFETY: as above; the hash and buckets are `std.alloc`'s layout:
+        // the top 16 hash bits over the row plus one, homed by those bits.
+        unsafe {
+            let key = key.read();
+            let tag = hashing::hash(key, ty) >> 48;
+            let mut at = ((tag * buckets as u64) >> 16) as usize;
+            loop {
+                let Some((entry, _)) = read(&index, at) else {
+                    return false;
+                };
+                let entry = entry as u32;
+                if entry == 0 {
+                    return false;
+                }
+                if u64::from(entry >> 16) == tag {
+                    let row = (entry & 0xffff) as usize - 1;
+                    if read(&b, row).is_some_and(|(other, _)| equal(key, other, ty)) {
+                        // Keys are unique: this row alone decides the entry.
+                        return values.as_ref().is_none_or(|(va, vb)| {
+                            matches!((read(va, i), read(vb, row)),
+                                (Some((x, ty)), Some((y, _))) if equal(x, y, ty))
+                        });
+                    }
+                }
+                at = (at + 1) & (buckets - 1);
+            }
+        }
+    })
+}
+
+/// Narrow ABI: the builtin dictionary and set hash of a key of
+/// `descriptor`'s type, for the static sets and dictionaries of `std.alloc`.
+/// The key arrives as 64-bit halves and keeps its owner.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_key_hash(
+    low: u64,
+    high: u64,
+    descriptor: *const Type,
+) -> u64 {
+    let key = u128::from(high) << 64 | u128::from(low);
+    // SAFETY: the compiler passes a live key of the hashable descriptor.
+    unsafe { hashing::hash(key, &*descriptor) }
+}
+
+/// Narrow ABI: whether two keys of `descriptor`'s type are one key to a
+/// builtin dictionary or set. Neither changes ownership.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_key_equal(
+    a_low: u64,
+    a_high: u64,
+    b_low: u64,
+    b_high: u64,
+    descriptor: *const Type,
+) -> bool {
+    let a = u128::from(a_high) << 64 | u128::from(a_low);
+    let b = u128::from(b_high) << 64 | u128::from(b_low);
+    // SAFETY: the compiler passes two live keys of the descriptor.
+    unsafe { equal(a, b, &*descriptor) }
+}
+
 /// Narrow ABI: the operator order of two values of `descriptor`'s type as -1,
 /// 0, or 1, or 2 when they are unordered. Operands arrive as 64-bit halves;
 /// neither changes ownership.
@@ -3347,13 +3678,14 @@ fn key_order(
     compare: KeyOrder,
     environment: *const u128,
     descending: i64,
-) -> impl FnMut(u128, u128) -> Ordering {
+) -> impl FnMut(&Row, &Row) -> Ordering {
     move |a, b| {
         let order = {
             let _caller = crate::CallerScope::save();
             // SAFETY: the compiler passes the adapter matching the callback
-            // reference in `environment`; both slots hold live row values.
-            unsafe { compare(environment, &a, &b) }.cmp(&0)
+            // reference in `environment`; both slots are live rows, so a
+            // value's inline storage follows its slot as a reference needs.
+            unsafe { compare(environment, a.reference(), b.reference()) }.cmp(&0)
         };
         if descending != 0 {
             order.reverse()
@@ -3561,7 +3893,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
-    689 690
+    689 690 691 692 693
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -3574,7 +3906,7 @@ operation_entries! {
 operation_entries! {
     142 143 144 145 146 147 148 149 170 171 172 173 174 175 176 177 178 179 180 181
     182 183 188 189 190 191 425 426 230 231 232 233 234 235 236 237 238 239 248 280 281 282
-    283 284
+    283 284 285
 }
 // `std.fs` paths and descriptors, file seeking and file readiness.
 operation_entries! {
@@ -3809,7 +4141,7 @@ pub(crate) unsafe fn operation(
             out.write(clist::call(op, operands, &*descriptor, site));
             return;
         }
-        if matches!(op, 170..=183 | 188..=191 | 425..=426 | 230..=239 | 248 | 280..=284) {
+        if matches!(op, 170..=183 | 188..=191 | 425..=426 | 230..=239 | 248 | 280..=285) {
             let operands = read_operands::<5>(op, args);
             out.write(byte_storage::call(op, operands, descriptor, site));
             return;
@@ -4807,6 +5139,24 @@ pub(crate) unsafe fn collection_at(
                 let c = &mut *(a as *mut Collection);
                 fallible(c.try_adopt(b, 0).map(u128::from))
             }
+            HASH_INSERT_WITHIN => {
+                // A set passes no value operand; its payload word is zero.
+                let c = &mut *(a as *mut Collection);
+                let value = if (*c.ty).value.is_some() { value } else { 0 };
+                u128::from(c.store_within(b, value))
+            }
+            LIST_PUSH_WITHIN => {
+                // `FixedList` checks its capacity first; growing here would
+                // break its promise of no allocation after construction.
+                let c = &mut *(a as *mut Collection);
+                if c.entries.len() >= c.entries.capacity() {
+                    crate::fail("FixedList: append beyond its reserved storage");
+                }
+                // A list has no hash table or bit rows, and the row is
+                // reserved, so this skips `try_adopt`'s reservation path.
+                c.entries.push(Entry { key: b, value: 0 });
+                0
+            }
             28 | 29 => {
                 let c = &mut *(a as *mut Collection);
                 let result = if op == 28 {
@@ -4905,6 +5255,7 @@ pub(crate) unsafe fn collection_at(
                 }
             }
             5 => (*(a as *const Collection)).len() as u128,
+            LIST_CAPACITY => (*(a as *const Collection)).entries.capacity() as u128,
             15 => {
                 let c = &mut *(a as *mut Collection);
                 if c.ty().kind != b'L' {

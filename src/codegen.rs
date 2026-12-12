@@ -103,6 +103,7 @@ mod known_returns;
 mod last_use;
 mod matching;
 mod metadata;
+pub(crate) use metadata::list_row_bytes;
 mod mutex;
 mod numeric;
 mod output;
@@ -121,6 +122,7 @@ mod scalar_captures;
 mod serial_origins;
 mod serial_stack;
 mod sites;
+mod slots;
 mod small_calls;
 mod sorting;
 mod stack_probes;
@@ -1384,6 +1386,10 @@ struct Runtime {
     list_sort_stable_by: FuncId,
     /// `plenty_order_compare(a_low, a_high, b_low, b_high, descriptor) -> i64`.
     order_compare: FuncId,
+    /// `plenty_key_hash(low, high, descriptor) -> u64`.
+    key_hash: FuncId,
+    /// `plenty_key_equal(a_low, a_high, b_low, b_high, descriptor) -> bool`.
+    key_equal: FuncId,
     /// `plenty_order_partial(a_low, a_high, b_low, b_high, descriptor) -> i64`:
     /// the tuple operator order, with 2 for unordered.
     order_partial: FuncId,
@@ -1433,6 +1439,8 @@ struct Runtime {
     bytes_set_item: FuncId,
     /// `plenty_bytes_push(owner, byte) -> high word of Result[(), AllocError]`.
     bytes_push: FuncId,
+    /// `plenty_bytes_push_within(owner, byte, limit) -> 1 if pushed, else 0`.
+    bytes_push_within: FuncId,
     text_len: FuncId,
     text_byte_len: FuncId,
     text_is_ascii: FuncId,
@@ -1715,6 +1723,22 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             sig.returns.push(AbiParam::new(types::I64));
             module.declare_function("plenty_order_compare", Linkage::Import, &sig)?
         },
+        key_hash: {
+            let mut sig = module.make_signature();
+            sig.call_conv = crate::target::native_call_conv();
+            sig.params.extend([AbiParam::new(types::I64); 2]);
+            sig.params.push(AbiParam::new(PTR_TY));
+            sig.returns.push(AbiParam::new(types::I64));
+            module.declare_function("plenty_key_hash", Linkage::Import, &sig)?
+        },
+        key_equal: {
+            let mut sig = module.make_signature();
+            sig.call_conv = crate::target::native_call_conv();
+            sig.params.extend([AbiParam::new(types::I64); 4]);
+            sig.params.push(AbiParam::new(PTR_TY));
+            sig.returns.push(AbiParam::new(types::I8));
+            module.declare_function("plenty_key_equal", Linkage::Import, &sig)?
+        },
         order_partial: {
             let mut sig = module.make_signature();
             sig.call_conv = crate::target::native_call_conv();
@@ -1818,6 +1842,12 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             module,
             "plenty_bytes_push",
             &[PTR_TY, types::I64],
+            Some(types::I64),
+        )?,
+        bytes_push_within: helper(
+            module,
+            "plenty_bytes_push_within",
+            &[PTR_TY, types::I64, types::I64],
             Some(types::I64),
         )?,
         text_len: helper(module, "plenty_text_len", &[PTR_TY], Some(types::I64))?,
@@ -2259,36 +2289,47 @@ fn addressed_locals(ops: &[Op], locals: &[(Variable, Ty)]) -> Vec<bool> {
 
 /// Mark each local borrowed anywhere in `ops`, including nested bodies.
 fn mark_borrowed_locals(ops: &[Op], addressed: &mut [bool]) {
+    mark_locals(ops, addressed, &|op| match op {
+        Op::BorrowLocal(i, _) => Some(*i),
+        _ => None,
+    });
+}
+
+/// Mark each local that `slot` names for an operation anywhere in `ops`,
+/// including nested bodies.
+fn mark_locals(ops: &[Op], marked: &mut [bool], slot: &impl Fn(&Op) -> Option<u8>) {
     for op in ops {
         match op {
-            Op::BorrowLocal(i, _) => addressed[*i as usize] = true,
             Op::Match(arms) => arms
                 .iter()
-                .for_each(|arm| mark_borrowed_locals(&arm.body, addressed)),
+                .for_each(|arm| mark_locals(&arm.body, marked, slot)),
             Op::Loop { condition, body } => {
-                mark_borrowed_locals(condition, addressed);
-                mark_borrowed_locals(body, addressed);
+                mark_locals(condition, marked, slot);
+                mark_locals(body, marked, slot);
             }
             Op::If {
                 then,
                 elifs,
                 otherwise,
             } => {
-                mark_borrowed_locals(then, addressed);
+                mark_locals(then, marked, slot);
                 for arm in elifs.iter() {
-                    mark_borrowed_locals(&arm.condition, addressed);
-                    mark_borrowed_locals(&arm.body, addressed);
+                    mark_locals(&arm.condition, marked, slot);
+                    mark_locals(&arm.body, marked, slot);
                 }
-                mark_borrowed_locals(otherwise, addressed);
+                mark_locals(otherwise, marked, slot);
             }
             Op::Try { cleanup, .. } | Op::CheckedArith { cleanup, .. } => {
-                mark_borrowed_locals(cleanup, addressed)
+                mark_locals(cleanup, marked, slot)
             }
             Op::CheckedBlock { body, .. } | Op::CheckedFunction { body, .. } => {
-                mark_borrowed_locals(body, addressed)
+                mark_locals(body, marked, slot)
             }
-
-            _ => {}
+            _ => {
+                if let Some(i) = slot(op) {
+                    marked[i as usize] = true;
+                }
+            }
         }
     }
 }

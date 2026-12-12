@@ -149,6 +149,26 @@ impl Lower<'_> {
                 args.len()
             )));
         }
+        // As in `buffer_storage`: std passes a whole buffer, such as
+        // `FixedBytes._bytes`, for a written storage reference.
+        if matches!(&inputs[0], Ty::Ref(inner, true) if **inner == Ty::ByteStorage)
+            && args[0]
+                .at
+                .source()
+                .as_ref()
+                .is_some_and(|file| self.generics.source_facts(file).1)
+            && let Some(class) = self.buffer_class(&args[0])
+        {
+            let loan = self.byte_storage_place(&class, &args[0], true, ops)?;
+            let mut reads = Vec::new();
+            for (arg, expected) in args.iter().zip(inputs).skip(1) {
+                reads.extend(self.operand(arg, expected, ops)?);
+            }
+            ops.push(Op::Collection(CollectionOp::Bytes(operation)));
+            ops.push(Op::UseLoan(loan));
+            Self::end_reads(reads, ops);
+            return Ok(Some(output));
+        }
         let (reference, loan) = self.borrow(&args[0], true, ops)?;
         let storage = match &inputs[0] {
             Ty::Ref(inner, _) => (**inner).clone(),

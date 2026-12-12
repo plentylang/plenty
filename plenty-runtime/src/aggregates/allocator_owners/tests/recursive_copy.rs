@@ -60,7 +60,11 @@ static ARRAY: Type = Type {
     inline_bytes: 32,
     affine: true,
     key: Some(&BOX_LIST),
-    array: Some(&ArrayLayout { len: 2, stride: 16 }),
+    array: Some(&ArrayLayout {
+        len: 2,
+        stride: 16,
+        rows: 0,
+    }),
     ..INTEGER
 };
 static SHARED: Type = Type { kind: b'W', ..BOX };

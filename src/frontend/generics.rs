@@ -717,12 +717,19 @@ impl FromIterator<(String, TypeRef)> for Substitution {
 
 /// Reify concrete types without parsing their display names or losing nominal identity.
 pub(super) fn type_ref(ty: &Ty, at: &Token) -> TypeRef {
-    if let Ty::Array(element, count) = ty {
+    if let Ty::Array(element, count) | Ty::Slots(element, count) = ty {
         return TypeRef {
             at: at.clone(),
             concrete: Some(Box::new(ty.clone())),
             metadata: None,
-            name: Some("array".into()),
+            name: Some(
+                if matches!(ty, Ty::Slots(..)) {
+                    SLOTS_TYPE
+                } else {
+                    "array"
+                }
+                .into(),
+            ),
             args: vec![
                 type_ref(element, at),
                 Argument::Value(value_generics::Constant {
@@ -1133,9 +1140,14 @@ fn infer_inner(
         *inferred = candidates.pop().unwrap();
         return Ok(());
     }
-    let builtin_arguments = if let Ty::Array(element, count) = actual {
+    let builtin_arguments = if let Ty::Array(element, count) | Ty::Slots(element, count) = actual {
         Some((
-            "array".into(),
+            if matches!(actual, Ty::Slots(..)) {
+                SLOTS_TYPE
+            } else {
+                "array"
+            }
+            .into(),
             vec![
                 Argument::Type((**element).clone()),
                 Argument::Value(value_generics::Constant {

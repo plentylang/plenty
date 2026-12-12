@@ -15,6 +15,9 @@ storage. Choose a different allocator only for the storage you want to control.
 | Task | Where to choose |
 | --- | --- |
 | Grow a collection | Use `list[i64].with_capacity(n)?` for ordinary storage or `out.list_with_capacity[i64](n)?` for selected storage. After that, use the same `append` or `extend`. Moving elements doesn't move their nested backing. |
+| Enforce a hard limit | Use a [`FixedList`](#fixed-capacity-lists), [`FixedSet` or `FixedDict`](#fixed-capacity-sets-and-dictionaries), or [`FixedBytes`](#fixed-capacity-byte-buffers): for example `FixedList[T].with_capacity(n)?` or `out.fixed_list[T](n)?`. Construction is the only allocation; adding beyond `n` returns the value in `CapacityError.Full` instead of growing. For a small limit fixed in the program, a [`StaticList[T, N]()`](#static-lists), [`StaticSet[T, N]()`, `StaticDict[K, V, N]()` or `StaticBytes[N]()`](#static-sets-dictionaries-and-byte-buffers) keeps its storage inline and never allocates. |
+| Cap memory or avoid system allocation | Build owners from a [budget](#budgets-and-pools), `alloc.budget(&parent, max_bytes)?`, to cap the bytes they hold together, or from a [pool](#budgets-and-pools), `alloc.pool(&parent, max_bytes, max_blocks)?`, to reserve storage once at startup. |
+| Accept any of these in one function | Bound a parameter by a [growth protocol](#growth-protocols), `ListLike[T]`, `SetLike[T]` or `DictLike[K, V]`. Each collection keeps its own error type. |
 | Assemble bytes | Create a [`Bytes` buffer](bytes.md) once. Use `std.bytes.with_capacity(n)?` for ordinary storage or `out.bytes_with_capacity(n)?` for selected storage. Both start empty; zero capacity is valid. Both support the same operations, including [appending standard padded Base64](encoding.md#codecs). Writes within capacity need no growth; when growth is needed the destination's allocator can refuse. There is no automatic system retry. |
 | Return a separate value | Consult the operation that creates it. For example, [Base64 encoding](encoding.md) returns ordinary bytes even if its input is selected. Copying those bytes into a selected buffer does not avoid the intermediate. |
 | Choose temporary storage | A stable sort can use [selected merge workspace](#select-stable-sort-workspace) without changing the list's storage or the key function's allocations. For [collected formatting](fmt.md#select-storage-for-collected-text), choose collector buffers at construction, field temporaries at `format_in`, and the returned string at `finish_in`. Select just the roles you need. |
@@ -54,6 +57,30 @@ def main() -> Result[(), AllocError | IoError]:
 ```
 ```output
 [7, 8]
+```
+
+### A queue with a hard limit
+
+```plenty
+from std.alloc import FixedList, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut queue = FixedList[str].with_capacity(2)?
+    for name in ["a", "b", "c"]?:
+        match queue.append(name):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(rejected)):
+                print(f"busy: {rejected}"?)?
+    print(queue, queue.remaining())?
+    queue.clear()
+    print(queue.is_empty(), queue.capacity())?
+    Ok(())
+```
+```output
+busy: c
+["a", "b"] 0
+True 2
 ```
 
 ### Safe byte blocks
@@ -103,6 +130,385 @@ for invalid configuration rather than requiring a prevalidated integer domain.
 | `Allocator.share(self) -> Allocator` | Borrows the handle and returns another owning handle without allocation. Custom handles atomically retain their state; the system root has no reference count to increment. |
 | `Allocator.empty_list[T](self) -> Result[list[T], AllocError]` | Borrows the allocator and creates an empty builtin list with zero row capacity. Object and bookkeeping storage still allocate. |
 | `Allocator.list_with_capacity[T](self, capacity: i64) -> Result[list[T], AllocError]` | Borrows the allocator and creates an empty builtin list with at least the requested element capacity. Zero is valid; negative or unrepresentable capacity returns `CapacityOverflow`. |
+
+### Fixed-capacity lists
+
+`FixedList[T]` is a list whose capacity is chosen at construction and never
+changes. Use it where exceeding a limit is an expected outcome the caller
+handles, such as rejecting work when a queue is full. Construction is the only
+operation that allocates; elements may still allocate while they are built.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedList[T].with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]` | Creates an empty list holding at most `capacity` elements, with its storage reserved from the system allocator. `capacity()` reports exactly `capacity`; the underlying storage may round up. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call it on the class; it has no receiver. |
+| `Allocator.fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]` | The same, with storage from this allocator, retained for release. |
+| `append(self: &mut, value: T) -> Result[(), CapacityError[T]]` | Moves `value` in, or returns it in `Full(value)` when full. Never allocates. |
+| `insert(self: &mut, index: i64, value: T) -> Result[(), CapacityError[T] \| IndexError[T]]` | Takes `list.insert`'s positions, `-len()..=len()`. The index is checked first: outside that range returns `value` in `IndexError.OutOfRange(value)`, whether or not the list is full. A valid index on a full list returns `Full(value)`. Builtin `list.insert` traps on an out-of-range index instead (issue #1084). |
+| `extend(self: &mut, other: list[T]) -> Result[(), CapacityError[list[T]]]` | All or nothing: moves every element of `other` if they all fit, otherwise returns `other` unchanged. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | `Ok` when `additional` more elements fit, otherwise `Full(())`; never allocates. A negative `additional` returns `AllocError.CapacityOverflow`, as `list.reserve` does. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | Exactly the constructed capacity, `capacity() - len()`, and `len() == capacity()`. |
+| `pop(self: &mut, index: i64 = -1) -> Option[T]`, `get(self, index: i64) -> Option[T]` | As for `list`. |
+| `get_ref(self, index: i64) -> Option[&T]`, `get_mut(self: &mut, index: i64) -> Option[&mut T]` | As for `list`: lend an element in place. |
+| `count(self, value: T) -> i64`, `find(self, value: T)`, `rfind(self, value: T) -> Option[i64]` | As for `list`. |
+| `sort(self: &mut, descending: bool = False) -> ()` | As for `list`; never allocates. |
+| `value in xs`, `xs == ys` | As for `list`: membership searches the elements, and equality compares elements only, not capacities, including inside another value's `==`. |
+| `clear()`, `swap(i, j)`, `reverse()` | As for `list`; never allocate or release storage. There is no `truncate`. |
+| `copy(xs)?` | A new `FixedList` of the same capacity from the system allocator, with copied elements. |
+
+`CapacityError[T]` has one variant, `Full(T)`, which owns the rejected value,
+following the
+[convention for returning moved inputs](conventions.md#returning-moved-inputs).
+`IndexError[T]` has one variant, `OutOfRange(T)`, which owns the value an
+out-of-range `insert` did not place. A rejected affine value is returned, not
+dropped, so its destructor runs once, when the caller drops it.
+
+A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
+`&mut [T]` [slice views](../language/04-expressions/slices.md#slice-views),
+and `&xs[a:b]` a narrower one. So `len(xs)`, `xs[i]`, `xs[i] = v`,
+`for x in &xs`, `for x in &mut xs`, `rng.shuffle(&mut xs)` and any function
+taking a view work as they do for a list. `print(xs)` shows the elements as a
+list, `[1, 2]`. `FixedList` has no `sort_by_key` or `sort_stable_by_key`
+methods; sort through a view instead, as
+`(&mut xs[:]).sort_by_key(def(x: &i64) -> i64: *x)` or
+`(&mut xs[:]).sort_stable_by_key(key)?`.
+
+`FixedList[T]` satisfies [`ListLike[T]`](#growth-protocols) with
+`Error = CapacityError[T]`. `FixedList.pop` takes an optional index, so a
+protocol requirement `pop(self) -> Option[T]` does not match it; protocol
+conformance requires the same parameters.
+
+### Fixed-capacity sets and dictionaries
+
+`FixedSet[T]` and `FixedDict[K, V]` are a `set` and a `dict` with the
+[`FixedList`](#fixed-capacity-lists) contract: the capacity is chosen at
+construction, construction is the only allocation, and adding beyond the
+capacity returns the rejected input instead of growing.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedSet[T].with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]`, `FixedDict[K, V].with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]` | An empty table for at most `capacity` entries, from the system allocator. Zero is valid and always full; negative or unrepresentable capacity returns `CapacityOverflow`. Call them on the class. |
+| `Allocator.fixed_set[T](self, capacity: i64)`, `Allocator.fixed_dict[K, V](self, capacity: i64)` | The same, with the table from this allocator, retained for release. |
+| Set `add(self: &mut, value: T) -> Result[(), CapacityError[T]]`, `insert(self: &mut, value: T) -> Result[bool, CapacityError[T]]` | As for `set`; `insert` reports whether `value` was new. Adding a present member needs no room and never fails. |
+| Dictionary `insert(self: &mut, key: K, value: V) -> Result[(), CapacityError[(K, V)]]` | Replacing an existing key never fails. A new key on a full dictionary returns `Full((key, value))`. |
+| Dictionary `get_or_insert(self: &mut, key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]` | As for `dict`; a missing key on a full dictionary returns `Full((key, default))`. |
+| `update(self: &mut, other)` | All or nothing: entries already present need no room. If the absent ones do not fit, returns `other` unchanged in `Full`. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()] \| AllocError]` | As for `FixedList`. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | As for `FixedList`. |
+| Set `discard(&value) -> bool`, `pop() -> Option[T]`; dictionary `pop(&key) -> Option[V]`, `get(&key) -> Option[V]`, `get_ref`, `get_mut`; `clear()` | As for `set` and `dict`. Removing an entry frees its slot in place. |
+| `keys()`, `values()`, `items()`, `keys_snapshot()`, `values_snapshot()`; set algebra such as `union`, `issubset` and `intersection_update` | As for the builtin collection, which receives the call. A `FixedSet` is also accepted as the other operand. Results such as `s.union(&t)?` are ordinary `set`s. |
+| `value in s`, `key in d`, `d[key]`, `s == t` | As for `set` and `dict`; equality ignores capacities. |
+| Dictionary `into_keys(self) -> Result[list[K], AllocError]`, `into_values(self) -> Result[list[V], AllocError]` | As for `dict`: consumes the dictionary and returns a system-backed list. |
+| `copy(s)?` | A new fixed collection of the same capacity from the system allocator, with copied entries. |
+
+`FixedSet[T]` satisfies [`SetLike[T]`](#growth-protocols) with
+`Error = CapacityError[T]`, and `FixedDict[K, V]` satisfies `DictLike[K, V]`
+with `Error = CapacityError[(K, V)]`.
+
+`for x in &s`, `for k in &d` and `for k, v in d.items()` iterate in insertion
+order, and `print` shows the entries as a `set` or `dict` does; so do
+`for k in r` and `for x in r` through a `&` or `&mut` reference binding `r`.
+Builtin methods that grow without a capacity check, such as
+`get_or_insert_with` and `symmetric_difference_update`, are not provided; use
+`insert`, `get_or_insert` and `update`. As for every dictionary, there is no
+`d[key] = value`.
+
+The table is sized for the capacity once. Removal backward-shifts the probe
+cluster and recycles the entry's row, so repeated insert and remove cycles at
+capacity never allocate and leave no tombstones. A set of a
+[small enum](../facilities/01-builtins/sets.md#small-enum-bitsets) uses the
+builtin bitset, but its capacity is still the constructed one.
+
+```plenty
+from std.alloc import FixedDict, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut sessions = FixedDict[str, i64].with_capacity(2)?
+    sessions.insert("ada", 1).unwrap()
+    sessions.insert("bob", 2).unwrap()
+    # Replacing an existing key needs no room.
+    sessions.insert("ada", 3).unwrap()
+    match sessions.insert("cy", 4):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full((name, id))):
+            print(f"busy: {name} {id}"?)?
+    sessions.pop(&"bob")
+    sessions.insert("cy", 4).unwrap()
+    print(sessions, sessions.is_full())?
+    Ok(())
+```
+```output
+busy: cy 4
+{"ada": 3, "cy": 4} True
+```
+
+### Fixed-capacity byte buffers
+
+`FixedBytes` is a [`Bytes`](bytes.md) buffer with the same contract. It is
+accepted wherever a `&[u8]` view is. These `Bytes` methods cannot grow and
+work as for `Bytes`: `get`, `set`, `pop`, `truncate`, `clear`, `fill`,
+`overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`,
+`find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`,
+`to_list`, `to_text`, `to_text_range`, `to_text_lossy`,
+`to_text_lossy_range`, `write_float`, `write_float_spec`, `read_file` and
+`read_stdin`. The last four write only within `len()`, so `resize` the buffer
+first. `push`, `extend`, `resize` and `reserve` are replaced by the checked
+methods below. `Bytes.copy()` is not provided; use `copy(b)?` for a
+`FixedBytes` or `b.slice(0, len(b))?` for a `Bytes`.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `FixedBytes.with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]`, `Allocator.fixed_bytes(self, capacity: i64)` | An empty buffer holding at most `capacity` bytes, from the system allocator or this allocator. |
+| `push(self: &mut, value: u8) -> Result[(), CapacityError[u8]]` | Appends one byte, or returns it when full. |
+| `extend(self: &mut, source: &[u8]) -> Result[(), CapacityError[()]]` | All or nothing. `source` is borrowed, so the error carries nothing. |
+| `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()] \| AllocError]` | Shrinking always succeeds; a `count` beyond the capacity is `Full(())`, a negative one `CapacityOverflow`. |
+| `reserve`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(b)?`, `==` | As for `FixedList`. |
+
+`print(b)` shows `b"..."`, and `b[i]` reads a byte.
+
+`FixedBytes` and `StaticBytes` satisfy no [growth protocol](#growth-protocols):
+`Bytes` names its growth `push`, not `append`. Code that only reads or
+rewrites bytes takes a `&[u8]` or `&mut [u8]` view.
+
+### Static lists
+
+`StaticList[T, const N: i64]` is a list of at most `N` elements whose storage
+is part of the value, like an [`array[T, N]`](../language/03-types/arrays.md).
+Use it for a small limit known when the program is written, such as the
+pending tokens of a parser. Construction cannot fail and never allocates, so a
+program can hold one in a local, a field or a collection element without any
+allocator.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `StaticList[T, N]()` | An empty list. `N` must be a nonnegative constant; a negative `N`, or storage over the 65,536-byte inline limit, is a compile error that points to `FixedList`. |
+| `append`, `insert`, `extend`, `pop`, `get`, `get_ref`, `get_mut`, `count`, `find`, `rfind`, `sort`, `clear`, `swap`, `reverse`, `in`, `==` | As for [`FixedList`](#fixed-capacity-lists), with the same signatures and `CapacityError[T]`, `IndexError[T]` and `CapacityError[list[T]]` errors. None allocates. `==` and `!=` need both sides to have the same type, capacity included, as for arrays: comparing `StaticList[i64, 3]` with `StaticList[i64, 4]` or a `FixedList` is a compile error. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]` | `Ok` when `additional` more elements fit, otherwise `Full(())`. Capacity operations on a static collection never report `AllocError`, so a negative `additional`, which `FixedList.reserve` reports as `CapacityOverflow`, is `Full(())` too. |
+| `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()` | `capacity()` is `N`. A generic function reads `N` as a constant through a value parameter, as in `def room[T, const N: i64](xs: &StaticList[T, N]) -> i64: N`. |
+| `copy(xs)?` | Another `StaticList[T, N]` with copied elements. It allocates only for elements whose copies do; the `Result` reports their failure. A value containing static lists copies structurally. |
+
+Equality differs between the families: a `FixedList` compares equal to
+another `FixedList` with the same elements whatever their capacities, while a
+`StaticList` compares only with a `StaticList` of the same type, `N` included.
+
+Views, indexing, `for`, `rng.shuffle(&mut xs)` and printing work as for a
+`FixedList`. `StaticList[T, N]` satisfies [`ListLike[T]`](#growth-protocols)
+with `Error = CapacityError[T]`. Moving an element out by indexing is
+rejected for a type that moves; borrow it with `&xs[i]`, take it with `pop`,
+or copy it.
+
+Moves copy the storage; borrows copy nothing. Moving, returning or passing a
+`StaticList` by value copies all `N` slots, used or not, as for an array.
+Pass a large one as `&xs` or `&mut xs`, or keep it in a field of a value that
+lives on the heap. Destructors run once for each live element, when it is
+removed, rejected or dropped with the list.
+
+```plenty
+from std.alloc import StaticList, CapacityError
+
+class Parser:
+    pending: StaticList[str, 2]
+
+def push(parser: &mut Parser, token: str) -> Result[(), CapacityError[str]]:
+    parser.pending.append(token)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut parser = Parser(StaticList[str, 2]())
+    for token in ["(", "x", ")"]?:
+        match push(&mut parser, token):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(back)):
+                print("full, got back", back)?
+    print(parser.pending, parser.pending.capacity())?
+    Ok(())
+```
+```output
+full, got back )
+["(", "x"] 2
+```
+
+### Static sets, dictionaries and byte buffers
+
+`StaticSet[T, const N: i64]`, `StaticDict[K, V, const N: i64]` and
+`StaticBytes[const N: i64]` are to [`FixedSet`, `FixedDict`](#fixed-capacity-sets-and-dictionaries)
+and [`FixedBytes`](#fixed-capacity-byte-buffers) what `StaticList` is to
+`FixedList`: the capacity is a type argument, the storage is part of the
+value, and nothing they do allocates. A set or dictionary also holds its hash
+index inline. Keys hash and compare as in the builtin `set` and `dict`.
+
+| Signature | Ownership, allocation and errors |
+| --- | --- |
+| `StaticSet[T, N]()`, `StaticDict[K, V, N]()`, `StaticBytes[N]()` | Empty. `N` must be a nonnegative constant. The 65,536-byte inline limit applies to the whole value, index included: a `StaticSet[i64, 4094]` fits and a `StaticSet[i64, 4095]` is a compile error that points to `FixedSet`. Over-large `StaticDict` and `StaticBytes` errors point to `FixedDict` and `FixedBytes`. |
+| Set `add`, `insert`, `update(set[T])`, `discard`, `pop`, `clear` | As for `FixedSet`, with the same `CapacityError` values. `pop()` removes the last row. |
+| Dictionary `insert`, `get_or_insert`, `get`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
+| `StaticBytes` `push`, `extend` | As for `FixedBytes`. |
+| `StaticBytes` `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()]]` | As for `FixedBytes`, except that a negative `count`, like one beyond `N`, is `Full(())`: capacity operations on a static collection never report `AllocError`. Shrinking only lowers the length. |
+| `StaticBytes` `get`, `set`, `pop`, `truncate`, `clear`, `fill`, `overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`, `find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`, `to_list`, `to_text`, `to_text_range`, `to_text_lossy`, `to_text_lossy_range` | As for `FixedBytes`. A `StaticBytes` is accepted wherever a `&[u8]` view is, and `b[i]` reads a byte. |
+| `reserve(self: &mut, additional: i64) -> Result[(), CapacityError[()]]`, `capacity()`, `remaining()`, `is_full()`, `len()`, `is_empty()`, `copy(x)?` | As for `StaticList`: `capacity()` is `N`, and a negative `additional` is `Full(())`. |
+| `x in s`, `k in d`, `d[k]`, `==` | `d[k]` traps when the key is missing; use `get` to test. `==` ignores order but needs the same type, capacity included; it finds each entry through the other's index, so it takes linear time. As for every dictionary, there is no `d[k] = v` or `&mut d[k]`; use `get_mut`. |
+
+`for x in &s`, `for k in &d`, `for v in d.values()`, `for k in d.keys()` and
+`for k, v in d.items()` iterate in insertion order until an entry is removed:
+removal moves the last row into the vacated one. As for `dict`,
+`(&mut d).values()` and `(&mut d).items()` lend the values exclusively.
+A loop evaluates its dictionary once, whatever expression names it: an
+element such as `rows[next()]`, a reference a call returns, or a temporary,
+which is dropped when the loop ends. `(&mut d).items()` and
+`(&mut d).values()` take any place, as for `dict`: a binding, a field, or an
+element at a constant or computed index such as `(&mut rows[i]).items()`.
+Unlike `dict`, keys and values are separate stores, so a `d.keys()` view may
+stay live while `(&mut d).values()` changes the values. A
+`keys()` or `values()` result is a slice view of the rows, so it prints as a
+list. `print` shows a set or
+dictionary as the builtin does and a byte buffer as `b"..."`. Destructors run
+once for each live entry, when it is replaced, removed, rejected or dropped
+with the collection.
+
+Each table has at most `N` rows and a power-of-two index of at least `2N`
+entries, so probes stay short. Removal backward-shifts the probe run and
+leaves no tombstones, so repeated insertion and removal at capacity never
+degrades. Moving one by value copies all of its storage, as for `StaticList`.
+
+`StaticSet[T, N]` satisfies [`SetLike[T]`](#growth-protocols) with
+`Error = CapacityError[T]`, and `StaticDict[K, V, N]` satisfies
+`DictLike[K, V]` with `Error = CapacityError[(K, V)]`.
+
+```plenty
+from std.alloc import StaticDict, StaticSet, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut seen = StaticSet[str, 4]()
+    mut counts = StaticDict[str, i64, 2]()
+    for word in ["to", "be", "or", "to"]?:
+        seen.add(word).unwrap()
+        match counts.get_or_insert(word, 0):
+            case Ok(n):
+                unchecked:
+                    *n += 1
+            case Err(CapacityError.Full((w, _))):
+                print("no room for", w)?
+    print(seen, counts, counts["to"])?
+    Ok(())
+```
+```output
+no room for or
+{"to", "be", "or"} {"to": 2, "be": 1} 2
+```
+
+### Growth protocols
+
+A function that adds to a caller's collection is generic over one of three
+protocols. Each has an associated `Error`, determined by the collection's own
+growth method, so a caller passing a builtin collection never sees a capacity
+error. A function that only reads or rewrites elements takes a
+[slice view](../language/04-expressions/slices.md#slice-views) instead.
+
+```plenty fragment
+pub protocol ListLike[T]:
+    type Error
+    def append(self: &mut ListLike[T], value: T) -> Result[(), Error]
+    def len(self) -> i64
+    def capacity(self) -> i64
+
+pub protocol SetLike[T]:
+    type Error
+    def add(self: &mut SetLike[T], value: T) -> Result[(), Error]
+    def insert(self: &mut SetLike[T], value: T) -> Result[bool, Error]
+    def len(self) -> i64
+
+pub protocol DictLike[K, V]:
+    type Error
+    def insert(self: &mut DictLike[K, V], key: K, value: V) -> Result[(), Error]
+    def pop(self: &mut DictLike[K, V], key: &K) -> Option[V]
+    def len(self) -> i64
+```
+
+| Protocol | Satisfied by, with `Error` |
+| --- | --- |
+| `ListLike[T]` | `list[T]` (`AllocError`); `FixedList[T]` and `StaticList[T, N]` (`CapacityError[T]`) |
+| `SetLike[T]` | `set[T]` (`AllocError`); `FixedSet[T]` and `StaticSet[T, N]` (`CapacityError[T]`) |
+| `DictLike[K, V]` | `dict[K, V]` (`AllocError`); `FixedDict[K, V]` and `StaticDict[K, V, N]` (`CapacityError[(K, V)]`) |
+
+A class satisfies a protocol when it has each method with the same receiver,
+parameters and result; its `Error` is whatever its `append`, `add`, `insert`
+returns. `capacity()` is the room before reallocation for a `list` but the
+hard limit for the fixed and static lists, so `capacity() - len()` cannot
+predict in generic code whether the next `append` fails. `DictLike` requires `pop` rather than
+`get`: `get` copies the value out and is rejected for a value type that moves,
+while taking the value with `pop` and inserting a replacement works for any
+`V`. Bound checks instantiate every required method, so a `get` requirement
+would exclude such dictionaries even from functions that never read.
+
+Bounds are resolved at compile time: each collection type gets its own copy of
+the generic function, and a call through the bound compiles to the same
+operation as a direct call, with no dispatch. These are static bounds only;
+protocols with associated types cannot be [boxed](../language/07-generics/boxed-protocols.md).
+
+The protocols carry only growth and size. `reserve` is left out because its
+failure differs by family (`AllocError` for builtins, `CapacityError[()] |
+AllocError` for the fixed collections, `CapacityError[()]` for the static
+ones), and one associated `Error` would have to merge them. A generic function
+that needs all-or-nothing growth appends and handles the error at the first
+failure; the elements appended before it stay.
+
+A protocol cannot require a method that returns a reference, so there is no
+in-place update such as `get_or_insert` or `get_mut` through `DictLike`.
+Update a value by taking it with `pop` and inserting the new one; the update
+moves the key to the end of the iteration order.
+
+Combine the collection's error with a function's own failures through a
+generic error enum with a variant holding `L.Error`, as the
+[allocation-failure convention](conventions.md#allocation-failure) prefers.
+An anonymous sum with `L.Error` is not accepted.
+
+```plenty
+from std.alloc import CapacityError, FixedList, ListLike
+
+enum ImportError[E]:
+    Blank
+    Store(E)
+
+def import_names[L: ListLike[str]](out: &mut L, lines: list[str]) -> Result[i64, ImportError[L.Error]]:
+    for line in lines:
+        if len(line) == 0:
+            return Err(ImportError[L.Error].Blank)
+        match out.append(line):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(ImportError[L.Error].Store(error))
+    Ok(out.len())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut names: list[str] = []?
+    result: Result[i64, ImportError[AllocError]] = import_names(&mut names, ["ada", "bob", "cy"]?)
+    match result:
+        case Ok(count):
+            print(count)?
+        case Err(ImportError.Blank):
+            print("blank line")?
+        case Err(ImportError.Store(error)):
+            return Err(error)
+    mut two = FixedList[str].with_capacity(2)?
+    match import_names(&mut two, ["ada", "bob", "cy"]?):
+        case Ok(count):
+            print(count)?
+        case Err(ImportError.Blank):
+            print("blank line")?
+        case Err(ImportError.Store(CapacityError.Full(name))):
+            print("no room for", name)?
+    print(names, two)?
+    Ok(())
+```
+```output
+3
+no room for cy
+["ada", "bob", "cy"] ["ada", "bob"]
+```
+
+The annotation on `result` states the error for a `list[str]`:
+`ImportError[AllocError]`, with no capacity variant.
 
 ### Consume dictionary values
 
@@ -609,6 +1015,117 @@ cyclic dependencies between providers have no deadlock-freedom guarantee.
 See the [custom-provider lesson](../../tutorial/04-collections/allocation.md#register-a-custom-provider)
 for a minimal forwarding policy.
 
+### Budgets and pools
+
+Two providers written in Plenty cover the common policies. Each registers a
+[custom provider](#custom-providers) through `parent` and returns its handle.
+
+| Signature | Behavior |
+| --- | --- |
+| `budget(parent: &Allocator, max_bytes: NonNegative[i64]) -> Result[Allocator, AllocError]` | Forwards each request to `parent` and counts the bytes granted. A request that would take the count past `max_bytes` returns `OutOfMemory` without reaching `parent`. Releasing a block subtracts its extent. A limit of `0` refuses every request. |
+| `pool(parent: &Allocator, max_bytes: NonNegative[i64], max_blocks: NonNegative[i64]) -> Result[Allocator, AllocError]` | Reserves a region of `max_bytes` (rounded down to a multiple of 16) and bookkeeping for `max_blocks` blocks from `parent`, then serves every request from them. It returns `OutOfMemory` when no suitable space or block remains, and never asks `parent` again. `max_bytes` above 2<sup>62</sup>, or `max_blocks` too large to count, returns `CapacityOverflow`. |
+
+Construction allocates through `parent` and fails with its `AllocError`:
+a budget makes the two [registration](#custom-providers) allocations; a pool
+also reserves its region and two bookkeeping lists. Neither falls back to the
+system allocator. Each handle retains `parent` until the last owner built
+from it is dropped.
+
+```plenty
+import std.alloc as alloc
+from std.alloc import CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    root = alloc.system()
+    slots = alloc.pool(&root, 16384, 32)?
+    per_request = alloc.budget(&slots, 2048)?
+    mut queue = per_request.fixed_list[str](4)?
+    for name in ["ada", "bo", "cy", "di", "ed"]?:
+        match queue.append(name):
+            case Ok(_):
+                pass
+            case Err(CapacityError.Full(rejected)):
+                print("full:", rejected)?
+    print(queue)?
+    print(per_request.fixed_list[i64](1000).is_err())?
+    Ok(())
+```
+```output
+full: ed
+["ada", "bo", "cy", "di"]
+True
+```
+
+**Budget counting.** A budget counts the full backing requests it grants,
+including each block's private metadata and alignment padding, not payload
+bytes. Every block from `Allocator.block` and every collection's storage
+counts; storage selected elsewhere, such as an element built with an ordinary
+constructor, does not. Growing a list asks for the new storage while the old
+storage is still held, so both count until the copy finishes; a refused growth
+leaves the count and the list unchanged. `share()` hands the same budget to
+several owners. A budget whose parent is another budget enforces both limits:
+the outer one also counts the inner one's registration and the metadata
+added when the inner budget forwards a request. There is no query for the
+bytes remaining, so a caller cannot tell the budget's refusal from its
+parent's.
+
+**Pool layout.** Blocks are carved from the end of the region and rounded up
+to a size class: multiples of 16 bytes up to 256, then four classes per
+doubling (320, 384, 448, 512, 640, ...). Rounding wastes at most 15 bytes
+below 256 and at most a fifth of a larger block. A released block goes to the
+free list of its class and is reused whole; a request takes a block of its own
+class, carves a new one, or takes a free block of a larger class whole, in
+that order. Every step does a bounded amount of work on storage reserved at
+construction.
+
+`ByteBlock` ranges cannot be rejoined, so the pool never splits or merges
+free blocks. A region carved into small blocks cannot later serve a large
+request, even when every block is free: size the region for the mix of
+requests the program makes, or use one pool per size. Each of `max_blocks`
+costs 88 bytes of bookkeeping, besides the region; an alignment gap left
+while carving uses one too. `max_blocks` bounds the blocks ever carved, not
+the blocks live at once, since released blocks are reused rather than
+carved again.
+
+A list or fixed list with capacity takes three blocks from its provider:
+about 96 bytes and about 272 bytes of collection state, then its data. A
+dictionary or fixed dictionary takes about five. Count these blocks when
+choosing `max_blocks`: whatever its region size, a pool with 16 blocks holds
+5 lists or 3 dictionaries.
+Registering the pool takes about 2 KiB of state from `parent`, besides the
+region and bookkeeping.
+
+The region is aligned to 64 bytes. A request for a larger alignment always
+returns `OutOfMemory`, even when a free block happens to lie on a suitable
+address. A free block is reused only if its address meets the request's
+alignment. Only the most recently released block of each class is examined,
+so a request with a strict alignment can pass over an older, suitably
+aligned block of its class and carve a new one instead. A pool receives back
+only blocks it granted, because each block retains the provider that
+allocated it.
+
+**Threads and contexts.** Both handles can move to workers like any
+`Allocator`. Provider callbacks are serialized, so a budget or pool shared by
+several workers is a point of contention; give each worker its own, with a
+shared parent if needed. Registering either inside an actor or arena context
+traps, which compiled Plenty programs cannot reach: retained allocators and
+actors are already rejected in the same program.
+
+**Costs.** Each request through a provider costs more than one through the
+system root. Measured with `perf stat -e instructions:u` on a release build,
+per iteration: building a `FixedList[i64]` of capacity 64, appending one
+value and dropping it takes 1,512 instructions from the system root, 17,911
+from a budget and 24,191 from a pool. Allocating and dropping a 64-byte
+block takes 2,571 from the system root, 8,015 from a budget and 9,760 from a
+pool. About half of the budget and pool cost is moving `ByteBlock` values:
+`ByteBlock` has `__del__`, so each move walks its fields, about 670
+instructions per move, and building one fixed list moves a block 18 times
+through a pool and 15 times through a budget (issue #1083). The
+pool's own code is about half of its cost, mostly in those moves; the
+runtime's provider dispatch is about 1,000 instructions per request. A pool
+trades speed for its guarantees: no system call after startup and a fixed
+memory ceiling.
+
 ### Safe byte blocks
 
 | Signature | Behavior |
@@ -683,9 +1200,28 @@ sorting scratch space and allocations made while producing elements or boxed
 content are not redirected. `out.copy(&value)` selects only the copy itself;
 it does not select storage for an expression that constructs `value`.
 
+Fixed collection copies are limited. `copy(xs)?` keeps the capacity but takes its
+storage from the system allocator, even for a list built with
+`out.fixed_list`. A value holding a `FixedList`, such as a `list[FixedList[T]]`
+or a class with a `FixedList` field, cannot be copied with `copy`: a
+structural copy would size the new storage to the length. Copy its parts
+explicitly. The same applies to `FixedSet`, `FixedDict` and `FixedBytes`.
+Owned iteration, `for x in s`, is not available for a fixed set or dictionary;
+iterate a borrow. A `FixedDict` has no two-argument `get(key, default)`.
+Static collections do not provide set algebra, `keys_snapshot`,
+`values_snapshot`, a `StaticDict.update`, or the `StaticBytes` methods
+`write_float`, `write_float_spec`, `read_file` and `read_stdin`; see the
+[fixed-capacity collections proposal](../../proposals/fixed-capacity.md).
+
+The [growth protocols](#growth-protocols) leave out `reserve`, so a generic
+function cannot ask for room before appending, and there is no protocol for
+byte buffers.
+
 `ByteBlock` is allocator backing, not a replacement for the general-purpose
 [`Bytes`](bytes.md) transport buffer. There is no general typed-storage consumer,
 byte-view API, reset arena or raw callback registration here.
+A [budget](#budgets-and-pools) cannot report its remaining bytes, and a
+[pool](#budgets-and-pools) cannot rejoin released blocks.
 
 Retained allocator use cannot coexist with actor execution, abandonment or heap
 operations anywhere in the same lowered program, including unrelated lowered

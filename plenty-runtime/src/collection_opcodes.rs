@@ -74,6 +74,15 @@ pub const ROW_ABORT: i64 = -3;
 pub const SET_INSERT: i64 = 689;
 /// `set.pop()`: exclusive set -> Option[owned member].
 pub const SET_POP: i64 = 690;
+/// `list.capacity()`: list -> rows storable without reallocating.
+pub const LIST_CAPACITY: i64 = 691;
+/// std's `list.__push_within(value)`: append to a list with a free reserved
+/// row; a full list traps rather than growing.
+pub const LIST_PUSH_WITHIN: i64 = 692;
+/// std's `set.__insert_within(member)` / `dict.__insert_within(key, value)`:
+/// insert into reserved rows and buckets without reservation -> whether the
+/// key was new; a full table traps rather than growing.
+pub const HASH_INSERT_WITHIN: i64 = 693;
 pub const SET_IS_SUBSET: i64 = 62;
 pub const SET_IS_SUPERSET: i64 = 63;
 pub const SET_IS_DISJOINT: i64 = 64;
@@ -93,6 +102,9 @@ pub const TEXT_SLICE: i64 = 591;
 pub const BYTES_SLICE: i64 = 283;
 /// Linear reverse search over two arbitrary byte views.
 pub const BYTES_RFIND: i64 = 284;
+/// std's `FixedBytes.push`: exclusive storage, byte, limit -> whether the
+/// byte fit below the limit. Generated code calls `plenty_bytes_push_within`.
+pub const BYTES_PUSH_WITHIN: i64 = 285;
 pub const CLIST_SLICE: i64 = 532;
 /// Bits of a slice's flags operand: which bounds the source wrote. An omitted
 /// bound's default depends on the step's sign, so no bound value can stand

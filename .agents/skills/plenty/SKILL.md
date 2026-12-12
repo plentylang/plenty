@@ -175,6 +175,13 @@ actual `std.serial.Kind` values. Rendering borrows and preserves the error.
   For a wake-only signal use `channel[()]` and `send(())`, not a placeholder
   `bool`. Generics that take or bind a `T` value, such as
   `std.sync.send_before`, do not yet accept `T = ()`.
+- For a hard limit, `std.alloc` has `FixedList`, `FixedSet`, `FixedDict` and
+  `FixedBytes` (heap storage allocated once) and `StaticList`, `StaticSet`,
+  `StaticDict` and `StaticBytes` (inline storage, never allocated). A full
+  collection returns the value in `CapacityError.Full`. Generic code over
+  growable and bounded collections uses the `ListLike`, `SetLike` and
+  `DictLike` protocols; byte budgets and startup pools supply fixed storage.
+  See [std.alloc](../../../book/src/design/stdlib/alloc.md#choose-storage-for-a-task).
 - Bindings are immutable. Declare `mut x = 0` once to reassign or mutate.
 - Numbers, `bool`, `str`, `bytes`, ranges, and named function values copy. A
   tuple, `Option`, `Result`, or anonymous sum (`A | B`) copies when all of its

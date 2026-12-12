@@ -104,6 +104,14 @@ pub enum Ty {
     List(Arc<Ty>),
     /// Fixed-length, owner-local homogeneous storage (B83).
     Array(Arc<Ty>, usize),
+    /// `__Slots[T, N]`, the std-only store behind the static collections
+    /// (B13): a live count in a 16-byte header, then `N` rows laid out as a
+    /// list's rows, so a view of the live prefix is an ordinary `&[T]`.
+    /// Construction zeroes the store; a removed row keeps only a zero value
+    /// word (its payload bytes are stale), so every walk visits only live
+    /// rows. A place of this type borrows as a view. See
+    /// book/src/design/toolchain/02-architecture/values.md.
+    Slots(Arc<Ty>, usize),
     /// Dense native-width columns for a primitive-field class.
     Clist(Arc<Ty>),
     Set(Arc<Ty>),
@@ -217,8 +225,10 @@ impl Ty {
     /// their value is then the field's address. See
     /// book/src/design/toolchain/02-architecture/values.md.
     pub fn flat_field(&self) -> bool {
-        matches!(&*self.newtype_base(), Self::Class(_) | Self::Array(..))
-            && self.has_inline_storage()
+        matches!(
+            &*self.newtype_base(),
+            Self::Class(_) | Self::Array(..) | Self::Slots(..)
+        ) && self.has_inline_storage()
     }
     /// The bytes a field of this type takes in its owner's record.
     pub fn field_bytes(&self) -> usize {
@@ -237,7 +247,7 @@ impl Ty {
         }
         matches!(
             self,
-            Self::Enum(_) | Self::Class(_) | Self::Array(..) | Self::DictView(..)
+            Self::Enum(_) | Self::Class(_) | Self::Array(..) | Self::Slots(..) | Self::DictView(..)
         )
     }
     /// Quantity keeps its nominal dimension for checking and static formatting,
@@ -371,6 +381,7 @@ impl Ty {
             }
             Self::List(t)
             | Self::Array(t, _)
+            | Self::Slots(t, _)
             | Self::Clist(t)
             | Self::Set(t)
             | Self::Channel(t, _)
@@ -409,7 +420,7 @@ impl Ty {
                 | Self::FsMetadata
                 | Self::ByteStorage
                 | Self::SqliteHandle
-        ) || matches!(self, Self::Enum(_) | Self::Array(..) if self.facts().affine)
+        ) || matches!(self, Self::Enum(_) | Self::Array(..) | Self::Slots(..) if self.facts().affine)
             // An undefined forward reference is conservatively affine. An
             // instance of a generic `@copy` class moves when a field does,
             // and the facts walk is cycle-safe where a field recursion is not.
@@ -418,7 +429,7 @@ impl Ty {
     }
     pub fn restricted_storage(&self) -> bool {
         match self {
-            Self::Array(t, _) => t.restricted_storage(),
+            Self::Array(t, _) | Self::Slots(t, _) => t.restricted_storage(),
             Self::Iter(..)
             | Self::Task(_)
             | Self::Generator(_)
@@ -479,7 +490,7 @@ impl Ty {
     /// The first reason a heap owner cannot embed this type.
     pub fn storage_barrier(&self) -> Option<StorageBarrier> {
         match self {
-            Self::Array(t, _) => t.storage_barrier(),
+            Self::Array(t, _) | Self::Slots(t, _) => t.storage_barrier(),
             Self::Dimension(_) => Some(StorageBarrier::Dimension),
             Self::Iter(..) => Some(StorageBarrier::Iter),
             Self::KeyView(_) => Some(StorageBarrier::KeyView),
@@ -542,6 +553,7 @@ impl Ty {
                 Self::Range(t)
                 | Self::List(t)
                 | Self::Array(t, _)
+                | Self::Slots(t, _)
                 | Self::Clist(t)
                 | Self::Set(t)
                 | Self::Box(t) => {
@@ -752,6 +764,7 @@ impl Ty {
                 Self::Clist(_) if !providers.clists => {}
                 Self::List(t)
                 | Self::Array(t, _)
+                | Self::Slots(t, _)
                 | Self::Set(t)
                 | Self::Box(t)
                 | Self::Shared(t) => work.push((**t).clone()),
@@ -780,7 +793,7 @@ impl Ty {
     /// Values requiring cleanup have one owner per operand/local. This includes
     /// inline generators as well as heap-backed values; scalars copy as bits.
     pub fn managed(&self) -> bool {
-        if let Self::Array(t, n) = self {
+        if let Self::Array(t, n) | Self::Slots(t, n) = self {
             return *n != 0 && t.managed();
         }
         match self {
@@ -909,6 +922,7 @@ impl Ty {
             Ty::Class(t) => t.name.to_string(),
             Ty::List(t) => format!("list[{}]", t.identity_name()),
             Ty::Array(t, n) => format!("array[{}, {n}]", t.identity_name()),
+            Ty::Slots(t, n) => format!("__Slots[{}, {n}]", t.identity_name()),
             Ty::Clist(t) => format!("clist[{}]", t.identity_name()),
             Ty::Set(t) => format!("set[{}]", t.identity_name()),
             Ty::Dict(k, v) => format!("dict[{}, {}]", k.identity_name(), v.identity_name()),
@@ -1046,6 +1060,7 @@ impl fmt::Display for Ty {
             Ty::Iter(t, _) => return write!(f, "Iter[{t}]"),
             Ty::List(t) => return write!(f, "list[{t}]"),
             Ty::Array(t, n) => return write!(f, "array[{t}, {n}]"),
+            Ty::Slots(t, n) => return write!(f, "__Slots[{t}, {n}]"),
             Ty::Set(t) => return write!(f, "set[{t}]"),
             Ty::DictView(t, values) => {
                 return write!(f, "{}View[{t}]", if *values { "Value" } else { "Item" });
@@ -1515,7 +1530,8 @@ pub enum Op {
     /// The slot stands for the caller's data that a parameter carrying a
     /// reference borrows. The caller keeps that data borrowed while a
     /// generator frame lives, so loans rooted there may stay live across
-    /// `yield` (issue #913). Emitted at the function header; no code.
+    /// `yield` (issue #913). Emitted at the function header, or where a
+    /// held receiver that borrows such data is evaluated; no code.
     CallerReferent(u8),
     /// Leave the current function with its declared results on the stack.
     /// Unlike the end of a match arm, this exits the entire call frame.

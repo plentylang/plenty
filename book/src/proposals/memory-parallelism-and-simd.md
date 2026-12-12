@@ -51,7 +51,10 @@ Public selected owners retain allocator provenance for their own backing; see
 Independent copies and ordinary set-algebra results do not inherit an input's
 allocator. The [algebra methods on `Allocator`](../design/stdlib/alloc.md#set-algebra-with-an-output-allocator)
 explicitly select a provider for the result and any new key-copy storage. Scoped/resettable arenas are a separate lifetime question.
-Bounded containers can build on [fixed inline arrays](../design/language/03-types/arrays.md). These remaining contracts keep this proposal partly
+Bounded containers are delivered as the [fixed-capacity collections](fixed-capacity.md):
+[`FixedList`](../design/stdlib/alloc.md#fixed-capacity-lists) and
+[`StaticList`](../design/stdlib/alloc.md#static-lists) with their set,
+dictionary and byte-buffer counterparts. The remaining contracts keep this proposal partly
 implemented. Scope and priorities belong in [B13/B23/B24/B83](../backlog.md).
 
 The allocation, concurrency and SIMD sections preserve the original rationale
@@ -470,7 +473,8 @@ Delivery status is reconciled below it; remaining scope lives in the backlog.
 Steps 1-3 and 6 are complete; their descriptions of the then-current runtime
 are historical. Step 4 remains B13. Step 5 is mixed: inline aggregates, list/byte
 slice views and packed columnar storage have shipped, while fixed inline arrays
-and value parameters remain B83 and bounded containers remain B13. Step 7's
+and value parameters remain B83, and bounded containers are delivered as the
+[fixed-capacity collections](fixed-capacity.md). Step 7's
 initial explicit vectors and bounded automatic integer-column SIMD have shipped;
 B23 tracks extensions, not an unimplemented SIMD foundation.
 

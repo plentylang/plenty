@@ -16,6 +16,9 @@ pub(super) struct ClassDecl {
     pub(super) copy: Option<Token>,
     /// Standard-library opt-in to zero testing and nonzero-preserving arithmetic.
     pub(super) zero_test: Option<Token>,
+    /// Standard-library `@storage`: field 0 holds the elements, and indexing,
+    /// iteration, views and printing reach them directly. See `storage.rs`.
+    pub(super) storage: Option<Token>,
     /// The `@newtype` annotation, if the declaration has one. Forwarded
     /// operators are lowered as if written at this token, in the class's
     /// own module; see `operators::Lower::forward_binary`.
@@ -49,6 +52,7 @@ impl ClassDecl {
             public_members: self.public_members.clone(),
             copy: self.copy.clone(),
             zero_test: self.zero_test.clone(),
+            storage: self.storage.clone(),
             newtype: self.newtype.clone(),
             coerce: self.coerce,
             redacted: self.redacted,
@@ -57,6 +61,16 @@ impl ClassDecl {
             derived_encode: self.derived_encode,
         }
     }
+}
+
+/// A standard-library class method without a `self` receiver, called on the
+/// class as `FixedList[T].with_capacity(n)`. User classes have no static
+/// methods; the parser rejects this form outside std. Serialization's
+/// `__decode__` hook is receiver-less too but keeps its own rules.
+pub(super) fn type_function(f: &Function) -> bool {
+    !serial::decode_hook(f)
+        && !matches!(f.name.as_str(), "__init__" | "__del__")
+        && f.inputs.first().is_none_or(|(name, _)| name != "self")
 }
 
 /// A copy of `method` without its body. Written out field by field because
@@ -137,6 +151,13 @@ impl Parser {
                         .get_or_insert_with(Default::default)
                         .arithmetic = true;
                 }
+                if type_function(&f) && !self.standard {
+                    return Err(f.at.error(if f.inputs.is_empty() {
+                        "methods require a self receiver"
+                    } else {
+                        "method receiver must be self: Class, self: &Class, or self: &mut Class; lifecycle methods require &mut"
+                    }));
+                }
                 if f.type_params
                     .iter()
                     .any(|(n, _)| type_params.iter().any(|(owner, _)| owner == n))
@@ -193,6 +214,7 @@ impl Parser {
             public_members,
             copy: None,
             zero_test: None,
+            storage: None,
             newtype: None,
             coerce: false,
             redacted: false,
@@ -256,6 +278,7 @@ impl ClassDecl {
             destructor,
             copy: self.copy.is_some(),
             forwards_operators: self.newtype.is_some(),
+            storage: self.storage.is_some(),
             redacted: self.redacted,
             no_equality: self.no_equality,
             quantity: None,
@@ -550,7 +573,7 @@ pub(super) fn expand(classes: Vec<ClassDecl>, aliases: &TypeAliases) -> Result<V
         for f in &mut methods {
             operators::validate(f, aliases)?;
             serial::validate_hook(f, &class.name, aliases)?;
-            if serial::decode_hook(f) {
+            if serial::decode_hook(f) || type_function(f) {
                 f.name = method(&class.name, &f.name);
                 continue;
             }
@@ -1488,8 +1511,19 @@ impl Lower<'_> {
                 }),
                 Ty::List(element)
                 | Ty::Array(element, _)
+                | Ty::Slots(element, _)
                 | Ty::Dict(_, element)
                 | Ty::View(element, _) => Some((*element).clone()),
+                // A `@storage` class's elements are its storage's: a
+                // list's or store's element, or a dictionary's value.
+                Ty::Class(class) if class.get().storage => {
+                    match storage::indexed_store(&class.get())? {
+                        Ty::List(element) | Ty::Slots(element, _) | Ty::Dict(_, element) => {
+                            Some((**element).clone())
+                        }
+                        _ => None,
+                    }
+                }
                 Ty::Enum(t) if t.tuple() => {
                     let fields = &t.get().variants[0].fields;
                     let i = slices::tuple_position(index, fields.len()).ok()?;
@@ -1610,6 +1644,26 @@ impl Lower<'_> {
             }
         }
         modules::check_member(self.access, owner, name, &base.at)?;
+        let receiverless = |inputs: Option<&str>| inputs != Some("self");
+        if !name.starts_with("__")
+            && self
+                .generics
+                .templates
+                .get(&callee)
+                .map(|t| receiverless(t.inputs.first().map(|(n, _)| n.as_str())))
+                .or_else(|| {
+                    self.sigs
+                        .get(&callee)
+                        .map(|s| receiverless(s.inputs.first().map(|(n, _)| n.as_str())))
+                })
+                .unwrap_or(false)
+        {
+            let class = owner.split('[').next().unwrap_or(owner);
+            let class = class.rsplit('.').next().unwrap_or(class);
+            return Err(base.at.error(format!(
+                "`{name}` is a type function: call it on the class, as `{class}[T].{name}(...)`"
+            )));
+        }
         if let Some(template) = self.generics.templates.get(&callee) {
             let receiver = match template.inputs[0].1.name.as_deref() {
                 Some(op @ ("&" | "&mut")) => Expr {

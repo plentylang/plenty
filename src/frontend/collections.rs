@@ -4,6 +4,13 @@ use crate::collection::Query;
 use crate::collection_opcodes as opcode;
 use crate::interval::Interval;
 
+/// std's list append into a reserved row, for `FixedList`; see
+/// [`CollectionOp::ListPushWithin`].
+pub(super) const PUSH_WITHIN: &str = "__push_within";
+/// std's set or dictionary insert into reserved rows, for `FixedSet` and
+/// `FixedDict`; see [`CollectionOp::HashInsertWithin`].
+pub(super) const INSERT_WITHIN: &str = "__insert_within";
+
 const KEY_VIEW_COLLECTION: &str = "collection constructors do not accept borrowed KeyView values; use view.to_set() for duplicable keys, dictionary.keys_snapshot(), or consume the dictionary with into_keys()";
 
 /// Per-loop row metadata (length, row-0 address) for scalar lists already in
@@ -383,9 +390,11 @@ impl Scan {
                     | C::ListScalarSetView(_)
                     | C::ListScalarSwapRef(_)
                     | C::ListLenRef(_)
+                    | C::HashLenRef(_)
                     | C::ListRowsRef(_)
                     | C::ListRowBytesRef(_)
                     | C::Len(_)
+                    | C::ListCapacity(_)
                     // A `bytes` literal is immortal data, not a list.
                     | C::Get(Ty::ByteStr)
                     | C::IterGet(Ty::ByteStr)
@@ -2559,6 +2568,9 @@ impl Lower<'_> {
         if let Some(plan) = self.window_iteration(names, iterable, ops)? {
             return Ok(plan);
         }
+        if let Some(source) = self.static_items(iterable, ops)? {
+            return self.iteration(names, &source, hint, ops);
+        }
         if self.is_clist_column(iterable) {
             return self.clist_iteration(names, iterable, ops);
         }
@@ -2589,6 +2601,9 @@ impl Lower<'_> {
         reverse: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Iteration> {
+        if let Some(projected) = self.keyed_iterable(iterable) {
+            return self.iteration_source(names, &projected, hint, reverse, ops);
+        }
         if let Expression::GenericCall(function, types, args) = &ungroup(iterable).kind
             && function == super::pipelines::parallel::ROWS
             && let [
@@ -2710,10 +2725,9 @@ impl Lower<'_> {
         let counted = range_args
             .zip(range_element.clone())
             .filter(|(_, element)| std::ptr::eq(range_expr, iterable) && element.is_int());
-        let (ty, mut loans) = if let Some((buffer, exclusive)) = self.borrowed_byte_buffer(iterable)
-        {
-            // Issue #594: a borrowed Bytes buffer loops over a view of all of
-            // it, as `for b in &buffer[:]` does, so each `&u8` or `&mut u8`
+        let (ty, mut loans) = if let Some((buffer, exclusive)) = self.borrowed_storage(iterable) {
+            // Issue #594: a borrowed `@storage` value loops over a view of all
+            // of it, as `for b in &buffer[:]` does, so each `&u8` or `&mut u8`
             // points into the buffer rather than at an iteration-local copy.
             let whole = SliceBounds {
                 start: None,
@@ -4135,6 +4149,14 @@ impl Lower<'_> {
                 "clist rows are not contiguous objects; use items[i].field or items.copy_row(i)",
             ));
         }
+        if let Some((held, loan)) = self.held_index(e, ops)? {
+            let value = self.index(&held, ops)?;
+            Self::end_reads(vec![loan], ops);
+            return Ok(value);
+        }
+        if let Some(element) = self.storage_element(e) {
+            return self.index(&element, ops);
+        }
         let Expression::Index(base, index) = &e.kind else {
             unreachable!()
         };
@@ -4149,6 +4171,20 @@ impl Lower<'_> {
                 ));
             }
             return self.index(&element, ops);
+        }
+        if let Some(store) = self.place_type(base).map(Ty::referent_or_self)
+            && let Ty::Slots(element, _) = &store
+        {
+            if element.affine() {
+                return Err(e.at.error(
+                    "cannot move an element out of a static collection; borrow it with `&xs[i]`, or copy it with `copy(xs[i])?`",
+                ));
+            }
+            let (view, loan) = self.slots_view(base, &store, false, &mut None, ops)?;
+            let (value, reads) = self.view_get(&view, index, &e.at, ops)?;
+            Self::end_reads(reads, ops);
+            Self::end_reads(vec![loan], ops);
+            return Ok(value);
         }
         if matches!(
             self.place_type(base)
@@ -4287,6 +4323,9 @@ impl Lower<'_> {
     ) -> Result<()> {
         if self.dict_index_target(target) {
             return Err(target.at.error(references::DICT_INDEX_ASSIGNMENT));
+        }
+        if let Some(element) = self.storage_element(target) {
+            return self.set_index(&element, value, ops);
         }
         if let Expression::Index(base, index) = &ungroup(target).kind
             && let Some(class) = self.byte_place(base)
@@ -4538,6 +4577,12 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        if let Some((base, args)) = self.forwarded_method(base, name, args) {
+            return self.method(&base, name, &args, ops);
+        }
+        if let Some(view) = self.static_view_method(base, name, args)? {
+            return self.expr(&view, ops);
+        }
         if let Some(result) = self.method_before_receiver(base, name, args, ops)? {
             return Ok(result);
         }
@@ -4829,6 +4874,20 @@ impl Lower<'_> {
                 return Ok(Some(Some(output)));
             }
             if let Ty::Class(class) = &ty {
+                let symbol = crate::record::method(&class.name, name);
+                if name != "new" {
+                    self.sync_data()?;
+                }
+                if name != "new"
+                    && !name.starts_with("__")
+                    && self
+                        .sigs
+                        .get(&symbol)
+                        .is_some_and(|s| s.inputs.first().is_none_or(|(n, _)| n != "self"))
+                {
+                    modules::check_member(self.access, &class.name, name, &base.at)?;
+                    return self.call_named(&symbol, args, &base.at, ops).map(Some);
+                }
                 if name != "new" {
                     return Err(base
                         .at
@@ -4975,10 +5034,16 @@ impl Lower<'_> {
         if self.place_type(base) == Some(Ty::File) {
             return self.file_method(base, name, args, ops).map(Some);
         }
+        if let Some(Ty::Slots(element, _)) = self.place_type(base).map(classes::unbox) {
+            return self.slots_method(base, &element, name, args, ops).map(Some);
+        }
         if matches!(name, "__init__" | "__del__" | "__new__") {
             return Err(base.at.error("lifecycle methods cannot be called directly"));
         }
-        if matches!(name, "reserve" | "append" | "add" | "insert") {
+        if matches!(
+            name,
+            "reserve" | "append" | "add" | "insert" | PUSH_WITHIN | INSERT_WITHIN
+        ) {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
                 if matches!(observed.0, Ty::Ref(_, true)) {
@@ -5278,6 +5343,24 @@ impl Lower<'_> {
                 return Err(base.at.error("len takes no arguments"));
             }
             ops.push(Op::Collection(CollectionOp::Len(Ty::ByteStr)));
+            Self::end_reads(loans, ops);
+            return Ok(Some(Ty::I64));
+        }
+        // The method forms of `len(items)` and the list's capacity, so builtin
+        // collections satisfy protocols requiring them; see
+        // protocols::builtin_methods.
+        if matches!(name, "len" | "capacity")
+            && (matches!(ty, Ty::List(_))
+                || name == "len" && matches!(ty, Ty::Dict(..) | Ty::Set(_)))
+        {
+            if !args.is_empty() {
+                return Err(base.at.error(format!("{name} takes no arguments")));
+            }
+            ops.push(Op::Collection(if name == "len" {
+                CollectionOp::Len(ty)
+            } else {
+                CollectionOp::ListCapacity(ty)
+            }));
             Self::end_reads(loans, ops);
             return Ok(Some(Ty::I64));
         }
@@ -6157,6 +6240,62 @@ impl Lower<'_> {
         Ok(Some(result))
     }
 
+    /// A primitive of a `__Slots` store, which only the standard library
+    /// names: `__push(value)` fills the next row and `__pop()` moves the last
+    /// one out. Both trap rather than overrun; `StaticList` checks first.
+    /// Everything else reads the store through a slice view.
+    fn slots_method(
+        &mut self,
+        base: &Expr,
+        element: &Ty,
+        name: &str,
+        args: &[Expr],
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        let standard = base
+            .at
+            .source()
+            .as_ref()
+            .is_some_and(|source| self.generics.source_facts(source).1);
+        let ty = self.place_type(base).map(classes::unbox).unwrap();
+        match (name, args) {
+            ("__push", [value]) if standard => {
+                // The value is evaluated before the store's exclusive loan,
+                // as an append's is.
+                let actual = self.owned_argument(value, Some(element.clone()), ops)?;
+                self.same(actual, Some(element.clone()), &value.at)?;
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsGrow(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(Ty::Unit))
+            }
+            // Rows that own nothing need no per-row work, so the live count
+            // alone shrinks; `StaticBytes` truncates this way.
+            ("__truncate", [count])
+                if standard && (element.is_numeric() || *element == Ty::Bool) =>
+            {
+                let actual = self.owned_argument(count, Some(Ty::I64), ops)?;
+                self.same(actual, Some(Ty::I64), &count.at)?;
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsTruncate(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(Ty::Unit))
+            }
+            ("__pop", []) if standard => {
+                let (reference, loan) = self.borrow(base, true, ops)?;
+                self.unbox_reference(reference, ops);
+                ops.push(Op::Collection(CollectionOp::SlotsShrink(ty)));
+                ops.push(Op::UseLoan(loan));
+                Ok(Some(element.clone()))
+            }
+            _ => Err(base.at.error(format!(
+                "{ty} has no method `{name}`; it is the standard library's private storage for static collections"
+            ))),
+        }
+    }
+
     fn fallible_mutation(
         &mut self,
         base: &Expr,
@@ -6168,12 +6307,26 @@ impl Lower<'_> {
             base.at
                 .error("mutation requires a named binding or class field")
         })?;
+        if matches!(name, PUSH_WITHIN | INSERT_WITHIN)
+            && !base
+                .at
+                .source()
+                .as_ref()
+                .is_some_and(|source| self.generics.source_facts(source).1)
+        {
+            return Err(base
+                .at
+                .error(format!("`{name}` is reserved for the standard library")));
+        }
         let inputs = match (&ty, name) {
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _), "reserve") => vec![Ty::I64],
-            (Ty::List(t), "append") | (Ty::Set(t), "add" | "insert") => vec![(**t).clone()],
+            (Ty::List(t), "append" | PUSH_WITHIN)
+            | (Ty::Set(t), "add" | "insert" | INSERT_WITHIN) => {
+                vec![(**t).clone()]
+            }
             (Ty::List(_), "extend") => vec![ty.clone()],
             (Ty::Dict(..) | Ty::Set(_), "update") => vec![ty.clone()],
-            (Ty::Dict(k, v), "insert") => vec![(**k).clone(), (**v).clone()],
+            (Ty::Dict(k, v), "insert" | INSERT_WITHIN) => vec![(**k).clone(), (**v).clone()],
             _ => {
                 return Err(self.value_demand_error(
                     &base.at,
@@ -6215,6 +6368,10 @@ impl Lower<'_> {
             }
         } else if name == "insert" && matches!(ty, Ty::Set(_)) {
             CollectionOp::SetTryInsert(ty)
+        } else if name == PUSH_WITHIN {
+            CollectionOp::ListPushWithin(ty)
+        } else if name == INSERT_WITHIN {
+            CollectionOp::HashInsertWithin(ty)
         } else {
             CollectionOp::TryInsert(ty)
         };
@@ -6612,6 +6769,12 @@ impl Lower<'_> {
             Self::end_reads(vec![loan], ops);
             return Ok(Length::Collection);
         }
+        if let Some(ty @ (Ty::Dict(..) | Ty::Set(_))) = self.place_type(arg) {
+            let (_, loan) = self.borrow(arg, false, ops)?;
+            ops.push(Op::Collection(CollectionOp::HashLenRef(ty)));
+            Self::end_reads(vec![loan], ops);
+            return Ok(Length::Collection);
+        }
         if self.dictionary_projection_type(arg).is_some() || self.is_dictionary_projection(arg) {
             let (ty, loans) = self.observe(arg, ops)?;
             let Ty::DictView(owner, _) = ty else {
@@ -6763,6 +6926,15 @@ impl Lower<'_> {
             ops.push(Op::Collection(CollectionOp::Clist(
                 crate::clist::ClistOp::New(ty.clone()),
             )));
+            return Ok(ty);
+        }
+        if matches!(ty, Ty::Slots(..)) {
+            if !args.is_empty() {
+                return Err(at.error("a slot store's construction takes no arguments"));
+            }
+            // Zeroed storage is an empty store: a zero live count, and all-zero
+            // rows that walks never visit.
+            ops.push(Op::Collection(CollectionOp::ArrayNew(ty.clone())));
             return Ok(ty);
         }
         if matches!(ty, Ty::Array(..)) {

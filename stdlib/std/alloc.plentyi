@@ -2,7 +2,7 @@
 # runtime ABI; construction wrappers and policy-independent adapters use Plenty.
 # Explicit allocator passing is modelled on Zig (https://ziglang.org/).
 # No Zig code is included.
-from std.bytes import Bytes, BytesError
+from std.bytes import Bytes, BytesError, with_capacity as bytes_with_capacity, from_bytes as bytes_from_view, to_text as text_from_view
 from std.fmt import FormatError
 
 @thread_shareable
@@ -69,6 +69,612 @@ pub class ByteBlock:
 
 pub enum BoxError[T]:
     Allocation(T, AllocError)
+
+# Rejection by a fixed-capacity container. `Full` gives back the value that did
+# not fit, so an affine value is never dropped by a failed insertion.
+pub enum CapacityError[T]:
+    Full(T)
+
+# An index outside the positions an operation accepts. `OutOfRange` gives
+# back the value that was not placed. `FixedList.insert` and
+# `StaticList.insert` return it; builtin `list.insert` still traps
+# (issue #1084).
+pub enum IndexError[T]:
+    OutOfRange(T)
+
+# Growth protocols. A function bounded by one grows an ordinary, fixed or
+# static collection, or a user class with the same methods. `Error` is the
+# collection's own failure (`AllocError` for builtins, `CapacityError` for the
+# fixed and static ones), so a caller passing a builtin sees no capacity error.
+# `reserve` is left out: its errors differ by family, and views already cover
+# reading and rewriting. `DictLike` requires `pop`, not `get`: conformance
+# instantiates each method, and `get` is rejected for affine values.
+pub protocol ListLike[T]:
+    type Error
+
+    def append(self: &mut ListLike[T], value: T) -> Result[(), Error]:
+        pass
+    def len(self) -> i64:
+        pass
+    def capacity(self) -> i64:
+        pass
+
+pub protocol SetLike[T]:
+    type Error
+
+    def add(self: &mut SetLike[T], value: T) -> Result[(), Error]:
+        pass
+    def insert(self: &mut SetLike[T], value: T) -> Result[bool, Error]:
+        pass
+    def len(self) -> i64:
+        pass
+
+pub protocol DictLike[K, V]:
+    type Error
+
+    def insert(self: &mut DictLike[K, V], key: K, value: V) -> Result[(), Error]:
+        pass
+    def pop(self: &mut DictLike[K, V], key: &K) -> Option[V]:
+        pass
+    def len(self) -> i64:
+        pass
+
+# A list whose capacity is chosen once. Insertion beyond it is an `Err` that
+# returns the value, never a reallocation. `_capacity` is kept separately
+# because list storage rounds reservations up.
+@storage
+pub class FixedList[T]:
+    _items: list[T]
+    _capacity: i64
+
+    pub def with_capacity(capacity: i64) -> Result[FixedList[T], AllocError]:
+        Ok(FixedList[T](list[T].with_capacity(capacity)?, capacity))
+
+    pub def len(self) -> i64:
+        len(self._items)
+
+    pub def is_empty(self) -> bool:
+        len(self._items) == 0
+
+    pub def capacity(self) -> i64:
+        self._capacity
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds the capacity, so this cannot overflow.
+        unchecked:
+            self._capacity - len(self._items)
+
+    pub def is_full(self) -> bool:
+        len(self._items) >= self._capacity
+
+    pub def append(self: &mut FixedList[T], value: T) -> Result[(), CapacityError[T]]:
+        if len(self._items) >= self._capacity:
+            return Err(CapacityError[T].Full(value))
+        self._items.__push_within(value)
+        Ok(())
+
+    pub def insert(self: &mut FixedList[T], index: i64, value: T) -> Result[(), CapacityError[T] | IndexError[T]]:
+        length = len(self._items)
+        # Negating a nonnegative length cannot overflow.
+        unchecked:
+            if index < -length or index > length:
+                return Err(IndexError[T].OutOfRange(value))
+        if length >= self._capacity:
+            return Err(CapacityError[T].Full(value))
+        _within(self._items.insert(index, value))
+        Ok(())
+
+    pub def extend(self: &mut FixedList[T], other: list[T]) -> Result[(), CapacityError[list[T]]]:
+        if len(other) > self.remaining():
+            return Err(CapacityError[list[T]].Full(other))
+        _within(self._items.extend(other))
+        Ok(())
+
+    # A negative count is `CapacityOverflow`, as for `list.reserve`; running
+    # out of room is `Full`.
+    pub def reserve(self: &mut FixedList[T], additional: i64) -> Result[(), CapacityError[()] | AllocError]:
+        if additional < 0:
+            return Err(AllocError.CapacityOverflow)
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def pop(self: &mut FixedList[T], index: i64 = -1) -> Option[T]:
+        self._items.pop(index)
+
+    pub def get(self, index: i64) -> Option[T]:
+        self._items.get(index)
+
+    pub def get_ref(self, index: i64) -> Option[&T]:
+        self._items.get_ref(index)
+
+    pub def get_mut(self: &mut FixedList[T], index: i64) -> Option[&mut T]:
+        self._items.get_mut(index)
+
+    pub def count(self, value: T) -> i64:
+        self._items.count(value)
+
+    pub def find(self, value: T) -> Option[i64]:
+        self._items.find(value)
+
+    pub def rfind(self, value: T) -> Option[i64]:
+        self._items.rfind(value)
+
+    pub def sort(self: &mut FixedList[T], descending: bool = False) -> ():
+        self._items.sort(descending)
+
+    pub def clear(self: &mut FixedList[T]) -> ():
+        self._items.clear()
+
+    pub def swap(self: &mut FixedList[T], i: i64, j: i64) -> ():
+        self._items.swap(i, j)
+
+    pub def reverse(self: &mut FixedList[T]) -> ():
+        self._items.reverse()
+
+    # `copy(xs)` calls this: a structural copy would size the new storage to
+    # the length, so a later `append` within capacity would allocate.
+    def _copy(self) -> Result[FixedList[T], AllocError]:
+        mut out = FixedList[T].with_capacity(self._capacity)?
+        for x in &self._items:
+            out._items.__push_within(copy(*x)?)
+        Ok(out)
+
+# A list whose capacity `N` is part of its type. Its rows live inside the value,
+# in a std-private `__Slots` store that owns the live count, so construction
+# never allocates and moving the list copies its storage. The store has only
+# push and pop; every other operation goes through a view of its live rows.
+@storage
+pub class StaticList[T, const N: i64]:
+    _items: __Slots[T, N]
+
+    pub def __init__(self) -> ():
+        self._items = __Slots[T, N]()
+
+    pub def len(self) -> i64:
+        len(&self._items[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._items[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._items[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._items[:]) >= N
+
+    pub def append(self: &mut StaticList[T, N], value: T) -> Result[(), CapacityError[T]]:
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._items.__push(value)
+        Ok(())
+
+    # Appends, then rotates the new last row into place, so no row is ever
+    # vacant. The index is checked before capacity, as for `FixedList`.
+    pub def insert(self: &mut StaticList[T, N], index: i64, value: T) -> Result[(), CapacityError[T] | IndexError[T]]:
+        length = len(&self._items[:])
+        mut at = index
+        # A negative index plus a nonnegative length cannot overflow, and the
+        # loop stays within `0..=length`.
+        unchecked:
+            if at < 0:
+                at += length
+            if at < 0 or at > length:
+                return Err(IndexError[T].OutOfRange(value))
+            if length >= N:
+                return Err(CapacityError[T].Full(value))
+            self._items.__push(value)
+            mut i = length
+            while i > at:
+                (&mut self._items[:]).swap(i - 1, i)
+                i -= 1
+        Ok(())
+
+    pub def extend(self: &mut StaticList[T, N], other: list[T]) -> Result[(), CapacityError[list[T]]]:
+        if len(other) > self.remaining():
+            return Err(CapacityError[list[T]].Full(other))
+        mut rest = other
+        # Reversing first lets `pop` take the elements in their original order.
+        rest.reverse()
+        while True:
+            match rest.pop():
+                case Some(value):
+                    self._items.__push(value)
+                case Nothing:
+                    break
+        Ok(())
+
+    # Capacity operations on static types never report `AllocError`, so a
+    # negative count, which `FixedList.reserve` reports as
+    # `CapacityOverflow`, is `Full(())` here.
+    pub def reserve(self: &mut StaticList[T, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional < 0 or additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    # Rotates the selected row to the end, then pops it.
+    pub def pop(self: &mut StaticList[T, N], index: i64 = -1) -> Option[T]:
+        length = len(&self._items[:])
+        mut at = index
+        # As in `insert`: no step can overflow.
+        unchecked:
+            if at < 0:
+                at += length
+            if at < 0 or at >= length:
+                return Nothing
+            mut i = at
+            while i + 1 < length:
+                (&mut self._items[:]).swap(i, i + 1)
+                i += 1
+        Some(self._items.__pop())
+
+    pub def get(self, index: i64) -> Option[T]:
+        (&self._items[:]).get(index)
+
+    pub def get_ref(self, index: i64) -> Option[&T]:
+        (&self._items[:]).get_ref(index)
+
+    pub def get_mut(self: &mut StaticList[T, N], index: i64) -> Option[&mut T]:
+        (&mut self._items[:]).get_mut(index)
+
+    pub def count(self, value: T) -> i64:
+        (&self._items[:]).count(value)
+
+    pub def find(self, value: T) -> Option[i64]:
+        (&self._items[:]).find(value)
+
+    pub def rfind(self, value: T) -> Option[i64]:
+        (&self._items[:]).rfind(value)
+
+    pub def sort(self: &mut StaticList[T, N], descending: bool = False) -> ():
+        (&mut self._items[:]).sort(descending)
+
+    pub def clear(self: &mut StaticList[T, N]) -> ():
+        while len(&self._items[:]) > 0:
+            self._items.__pop()
+
+    pub def swap(self: &mut StaticList[T, N], i: i64, j: i64) -> ():
+        (&mut self._items[:]).swap(i, j)
+
+    pub def reverse(self: &mut StaticList[T, N]) -> ():
+        (&mut self._items[:]).reverse()
+
+    # `copy(xs)` calls this: elements are copied one at a time, so a failed
+    # element copy drops only the copies already made.
+    def _copy(self) -> Result[StaticList[T, N], AllocError]:
+        mut out = StaticList[T, N]()
+        for x in &self._items[:]:
+            out._items.__push(copy(x)?)
+        Ok(out)
+
+# A set whose capacity is chosen once. The table is reserved for `capacity`
+# members at construction; adding a new member beyond it is an `Err` that
+# returns the value. Removal frees a slot in place, and the builtin table
+# repairs probe clusters by backward shifts, so repeated add/discard cycles
+# leave no tombstones and never rehash into new storage.
+@storage
+pub class FixedSet[T: KeyType]:
+    _items: set[T]
+    _capacity: i64
+
+    pub def with_capacity(capacity: i64) -> Result[FixedSet[T], AllocError]:
+        Ok(FixedSet[T](set[T].with_capacity(capacity)?, capacity))
+
+    pub def len(self) -> i64:
+        len(self._items)
+
+    pub def is_empty(self) -> bool:
+        len(self._items) == 0
+
+    pub def capacity(self) -> i64:
+        self._capacity
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds the capacity, so this cannot overflow.
+        unchecked:
+            self._capacity - len(self._items)
+
+    pub def is_full(self) -> bool:
+        len(self._items) >= self._capacity
+
+    # A present member never needs room, so only a new one is rejected.
+    pub def add(self: &mut FixedSet[T], value: T) -> Result[(), CapacityError[T]]:
+        if len(self._items) >= self._capacity and value not in self._items:
+            return Err(CapacityError[T].Full(value))
+        # Rows and buckets were reserved at construction; this never grows.
+        self._items.__insert_within(value)
+        Ok(())
+
+    pub def insert(self: &mut FixedSet[T], value: T) -> Result[bool, CapacityError[T]]:
+        if len(self._items) >= self._capacity and value not in self._items:
+            return Err(CapacityError[T].Full(value))
+        Ok(self._items.__insert_within(value))
+
+    # All or nothing, as `FixedList.extend`: members already present need no
+    # room, so only the absent ones are counted.
+    pub def update(self: &mut FixedSet[T], other: set[T]) -> Result[(), CapacityError[set[T]]]:
+        mut absent = 0
+        for value in &other:
+            if value not in self._items:
+                unchecked:
+                    absent += 1
+        if absent > self.remaining():
+            return Err(CapacityError[set[T]].Full(other))
+        _within(self._items.update(other))
+        Ok(())
+
+    pub def reserve(self: &mut FixedSet[T], additional: i64) -> Result[(), CapacityError[()] | AllocError]:
+        if additional < 0:
+            return Err(AllocError.CapacityOverflow)
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def discard(self: &mut FixedSet[T], value: &T) -> bool:
+        self._items.discard(value)
+
+    pub def pop(self: &mut FixedSet[T]) -> Option[T]:
+        self._items.pop()
+
+    pub def clear(self: &mut FixedSet[T]) -> ():
+        self._items.clear()
+
+    # `copy(s)` calls this, keeping the capacity a structural copy would lose.
+    def _copy(self) -> Result[FixedSet[T], AllocError]:
+        mut out = FixedSet[T].with_capacity(self._capacity)?
+        for value in &self._items:
+            _within(out._items.add(copy(*value)?))
+        Ok(out)
+
+# A dictionary whose capacity is chosen once. Inserting a new key beyond it is
+# an `Err` returning the key and value; replacing an existing key never fails.
+# The table is reserved as for `FixedSet`, with the same in-place removal.
+@storage
+pub class FixedDict[K: KeyType, V]:
+    _items: dict[K, V]
+    _capacity: i64
+
+    pub def with_capacity(capacity: i64) -> Result[FixedDict[K, V], AllocError]:
+        Ok(FixedDict[K, V](dict[K, V].with_capacity(capacity)?, capacity))
+
+    pub def len(self) -> i64:
+        len(self._items)
+
+    pub def is_empty(self) -> bool:
+        len(self._items) == 0
+
+    pub def capacity(self) -> i64:
+        self._capacity
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds the capacity, so this cannot overflow.
+        unchecked:
+            self._capacity - len(self._items)
+
+    pub def is_full(self) -> bool:
+        len(self._items) >= self._capacity
+
+    pub def insert(self: &mut FixedDict[K, V], key: K, value: V) -> Result[(), CapacityError[(K, V)]]:
+        if len(self._items) >= self._capacity and key not in self._items:
+            return Err(CapacityError[(K, V)].Full((key, value)))
+        self._items.__insert_within(key, value)
+        Ok(())
+
+    # As `dict.get_or_insert`; a missing key on a full dictionary returns the
+    # key and default.
+    pub def get_or_insert(self: &mut FixedDict[K, V], key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]:
+        if len(self._items) >= self._capacity and key not in self._items:
+            return Err(CapacityError[(K, V)].Full((key, default)))
+        match self._items.get_or_insert(key, default):
+            case Ok(value):
+                Ok(value)
+            case Err(_):
+                __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
+
+    # All or nothing: keys already present are replaced and need no room.
+    pub def update(self: &mut FixedDict[K, V], other: dict[K, V]) -> Result[(), CapacityError[dict[K, V]]]:
+        mut absent = 0
+        for key in other.keys():
+            if key not in self._items:
+                unchecked:
+                    absent += 1
+        if absent > self.remaining():
+            return Err(CapacityError[dict[K, V]].Full(other))
+        _within(self._items.update(other))
+        Ok(())
+
+    pub def reserve(self: &mut FixedDict[K, V], additional: i64) -> Result[(), CapacityError[()] | AllocError]:
+        if additional < 0:
+            return Err(AllocError.CapacityOverflow)
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, key: &K) -> Option[V]:
+        self._items.get(key)
+
+    pub def get_ref(self, key: &K) -> Option[&V]:
+        self._items.get_ref(key)
+
+    pub def get_mut(self: &mut FixedDict[K, V], key: &K) -> Option[&mut V]:
+        self._items.get_mut(key)
+
+    pub def pop(self: &mut FixedDict[K, V], key: &K) -> Option[V]:
+        self._items.pop(key)
+
+    pub def clear(self: &mut FixedDict[K, V]) -> ():
+        self._items.clear()
+
+    # The lists are ordinary system-backed lists, as for `dict.into_keys`.
+    pub def into_keys(self: FixedDict[K, V]) -> Result[list[K], AllocError]:
+        self._items.into_keys()
+
+    pub def into_values(self: FixedDict[K, V]) -> Result[list[V], AllocError]:
+        self._items.into_values()
+
+    def _copy(self) -> Result[FixedDict[K, V], AllocError]:
+        mut out = FixedDict[K, V].with_capacity(self._capacity)?
+        for key, value in self._items.items():
+            _within(out._items.insert(copy(*key)?, copy(*value)?))
+        Ok(out)
+
+# A byte buffer whose capacity is chosen once. Growth beyond it is an `Err`
+# without allocation; every other operation is `Bytes`'s.
+@storage
+pub class FixedBytes:
+    _bytes: Bytes
+    _capacity: i64
+
+    pub def with_capacity(capacity: i64) -> Result[FixedBytes, AllocError]:
+        Ok(FixedBytes(bytes_with_capacity(capacity)?, capacity))
+
+    pub def len(self) -> i64:
+        self._bytes.len()
+
+    pub def is_empty(self) -> bool:
+        self._bytes.is_empty()
+
+    pub def capacity(self) -> i64:
+        self._capacity
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds the capacity, so this cannot overflow.
+        unchecked:
+            self._capacity - self._bytes.len()
+
+    pub def is_full(self) -> bool:
+        self._bytes.len() >= self._capacity
+
+    pub def push(self: &mut FixedBytes, value: u8) -> Result[(), CapacityError[u8]]:
+        # One native call checks the limit and appends into reserved storage.
+        if __bytes_push_within(self._bytes, value, self._capacity):
+            return Ok(())
+        Err(CapacityError[u8].Full(value))
+
+    # All or nothing. `source` is borrowed, so the error carries no bytes.
+    pub def extend(self: &mut FixedBytes, source: &[u8]) -> Result[(), CapacityError[()]]:
+        if len(source) > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        _within(self._bytes.extend(source))
+        Ok(())
+
+    # Shrinking always succeeds; growing past the capacity is `Full`. A
+    # negative count is `CapacityOverflow`, as for `Bytes.resize`.
+    pub def resize(self: &mut FixedBytes, count: i64, fill: u8) -> Result[(), CapacityError[()] | AllocError]:
+        if count < 0:
+            return Err(AllocError.CapacityOverflow)
+        if count > self._capacity:
+            return Err(CapacityError[()].Full(()))
+        _within(self._bytes.resize(count, fill))
+        Ok(())
+
+    pub def reserve(self: &mut FixedBytes, additional: i64) -> Result[(), CapacityError[()] | AllocError]:
+        if additional < 0:
+            return Err(AllocError.CapacityOverflow)
+        if additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, index: i64) -> u8:
+        self._bytes.get(index)
+
+    pub def set(self: &mut FixedBytes, index: i64, value: u8) -> ():
+        self._bytes.set(index, value)
+
+    pub def pop(self: &mut FixedBytes) -> Option[u8]:
+        self._bytes.pop()
+
+    pub def truncate(self: &mut FixedBytes, count: i64) -> ():
+        self._bytes.truncate(count)
+
+    pub def clear(self: &mut FixedBytes) -> ():
+        self._bytes.clear()
+
+    pub def fill(self: &mut FixedBytes, start: i64, stop: i64, value: u8) -> ():
+        self._bytes.fill(start, stop, value)
+
+    pub def overwrite(self: &mut FixedBytes, offset: i64, source: &[u8]) -> ():
+        self._bytes.overwrite(offset, source)
+
+    pub def copy_within(self: &mut FixedBytes, start: i64, stop: i64, to: i64) -> ():
+        self._bytes.copy_within(start, stop, to)
+
+    pub def slice(self, start: i64, stop: i64) -> Result[Bytes, AllocError]:
+        self._bytes.slice(start, stop)
+
+    pub def find(self, value: u8, start: i64, stop: i64) -> Option[i64]:
+        self._bytes.find(value, start, stop)
+
+    pub def find_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        self._bytes.find_in(set, start, stop)
+
+    pub def find_not_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        self._bytes.find_not_in(set, start, stop)
+
+    pub def find_bytes(self, needle: &[u8], start: i64, stop: i64) -> Option[i64]:
+        self._bytes.find_bytes(needle, start, stop)
+
+    pub def count(self, value: u8, start: i64, stop: i64) -> i64:
+        self._bytes.count(value, start, stop)
+
+    pub def matches(self, offset: i64, source: &[u8]) -> bool:
+        self._bytes.matches(offset, source)
+
+    pub def matches_text(self, offset: i64, text: &strview) -> bool:
+        self._bytes.matches_text(offset, text)
+
+    pub def ascii_run(self, start: i64, stop: i64) -> i64:
+        self._bytes.ascii_run(start, stop)
+
+    pub def utf8_run(self, start: i64, stop: i64) -> i64:
+        self._bytes.utf8_run(start, stop)
+
+    pub def to_list(self) -> Result[list[u8], AllocError]:
+        self._bytes.to_list()
+
+    pub def to_text(self) -> Result[str, BytesError]:
+        self._bytes.to_text()
+
+    pub def to_text_range(self, start: i64, stop: i64) -> Result[str, BytesError]:
+        self._bytes.to_text_range(start, stop)
+
+    pub def to_text_lossy(self) -> Result[str, AllocError]:
+        self._bytes.to_text_lossy()
+
+    pub def to_text_lossy_range(self, start: i64, stop: i64) -> Result[str, AllocError]:
+        self._bytes.to_text_lossy_range(start, stop)
+
+    # These write into bytes already within `len()`, so none can grow.
+    pub def write_float(self: &mut FixedBytes, value: f64) -> i64:
+        self._bytes.write_float(value)
+
+    pub def write_float_spec(self: &mut FixedBytes, value: f64, style: i64, precision: i64, offset: i64) -> i64:
+        self._bytes.write_float_spec(value, style, precision, offset)
+
+    pub def read_file(self: &mut FixedBytes, file: &mut File, start: i64, stop: i64) -> Result[i64, IoError]:
+        self._bytes.read_file(file, start, stop)
+
+    pub def read_stdin(self: &mut FixedBytes, start: i64, stop: i64) -> Result[i64, IoError]:
+        self._bytes.read_stdin(start, stop)
+
+    def _copy(self) -> Result[FixedBytes, AllocError]:
+        mut out = FixedBytes.with_capacity(self._capacity)?
+        _within(out._bytes.extend(&self._bytes))
+        Ok(out)
+
+# Growth within reserved capacity performs no allocation, so the collection
+# operation cannot fail.
+def _within(result: Result[(), AllocError]) -> ():
+    match result:
+        case Ok(_):
+            pass
+        case Err(_):
+            __trap("fixed collection: an operation within capacity needed growth beyond its reserved storage")
 
 @copy
 pub enum Unset:
@@ -357,6 +963,18 @@ pub class Allocator:
             output.append(handle.share())?
         Ok(output)
 
+    pub def fixed_list[T](self, capacity: i64) -> Result[FixedList[T], AllocError]:
+        Ok(FixedList[T](__allocator_list[T](self._handle, capacity)?, capacity))
+
+    pub def fixed_set[T: KeyType](self, capacity: i64) -> Result[FixedSet[T], AllocError]:
+        Ok(FixedSet[T](__allocator_dict_set[set[T]](self._handle, capacity)?, capacity))
+
+    pub def fixed_dict[K: KeyType, V](self, capacity: i64) -> Result[FixedDict[K, V], AllocError]:
+        Ok(FixedDict[K, V](__allocator_dict_set[dict[K, V]](self._handle, capacity)?, capacity))
+
+    pub def fixed_bytes(self, capacity: i64) -> Result[FixedBytes, AllocError]:
+        Ok(FixedBytes(self.bytes_with_capacity(capacity)?, capacity))
+
     pub def empty_list[T](self) -> Result[list[T], AllocError]:
         __allocator_list[T](self._handle, 0)
 
@@ -441,9 +1059,851 @@ pub def allocator[P: Provider](bootstrap: &Allocator, provider: P) -> Result[All
                 return Err(RegistrationError[P].UnsupportedContext(state))
             __trap("invalid allocator registration status")
 
+# Registers a std provider. Its private type stays out of the error: on
+# failure the provider is dropped, releasing what it reserved, and only the
+# cause is returned.
+def _registered[P: Provider](parent: &Allocator, provider: P) -> Result[Allocator, AllocError]:
+    match allocator(parent, provider):
+        case Ok(handle):
+            Ok(handle)
+        case Err(RegistrationError.Allocation(original, error)):
+            drop(original)
+            Err(error)
+        case Err(RegistrationError.UnsupportedContext(original)):
+            # Unreachable from compiled Plenty: a program that uses retained
+            # allocators cannot also use actors (see "Current boundaries" in
+            # the std.alloc reference), so only a foreign host can get here.
+            drop(original)
+            __trap("std.alloc: a budget or pool cannot be registered inside an actor or arena context")
+
+# A byte budget. It counts the extent of every block it grants, so a refusal
+# never reaches the parent and a release restores exactly what was counted.
+class _Budget:
+    _parent: Allocator
+    _limit: i64
+    _used: i64
+
+    pub def allocate(self: &mut _Budget, request: &Layout) -> Result[ByteBlock, AllocError]:
+        # `_used <= _limit` holds throughout, so the room is never negative.
+        room = unchecked:
+            self._limit - self._used
+        if request.size() > room:
+            return Err(AllocError.OutOfMemory)
+        block = self._parent.block(request)?
+        # `Allocator.block` grants exactly the requested range, so the count
+        # stays within the limit and `release` subtracts the same extent.
+        unchecked:
+            self._used += block.len()
+        Ok(block)
+
+    pub def release(self: &mut _Budget, storage: ByteBlock) -> ():
+        unchecked:
+            self._used -= storage.len()
+        drop(storage)
+
+pub def budget(parent: &Allocator, max_bytes: NonNegative[i64]) -> Result[Allocator, AllocError]:
+    _registered(parent, _Budget(parent.share(), max_bytes.get(), 0))
+
+# Size classes of the startup pool: multiples of 16 bytes up to 256 (classes
+# 0 to 15), then four per doubling (320, 384, 448, 512, 640, ...). Rounding a
+# request up wastes at most 15 bytes, or a fifth of a larger block.
+const _POOL_CLASSES: i64 = 232
+# A larger region alignment would cost the parent up to that many bytes of
+# padding; 64 covers cache lines and every scalar type.
+const _POOL_REGION_ALIGNMENT: i64 = 64
+
+# The class of a request of `size` bytes, `size <= 2**62`.
+def _pool_class(size: i64) -> i64:
+    unchecked:
+        if size <= 16:
+            return 0
+        if size <= 256:
+            return (size + 15) // 16 - 1
+        mut top = 256
+        mut index = 16
+        while top * 2 < size:
+            top *= 2
+            index += 4
+        step = top // 4
+        index + (size - top + step - 1) // step - 1
+
+def _pool_class_size(index: i64) -> i64:
+    unchecked:
+        if index < 16:
+            return (index + 1) * 16
+        top = 256 << ((index - 16) // 4)
+        top + top // 4 * ((index - 16) % 4 + 1)
+
+# A pool over one region reserved at construction. Blocks are carved from the
+# region's end, rounded up to a size class, and come back to a free list per
+# class on release; the region cannot be rejoined, so a block is reused
+# whole and never split again. Every step is a fixed amount of work on storage
+# reserved at construction, so the pool never asks its parent after that.
+class _Pool:
+    # The uncarved prefix of the region; its start never moves.
+    _region: ByteBlock
+    _max_size: i64
+    _carved: i64
+    _max_blocks: i64
+    # Released blocks, densely, with three words each in `_links`: class,
+    # previous and next free block of that class (or -1). Both are reserved
+    # for `_max_blocks`, the most blocks that can ever be carved.
+    _free: list[ByteBlock]
+    _links: list[i64]
+    _heads: array[i64, 232]
+
+    pub def allocate(self: &mut _Pool, request: &Layout) -> Result[ByteBlock, AllocError]:
+        size = request.size()
+        alignment = request.alignment()
+        # Refusing every stricter alignment, not only when carving, keeps the
+        # answer independent of where released blocks happen to lie.
+        if size > self._max_size or alignment > _POOL_REGION_ALIGNMENT:
+            return Err(AllocError.OutOfMemory)
+        group = _pool_class(size)
+        # Only the most recently released block of a class is examined, so
+        # the work stays bounded; an older, better aligned block of the same
+        # class can be passed over.
+        at = self._heads[group]
+        if at >= 0 and self._free[at].alignment() >= alignment:
+            return Ok(self._take(at))
+        match self._carve(_pool_class_size(group), alignment):
+            case Some(block):
+                return Ok(block)
+            case Nothing:
+                pass
+        # A released block of a larger class is granted whole and returns to
+        # that class on release.
+        # A class index is below `_POOL_CLASSES`.
+        mut larger = unchecked:
+            group + 1
+        while larger < _POOL_CLASSES:
+            next = self._heads[larger]
+            if next >= 0 and self._free[next].alignment() >= alignment:
+                return Ok(self._take(next))
+            unchecked:
+                larger += 1
+        Err(AllocError.OutOfMemory)
+
+    pub def release(self: &mut _Pool, storage: ByteBlock) -> ():
+        self._keep(storage)
+
+    def _carve(self: &mut _Pool, size: i64, alignment: i64) -> Option[ByteBlock]:
+        length = self._region.len()
+        if self._carved >= self._max_blocks or size > length:
+            return Nothing
+        granule = alignment if alignment > 16 else 16
+        # Lengths and sizes are multiples of 16 and `size <= length`.
+        start = unchecked:
+            (length - size) // granule * granule
+        end = unchecked:
+            start + size
+        if end < length:
+            # Alignment left a gap after the block. Keep it as a free block if
+            # a slot remains for both; otherwise it stays unused.
+            gap = self._region.split_off(end)
+            # `_carved < _max_blocks` was checked above.
+            spare = unchecked:
+                self._max_blocks - self._carved
+            if spare > 1:
+                unchecked:
+                    self._carved += 1
+                self._keep(gap)
+            else:
+                drop(gap)
+        unchecked:
+            self._carved += 1
+        Some(self._region.split_off(start))
+
+    # Adds a block to the free list of the largest class it covers.
+    def _keep(self: &mut _Pool, block: ByteBlock) -> ():
+        mut group = _pool_class(block.len())
+        if _pool_class_size(group) > block.len():
+            unchecked:
+                group -= 1
+        at = len(self._free)
+        head = self._heads[group]
+        self._free.__push_within(block)
+        self._links.__push_within(group)
+        self._links.__push_within(-1)
+        self._links.__push_within(head)
+        unchecked:
+            if head >= 0:
+                self._links[3 * head + 1] = at
+        self._heads[group] = at
+
+    # Removes free block `at`, moving the last free block into its place.
+    def _take(self: &mut _Pool, at: i64) -> ByteBlock:
+        unchecked:
+            group = self._links[3 * at]
+            previous = self._links[3 * at + 1]
+            next = self._links[3 * at + 2]
+            if previous >= 0:
+                self._links[3 * previous + 2] = next
+            else:
+                self._heads[group] = next
+            if next >= 0:
+                self._links[3 * next + 1] = previous
+            last = len(self._free) - 1
+            if at != last:
+                self._free.swap(at, last)
+                moved_group = self._links[3 * last]
+                moved_previous = self._links[3 * last + 1]
+                moved_next = self._links[3 * last + 2]
+                self._links[3 * at] = moved_group
+                self._links[3 * at + 1] = moved_previous
+                self._links[3 * at + 2] = moved_next
+                if moved_previous >= 0:
+                    self._links[3 * moved_previous + 2] = at
+                else:
+                    self._heads[moved_group] = at
+                if moved_next >= 0:
+                    self._links[3 * moved_next + 1] = at
+        self._links.pop()
+        self._links.pop()
+        self._links.pop()
+        match self._free.pop():
+            case Some(block):
+                block
+            case Nothing:
+                __trap("std.alloc pool: free list is empty")
+
+pub def pool(parent: &Allocator, max_bytes: NonNegative[i64], max_blocks: NonNegative[i64]) -> Result[Allocator, AllocError]:
+    # Size classes cover requests up to 2**62 bytes.
+    if max_blocks.get() > i64.MAX // 3 or max_bytes.get() > 1 << 62:
+        return Err(AllocError.CapacityOverflow)
+    size = max_bytes.get() // 16 * 16
+    words = unchecked:
+        max_blocks.get() * 3
+    request = match layout(size, _POOL_REGION_ALIGNMENT):
+        case Ok(request):
+            request
+        case Err(_):
+            return Err(AllocError.CapacityOverflow)
+    region = parent.block(&request)?
+    free = parent.list_with_capacity[ByteBlock](max_blocks.get())?
+    links = parent.list_with_capacity[i64](words)?
+    _registered(parent, _Pool(region, size, 0, max_blocks.get(), free, links, array[i64, 232].filled(-1)))
+
 # The native walk uses the handle; nested debug adapters borrow the same allocator.
 def _field_repr[T](scratch: &Allocator, value: &T) -> Result[str, AllocError | FormatError]:
     Ok(__allocator_field_repr[T](scratch._handle, value, scratch)?)
 
 def _view_field_repr[T](scratch: &Allocator, value: &[T]) -> Result[str, AllocError | FormatError]:
     Ok(__allocator_view_field_repr[T](scratch._handle, value, scratch)?)
+
+# A set whose capacity `N` is part of its type. Members live inside the value
+# in a std-private `__Slots` store, indexed by `__Buckets[N]`, an open-address
+# table of `u32` buckets at most half full. A bucket is zero when empty;
+# otherwise its high 16 bits are the top 16 bits of the member's hash and its
+# low 16 bits are its row plus one. The high bits alone give a bucket's home,
+# so removal shifts later buckets back without hashing them again. Hashing
+# and key identity are the builtin set's. Rows keep insertion order until a
+# removal moves the last row into the vacated one.
+@storage
+pub class StaticSet[T: KeyType, const N: i64]:
+    _items: __Slots[T, N]
+    _index: __Buckets[N]
+
+    pub def __init__(self) -> ():
+        self._items = __Slots[T, N]()
+        self._index = __Buckets[N].filled(0u32)
+
+    pub def len(self) -> i64:
+        len(&self._items[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._items[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._items[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._items[:]) >= N
+
+    # A present member never needs room, so only a new one is rejected. The
+    # set keeps the member it holds, as the builtin set does.
+    pub def add(self: &mut StaticSet[T, N], value: T) -> Result[(), CapacityError[T]]:
+        hash = __key_hash(value)
+        slot = self._find(&value, hash)
+        if slot >= 0:
+            return Ok(())
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._place(-1 - slot, hash)
+        self._items.__push(value)
+        Ok(())
+
+    pub def insert(self: &mut StaticSet[T, N], value: T) -> Result[bool, CapacityError[T]]:
+        hash = __key_hash(value)
+        slot = self._find(&value, hash)
+        if slot >= 0:
+            return Ok(False)
+        if len(&self._items[:]) >= N:
+            return Err(CapacityError[T].Full(value))
+        self._place(-1 - slot, hash)
+        self._items.__push(value)
+        Ok(True)
+
+    # All or nothing, as `StaticList.extend`: members already present need no
+    # room, so only the absent ones are counted.
+    pub def update(self: &mut StaticSet[T, N], other: set[T]) -> Result[(), CapacityError[set[T]]]:
+        mut absent = 0
+        for value in &other:
+            if not self._contains(value):
+                unchecked:
+                    absent += 1
+        if absent > self.remaining():
+            return Err(CapacityError[set[T]].Full(other))
+        mut rest = other
+        while True:
+            match rest.pop():
+                case Some(value):
+                    hash = __key_hash(value)
+                    slot = self._find(&value, hash)
+                    if slot < 0:
+                        self._place(-1 - slot, hash)
+                        self._items.__push(value)
+                case Nothing:
+                    break
+        Ok(())
+
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
+    pub def reserve(self: &mut StaticSet[T, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional < 0 or additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def discard(self: &mut StaticSet[T, N], value: &T) -> bool:
+        slot = self._find(value, __key_hash(value))
+        if slot < 0:
+            return False
+        self._take(slot)
+        True
+
+    # Removes the last row, which needs no other row to move.
+    pub def pop(self: &mut StaticSet[T, N]) -> Option[T]:
+        length = len(&self._items[:])
+        if length == 0:
+            return Nothing
+        unchecked:
+            self._vacate(self._bucket_of(length - 1))
+        Some(self._items.__pop())
+
+    pub def clear(self: &mut StaticSet[T, N]) -> ():
+        if len(&self._items[:]) == 0:
+            return
+        while len(&self._items[:]) > 0:
+            self._items.__pop()
+        self._index = __Buckets[N].filled(0u32)
+
+    # `x in s` calls this.
+    def _contains(self, value: &T) -> bool:
+        self._find(value, __key_hash(value)) >= 0
+
+    # The bucket holding `value`, or `-1 - b` for the empty bucket `b` that
+    # ends its probe sequence. The table is at most half full, so one exists.
+    def _find(self, value: &T, hash: u64) -> i64:
+        buckets = len(&self._index)
+        tag = hash >> 48
+        unchecked:
+            mut at = i64((tag * u64(buckets)) >> 16)
+            while True:
+                entry = self._index[at]
+                if entry == 0:
+                    return -1 - at
+                if u64(entry >> 16) == tag and __key_equal(self._items[i64(entry & 0xffff) - 1], value):
+                    return at
+                at = (at + 1) & (buckets - 1)
+
+    # The bucket naming `row`, found by probing from the row's home.
+    def _bucket_of(self, row: i64) -> i64:
+        buckets = len(&self._index)
+        unchecked:
+            mut at = i64(((__key_hash(self._items[row]) >> 48) * u64(buckets)) >> 16)
+            while i64(self._index[at] & 0xffff) != row + 1:
+                at = (at + 1) & (buckets - 1)
+            at
+
+    # Points empty bucket `at` at the next row, which the caller then pushes.
+    def _place(self: &mut StaticSet[T, N], at: i64, hash: u64) -> ():
+        unchecked:
+            self._index[at] = u32((hash >> 48) << 16) | u32(len(&self._items[:]) + 1)
+
+    # Empties bucket `at`, shifting each later bucket of its probe cluster
+    # back when that does not move it before its home.
+    def _vacate(self: &mut StaticSet[T, N], at: i64) -> ():
+        buckets = len(&self._index)
+        unchecked:
+            mask = buckets - 1
+            mut hole = at
+            mut next = (at + 1) & mask
+            while True:
+                entry = self._index[next]
+                if entry == 0:
+                    break
+                home = i64((u64(entry >> 16) * u64(buckets)) >> 16)
+                if ((next - home) & mask) >= ((next - hole) & mask):
+                    self._index[hole] = entry
+                    hole = next
+                next = (next + 1) & mask
+            self._index[hole] = 0u32
+
+    # Removes the row named by bucket `at` and returns its member. The last
+    # row moves into the vacated row, and its bucket is renamed.
+    def _take(self: &mut StaticSet[T, N], at: i64) -> T:
+        unchecked:
+            row = i64(self._index[at] & 0xffff) - 1
+            last = len(&self._items[:]) - 1
+            self._vacate(at)
+            if row != last:
+                moved = self._bucket_of(last)
+                self._index[moved] = (self._index[moved] & 0xffff0000u32) | u32(row + 1)
+                (&mut self._items[:]).swap(row, last)
+        self._items.__pop()
+
+    # `copy(s)` calls this. Rows keep their positions, so the index copies.
+    def _copy(self) -> Result[StaticSet[T, N], AllocError]:
+        mut out = StaticSet[T, N]()
+        for x in &self._items[:]:
+            out._items.__push(copy(x)?)
+        out._index = self._index
+        Ok(out)
+
+# A dictionary whose capacity `N` is part of its type. Keys and values live in
+# two `__Slots` stores whose rows correspond, indexed by buckets as for
+# `StaticSet`. Hashing and key identity are the builtin dictionary's. Rows
+# keep insertion order until a removal moves the last row into the vacated
+# one.
+@storage
+pub class StaticDict[K: KeyType, V, const N: i64]:
+    _keys: __Slots[K, N]
+    _values: __Slots[V, N]
+    _index: __Buckets[N]
+
+    pub def __init__(self) -> ():
+        self._keys = __Slots[K, N]()
+        self._values = __Slots[V, N]()
+        self._index = __Buckets[N].filled(0u32)
+
+    pub def len(self) -> i64:
+        len(&self._keys[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._keys[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._keys[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._keys[:]) >= N
+
+    # Replacing the value of a present key never needs room; the dictionary
+    # keeps the key it holds, as the builtin dictionary does.
+    pub def insert(self: &mut StaticDict[K, V, N], key: K, value: V) -> Result[(), CapacityError[(K, V)]]:
+        hash = __key_hash(key)
+        slot = self._find(&key, hash)
+        if slot >= 0:
+            row = unchecked:
+                i64(self._index[slot] & 0xffff) - 1
+            match (&mut self._values[:]).get_mut(row):
+                case Some(held):
+                    drop(replace(*held, value))
+                case Nothing:
+                    pass
+            return Ok(())
+        if len(&self._keys[:]) >= N:
+            return Err(CapacityError[(K, V)].Full((key, value)))
+        self._place(-1 - slot, hash)
+        self._keys.__push(key)
+        self._values.__push(value)
+        Ok(())
+
+    # As `dict.get_or_insert`; a missing key on a full dictionary returns the
+    # key and default.
+    pub def get_or_insert(self: &mut StaticDict[K, V, N], key: K, default: V) -> Result[&mut V, CapacityError[(K, V)]]:
+        hash = __key_hash(key)
+        slot = self._find(&key, hash)
+        mut row = 0
+        if slot >= 0:
+            unchecked:
+                row = i64(self._index[slot] & 0xffff) - 1
+        else:
+            if len(&self._keys[:]) >= N:
+                return Err(CapacityError[(K, V)].Full((key, default)))
+            row = len(&self._keys[:])
+            self._place(-1 - slot, hash)
+            self._keys.__push(key)
+            self._values.__push(default)
+        match (&mut self._values[:]).get_mut(row):
+            case Some(value):
+                Ok(value)
+            case Nothing:
+                __trap("StaticDict.get_or_insert: a found row is outside the store")
+
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
+    pub def reserve(self: &mut StaticDict[K, V, N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional < 0 or additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, key: &K) -> Option[V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&self._values[:]).get(row)
+
+    pub def get_ref(self, key: &K) -> Option[&V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&self._values[:]).get_ref(row)
+
+    pub def get_mut(self: &mut StaticDict[K, V, N], key: &K) -> Option[&mut V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        row = unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+        (&mut self._values[:]).get_mut(row)
+
+    pub def pop(self: &mut StaticDict[K, V, N], key: &K) -> Option[V]:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            return Nothing
+        Some(self._take(slot))
+
+    pub def clear(self: &mut StaticDict[K, V, N]) -> ():
+        if len(&self._keys[:]) == 0:
+            return
+        while len(&self._keys[:]) > 0:
+            self._keys.__pop()
+            self._values.__pop()
+        self._index = __Buckets[N].filled(0u32)
+
+    # The lists are ordinary system-backed lists, as for `dict.into_keys`,
+    # in row order.
+    pub def into_keys(self: StaticDict[K, V, N]) -> Result[list[K], AllocError]:
+        mut source = self
+        mut out = list[K].with_capacity(len(&source._keys[:]))?
+        while len(&source._keys[:]) > 0:
+            out.append(source._keys.__pop())?
+        out.reverse()
+        Ok(out)
+
+    pub def into_values(self: StaticDict[K, V, N]) -> Result[list[V], AllocError]:
+        mut source = self
+        mut out = list[V].with_capacity(len(&source._values[:]))?
+        while len(&source._values[:]) > 0:
+            out.append(source._values.__pop())?
+        out.reverse()
+        Ok(out)
+
+    # `k in d` calls this.
+    def _contains(self, key: &K) -> bool:
+        self._find(key, __key_hash(key)) >= 0
+
+    # `d[k]` reads the value row this returns; a missing key traps, as for
+    # the builtin dictionary.
+    def _row(self, key: &K) -> i64:
+        slot = self._find(key, __key_hash(key))
+        if slot < 0:
+            __trap("StaticDict: key is not present")
+        unchecked:
+            i64(self._index[slot] & 0xffff) - 1
+
+    # The probing below is `StaticSet`'s, over the key store.
+    def _find(self, key: &K, hash: u64) -> i64:
+        buckets = len(&self._index)
+        tag = hash >> 48
+        unchecked:
+            mut at = i64((tag * u64(buckets)) >> 16)
+            while True:
+                entry = self._index[at]
+                if entry == 0:
+                    return -1 - at
+                if u64(entry >> 16) == tag and __key_equal(self._keys[i64(entry & 0xffff) - 1], key):
+                    return at
+                at = (at + 1) & (buckets - 1)
+
+    def _bucket_of(self, row: i64) -> i64:
+        buckets = len(&self._index)
+        unchecked:
+            mut at = i64(((__key_hash(self._keys[row]) >> 48) * u64(buckets)) >> 16)
+            while i64(self._index[at] & 0xffff) != row + 1:
+                at = (at + 1) & (buckets - 1)
+            at
+
+    def _place(self: &mut StaticDict[K, V, N], at: i64, hash: u64) -> ():
+        unchecked:
+            self._index[at] = u32((hash >> 48) << 16) | u32(len(&self._keys[:]) + 1)
+
+    def _vacate(self: &mut StaticDict[K, V, N], at: i64) -> ():
+        buckets = len(&self._index)
+        unchecked:
+            mask = buckets - 1
+            mut hole = at
+            mut next = (at + 1) & mask
+            while True:
+                entry = self._index[next]
+                if entry == 0:
+                    break
+                home = i64((u64(entry >> 16) * u64(buckets)) >> 16)
+                if ((next - home) & mask) >= ((next - hole) & mask):
+                    self._index[hole] = entry
+                    hole = next
+                next = (next + 1) & mask
+            self._index[hole] = 0u32
+
+    # Removes the entry named by bucket `at`, drops its key and returns its
+    # value; the last row moves into the vacated one.
+    def _take(self: &mut StaticDict[K, V, N], at: i64) -> V:
+        unchecked:
+            row = i64(self._index[at] & 0xffff) - 1
+            last = len(&self._keys[:]) - 1
+            self._vacate(at)
+            if row != last:
+                moved = self._bucket_of(last)
+                self._index[moved] = (self._index[moved] & 0xffff0000u32) | u32(row + 1)
+                (&mut self._keys[:]).swap(row, last)
+                (&mut self._values[:]).swap(row, last)
+        drop(self._keys.__pop())
+        self._values.__pop()
+
+    def _copy(self) -> Result[StaticDict[K, V, N], AllocError]:
+        mut out = StaticDict[K, V, N]()
+        for k in &self._keys[:]:
+            out._keys.__push(copy(k)?)
+        for v in &self._values[:]:
+            out._values.__push(copy(v)?)
+        out._index = self._index
+        Ok(out)
+
+# A byte buffer whose capacity `N` is part of its type, with its bytes inside
+# the value. Growth beyond it is an `Err`. Ranges follow `Bytes`: `start` and
+# `stop` satisfy `0 <= start <= stop <= len()`, or the call traps.
+@storage
+pub class StaticBytes[const N: i64]:
+    _bytes: __Slots[u8, N]
+
+    pub def __init__(self) -> ():
+        self._bytes = __Slots[u8, N]()
+
+    pub def len(self) -> i64:
+        len(&self._bytes[:])
+
+    pub def is_empty(self) -> bool:
+        len(&self._bytes[:]) == 0
+
+    pub def capacity(self) -> i64:
+        N
+
+    pub def remaining(self) -> i64:
+        # The length never exceeds `N`, so this cannot overflow.
+        unchecked:
+            N - len(&self._bytes[:])
+
+    pub def is_full(self) -> bool:
+        len(&self._bytes[:]) >= N
+
+    pub def push(self: &mut StaticBytes[N], value: u8) -> Result[(), CapacityError[u8]]:
+        if len(&self._bytes[:]) >= N:
+            return Err(CapacityError[u8].Full(value))
+        self._bytes.__push(value)
+        Ok(())
+
+    # All or nothing. `source` is borrowed, so the error carries no bytes.
+    pub def extend(self: &mut StaticBytes[N], source: &[u8]) -> Result[(), CapacityError[()]]:
+        if len(source) > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        for byte in source:
+            self._bytes.__push(*byte)
+        Ok(())
+
+    # Shrinking always succeeds; growing past the capacity is `Full`.
+    # Capacity operations on static types never report `AllocError`, so a
+    # negative count is `Full(())` too, where `FixedBytes.resize` reports
+    # `CapacityOverflow`.
+    pub def resize(self: &mut StaticBytes[N], count: i64, fill: u8) -> Result[(), CapacityError[()]]:
+        if count < 0 or count > N:
+            return Err(CapacityError[()].Full(()))
+        if count < len(&self._bytes[:]):
+            self._bytes.__truncate(count)
+        while len(&self._bytes[:]) < count:
+            self._bytes.__push(fill)
+        Ok(())
+
+    # As for `StaticList.reserve`, a negative count is `Full(())`.
+    pub def reserve(self: &mut StaticBytes[N], additional: i64) -> Result[(), CapacityError[()]]:
+        if additional < 0 or additional > self.remaining():
+            return Err(CapacityError[()].Full(()))
+        Ok(())
+
+    pub def get(self, index: i64) -> u8:
+        if index < 0 or index >= len(&self._bytes[:]):
+            __trap("StaticBytes.get: index is outside 0..len()")
+        self._bytes[index]
+
+    pub def set(self: &mut StaticBytes[N], index: i64, value: u8) -> ():
+        if index < 0 or index >= len(&self._bytes[:]):
+            __trap("StaticBytes.set: index is outside 0..len()")
+        self._bytes[index] = value
+
+    pub def pop(self: &mut StaticBytes[N]) -> Option[u8]:
+        if len(&self._bytes[:]) == 0:
+            return Nothing
+        Some(self._bytes.__pop())
+
+    pub def truncate(self: &mut StaticBytes[N], count: i64) -> ():
+        if count < 0 or count > len(&self._bytes[:]):
+            __trap("StaticBytes.truncate: count is outside 0..=len()")
+        self._bytes.__truncate(count)
+
+    pub def clear(self: &mut StaticBytes[N]) -> ():
+        self._bytes.__truncate(0)
+
+    pub def fill(self: &mut StaticBytes[N], start: i64, stop: i64, value: u8) -> ():
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.fill: start..stop is outside 0..=len()")
+        for byte in &mut self._bytes[start:stop]:
+            *byte = value
+
+    pub def overwrite(self: &mut StaticBytes[N], offset: i64, source: &[u8]) -> ():
+        # Both lengths are in 0..=N, so their signed difference fits.
+        available = unchecked:
+            len(&self._bytes[:]) - len(source)
+        if offset < 0 or offset > available:
+            __trap("StaticBytes.overwrite: offset..offset + len(source) is outside 0..=len()")
+        mut at = offset
+        for byte in source:
+            self._bytes[at] = *byte
+            unchecked:
+                at += 1
+
+    pub def copy_within(self: &mut StaticBytes[N], start: i64, stop: i64, to: i64) -> ():
+        count = len(&self._bytes[:])
+        if not _range_within(start, stop, count):
+            __trap("StaticBytes.copy_within: start..stop is outside 0..=len()")
+        # Validated bounds give 0 <= stop - start <= count <= N.
+        width = unchecked:
+            stop - start
+        available = unchecked:
+            count - width
+        if to < 0 or to > available:
+            __trap("StaticBytes.copy_within: to..to + (stop - start) is outside 0..=len()")
+        # Copy away from the overlap, as memmove does.
+        unchecked:
+            if to <= start:
+                mut i = 0
+                while i < width:
+                    self._bytes[to + i] = self._bytes[start + i]
+                    i += 1
+            else:
+                mut i = width
+                while i > 0:
+                    i -= 1
+                    self._bytes[to + i] = self._bytes[start + i]
+
+    pub def slice(self, start: i64, stop: i64) -> Result[Bytes, AllocError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.slice: start..stop is outside 0..=len()")
+        bytes_from_view(&self._bytes[start:stop])
+
+    pub def find(self, value: u8, start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find(&self._bytes[start:stop], value))
+
+    pub def find_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_in: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_in(&self._bytes[start:stop], set, 1u8))
+
+    pub def find_not_in(self, set: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_not_in: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_in(&self._bytes[start:stop], set, 0u8))
+
+    pub def find_bytes(self, needle: &[u8], start: i64, stop: i64) -> Option[i64]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.find_bytes: start..stop is outside 0..=len()")
+        _found_after(start, __bytes_find_bytes(&self._bytes[start:stop], needle))
+
+    pub def count(self, value: u8, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.count: start..stop is outside 0..=len()")
+        __bytes_count(&self._bytes[start:stop], value)
+
+    pub def matches(self, offset: i64, source: &[u8]) -> bool:
+        if offset < 0 or offset > len(&self._bytes[:]):
+            __trap("StaticBytes.matches: offset is outside 0..=len()")
+        __bytes_matches(&self._bytes[:], offset, source)
+
+    pub def matches_text(self, offset: i64, text: &strview) -> bool:
+        if offset < 0 or offset > len(&self._bytes[:]):
+            __trap("StaticBytes.matches_text: offset is outside 0..=len()")
+        __bytes_matches_text(&self._bytes[:], offset, text)
+
+    pub def ascii_run(self, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.ascii_run: start..stop is outside 0..=len()")
+        # The native run length is at most stop - start, so the sum <= stop.
+        unchecked:
+            start + __bytes_run(&self._bytes[start:stop], 0u8)
+
+    pub def utf8_run(self, start: i64, stop: i64) -> i64:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.utf8_run: start..stop is outside 0..=len()")
+        unchecked:
+            start + __bytes_run(&self._bytes[start:stop], 1u8)
+
+    pub def to_list(self) -> Result[list[u8], AllocError]:
+        list(&self._bytes[:])
+
+    pub def to_text(self) -> Result[str, BytesError]:
+        text_from_view(&self._bytes[:])
+
+    pub def to_text_range(self, start: i64, stop: i64) -> Result[str, BytesError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.to_text_range: start..stop is outside 0..=len()")
+        text_from_view(&self._bytes[start:stop])
+
+    # The lossy decoders are `Bytes`'s, reached through one temporary copy.
+    pub def to_text_lossy(self) -> Result[str, AllocError]:
+        bytes_from_view(&self._bytes[:])?.to_text_lossy()
+
+    pub def to_text_lossy_range(self, start: i64, stop: i64) -> Result[str, AllocError]:
+        if not _range_within(start, stop, len(&self._bytes[:])):
+            __trap("StaticBytes.to_text_lossy_range: start..stop is outside 0..=len()")
+        bytes_from_view(&self._bytes[start:stop])?.to_text_lossy()
+
+    def _copy(self) -> Result[StaticBytes[N], AllocError]:
+        mut out = StaticBytes[N]()
+        for byte in &self._bytes[:]:
+            out._bytes.__push(*byte)
+        Ok(out)
+
+# The range rule of `Bytes`: 0 <= start <= stop <= count.
+def _range_within(start: i64, stop: i64, count: i64) -> bool:
+    start >= 0 and start <= stop and stop <= count
+
+# A scan's index into a view starting at `start`, or Nothing for -1.
+def _found_after(start: i64, index: i64) -> Option[i64]:
+    if index < 0:
+        return Nothing
+    # Callers scan validated start..stop; a found index is <= stop - start.
+    unchecked:
+        Some(start + index)

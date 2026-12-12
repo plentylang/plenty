@@ -13,6 +13,7 @@ pub enum BytesError:
 # `b"..."` literal, or `&buffer[a:b]` for part of one. One body serves every
 # byte owner; the view's bounds clamp, so no range result is needed.
 
+@storage
 pub class Bytes:
     _owner: ByteStorage
 

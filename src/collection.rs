@@ -310,6 +310,15 @@ pub enum CollectionOp {
     /// Exclusive list, index, owned element -> Result[(), AllocError]. An
     /// index outside `-len..=len` traps (issue #798).
     ListTryInsert(Ty),
+    /// std-only: exclusive list, owned element -> (). Stores into a reserved
+    /// row without growth, so it never allocates or runs allocator code; a
+    /// full list traps. `FixedList.append` uses it.
+    ListPushWithin(Ty),
+    /// std-only: exclusive set and owned member, or exclusive dictionary and
+    /// owned key and value -> whether the key was new. Stores into reserved
+    /// rows and buckets as `ListPushWithin` does; `FixedSet` and `FixedDict`
+    /// use it.
+    HashInsertWithin(Ty),
     SetTryInsert(Ty),
     TryExtend(Ty),     // exclusive list + consumed list -> Result[(), AllocError]
     DictTryUpdate(Ty), // exclusive dictionary + consumed dictionary
@@ -367,12 +376,23 @@ pub enum CollectionOp {
     ListSwap(Ty),     // exclusive list, two indices -> ()
     ListSort(Ty),     // exclusive list, descending bool -> ()
     OrderCompare(Ty), // two ordered keys -> i64
+    /// A key -> u64: the builtin dictionary and set hash, for the static
+    /// sets and dictionaries of `std.alloc`.
+    KeyHash(Ty),
+    /// Two keys -> bool: whether a builtin dictionary or set treats them as
+    /// one key, as Decimal values of different scales are.
+    KeyEqual(Ty),
     /// Exclusive list, callback reference, descending -> () or public Result[(), E].
     ListSortBy(Arc<KeySort>),
     Clear(Ty), // exclusive list/dict/set -> ()
     Len(Ty),
+    /// List -> rows storable without reallocating.
+    ListCapacity(Ty),
     /// Non-owning list observations; the frontend keeps the receiver's loan live.
     ListLenRef(Ty),
+    /// Dictionary or set reference -> entry count, through the narrow
+    /// runtime helper without the receiver's retain and release.
+    HashLenRef(Ty),
     ListScalarGetRef(Ty),
     /// List reference, index, length, rows -> scalar. The length and row-0
     /// address were read before a loop that cannot change them; bounds and
@@ -441,6 +461,17 @@ pub enum CollectionOp {
     /// the owned element, leaving an empty row so the list's drop skips it.
     /// The index is not checked.
     ListRowTake(Ty),
+    /// Owned `T`, then `&mut __Slots[T, N]` -> `()`: moves the value into the
+    /// first empty row and counts it live. Traps when the store is full;
+    /// `StaticList` checks first. Lowered inline.
+    SlotsGrow(Ty),
+    /// `&mut __Slots[T, N]` -> `T`: moves the last live row out and counts
+    /// one fewer, leaving the row empty. Traps when the store is empty.
+    SlotsShrink(Ty),
+    /// Count, then `&mut __Slots[T, N]` -> `()`: keeps the first `count`
+    /// live rows by lowering the live count, with no per-row work, so only
+    /// rows that own nothing qualify. Traps unless `0 <= count <= len`.
+    SlotsTruncate(Ty),
     IterGet(Ty),
     // Hash cursors are stable slot IDs plus one; zero terminates traversal.
     HashIterFirst(Ty),
@@ -500,6 +531,7 @@ impl Ty {
                 self,
                 Self::Enum(_)
                     | Self::Array(..)
+                    | Self::Slots(..)
                     | Self::Clist(_)
                     | Self::Class(_)
                     | Self::Box(_)
@@ -966,6 +998,8 @@ impl CollectionOp {
             }
             TextCompare => (vec![Ty::Str, Ty::Str], Ty::I64),
             OrderCompare(t) => (vec![t.clone(), t.clone()], Ty::I64),
+            KeyHash(t) => (vec![t.clone()], Ty::U64),
+            KeyEqual(t) => (vec![t.clone(), t.clone()], Ty::Bool),
             TextOrd => (
                 vec![Ty::Str],
                 crate::sum::result(Ty::U32, crate::sum::parse_error()),
@@ -1045,6 +1079,17 @@ impl CollectionOp {
                     args.push((**v).clone());
                 }
                 (args, crate::sum::allocation_result())
+            }
+            ListPushWithin(t) => (
+                vec![t.clone(), t.element().expect("list element")],
+                Ty::Unit,
+            ),
+            HashInsertWithin(t) => {
+                let mut args = vec![t.clone(), t.element().expect("collection element")];
+                if let Ty::Dict(_, v) = t {
+                    args.push((**v).clone());
+                }
+                (args, Ty::Bool)
             }
             SetTryInsert(t) => (
                 vec![t.clone(), t.element().expect("set member")],
@@ -1148,8 +1193,8 @@ impl CollectionOp {
             ListReverse(t) | Clear(t) => (vec![t.clone()], Ty::Unit),
             ListSort(t) => (vec![t.clone(), Ty::Bool], Ty::Unit),
             ListSwap(t) => (vec![t.clone(), Ty::I64, Ty::I64], Ty::Unit),
-            Len(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
-            ListLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
+            Len(t) | ListCapacity(t) | HashIterFirst(t) => (vec![t.clone()], Ty::I64),
+            ListLenRef(t) | HashLenRef(t) | ListRowsRef(t) | ListRowBytesRef(t) => {
                 (vec![Ty::Ref(Arc::new(t.clone()), false)], Ty::I64)
             }
             ListRowRef(t, mutable) => (
@@ -1157,10 +1202,21 @@ impl CollectionOp {
                 Ty::Ref(Arc::new(t.element().unwrap()), *mutable),
             ),
             ListRowTake(t) => (vec![Ty::I64, Ty::I64, Ty::I64], t.element().unwrap()),
+            SlotsGrow(t) | SlotsShrink(t) | SlotsTruncate(t) => {
+                let Ty::Slots(element, _) = t else {
+                    unreachable!("a store operation on {t}")
+                };
+                let store = Ty::Ref(Arc::new(t.clone()), true);
+                match self {
+                    SlotsGrow(_) => (vec![(**element).clone(), store], Ty::Unit),
+                    SlotsTruncate(_) => (vec![Ty::I64, store], Ty::Unit),
+                    _ => (vec![store], (**element).clone()),
+                }
+            }
             ViewNew(source, mutable) => {
                 let (owner, element) = match source {
                     Ty::View(element, _) => (Ty::View(element.clone(), *mutable), element.clone()),
-                    Ty::List(element) => {
+                    Ty::List(element) | Ty::Slots(element, _) => {
                         (Ty::Ref(Arc::new(source.clone()), *mutable), element.clone())
                     }
                     _ => (
@@ -1317,6 +1373,8 @@ impl CollectionOp {
                 | Self::SetTryInsert(_)
                 | Self::TryInsert(_)
                 | Self::ListTryInsert(_)
+                | Self::ListPushWithin(_)
+                | Self::HashInsertWithin(_)
                 | Self::TryExtend(_)
                 | Self::DictTryUpdate(_)
                 | Self::SetTryUpdate(_)
@@ -1410,6 +1468,11 @@ impl CollectionOp {
                 | Self::ElementRef(..)
                 | Self::ListSwap(_)
                 | Self::ListTryInsert(_)
+                | Self::ListPushWithin(_)
+                | Self::HashInsertWithin(_)
+                | Self::SlotsGrow(_)
+                | Self::SlotsShrink(_)
+                | Self::SlotsTruncate(_)
                 | Self::ListUnpack(_)
                 | Self::Range(_)
                 | Self::TextIndex
@@ -1544,7 +1607,11 @@ impl CollectionOp {
             Self::ListSort(_) => 127,
             Self::Clear(_) => 58,
             Self::Len(_) => 5,
+            Self::ListCapacity(_) => opcode::LIST_CAPACITY,
+            Self::ListPushWithin(_) => opcode::LIST_PUSH_WITHIN,
+            Self::HashInsertWithin(_) => opcode::HASH_INSERT_WITHIN,
             Self::ListLenRef(_)
+            | Self::HashLenRef(_)
             | Self::ListScalarGetRef(_)
             | Self::ListScalarGetView(_)
             | Self::ListScalarSetRef(_)
@@ -1557,6 +1624,9 @@ impl CollectionOp {
             | Self::ListRowBytesRef(_)
             | Self::ListRowRef(..)
             | Self::ListRowTake(_)
+            | Self::SlotsGrow(_)
+            | Self::SlotsShrink(_)
+            | Self::SlotsTruncate(_)
             | Self::ViewNew(..)
             | Self::ViewSpan(_)
             | Self::ViewLen(_)
@@ -1568,6 +1638,8 @@ impl CollectionOp {
             | Self::ViewSort(_)
             | Self::ListSortBy(_)
             | Self::OrderCompare(_)
+            | Self::KeyHash(_)
+            | Self::KeyEqual(_)
             | Self::QueryRef(_) => {
                 unreachable!(
                     "borrowed list access, slice views, queries, key sorts, and ordering use narrow runtime helpers"

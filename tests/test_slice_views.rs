@@ -1173,6 +1173,84 @@ fn bare_view_arguments_follow_explicit_borrow_rules(#[case] body: &str, #[case] 
     assert!(error.contains(expected), "{body}\n{error}");
 }
 
+/// A function or method call returning `&list[T]` or `&mut list[T]` converts
+/// to the whole view. Shared results were accepted where the parameter took
+/// `&list[T]`; `&mut` results are newly accepted. The
+/// returned reference keeps its loan, so conflicts are still reported.
+#[test]
+fn reference_call_results_convert_to_views() {
+    support::assert_stdout(
+        r#"
+import std.random
+import std.simd as simd
+
+class Bag:
+    values: list[f64]
+    ints: list[i64]
+
+    def vals(self: &Bag) -> &list[f64]:
+        &self.values
+
+    def ints_mut(self: &mut Bag) -> &mut list[i64]:
+        &mut self.ints
+
+    def maybe(self: &Bag) -> Result[&list[f64], AllocError]:
+        Ok(&self.values)
+
+def make() -> Result[Bag, AllocError]:
+    Ok(Bag([5.0, 6.0]?, [1]?))
+
+def pick(bag: &Bag) -> &list[f64]:
+    &bag.values
+
+def pick_mut(bag: &mut Bag) -> &mut list[f64]:
+    &mut bag.values
+
+def ints(bag: &mut Bag) -> &mut list[i64]:
+    &mut bag.ints
+
+def width(xs: &[f64]) -> i64:
+    len(xs)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut bag = Bag([1.0, 2.0, 3.0]?, [1, 2]?)
+    print(width(pick(&bag)))?
+    v = simd.load_f64x2(pick(&bag), 1).unwrap()
+    print(v.store(pick_mut(&mut bag), 0), bag.values)?
+    mut rng = std.random.seeded(1u64)
+    rng.shuffle(ints(&mut bag))
+    rng.shuffle(bag.ints_mut())
+    print(len(bag.ints), width(bag.vals()), simd.load_f64x2(make()?.vals(), 0))?
+    print(simd.load_f64x2(bag.maybe()?, 1), width(&bag.maybe()?[1:]))?
+    Ok(())
+"#,
+        "3\nTrue [2.0, 3.0, 3.0]\n2 3 Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(5.0, 6.0))\n\
+         Option[std.simd.f64x2].Some(std.simd.f64x2.Lanes(3.0, 3.0)) 2\n",
+    );
+}
+
+#[rstest]
+#[case(
+    "both(pick(&bag), pick_mut(&mut bag))",
+    "conflicting borrow: cannot modify or exclusively borrow `bag.values[:]` while"
+)]
+#[case(
+    "shuffle(pick(&bag))",
+    "the call returns a shared reference `&list[f64]`; call one returning `&mut`"
+)]
+fn reference_call_results_keep_their_permissions(#[case] call: &str, #[case] expected: &str) {
+    let source = format!(
+        "class Bag:\n    values: list[f64]\n\
+         def pick(bag: &Bag) -> &list[f64]:\n    &bag.values\n\
+         def pick_mut(bag: &mut Bag) -> &mut list[f64]:\n    &mut bag.values\n\
+         def both(a: &[f64], b: &mut [f64]) -> ():\n    pass\n\
+         def shuffle(a: &mut [f64]) -> ():\n    pass\n\
+         def main() -> ():\n    mut bag = Bag([1.0].unwrap())\n    {call}\n"
+    );
+    let error = support::check_file_error(&source);
+    assert!(error.contains(expected), "{source}\n{error}");
+}
+
 /// `*r` names the owner a reference refers to, so it is lent like the owner
 /// at a shared view parameter, as at a `&list[T]` parameter.
 #[test]

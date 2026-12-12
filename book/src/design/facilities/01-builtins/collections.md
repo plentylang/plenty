@@ -47,7 +47,10 @@ automatic equality, collections compare structurally. List order matters,
 while dictionary insertion order and set order are ignored. Structural
 comparisons allocate nothing. Collections have no identity test.
 
-`len(collection) -> i64`, `in`, and `not in` observe collections. Dictionary
+`len(collection) -> i64`, `in`, and `not in` observe collections;
+`collection.len()` is the same length as a method, and `items.capacity()`
+reports how many elements a list can hold without reallocating. These methods
+let collections satisfy [protocols](../../language/07-generics/protocols.md#builtin-collections). Dictionary
 membership tests keys. Indexed reads use `i64` list indices (including negative
 indices) or the dictionary's key type; missing keys and out-of-bounds indices
 [trap](../../language/08-errors/02-allocation-and-traps.md) with exit status

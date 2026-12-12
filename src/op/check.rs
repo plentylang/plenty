@@ -571,14 +571,21 @@ fn step(
         }
         Op::Collection(operation) => {
             match operation {
-                crate::collection::CollectionOp::ArrayNew(Ty::Array(element, count)) => {
+                crate::collection::CollectionOp::ArrayNew(
+                    ty @ (Ty::Array(element, count) | Ty::Slots(element, count)),
+                ) => {
                     if *count > i64::MAX as usize || element.storage_barrier().is_some() {
                         return Err("invalid array length or stored element type".into());
                     }
-                    crate::generator::layout(&Ty::Array(element.clone(), *count), &mut vec![])?;
+                    crate::generator::layout(ty, &mut vec![])?;
                 }
                 crate::collection::CollectionOp::ArrayNew(_) => {
                     return Err("array construction requires an array type".into());
+                }
+                crate::collection::CollectionOp::HashLenRef(ty)
+                    if !matches!(ty, Ty::Dict(..) | Ty::Set(_)) =>
+                {
+                    return Err("hash length requires a dictionary or set reference".into());
                 }
                 crate::collection::CollectionOp::ListLenRef(ty)
                 | crate::collection::CollectionOp::ListRowsRef(ty)
@@ -590,9 +597,16 @@ fn step(
                 {
                     return Err("list length and rows require a list reference".into());
                 }
+                crate::collection::CollectionOp::SlotsGrow(ty)
+                | crate::collection::CollectionOp::SlotsShrink(ty)
+                | crate::collection::CollectionOp::SlotsTruncate(ty)
+                    if !matches!(ty, Ty::Slots(..)) =>
+                {
+                    return Err("a slot store operation requires a store reference".into());
+                }
                 crate::collection::CollectionOp::ViewNew(Ty::ByteStr, false)
                 | crate::collection::CollectionOp::ViewNew(
-                    Ty::List(_) | Ty::ByteStorage | Ty::View(..),
+                    Ty::List(_) | Ty::Slots(..) | Ty::ByteStorage | Ty::View(..),
                     _,
                 ) => {}
                 crate::collection::CollectionOp::ViewNew(Ty::ByteStr, true) => {
@@ -1874,6 +1888,7 @@ mod tests {
                 copy: false,
                 forwards_operators: false,
                 redacted: false,
+                storage: false,
                 no_equality: false,
                 quantity: None,
                 bounds: None,

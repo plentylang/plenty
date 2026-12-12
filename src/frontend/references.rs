@@ -604,6 +604,9 @@ impl Lower<'_> {
             }
             ancestor = self.loans[loan].parent;
         }
+        if let Some(held) = self.held_origin(id) {
+            return self.yielded_loan_sound(held);
+        }
         let root = self.loans[id].root;
         self.parameter_type(root)
             .is_some_and(|ty| matches!(ty, Ty::Ref(_, false) | Ty::View(_, false)))
@@ -642,6 +645,9 @@ impl Lower<'_> {
                     .assigned
                     .iter()
                     .all(|&loan| self.borrows_only_parameters(loan));
+            }
+            if let Some(held) = self.held_origin(id) {
+                return self.borrows_only_parameters(held);
             }
             let fact = &self.loans[id];
             // A `&mut` parameter's data stays writable by this frame while
@@ -1245,9 +1251,17 @@ impl Lower<'_> {
             if self.holders.contains_key(&id) {
                 return Some(id);
             }
-            ancestor = self.loans[id].parent;
+            ancestor = self.loans[id].parent.or_else(|| self.held_origin(id));
         }
         None
+    }
+
+    /// For a loan taken through a held reference that roots its borrows
+    /// (see [`Lower::root_held`]), the loan that reference holds. The loan
+    /// points into what the held one borrows, so a check of where a
+    /// reference comes from continues there.
+    fn held_origin(&self, loan: usize) -> Option<usize> {
+        self.held_origins.get(&self.loans[loan].root).copied()
     }
 
     /// Checks that a value with loan `id`, returned at `at`, borrows from
@@ -1315,6 +1329,9 @@ impl Lower<'_> {
                 ));
             }
             ancestor = self.loans[loan].parent;
+        }
+        if let Some(held) = self.held_origin(id) {
+            return self.check_returned_loan(held, at);
         }
         let root = self.loans[id].root;
         if let Some(origin) = self
@@ -1545,6 +1562,11 @@ impl Lower<'_> {
             ));
         }
         self.ide_member(e);
+        // A mutable borrow through a static dictionary's `d[k]` is rejected
+        // below, so only a shared one needs its indices evaluated once.
+        if !mutable && let Some(held) = self.held_path(e, ops)? {
+            return self.borrow(&held, false, ops);
+        }
         // Named projections evaluate keys in source order before borrowing the
         // owner, just like assignment. This permits an exclusive projection's
         // index to read its owner and keeps element addresses out of user calls.
@@ -1612,6 +1634,9 @@ impl Lower<'_> {
             Expression::Unary(op, base) if op == "*" => {
                 self.access_indices(base, slots, ops, mutating)
             }
+            Expression::Index(..) if let Some(element) = self.storage_element(e) => {
+                self.access_indices(&element, slots, ops, mutating)
+            }
             Expression::Index(base, index) => {
                 if mutating && matches!(self.place_type(base), Some(Ty::Shared(_))) {
                     return Err(e.at.error(shared::MUTATION));
@@ -1628,7 +1653,7 @@ impl Lower<'_> {
                     // Tuple indices are compile-time projections, not consumed
                     // runtime keys. borrow_with_indices validates the literal.
                     Some(Ty::Enum(t)) if !mutating && t.tuple() => return Ok(()),
-                    Some(Ty::List(_) | Ty::Array(..) | Ty::View(..)) => Ty::I64,
+                    Some(Ty::List(_) | Ty::Array(..) | Ty::View(..) | Ty::Slots(..)) => Ty::I64,
                     Some(Ty::Dict(key, _)) => (*key).clone(),
                     Some(Ty::Enum(t)) if t.tuple() => {
                         return Err(e.at.error("tuples have no indexed assignment; assign through a component reference: `item = &mut pair[0]`, then `*item = value`"));
@@ -1652,10 +1677,11 @@ impl Lower<'_> {
         let Expression::Index(base, _) = &ungroup(target).kind else {
             return false;
         };
-        matches!(
-            self.place_type(base).map(classes::unbox),
-            Some(Ty::Dict(..))
-        )
+        match self.place_type(base).map(classes::unbox) {
+            Some(Ty::Dict(..)) => true,
+            Some(ty) => storage::static_keyed(&ty.referent_or_self()).is_some(),
+            None => false,
+        }
     }
 
     pub(super) fn borrow_with_indices(
@@ -1675,6 +1701,13 @@ impl Lower<'_> {
         }
         if let Expression::Slice(base, bounds) = &ungroup(e).kind {
             return self.slice_view(base, bounds, mutable, ops);
+        }
+        if let Some(element) = self.storage_element(e) {
+            // A static dictionary's `d[k]` lends its value as `dict`'s does.
+            if mutable && self.static_dict_index(e) {
+                return Err(e.at.error(DICT_INDEX_BORROW));
+            }
+            return self.borrow_with_indices(&element, mutable, indices, ops);
         }
         if let Expression::Index(base, index) = &ungroup(e).kind {
             if matches!(self.place_type(base), Some(Ty::Shared(_))) {
@@ -1721,11 +1754,15 @@ impl Lower<'_> {
                     "a `&strview` has no element slots to borrow; `v[i]` reads the scalar as a one-scalar `str`, and `&v[i:i + 1]` views it",
                 ));
             }
-            if let Ty::View(element, _) = &collection {
+            if let Ty::View(element, _) | Ty::Slots(element, _) = &collection {
                 // A row's loan path extends its view's, so rows at distinct
                 // literal indices are disjoint, as are distinct fields
                 // borrowed through one row reference.
-                let (view, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
+                let (view, loan) = if matches!(collection, Ty::Slots(..)) {
+                    self.slots_view(base, &collection, mutable, indices, ops)?
+                } else {
+                    self.borrow_with_indices(base, mutable, indices, ops)?
+                };
                 let step = literal_index(&Ty::List(element.clone()), index)
                     .unwrap_or(crate::ownership::ANY_ELEMENT);
                 self.refine_loan(loan, step, ops);
@@ -2310,6 +2347,14 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Some((held, loan)) = self.held_index(e, ops)? {
+            let (value, mut loans) = self.observe_index(&held, expected, ops)?;
+            loans.push(loan);
+            return Ok((value, loans));
+        }
+        if let Some(element) = self.storage_element(e) {
+            return self.observe_index(&element, expected, ops);
+        }
         let Expression::Index(base, index) = &e.kind else {
             unreachable!("observe_index observes index expressions")
         };
@@ -2320,13 +2365,14 @@ impl Lower<'_> {
             };
             return self.observe_inner(&element, expected, false, ops);
         }
-        // Arrays and tuples use element references rather than heap collection
-        // reads. Literal list indices also keep disjoint element loans.
+        // Arrays, slot stores and tuples use element references rather than
+        // heap collection reads. Literal list indices also keep disjoint
+        // element loans.
         if matches!(
             self.place_type(base)
                 .or_else(|| self.expression_type_hint(base))
                 .map(Ty::referent_or_self),
-            Some(Ty::Array(..))
+            Some(Ty::Array(..) | Ty::Slots(..))
         ) || matches!(self.place_type(base), Some(Ty::Enum(t)) if t.tuple())
             || self
                 .place_type(base)
@@ -2382,6 +2428,16 @@ impl Lower<'_> {
         self.same(Some(actual), Some(key), &index.at)?;
         self.mark(&e.at, ops);
         ops.push(Op::Collection(CollectionOp::Get(ty)));
+        // An affine element is a view into the collection's storage, not
+        // a new owner, as codegen's `Get` returns it: it reads each root
+        // through the base's loan, which tells the last-use pass to keep
+        // the collection owned while that loan is live. Any other element
+        // is copied out.
+        if value.affine() {
+            for &loan in &loans {
+                ops.push(Op::Access(self.loans[loan].root, false, Some(loan)));
+            }
+        }
         let mut loans = loans;
         loans.extend(reads);
         Ok((value, loans))
@@ -2419,6 +2475,20 @@ impl Lower<'_> {
             ops.push(Op::Drop);
             return Ok(None);
         }
+        // `copy(&xs)` and `copy(r)` copy the referent, as for a list.
+        let (place, explicit_borrow) = match &arg.kind {
+            Expression::Unary(op, inner) if op == "&" || op == "&mut" => (inner.as_ref(), true),
+            _ => (arg, false),
+        };
+        if let Some(ty) = self
+            .place_type(place)
+            .or_else(|| self.expression_type_hint(place))
+        {
+            let borrowed = explicit_borrow || matches!(ty, Ty::Ref(..));
+            if let Some(class) = storage::projected_storage(&ty.referent_or_self()) {
+                return self.copy_storage(arg, borrowed, &class, at, ops);
+            }
+        }
         let (ty, loans) = self.observe(arg, ops)?;
         Self::check_explicit_copy(&ty, at)?;
         ops.push(Op::Collection(CollectionOp::TryCopy(ty.clone())));
@@ -2446,6 +2516,11 @@ impl Lower<'_> {
             ));
         }
         if !facts.copyable {
+            if storage::holds_projected_storage(ty, 0) {
+                return Err(at.error(
+                    "a fixed-capacity collection is copied only on its own, as `copy(xs)?`, which keeps its capacity; copy the enclosing value's parts explicitly",
+                ));
+            }
             return Err(at.error("this resource cannot be copied"));
         }
         if ty.layout_depth() >= 64 {

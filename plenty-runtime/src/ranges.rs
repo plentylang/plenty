@@ -86,7 +86,7 @@ impl Type {
 
     pub(crate) fn logical_payload_bytes(&self) -> usize {
         self.array
-            .map_or_else(|| self.payload_bytes(), |layout| layout.len * layout.stride)
+            .map_or_else(|| self.payload_bytes(), |layout| layout.bytes())
     }
     pub(crate) fn slot_words(&self) -> usize {
         1 + self.payload_bytes() / 16
@@ -262,6 +262,11 @@ pub(crate) fn flat_record(ty: &Type) -> bool {
         |field: &Type| field.payload_bytes() == 0 || field.flat_field() && flat_record(field);
     match ty.kind {
         b'C' => ty.variants.iter().all(|v| plain(v.fields[0])),
+        // A store row keeps a value word addressing its payload, which a
+        // row move must repair.
+        b'a' if ty.array.is_some_and(|layout| layout.rows != 0) => {
+            ty.key.unwrap().payload_bytes() == 0
+        }
         b'a' => plain(ty.key.unwrap()),
         b'B' => {
             ty.variants.len() == 1

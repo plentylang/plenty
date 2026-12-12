@@ -198,6 +198,13 @@ def main() -> ():
         check(simd.load_i32x4(&values, offset) == no_vector, "invalid load").unwrap()
         check(not v.store(&mut values, offset), "invalid store").unwrap()
     check(values == [10i32, 1i32, 2i32, 3i32, 4i32].unwrap(), "no partial write").unwrap()
+    # Offsets count from the start of a view of part of the list.
+    check(simd.load_i32x4(&values[1:]).unwrap() == v, "view load").unwrap()
+    check(simd.load_i32x4(&values[:4], 1) == no_vector, "short view load").unwrap()
+    doubled = v.wrapping_add(v)
+    check(not doubled.store(&mut values[2:], 0), "short view store").unwrap()
+    check(doubled.store(&mut values[1:], 0), "view store").unwrap()
+    check(values == [10i32, 2i32, 4i32, 6i32, 8i32].unwrap(), "view stored lanes").unwrap()
     check(v.lane(-1) == no_lane and v.lane(4) == no_lane, "lane bounds").unwrap()
     yes = simd.mask32x4.Lanes(True, True, True, True)
     no = yes.invert()
@@ -1054,34 +1061,44 @@ fn list_transfers_are_packed_without_calls_or_enum_storage() {
         ),
     ] {
         let lane = &vector[..3];
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("transfer.plenty");
-        std::fs::write(&input, format!("import std.simd as s\ndef kernel(x: &list[{lane}], out: &mut list[{lane}], n: i64) -> bool:\n    for p in range(n):\n        {kernel}\n    True\ndef main() -> ():\n    pass\n")).unwrap();
-        let out = Command::new(support::plenty_bin())
-            .env("PLENTY_CACHE", "off")
-            .args(["--dump", "clif-opt,asm", "--dump-filter", "kernel"])
-            .arg(input)
-            .args(["-o", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let dump = String::from_utf8_lossy(&out.stdout);
-        // `f64x4` is two `f64x2` parts below x86-64-v3 (issue #962).
-        let (native, parts) = match vector {
-            "f64x4" => ("f64x2".to_owned(), 2),
-            _ => (vector.replace('u', "i"), 1),
-        };
-        assert!(dump.contains(&format!("load.{native}")), "{dump}");
-        assert_eq!(dump.matches(load).count(), 2 * parts, "{dump}");
-        assert!(!dump.contains("call "), "{dump}");
-        assert!(
-            !dump.contains("stack_load") && !dump.contains("stack_store"),
-            "{dump}"
-        );
+        // Emitted-code performance guard, not a behavior contract: list
+        // references convert to the view parameters without a clamp, so both
+        // spellings compile to the same packed code. Codegen changes may
+        // update it by design; see book/src/development/emitted-code.md.
+        for (input_ty, output_ty) in [
+            (format!("&list[{lane}]"), format!("&mut list[{lane}]")),
+            (format!("&[{lane}]"), format!("&mut [{lane}]")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("transfer.plenty");
+            std::fs::write(&input, format!("import std.simd as s\ndef kernel(x: {input_ty}, out: {output_ty}, n: i64) -> bool:\n    for p in range(n):\n        {kernel}\n    True\ndef main() -> ():\n    pass\n")).unwrap();
+            let out = Command::new(support::plenty_bin())
+                .env("PLENTY_CACHE", "off")
+                .args(["--dump", "clif-opt,asm", "--dump-filter", "kernel"])
+                .arg(input)
+                .args(["-o", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let dump = String::from_utf8_lossy(&out.stdout);
+            // `f64x4` is two `f64x2` parts below x86-64-v3 (issue #962).
+            let (native, parts) = match vector {
+                "f64x4" => ("f64x2".to_owned(), 2),
+                _ => (vector.replace('u', "i"), 1),
+            };
+            assert!(dump.contains(&format!("load.{native}")), "{dump}");
+            assert_eq!(dump.matches(load).count(), 2 * parts, "{dump}");
+            assert!(!dump.contains("call "), "{dump}");
+            assert!(
+                !dump.contains("stack_load") && !dump.contains("stack_store"),
+                "{dump}"
+            );
+            assert!(!dump.contains("smax"), "{dump}");
+        }
     }
 }
 

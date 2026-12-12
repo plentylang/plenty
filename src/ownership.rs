@@ -503,6 +503,8 @@ impl Error {
                 "conflicting borrow: cannot {action} {place}{} while {} is {}borrowed",
                 through
                     .as_ref()
+                    // A compiler-held binding has no name the user wrote.
+                    .filter(|name| !name.starts_with('$'))
                     .map(|name| format!(" (through `{name}`)"))
                     .unwrap_or_default(),
                 match borrowed {
@@ -1327,8 +1329,17 @@ impl Checker<'_, '_> {
                     let Some((name, field)) = class.get().fields.get(index).cloned() else {
                         break;
                     };
-                    path.push('.');
-                    path.push_str(&name);
+                    // A `@storage` value's elements are written `xs[i]`,
+                    // without its private storage field. Its other private
+                    // stores, such as a `StaticDict`'s values, have no
+                    // source path, so the value itself is named.
+                    if class.get().storage && index != 0 && name.starts_with('_') {
+                        break;
+                    }
+                    if !(index == 0 && class.get().storage) {
+                        path.push('.');
+                        path.push_str(&name);
+                    }
                     Some(field)
                 }
                 Some(Ty::Enum(t)) if t.tuple() => {
@@ -2924,11 +2935,12 @@ impl Checker<'_, '_> {
 
 fn caller_referents(ops: &[Op]) -> [u64; 4] {
     let mut slots = [0u64; 4];
-    for op in ops {
+    // A held receiver is marked where it is evaluated, in any nested body.
+    in_body(ops, &mut |op| {
         if let Op::CallerReferent(slot) = op {
             slots[*slot as usize / 64] |= 1 << (slot % 64);
         }
-    }
+    });
     slots
 }
 

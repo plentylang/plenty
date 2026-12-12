@@ -227,6 +227,47 @@ every value in place. See
 [lists](../facilities/01-builtins/lists.md), and
 [dictionaries](../facilities/01-builtins/dictionaries.md).
 
+## Fixed-capacity lists
+
+```plenty
+from std.alloc import FixedList, CapacityError
+
+def main() -> Result[(), AllocError | IoError]:
+    mut queue = FixedList[i64].with_capacity(2)?
+    queue.append(1).unwrap()
+    queue.append(2).unwrap()
+    match queue.append(3):
+        case Ok(_):
+            pass
+        case Err(CapacityError.Full(back)):
+            print("full, got back", back)?
+    print(queue, queue[0], len(queue), queue.remaining())?
+    Ok(())
+```
+```output
+full, got back 3
+[1, 2] 1 2 0
+```
+
+`FixedList[T].with_capacity(n)?`, called on the class, is the only step that
+allocates. `append` returns `Result[(), CapacityError[T]]` and gives the value
+back when full. Borrow it as a view with `&xs` or `&mut xs`. See
+[fixed-capacity lists](../stdlib/alloc.md#fixed-capacity-lists).
+`FixedSet[T]`, `FixedDict[K, V]` and `FixedBytes` follow the same rules; a
+dictionary `insert` that replaces an existing key never fails. See
+[fixed-capacity sets and dictionaries](../stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+and [byte buffers](../stdlib/alloc.md#fixed-capacity-byte-buffers).
+`StaticList[T, N]()` has the same operations with inline storage: construction
+returns the list directly, never allocates, and moving it copies all `N`
+slots. See [static lists](../stdlib/alloc.md#static-lists).
+`StaticSet[T, N]()`, `StaticDict[K, V, N]()` and `StaticBytes[N]()` do the
+same for sets, dictionaries and bytes; see
+[static sets, dictionaries and byte buffers](../stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers).
+To grow any of the three list kinds in one function, bound it by
+`ListLike[T]` from `std.alloc` and return `Result[_, L.Error]`; `SetLike[T]`
+and `DictLike[K, V]` do the same for sets and dictionaries. See
+[growth protocols](../stdlib/alloc.md#growth-protocols).
+
 ## Fixed inline arrays
 
 A concrete `array[T, N]` expectation makes a nonempty `[a, b]` literal an

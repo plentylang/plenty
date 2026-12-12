@@ -98,8 +98,8 @@ pub(super) fn build_adapter(
         moves: Default::default(),
         joins: Default::default(),
     };
-    // References are slot addresses: the runtime passes each row's value word
-    // through a slot it owns for the duration of the call.
+    // References are slot addresses: the runtime passes each full-width row,
+    // or a slot holding a packed scalar row's value, for the call.
     let checked = sort
         .error
         .as_ref()
@@ -122,23 +122,10 @@ pub(super) fn build_adapter(
     } else {
         lower.bcx.ins().uextend(types::I128, params[0])
     };
-    // A class reference names a slot whose record follows it. The runtime's
-    // slot holds only the row's record address, so name the 16 bytes before
-    // that record instead.
-    let record = element.flat_field();
+    // The runtime passes each row itself, so a value's inline storage
+    // follows its slot as a reference requires.
     for row in &params[1..] {
-        let row = if record {
-            let address = lower.bcx.ins().load(
-                PTR_TY,
-                cranelift_codegen::ir::MemFlagsData::trusted(),
-                *row,
-                0,
-            );
-            lower.bcx.ins().iadd_imm_s(address, -16)
-        } else {
-            *row
-        };
-        let row = lower.bcx.ins().uextend(types::I128, row);
+        let row = lower.bcx.ins().uextend(types::I128, *row);
         lower.stack.push((callback, sort.callback.clone()));
         lower.stack.push((row, item.clone()));
         lower.lower_call(&sort.key_of)?;

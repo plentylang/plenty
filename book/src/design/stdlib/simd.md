@@ -95,17 +95,21 @@ are private. A user-defined type may supply its own public `selected` method;
 its effects and allocation behavior then belong to that implementation, and
 the compiler does not replace it with a vector intrinsic.
 
-## Safe list access
+## Safe view access
 
-`load_i32x4(values, offset=0)` and the corresponding factories for other vector
-types accept a shared list borrow and return `Option[Vector]`. They return
-`Nothing` unless a whole vector fits. `vector.store(&mut values, offset)` returns
-`True` after replacing all lanes, or `False` without changing the list if the
-whole vector does not fit. Negative offsets are invalid. Bounds are checked
-before adding lane offsets, including for `i64.MAX`.
+`load_i32x4(values: &[i32], offset=0)` and the corresponding factories for
+other vector types take a shared [slice view](../language/04-expressions/slices.md#slice-views)
+and return `Option[Vector]`. They return `Nothing` unless a whole vector fits.
+`vector.store(values: &mut [Lane], offset)` returns `True` after replacing all
+lanes, or `False` without changing the view if the whole vector does not fit.
+Negative offsets are invalid. Bounds are checked before adding lane offsets,
+including for `i64.MAX`. `&values` or `&mut values` for a list passes the whole
+list; `&values[1:]` passes part of it, and `offset` counts from the view's
+start.
 
-These operations neither allocate nor grow the list. The list stays an ordinary
-`list` of scalars: no alignment is exposed. Returned vectors own
+These operations neither allocate nor change the length of the viewed list
+or buffer, which stays an ordinary sequence of scalars: no alignment is
+exposed. Returned vectors own
 copies of their scalar lanes, so no borrow persists after loading. Stores take
 an exclusive borrow and preserve length and capacity. For a loop over whole lists, prefer
 [indexed access through views](#indexed-access-through-views), which tests each

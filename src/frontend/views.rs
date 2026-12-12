@@ -104,8 +104,24 @@ impl Lower<'_> {
         match owner {
             Ty::Str if !mutable => Some(text_view()),
             ref view if *view == text_view() => (!mutable).then(text_view),
-            Ty::List(element) | Ty::View(element, _) => Some(Ty::View(element, mutable)),
+            Ty::List(element) | Ty::View(element, _) | Ty::Slots(element, _) => {
+                Some(Ty::View(element, mutable))
+            }
             Ty::ByteStr if !mutable => Some(Ty::View(Arc::new(Ty::U8), false)),
+            ref owner
+                if let Some(class) = storage::projected_storage(owner)
+                    && storage::static_keyed(owner).is_none() =>
+            {
+                match &class.get().fields[0].1 {
+                    Ty::List(element) | Ty::Slots(element, _) => {
+                        Some(Ty::View(element.clone(), mutable))
+                    }
+                    field if byte_buffers::byte_buffer(field).is_some() => {
+                        Some(Ty::View(Arc::new(Ty::U8), mutable))
+                    }
+                    _ => None,
+                }
+            }
             ref owner if byte_buffers::byte_buffer(owner).is_some() => {
                 Some(Ty::View(Arc::new(Ty::U8), mutable))
             }
@@ -149,6 +165,9 @@ impl Lower<'_> {
             }
             return self.slice_view(&shared::content(base), bounds, mutable, ops);
         }
+        if let Some(list) = self.storage_field(base) {
+            return self.slice_view(&list, bounds, mutable, ops);
+        }
         let bytes = owner.as_ref().and_then(byte_buffers::byte_buffer);
         let text = matches!(&owner, Some(Ty::Str)) || owner == Some(text_view());
         match &owner {
@@ -157,7 +176,7 @@ impl Lower<'_> {
                     "a `str` is immutable, so a substring view is shared only; write `&s[a:b]`",
                 ));
             }
-            Some(Ty::List(_) | Ty::View(..)) => {}
+            Some(Ty::List(_) | Ty::View(..) | Ty::Slots(..)) => {}
             Some(_) if bytes.is_some() => {}
             Some(Ty::ByteStr) if mutable => {
                 return Err(base.at.error(
@@ -221,6 +240,13 @@ impl Lower<'_> {
             (Some(Ty::View(element, _)), _) => {
                 let (view, loan) = self.borrow(base, mutable, ops)?;
                 (view, (*element).clone(), loan)
+            }
+            // The store's rows follow its live count in place, so the view
+            // addresses them through the reference.
+            (Some(Ty::Slots(element, count)), _) => {
+                let (reference, loan) = self.borrow(base, mutable, ops)?;
+                self.unbox_reference(reference, ops);
+                (Ty::Slots(element.clone(), count), (*element).clone(), loan)
             }
             (Some(owner), _) => {
                 let (reference, loan) = self.borrow(base, mutable, ops)?;
@@ -356,10 +382,10 @@ impl Lower<'_> {
         }
     }
 
-    /// The named `Bytes` buffer that a loop over `&buffer`, `&mut buffer`, or
-    /// a `&Bytes` binding borrows, and whether the borrow is exclusive. A
-    /// temporary buffer is not a place, so it has no view.
-    pub(super) fn borrowed_byte_buffer<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, bool)> {
+    /// The named `@storage` value (`Bytes`, `FixedList`, `FixedBytes`) that a loop over
+    /// `&owner`, `&mut owner`, or a reference binding borrows, and whether
+    /// the borrow is exclusive. A temporary is not a place, so it has no view.
+    pub(super) fn borrowed_storage<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, bool)> {
         let (base, mutable) = match &ungroup(e).kind {
             Expression::Unary(op, inner) if op == "&" || op == "&mut" => (&**inner, op == "&mut"),
             Expression::Name(n) => match self.names.get(n)?.ty {
@@ -369,7 +395,7 @@ impl Lower<'_> {
             _ => return None,
         };
         let owner = self.place_type(base).map(classes::unbox)?;
-        byte_buffers::byte_buffer(&owner).map(|_| (base, mutable))
+        storage::sequence_storage(&owner).then_some((base, mutable))
     }
 
     /// Lowers a view operand `e` that [`Self::is_view`] accepts. A written
@@ -426,8 +452,7 @@ impl Lower<'_> {
             return Ok(None);
         }
         let viewable = |ty: &Ty| {
-            matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
-                || byte_buffers::byte_buffer(ty).is_some()
+            matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr) || storage::sequence_storage(ty)
         };
         let converts = match self.place_type(&base).map(classes::unbox) {
             Some(Ty::Shared(content)) => viewable(&classes::unbox(Ty::clone(&content))),
@@ -505,7 +530,16 @@ impl Lower<'_> {
         let ty = self
             .expr(owner, ops)?
             .ok_or_else(|| owner.at.error("expected a value, got ()"))?;
-        let view_loan = if matches!(ty, Ty::View(..)) {
+        // A reference result the type hints missed, such as `bag.maybe()?`,
+        // keeps its loan as a reference binding, like a view result.
+        let reference = match &ty {
+            Ty::Ref(owner, _) => {
+                let owner = classes::unbox(Ty::clone(owner));
+                matches!(owner, Ty::List(_) | Ty::ByteStr) || storage::sequence_storage(&owner)
+            }
+            _ => false,
+        };
+        let view_loan = if reference || matches!(ty, Ty::View(..)) {
             Some(self.reference_origin(owner, ops)?)
         } else {
             None
@@ -514,7 +548,7 @@ impl Lower<'_> {
             (coerce_str && bounds.is_none() && self.aliases.coerced_field(&ty, &Ty::Str).is_some())
                 || view_loan.is_some()
                 || matches!(ty, Ty::List(_) | Ty::Str | Ty::ByteStr)
-                || byte_buffers::byte_buffer(&ty).is_some();
+                || storage::sequence_storage(&ty);
         if !viewable {
             return Err(owner.at.error(format!(
                 "this parameter takes a slice view of a list, Bytes, bytes, or str value, got {ty}"
@@ -547,6 +581,8 @@ impl Lower<'_> {
                 at: inner.at.clone(),
                 kind: Expression::Slice(Box::new(name), bounds.clone()),
             },
+            // `owner_view` converts a bare reference binding to its whole view.
+            None if reference => return Ok(Some(name)),
             None => name,
         };
         Ok(Some(Expr {
@@ -588,9 +624,85 @@ impl Lower<'_> {
             Ty::Shared(content) => classes::unbox(Ty::clone(&content)),
             owner => owner,
         };
-        let viewable = matches!(owner, Ty::List(_) | Ty::ByteStr)
-            || byte_buffers::byte_buffer(&owner).is_some();
+        let viewable =
+            matches!(owner, Ty::List(_) | Ty::ByteStr) || storage::sequence_storage(&owner);
         viewable.then(lend).flatten()
+    }
+
+    /// A call result of type `&list[T]`, `&Bytes` or `&bytes` (or the `&mut`
+    /// forms for an exclusive view) held in a hidden reference binding that
+    /// keeps the call's loan, so [`Self::owner_view`] converts it like any
+    /// reference binding: `f(pick(&b))` views what `pick` returns, as it did
+    /// when `f` took `&list[T]`. The binding names no new owner, so nothing is
+    /// copied or dropped. `None` leaves `arg` as written.
+    fn held_reference(
+        &mut self,
+        arg: &Expr,
+        mutable: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
+        if !held_kind(&ungroup(arg).kind) {
+            return Ok(None);
+        }
+        let Some(Ty::Ref(owner, exclusive)) = self
+            .expression_type_hint(arg)
+            .or_else(|| self.class_method_output(arg))
+        else {
+            return Ok(None);
+        };
+        let owner_ref = owner.clone();
+        let owner = classes::unbox(Ty::clone(&owner));
+        let viewable =
+            matches!(owner, Ty::List(_) | Ty::ByteStr) || storage::sequence_storage(&owner);
+        if !viewable {
+            return Ok(None);
+        }
+        if mutable && !exclusive {
+            return Err(arg.at.error(format!(
+                "this parameter takes an exclusive slice view, but the call returns a shared reference `{}`; call one returning `&mut`",
+                Ty::Ref(owner_ref, false)
+            )));
+        }
+        let ty = self
+            .expr(arg, ops)?
+            .ok_or_else(|| arg.at.error("expected a value, got ()"))?;
+        let loan = self.reference_origin(arg, ops)?;
+        let slot = self.slot(ty.clone(), &arg.at)?;
+        ops.push(Op::StoreLocal(slot));
+        self.bind_reference(slot, loan, false, ops);
+        let name = format!("$held{slot}");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+            },
+        );
+        Ok(Some(Expr {
+            at: arg.at.clone(),
+            kind: Expression::Name(name),
+        }))
+    }
+
+    /// The declared output of a method on a non-generic class, such as
+    /// `bag.vals()` or `make()?.vals()`, which `expression_type_hint` leaves
+    /// to lowering.
+    fn class_method_output(&self, e: &Expr) -> Option<Ty> {
+        let Expression::Method(base, name, _, _) = &ungroup(e).kind else {
+            return None;
+        };
+        let receiver = self
+            .place_type(base)
+            .or_else(|| self.expression_type_hint(base))?;
+        let receiver = match receiver {
+            Ty::Ref(owner, _) => Ty::clone(&owner),
+            ty => ty,
+        };
+        let Ty::Class(class) = receiver else {
+            return None;
+        };
+        self.direct_output_hint(&crate::record::method(&class.name, name))
     }
 
     /// Whether `arg` is a `str` value written without `&`, which a byte
@@ -652,6 +764,14 @@ impl Lower<'_> {
             )));
             return Ok((crate::bytes::byte_view(), loan));
         }
+        // Before `implicit_whole_view`, which would lend an unhinted call
+        // result as an owner.
+        let held = if text {
+            None
+        } else {
+            self.held_reference(arg, mutable, ops)?
+        };
+        let arg = held.as_ref().unwrap_or(arg);
         let lent = self.implicit_whole_view(arg, mutable, text);
         let arg = lent.as_ref().unwrap_or(arg);
         let held = if mutable {
@@ -1069,6 +1189,32 @@ impl Lower<'_> {
         ops.push(Op::Collection(CollectionOp::ViewRow(view.clone(), false)));
         ops.push(Op::ReadRef((**element).clone()));
         Ok(((**element).clone(), reads))
+    }
+
+    /// The view of every live row of the `__Slots` store `base`, through
+    /// which its elements are indexed and borrowed: the store itself has no
+    /// element operations. `indices` are an assignment's prepared indices,
+    /// as for [`Self::borrow_with_indices`].
+    pub(super) fn slots_view(
+        &mut self,
+        base: &Expr,
+        store: &Ty,
+        mutable: bool,
+        indices: &mut Option<std::slice::Iter<'_, u8>>,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, usize)> {
+        let Ty::Slots(element, _) = store else {
+            unreachable!("a slot store")
+        };
+        let (reference, loan) = self.borrow_with_indices(base, mutable, indices, ops)?;
+        self.unbox_reference(reference, ops);
+        // No written bound: the whole store.
+        ops.extend([0, 0, 0].map(|n| Op::PushInt(Value::I64(n))));
+        ops.push(Op::Collection(CollectionOp::ViewNew(
+            store.clone(),
+            mutable,
+        )));
+        Ok((Ty::View(element.clone(), mutable), loan))
     }
 }
 

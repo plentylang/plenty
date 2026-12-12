@@ -1,7 +1,10 @@
 # Boxed protocol objects
 
 `Box[P](value) -> Result[Box[P], AllocError]` consumes a concrete class, enum,
-or `bytes` value satisfying protocol `P`. Different implementations have the
+or `bytes` value satisfying protocol `P`. Lists, dictionaries, and sets satisfy
+protocols as generic arguments but cannot be boxed: their methods are compiled
+inline for each element type, so there is no method body for the box's table to
+call. Wrap the collection in a class to box it. Different implementations have the
 same owner type, so a `list[Box[P]]` or dictionary with `Box[P]` values can call
 protocol methods without matching. Protocol arguments must be fixed, for
 example `Box[Readable[i64]]`.

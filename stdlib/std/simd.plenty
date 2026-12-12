@@ -135,7 +135,7 @@ pub enum i32x4:
                     values[at + 2] = *a2
                     values[at + 3] = *a3
 
-    pub def store(self, values: &mut list[i32], offset: i64) -> bool:
+    pub def store(self, values: &mut [i32], offset: i64) -> bool:
         # Short-circuit guards prove 0 <= offset <= len before subtraction;
         # the full lane span fits before any offset addition or store.
         unchecked:
@@ -169,7 +169,7 @@ pub def get_i32x4(values: &[i32], index: i64) -> i32x4:
         at = index * 4
         i32x4.Lanes(values[at], values[at + 1], values[at + 2], values[at + 3])
 
-pub def load_i32x4(values: &list[i32], offset: i64 = 0) -> Option[i32x4]:
+pub def load_i32x4(values: &[i32], offset: i64 = 0) -> Option[i32x4]:
     # Short-circuit guards prove 0 <= offset <= len before subtraction;
     # the full lane span fits before any offset addition or store.
     unchecked:
@@ -311,7 +311,7 @@ pub enum u32x4:
                     values[at + 2] = *a2
                     values[at + 3] = *a3
 
-    pub def store(self, values: &mut list[u32], offset: i64) -> bool:
+    pub def store(self, values: &mut [u32], offset: i64) -> bool:
         # Short-circuit guards prove 0 <= offset <= len before subtraction;
         # the full lane span fits before any offset addition or store.
         unchecked:
@@ -345,7 +345,7 @@ pub def get_u32x4(values: &[u32], index: i64) -> u32x4:
         at = index * 4
         u32x4.Lanes(values[at], values[at + 1], values[at + 2], values[at + 3])
 
-pub def load_u32x4(values: &list[u32], offset: i64 = 0) -> Option[u32x4]:
+pub def load_u32x4(values: &[u32], offset: i64 = 0) -> Option[u32x4]:
     # Short-circuit guards prove 0 <= offset <= len before subtraction;
     # the full lane span fits before any offset addition or store.
     unchecked:
@@ -490,7 +490,7 @@ pub enum f32x4:
                     values[at + 2] = *a2
                     values[at + 3] = *a3
 
-    pub def store(self, values: &mut list[f32], offset: i64) -> bool:
+    pub def store(self, values: &mut [f32], offset: i64) -> bool:
         # Short-circuit guards prove 0 <= offset <= len before subtraction;
         # the full lane span fits before any offset addition or store.
         unchecked:
@@ -524,7 +524,7 @@ pub def get_f32x4(values: &[f32], index: i64) -> f32x4:
         at = index * 4
         f32x4.Lanes(values[at], values[at + 1], values[at + 2], values[at + 3])
 
-pub def load_f32x4(values: &list[f32], offset: i64 = 0) -> Option[f32x4]:
+pub def load_f32x4(values: &[f32], offset: i64 = 0) -> Option[f32x4]:
     # Short-circuit guards prove 0 <= offset <= len before subtraction;
     # the full lane span fits before any offset addition or store.
     unchecked:
@@ -664,7 +664,7 @@ pub enum f64x2:
                     values[at] = *a0
                     values[at + 1] = *a1
 
-    pub def store(self, values: &mut list[f64], offset: i64) -> bool:
+    pub def store(self, values: &mut [f64], offset: i64) -> bool:
         # Short-circuit guards prove 0 <= offset <= len before subtraction;
         # the full lane span fits before any offset addition or store.
         unchecked:
@@ -696,7 +696,7 @@ pub def get_f64x2(values: &[f64], index: i64) -> f64x2:
         at = index * 2
         f64x2.Lanes(values[at], values[at + 1])
 
-pub def load_f64x2(values: &list[f64], offset: i64 = 0) -> Option[f64x2]:
+pub def load_f64x2(values: &[f64], offset: i64 = 0) -> Option[f64x2]:
     # Short-circuit guards prove 0 <= offset <= len before subtraction;
     # the full lane span fits before any offset addition or store.
     unchecked:
@@ -845,7 +845,7 @@ pub enum f64x4:
                     values[at + 2] = *a2
                     values[at + 3] = *a3
 
-    pub def store(self, values: &mut list[f64], offset: i64) -> bool:
+    pub def store(self, values: &mut [f64], offset: i64) -> bool:
         # Short-circuit guards prove 0 <= offset <= len before subtraction;
         # the full lane span fits before any offset addition or store.
         unchecked:
@@ -879,7 +879,7 @@ pub def get_f64x4(values: &[f64], index: i64) -> f64x4:
         at = index * 4
         f64x4.Lanes(values[at], values[at + 1], values[at + 2], values[at + 3])
 
-pub def load_f64x4(values: &list[f64], offset: i64 = 0) -> Option[f64x4]:
+pub def load_f64x4(values: &[f64], offset: i64 = 0) -> Option[f64x4]:
     # Short-circuit guards prove 0 <= offset <= len before subtraction;
     # the full lane span fits before any offset addition or store.
     unchecked:

@@ -379,7 +379,11 @@ impl Lowerer<'_, '_> {
         use crate::bytes::BytesOp;
         let runtime = &self.runtime;
         Some(match operation {
-            CollectionOp::Len(Ty::List(_)) => (runtime.list_len, false, Site::None),
+            // Lists, dictionaries and sets share one runtime collection, so
+            // one helper answers all three without the generic dispatch.
+            CollectionOp::Len(Ty::List(_) | Ty::Dict(..) | Ty::Set(_)) => {
+                (runtime.list_len, false, Site::None)
+            }
             CollectionOp::Get(Ty::List(element)) | CollectionOp::IterGet(Ty::List(element))
                 if element.is_numeric() || **element == Ty::Bool =>
             {
@@ -395,6 +399,9 @@ impl Lowerer<'_, '_> {
             CollectionOp::Bytes(BytesOp::Get) => (runtime.bytes_get, false, Site::None),
             CollectionOp::Bytes(BytesOp::Set) => (runtime.bytes_set, false, Site::None),
             CollectionOp::Bytes(BytesOp::Len) => (runtime.bytes_len, false, Site::None),
+            CollectionOp::Bytes(BytesOp::PushWithin) => {
+                (runtime.bytes_push_within, true, Site::None)
+            }
             CollectionOp::Len(Ty::Str) => (runtime.text_len, false, Site::None),
             CollectionOp::TextByteLen => (runtime.text_byte_len, false, Site::None),
             CollectionOp::TextIsAscii => (runtime.text_is_ascii, false, Site::None),
@@ -865,6 +872,12 @@ impl Lowerer<'_, '_> {
             self.stack.push((value, ty.clone()));
             return Ok(());
         }
+        if let CollectionOp::SlotsGrow(ty @ Ty::Slots(element, count))
+        | CollectionOp::SlotsShrink(ty @ Ty::Slots(element, count))
+        | CollectionOp::SlotsTruncate(ty @ Ty::Slots(element, count)) = operation
+        {
+            return self.lower_slots(operation, ty, element, *count);
+        }
         if let CollectionOp::ElementRef(ty @ Ty::Array(element, count), mutable) = operation {
             let (index, _) = self.pop_typed(Ty::I64)?;
             let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), *mutable))?;
@@ -1043,6 +1056,16 @@ impl Lowerer<'_, '_> {
             self.stack.push((self.bcx.inst_results(call)[0], Ty::Bool));
             return Ok(());
         }
+        if let CollectionOp::HashLenRef(ty) = operation {
+            let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
+            let owner = self.reference_word(receiver);
+            let function = self
+                .module
+                .declare_func_in_func(self.runtime.list_len, self.bcx.func);
+            let call = self.bcx.ins().call(function, &[owner]);
+            self.stack.push((self.bcx.inst_results(call)[0], Ty::I64));
+            return Ok(());
+        }
         if let CollectionOp::ListLenRef(ty) = operation {
             let (receiver, _) = self.pop_typed(Ty::Ref(Arc::new(ty.clone()), false))?;
             let owner = self.reference_word(receiver);
@@ -1219,6 +1242,38 @@ impl Lowerer<'_, '_> {
             self.stack.push((unit, Ty::Unit));
             return Ok(());
         }
+        if let CollectionOp::KeyHash(ty) = operation {
+            let (key, _) = self.pop_typed(ty.clone())?;
+            let packed = self.pack(key, ty);
+            let (low, high) = self.bcx.ins().isplit(packed);
+            let id = self.module.metadata(ty);
+            let gv = self.module.declare_data_in_func(id, self.bcx.func);
+            let descriptor = self.bcx.ins().symbol_value(PTR_TY, gv);
+            let function = self
+                .module
+                .declare_func_in_func(self.runtime.key_hash, self.bcx.func);
+            let call = self.bcx.ins().call(function, &[low, high, descriptor]);
+            let hash = self.bcx.inst_results(call)[0];
+            self.release(key, ty);
+            self.stack.push((hash, Ty::U64));
+            return Ok(());
+        }
+        if let CollectionOp::KeyEqual(ty) = operation {
+            let (b, _) = self.pop_typed(ty.clone())?;
+            let (a, _) = self.pop_typed(ty.clone())?;
+            // Integer and bool keys are equal exactly when their bits are;
+            // other keys use the runtime's key identity.
+            let equal = if ty.is_int() || *ty == Ty::Bool {
+                self.bcx.ins().icmp(IntCC::Equal, a, b)
+            } else {
+                let equal = self.order_call(self.runtime.key_equal, a, b, ty);
+                self.release(a, ty);
+                self.release(b, ty);
+                equal
+            };
+            self.stack.push((equal, Ty::Bool));
+            return Ok(());
+        }
         if let CollectionOp::OrderCompare(ty) = operation {
             let (b, _) = self.pop_typed(ty.clone())?;
             let (a, _) = self.pop_typed(ty.clone())?;
@@ -1253,31 +1308,7 @@ impl Lowerer<'_, '_> {
             let offset = self.bcx.ins().imul(index, row_bytes);
             let address = self.bcx.ins().iadd(rows, offset);
             let element = ty.element().unwrap();
-            let flags = cranelift_codegen::ir::MemFlagsData::trusted();
-            let base = match element.newtype_base().into_owned() {
-                Ty::Atomic(inner) => (*inner).clone(),
-                base => base,
-            };
-            if base.is_numeric() || base == Ty::Bool {
-                // Affine one-field classes and atomics can still have packed
-                // scalar rows, as `list_row_bytes` lays them out. Taking one
-                // must not read or clear its neighbor's storage.
-                let value = self.scalar_value(address, &base, &element);
-                let width = types::Type::int(clif_type(base).bits() as u16).unwrap();
-                let zero = self.bcx.ins().iconst(width, 0);
-                self.bcx.ins().store(flags, zero, address, 0);
-                self.stack.push((value, element));
-                return Ok(());
-            }
-            let value = self.bcx.ins().load(types::I128, flags, address, 0);
-            let value = self.unpack(value, &element);
-            // The row is emptied below: relocate an inline payload out of it
-            // first, as `ReplaceRef` does, then leave value word zero so the
-            // list's drop skips the row, as `IterTake` does.
-            let value = self.snapshot_inline(value, &element);
-            let zero = self.bcx.ins().iconst(types::I64, 0);
-            let zero = self.bcx.ins().uextend(types::I128, zero);
-            self.bcx.ins().store(flags, zero, address, 0);
+            let value = self.take_row(address, &element);
             self.stack.push((value, element));
             return Ok(());
         }
@@ -1434,6 +1465,8 @@ impl Lowerer<'_, '_> {
                 | CollectionOp::TryInsert(_)
                 | CollectionOp::SetTryInsert(_)
                 | CollectionOp::ListTryInsert(_)
+                | CollectionOp::ListPushWithin(_)
+                | CollectionOp::HashInsertWithin(_)
                 | CollectionOp::DictGetOrInsert(_)
                 | CollectionOp::DictGetOrInsertBytes(_)
         );
@@ -1538,7 +1571,10 @@ impl Lowerer<'_, '_> {
             {
                 Some(t)
             }
-            CollectionOp::TryCopy(ty) | CollectionOp::OrderCompare(ty) => Some(ty),
+            CollectionOp::TryCopy(ty)
+            | CollectionOp::OrderCompare(ty)
+            | CollectionOp::KeyHash(ty)
+            | CollectionOp::KeyEqual(ty) => Some(ty),
             CollectionOp::TryNew(ty)
             | CollectionOp::ListTrySlice(ty)
             | CollectionOp::ListSlice(ty) => Some(ty),

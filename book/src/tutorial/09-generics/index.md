@@ -11,6 +11,7 @@ data is an optional extension at the end.
 - [Parameterize an enum](generic-enums.md)
 - [Parameterize a protocol](generic-protocols.md)
 - [Use associated types in generic code](associated-types.md)
+- [Grow any kind of list, set or dictionary](growth-protocols.md)
 - [Store different implementations of a protocol](boxed-protocols.md)
 - [Give a method its own type parameters](generic-methods.md)
 - [Keep a numeric bound in the type](value-parameters.md)

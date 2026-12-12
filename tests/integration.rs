@@ -19,6 +19,9 @@ mod test_support;
 #[path = "test_actor_effects.rs"]
 mod test_actor_effects;
 
+#[path = "test_alloc_pool_budget.rs"]
+mod test_alloc_pool_budget;
+
 #[path = "test_allocator_probes.rs"]
 mod test_allocator_probes;
 #[path = "test_std_alloc.rs"]
@@ -45,6 +48,19 @@ mod test_std_alloc_slice_bytes;
 mod test_std_alloc_slice_clist;
 mod test_std_alloc_slice_text;
 mod test_std_alloc_split_bytes;
+
+#[path = "test_capacity_contracts.rs"]
+mod test_capacity_contracts;
+#[path = "test_fixed_list.rs"]
+mod test_fixed_list;
+#[path = "test_fixed_set_dict_bytes.rs"]
+mod test_fixed_set_dict_bytes;
+#[path = "test_growth_protocols.rs"]
+mod test_growth_protocols;
+#[path = "test_static_list.rs"]
+mod test_static_list;
+#[path = "test_static_set_dict_bytes.rs"]
+mod test_static_set_dict_bytes;
 
 #[path = "test_pipelines.rs"]
 mod test_pipelines;

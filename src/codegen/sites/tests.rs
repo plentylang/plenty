@@ -398,3 +398,78 @@ def main() -> ():
     // An optimized inlined copy can use its own site records instead.
     assert!(fixture_context_calls_with_optimization(source, false) > 0);
 }
+
+/// A std body that only inserts into a hash table needs no caller context,
+/// even when a key or value is owned text: its release runs no Plenty code.
+/// An emitted-code performance guard rather than a behavior contract; codegen
+/// changes may update it by design (see book/src/development/emitted-code.md).
+#[test]
+fn plain_hash_inserts_need_no_caller_context() {
+    let source = r#"
+def standard_put(table: &mut dict[i64, i64], key: i64) -> Result[(), AllocError]:
+    table.insert(key, key)
+def standard_add(names: &mut set[str], name: str) -> Result[(), AllocError]:
+    names.add(name)
+def user_entry(table: &mut dict[i64, i64], names: &mut set[str]) -> Result[(), AllocError]:
+    standard_put(table, 1)?
+    standard_add(names, "a")
+def main() -> Result[(), AllocError]:
+    mut table = dict[i64, i64]()?
+    mut names = set[str]()?
+    user_entry(&mut table, &mut names)?
+    Ok(())
+"#;
+    for optimize in [false, true] {
+        assert_eq!(fixture_context_calls_with_optimization(source, optimize), 0);
+    }
+}
+
+/// The insert in `standard_put` enters no caller context, so growth calls a
+/// Plenty allocator with whatever context is current. The allocator is user
+/// code: a std trap inside it names the allocator's own call, and its tail
+/// call into std (`self.root.block`) must not leak into a later std trap.
+const GROWING_POLICY: &str = r#"import std.alloc as alloc
+
+pub class Budget:
+    root: alloc.Allocator
+    left: i64
+    pub def allocate(self: &mut Budget, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if self.left == 0:
+            standard_divide(self.left)
+        unchecked:
+            self.left -= 1
+        self.root.block(request)
+    pub def release(self: &mut Budget, storage: alloc.ByteBlock) -> ():
+        drop(storage)
+
+def standard_divide(n: i64) -> i64:
+    unchecked: # Deliberately exercise the division trap, not an Err return.
+        n // 0
+def standard_put(table: &mut dict[i64, i64], key: i64) -> Result[(), AllocError]:
+    table.insert(key, key)
+def standard_put_then_trap(table: &mut dict[i64, i64], key: i64) -> Result[i64, AllocError]:
+    standard_put(table, key)?
+    Ok(standard_divide(key))
+"#;
+
+#[test]
+fn a_trap_in_an_allocator_under_an_elided_insert_names_the_allocator() {
+    let error = fixture(&format!(
+        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 0)).unwrap()\n    mut table = out.empty_dict[i64, i64]()?\n    print(standard_put(&mut table, 1)?)?\n    Ok(())\n"
+    ));
+    assert_eq!(
+        error,
+        "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:8:13\nnote: allocator callback traps are process-fatal\n"
+    );
+}
+
+#[test]
+fn an_allocator_tail_call_does_not_leak_past_an_elided_insert() {
+    let error = fixture(&format!(
+        "{GROWING_POLICY}def main() -> Result[(), AllocError | IoError]:\n    root = alloc.system()\n    out = alloc.allocator(&root, Budget(root.share(), 100)).unwrap()\n    mut table = out.empty_dict[i64, i64]()?\n    print(standard_put_then_trap(&mut table, 1)?)?\n    Ok(())\n"
+    ));
+    assert_eq!(
+        error,
+        "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:27:11\n"
+    );
+}

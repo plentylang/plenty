@@ -201,6 +201,80 @@ parameter or field requires an argument the module-constant evaluator can fold
 compile errors with the builtin's diagnostic. Like `__max`, it is reserved for
 std declarations and hidden from public signatures.
 
+## Std storage classes and type functions
+
+`frontend/storage.rs` implements `@storage`, a class marker accepted only in
+std source. Field 0 of a `@storage` class holds its elements:
+`std.bytes.Bytes` stores `ByteStorage`; `std.alloc.FixedList[T]`,
+`FixedSet[T]` and `FixedDict[K, V]` store a `list[T]`, `set[T]` and
+`dict[K, V]`; and `FixedBytes` stores a `Bytes`. The marker replaces name
+checks for `Bytes`. A list-backed class is projected to its field at the
+expression level: `xs[i]`, `xs[a:b]`, `&xs`, `for x in &xs`, `x in xs` and
+`xs == ys` lower as the same expressions on `xs._items`, so list lowering,
+loans and checks apply unchanged. Borrow
+diagnostics name such places `xs[0]`, without the private field. Native
+metadata marks the class, so the runtime prints field 0 as the value. `Bytes`
+keeps its own lowering, because its storage is not a list. User code has no
+index or iteration hooks, and the projection bypasses field privacy, so the
+marker is std-only.
+
+The same projection applies to set, dictionary and byte storage: `d[k]`,
+`k in d`, `for k in &d`, `b[i]`, `&b` and `==` lower on the field. A builtin
+method the class does not declare, such as `keys()` or `union`, is forwarded
+to the field when it cannot grow it. Dictionary and set views are local-only,
+so a std wrapper method could not return them; forwarding keeps their loans on
+the class value. Builtin methods that grow without a capacity check are not
+provided.
+`len` of a dictionary or set reference uses `CollectionOp::HashLenRef`, which
+reads the shared runtime collection without retaining the receiver.
+
+`copy(xs)` of a list-backed class calls its private `_copy` method, which keeps
+the reserved capacity; `copy(&xs)` and `copy(r)` copy the referent the same
+way. A structural copy would size the new storage to the length, so these
+classes are not structurally copyable: a value that contains one is rejected
+by `copy` and by `Allocator.copy`. `StaticList[T, N]` stores a
+[slot store](values.md#static-slot-stores), whose capacity is in its type, so
+it and values containing it copy structurally.
+
+A std method without a `self` receiver is a *type function*, called on the
+class: `FixedList[T].with_capacity(n)`. It resolves like a static method of the
+generic instance. User classes still require a receiver for every method.
+
+The list method `__push_within` lowers to `CollectionOp::ListPushWithin`, which
+appends within reserved capacity without the growth path and traps if the list
+is full; it is std-only and is what `FixedList.append` uses. The set and
+dictionary method `__insert_within` lowers to `CollectionOp::HashInsertWithin`:
+it stores into the table reserved at construction without the builtin growth
+check, after the class has checked `remaining()` for a new key, and traps if
+the table is full. `__bytes_push_within(storage, value, limit)` is
+`BytesOp::PushWithin`, one call to the runtime's `plenty_bytes_push_within`,
+which returns false at `limit` and otherwise appends into reserved storage.
+Both are std-only.
+
+`__Slots[T, const N: i64]` is the std-only store behind `StaticList`; the
+parser rejects the name outside std. `__push(value)` lowers to
+`CollectionOp::SlotsGrow`, `__pop()` to `SlotsShrink`, and `&s[:]` to a view
+of the live slots, so indexing and iteration reuse view lowering. Its layout
+is in [static slot stores](values.md#static-slot-stores).
+
+`StaticSet`, `StaticDict` and `StaticBytes` keep their rows in slot stores
+(`_items`; `_keys` and `_values`; `_bytes`). A set or dictionary adds
+`_index: __Buckets[N]`, the std-only name for `array[u32, B]`, where `B` is
+the least power of two of at least `2N` (one when `N` is 0). A bucket is 0
+when empty, otherwise the top 16 bits of the key's hash above the row number
+plus one. `__key_hash(&key) -> u64` (`CollectionOp::KeyHash`) and
+`__key_equal(&a, &b) -> bool` (`KeyEqual`) give the builtin collections' hash
+and key equality; integer and boolean equality is inline, other keys call the
+runtime. The frontend recognises these classes as a storage class whose first
+field is a slot store and which has more fields: `x in s` calls the private
+`_contains`, `d[k]` reads `_values[_row(&k)]`, `for` over a borrow iterates
+the first store, `keys()` and `values()` are views of the stores, and
+`items()` in a `for` is a `zip` of both. Comparing two different static
+types is a compile error. The runtime type descriptor's `keyed` byte marks
+the three classes so that printing and equality treat the rows as a set,
+dictionary or byte string, with order-insensitive equality for the first
+two.
+
 ## Embedding APIs
 
 Source-string checking and compilation accept Plenty source and reject imports.

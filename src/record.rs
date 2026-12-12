@@ -20,6 +20,9 @@ pub struct ClassType {
     /// one-field layout in `newtype_field`; see
     /// book/src/design/language/04-expressions/operators.md#newtype-forwarding.
     pub forwards_operators: bool,
+    /// Standard-library `@storage`: field 0 is the element storage that
+    /// indexing, iteration, views and printing reach (`Bytes`, `FixedList`).
+    pub storage: bool,
     /// Declared `@redacted`: automatic formatting (`print`, `str.repr`,
     /// f-string fields) writes `Name(@redacted)` instead of the fields, at any
     /// depth. See book/src/design/language/03-types/classes.md#redacted-types.
@@ -160,6 +163,7 @@ mod view_layout_tests {
             fallible_init: false,
             copy: false,
             forwards_operators: false,
+            storage: false,
             redacted: false,
             no_equality: false,
             quantity: None,

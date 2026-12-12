@@ -402,6 +402,10 @@ fn unsliceable(ty: &Ty) -> String {
         Ty::Shared(_) => {
             format!("{ty} does not support slicing; index the handle, or copy its contents first")
         }
+        // A copying slice would need an allocator; `Bytes` slices before here.
+        _ if super::storage::storage_class(ty).is_some() => format!(
+            "{ty} does not support a copying slice; take a view, `&xs[a:b]`, or copy the whole value with `copy(xs)?`"
+        ),
         _ => format!(
             "{ty} does not support slicing; slice a list, str, Bytes, bytes, tuple, or clist"
         ),

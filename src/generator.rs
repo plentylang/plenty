@@ -374,7 +374,11 @@ impl Ty {
     /// Whether a value keeps owner-local bytes after its 16-byte slot word.
     pub fn has_inline_storage(&self) -> bool {
         match self {
-            Self::Range(_) | Self::Generator(_) | Self::Closure(_) | Self::Array(..) => true,
+            Self::Range(_)
+            | Self::Generator(_)
+            | Self::Closure(_)
+            | Self::Array(..)
+            | Self::Slots(..) => true,
             Self::Class(t) => match t.get().newtype_field() {
                 Some(field) => field.has_inline_storage(),
                 None => t.get().state_bytes() != 0 || !t.get().fields.is_empty(),
@@ -394,6 +398,8 @@ impl Ty {
     pub fn flat_record(&self) -> bool {
         match self {
             Self::Array(t, _) => !t.has_inline_storage() || t.flat_field() && t.flat_record(),
+            // A row's value word addresses its payload, which moves with it.
+            Self::Slots(t, _) => !t.has_inline_storage(),
             Self::Class(t) => match t.get().newtype_field() {
                 Some(field) => field.flat_record(),
                 // A flat class field adds no address of its own.
@@ -424,16 +430,22 @@ impl Ty {
             _ => self.field_bytes(),
         }
     }
+    /// Bytes between the rows of a `__Slots` store or a dense list.
+    pub fn row_bytes(&self) -> usize {
+        crate::codegen::list_row_bytes(self)
+    }
     /// Bytes logically occupied by a payload; ABI storage may have tail padding.
     pub fn payload_bytes(&self) -> usize {
         match self {
             Self::Array(t, n) => t.array_stride() * n,
+            Self::Slots(t, n) => SLOTS_HEADER + t.row_bytes() * n,
             _ => self.inline_bytes(),
         }
     }
     pub fn inline_bytes(&self) -> usize {
         match self {
             Self::Array(t, n) => (t.array_stride() * n).div_ceil(16) * 16,
+            Self::Slots(t, n) => (SLOTS_HEADER + t.row_bytes() * n).div_ceil(16) * 16,
             Self::Closure(t) => t.bytes(),
             Self::Range(_) => 32,
             // A joined type built at a conditional is a fresh instance whose
@@ -487,6 +499,11 @@ fn variant_bytes<E>(
 /// native stack. Larger data belongs in a `Box` or a collection.
 pub const INLINE_LIMIT: usize = 64 * 1024;
 
+/// The bytes before a `__Slots` store's first row: its live count.
+pub const SLOTS_HEADER: usize = 16;
+
+pub const SLOTS_LIMIT: &str = "a static collection's storage exceeds the inline storage limit of 65536 bytes; use the fixed collection, such as `FixedList[T].with_capacity(n)` or `FixedBytes.with_capacity(n)`, for a larger capacity";
+
 pub fn layout(ty: &Ty, active: &mut Vec<String>) -> Result<usize, String> {
     measure(ty, active).map(|m| m.bytes)
 }
@@ -507,6 +524,20 @@ pub fn measure(ty: &Ty, active: &mut Vec<String>) -> Result<Measured, String> {
                 .map(|n| n / 16 * 16)
                 .filter(|n| *n <= INLINE_LIMIT)
                 .ok_or("array exceeds the inline storage limit of 65536 bytes")?;
+            Ok(Measured {
+                bytes,
+                reach: element.reach,
+            })
+        }
+        Ty::Slots(t, n) => {
+            let element = measure(t, active)?;
+            let bytes = t
+                .row_bytes()
+                .checked_mul(*n)
+                .and_then(|n| n.checked_add(SLOTS_HEADER + 15))
+                .map(|n| n / 16 * 16)
+                .filter(|n| *n <= INLINE_LIMIT)
+                .ok_or(SLOTS_LIMIT)?;
             Ok(Measured {
                 bytes,
                 reach: element.reach,
@@ -665,6 +696,14 @@ fn nested(
     active.pop();
     let Measured { bytes, reach } = measured?;
     if bytes > INLINE_LIMIT {
+        // The limit covers a whole static collection, including its bucket
+        // index; its heap-backed counterpart has no such limit.
+        if let Some(rest) = name.strip_prefix("std.alloc.Static") {
+            let kind = rest.split('[').next().unwrap_or(rest);
+            return Err(format!(
+                "`{name}` needs {bytes} bytes of inline storage, more than the limit of {INLINE_LIMIT}; use `Fixed{kind}` for a larger capacity"
+            ));
+        }
         return Err(format!(
             "`{name}` needs {bytes} bytes of inline storage, more than the limit of {INLINE_LIMIT}; store large fields in a `Box`"
         ));

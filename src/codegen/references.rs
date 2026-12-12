@@ -134,11 +134,10 @@ impl Lowerer<'_, '_> {
     /// record may be a flat field with no value word, so its value is the
     /// address of the record that follows the (possibly virtual) slot.
     pub(super) fn read_typed_reference(&mut self, reference: NativeValue, ty: &Ty) -> NativeValue {
-        let base = ty.newtype_base();
-        if base.is_numeric() || *base == Ty::Bool {
+        if let Some(scalar) = metadata::scalar_storage(ty) {
             // Unpacked already; the caller's `unpack` leaves it unchanged.
             let (address, _) = self.reference_parts(reference);
-            return self.scalar_value(address, &base, ty);
+            return self.scalar_value(address, &scalar, ty);
         }
         if ty.flat_field() {
             let (address, _) = self.reference_parts(reference);
@@ -166,12 +165,11 @@ impl Lowerer<'_, '_> {
         if let Some(value) = self.scalar_captures.read(reference) {
             return value;
         }
-        let base = ty.newtype_base();
         // Exactly the types `unpack` reduces to the low word with
         // `raw_word`: a two-word native type (wide, reference, view) is not
         // `I64`, and numeric wrappers unpack through their storage. Scalars and
         // flat records are read by `read_typed_reference`'s own paths.
-        let one_word = !(base.is_numeric() || *base == Ty::Bool)
+        let one_word = metadata::scalar_storage(ty).is_none()
             && !ty.flat_field()
             && ty.native_storage().is_none()
             && clif_type(ty.clone()) == types::I64;
@@ -206,17 +204,12 @@ impl Lowerer<'_, '_> {
 
     pub(super) fn write_reference(&mut self, reference: NativeValue, value: NativeValue, ty: &Ty) {
         let (address, shift) = self.reference_parts(reference);
-        let base = ty.newtype_base();
-        if base.is_numeric() || *base == Ty::Bool {
+        if let Some(scalar) = metadata::scalar_storage(ty) {
             // A projected scalar keeps its ancestor tags untouched. Locals and
             // record fields likewise need only their declared payload bytes.
             // Scalar-backed classes keep a wide nominal SSA value, but their
-            // list rows use the underlying scalar's width.
-            let value = if ty.newtype_field().is_some() {
-                self.unpack(value, &base)
-            } else {
-                value
-            };
+            // list rows use the underlying scalar's width, as an atomic's do.
+            let value = self.unpack(value, &scalar);
             self.bcx
                 .ins()
                 .store(MemFlagsData::trusted(), value, address, 0);

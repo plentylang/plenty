@@ -175,6 +175,43 @@ impl Lower<'_> {
         self.same(Some(other), Some(ty.clone()), &right.at)?;
         Ok(loans)
     }
+    /// `__key_hash(key)` or `__key_equal(a, b)` of observed keys; see
+    /// [`KEY_HASH`].
+    pub(super) fn key_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Ty> {
+        let (first, rest) = match (name, args) {
+            (KEY_HASH, [key]) => (key, None),
+            (KEY_EQUAL, [a, b]) => (a, Some(b)),
+            _ => {
+                return Err(at.error(format!(
+                    "{name} takes {} keys",
+                    if name == KEY_HASH { "one" } else { "two" }
+                )));
+            }
+        };
+        let (ty, mut loans) = self.observe(first, ops)?;
+        if !ty.hashable() {
+            return Err(first.at.error(format!("{ty} is not a key type")));
+        }
+        let operation = match rest {
+            None => CollectionOp::KeyHash(ty),
+            Some(other) => {
+                let (other_ty, other_loans) = self.observe(other, ops)?;
+                self.same(Some(other_ty), Some(ty.clone()), &other.at)?;
+                loans.extend(other_loans);
+                CollectionOp::KeyEqual(ty)
+            }
+        };
+        let (_, output) = operation.signature();
+        ops.push(Op::Collection(operation));
+        Self::end_reads(loans, ops);
+        Ok(output)
+    }
     /// `__min_replaces(candidate, held)` or `__max_replaces`: the
     /// `extremum_replaces` test, for `std.math`'s generic `min`/`max` helpers.
     pub(super) fn extremum_call(

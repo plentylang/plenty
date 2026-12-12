@@ -564,15 +564,27 @@ fn safe_caller_body(
         for (index, op) in ops.iter().enumerate() {
             eligible &= match op {
                 // A discarded byte primitive result, such as `Bytes.set`'s
-                // unit; the stack value's type is otherwise unknown here.
-                Op::Drop => matches!(
-                    ops[..index].iter().rev().find(|op| !matches!(
-                        op,
-                        Op::Site(_) | Op::UseLoan(_) | Op::EndLoan(_)
-                    )),
-                    Some(Op::Collection(C::Bytes(primitive)))
-                        if !primitive.signature().1.release_runs_code(providers)
-                ),
+                // unit, `FixedList.append`'s push, `StaticList.append`'s
+                // store write, or `FixedSet.add`'s
+                // `bool`; the stack value's type is otherwise unknown here.
+                Op::Drop => match ops[..index]
+                    .iter()
+                    .rev()
+                    .find(|op| !matches!(op, Op::Site(_) | Op::UseLoan(_) | Op::EndLoan(_)))
+                {
+                    Some(Op::Collection(C::Bytes(primitive))) => {
+                        !primitive.signature().1.release_runs_code(providers)
+                    }
+                    Some(Op::Collection(
+                        C::ListPushWithin(_)
+                        | C::HashInsertWithin(_)
+                        | C::SlotsGrow(_)
+                        | C::SlotsTruncate(_),
+                    )) => true,
+                    // `StaticList.clear` discards each element it removes.
+                    Some(Op::Collection(C::SlotsShrink(ty))) => !ty.release_runs_code(providers),
+                    _ => false,
+                },
                 Op::Call(callee) | Op::TailCall(callee) => callees(callee),
                 Op::Collection(C::Bytes(primitive)) if providers.bytes && primitive.may_grow() => {
                     false
@@ -619,7 +631,31 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
                 .chain(std::iter::once(&output))
                 .all(|ty| !ty.release_runs_code(providers))
         }),
-        Op::Collection(C::ViewNew(..) | C::ViewLen(_)) => true,
+        // Never grows, so no allocator code runs; a full list or store traps
+        // at its own site. Reading a list's length runs nothing.
+        Op::Collection(
+            C::ViewNew(..)
+            | C::ViewLen(_)
+            | C::ListPushWithin(_)
+            | C::SlotsGrow(_)
+            | C::SlotsShrink(_)
+            | C::SlotsTruncate(_)
+            | C::ListLenRef(_)
+            | C::HashLenRef(_),
+        ) => true,
+        // Keys hash structurally, without Plenty code. A membership test only
+        // reads; an insert within capacity traps at its own site when full.
+        // A plain insert reports allocation failure as its result; growth
+        // may call a Plenty allocator, but only user code can be one, and its
+        // traps name their own sites or the sites of its std calls. Replacing
+        // a present key releases the old value and the new key, which must
+        // not run code.
+        Op::Collection(
+            C::HashInsertWithin(ty @ (Ty::Dict(..) | Ty::Set(_)))
+            | C::TryInsert(ty @ (Ty::Dict(..) | Ty::Set(_)))
+            | C::SetTryInsert(ty)
+            | C::Contains(ty @ (Ty::Dict(..) | Ty::Set(_))),
+        ) => !ty.release_runs_code(providers),
         Op::Site(_)
         | Op::CallerSite(_)
         | Op::Loan(_)

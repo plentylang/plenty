@@ -82,6 +82,7 @@ mod shared;
 mod slices;
 mod sorting;
 mod sqlite_rows;
+mod storage;
 mod sum_methods;
 mod tail_calls;
 mod target;
@@ -285,7 +286,25 @@ impl TypeRef {
                 Ty::Callable(Arc::new(signature))
             }));
         }
-        if name == "array" {
+        if name == BUCKETS_TYPE {
+            let params = vec![(
+                "N".into(),
+                Some(value_generics::parameter_type(&Ty::I64, &self.at)),
+            )];
+            let arguments =
+                value_generics::resolve_arguments(&params, &self.args, aliases, &self.at)?;
+            let [value_generics::Argument::Value(count)] = arguments.as_slice() else {
+                unreachable!()
+            };
+            let capacity = usize::try_from(count.value).map_err(|_| {
+                self.at
+                    .error("a static collection's capacity must be nonnegative")
+            })?;
+            let index = Ty::Array(Arc::new(Ty::U32), buckets(capacity));
+            aliases.check_array_layout(&index, &self.at)?;
+            return Ok(Some(index));
+        }
+        if name == "array" || name == SLOTS_TYPE {
             let params = vec![
                 ("T".into(), None),
                 (
@@ -302,6 +321,15 @@ impl TypeRef {
             else {
                 unreachable!()
             };
+            if name == SLOTS_TYPE {
+                let capacity = usize::try_from(count.value).map_err(|_| {
+                    self.at
+                        .error("a static collection's capacity must be nonnegative")
+                })?;
+                let slots = Ty::Slots(Arc::new(element.clone()), capacity);
+                aliases.check_array_layout(&slots, &self.at)?;
+                return Ok(Some(slots));
+            }
             let count = usize::try_from(count.value)
                 .map_err(|_| self.at.error("array length must be nonnegative"))?;
             let array = Ty::Array(Arc::new(element.clone()), count);
@@ -707,6 +735,8 @@ fn std_only_intrinsic(name: &str) -> bool {
         || name == "__system_available_parallelism"
         || name == BYTES_ADOPT
         || name == TRAP
+        || name == KEY_HASH
+        || name == KEY_EQUAL
         || crate::numeric::FloatBits::named(name).is_some()
         || name == "__io_entropy_read"
         || [
@@ -755,6 +785,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | BYTES_ADOPT
                 | TRAP
                 | "__min_replaces"
+                | KEY_HASH
+                | KEY_EQUAL
                 | "__max_replaces"
                 | "__test_fault"
                 | fstrings::REPR_IF_FORMATTABLE
@@ -804,6 +836,8 @@ pub(crate) fn builtin(name: &str) -> bool {
                 | "KeyView"
                 | "clist"
                 | "array"
+                | SLOTS_TYPE
+                | BUCKETS_TYPE
                 | "AppendError"
                 | "DictInitError"
                 | "OverflowError"
@@ -1283,6 +1317,10 @@ struct Lower<'a> {
     /// not the parameter, so advancing it again leaves earlier items valid
     /// (issue #912).
     item_referents: HashMap<u8, u8>,
+    /// For a held reference that roots the borrows taken through it, the
+    /// loan it holds; see [`Lower::root_held`]. A reference rooted at the
+    /// slot points into what that loan borrows.
+    held_origins: HashMap<u8, usize>,
     /// `mut` holders that started empty, by declaration loan, and loans
     /// derived from one that some `return` returned; see
     /// [`Lower::retarget_reference`].
@@ -2277,6 +2315,20 @@ impl Lower<'_> {
                 format!("`{name}` takes the descending flag positionally: `items.{name}(key, True)`")
             }));
         }
+        // `items.len()` on a built-in collection place is `len(items)`, with
+        // the same loan, operation and nonnegative interval.
+        if self.collection_len_method(base, name, args) {
+            if self.length(std::slice::from_ref(base), &e.at, ops)?
+                == collections::Length::Collection
+            {
+                let length = crate::interval::Interval {
+                    lo: 0,
+                    hi: i128::from(i64::MAX),
+                };
+                self.note_interval(intervals::node(&e.at), &Ty::I64, length);
+            }
+            return Ok(Some(Ty::I64));
+        }
         ide::enter_method(*pos, name);
         self.method_depth += 1;
         // Calls lowered inside the receiver or arguments push and remove
@@ -2297,6 +2349,18 @@ impl Lower<'_> {
             self.note_interval(intervals::node(&e.at), &element, interval);
         }
         ty
+    }
+    /// Whether `base.name(args)` is `len()` on a built-in collection place,
+    /// lowered as `len(base)`.
+    pub(super) fn collection_len_method(&self, base: &Expr, name: &str, args: &[Expr]) -> bool {
+        name == "len"
+            && args.is_empty()
+            && self.place_type(base).is_some_and(|ty| {
+                matches!(
+                    ty.referent_or_self(),
+                    Ty::List(_) | Ty::Dict(..) | Ty::Set(_)
+                )
+            })
     }
     /// A method call `e` whose context expects `expected`; a generic method
     /// takes it as evidence for its type arguments (issue #873).
@@ -2345,6 +2409,22 @@ impl Lower<'_> {
         }
         if let Some(result) = self.overloaded_binary(e, ops)? {
             return Ok(result);
+        }
+        if matches!(op.as_str(), "==" | "!=") {
+            self.check_static_comparison(left, right)?;
+        }
+        // List-backed `@storage` values compare their elements, as lists do;
+        // the capacity is not part of the value.
+        let (left, right) = (&**left, &**right);
+        if matches!(op.as_str(), "==" | "!=")
+            && let (Some(l), Some(r)) = (self.storage_operand(left), self.storage_operand(right))
+        {
+            self.check_slot_comparison(left, right)?;
+            let projected = Expr {
+                at: e.at.clone(),
+                kind: Expression::Binary(op.clone(), Box::new(l), Box::new(r)),
+            };
+            return self.binary_expression(&projected, ops);
         }
         if op == "*"
             && let Some(display) = [left, right].into_iter().find_map(|e| list_display(e))
@@ -2438,13 +2518,15 @@ impl Lower<'_> {
                             "take it with replace(value.field, replacement) on a mutable owner"
                         };
                         let copies = ty.copy_facts();
-                        let rest =
-                            if copies.copyable && !copies.recursive && !matches!(ty, Ty::Shared(_))
-                            {
-                                format!("{replace}, or copy it with copy(value.field)?")
-                            } else {
-                                format!("or {replace}")
-                            };
+                        let rest = if (copies.copyable
+                            && !copies.recursive
+                            && !matches!(ty, Ty::Shared(_)))
+                            || storage::projected_storage(&ty).is_some()
+                        {
+                            format!("{replace}, or copy it with copy(value.field)?")
+                        } else {
+                            format!("or {replace}")
+                        };
                         let message = if matches!(owner, classes::FieldOwner::Reference) {
                             format!(
                                 "cannot move out of a field through a reference; {borrow}, {rest}"
@@ -2716,6 +2798,20 @@ impl Lower<'_> {
         };
         if let Some(result) = self.byte_membership(op, left, right, ops)? {
             return Ok(result);
+        }
+        if let Some(result) = self.held_membership(e, ops)? {
+            return Ok(result);
+        }
+        if let Some(call) = self.static_membership(op, left, right, &e.at) {
+            return self.expr(&call, ops);
+        }
+        // `x in xs` on a list-backed `@storage` value searches its elements.
+        if let Some(items) = self.storage_operand(right) {
+            let projected = Expr {
+                at: e.at.clone(),
+                kind: Expression::Binary(op.clone(), left.clone(), Box::new(items)),
+            };
+            return self.membership_expression(&projected, ops);
         }
         if let Some(Ty::View(element, _)) = self.list_view_type(right) {
             return self.view_membership(op, left, right, &element, &e.at, ops);
@@ -3080,6 +3176,11 @@ impl Lower<'_> {
                 }
                 if name == BYTES_ADOPT {
                     return self.bytes_adopt(args, &e.at, ops).map(Some);
+                }
+                if matches!(name.as_str(), KEY_HASH | KEY_EQUAL) {
+                    return self
+                        .key_call(name, args, &e.at, ops)
+                        .map(|ty| Some(Some(ty)));
                 }
                 if name == TRAP {
                     return Err(e
@@ -4880,6 +4981,30 @@ pub(crate) fn text_view() -> Ty {
 
 pub(crate) const VIEW_TYPE: &str = "&[]";
 pub(crate) const MUT_VIEW_TYPE: &str = "&mut []";
+/// The std-only store behind the static collections; see `Ty::Slots`.
+pub(crate) const SLOTS_TYPE: &str = "__Slots";
+/// `__key_hash(key)`: the builtin dictionary and set hash of an observed key,
+/// as a `u64`. `__key_equal(a, b)`: whether they are one key there. Only the
+/// static sets and dictionaries of `std.alloc` call them, so their tables
+/// agree with the builtin ones.
+pub(crate) const KEY_HASH: &str = "__key_hash";
+pub(crate) const KEY_EQUAL: &str = "__key_equal";
+
+/// The std-only hash index of a static set or dictionary of capacity `N`:
+/// an `array[u32, M]` of [`buckets`]`(N)` zeroed buckets. Only std names it.
+pub(crate) const BUCKETS_TYPE: &str = "__Buckets";
+
+/// The bucket count of a static set or dictionary of `capacity` entries: a
+/// power of two at least twice the capacity, so the load stays at most 1/2.
+/// A capacity too large for the inline limit saturates; the array's layout
+/// check then rejects it.
+pub(crate) fn buckets(capacity: usize) -> usize {
+    capacity
+        .checked_mul(2)
+        .and_then(usize::checked_next_power_of_two)
+        .unwrap_or(usize::MAX / 4)
+        .max(1)
+}
 
 /// `&[T]` (shared) or `&mut [T]` (exclusive): a view of list rows, or of
 /// bytes when `T` is `u8`. Its elements are list elements, which never hold
@@ -5721,6 +5846,7 @@ fn lower_body(
                 parameter_referents: HashSet::default(),
                 generator_items: HashSet::default(),
                 item_referents: HashMap::default(),
+                held_origins: HashMap::default(),
                 holders: HashMap::default(),
                 branch_joins: Vec::new(),
                 branch_adapter: None,

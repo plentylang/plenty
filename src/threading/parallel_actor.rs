@@ -63,6 +63,7 @@ impl ParallelActor {
                     Ty::Range(t)
                     | Ty::Box(t)
                     | Ty::Array(t, _)
+                    | Ty::Slots(t, _)
                     | Ty::List(t)
                     | Ty::Clist(t)
                     | Ty::Set(t) => pending.push(((**t).clone(), format!("{path}[]"))),

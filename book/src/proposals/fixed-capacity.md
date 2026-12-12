@@ -1,6 +1,16 @@
 # Fixed-capacity collections
 
-**Status: Not implemented.** This page is the design record for collections
+**Status: Builtin protocol conformance, view parameters,
+[`FixedList[T]`](../design/stdlib/alloc.md#fixed-capacity-lists),
+[`FixedSet[T]`, `FixedDict[K, V]`](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+and [`FixedBytes`](../design/stdlib/alloc.md#fixed-capacity-byte-buffers)
+(steps 1 to 3 of the [implementation sequence](#implementation-sequence)), the
+[static collections](../design/stdlib/alloc.md#static-lists) (step 4) and the
+[growth protocols](../design/stdlib/alloc.md#growth-protocols) `ListLike`,
+`SetLike` and `DictLike` (step 5) and the
+[byte budget and startup pool](../design/stdlib/alloc.md#budgets-and-pools)
+(step 6) are delivered: the proposal is implemented. Remaining work,
+including the [open questions](#open-questions), is in [B13](../backlog.md).** This page is the design record for collections
 with a hard capacity limit that programs can use for backpressure. It builds on
 [slice views](../design/language/04-expressions/slices.md#slice-views),
 [value generic parameters](../design/language/07-generics/values.md),
@@ -43,7 +53,9 @@ caller rejects, delays or sheds work. That needs:
    copies its storage, as moving an `array[T, N]` does.
 3. **Both families share operations, errors and protocols.** A full
    collection returns `CapacityError[T]` carrying the rejected
-   value,** never `AllocError`.
+   value, never `AllocError`. Capacity operations on a static collection
+   never return `AllocError` at all; `copy()` and operations that build a
+   heap collection, such as `StaticDict.into_keys`, still can.
 4. **Fixed collection storage comes from any `std.alloc` allocator,** including a pool
    reserved at startup, so a program can avoid the system allocator entirely
    after initialization.
@@ -99,12 +111,13 @@ Every operation of the ordinary type keeps its meaning, with these changes:
 
 | Operation | Ordinary type | Fixed type |
 | --- | --- | --- |
-| List `append(value)`, `insert(index, value)` | `Result[(), AllocError]`; the value is dropped on failure | `Result[(), CapacityError[T]]`; the value is returned |
+| List `append(value)` | `Result[(), AllocError]`; the value is dropped on failure | `Result[(), CapacityError[T]]`; the value is returned |
+| List `insert(index, value)` | `Result[(), AllocError]`; the value is dropped on failure, and an out-of-range index traps | `Result[(), CapacityError[T] \| IndexError[T]]`; the index is checked first, and the value is returned in either error |
 | Set `add(value)` | `Result[(), AllocError]` | `Result[(), CapacityError[T]]` |
 | Set `insert(value)` | `Result[bool, AllocError]` | `Result[bool, CapacityError[T]]` |
 | Dictionary `insert(key, value)` | `Result[(), AllocError]` | `Result[(), CapacityError[(K, V)]]`; replacing an existing key never fails |
 | `FixedBytes` `push`, `extend`, `resize` | `Result[(), AllocError]` | A capacity error, without allocation |
-| `reserve(additional)` | May allocate | Succeeds if the room already exists; otherwise a payload-free capacity error |
+| `reserve(additional)` | May allocate | Succeeds if the room already exists; otherwise a payload-free capacity error. A negative count is `CapacityOverflow` for a fixed collection, as for `list.reserve`, and `Full(())` for a static one |
 | `capacity()` | At least the requested room | Exactly the constructed capacity |
 | `remaining()`, `is_full()` | Not present | `capacity() - len()` and `len() == capacity()` |
 | `copy(x)` | Allocates a new collection | Allocates a new fixed collection of the same capacity |
@@ -119,14 +132,16 @@ List `extend(other)` keeps its all-or-nothing contract: it checks room for the
 whole source before moving anything, and on failure returns the source list in
 the error.
 
-`clear`, `pop`, `remove` and `truncate` never allocate or release storage.
+`clear`, `pop` and `FixedBytes.truncate` never allocate or release storage.
 
 ### Dictionaries and sets
 
 The hash table is sized at construction for `n` entries at the implementation's
 load factor. Removing an entry frees its slot for reuse. Any cleanup of removed
 entries happens in place, without allocating. A set over a small closed domain
-may use the existing bitset representation, whose capacity is the whole domain.
+uses the existing bitset representation; its capacity is still the constructed
+`n`, not the whole domain. The delivered layout is described under
+[open questions](#open-questions).
 
 ## The static collections
 
@@ -223,33 +238,33 @@ A function that appends to a caller's collection is generic over a protocol.
 The protocol names an associated error type, so each collection keeps its own:
 
 ```text
-protocol ListProtocol[T]:
+protocol ListLike[T]:
     type Error
 
-    def append(self: &mut Self, value: T) -> Result[(), Error]:
+    def append(self: &mut ListLike[T], value: T) -> Result[(), Error]:
         pass
     def len(self) -> i64:
         pass
     def capacity(self) -> i64:
         pass
 
-def read_into[L: ListProtocol[Row]](source: &mut Source, out: &mut L) -> Result[(), ReadError[L.Error]]:
+def read_into[L: ListLike[Row]](source: &mut Source, out: &mut L) -> Result[(), ReadError[L.Error]]:
     ...
 ```
 
 `list[T]` satisfies it with `Error = AllocError`; `FixedList[T]` and
 `StaticList[T, N]` with `Error = CapacityError[T]`. A caller passing an ordinary list never sees a
 capacity error. Bounds resolve at compile time, so there is no runtime
-dispatch. `SetProtocol[T]` and `DictProtocol[K, V]` follow the same pattern.
+dispatch. `SetLike[T]` and `DictLike[K, V]` follow the same pattern.
 
 The protocols carry only operations that views cannot provide. A protocol
 mirroring every list method would duplicate the views.
 
 Constraints from the current protocol rules:
 
-- **Builtin types cannot satisfy protocols today.** Only `bytes` can, with its
-  one `len` method. Letting `list`, `dict` and `set` conform through their
-  builtin methods is compiler work and the first step. It also lets
+- **Builtin collections satisfy protocols** through their builtin methods
+  ([delivered](../design/language/07-generics/protocols.md#builtin-collections)),
+  including `len` and `capacity` method forms. This also lets
   user-defined data structures stand in for builtin collections wherever code
   is generic over these protocols.
 - **No generic method requirements.** A protocol with an associated type cannot
@@ -284,7 +299,7 @@ function that grows a caller's `list`. It exists for selected storage:
   directly into it, with new text and byte fields using the destination's
   storage policy.
 
-Making it generic over `ListProtocol` would need more than `append`: reserving a
+Making it generic over `ListLike` would need more than `append`: reserving a
 slot, writing fields in place, publishing the row, and reaching the
 destination's allocator. That would widen the protocol for one function.
 Alternatives are to keep it list-only, with fixed-list users looping over
@@ -312,8 +327,11 @@ stronger.
 ### A pool reserved at startup
 
 A provider that reserves one region at startup and hands out fixed-size slots
-or bump-allocated blocks makes construction a few instructions with no system
-allocator call. It can fail only when the region is exhausted. A program can
+or bump-allocated blocks makes construction independent of the system
+allocator. Construction could take a few instructions, but the delivered pool
+(step 6) is slower than the system root, because each `ByteBlock` move walks
+the block's fields (issue #1083). It can fail only when the region is
+exhausted. A program can
 construct every fixed collection from such a pool and never reach the system
 allocator after initialization.
 
@@ -383,53 +401,279 @@ released. Refusal is `AllocError.OutOfMemory` without fallback; here
 
 ## Implementation sequence
 
-1. **Builtin protocol conformance.** `list`, `dict` and `set` satisfy protocols
-   through their builtin methods, including associated types determined by
-   those methods.
-2. **Views over `&mut list[T]`.** Retype the six std functions that do not
-   change length.
-3. **`FixedList[T]` and `CapacityError[T]`**, then `FixedSet`, `FixedDict` and
-   `FixedBytes`. Write them in Plenty over selected storage where possible.
-   Reference pages, a lesson in the collections chapter, and a cheat sheet
-   entry.
-4. **The uninitialized-slot store and `StaticList[T, N]`**, then `StaticSet`,
-   `StaticDict` and `StaticBytes`, reusing the fixed collections'
-   implementations over the inline store.
+1. **Builtin protocol conformance (delivered).** `list`, `dict` and `set`
+   satisfy protocols through their builtin methods, including associated types
+   determined by those methods; see the
+   [reference](../design/language/07-generics/protocols.md#builtin-collections).
+2. **Views over `&mut list[T]` (delivered).** `Rng.shuffle` and the
+   `std.simd` `store` methods take `&mut [T]`, and the matching `load_*`
+   functions take `&[T]`; existing `&mut xs` and `&xs` arguments still
+   compile, as do calls returning `&list[T]`. Calls returning `&mut list[T]`,
+   previously rejected at any view parameter, now convert too. A whole-list
+   argument compiles to the same transfer code as
+   before. About 100 other public std functions still take `&list[T]` where a
+   `&[T]` view would serve; retyping them is a later sweep, recorded in B13.
+3. **`FixedList[T]` and `CapacityError[T]` (delivered)**, then `FixedSet`,
+   `FixedDict` and `FixedBytes` (delivered). `FixedList` is a std class in Plenty
+   wrapping a `list[T]` and its exact capacity; see the
+   [reference](../design/stdlib/alloc.md#fixed-capacity-lists) and the
+   [lesson](../tutorial/04-collections/fixed-lists.md). Two std-only
+   mechanisms support it and should serve the other fixed types:
+   - **`@storage`** marks a class whose first field is its storage. The
+     compiler views, indexes, iterates and prints the class as that field,
+     and copies it through the class's `_copy` method; `Bytes` uses the same
+     marker. It replaces a list of names of std classes with this behavior,
+     and it is std-only because it lets field access bypass privacy.
+   - **Type functions**: a receiver-less std method called on the class, as
+     in `FixedList[T].with_capacity(n)`.
+   `FixedList.append` stores through a std-only list primitive that never
+   grows. Within capacity it runs 210 instructions per append against 502 for
+   `list.append`, counted with `perf stat -e instructions:u` on x86-64 with a
+   `--release` compiler. The kernel is a function taking `&mut` of a list
+   reserved for 10⁸ elements and running
+   `for i in range(n): match xs.append(i): case Ok(_): pass case Err(_): return`;
+   the figures include construction and the final `print(len(xs))`, and other
+   loops give other absolute counts. The primitive skips the generic insertion path that `list.append` takes even
+   when room exists. `insert` and `extend` use the ordinary list operations
+   within reserved room. Limits: a `FixedList` nested in another value cannot
+   be copied with `copy`, `copy(xs)?` uses the system allocator,
+   `pop(index = -1)` does not satisfy a protocol requirement `pop(self)`, and
+   `sort_by_key` and `sort_stable_by_key` are reached through a view,
+   `(&mut xs[:])`. `reserve` returns `CapacityError[()] | AllocError`: a
+   negative count is `CapacityOverflow`, as for `list.reserve`.
+
+   `FixedSet[T]`, `FixedDict[K, V]` and `FixedBytes` are `@storage` classes
+   over a `set[T]`, `dict[K, V]` and `Bytes` reserved at construction; see the
+   [reference](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+   and the [lesson](../tutorial/04-collections/fixed-tables.md). Projection
+   covers indexing, `in`, borrowed iteration, views and `==`. Builtin methods
+   that cannot grow, including the local-only `keys()`, `values()` and
+   `items()` views and set algebra, are forwarded to the field, because a std
+   wrapper could not return a local-only view. Builtin methods that grow
+   without a capacity check, such as `get_or_insert_with` and
+   `symmetric_difference_update`, are not provided; `d[k] = v` is rejected
+   for every dictionary, fixed or not. Adding checks `remaining()` only for a
+   new entry, then calls a std-only within-capacity insert, `__insert_within`,
+   which stores into the reserved table without the builtin growth check; a
+   full table there traps as an internal error. `FixedBytes.push` is one
+   std-only runtime call, `__bytes_push_within`, that checks the limit and
+   appends into reserved storage. It is a call rather than inline code
+   because the byte buffer's native layout is not fixed for Cranelift.
+   Construction allocates 5 blocks per table and 2 per byte buffer; filling,
+   removing and refilling allocate nothing, checked by a budget-allocator test.
+
+   Instructions per operation, counted as for `FixedList`, with a function
+   taking `&mut` of a collection reserved for 1024 entries and running
+   `for r in range(100000): for i in range(1024): match c.insert(i, i): ...`
+   followed by `c.clear()`:
+
+   | Operation within capacity | Fixed | Builtin |
+   | --- | ---: | ---: |
+   | `FixedDict.insert` / `dict.insert` | 823 | 1049 |
+   | `FixedSet.add` / `set.add` | 695 | 932 |
+   | `FixedBytes.push` / `Bytes.push` | 77 | 78 |
+
+   The fixed operations meet the "not slower" target: the tables skip the
+   growth check that a builtin insert repeats, and the byte push replaces the
+   wrapper's length check and the builtin push with one call. Two earlier
+   compiler changes also apply: `len` of a dictionary or set reference reads
+   the shared runtime collection directly, and a std call whose body only
+   inserts into or tests a hash table enters no caller-context frame.
+   Limits: owned iteration (`for x in s`) is not available, `FixedDict` has no
+   two-argument `get(key, default)`, a nested fixed collection cannot be
+   copied, and `copy` uses the system allocator.
+4. **The uninitialized-slot store and `StaticList[T, N]` (4a, delivered)**,
+   then `StaticSet`, `StaticDict` and `StaticBytes` (4b, delivered), reusing
+   the fixed collections' contracts over the inline store. `StaticList` is a
+   `@storage` class over `__Slots[T, N]`, a std-only inline store: a 16-byte
+   header holding the live count, then `N` rows laid out as a list's, zeroed
+   at construction; see the
+   [reference](../design/stdlib/alloc.md#static-lists), the
+   [lesson](../tutorial/04-collections/static-lists.md) and the
+   [layout](../design/toolchain/02-architecture/values.md#static-slot-stores).
+   The store, not the class, owns the count, so the runtime's drop, copy,
+   relocation, equality and printing walks visit only live rows without a
+   separate drop hook. Append, pop and the view are inline code with no runtime
+   call. With the `FixedList` kernel over `StaticList[i64, 8190]`, appending
+   8190 values and clearing, 12,210 times (10⁸ appends), counts 31
+   instructions per append, against 306 for `FixedList` and 598 for
+   `list.append` in the same loop; the figures include the per-element
+   `clear`. `capacity()` is `N`, which generic code reads as a constant
+   through a value parameter. Limits: `reserve` returns
+   `CapacityError[()]` only, since nothing can allocate, and a negative count
+   is `Full(())` (it was `Ok` when step 4 landed; see step 5); moving a store, or a row within one, repairs the address each
+   record row keeps for its inline payload, so a store of records is never
+   moved as a flat record; `N` is
+   bounded by the 65,536-byte inline limit including the header, so
+   `StaticList[i64, N]` holds at most 8,190 elements.
+
+   For 4b, `StaticBytes[N]` is `__Slots[u8, N]` with the `FixedBytes`
+   operations. `StaticSet` keeps its members densely in one `__Slots`, and
+   `StaticDict` its keys and values in two with matching rows, so iteration,
+   views and the runtime walks reuse the store. Each adds `__Buckets[N]`, an
+   inline `array[u32, B]` with `B` the least power of two of at least `2N`;
+   a bucket holds 16 bits of the key's hash and the row number. Lookup is
+   linear probing in Plenty over the std-only `__key_hash` and `__key_equal`,
+   which give the builtin collections' hashing and key equality; removal
+   backward-shifts the probe run, moves the last row into the hole and
+   renames its one bucket. See the
+   [reference](../design/stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers)
+   and the [lesson](../tutorial/04-collections/static-tables.md). Kernels of
+   2·10⁷ operations each (clear, then 1,000 operations, 20,000 times; `perf stat -e instructions:u`, optimized build) count, per
+   operation including the clear: `add` of `i64` keys 253 instructions for
+   `StaticSet[i64, 1000]`, against 704 for `FixedSet` and 939 for `set`;
+   dictionary `insert` 297, against 829 and 1,058; `push` 27 for
+   `StaticBytes[1000]`, against 78 for `FixedBytes` and 79 for `Bytes`.
+   Limits: the inline limit covers the index, so `StaticSet[i64, N]` holds
+   at most 4,094 members and `StaticDict[i64, i64, N]` 2,048 entries;
+   iteration order is insertion order only until a removal; there is no set
+   algebra, `keys_snapshot`, `values_snapshot` or `StaticDict.update`;
+   `items()` is available only as a `for` source; `StaticBytes` lacks
+   `write_float`, `write_float_spec`, `read_file` and `read_stdin`, which
+   are `Bytes` runtime operations. A builtin `dict` cannot be drained
+   without allocating, so `StaticDict.update(dict)` is not provided.
 5. **Growth protocols** in std for lists, sets and dictionaries, with lessons
-   showing one generic function used with all three kinds.
+   showing one generic function used with all three kinds. *Delivered* in
+   `std.alloc`: `ListLike[T]` (`append`, `len`, `capacity`), `SetLike[T]`
+   (`add`, `insert`, `len`) and `DictLike[K, V]` (`insert`, `pop`, `len`),
+   each with an associated `Error`: `AllocError` for the builtin collections,
+   `CapacityError[T]` or `CapacityError[(K, V)]` for the fixed and static ones.
+   See the [reference](../design/stdlib/alloc.md#growth-protocols), the
+   [lesson](../tutorial/09-generics/growth-protocols.md) and
+   `tests/test_growth_protocols.rs`. No compiler change was needed.
+   The `reserve` error split is resolved by leaving `reserve` out: its failure
+   is `AllocError`, `CapacityError[()] | AllocError` or `CapacityError[()]`
+   by family, and one associated `Error` would have to merge them. A generic
+   caller appends and handles the per-element error, which returns the value.
+   No signature changed for the protocols. A later review settled negative
+   counts: static `reserve` and `StaticBytes.resize` return `Full(())`, and
+   `StaticBytes.resize` no longer names `AllocError`, so static collections
+   never report it; `FixedList.reserve(-1)` still returns `CapacityOverflow`. `DictLike`
+   requires `pop` rather than `get`: a bound check instantiates every required
+   method, and `get` is rejected for a value type that moves, so a `get`
+   requirement would exclude such dictionaries even from functions that never
+   read. `SetLike` has no `capacity`, since the builtin `set` has none, and no
+   membership test, since `in` does not dispatch to methods.
+   Generic and direct calls compile to the same machine code: for a kernel
+   that clears and then adds 1,000 `i64` values, repeated, the user functions'
+   disassembly is identical for all nine collections (one function differed
+   only in alignment padding). `perf stat -e instructions:u` per operation,
+   including the clear, generic/direct: `list` 598/598, `FixedList` 301/301,
+   `StaticList` 26/26; `set` 931/930, `FixedSet` 690/690, `StaticSet` 245/245;
+   `dict` 1,049/1,049, `FixedDict` 814/814, `StaticDict` 288/288. Set and
+   dictionary counts vary by about 0.2% between runs of the same binary
+   because of seeded hashing.
+   Limits: no `reserve`, so a generic caller cannot preflight room; no
+   in-place update, since protocols cannot require reference-returning
+   methods such as `get_or_insert`, so an update through `DictLike` is
+   `pop` then `insert` and moves the key to the end of the order;
+   `collect_into` and byte output ranges are deferred to B13; adding to a set or
+   dictionary in a generic function moves owned keys in, because copying a
+   borrowed `str` allocates and that `AllocError` does not fit a
+   `CapacityError` `Error` without a separate variant.
 6. **Startup pool and budget providers** in `std.alloc`, with a lesson next to
    the [custom-provider lesson](../tutorial/04-collections/allocation.md#register-a-custom-provider).
+   *Delivered*: `budget(parent, max_bytes)` and
+   `pool(parent, max_bytes, max_blocks)`, both private provider classes in
+   Plenty registered through `allocator`. See the
+   [reference](../design/stdlib/alloc.md#budgets-and-pools), the
+   [lesson](../tutorial/04-collections/budgets-and-pools.md) and
+   `tests/test_alloc_pool_budget.rs`. No compiler or runtime change was
+   needed. The budget counts the extent of each block it grants, which
+   `Allocator.block` makes exactly the request, so release restores the same
+   amount; growth is a new request plus a release, so a refused growth leaves
+   the count unchanged. `max_bytes` is `NonNegative[i64]`, and zero refuses
+   everything. `ByteBlock` has no join, so the pool cannot coalesce: it uses
+   segregated free lists over size classes (16-byte steps to 256, then four
+   per doubling) and reuses blocks whole, falling back to a larger free
+   block. Its bookkeeping lists are reserved for `max_blocks` at
+   construction, at 88 bytes per block, so it never asks its parent again;
+   tests check this with the allocation markers. The region is aligned to 64
+   bytes, since a page-aligned region cost the parent 4 KiB of padding;
+   stricter requests are always refused, even when a free block happens to
+   lie on a suitable address. Registration inside an actor or arena
+   context traps instead of returning the provider, because that context is
+   unreachable from compiled Plenty programs.
+   `perf stat -e instructions:u` per iteration: building a
+   `FixedList[i64]` of capacity 64, appending one value and dropping it costs
+   1,512 from the system root, 17,911 from a budget and 24,191 from a pool;
+   allocating and dropping a 64-byte block costs 2,571, 8,015 and 9,760.
+   Callgrind puts about half of the budget and pool cost in `ByteBlock`
+   moves: a record with `__del__` keeps the field walk
+   (`Payload::relocate`), about 670 instructions per move, and one fixed
+   list moves a block 18 times through a pool and 15 through a budget
+   (issue #1083). The pool's Plenty code is about half of its cost
+   inclusive, mostly those moves; provider dispatch is about 1,000 per
+   request. Storing each free block's alignment beside its links, to avoid
+   reading the block, measured about 400 instructions slower: reading
+   `self._free[at].alignment()` through a borrow costs about 24.
+   Limits: no remaining-bytes query (see [later work](#later-work)); no
+   coalescing, so a region carved into small blocks cannot serve a large
+   request; alignment above 64 is refused; only the head of each free list
+   is checked for alignment; `ByteBlock` moves make pool construction about
+   12 to 16 times slower than system allocation until issue #1083 is fixed.
 
 ### Acceptance checks
 
 - After construction, filling, reading, iterating, clearing and refilling a
   fixed collection performs no allocation besides the elements' own, checked by
-  the allocation-accounting tests.
+  the allocation-accounting tests. *Met*: the `runtime-checks` tests
+  `filling_reading_iterating_and_refilling_never_allocate` in
+  `tests/test_fixed_list.rs` and `fill_remove_and_refill_never_allocate` in
+  `tests/test_fixed_set_dict_bytes.rs` fail any allocation.
 - A growth method on a full collection returns the original value unchanged,
   including an affine value with a destructor, whose destructor runs exactly
-  once.
+  once. *Met* for both families: the affine-element tests in
+  `tests/test_fixed_list.rs`, `tests/test_fixed_set_dict_bytes.rs`,
+  `tests/test_static_list.rs` and `tests/test_static_set_dict_bytes.rs`.
 - Moving a fixed collection costs the same as moving its ordinary counterpart.
+  *Unverified*: a fixed collection is a class holding the builtin collection
+  and its capacity, but no move was measured against a `list`.
 - A static collection performs no allocation at all, including construction,
-  drops exactly its live elements, and borrowing it copies nothing.
+  drops exactly its live elements, and borrowing it copies nothing. *Met* for
+  allocation and drops: the `runtime-checks` tests
+  `construction_filling_moving_and_dropping_never_allocate` in
+  `tests/test_static_list.rs` and `tests/test_static_set_dict_bytes.rs`, and
+  the affine-element tests. Borrowing passes the address of the inline store;
+  no test measures it.
 - A fixed dictionary or set with repeated insert/remove cycles at capacity never
-  allocates and keeps its lookup cost bounded.
-- One generic function over `ListProtocol` compiles for `list[T]`,
+  allocates and keeps its lookup cost bounded. *Met* for allocation:
+  `fill_remove_and_refill_never_allocate` runs 200 fill and empty cycles with
+  allocation failing. Lookup cost is bounded by the design (backward-shift
+  removal, no tombstones; see the open questions) but was not measured across
+  cycles.
+- One generic function over `ListLike` compiles for `list[T]`,
   `FixedList[T]` and `StaticList[T, N]`, and its error type for an ordinary
-  list contains no capacity error.
+  list contains no capacity error. *Met*, and likewise for `SetLike` and
+  `DictLike`; see step 5.
 - A budget refuses a request that would exceed its limit, restores space on
   release, and never asks its parent after refusal; nested budgets enforce the
-  tighter limit.
+  tighter limit. *Met*; see step 6.
 - Generated `append` within capacity, for both families, matches
   `list.append` within capacity in instruction count, per the [emitted-code procedure](../development/emitted-code.md).
+  *Met* by whole-kernel counts, which are lower than `list.append`'s:
+  `FixedList` 210 against 502 instructions per append (step 3) and
+  `StaticList` 31 against 598 in a loop that also clears (step 4). The
+  difference was not attributed instruction by instruction against C as the
+  procedure describes.
 
 ## Open questions
 
-- **Protocol names.** `ListProtocol`, `SetProtocol` and `DictProtocol` are
-  working names; check them against the
+- **Protocol names (answered).** `ListLike`, `SetLike` and `DictLike`. Std
+  protocols name a role without a `Protocol` suffix (`Reader`, `Writer`,
+  `Sink`); `-Like` says the bound accepts anything list-like, follows Python's
+  "bytes-like object", extends to a later `BytesLike`, and does not differ from
+  the builtin `list`, `set` and `dict` by case alone. They live in `std.alloc`
+  beside `CapacityError` and the collections that satisfy them. See the
   [std naming conventions](../design/stdlib/conventions.md#naming).
-- **`collect_into`.** Keep it list-only, make it generic, or remove it in favor
-  of `next()` loops and `Allocator.list`?
-- **Byte output ranges.** Should the `&mut Bytes, start, stop` convention move
-  to `&mut [u8]` views?
-- **Fixed dictionary layout.** Load factor and removal policy for a table that
-  can never grow or rehash into new storage.
+- **`collect_into` (deferred to B13).** Keep it list-only, make it generic, or
+  remove it in favor of `next()` loops and `Allocator.list`?
+- **Byte output ranges (deferred to B13).** Should the `&mut Bytes, start, stop`
+  convention move to `&mut [u8]` views?
+- **Fixed dictionary layout (answered).** The fixed types reuse the builtin
+  [table](../design/toolchain/02-architecture/collections.md#hash-storage):
+  open addressing over a bucket array sized at construction for a load factor
+  of at most one half, with entries in stable row slots. Removal
+  backward-shifts the probe cluster and puts the dead row on a free list, so
+  there are no tombstones, lookup cost stays bounded through any number of
+  insert and remove cycles, and the table never rehashes into new storage.

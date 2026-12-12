@@ -947,6 +947,10 @@ Callbacks serialize, and the compiler checks worker-safe state, effects and
 cleanup even without `spawn`. Return allocation errors rather than trapping:
 callback traps, including cleanup traps, terminate the process.
 
+To cap the bytes a task holds, or to reserve storage once at startup, use
+the providers in [Cap memory with a budget or a pool](budgets-and-pools.md)
+instead of writing your own.
+
 ## Current limits
 
 Retained allocator operations cannot coexist with actor operations anywhere in

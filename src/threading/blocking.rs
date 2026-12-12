@@ -122,6 +122,7 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
                 | BytesOp::Resize
                 | BytesOp::Append
                 | BytesOp::Push
+                | BytesOp::PushWithin
                 | BytesOp::Overwrite
                 | BytesOp::Fill
                 | BytesOp::FromText
@@ -148,6 +149,7 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
                 | C::TryNew(Ty::List(_))
                 | C::TryInsert(Ty::List(_))
                 | C::ListLenRef(_)
+                | C::HashLenRef(_)
                 | C::ListRowsRef(_)
                 | C::ListScalarGetView(_)
                 | C::ElementRef(Ty::List(_), _)

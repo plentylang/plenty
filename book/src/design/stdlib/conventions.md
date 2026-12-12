@@ -44,6 +44,7 @@ standard library.
 | `from_<source>` | Convert from another representation | `std.bytes.from_text`, `std.complex.from_polar`, `std.io.from_file` |
 | `parse` / `parse_text` | Decode a value from bytes / from `str` | `std.json.parse`, `std.json.parse_text` |
 | `with_capacity(capacity)` | Empty container with reserved storage | `std.bytes.with_capacity` |
+| `Class[T].with_capacity(capacity)` | Generic std container built on the class, with no receiver | `FixedList[i64].with_capacity(8)` |
 | `__init__` | Containers built with the class name | `Deque[T]()`, `LruCache(capacity)` |
 
 A format defined over text alone takes `parse(text: &strview)` (`std.url`,
@@ -280,6 +281,14 @@ the system root imposes no finite budget. Allocation errors still propagate; see
   `InvalidLimits`. An input that exceeds a limit is `LimitExceeded` or a
   specific variant (`TooLarge`).
 
+A cap that defines the object, rather than bounding an input, is a required
+parameter with no default: `channel[T](capacity)`,
+`budget(parent, max_bytes)` and `pool(parent, max_bytes, max_blocks)`.
+A collection's capacity is an allocation size instead, under
+[integer types](#integer-types): `FixedList[T].with_capacity(capacity)` and
+`Allocator.fixed_list(capacity)` take a required `i64`, as `list.with_capacity`
+does, and report a negative capacity as `CapacityOverflow`.
+
 `std.json`, `std.toml`, `std.markdown`, `std.template`, `std.regex` and
 `std.xml` name the parameter `bounds: &Limits`; `std.http` and `std.image` use
 `limits:`. A parameter follows its type's name, as `config: &Config` and
@@ -377,6 +386,8 @@ modern formatting hook is selected. See
 | Containers | `in` does not dispatch to std container methods | B49; issue #623 records the length/diagnostic fix |
 | Bytes | `list[u8]` OS strings | B39 |
 | Streams | `TcpStream.close` returns `StreamError` | Issue #533 (intentional) |
+| Allocation failure | `std.alloc` `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` `reserve`, and `FixedBytes.resize`, return the union `CapacityError[()] \| AllocError`: a full collection is `Full(())` and a negative count `CapacityOverflow` | Adopted policy, not a defect: fixed collections allocate their storage once, and `reserve` mirrors `list.reserve`. Capacity operations on static collections never return `AllocError`; see [static sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers) |
+| Invalid arguments | `std.alloc` `FixedList.insert` and `StaticList.insert` return an out-of-range index as `IndexError.OutOfRange(value)`, in the union `CapacityError[T] \| IndexError[T]`, instead of trapping | Adopted policy: both errors give the value back, and `append` and `ListLike.Error` keep `CapacityError[T]`. Issue #1084 tracks the same change for `list.insert` |
 | Returning moved inputs | `std.alloc` `Allocator.list` drops its generator on failure instead of returning it | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |
 | Limits | `bounds:` spelling; `std.actor.net.Limits` shape | Not yet tracked |
 | Limits | `std.alloc` `Allocator.list` is an unbounded collector without a cap | [Selected boxes and collection](alloc.md#selected-boxes-and-collection); adopted policy, not a defect |

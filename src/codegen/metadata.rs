@@ -162,12 +162,15 @@ fn define_type(
         Ty::Class(t) => t.get().newtype_field().map(|field| (t, field.clone())),
         _ => None,
     };
-    // `std.bytes.Bytes` prints as its storage, a byte literal, rather than
-    // exposing the private field (issue #596).
-    bytes[81] = u8::from(matches!(
-        &newtype,
-        Some((class, Ty::ByteStorage)) if &*class.name == crate::frontend::BYTES_CLASS
-    ));
+    // A `@storage` class (`Bytes`, `FixedList`, `FixedDict`) prints as its
+    // storage, such as a byte literal, list or dictionary, rather than
+    // exposing private fields (issue #596).
+    bytes[81] = u8::from(matches!(ty, Ty::Class(class) if class.get().storage));
+    // Taken before the newtype replacement too: `StaticBytes` wraps its store.
+    bytes[83] = match ty {
+        Ty::Class(class) => keyed_code(&class.name),
+        _ => 0,
+    };
     let base;
     let (display_name, ty) = match &newtype {
         Some((class, _)) => {
@@ -215,9 +218,19 @@ fn define_type(
     match ty {
         Ty::Array(t, n) => {
             links.push((8, reserve(module, runtime, t, pending)?));
-            let mut layout = vec![0; 16];
+            let mut layout = vec![0; 24];
             word(&mut layout, 0, *n);
             word(&mut layout, 8, t.array_stride());
+            links.push((136, blob(module, layout, &[])?));
+        }
+        // An array descriptor whose rows follow a live count, laid out as a
+        // list's (`ArrayLayout::rows` in the runtime).
+        Ty::Slots(t, n) => {
+            links.push((8, reserve(module, runtime, t, pending)?));
+            let mut layout = vec![0; 24];
+            word(&mut layout, 0, *n);
+            word(&mut layout, 8, t.row_bytes());
+            word(&mut layout, 16, 1);
             links.push((136, blob(module, layout, &[])?));
         }
         Ty::View(t, _) if **t == Ty::Text => {}
@@ -399,7 +412,7 @@ fn kind_code(ty: &Ty) -> u8 {
         Ty::FsMetadata => b'M',
         Ty::ByteStorage | Ty::SqliteHandle => b'U',
         Ty::List(_) => b'L',
-        Ty::Array(..) => b'a',
+        Ty::Array(..) | Ty::Slots(..) => b'a',
         Ty::Clist(_) => b'Q',
         Ty::Set(_) => b'S',
         Ty::Dict(..) => b'D',
@@ -431,19 +444,44 @@ fn kind_code(ty: &Ty) -> u8 {
 /// Bytes between the rows of a dense `list[element]`, as the runtime's
 /// `Entries::new` derives them from the element's descriptor. Slice views
 /// address rows with this constant instead of asking the list.
-pub(super) fn list_row_bytes(element: &Ty) -> usize {
-    let integer;
-    let ty = match element.domain_element() {
-        Some(inner) => {
-            integer = inner;
-            &integer
-        }
-        None => element,
-    };
-    let base = ty.newtype_base();
-    let ty = match &*base {
-        Ty::Atomic(t) => &**t,
-        ty => ty,
-    };
-    crate::list_layout::row_bytes(kind_code(ty), ty.inline_bytes(), ty.has_inline_range())
+pub(crate) fn list_row_bytes(element: &Ty) -> usize {
+    let ty = row_type(element);
+    crate::list_layout::row_bytes(kind_code(&ty), ty.inline_bytes(), ty.has_inline_range())
+}
+
+/// The type whose descriptor lays out a row of `element`: a domain type,
+/// one-field class or atomic is laid out as what it wraps.
+fn row_type(element: &Ty) -> Ty {
+    let ty = element.domain_element().unwrap_or_else(|| element.clone());
+    match ty.newtype_base().into_owned() {
+        Ty::Atomic(inner) => (*inner).clone(),
+        base => base,
+    }
+}
+
+/// The scalar whose bytes are all of a row of `ty`, when a list packs the
+/// row to that scalar's width (`list_layout::scalar_bytes`): a number, a
+/// `bool` or a foreign pointer, or an atomic or one-field class over one.
+/// Such a row has no slot word, so reading, writing, filling or taking it
+/// must touch only the scalar's bytes. Every such access classifies its
+/// type here, from the kind that sets the row's width, so that none can
+/// write a slot word over a neighboring row or field.
+pub(super) fn scalar_storage(ty: &Ty) -> Option<Ty> {
+    let row = row_type(ty);
+    crate::list_layout::scalar_bytes(kind_code(&row)).map(|_| row)
+}
+
+/// The runtime's `keyed` code for a static collection of `std.alloc` whose
+/// rows print and compare as a set, dictionary or byte string rather than as
+/// a list. See plenty-runtime's `KEYED_SET`. Matching the qualified name is
+/// as safe as `DECIMAL_CLASS`'s: `std` modules resolve only to the embedded
+/// standard library, and no package or import alias may be named `std`.
+fn keyed_code(name: &str) -> u8 {
+    let base = name.split_once('[').map_or(name, |(base, _)| base);
+    match base {
+        "std.alloc.StaticSet" => b's',
+        "std.alloc.StaticDict" => b'd',
+        "std.alloc.StaticBytes" => b'b',
+        _ => 0,
+    }
 }

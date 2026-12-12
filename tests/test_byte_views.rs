@@ -371,13 +371,14 @@ def main() -> Result[(), AllocError | IoError]:
     Ok(())
 "#;
 
-// The cached access traps through the method: its message, std position and
-// the caller's position are those of an uncached call.
+// The cached access traps through the method: its message, std file and the
+// caller's position are those of an uncached call. The position inside std is
+// not compared, since it moves whenever std source changes.
 #[test]
 fn unproven_cached_indexes_trap_at_the_call() {
-    let get = "error: std/bytes.plenty:49:13: Bytes.get: index is outside 0..len()\n\
+    let get = "Bytes.get: index is outside 0..len()\n\
                note: called from main.plenty:7:25\n";
-    let set = "error: std/bytes.plenty:54:13: Bytes.set: index is outside 0..len()\n\
+    let set = "Bytes.set: index is outside 0..len()\n\
                note: called from main.plenty:12:9\n";
     let ops = dump(TRAPS, &["--release"], "ops");
     assert!(support::asm_body(&ops, "read").contains("BytesGetView"));
@@ -395,10 +396,10 @@ fn unproven_cached_indexes_trap_at_the_call() {
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(1), "{flags:?} case {case}");
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                *expected,
-                "{flags:?} case {case}"
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.starts_with("error: std/bytes.plenty:") && stderr.ends_with(*expected),
+                "{flags:?} case {case}: {stderr}"
             );
         }
         let output = Command::new(&program).arg("6").output().unwrap();

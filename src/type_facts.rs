@@ -38,6 +38,7 @@ impl Ty {
             Self::Class(_)
                 | Self::Enum(_)
                 | Self::Array(..)
+                | Self::Slots(..)
                 | Self::List(_)
                 | Self::Set(_)
                 | Self::Dict(..)
@@ -145,6 +146,7 @@ impl Ty {
                 Self::Class(_)
                 | Self::Enum(_)
                 | Self::Array(..)
+                | Self::Slots(..)
                 | Self::List(_)
                 | Self::Set(_)
                 | Self::Dict(..)
@@ -256,7 +258,17 @@ impl Ty {
                         facts.affine |= !t.copy;
                         facts.no_equality |= t.no_equality;
                         facts.destructor |= t.destructor.is_some();
-                        facts.copyable &= t.destructor.is_none();
+                        // A `@storage` class projected to a collection or
+                        // `Bytes` copies only through its own method, which
+                        // keeps the reserved capacity. `Bytes` itself, and a
+                        // static collection, whose capacity is in its type,
+                        // copy structurally.
+                        facts.copyable &= t.destructor.is_none()
+                            && !(t.storage
+                                && !matches!(
+                                    t.fields.first(),
+                                    Some((_, Self::ByteStorage | Self::Slots(..)))
+                                ));
                         t.fields.iter().map(|(_, t)| t.clone()).collect()
                     }
                     _ => {
@@ -279,7 +291,9 @@ impl Ty {
                     }
                 },
                 Self::Array(t, _) => vec![(**t).clone()],
-                Self::List(t) | Self::Set(t) | Self::Box(t) => {
+                // A store is never implicitly copied: moves copy its bytes
+                // and `copy()` copies its live rows.
+                Self::List(t) | Self::Slots(t, _) | Self::Set(t) | Self::Box(t) => {
                     facts.affine = true;
                     vec![(**t).clone()]
                 }
@@ -434,6 +448,7 @@ mod tests {
             fallible_init: false,
             copy: false,
             forwards_operators: false,
+            storage: false,
             redacted: false,
             no_equality: false,
             quantity: None,

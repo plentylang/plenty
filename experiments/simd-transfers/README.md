@@ -5,6 +5,10 @@ optimized x86-64 builds. A loaded `Option[Vector]` stays native through an
 unborrowed local, `match` and `unwrap()`. Bounds, the `Nothing`/`False`
 results and the scalar fallback are unchanged.
 
+`load_*` and `store` now take slice views. These measurements pass lists, which
+convert to whole views; that path compiles to the same instructions as when
+the functions took `&list[T]`.
+
 `get_*` and `set` index a slice view by vector and trap outside its whole
 vectors. They lower to one comparison and one packed move; a `range` loop over
 views bound before it tests each count once

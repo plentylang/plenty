@@ -168,6 +168,8 @@ element with `xs[a:b:k]?`.
 | --- | --- | --- |
 | `list[T]` | `&[T]` | `&mut [T]` |
 | `std.bytes.Bytes` | `&[u8]` | `&mut [u8]` |
+| [`std.alloc.FixedList[T]`](../../stdlib/alloc.md#fixed-capacity-lists) | `&[T]` | `&mut [T]` |
+| [`std.alloc.StaticList[T, N]`](../../stdlib/alloc.md#static-lists) | `&[T]` | `&mut [T]` |
 | `bytes` | `&[u8]` | rejected: a literal is read-only |
 | A view | A narrower view | A narrower view of an exclusive view |
 | `Shared[list[T]]` | `&[T]` of the content | rejected: the content is shared |
@@ -420,7 +422,9 @@ states the full rule and why it is sound.
 Where a view type is expected, a borrow of its owner converts to the whole
 view, as `[:]` would: `&xs` or `&mut xs` for a list, `&buffer` or a `b"..."`
 literal for `&[u8]`, and `&handle` for a `Shared` list. A reference binding to
-an owner, such as an `xs: &list[i64]` parameter, converts too. The conversion
+an owner, such as an `xs: &list[i64]` parameter, converts too, as does a call
+returning one, such as `total(pick(&bag))` for `pick(...) -> &list[i64]`; an
+`&mut [T]` parameter needs a call returning `&mut list[T]`. The conversion
 copies nothing and allocates nothing. Expected view types are parameters,
 including a generic `&[T]`, and annotated locals.
 
