@@ -736,7 +736,7 @@ pub(super) struct Moves {
     /// Such `Op::MoveLocal`s, identified by address: the body outlives its
     /// lowering.
     candidates: crate::hash::HashSet<*const Op>,
-    /// Local reads consumed immediately by the leading match.
+    /// Local reads consumed immediately by a tuple constructor or the leading match.
     immediate: crate::hash::HashSet<*const Op>,
     /// The values of such moves, until their consumer is lowered. A call
     /// that might keep an argument's address copies them there instead, and
@@ -745,16 +745,28 @@ pub(super) struct Moves {
 }
 
 impl Moves {
-    pub(super) fn find(body: &[Op]) -> Self {
-        let mut candidates = crate::hash::HashSet::default();
+    pub(super) fn find(body: &[Op], inlined: bool) -> Self {
+        let mut moves = Self::default();
         let mut sequences = vec![body];
         while let Some(ops) = sequences.pop() {
             for (index, op) in ops.iter().enumerate() {
                 match op {
                     Op::MoveLocal(_) => {
-                        let consumer = ops[index + 1..].iter().find(|op| !Self::passes(op));
-                        if matches!(consumer, Some(Op::Call(_) | Op::Return)) {
-                            candidates.insert(op as *const Op);
+                        if let Some(Op::Enum(crate::sum::EnumOp::New(t, 0))) = ops.get(index + 1)
+                            && t.tuple()
+                            && t.get().variants[0].fields.len() > 1
+                        {
+                            // The last field goes straight into fresh tuple storage.
+                            // A single-field constructor can retain the local's
+                            // payload address instead of copying its bytes.
+                            moves.immediate.insert(op);
+                        } else if !inlined {
+                            // Only standalone functions use the call/return
+                            // forwarding plan. Inlined returns join in the caller.
+                            let consumer = ops[index + 1..].iter().find(|op| !Self::passes(op));
+                            if matches!(consumer, Some(Op::Call(_) | Op::Return)) {
+                                moves.candidates.insert(op);
+                            }
                         }
                     }
                     Op::Match(arms) => sequences.extend(arms.iter().map(|arm| arm.body.as_ref())),
@@ -778,11 +790,7 @@ impl Moves {
                 }
             }
         }
-        Self {
-            candidates,
-            immediate: Default::default(),
-            pending: Vec::new(),
-        }
+        moves
     }
 
     /// Whether `op` may come between a move and its consumer: it only pushes

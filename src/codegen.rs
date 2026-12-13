@@ -2499,7 +2499,7 @@ fn build_user_function_at(
             module.packs_statements(),
         );
         let mut addressed = addressed_locals(body, &locals);
-        let mut moves = inline::Moves::find(body);
+        let mut moves = inline::Moves::find(body, false);
         let entry_plan =
             moves.prepare_entry(body, &locals[..decl.sig.inputs.len()], &mut addressed);
         for (index, addressed) in addressed.iter_mut().enumerate() {
