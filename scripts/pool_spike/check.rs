@@ -254,3 +254,23 @@ fn serial_workers_rotate_size_classes() {
     assert!(central.partial.iter().all(|p| p.is_null()));
     assert!(central.newest.is_null());
 }
+
+#[cfg(all(pool_trial = "adaptive", pool_trial = "prearmed"))]
+#[test]
+fn first_renewal_replaces_initial_permission() {
+    let class = CLASSES - 1;
+    FIXED_MS.set(Some(100));
+    let mut bin = VACANT;
+    let count = LIMITS[class];
+    lock().fill(class, &mut bin, count + 1);
+    assert!(transfer::offer(class, &mut bin));
+    let mut taken = VACANT;
+    assert!(transfer::take(class, count / 2, &mut taken));
+    taken.push(bin.pop());
+    for _ in 0..8 {
+        lock().pressure[class].observe(100, class);
+    }
+    FIXED_MS.set(Some(100 + DECAY_MS));
+    assert!(!transfer::offer(class, &mut taken));
+    taken.give_back(&mut lock(), taken.count);
+}

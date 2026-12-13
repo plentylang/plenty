@@ -27,3 +27,9 @@ done
 for binary in check check-adaptive check-full; do
     "$out/$binary" --exact serial_workers_rotate_size_classes
 done
+rustc --edition 2024 --test --cfg 'pool_trial="adaptive"' --cfg 'pool_trial="prearmed"' \
+    --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check-prearmed"
+"$out/check-prearmed" --exact first_renewal_replaces_initial_permission
+rustc --edition 2024 --test --cfg 'pool_trial="adaptive"' --cfg 'pool_trial="expired"' \
+    --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check-expired"
+"$out/check-expired" --exact only_sustained_contention_enables_one_class_temporarily

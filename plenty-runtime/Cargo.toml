@@ -14,7 +14,7 @@ executable = []
 allocation-checks = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plenty_runtime_embedded)', 'cfg(plenty_runtime_sqlite)', 'cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plenty_runtime_embedded)', 'cfg(plenty_runtime_sqlite)', 'cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full", "prearmed", "expired"))'] }
 
 [dependencies]
 hmac = "=0.13.0"

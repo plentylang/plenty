@@ -233,3 +233,58 @@ for gating is reuse across serial workers. Sharing helps the large parallel
 log workload with either policy. Full won 14 of 18 four-worker rounds
 against adaptive, so measure activation cost under controlled load before
 choosing a default.
+
+## Does waiting for contention cost throughput?
+
+Run `bash scripts/pool_spike/apps/build.sh`, then
+`python3 -B scripts/pool_spike/apps/activation.py`. The latter writes
+`target/pool-app/activation.csv`. Set `POOL_CPUS` to eight comma-separated
+logical CPUs on distinct cores. Each process inherits the first N CPUs
+for N workers. The default list uses even CPUs 0 through 14.
+
+Both controls use adaptive's lock observation, counters and renewal.
+`expired` starts with deadline 1 ms since boot, already expired on this
+host. `prearmed` starts with permission to share in every class until
+that class first renews. Cold classes can therefore share throughout
+the run even if they never see eight misses. These controls measure the
+effect of initial permission across classes, including extra sharing in
+quiet classes. They cannot isolate the time to the eighth miss in a hot
+class. The nonzero initializers keep both arrays in initialized data.
+The runner checks identical linked `.text` and deadline addresses with
+GNU objcopy and nm before timing.
+
+Each fresh process splits 1024-line pages 64 times per page. Timings
+include startup and teardown. Two sweeps reverse case and variant order,
+rotating the first variant each round. Each sweep has one warmup and
+16 timed rounds per case. The runner checks the expected count of
+rejected entries on every invocation.
+
+Median elapsed milliseconds across both sweeps on the same shared
+Linux host follow. Adaptive here means the matched expired control.
+The last column counts rounds where prearmed beat adaptive.
+
+| Workers | Pages | Base | Adaptive | Prearmed | Full | Prearmed wins |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 5.77 | 5.77 | 5.63 | 5.56 | 23/32 |
+| 1 | 32 | 151.07 | 151.06 | 144.32 | 145.54 | 30/32 |
+| 2 | 2 | 7.72 | 6.85 | 6.89 | 7.17 | 12/32 |
+| 2 | 96 | 299.72 | 287.13 | 288.57 | 286.02 | 16/32 |
+| 4 | 4 | 9.60 | 7.72 | 7.47 | 7.73 | 22/32 |
+| 4 | 96 | 200.18 | 168.10 | 166.47 | 168.39 | 15/32 |
+| 8 | 8 | 19.71 | 13.39 | 12.74 | 12.71 | 16/32 |
+| 8 | 96 | 223.08 | 117.91 | 117.00 | 116.36 | 15/32 |
+
+All 1024 timed runs and 64 warmups matched. On 96 pages at four and
+eight workers, adaptive beat base in every round. Median CPU time fell
+from 752 to 642 ms and from 1105 to 750 ms respectively. The median
+within-round change from adaptive to prearmed was under 1% in magnitude
+at every worker count on 96 pages. The shorter four-worker case favored
+prearmed by 4.3% within rounds, with a CPU difference under 0.5%.
+The effect varied with worker count and the host was shared.
+
+Keep the eight-miss threshold for further experiments. The clearest
+benefit of immediate permission appeared with one worker on 32 pages
+(about 4% lower paired elapsed and CPU time). A worker can consume its
+own previous overflow. Test whether local reuse can capture that gain
+without pinning slabs across worker lifetimes. A single log workload
+does not justify enabling sharing by default.

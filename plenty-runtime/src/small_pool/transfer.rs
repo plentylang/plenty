@@ -10,7 +10,19 @@ const DEPTH: usize = 8;
 #[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
 const DEPTH: usize = 4;
 #[cfg(pool_trial = "adaptive")]
-static UNTIL: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+// The prearmed control skips only the wait for initial contention.
+// The first renewal replaces the sentinel with a normal deadline.
+static UNTIL: [AtomicU64; CLASSES] = [const {
+    AtomicU64::new(if cfg!(pool_trial = "prearmed") {
+        u64::MAX
+    } else if cfg!(pool_trial = "expired") {
+        // Match prearmed's data placement with a deadline already past
+        // on the benchmark host (milliseconds since boot).
+        1
+    } else {
+        0
+    })
+}; CLASSES];
 
 #[cfg(pool_trial = "adaptive")]
 #[derive(Clone, Copy)]
