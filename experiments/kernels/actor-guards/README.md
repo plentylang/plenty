@@ -51,12 +51,28 @@ taskset -c 14 python3 -B experiments/kernels/actor-guards/mixed.py \
 ```
 
 Each client holds 16 verified TLS connections on one of `/`, `/16k` and
-`/echo`, with 900 requests per lane. A persistent small GET probe discards
-50 requests under load and measures 200 more, including Python overhead.
-Pass `--samples 400` to reproduce the original longer trial. The native
-client reports elapsed nanoseconds to the last and first lane finishes.
-The script rejects a trial if even one lane could have finished during
-sampling. It verifies the responses, final server counts and drain.
-Percentiles use nearest rank. Keep the sample count fixed across runs.
-This is a closed-loop comparison. It cannot characterize open-loop arrivals
-or application deadlines.
+`/echo`, with 900 requests per lane. By default an additional Python
+connection discards 50 small GETs under load and measures 200 more,
+including Python overhead. Pass `--samples 400` to reproduce the original
+longer trial.
+
+To measure each route directly, time requests on the 48 existing lanes.
+This mode opens no extra probe connection.
+
+```sh
+taskset -c 14 python3 -B experiments/kernels/actor-guards/mixed.py \
+    --native --samples 250 \
+    /tmp/axum-target/release/examples/load 0 8,10,12 /tmp/before /tmp/after
+```
+
+Each lane discards 50 requests under load, times 250 exchanges including
+client scheduling and response verification, then keeps sending requests
+until it reaches 900. A fast lane never waits for slower lanes to finish
+sampling. Once the connections close, each client pools 4,000 measurements
+and reports nearest-rank p50, p99 and maximum latency in microseconds.
+Compare per-route results across trials with the same mode and sample count.
+
+In both modes the script checks that sampling ended before **any** lane
+finished, then verifies request counts and server drain. Reduce the sample
+count for both builds if a lane finishes too early. These closed-loop
+measurements cannot characterize open-loop arrivals or application deadlines.

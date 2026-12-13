@@ -5,8 +5,11 @@ use rustls::{
 };
 use std::{
     env, io,
-    sync::{Arc, OnceLock},
-    time::Instant,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -68,8 +71,8 @@ async fn exchange(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [port, path, lanes, count, ca] = args.as_slice() else {
-        return Err("usage: load PORT ROUTE LANES COUNT CA_FILE".into());
+    let [port, path, lanes, count, ca, rest @ ..] = args.as_slice() else {
+        return Err("usage: load PORT ROUTE LANES COUNT CA_FILE [SAMPLES]".into());
     };
     let port: u16 = port.parse()?;
     let lanes: usize = lanes.parse()?;
@@ -77,6 +80,19 @@ async fn main() -> Result<(), Error> {
     if lanes == 0 || count == 0 {
         return Err("lanes and count must be positive".into());
     }
+    // Optional latency sampling leaves the normal throughput loop untimed.
+    const WARMUP: usize = 50;
+    let sample_count = match rest {
+        [] => 0,
+        [n] => {
+            let n = n.parse::<usize>()?;
+            if n == 0 || n >= count.saturating_sub(WARMUP) {
+                return Err("leave room for warmup and at least one trailing request".into());
+            }
+            n
+        }
+        _ => return Err("expected at most one sample count".into()),
+    };
     let body = match path.as_str() {
         "/" => b"hello, world\n".to_vec(),
         "/16k" => vec![b'x'; 16384],
@@ -103,6 +119,7 @@ async fn main() -> Result<(), Error> {
     let end = Arc::new(Barrier::new(lanes + 1));
     let close = Arc::new(Barrier::new(lanes + 1));
     let mut tasks = JoinSet::new();
+    let sampled = Arc::new(AtomicUsize::new(0));
     let first_finish = Arc::new(OnceLock::new());
     for _ in 0..lanes {
         let socket = TcpStream::connect(("127.0.0.1", port)).await?;
@@ -117,9 +134,27 @@ async fn main() -> Result<(), Error> {
         exchange(&mut s, &work, &mut line, &mut body).await?;
         let (w, b, e, c) = (work.clone(), start.clone(), end.clone(), close.clone());
         let first = first_finish.clone();
+        let completed = sampled.clone();
+        let mut latencies = Vec::with_capacity(sample_count);
         tasks.spawn(async move {
             b.wait().await;
-            for _ in 0..w.count {
+            let mut remaining = w.count;
+            if sample_count != 0 {
+                for _ in 0..WARMUP {
+                    exchange(&mut s, &w, &mut line, &mut body).await?;
+                }
+                for _ in 0..sample_count {
+                    let before = Instant::now();
+                    exchange(&mut s, &w, &mut line, &mut body).await?;
+                    latencies.push(before.elapsed());
+                }
+                // Signal without stalling faster lanes at a barrier.
+                if completed.fetch_add(1, Ordering::Relaxed) + 1 == lanes {
+                    println!("sampled");
+                }
+                remaining -= WARMUP + sample_count;
+            }
+            for _ in 0..remaining {
                 exchange(&mut s, &w, &mut line, &mut body).await?;
             }
             // A mixed-load probe needs the end of full concurrency. The
@@ -128,7 +163,7 @@ async fn main() -> Result<(), Error> {
             e.wait().await;
             c.wait().await;
             s.get_mut().shutdown().await?;
-            Ok::<(), Error>(())
+            Ok::<_, Error>(latencies)
         });
     }
     println!("ready");
@@ -148,8 +183,32 @@ async fn main() -> Result<(), Error> {
     );
     io::stdin().read_line(&mut String::new())?;
     close.wait().await;
+    let mut samples = Vec::new();
     while let Some(done) = tasks.join_next().await {
-        done??;
+        samples.extend(done??);
+    }
+    if let Some([p50, p99, max]) = summary_ns(&mut samples) {
+        println!("latency {} {p50} {p99} {max}", samples.len());
     }
     Ok(())
+}
+
+fn summary_ns(samples: &mut [Duration]) -> Option<[u128; 3]> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    // Nearest rank, using the same convention as the Python probe.
+    Some(
+        [50, 99, 100].map(|percent: usize| samples[(samples.len() * percent - 1) / 100].as_nanos()),
+    )
+}
+
+#[test]
+fn latency_sorts_and_rounds_ranks_up() {
+    assert_eq!(summary_ns(&mut []), None);
+    let mut samples: Vec<_> = (1..=100).rev().map(Duration::from_nanos).collect();
+    assert_eq!(summary_ns(&mut samples), Some([50, 99, 100]));
+    samples.push(Duration::from_nanos(101));
+    assert_eq!(summary_ns(&mut samples), Some([51, 100, 101]));
 }

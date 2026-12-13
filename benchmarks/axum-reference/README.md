@@ -58,8 +58,10 @@ with machine details and executable hashes. Each trial reports 51,200 timed
 requests, 64 warmups and one shutdown request (51,265 in the server report).
 The driver starts the clock after all clients have verified a warm response
 on every connection and stops when the last process confirms completion.
-It records aggregate throughput and CPU time. Use the Python client for
-per-request latency. Compare the medians of `requests_s` for each server,
+It records aggregate throughput and CPU time. For per-request latency, use
+the Python client or the [mixed-load probe](../../experiments/kernels/actor-guards/README.md#mixed-load-latency)
+with `--native` to sample all 48 connections across three routes.
+Compare the medians of `requests_s` for each server,
 route and worker count separately. Keep the 16- and 64-connection results
 separate because both concurrency and client implementation differ.
 
