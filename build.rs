@@ -703,6 +703,8 @@ fn build_runtime(out: &Path, vendor: &Path, application: bool) {
         "--check-cfg",
         "cfg(plenty_runtime_embedded)",
         "--check-cfg",
+        r#"cfg(pool_trial, values("transfer", "grow", "front"))"#,
+        "--check-cfg",
         "cfg(feature, values(\"allocation-checks\", \"executable\"))",
         "--check-cfg",
         "cfg(plenty_runtime_sqlite)",

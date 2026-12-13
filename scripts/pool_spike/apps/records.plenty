@@ -1,0 +1,29 @@
+# Repeated parsing of pages of status records with independent worker ownership.
+import std.json
+
+def page(rows: i64) -> i64:
+    row = "{\"id\":12345,\"region\":\"northern-district\",\"active\":true}"
+    body = (row + ",").unwrap().repeat(rows.wrapping_sub(1)).unwrap()
+    source = f"[{body}{row}]".unwrap()
+    bounds = std.json.limits()
+    mut total = 0
+    for i in range(8):
+        parsed = std.json.parse_text(&source, &bounds).unwrap()
+        text = std.json.encode_text(&parsed, &bounds).unwrap()
+        total = total.wrapping_add(text.byte_len())
+    total
+
+def main() -> Result[(), AllocError | IoError | ParseError | PoolError | PoolMapError]:
+    options = args()?
+    workers = i64.parse(&options[1])?
+    rows = i64.parse(&options[2])?
+    tasks = i64.parse(&options[3])?
+    with ThreadPoolExecutor(Positive.try_from(workers).unwrap(), 1)? as pool:
+        process = def [rows](n: i64) -> i64:
+            page(rows)
+        totals = pool.map(process, range(tasks))?
+        mut check = 0
+        for result in totals:
+            check = check.wrapping_add(result)
+        print(check)?
+    Ok(())

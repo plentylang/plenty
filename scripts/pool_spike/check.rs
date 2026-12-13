@@ -79,3 +79,70 @@ fn spike_handoff() {
     check::<0, EXCHANGE>();
     check::<32, EXCHANGE>();
 }
+
+// These tests use a fresh process with System as the test runner's allocator.
+// This isolates the real runtime cache from unrelated test allocations.
+#[cfg(pool_trial = "transfer")]
+fn leave_one_slab_in_reserve() -> usize {
+    std::thread::spawn(|| {
+        FIXED_MS.set(Some(100));
+        let class = CLASSES - 1;
+        let n = (SLAB_BYTES - HEADER_BYTES) / block_bytes(class);
+        let first = alloc(class);
+        assert!(!first.is_null());
+        let slab = Slab::of(first);
+        REFUSE_MAPPING.set(true);
+        let mut blocks = vec![first];
+        for _ in 1..n {
+            let block = alloc(class);
+            assert!(!block.is_null());
+            assert_eq!(Slab::of(block), slab);
+            blocks.push(block);
+        }
+        assert!(alloc(class).is_null());
+        for block in blocks {
+            free(block, class);
+        }
+        // On exit the private bins return to central. Only the shared
+        // reserve can keep this slab from being reused for another class.
+        slab as usize
+    })
+    .join()
+    .unwrap()
+}
+
+#[cfg(pool_trial = "transfer")]
+#[test]
+fn pressure_retry_reuses_a_slab_held_by_another_class() {
+    let slab = leave_one_slab_in_reserve();
+    FIXED_MS.set(Some(100));
+    REFUSE_MAPPING.set(true);
+    assert!(lock().take(0).is_null());
+    let p = alloc(0);
+    assert!(!p.is_null());
+    assert_eq!(Slab::of(p) as usize, slab);
+    free(p, 0);
+}
+
+#[cfg(pool_trial = "transfer")]
+#[test]
+fn refill_sweeps_an_idle_class() {
+    let slab = leave_one_slab_in_reserve();
+    FIXED_MS.set(Some(100 + DECAY_MS));
+    REFUSE_MAPPING.set(true);
+    assert!(lock().take(0).is_null());
+    // Request just the transfer step, excluding the pressure retry.
+    assert!(!transfer::take(
+        0,
+        LIMITS[0] / 2,
+        &mut Bin {
+            head: null_mut(),
+            count: 0
+        }
+    ));
+    let mut central = lock();
+    let p = central.take(0);
+    assert!(!p.is_null());
+    assert_eq!(Slab::of(p) as usize, slab);
+    central.give(p);
+}

@@ -12,3 +12,8 @@ done
 cat "$out/main.rs" scripts/pool_spike/check.rs > "$out/check.rs"
 rustc --edition 2024 --test --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check"
 "$out/check" --exact spike_handoff
+cp plenty-runtime/src/small_pool/transfer.rs "$out/transfer.rs"
+rustc --edition 2024 --test --cfg 'pool_trial="transfer"' \
+    --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check-transfer"
+"$out/check-transfer" --exact pressure_retry_reuses_a_slab_held_by_another_class
+"$out/check-transfer" --exact refill_sweeps_an_idle_class
