@@ -81,7 +81,7 @@ async fn main() -> Result<(), Error> {
     };
     let mut req = if path == "/echo" {
         b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n".to_vec()
-    } else if env::var_os("BENCH_SIX_HEADERS").is_some() {
+    } else if env::var("BENCH_SIX_HEADERS").as_deref() == Ok("1") {
         format!(
             "GET {path} HTTP/1.1\r\nhost: localhost\r\n\
              User-Agent: Test/1.0 (Linux x86_64)\r\n\

@@ -16,7 +16,7 @@ from http_server_bench import TLS_FIXTURES, tls_env
 def exchange(connections, path="/"):
     for conn in connections:
         conn.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
-        if "BENCH_SIX_HEADERS" in os.environ:
+        if os.environ.get("BENCH_SIX_HEADERS") == "1":
             conn.putheader("host", "localhost")
             conn.putheader("User-Agent", "Test/1.0 (Linux x86_64)")
             conn.putheader("Accept", "text/plain, */*")
@@ -29,7 +29,10 @@ def exchange(connections, path="/"):
     for conn in connections:
         response = conn.getresponse()
         data = response.read()
-        if response.status != 200 or (path == "/" and data != b"hello, world\n"):
+        if path == "/" and response.will_close:
+            raise RuntimeError("server closed a persistent connection")
+        expected = b"hello, world\n" if path == "/" else b"stopping"
+        if response.status != 200 or data != expected:
             raise RuntimeError("incorrect response")
 
 
@@ -57,6 +60,9 @@ def profile(server, output, reserve=None):
             stack.callback(conn.close)
             connections.append(conn)
         exchange(connections)
+        # http.client would otherwise reconnect silently on the next request.
+        for conn in connections:
+            conn.auto_open = False
         control("-i", "on")
         exchange(connections)
         control("-z")
@@ -70,6 +76,14 @@ def profile(server, output, reserve=None):
         connections[0].close()
         if proc.wait(timeout=15):
             raise RuntimeError("server failed to stop")
+        words = proc.stdout.read().split()
+        report = dict(zip(words[::2], words[1::2], strict=True))
+        # Two warmups, four measured bursts, then /stop on a warm socket.
+        if (int(report["requests"]) != len(connections) * 6 + 1
+                or int(report["rejected"]) or int(report["errors"])
+                or report.get("drained", "True") != "True"
+                or int(report.get("connections", len(connections))) != len(connections)):
+            raise RuntimeError(report)
 
 
 if __name__ == "__main__":

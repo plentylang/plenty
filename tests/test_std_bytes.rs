@@ -1425,3 +1425,23 @@ def main() -> Result[(), IoError]:
     assert_eq!(clif.matches("plenty_bytes_find_table").count(), 3, "{clif}");
     assert_eq!(clif.matches("plenty_op_231").count(), 2, "{clif}");
 }
+
+#[test]
+fn literal_predicates_respect_subview_bounds_for_every_byte() {
+    native(
+        r#"
+mut data = std.bytes.with_capacity(256)?
+for value in range(256):
+    data.push(u8(value))?
+for value in range(256):
+    span = &data[value:value + 1]
+    member = value == 0 or value == 127 or value == 128 or value == 255
+    if __bytes_find_in(span, b"\x00\x7f\x80\xff\x00", 1u8) != (0 if member else -1):
+        print("member", value)?
+    if __bytes_find_in(span, b"\x00\x7f\x80\xff\x00", 0u8) != (-1 if member else 0):
+        print("non-member", value)?
+print(__bytes_find_in(&data[250:256], b"\x00\x7f\x80\xff\x00", 1u8))?
+"#,
+        "5",
+    );
+}
