@@ -671,6 +671,23 @@ fn linked_modules(functions: &[String]) -> Vec<(&'static str, Vec<&str>)> {
         .collect()
 }
 
+#[test]
+fn monotonic_clock_alone_skips_the_time_dispatcher() {
+    let linked = functions(
+        r#"import std.time
+
+def main() -> ():
+    _now = std.time.monotonic_now()
+"#,
+    );
+    assert!(linked.iter().any(|name| name == "plenty_monotonic"));
+    assert!(
+        !linked
+            .iter()
+            .any(|name| support::operation_in(name, 184..188))
+    );
+}
+
 /// Hello links no module's native code, and each module's program links its
 /// own: every pattern in its row matches at least one function.
 #[test]

@@ -1878,7 +1878,7 @@ fn actor_byte_search_keeps_the_checkpoint_and_skips_native_guards() {
             .env("PLENTY_CACHE", "off")
             .args([
                 "--dump",
-                "clif-opt",
+                "asm",
                 "--dump-filter",
                 name,
                 "experiments/kernels/actor-guards/guard.plenty",
@@ -1898,6 +1898,31 @@ fn actor_byte_search_keeps_the_checkpoint_and_skips_native_guards() {
 
     // Setting up the stage can allocate and must still guard native calls.
     let main = dump("main");
-    assert!(main.contains("plenty_actor_native_enter"), "{main}");
-    assert!(main.contains("plenty_actor_native_leave"), "{main}");
+    let calls: Vec<_> = main
+        .lines()
+        .filter(|line| support::native_call(line))
+        .collect();
+    assert!(
+        calls
+            .iter()
+            .any(|line| line.contains("plenty_actor_release")),
+        "{main}"
+    );
+    let mut heap_calls = 0;
+    for (index, call) in calls.iter().enumerate() {
+        if call.contains("plenty_actor_heap") {
+            heap_calls += 1;
+            assert!(
+                index > 0 && calls[index - 1].contains("plenty_actor_native_enter"),
+                "{main}"
+            );
+            assert!(
+                calls
+                    .get(index + 1)
+                    .is_some_and(|line| line.contains("plenty_actor_native_leave")),
+                "{main}"
+            );
+        }
+    }
+    assert!(heap_calls > 0, "{main}");
 }

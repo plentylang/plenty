@@ -40,7 +40,7 @@ code. Startup, including actor admission, is included in native timings.
 
 ## Mixed-load latency
 
-Build the [native client](../../../benchmarks/axum-reference/README.md)
+Rebuild the [native client](../../../benchmarks/axum-reference/README.md)
 and two actor servers. Supply a server core and three client cores, pinning
 the Python probe on another core. Reverse the order and rotate core sets
 between trials.
@@ -52,8 +52,11 @@ taskset -c 14 python3 -B experiments/kernels/actor-guards/mixed.py \
 
 Each client holds 16 verified TLS connections on one of `/`, `/16k` and
 `/echo`, with 900 requests per lane. A persistent small GET probe discards
-50 requests under load and measures 400 more, including Python overhead.
-The script checks that all clients still have work when sampling ends,
-verifies the responses and checks the final server counts and drain.
+50 requests under load and measures 200 more, including Python overhead.
+Pass `--samples 400` to reproduce the original longer trial. The native
+client reports elapsed nanoseconds to the last and first lane finishes.
+The script rejects a trial if even one lane could have finished during
+sampling. It verifies the responses, final server counts and drain.
+Percentiles use nearest rank. Keep the sample count fixed across runs.
 This is a closed-loop comparison. It cannot characterize open-loop arrivals
 or application deadlines.

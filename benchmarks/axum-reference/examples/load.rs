@@ -3,7 +3,11 @@ use rustls::{
     ClientConfig, RootCertStore,
     pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
-use std::{env, io, sync::Arc, time::Instant};
+use std::{
+    env, io,
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -99,6 +103,7 @@ async fn main() -> Result<(), Error> {
     let end = Arc::new(Barrier::new(lanes + 1));
     let close = Arc::new(Barrier::new(lanes + 1));
     let mut tasks = JoinSet::new();
+    let first_finish = Arc::new(OnceLock::new());
     for _ in 0..lanes {
         let socket = TcpStream::connect(("127.0.0.1", port)).await?;
         socket.set_nodelay(true)?;
@@ -111,11 +116,15 @@ async fn main() -> Result<(), Error> {
         let mut body = vec![0; work.body.len()];
         exchange(&mut s, &work, &mut line, &mut body).await?;
         let (w, b, e, c) = (work.clone(), start.clone(), end.clone(), close.clone());
+        let first = first_finish.clone();
         tasks.spawn(async move {
             b.wait().await;
             for _ in 0..w.count {
                 exchange(&mut s, &w, &mut line, &mut body).await?;
             }
+            // A mixed-load probe needs the end of full concurrency. The
+            // barrier only tells us when the slowest lane has finished.
+            first.get_or_init(Instant::now);
             e.wait().await;
             c.wait().await;
             s.get_mut().shutdown().await?;
@@ -130,7 +139,13 @@ async fn main() -> Result<(), Error> {
         _ = end.wait() => {},
         exit = tasks.join_next() => return Err(format!("premature lane exit: {exit:?}").into()),
     }
-    println!("done {} {}", count * lanes, started.elapsed().as_nanos());
+    let first = first_finish.get().expect("all lanes reached the barrier");
+    println!(
+        "done {} {} {}",
+        count * lanes,
+        started.elapsed().as_nanos(),
+        first.duration_since(started).as_nanos()
+    );
     io::stdin().read_line(&mut String::new())?;
     close.wait().await;
     while let Some(done) = tasks.join_next().await {
