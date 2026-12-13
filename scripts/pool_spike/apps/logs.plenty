@@ -1,0 +1,25 @@
+# Split a page of log records and count matching entries.
+def page(rows: i64) -> i64:
+    source = "notice 2026-03-04 10:30:24 worker completed request id=12345\nerror 2026-03-04 10:30:25 worker rejected request id=12346\n".repeat(rows // 2).unwrap()
+    mut count = 0
+    for i in range(64):
+        lines = source.split("\n").unwrap()
+        for line in lines:
+            if "rejected" in line:
+                count = count.wrapping_add(1)
+    count
+
+def main() -> Result[(), AllocError | IoError | ParseError | PoolError | PoolMapError]:
+    options = args()?
+    workers = i64.parse(&options[1])?
+    rows = i64.parse(&options[2])?
+    tasks = i64.parse(&options[3])?
+    with ThreadPoolExecutor(Positive.try_from(workers).unwrap(), 1)? as pool:
+        process = def [rows](n: i64) -> i64:
+            page(rows)
+        totals = pool.map(process, range(tasks))?
+        mut check = 0
+        for result in totals:
+            check = check.wrapping_add(result)
+        print(check)?
+    Ok(())
