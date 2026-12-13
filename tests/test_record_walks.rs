@@ -243,3 +243,58 @@ def main() -> Result[(), IoError | AllocError]:
         assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
     }
 }
+
+#[test]
+fn optional_enum_checks_the_inner_tag_before_moving_a_payload() {
+    let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
+    native(source, "250000000000");
+    let text = assembly(source);
+    for name in ["make ", "value ", "main "] {
+        let asm = section(&text, name);
+        assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
+    }
+}
+
+#[test]
+fn optional_enum_moves_repair_nested_addresses_and_preserve_scalars() {
+    let source = r#"class Point:
+    x: i64
+    y: i64
+
+class Named:
+    point: Point
+    label: str
+
+enum Item:
+    Empty
+    Number(i64)
+    Pair(i64, i64)
+    Object(Named)
+
+def relay(item: Option[Item]) -> Option[Item]:
+    item
+
+def show(item: Option[Item]) -> ():
+    match relay(item):
+        case Some(Item.Object(obj)):
+            print(obj.label, obj.point.x, obj.point.y).unwrap()
+        case Some(Item.Pair(a, b)):
+            print(a, b).unwrap()
+        case Some(Item.Number(n)):
+            print(n).unwrap()
+        case Some(Item.Empty):
+            print("empty").unwrap()
+        case Nothing:
+            print("nothing").unwrap()
+
+def main() -> ():
+    show(Nothing)
+    show(Some(Item.Empty))
+    show(Some(Item.Number(-1)))
+    show(Some(Item.Number(0)))
+    show(Some(Item.Pair(4, 5)))
+    show(Some(Item.Object(Named(Point(6, 7), str.from(8).unwrap()))))
+"#;
+    native(source, "nothing\nempty\n-1\n0\n4 5\n8 6 7");
+    assert!(!section(&assembly(source), "relay ").contains(COPY_PAYLOAD));
+}

@@ -2083,3 +2083,19 @@ In the [paired HTTPS runs](../design/stdlib/actor-http-tls-comparison.md#local-r
 the mean one-worker interval between small GETs fell from 2.80 to 2.51 µs.
 The larger batch may delay a newly ready socket. The throughput gap to
 Axum remains on all three routes.
+
+## Actor HTTPS instructions (issue #1092)
+
+Moving optional enum values with different payload layouts repeatedly
+called a generic runtime walker. The compiler now selects eligible
+payloads from the packed tags and repairs nested addresses directly.
+HTTP avoids building byte tables for short spans, reuses common method
+and field names, and skips impossible name matches. The actor transport
+avoids redundant TLS reads and clock samples.
+
+On x86-64 GNU/Linux, [warmed small GETs](../design/stdlib/actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
+fell from 35,885 to 29,689 user instructions. Eight paired rounds per
+worker count put [throughput](../design/stdlib/actor-http-tls-comparison.md#instruction-counts-under-load)
+at 79–85% of Axum across six comparisons. Scalar, empty and nested payload
+cases and HTTP byte classification on both sides of the short-scan cutoff
+have regression tests. Mixed-load tail latency remains unmeasured.

@@ -155,15 +155,36 @@ def hex_value(code: i64) -> i64:
             return code - 87
         -1
 
+# Index printable ASCII from space. A space marks a separator. Short
+# tokens and targets need only a few comparisons, so avoid constructing
+# a 256-entry membership table on each scan. Keep bulk scans for long runs.
+const token_bytes: bytes = b" ! #$%&'  *+ -. 0123456789       ABCDEFGHIJKLMNOPQRSTUVWXYZ   ^_`abcdefghijklmnopqrstuvwxyz | ~ "
+
 # The end of the run of `start..stop` that `kind` accepts: 0 RFC 9110
 # tchar, 1 field content, 2 visible ASCII. Field content is visible ASCII,
 # space, tab, and bytes above 127, which must then form UTF-8 because values
-# are `str`; it is scanned for the bytes it rejects. Each kind is one bulk
-# scan over a literal set, so nothing is allocated. Callers pass ranges
-# within `data`.
+# are `str`; it is scanned for the bytes it rejects. Long runs use bulk
+# scans. Callers pass ranges within `data`.
 def run(data: &[u8], start: i64, stop: i64, kind: i64) -> i64:
     # Private callers pass 0 <= start <= stop <= len(data); found is within that span.
     unchecked:
+        if stop - start <= 32:
+            if kind == 0:
+                for index in range(start, stop):
+                    code = i64(data[index])
+                    if code < 33 or code > 126 or token_bytes[code - 32] == 32u8:
+                        return index
+            elif kind == 1:
+                for index in range(start, stop):
+                    byte = data[index]
+                    if (byte < 32u8 and byte != 9u8) or byte == 127u8:
+                        return index
+            else:
+                for index in range(start, stop):
+                    byte = data[index]
+                    if byte < 33u8 or byte > 126u8:
+                        return index
+            return stop
         span = &data[start:stop]
         found = match kind:
             case 0:
@@ -220,7 +241,7 @@ def lists_token(value: &strview, token: &strview) -> bool:
 
 def connection_lists(headers: &list[Header], token: &strview) -> bool:
     for index in range(len(headers)):
-        if same_name(headers[index].name, "connection") and lists_token(headers[index].value, token):
+        if headers[index].name.byte_len() == 10 and same_name(headers[index].name, "connection") and lists_token(headers[index].value, token):
             return True
     False
 
@@ -268,11 +289,22 @@ pub def parse_field(line: &[u8]) -> Result[Header, HttpError]:
     # The colon and whitespace cursors stay within the validated line length.
     unchecked:
         size = len(line)
-        # A leading blank is an obsolete line fold, which RFC 9112 lets a
-        # recipient reject.
-        colon = run(line, 0, size, 0)
-        if colon == 0 or colon == size or line[colon] != 58u8:
-            return Err(HttpError.InvalidHeader)
+        # Exact spellings need neither token validation nor conversion
+        # to owned text. All other spellings preserve their original case.
+        mut name = if size >= 5 and line[0] == 72u8 and __bytes_matches(line, 0, b"Host:"):
+            "Host"
+        elif size >= 13 and line[0] == 67u8 and __bytes_matches(line, 0, b"Content-Type:"):
+            "Content-Type"
+        elif size >= 15 and line[0] == 67u8 and __bytes_matches(line, 0, b"Content-Length:"):
+            "Content-Length"
+        else:
+            ""
+        mut colon = name.byte_len()
+        if colon == 0:
+            # Reject obsolete line folding (a leading blank, RFC 9112).
+            colon = run(line, 0, size, 0)
+            if colon == 0 or colon == size or line[colon] != 58u8:
+                return Err(HttpError.InvalidHeader)
         mut start = colon + 1
         while start < size and blank(line[start]):
             start += 1
@@ -281,7 +313,8 @@ pub def parse_field(line: &[u8]) -> Result[Header, HttpError]:
             stop -= 1
         if run(line, start, stop, 1) != stop:
             return Err(HttpError.InvalidHeader)
-        name = text_of(line, 0, colon, HttpError.InvalidHeader)?
+        if name.byte_len() == 0:
+            name = text_of(line, 0, colon, HttpError.InvalidHeader)?
         value = text_of(line, start, stop, HttpError.InvalidHeader)?
         Ok(Header(name, value))
 
@@ -320,14 +353,27 @@ pub def parse_request_line(line: &[u8]) -> Result[RequestHead, HttpError]:
     # Each separator is found strictly below size before advancing past it.
     unchecked:
         size = len(line)
-        method_end = run(line, 0, size, 0)
-        if method_end == 0 or method_end == size or line[method_end] != space:
-            return Err(HttpError.InvalidRequestLine)
+        # Match the separator too so extensions like GETX stay distinct.
+        mut method = if __bytes_matches(line, 0, b"GET "):
+            "GET"
+        elif __bytes_matches(line, 0, b"POST "):
+            "POST"
+        else:
+            ""
+        mut method_end = method.byte_len()
+        if method_end == 0:
+            method_end = run(line, 0, size, 0)
+            if method_end == 0 or method_end == size or line[method_end] != space:
+                return Err(HttpError.InvalidRequestLine)
         target_end = run(line, method_end + 1, size, 2)
         if target_end == method_end + 1 or target_end == size or line[target_end] != space:
             return Err(HttpError.InvalidRequestLine)
-        minor = version(line, target_end + 1, size, HttpError.InvalidRequestLine)?
-        method = text_of(line, 0, method_end, HttpError.InvalidRequestLine)?
+        minor = if size - target_end == 9 and __bytes_matches(line, target_end, b" HTTP/1.1"):
+            1
+        else:
+            version(line, target_end + 1, size, HttpError.InvalidRequestLine)?
+        if method.byte_len() == 0:
+            method = text_of(line, 0, method_end, HttpError.InvalidRequestLine)?
         target = text_of(line, method_end + 1, target_end, HttpError.InvalidRequestLine)?
         Ok(RequestHead(method, target, minor, listed(list[Header].new())?))
 
@@ -424,10 +470,11 @@ def declared(headers: &list[Header], minor: i64) -> Result[Option[Framing], Http
         mut encodings = 0
         mut chunked = False
         for index in range(len(headers)):
-            if same_name(headers[index].name, "content-length"):
+            size = headers[index].name.byte_len()
+            if size == 14 and same_name(headers[index].name, "content-length"):
                 lengths += 1
                 length = content_length(headers[index].value)?
-            elif same_name(headers[index].name, "transfer-encoding"):
+            elif size == 17 and same_name(headers[index].name, "transfer-encoding"):
                 encodings += 1
                 chunked = same_name(headers[index].value, "chunked")
         if lengths > 1 or encodings > 1:
@@ -508,6 +555,12 @@ def valid_authority(value: &strview) -> bool:
         raw = value.as_bytes()
         for index in range(len(raw)):
             mut code = i64(raw[index])
+            if state == 0 and escape == 0 and (
+                (code >= 97 and code <= 122) or (code >= 65 and code <= 90)
+                or (code >= 48 and code <= 57) or code == 46 or code == 45
+            ):
+                first = False
+                continue
             if code >= 65 and code <= 90:
                 code += 32
             if escape > 0:

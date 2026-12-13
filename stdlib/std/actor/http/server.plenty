@@ -12,7 +12,7 @@ from std.net import NetError, TcpListener, TcpStream
 from std.ready import Interest, Readiness, WaitError
 from std.sync import CancellationToken
 from std.tls import ServerConfig, Session, TlsError, server_session
-from std.time import deadline_after, instant_at, milliseconds, monotonic_now, nanoseconds
+from std.time import deadline_after, milliseconds, monotonic_now, nanoseconds
 import std.bytes
 import std.http
 import std.io
@@ -627,7 +627,7 @@ class Acceptor[F]:
         Ok(())
 
 def phase_clock() -> u64:
-    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+    __time_monotonic()
 
 class ActiveConnection[H]:
     handler: H
@@ -1102,7 +1102,7 @@ def wants_continue(head: &RequestHead) -> bool:
     if head.minor == 0:
         return False
     for field in &head.headers:
-        if std.http.same_name(&field.name, "expect") and std.http.same_name(&field.value, "100-continue"):
+        if field.name.byte_len() == 6 and std.http.same_name(&field.name, "expect") and std.http.same_name(&field.value, "100-continue"):
             return True
     False
 
