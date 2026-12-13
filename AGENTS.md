@@ -1,55 +1,228 @@
-# Local worktrees, issue claims, and pull requests
+# Plenty — agent guide
 
-- Issues and PRs are entirely local records in the shared `issues.db`. Do not create GitHub PRs/issues, add GitHub URLs, or fetch/push as part of this workflow.
-- Before starting an issue, read its comments and linked PRs, then **claim it through an issue comment** using `scripts/issue_claim.py` as documented in `CLAUDE.md`. The helper checks and inserts under one SQLite write transaction. If another agent has an active claim, do not start work on that issue; choose another unclaimed issue or report the blocker. Checking first and posting an ordinary comment separately is not an atomic claim.
-- Use a unique author label per agent/task. Continue an existing claim only when it belongs to your assigned task; do not impersonate its owner. Claims remain active during implementation, review, and revisions. Never assume a claim has expired. Only its owner releases it, or the user explicitly authorizes a handoff; record releases as comments, preserving history.
-- Use a dedicated local branch and worktree for each independent task/worker, based on the local target branch (normally `main`). Reuse the assigned worktree, claim, and PR when continuing a task. Do not implement changes in the main worktree or on the target branch.
-- Inspect local changes and existing worktrees before starting. Preserve other workers' and the user's changes; never reset, stash, or commit them as part of your task.
-- Agree on responsibility for files/components before concurrent work. Keep independent tasks in separate PRs; identify dependencies between PRs instead of silently copying unmerged work. Worktree isolation does not prevent conflicting designs or overlapping edits.
-- A request to make repository changes includes committing only the task's changes locally and creating/updating a `pull_requests` record via `../issues-browser/cli.js`. See `CLAUDE.md` for exact commands, including target branch, worktree, and description. No remote publication is involved.
-- Link each relevant issue using a PR title such as `Fixes #15: ...`, or an issue comment with its `pull_request_number` foreign key (CLI `comment --issue 15 --pr N`). All these numbers refer to the local database. Plain prose mentioning a PR number alone does not create a structured link.
-- The user reviews local PRs and authorizes merging. Do not merge or rewrite a branch under review unless explicitly instructed. Leave the branch and worktree available for review and follow-up until then. PR status changes are metadata only; setting `merged` does not merge Git branches or close issues.
-- After completing work on an issue, an instruction to **"merge the PR"** authorizes the full completion workflow: merge the branch into its local target, mark the local PR as merged, update the linked issue (close it with the actual fixing commit and resolution when resolved), release the task's claim, reconcile the docs and `book/src/backlog.md` if the merge changed them (for example, resolving conflicts between PRs), and remove the task worktree after confirming its changes are preserved. Preserve unrelated changes and other workers' worktrees. No separate cleanup instruction is needed.
-- Include relevant implementation, tests, reference/tutorial changes, and minimal backlog edits in the same PR. Edit `book/src/backlog.md` and the completed-work records on the PR branch, before merge: mark delivered scope and narrow remaining scope there rather than deferring it to a follow-up change. State the problem, resulting behavior, validation actually performed, and remaining limitations. Hand off the local PR number, branch, target, and worktree path.
-- **Shared issues register exception:** every worktree must read and update `issues.db` in the main (primary) worktree, using its absolute path. Never use a task worktree's tracked copy or replace it with a symlink. Use SQLite transactions and a busy timeout; see `CLAUDE.md` for path discovery and commands. Shared issue metadata is updated directly, but an issue fixed by a PR stays open until that PR is merged. Do not stage stale worktree copies of `issues.db` in feature PRs.
-- Agent shells run with `pipefail`. A pipe into `grep -q` or `grep -m1` can exit 141 when the reader stops early. Use pipe-free conditions such as `git merge-base --is-ancestor BRANCH main`; see "Shell conditions and pipelines" in `CLAUDE.md`.
+Statically typed language with Python-shaped syntax, single ownership with checked borrows, and native Cranelift compilation. Goals: low memory use, no hidden allocation, fast compilation, small understandable language. No interpreter, REPL, or JIT.
 
-# Project conventions
+`CLAUDE.md` is a symlink to this file. The book in `book/src/` is authoritative.
 
-- Throughout the docs, never refer to another chapter or section by position (for example, "the next chapter", "the previous section", or "two chapters later"). Use a descriptive name or topic with a direct link instead, so cross-references remain correct when pages are inserted or reordered. Cross-references are encouraged.
+## Where things are
 
-- Prefer implementing standard-library functionality directly in Plenty when it is reasonably small and straightforward to express in the language. Wrapping a Rust or C library needs a concrete justification, such as substantial complexity (SQLite or Polars) or security-sensitive details requiring specialist expertise (cryptography and timing-attack resistance). Do not recreate complex storage engines or security primitives merely to avoid a dependency. Explain the reason for a wrapper when choosing one; existing allocation-failure and other API contracts still apply.
+| Path | Contents |
+|---|---|
+| `book/src/design/` | Reference: implemented behavior, limits, architecture |
+| `book/src/design/toolchain/02-architecture/support.md` | What works today |
+| [Standard library](book/src/design/stdlib/index.md) | Module catalogue and API references (`stdlib/std/` for exact declarations) |
+| `book/src/design/stdlib/conventions.md` | Public `std` API rules and known deviations |
+| `book/src/tutorial/` | Runnable lessons (`tests/test_tutorial.rs`) |
+| `book/src/design/examples/cheatsheet.md` | Executable syntax cheat sheet (read before writing Plenty) |
+| `book/src/backlog.md` | Sole list of future work and priorities (root `BACKLOG.md` links here) |
+| `book/src/completed-work.md` | Delivered milestones and topic subpages |
+| `book/src/proposals/` | Design rationale and alternatives (may contain old syntax) |
+| `src/` | Compiler frontend (`parse`, `check`) and Cranelift codegen |
+| `plenty-runtime/` | Rust runtime crate (embedded in compiler, linked into programs) |
+| `stdlib/std/` | Standard library modules in Plenty (embedded in compiler) |
+| `tests/` | Integration tests, one area per file (registered in `tests/integration.rs`) |
+| `examples/` | Sample programs and compile-time benchmark |
 
-- Credit sources on a `std` module's reference page in a final `## Acknowledgements` section: one bullet per wrapped library, ported code or data, published algorithm, or project the API is modelled on, with a link, its role, and its license when its code or data ships. Credit only what the code, module header, issues, PRs, proposals, or commit messages record. Omit the section when there is nothing to credit. Code or data that ships also needs an entry in `scripts/release/third_party_notices.py` (see `book/src/development/releasing.md`) and a credit in the module header.
+`book/src/SUMMARY.md` lists every book page in reading order.
 
-- Use the [plenty-search skill](.agents/skills/plenty-search/SKILL.md) for related concepts across docs, source documentation and local issue/PR descriptions. It covers freshness checks, synchronization, source verification and missing setup. Use `rg` for exact symbols and implementation code.
+## Local worktrees, claims, and pull requests
 
-- Cranelift and regalloc2 are built from the project's forks (branch `fork` of `plentylang/wasmtime` and `plentylang/regalloc2`, both Apache-2.0 WITH LLVM-exception), pinned by revision in `Cargo.lock`. A code generation defect whose cause is in either may be fixed there, following [Cranelift and regalloc2 forks](book/src/development/workflow.md#cranelift-and-regalloc2-forks): commit to `fork` with the upstream project's own tests, measure with Plenty, and update Plenty's lockfile in a Plenty PR. Pushing a fork needs the user's authorization. Keep each fork change small and suitable for an upstream report.
+Issues and PRs live only in the local shared `issues.db`. Never create GitHub issues/PRs, add GitHub URLs, or fetch/push as part of this workflow.
 
-- Use the [consistency-check skill](.agents/skills/consistency-check/SKILL.md) to check one question, such as stale syntax or a renamed API, across every repository area with small read-only agents, and the [upstream-check skill](.agents/skills/upstream-check/SKILL.md) to review pinned dependencies, data and tools for releases and advisories. Both report only; neither edits files or pins.
+### Worktrees and isolation
 
-- For work that makes generated programs faster (bounds, overflow and other checks, register use, loop shape, inlining), follow `book/src/development/emitted-code.md` with the [emitted-code skill](.agents/skills/emitted-code/SKILL.md): isolate small kernels, compare their machine code with C's, and attribute every extra instruction before changing the compiler. Judge optimized builds by elapsed time on representative workloads. Use cycles and instruction counts to explain the timing.
+- Inspect `git status` and `git worktree list` first. Never reset, stash, or commit another worker's or the user's changes.
+- Use a dedicated local branch and worktree from the target branch (normally `main`); never implement in the primary worktree or on the target branch. Reuse your assigned worktree, claim, and PR when continuing a task. Unnumbered tasks still use a worktree and PR without inventing an issue.
+- Agree on file/component ownership before concurrent work. Keep independent tasks in separate PRs and state dependencies rather than copying unmerged work.
+- Pass explicit worktree paths to commands; cwd and env vars may not persist between calls.
 
-- Docs are an mdBook in `book/src/`. `SUMMARY.md` lists every page in reading order.
-- Before writing Plenty code, read the executable syntax cheat sheet, `book/src/design/examples/cheatsheet.md`. Keep it current when syntax changes.
-- Find standard library APIs in the [module catalogue](book/src/design/stdlib/index.md) and its linked reference pages. For exact source declarations, search the module’s `.plenty` or `.plentyi` file under `stdlib/std/`.
-- New or changed public `std` APIs follow `book/src/design/stdlib/conventions.md`. Use the [std-conventions skill](.agents/skills/std-conventions/SKILL.md) to check proposed signatures when designing or reviewing a std API.
-- For full-suite checks, use `just test` to save compilation/execution timings under `target/check-timings/suite-*/`; `just ci` saves step timings and logs under `target/local-ci/run-*/`. Each run retains `timings.md` and `timings.json`. For CI timestamps, use `python3 -B scripts/check_timings.py ci --repo OWNER/REPO --run RUN_ID`; the Cargo workflow also publishes a **Check timing report** summary and `check-timings` artifact. Compare saved reports with `python3 -B scripts/check_timings.py report NEW.json --baseline OLD.json`. See [local report guidance](book/src/development/workflow.md#check-timing-reports) and [CI timing limits](book/src/development/ci-workflow.md#timings). Direct Cargo commands do not save these reports.
-- Shared development commands and probe guidance are in `CLAUDE.md` and `book/src/development/workflow.md`, for both Codex and Claude. Before handing off a PR that changes book content, navigation, assets, configuration, or docs build/check scripts, run the full docs CI checks: `python3 -B scripts/check_links.py book/src`, `python3 -B -m unittest discover -s scripts -p 'test_*.py'`, and `python3 -B scripts/build_docs_site.py`. Use the pinned mdBook version in `book/releases.json`. A plain `mdbook build` or source-link check does not validate the published site. Report the complete-site result in the PR; if blocked, explicitly identify the missing check and cause instead of calling docs validation complete. Executable example tests are additionally required when applicable.
-- Track future work and priorities only in `book/src/backlog.md`. Root `BACKLOG.md` is a link to that page. Record delivered milestones in `book/src/completed-work.md` and its topic pages; mixed items keep only outstanding scope in the backlog, with stable B IDs and links to their delivery records. Issue ownership, comments, and PR review status belong in the shared `issues.db`. Reference pages describe implemented behavior and limits; proposals record rationale and alternatives, not competing work queues.
-- Always aim to keep the reference (`book/src/design/`) up to date with the latest design decisions and architectural changes.
-- ...and likewise, always aim to keep the implementation up to date with the latest design decisions in the reference.
-- Keep the tutorial (`book/src/tutorial/`) up to date with learner-visible language changes. Teach implemented behavior with runnable examples; `tests/test_tutorial.rs` checks the guide's examples and expected diagnostics directly.
-- Keep pages small. Add a new page to `SUMMARY.md`; `tests/test_tutorial.rs` fails if a page is missing from it.
-- A `plenty-file` companion module must be on the same page as the example that uses it.
-- Record defects and gaps in implemented behavior (crashes, misleading diagnostics, missing operations, performance concerns) in the SQLite issues register `issues.db`, not in the backlog. Search it (`issues_fts`, FTS5) before adding, and include a reproduction and a suggested fix in the markdown `details`. Set `severity` to `low`, `normal`, or `high`, and work through open issues highest severity first. When an issue is scheduled, cite `issue #N` in the backlog entry; to close one, set `status` to `closed` and fill `resolution` with the fixing commit or the reason it will not be fixed. Never delete issues. See `CLAUDE.md` for schema and commands.
+### Shared `issues.db`
 
-# Writing and maintaining the tutorial
+Every worktree reads and writes the **primary** worktree's `issues.db` (first entry of `git worktree list --porcelain`) via its absolute path (`mode=rw` for writes, `mode=ro` for reads) so a wrong path cannot create a new file. Never use a task worktree's copy, symlink `issues.db`, or stage `issues.db` in a feature PR.
 
-- Review examples with the question: **Would we recommend writing this code this way today?** Passing compilation and output checks proves correctness, not that an example teaches a good idiom.
-- Teach the simplest clear use of implemented Plenty features for the task. Consider error handling, ownership, allocation costs, and standard-library operations. Do not equate fewer lines, newer syntax, or more abstraction with better code.
-- Preserve the learning sequence. An explicit loop or match can be the right way to introduce a concept before teaching a convenience. Explain consequential teaching simplifications and current limitations; do not let them look like general recommendations.
-- When a feature or library operation lands, revisit existing lessons and application examples it could simplify, not just the page introducing it. Remove obsolete workarounds where appropriate and update related reference links in the same PR.
-- Make larger application examples models of recommended practice using concepts already taught. Preserve useful error information, propagate failures unless recovery is intentional, and make error reporting and exit status consistent with the application's outcome.
-- Lead with recommended patterns. Keep legacy behavior, alternatives, and exhaustive contracts in clearly identified notes or linked reference pages. Teach proposed features only after they are implemented.
-- Keep examples focused and pages small. Explain why a non-obvious choice matters rather than narrating each statement. Validate changed examples and links using the [tutorial maintenance guidance in CLAUDE.md](CLAUDE.md#tutorial-maintenance).
+```sh
+export PLENTY_MAIN_WORKTREE="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+export PLENTY_ISSUES_DB="$PLENTY_MAIN_WORKTREE/issues.db"
+export PLENTY_REVIEW_CLI="$(dirname "$PLENTY_MAIN_WORKTREE")/issues-browser/cli.js"
+test -n "$PLENTY_MAIN_WORKTREE" && test -f "$PLENTY_ISSUES_DB"
+```
+
+Use short transactions, a 5s busy timeout, and `PRAGMA foreign_keys = ON`; never hold a transaction while researching, building, or waiting. Persisting tracked `issues.db` is a separate coordinated change using a consistent SQLite snapshot and transactional reconciliation so other workers' rows are preserved — never ordinary-copy an active WAL database or reset/overwrite the live file.
+
+### Claim an issue before starting
+
+Read all comments and open PRs first (informal ownership comments and open PRs also require coordination), then claim atomically via `scripts/issue_claim.py` (`BEGIN IMMEDIATE`, 5s timeout). Never check and post an ordinary comment separately.
+
+- Use a unique `--author` per agent/task (e.g. `codex-issue-15-<session>`). Never impersonate an owner or assume a claim expired.
+- **Proceed only if `claim` succeeds.** A competing claim, closed/missing issue, or error exits nonzero. Continuing your own assigned task reuses its existing claim (re-running `claim` fails by design even for the same author).
+- Keep the returned claim comment number (`#N`). Claims (`[claim]`) stay active through review and revisions; only the owner releases (`[release #N]`), and other comments (including PR links) do not release claims. For a user-authorized takeover, release under the original owner citing the authorization, then claim under the new owner. Never delete or edit old claims.
+
+```sh
+sqlite3 -readonly "$PLENTY_ISSUES_DB" \
+  "SELECT number, author, body, pull_request_number FROM comments WHERE issue_number = 15 ORDER BY number"
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" pr-list --status open
+python3 scripts/issue_claim.py status --db "$PLENTY_ISSUES_DB" --issue 15
+python3 scripts/issue_claim.py claim --db "$PLENTY_ISSUES_DB" --issue 15 \
+  --author codex-issue-15-SESSION --note 'Implementing issue #15 in branch codex/issue-15, worktree /tmp/plenty-issue-15.'
+python3 scripts/issue_claim.py release --db "$PLENTY_ISSUES_DB" --issue 15 \
+  --author codex-issue-15-SESSION --claim 42 --note 'Merged into main as COMMIT; issue resolved.'
+```
+
+Helper tests: `python3 -B -m unittest discover -s scripts -p 'test_issue_claim.py'`.
+
+### Create and update a local PR
+
+A change request authorizes committing scoped changes locally and creating/updating a local PR via `../issues-browser/cli.js` (Node.js 24+, resolved from the primary worktree). If missing, report it; never fall back to GitHub. Run `migrate` on older DBs.
+
+```sh
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" migrate
+git worktree add -b codex/issue-15 /tmp/plenty-issue-15 main
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" pr-create \
+  --repo "$PLENTY_MAIN_WORKTREE" --worktree /tmp/plenty-issue-15 --target main \
+  --title 'Fixes #15: explain resulting behavior' --details-file /tmp/issue-15-pr.md
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" comment \
+  --issue 15 --pr 3 --author codex-issue-15-SESSION --body-file /tmp/issue-15-comment.md
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" pr-show --number 3
+node "$PLENTY_REVIEW_CLI" --db "$PLENTY_ISSUES_DB" pr-update \
+  --number 3 --revision 1 --details-file /tmp/issue-15-pr.md
+```
+
+- Link local issues via title (`Fixes #N`, `Closes #N`, `Resolves issue #N`) or `comment --issue N --pr P`. Plain prose does not link.
+- In `--details-file`, state the problem, resulting behavior, backlog items, actual validation (including blockers or skipped checks), and remaining limitations.
+- Reuse the same PR for revisions: read `revision` first and pass `--revision R` (reconcile if stale). Statuses: `open`, `merged`, `closed` (no draft).
+- Hand off the local PR number, source/target branches, and worktree path.
+
+### Review and merge policy
+
+The user reviews PRs and authorizes merging. Never merge or rewrite a branch under review unless instructed; keep claim, branch, and worktree intact until then.
+
+**"merge the PR"** authorizes the full completion workflow without further prompts:
+
+1. Merge the branch into its local target.
+2. Mark the PR `merged` (`pr-update --number N --revision R --status merged` — metadata only; does not run Git or close issues).
+3. Close resolved linked issues (`status = 'closed'` and `resolution` with the actual fixing commit in one `UPDATE`). Keep issues open until actually merged; closing an unmerged PR does not resolve an issue (the owner must release the claim if abandoning).
+4. Release the task's claim (`issue_claim.py release`).
+5. Reconcile docs and `book/src/backlog.md` if the merge changed them.
+6. Remove the task worktree only after confirming its changes are preserved; preserve unrelated changes and other workers' worktrees.
+
+## Issues register
+
+`issues.db` records defects and gaps in implemented behavior (crashes, misleading diagnostics, missing operations, performance concerns). Planned work belongs in `book/src/backlog.md` (cite `issue #N` when scheduled). Never delete issues; work highest `severity` first.
+
+- `issues(number, title, details, status, severity, resolution)`: `status` in `open|closed`; `severity` in `low|normal|high` (default `normal`). `details` uses `## Problem`, `## Reproduction` (when applicable), and `## Suggested fix`. Closing requires non-empty `resolution` (fixing commit or why not fixed). `issues_fts` is trigger-maintained FTS5 over title, details, and resolution — never write to it directly.
+- `comments(number, issue_number, pull_request_number, author, body, created_at)` (append-only).
+- `pull_requests(number, title, details, repository_path, worktree_path, source_branch, target_branch, status, created_at, updated_at, revision)` (one open PR per repo/source/target; manage via `cli.js`).
+
+| Task | Command |
+|---|---|
+| List open | `sqlite3 -readonly "$PLENTY_ISSUES_DB" "SELECT number, severity, title FROM issues WHERE status = 'open' ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, number"` |
+| Read | `sqlite3 -readonly "$PLENTY_ISSUES_DB" "SELECT details FROM issues WHERE number = 3"` |
+| Search | `sqlite3 -readonly "$PLENTY_ISSUES_DB" "SELECT i.number, i.status, i.title FROM issues_fts JOIN issues i ON i.number = issues_fts.rowid WHERE issues_fts MATCH 'stack overflow' ORDER BY rank"` |
+| Add | In one `BEGIN IMMEDIATE` transaction, repeat the duplicate search, run parameterized `INSERT INTO issues(title, severity, details) VALUES (?, ?, ?)`, and read the assigned ID (never `MAX(number) + 1`). |
+
+Search full text before adding; narrow noisy queries with `issues_fts MATCH 'title : "verifier"'`. For edits, read and update in one short transaction or compare the original value in the `UPDATE` predicate to avoid overwriting concurrent edits. Close in one statement, leaving `details` as the record of the problem:
+
+```sh
+sqlite3 -cmd ".timeout 5000" "$PLENTY_ISSUES_DB" \
+  "UPDATE issues SET status = 'closed', resolution = 'Fixed in <commit>.' WHERE number = 3"
+```
+
+## Build, test, and validation
+
+| Command | Use |
+|---|---|
+| `just test` | Full `--all-features` suite (`runtime-checks` + `allocation-checks`) with timings in `target/check-timings/suite-*/` |
+| `just test --filter test_std_url::` | Focused integration run with saved timings and full-suite artifacts |
+| `just ci` | Local CI checks, saving step logs and timings in `target/local-ci/run-*/` |
+| `cargo test --locked --workspace` | Compiler and runtime tests without allocation-accounting features |
+| `cargo test --locked --workspace --all-features` | Full suite without timing reports |
+| `cargo test --locked --test integration test_tutorial::` | Run executable tutorial and reference examples |
+| `cargo test --locked --test integration test_std_url::` | Run one integration test module |
+| `PLENTY_CACHE=off cargo test ...` | Bypass compiled-function cache (`target/plenty-cache`) |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Lint workspace (CI `lint` also runs `cargo fmt --all -- --check` and `check_links.py`) |
+| `just arm-lint` | Lint AArch64 Linux from x86-64 (after `cfg(target_arch)`, x86-only tests, or `isa::x64` edits) |
+| `cargo run --locked --release --example compile_bench -- 1000 10 --workload aot` | Benchmark one workload (`book/src/development/profiling.md`) |
+| `cargo run --bin plenty -- FILE` | Run a Plenty file (`--bin` disambiguates `plentyc`; `--check` checks only; `--compile FILE -o OUT` builds binary) |
+| `target/release/plenty FILE` | Probe with an existing release build (rebuild after compiler/runtime edits) |
+| `mdbook serve book --open` | Preview docs locally |
+
+- **Rust checks**: Format (`cargo fmt --all -- --check`), lint (`clippy`), and run applicable tests before committing. Preserve original exit status when filtering output; a matching `grep` does not prove tests passed.
+- **Timing reports**: Direct Cargo commands save no reports; use `just test` for full-suite checks. Inspect CI or compare reports with `python3 -B scripts/check_timings.py ci --repo OWNER/REPO --run RUN_ID` and `report NEW.json --baseline OLD.json` ([local reports](book/src/development/workflow.md#check-timing-reports), [CI timings](book/src/development/ci-workflow.md#timings)).
+- **Dependencies**: Preserve `Cargo.lock` and validate with `--locked`; update dependencies deliberately via `cargo update` ([dependency versions](book/src/development/workflow.md#dependency-versions)).
+- **Cranelift and regalloc2 forks**: Built from the `fork` branches of `plentylang/wasmtime` (`../wasmtime`) and `plentylang/regalloc2` (`../regalloc2`, Apache-2.0 WITH LLVM-exception). Read Cranelift's API in `../wasmtime/cranelift` or `~/.cargo/git/checkouts/` (not context7); we depend on individual `cranelift-*` crates. Keep fork commits small and upstreamable, run fork tests plus Plenty measurements, and get user authorization before pushing ([fork workflow](book/src/development/workflow.md#cranelift-and-regalloc2-forks)).
+
+### Shell conditions and pipelines
+
+Agent shells run with `set -o pipefail`. Early-exiting readers (`grep -q`, `grep -m1`) can cause SIGPIPE (exit 141). Prefer pipe-free conditions or `grep -c`. To wait for a merge, test the branch while it exists, or test the merge commit's subject:
+
+```sh
+until git -C "$PLENTY_MAIN_WORKTREE" merge-base --is-ancestor claude/issue-15 main; do sleep 30; done
+until test -n "$(git -C "$PLENTY_MAIN_WORKTREE" log -1 --fixed-strings \
+    --grep='Merge local PR #447' --format=%H main)"; do sleep 30; done
+```
+
+### Quick reproductions
+
+The compiler expects a complete `main` (`tests/support/mod.rs` wraps fragments only for test fixtures); collection literals and `print` return `Result`:
+
+```text
+def main() -> Result[(), AllocError | IoError]:
+    xs = [1, 2, 3]?
+    print(xs)?
+    Ok(())
+```
+
+Use `def main() -> ():` for infallible bodies. See [quick reproductions](book/src/development/workflow.md#quick-reproductions).
+
+## Skills and subagents
+
+| Skill | Use |
+|---|---|
+| [plenty-search](.agents/skills/plenty-search/SKILL.md) | Conceptual search across docs, source docs, and local issues/PRs (`rg` for exact symbols/code; setup in `book/src/development/semantic-search-corpus.md`) |
+| [std-conventions](.agents/skills/std-conventions/SKILL.md) | Check public `std` signatures against `book/src/design/stdlib/conventions.md` |
+| [emitted-code](.agents/skills/emitted-code/SKILL.md) | Generated-code optimization (`book/src/development/emitted-code.md`): isolate small kernels, compare with C, attribute every extra instruction, judge by elapsed time |
+| [consistency-check](.agents/skills/consistency-check/SKILL.md) | Sweep one precise question (stale syntax, renamed API) across every repo area; reports only |
+| [upstream-check](.agents/skills/upstream-check/SKILL.md) | Review pinned dependencies, data, and tools for releases and advisories; reports only |
+
+Delegate these tasks to a subagent on the named model (requester verifies results, including docs CI):
+
+| Work | Model | Brief and result |
+|---|---|---|
+| Cranelift or regalloc2 fork changes (`../wasmtime`, `../regalloc2`) | Fable | Follow the [fork procedure](book/src/development/workflow.md#cranelift-and-regalloc2-forks) |
+| Documentation lookups (book, Cranelift/crate docs, upstream sources) | Sonnet | Return a concluded summary with sources, not raw dumps |
+| Rewriting documentation sections | Haiku | Send exact required changes (files, sections, content) |
+
+## Documentation and writing conventions
+
+- **Update together**: A learner-visible change updates implementation, tests, `book/src/design/`, `book/src/tutorial/`, `cheatsheet.md` (on syntax changes), and `backlog.md` / `completed-work.md` on the PR branch before merge. Keep reference and implementation aligned; mixed backlog entries keep only outstanding scope with stable B IDs and links to delivery records.
+- **Write concisely and consolidate in place**: Cut unnecessary words. Rewrite the affected section rather than appending PR notes onto existing paragraphs. Avoid PR-diff phrasing (`still`, `unchanged`, `the existing API`) and inline `issue #N` / `BNN` tags in user-facing specs or tutorials.
+- **Structure for scanning**: Keep paragraphs short; use tables or bullets for multi-rule sets, method families, and eligibility conditions. State defaults once and document only exceptions; never duplicate rules across `AGENTS.md` and `workflow.md` or across `std` pages.
+- **Keep internals out of user docs**: Put compiler heuristics, `unchecked:` justifications, benchmark diaries, and private regression lists in `book/src/design/toolchain/02-architecture/`, `book/src/development/`, or source comments — not language or `std` user pages.
+- **Descriptive links**: Never link by position ("the next chapter", "the previous section"); use descriptive links that survive page reordering.
+- **Pages and fences**: Keep pages small and list every page in `book/src/SUMMARY.md`. Tutorial and `design/` `plenty` fences run as tests; tag excerpts `plenty fragment`, link-only executables `plenty build`, and unexecuted proposal syntax `text`. Keep `plenty-file` companions on the same page as their example.
+- **Docs CI checks**: Required before handing off changes to book content, navigation, assets, config, or docs scripts (requires the mdBook version pinned in `book/releases.json`; plain `mdbook build` is insufficient):
+
+```sh
+python3 -B scripts/check_links.py book/src
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+python3 -B scripts/build_docs_site.py
+```
+
+Report the complete-site result in the PR (or the exact missing check and blocker). Prose-only edits need no compiler rebuild; changed runnable examples also require `cargo test --locked --test integration test_tutorial::`.
+
+### Tutorial maintenance
+
+- Ask **Would we recommend writing this code this way today?** Passing tests proves correctness, not good idiom.
+- Teach the simplest clear idiom using implemented features (check error propagation, ownership, allocation costs, `std` operations); never teach proposal-only syntax.
+- Respect `SUMMARY.md` order: keep introductory loops or matches where needed, combine conveniences in later examples, and link forward instead of introducing unexplained concepts.
+- Distinguish teaching simplifications from implementation limits (e.g. explain intentional error recovery vs. propagating errors and exit status).
+- When a feature or `std` operation lands, revisit older lessons it simplifies; remove obsolete workarounds, lead with recommended patterns, move legacy details to notes or reference links, and explain *why* rather than narrating statements.
+- In tutorial PRs, report improved patterns, intentional simplifications, validation run, and actual sweep coverage.
+
+## Code and standard-library conventions
+
+- **Plenty vs. native wrappers**: Prefer implementing small, straightforward `std` functionality directly in Plenty. Wrap Rust or C when there is concrete justification (substantial complexity such as SQLite/Polars, or security-sensitive primitives such as cryptography and timing-attack resistance); never reimplement complex storage engines or security primitives just to avoid a dependency. Explain the choice and preserve allocation-failure and API contracts.
+- **Acknowledgements**: On a `std` reference page, add a final `## Acknowledgements` section listing each wrapped library, ported code/data, published algorithm, or modelled API (link, role, and license if code/data ships). Credit only recorded facts; omit when empty. Shipping code/data also needs an entry in `scripts/release/third_party_notices.py` (`book/src/development/releasing.md`) and a module header credit.
+- **Comments**: Explain *why* (invariants, non-obvious constraints, reference links) — never restate the code.
+- **Phase-guard tests**: Tests asserting a feature is rejected until later work lands must name the backlog ID in a comment so they are deleted when it lands.
+- **Retrospective hygiene**: When later work overturns an entry in `SUGGESTED_SYSTEM_IMPROVEMENTS.md`, add `> **Superseded YYYY-MM-DD:** ...` under the original.

@@ -46,7 +46,7 @@ Read the original before drawing conclusions:
   compare with the primary checkout when differences matter; the indexed text
   may describe a different revision from the file you are editing.
 - `repo:issue:N` / `repo:pr:N`: read the local record through the shared issues
-  CLI documented in [CLAUDE.md](../../../CLAUDE.md), including current status
+  CLI documented in [AGENTS.md](../../../AGENTS.md), including current status
   and relevant discussion. These are local numbers, not GitHub links.
 
 Prefer current reference/implementation evidence over an old proposal or issue

@@ -21,6 +21,7 @@ class RepositoryIndex(unittest.TestCase):
         self.root = Path(self.temp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.write("README.md", "Owned resources are released at scope exit.")
+        (self.root / "LINK.md").symlink_to("README.md")
         self.write("BACKLOG.md", "duplicate backlog alias")
         self.write("vendor/README.md", "third party text")
         self.write("src/lib.rs", '''//! Module documentation.

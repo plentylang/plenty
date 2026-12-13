@@ -1,8 +1,8 @@
 # Development workflow
 
 The [backlog](../backlog.md) is the sole list of future work and priorities.
-Issues, claims, and local PR reviews live in the shared `issues.db`; the repository's
-`AGENTS.md` and `CLAUDE.md` describe the worktree and review workflow.
+Issues, claims, and local PR reviews live in the shared `issues.db`;
+`AGENTS.md` (with `CLAUDE.md` symlinked to it) describes the worktree and review workflow.
 
 Keep implementation, reference contracts, and executable lessons aligned in the
 same change. Reference pages describe implemented rules and current limits;
