@@ -316,6 +316,10 @@ fn matching_an_optional_pair_dispatches_without_a_local_frame() {
     let direct = section(&dump, "value ");
     assert!(!direct.contains("explicit_slot"), "{direct}");
     assert_eq!(direct.matches("brif").count(), 2, "{direct}");
+    // Each Ready field occupies a 16-byte slot, but only its low word
+    // feeds the xor. Loading both slots in full reads two unused words.
+    assert_eq!(direct.matches("load.i64 ").count(), 2, "{direct}");
+    assert!(!direct.contains("load.i128 "), "{direct}");
 
     // Inlining make needs only the parity branch, two packed tag
     // comparisons and the loop backedge. Copying its result retests
@@ -329,6 +333,27 @@ fn matching_an_optional_pair_dispatches_without_a_local_frame() {
     assert!(
         section(&later, "value ").contains("explicit_slot 32,"),
         "{later}"
+    );
+}
+
+#[test]
+fn scalar_fields_share_a_payload_with_a_tagged_value_and_an_owned_string() {
+    native(
+        r#"enum Packet:
+    Data(i8, bool, f32, Option[u64], str)
+    Empty
+
+def show(packet: Packet) -> ():
+    match packet:
+        case Packet.Data(n, flag, ratio, count, label):
+            print(n, flag, ratio, count.unwrap(), label).unwrap()
+        case Packet.Empty:
+            print("empty").unwrap()
+
+def main() -> ():
+    show(Packet.Data(-7i8, True, 1.5f32, Some(18446744073709551615u64), str.from(42).unwrap()))
+"#,
+        "-7 True 1.5 18446744073709551615 42",
     );
 }
 
