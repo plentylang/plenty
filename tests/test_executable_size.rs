@@ -600,8 +600,12 @@ def main() -> Result[(), SignalError]:
 
 def main() -> ():
     _now = std.time.monotonic_now()
+    _wall = std.time.wall_now()
 "#,
-        patterns: &[Pattern::Operations(184..188)],
+        patterns: &[
+            Pattern::Operations(184..188),
+            Pattern::Entry("plenty_monotonic"),
+        ],
     },
     NativeModule {
         module: "std.sync",

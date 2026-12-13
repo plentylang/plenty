@@ -1865,3 +1865,39 @@ def main() -> Result[(), IoError]:
         );
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_byte_search_keeps_the_checkpoint_and_skips_native_guards() {
+    let dump = |name| {
+        let result = Command::new(env!("CARGO_BIN_EXE_plenty"))
+            .env("PLENTY_CACHE", "off")
+            .args([
+                "--dump",
+                "clif-opt",
+                "--dump-filter",
+                name,
+                "experiments/kernels/actor-guards/guard.plenty",
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let scan = dump("scan");
+    assert!(scan.contains("plenty_actor_checkpoint"), "{scan}");
+    assert!(scan.contains("plenty_bytes_find"), "{scan}");
+    assert!(!scan.contains("plenty_op_230"), "{scan}");
+    assert!(!scan.contains("plenty_actor_native_"), "{scan}");
+
+    // Setting up the stage can allocate and must still guard native calls.
+    let main = dump("main");
+    assert!(main.contains("plenty_actor_native_enter"), "{main}");
+    assert!(main.contains("plenty_actor_native_leave"), "{main}");
+}

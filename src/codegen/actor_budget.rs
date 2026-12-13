@@ -72,6 +72,24 @@ pub(super) fn instrument(
                             continue;
                         }
                         if [
+                            // These helpers cannot invoke Plenty, including via
+                            // allocation or destruction. Never infer this from
+                            // a foreign symbol's spelling or signature.
+                            runtime.caller_enter,
+                            runtime.caller_leave,
+                            runtime.monotonic,
+                            runtime.str_eq,
+                            runtime.str_match,
+                            runtime.text_byte_len,
+                            runtime.text_len,
+                            runtime.text_is_ascii,
+                            runtime.text_starts_with,
+                            runtime.text_ends_with,
+                            runtime.text_ascii_equal_folded,
+                            runtime.bytes_find,
+                            runtime.byte_view_mut,
+                            runtime.byte_view_rows,
+                            runtime.byte_view_rows_mut,
                             runtime.retain,
                             runtime.copy_inline_payload,
                             runtime.bytes_len,

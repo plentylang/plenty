@@ -21,6 +21,12 @@ pub(crate) fn monotonic() -> u64 {
     u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// Direct entry for generated clock reads, without a collection argument block.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn plenty_monotonic() -> u64 {
+    monotonic()
+}
+
 /// Floor seconds since the Unix epoch and nanoseconds in `[0, 1e9)`, matching
 /// std.fs timestamps: half a second before the epoch is `(-1, 500_000_000)`.
 fn split(now: SystemTime) -> (i64, u32) {

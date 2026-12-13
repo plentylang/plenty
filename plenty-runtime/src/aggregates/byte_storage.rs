@@ -541,6 +541,22 @@ pub(crate) unsafe extern "C" fn plenty_byte_view(owner: *const u8) -> Words {
     Words(address as u64, len as u64)
 }
 
+/// First occurrence relative to the borrowed range, or -1.
+///
+/// # Safety
+/// The caller lends a live byte view for this call. An empty view may
+/// have a null address.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_bytes_find(
+    address: *const u8,
+    count: u64,
+    byte: u64,
+) -> i64 {
+    // SAFETY: the loan supplies the range and view_bytes handles empty views.
+    let bytes = unsafe { view_bytes(address as usize as u128 | (count as u128) << 64) };
+    byte_scan::find(bytes, byte as u8).map_or(-1, |index| index as i64)
+}
+
 /// The first byte address and count for an exclusive slice of a buffer.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn plenty_byte_view_mut(owner: *mut u8) -> Words {
