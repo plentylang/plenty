@@ -480,6 +480,14 @@ pub(super) fn waiting(heap: i64) -> bool {
     !actor.is_null() && unsafe { (*actor).wait.is_some() }
 }
 
+pub(super) fn retire_wait(heap: i64) {
+    // SAFETY: the home has stopped dispatching this heap. Delivery pins
+    // retain its storage but never access the activation.
+    if let Some(actor) = unsafe { record(heap).as_mut() } {
+        actor.wait = None;
+    }
+}
+
 pub(in crate::actor_heap) fn park_io(
     fd: i32,
     flags: i16,
@@ -530,6 +538,35 @@ mod tests {
             );
             libc::sigismember(old.as_ptr(), signal) == 1
         }
+    }
+
+    #[test]
+    fn deferred_retirement_drops_private_wait_before_selector_close() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        if !in_probe_process() {
+            return;
+        }
+        unsafe extern "C" fn park(frame: *mut u8) -> *mut u8 {
+            park_io(worker::wake_fd().unwrap(), libc::POLLIN, -1, u64::MAX).unwrap();
+            frame
+        }
+
+        let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: epoll_create1 returned a fresh descriptor.
+        let selector = unsafe { OwnedFd::from_raw_fd(fd) };
+        let heap = create(8192);
+        assert!(admit(heap, 16, 64, selector.as_raw_fd(), 0, 0));
+        let key = delivery::publish(heap);
+        assert_eq!(unsafe { step(heap, park) }, YIELDED);
+        assert!(waiting(heap));
+        assert_eq!(delivery::begin(key), 0);
+        assert_eq!(worker::retire(heap), PINNED);
+        assert!(!waiting(heap));
+        drop(selector);
+        delivery::end();
+        assert_eq!(worker::reap(), 0);
     }
 
     #[test]

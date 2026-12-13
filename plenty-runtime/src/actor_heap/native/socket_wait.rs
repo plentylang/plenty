@@ -1,15 +1,33 @@
 //! One private level-triggered registration per suspended call. The nested
 //! epoll keeps explicit Context.watch registrations and concurrent borrowers
-//! of the same fd independent. Closing it removes it from the stage selector.
+//! of the same fd independent.
 use crate::text_io::Error;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 #[cfg(test)]
 mod tests;
 
 pub(super) struct SocketWait {
-    _events: OwnedFd,
+    selector: RawFd,
+    events: OwnedFd,
     _timer: Option<OwnedFd>,
+}
+
+impl Drop for SocketWait {
+    fn drop(&mut self) {
+        // A concurrent spawn can keep the private epoll alive until exec.
+        // Detach it before another wait can reuse this actor's routing key.
+        // SAFETY: the home drops the wait before closing its stage selector.
+        // We still own events, and Linux ignores the event pointer for DEL.
+        unsafe {
+            libc::epoll_ctl(
+                self.selector,
+                libc::EPOLL_CTL_DEL,
+                self.events.as_raw_fd(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
 }
 
 fn owned(fd: i32) -> Result<OwnedFd, Error> {
@@ -84,7 +102,8 @@ impl SocketWait {
         };
         watch(selector, events.as_raw_fd(), read, (1 << 63) | key)?;
         Ok(Self {
-            _events: events,
+            selector,
+            events,
             _timer: timer,
         })
     }
