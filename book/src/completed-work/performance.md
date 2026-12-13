@@ -2058,3 +2058,15 @@ child-spawn request lists in `PinnedRoot.turn`. Across six paired rounds
 the single-worker median changes were −2.6%, −1.1% and −1.7% respectively.
 The original turn path remains in use. All six uninstrumented server
 comparisons remained below 80% of Axum.
+
+## Fresh callback entry (issue #1090)
+
+A fresh actor callback on x86-64 GNU/Linux now inherits the worker's
+signal mask directly. Its scheduler context is saved once before calling
+the handler on a guarded stack. A regression test changes the actor and
+scheduler masks independently across a checkpoint and a new turn.
+
+Across four [paired HTTPS measurements](../design/stdlib/actor-http-tls-comparison.md#fresh-callback-entry)
+the mean small-GET interval between requests without a selector poll
+fell from 2.65 to 2.30 µs. A worker still restores parked callbacks with
+the full context switch. AArch64 keeps its existing entry path.

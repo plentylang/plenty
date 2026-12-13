@@ -5,7 +5,65 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Fresh callback entry
+
+On x86-64 GNU/Linux a fresh actor callback used to capture the worker
+context, construct a new context and swap into it. That swap installed the
+signal mask the worker already had. Now the worker saves its scheduler
+context once with `getcontext` and calls the adapter on the empty guarded
+stack. A yield or completion still switches back through `swapcontext`.
+Parked callbacks still resume through the full context switch. Scheduling
+order, checkpoint budgets and mailbox handling are unchanged.
+
+The [paired trials](../../assets/actor-https-entry.json) used the same
+64 persistent connections and both versions of the actor server under
+the same probe. These are mean microseconds from send return to the
+next receive entry on one worker. Each route and server contributed
+204,796 complete intervals across four rounds. The probe marked calls
+to `epoll_wait` without timing the context functions. Compare within
+this run because the [earlier diagnostic](#inside-the-gap-between-requests)
+included extra timestamps.
+
+| Route | All gaps before | All gaps after | No poll before | No poll after | Axum no poll |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small GET | 3.13 | 2.81 | 2.65 | 2.30 | 0.38 |
+| 16 KiB GET | 3.36 | 3.07 | 2.82 | 2.47 | 0.40 |
+| 1 KiB echo | 3.16 | 2.79 | 2.66 | 2.29 | 0.43 |
+
+The small GET saved about 0.35 µs without a poll, leaving 1.92 µs
+relative to Axum. Scheduler bookkeeping, mail delivery and the work on
+either side of a callback still contribute to the interval. This probe
+does not separate those costs.
+
+Uninstrumented release runs used eight rounds of 57,600 checked requests
+per route, server and worker count. CPU sets and run order alternated.
+Rates are median requests/s. Change is the median of the eight paired
+percentage changes. The Axum share divides the two median rates.
+CPU is median server CPU time per request in µs before and after.
+
+| Workers | Route | Before | After | Change | Axum | Share | CPU |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Small GET | 85,547 | 88,438 | +3.6% | 122,655 | 72.1% | 8.68 → 8.42 |
+| 1 | 16 KiB GET | 59,325 | 60,600 | +2.8% | 83,471 | 72.6% | 13.63 → 13.37 |
+| 1 | Echo | 77,827 | 79,513 | +2.0% | 108,463 | 73.3% | 9.72 → 9.55 |
+| 4 | Small GET | 292,567 | 307,906 | +3.6% | 423,369 | 72.7% | 9.72 → 9.20 |
+| 4 | 16 KiB GET | 219,807 | 222,544 | +3.0% | 281,466 | 79.1% | 14.41 → 13.89 |
+| 4 | Echo | 273,573 | 281,479 | +3.1% | 384,243 | 73.3% | 10.76 → 10.42 |
+
+All 24 single-worker pairs improved. Four-worker results were noisier,
+with 19 of 24 pairs improving and individual changes from −4.7% to +16.4%.
+No median reached the 80% target.
+
+A separate single-worker trace counted 10,240 signal-mask calls for
+5,120 warmed small GETs, down from [15,360](#inside-the-gap-between-requests).
+The worker still saves the scheduler mask and restores it on return.
+Across four separate warmed counter runs the median user cycles per
+small GET fell from 21,292 to 20,662 and user instructions from 37,958
+to 37,871. User counters exclude the kernel work saved by skipping a syscall.
+
 ## Where the single worker spends time
+
+These measurements predate [direct entry on fresh callbacks](#fresh-callback-entry).
 
 The largest difference on all three routes was **between requests**. After
 a small response write returned, Plenty took 3.45 µs to enter the next

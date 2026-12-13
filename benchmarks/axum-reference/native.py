@@ -37,20 +37,26 @@ def socket_phases(log, requests):
     if requests < 2 or size != 4 * requests:
         raise RuntimeError(f"expected four socket events per request, got {size} for {requests}")
     totals = [0] * 4
+    gaps = [{"count": 0, "total_ns": 0} for _ in range(2)]
     previous = None
     for i, (event,) in enumerate(struct.iter_unpack("=Q", log[8 : 8 + 8 * size])):
-        now, kind = divmod(event, 4)
+        now, flags = divmod(event, 8)
+        polled, kind = divmod(flags, 4)
         if kind != i % 4 or (previous is not None and now < previous):
             raise RuntimeError(f"overlapping or unexpected socket calls at event {i}")
         if previous is not None:
             totals[kind - 1] += now - previous
+            if kind == 0:
+                gaps[polled]["count"] += 1
+                gaps[polled]["total_ns"] += now - previous
         previous = now
-    return {
+    phases = {
         "receive": totals[0] / requests,
         "received_to_send": totals[1] / requests,
         "send": totals[2] / requests,
         "sent_to_receive": totals[3] / (requests - 1),
     }
+    return phases, {"without_epoll_wait": gaps[0], "with_epoll_wait": gaps[1]}
 
 
 def native_trial(load, binary, kind, servers, clients, path, count, probe=None):
@@ -133,5 +139,5 @@ def native_trial(load, binary, kind, servers, clients, path, count, probe=None):
             "report": report,
         }
         if probe:
-            result["phases_ns"] = socket_phases(log, requests)
+            result["phases_ns"], result["gaps"] = socket_phases(log, requests)
         return result
