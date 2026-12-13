@@ -427,3 +427,83 @@ def main() -> ():
         "{error}"
     );
 }
+
+#[test]
+fn tuple_result_repairs_owned_fields_across_return_and_reassignment() {
+    let source = r#"class Label:
+    name: str
+    def __del__(self) -> ():
+        print("drop", self.name).unwrap()
+
+class Head:
+    label: Option[Label]
+    id: i64
+
+def decode(n: i64) -> Result[(i64, Option[Head]), i64]:
+    if n < 0:
+        return Err(n)
+    mut head: Option[Head] = Nothing
+    if n > 0:
+        head = Some(Head(Some(Label(("id" + str.from(n).unwrap()).unwrap())), n))
+    Ok((n, head))
+
+def show(result: Result[(i64, Option[Head]), i64]) -> ():
+    match result:
+        case Ok(pair):
+            n, head = pair
+            match head:
+                case Some(h):
+                    print(n, h.id, h.label.unwrap().name).unwrap()
+                case Nothing:
+                    print("empty", n).unwrap()
+        case Err(code):
+            print("error", code).unwrap()
+
+def main() -> ():
+    mut item = decode(1)
+    saved = item
+    item = decode(2)
+    show(saved)
+    show(item)
+    show(decode(0))
+    show(decode(-7))
+"#;
+    native(
+        source,
+        "1 1 id1\ndrop id1\n2 2 id2\ndrop id2\nempty 0\nerror -7",
+    );
+    let asm = section(&assembly(source), "decode ");
+    assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
+}
+
+#[test]
+fn tuple_result_in_record_obeys_repair_limit() {
+    let source = r#"class Point:
+    x: i64
+    y: i64
+
+class Envelope:
+    result: Result[(i64, Option[Point]), i64]
+    id: i64
+
+def relay(e: Envelope) -> Envelope:
+    e
+
+def main() -> ():
+    e = relay(Envelope(Ok((1, Some(Point(2, 3)))), 4))
+    n, p = e.result.unwrap()
+    print(n, p.unwrap().y, e.id).unwrap()
+"#;
+    native(source, "1 3 4");
+    let asm = section(&assembly(source), "relay ");
+    assert!(!asm.contains(COPY_PAYLOAD), "{asm}");
+
+    // The result slot and eight optional points exceed the record budget.
+    let large = source
+        .replace("Option[Point]", &["Option[Point]"; 8].join(", "))
+        .replace("Some(Point(2, 3))", &["Some(Point(2, 3))"; 8].join(", "))
+        .replace("n, p =", "n, p, _, _, _, _, _, _, _ =");
+    native(&large, "1 3 4");
+    let asm = section(&assembly(&large), "relay ");
+    assert!(asm.contains(COPY_PAYLOAD), "{asm}");
+}
