@@ -80,6 +80,8 @@ The [completed proposals archive](https://github.com/plentylang/completed-propos
   optimizations, measurements and investigations that were closed or deferred,
   including the [k-nucleotide counting-loop investigation](completed-work/performance.md#k-nucleotide-counting-loop-investigation-issue-743)
   (issue #743).
+  [Actor HTTPS request timing](completed-work/performance.md#actor-https-request-timing-issue-1081)
+  separates socket time from work between requests.
   [Byte method access](completed-work/performance.md#byte-method-access-issue-741)
   records the narrow checked helpers delivered for issue #741 and the
   [loop-cached byte access](completed-work/performance.md#loop-cached-byte-access-issue-843)

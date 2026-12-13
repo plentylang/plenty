@@ -2041,3 +2041,20 @@ worker and by 2.7%, 5.1% and 4.3% with four. At 64 connections the six
 median changes ranged from −1.4% to +0.8%. These comparisons used the same
 actor server before and after the change. The [Axum comparison](../design/stdlib/actor-http-tls-comparison.md)
 remains a separate qualification.
+
+## Actor HTTPS request timing (issue #1081)
+
+The equal-core benchmark can run the native 64-connection workload from
+the checkout. A separate single-worker probe measures socket calls and
+the intervals between them. The [request timing comparison](../design/stdlib/actor-http-tls-comparison.md#where-the-single-worker-spends-time)
+attributes 54–68% of the observed gap to the interval between a completed
+write and the worker's next read.
+
+Aligning each actor heap slot to 64 bytes increased the table by 8 KiB.
+Across four paired rounds, single-worker throughput changed by −2.2% for
+small GET, −1.5% for 16 KiB GET and +1.8% for echo. The experiment was
+discarded. A second experiment skipped transfers and processing of empty
+child-spawn request lists in `PinnedRoot.turn`. Across six paired rounds
+the single-worker median changes were −2.6%, −1.1% and −1.7% respectively.
+The original turn path remains in use. All six uninstrumented server
+comparisons remained below 80% of Axum.
