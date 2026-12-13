@@ -5,6 +5,34 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Instruction counts under load
+
+The [instruction profiles](actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
+show where the compiler, HTTP parser and transport removed work. Native
+user instructions per small GET fell by 17%. TLS encryption and socket
+I/O still consume time on every request.
+
+The [release measurements](../../assets/actor-https-work.json) compare
+against `115fdec5b` on x86-64 GNU/Linux. Eight rounds per worker count
+rotated CPU sets and run order. Each trial timed 51,200 checked requests
+over 64 warm TLS connections. Rates are median requests/s. Change is the
+median of the paired changes. Share divides the two median rates.
+
+| Workers | Route | Before | After | Change | Axum | Share |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Small GET | 89,906 | 93,602 | +4.4% | 117,926 | 79.4% |
+| 1 | 16 KiB GET | 60,654 | 63,404 | +4.7% | 80,303 | 79.0% |
+| 1 | Echo | 79,786 | 83,802 | +4.9% | 104,562 | 80.1% |
+| 4 | Small GET | 325,604 | 338,634 | +2.2% | 419,382 | 80.7% |
+| 4 | 16 KiB GET | 231,046 | 241,617 | +6.4% | 285,873 | 84.5% |
+| 4 | Echo | 296,717 | 311,542 | +5.2% | 386,196 | 80.7% |
+
+One worker improved in 20 of 24 pairs and four workers in 21 of 24.
+The four-worker small GET had the least consistent improvement, with
+paired changes from −15.3% to +16.5%. Both single-worker GET medians
+remained below 80% of Axum. These trials do not measure mixed-load
+tail latency.
+
 ## Local readiness delivery
 
 A worker used to start a cross-heap copy for a socket readiness message,

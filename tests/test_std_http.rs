@@ -1286,6 +1286,10 @@ read_sweep("GET / HTTP/1.1\r\nHost: a\r\nX", "Y: v\r\n\r\n", False)?
 read_sweep("GET / HTTP/1.1\r\nHost: a\r\nX: a", "b\r\n\r\n", False)?
 read_sweep("HTTP/1.1 200 O", "K\r\nContent-Length: 0\r\n\r\n", True)?
 write_sweep()?
+# Repeat across the 32-byte cutoff for bulk scans.
+read_sweep("G", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT / HTTP/1.1\r\nHost: a\r\n\r\n", False)?
+read_sweep("GET /", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: a\r\n\r\n", False)?
+read_sweep("GET / HTTP/1.1\r\nHost: a\r\nX: a", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n", False)?
 "#;
     let source = program(body).replacen("\ndef main()", &format!("{SWEEP}\ndef main()"), 1);
     let read = |accepted: fn(u8) -> bool, other: char| {
@@ -1317,6 +1321,9 @@ write_sweep()?
         format!("{} H", sweep_line(0..128, written(tchar, 'H'))),
         format!("{} .", sweep_line(0..128, written(field, 'H'))),
         format!("{} .", sweep_line(0..128, written(field, 'S'))),
+        sweep_line(0..256, read(tchar, 'R')),
+        sweep_line(0..256, read(visible, 'R')),
+        sweep_line(0..256, read(field, 'H')),
     ]
     .join("\n");
     assert_eq!(output(&source), expected);
@@ -1412,6 +1419,10 @@ field = std.bytes.from_text("Host: x\r\nnext")?
 header = std.http.parse_field(&field[:7]).unwrap()
 print(header.name, str.repr(&header.value)?)?
 print(str.repr(&std.http.parse_field(&field[:9]))?)?
+extended = std.http.parse_request_line(b"GETX / HTTP/1.0").unwrap()
+custom = std.http.parse_field(b"Host-Id: a").unwrap()
+mixed = std.http.parse_field(b"cOntEnt-Length: 1").unwrap()
+print(extended.method, extended.minor, custom.name, mixed.name)?
 "#,
         r#"
 GET /a 1
@@ -1419,6 +1430,7 @@ Result[std.http.RequestHead, std.http.HttpError].Err(InvalidRequestLine)
 0 204 No Content
 Host "x"
 Result[std.http.Header, std.http.HttpError].Err(InvalidHeader)
+GETX 0 Host-Id cOntEnt-Length
 "#,
     );
 }

@@ -36,6 +36,8 @@ pub class TlsConnection:
     _closing: bool
     _refused: bool
     _handshaking: bool
+    # After WouldBlock, plaintext can reappear only when we feed the session.
+    _needs_input: bool
 
     # Watches the socket, starts the deadlines and, on a client, queues the
     # first handshake flight. Call it from the actor's `started`, or once a
@@ -251,9 +253,10 @@ pub class TlsConnection:
     def pump[M, E](self: &mut TlsConnection, events: &mut Events, context: &mut Context[M, E]) -> Result[(), TlsError | TimerError]:
         mut moving = True
         while moving:
-            moving = self.decrypt(events, context)?
+            moving = not self._needs_input and self.decrypt(events, context)?
             if self._net.available() > 0:
                 input = self._net.input()
+                self._needs_input = False
                 fed = self._session.feed(&input[self._net.input_start():self._net.input_stop()])
                 used = self.alerted(fed, context)?
                 if used > 0:
@@ -261,6 +264,7 @@ pub class TlsConnection:
                     moving = True
             elif not self._net.reading() and not self._fed_end:
                 self._fed_end = True
+                self._needs_input = False
                 ended = self._session.feed_end()
                 self.alerted(ended, context)?
                 moving = True
@@ -303,6 +307,7 @@ pub class TlsConnection:
                     events.received += count
                 Ok(True)
             case Nothing:
+                self._needs_input = True
                 Ok(False)
 
     # Moves the session's ciphertext into the connection's output, then ends
@@ -364,7 +369,7 @@ def idle() -> Events:
 pub def over(net: Connection, session: Session, input: Positive[i64]) -> Result[TlsConnection, TlsError]:
     mut buffer = std.bytes.with_capacity(input.get()).map_error(TlsError.Allocation)?
     buffer.resize(input.get(), 0u8).map_error(TlsError.Allocation)?
-    Ok(TlsConnection(net, session, buffer, 0, 0, False, False, False, False, True))
+    Ok(TlsConnection(net, session, buffer, 0, 0, False, False, False, False, True, False))
 
 # A server session over `net`, with `input` bytes for decrypted input.
 # Typically called from a spawn hook with the connection that

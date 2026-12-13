@@ -1,0 +1,34 @@
+; Non-null copy from the optimized value() body. The caller has already
+; tested the low word. Inputs are low word, high tags and destination.
+function %copy_dynamic(i64, i64, i64) -> i128 tail {
+    gv0 = symbol colocated u1:0
+    sig0 = (i64, i64, i64, i64) -> i64 system_v
+    fn0 = colocated u0:41 sig0
+
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = symbol_value.i64 gv0
+    v4 = call fn0(v0, v1, v3, v2)
+    v5 = iconcat v4, v1
+    return v5
+}
+
+; Nothing, Stop and Count have no inline bytes. Ready has two 16-byte slots.
+function %copy_tagged(i64, i64, i64) -> i128 tail {
+block0(v0: i64, v1: i64, v2: i64):
+    v9 = iconst.i64 7
+    v3 = band v1, v9
+    v10 = iconst.i64 1
+    v4 = icmp eq v3, v10
+    brif v4, block1, block2(v0)
+
+block1:
+    v5 = load.i64x2 notrap v0
+    v6 = load.i64x2 notrap v0+16
+    store notrap v5, v2
+    store notrap v6, v2+16
+    jump block2(v2)
+
+block2(v7: i64):
+    v8 = iconcat v7, v1
+    return v8
+}

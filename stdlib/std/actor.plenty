@@ -374,7 +374,7 @@ class Clock:
     gone: bool
 
 def clock_now() -> u64:
-    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+    __time_monotonic()
 
 # A handler owns its context capability for the duration of its activation.
 # Empty boxed witnesses name each loan type without reserving stage-sized

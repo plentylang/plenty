@@ -1,0 +1,24 @@
+enum Mail:
+    Ready(u64, u64)
+    Count(u64)
+    Stop
+
+def make(n: u64) -> Option[Mail]:
+    if n & 1u64 == 0u64:
+        return Some(Mail.Ready(n, n))
+    Some(Mail.Count(n))
+
+def value(item: Option[Mail]) -> u64:
+    match item:
+        case Some(Mail.Ready(key, flags)):
+            key ^ flags
+        case Some(Mail.Count(n)):
+            n
+        case _:
+            0u64
+
+def main() -> ():
+    mut total = 0u64
+    for n in range(1000000):
+        total = total.wrapping_add(value(make(u64(n))))
+    print(total).unwrap()

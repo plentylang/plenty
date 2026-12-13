@@ -143,7 +143,16 @@ impl Lowerer<'_, '_> {
         let copied = if let Ty::Enum(t) = ty
             && let Some(variants) = plain_variants(t)
         {
-            self.copy_plain_variant(packed, destination, t, &variants)
+            self.copy_plain_variant(packed, destination, t, &variants, false)
+        } else if let Ty::Enum(outer) = ty
+            && outer.is_option()
+            && let [Ty::Enum(inner)] = outer.get().variants[1].fields.as_slice()
+            && let Some(variants) = plain_variants(inner)
+            && variants.len() <= RECORD_FIX_LIMIT
+        {
+            // Some packs the inner tag above its own bit. Test both
+            // together so a scalar payload is never read as an address.
+            self.copy_plain_variant(packed, destination, inner, &variants, true)
         } else {
             let metadata = self.module.metadata(ty);
             let gv = self.module.declare_data_in_func(metadata, self.bcx.func);
@@ -176,15 +185,21 @@ impl Lowerer<'_, '_> {
         destination: NativeValue,
         ty: &crate::nominal::Nominal<crate::sum::EnumType>,
         variants: &[(usize, u64)],
+        in_option: bool,
     ) -> NativeValue {
+        let option_bit = u32::from(in_option);
         let (word, tags) = self.bcx.ins().isplit(packed);
-        let tag = self.bcx.ins().band_imm_s(tags, (1i64 << ty.tag_bits()) - 1);
+        let tag = self
+            .bcx
+            .ins()
+            .band_imm_s(tags, (1i64 << (ty.tag_bits() + option_bit)) - 1);
         let done = self.bcx.create_block();
         self.bcx.append_block_param(done, types::I128);
         for &(variant, bytes) in variants {
             let copy = self.bcx.create_block();
             let next = self.bcx.create_block();
-            let matches = self.bcx.ins().icmp_imm_s(IntCC::Equal, tag, variant as i64);
+            let expected = ((variant as i64) << option_bit) | i64::from(option_bit);
+            let matches = self.bcx.ins().icmp_imm_s(IntCC::Equal, tag, expected);
             self.bcx.ins().brif(matches, copy, &[], next, &[]);
             self.bcx.switch_to_block(copy);
             self.bcx.seal_block(copy);

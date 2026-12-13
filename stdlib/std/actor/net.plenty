@@ -11,14 +11,14 @@ from std.io import StreamError
 from std.net import Connecting, Lookup, NetError, Shutdown, SocketAddress, TcpListener, TcpStream, start_connect, start_lookup
 from std.ready import Interest, WaitError
 from std.tls import Session
-from std.time import Duration, instant_at, monotonic_now, nanoseconds
+from std.time import Duration, nanoseconds
 
 # Writes attempted per message, so one fast connection cannot hold the
 # stage; level-triggered readiness brings the rest.
 const max_writes: i64 = 4
 
 def now() -> u64:
-    monotonic_now().saturating_duration_since(&instant_at(0u64)).as_nanoseconds()
+    __time_monotonic()
 
 def later(at: u64, span: u64) -> u64:
     due = checked:
@@ -122,7 +122,9 @@ pub class Connection:
                 if not owns_watch(&self._watch, watch):
                     return Ok(events)
                 events.mine = True
-                at = now()
+                # Reads only update the idle clock. Only pending output
+                # can advance the write-stall clock.
+                at = now() if self._idle != 0u64 or (self._stall != 0u64 and self.pending() > 0) else 0u64
                 self.flush(&mut events, at)?
                 self.fill(&mut events, at)?
             case Mail.Timer(timer):
@@ -210,10 +212,10 @@ pub class Connection:
             return Ok(0)
         match session.send_now(&mut self._stream):
             case Ok(count):
-                if count > 0:
-                    at = now()
-                    self._active = at
-                    self._progress = at
+                # The TCP queue is empty. A later reservation starts
+                # its own stall clock if it has to stage a short write.
+                if count > 0 and self._idle != 0u64:
+                    self._active = now()
                 Ok(count)
             case Err(NetError.WouldBlock):
                 Ok(0)
