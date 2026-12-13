@@ -7,6 +7,7 @@ programs on Linux. No trial is enabled in a normal build.
 |---|---|
 | base | Default thread-local free lists |
 | transfer | Per-class exchange of full half-bins, with expiry and pressure recovery |
+| adaptive | Whole bins shared only for size classes with recent slab lock contention |
 | grow | Gradual refills, using the default linked lists |
 | front | Gradual refills and a 32-pointer array ahead of each list |
 | combined | Transfer plus front |
@@ -45,12 +46,14 @@ bash scripts/pool_spike/build.sh
 bash scripts/pool_spike/apps/build.sh
 python3 -B scripts/pool_spike/apps/run.py
 python3 -B scripts/pool_spike/apps/long.py
+python3 -B scripts/pool_spike/apps/run.py --adaptive
+python3 -B scripts/pool_spike/apps/long.py --adaptive
 RUSTFLAGS='--cfg=pool_trial="transfer" --cfg=pool_trial="front"' \
   cargo test --locked -p plenty-runtime --features allocation-checks --lib
 ```
 
 The build compiles each Plenty source once with the optimized compiler
-and links that same object against five release archives built by Cargo
+and links that same object against six release archives built by Cargo
 with the executable feature. This controls for compiler output. Cargo's
 runtime build differs from the compiler's vendored thin-LTO packaging.
 The runner rotates execution order and compares output on every run.
@@ -65,7 +68,7 @@ pages of JSON objects. Both use a thread pool with a bounded queue and
 fixed valid inputs. Their unwrap calls make a failed workload fail the run.
 The set and text programs are the repository's existing examples.
 
-## Application results
+## Initial application results
 
 Ryzen 7 7840HS, Linux x86-64, rustc 1.100.1, CPUs 0,2,4,6,8,10,12,14.
 Two sweeps used the same executables. The workstation was shared. Some of
@@ -116,3 +119,54 @@ short-lived strings. This evidence does not justify the additional
 retention and scheduling costs across all programs. The tests force
 mapping failure in isolation. They do not measure tail latency, OS
 memory pressure or an actor workload.
+
+## Adaptive transfer
+
+The adaptive trial keeps the default thread-local bins. Only refills and
+flushes try the slab lock before waiting. A failed attempt counts against
+the requesting size class, even if a different class held the shared lock.
+Eight misses within a 100 ms window enable sharing for one second.
+Subsequent groups of eight can renew that period. These are exploratory
+thresholds. Expiry stops new transfers until contention returns. The
+ordinary sweep reclaims old shared blocks.
+
+When a free overflows a bin, the worker keeps the last block and offers the
+full list to the reserve. If the class is inactive or its four slots are
+full, the normal half-bin flush applies. A successful transfer needs no
+extra per-thread bin, no list walk and no capacity check on cache hits.
+The four full bins per class retain at most 1 MiB across all classes.
+The shared array, deadlines and counters add process-wide storage.
+On x86-64 the cache TLS symbol occupied 264 bytes in base and adaptive,
+compared with 520 bytes in transfer.
+
+The adaptive sweep ran separately on the same host with the earlier
+baseline and transfer executables. Compare columns within this table.
+Each cell gives median wall milliseconds from nine interleaved runs after
+warmup. All 162 checksums matched across variants.
+
+| Workload | Base | Transfer | Adaptive |
+|---|---:|---:|---:|
+| Logs, 32 lines, 1 worker | 79.34 | 79.25 | 78.80 |
+| Logs, 1024 lines, 1 worker | 147.69 | 144.17 | 149.12 |
+| Logs, 32 lines, 8 workers | 29.54 | 27.58 | 27.36 |
+| Logs, 1024 lines, 8 workers | 207.69 | 102.41 | 99.08 |
+| JSON, 32 records, 8 workers | 61.39 | 58.76 | 62.65 |
+| JSON, 256 records, 8 workers | 117.88 | 102.65 | 110.29 |
+
+Four longer pairs on 1,536 large log pages each gave the following medians.
+Adaptive finished sooner in every pair. The two single-worker log timings
+above were within 1% of base. JSON performance depended on page size.
+
+| Metric | Base | Adaptive |
+|---|---:|---:|
+| Elapsed | 3.314 s | 1.580 s |
+| Peak RSS | 4262 KiB | 4088 KiB |
+| Voluntary context switches | 1,063,908 | 36,170 |
+
+The strongest result is specific to allocation-heavy parallel log processing.
+The experiment changes both gating and transfer size, so the results cannot
+isolate their individual contributions. Keep the trial opt-in pending more
+workloads and contention thresholds. The isolated checks in the standalone
+build script exercise window reset, activation, isolation between classes,
+expiry and pressure recovery. The adaptive runtime suite uses
+`RUSTFLAGS='--cfg=pool_trial="adaptive"'` with the test command above.

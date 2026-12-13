@@ -29,7 +29,7 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-#[cfg(pool_trial = "transfer")]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
 mod transfer;
 
 const QUANTUM: usize = 16;
@@ -103,6 +103,8 @@ impl Slab {
 }
 
 struct Central {
+    #[cfg(pool_trial = "adaptive")]
+    pressure: [transfer::Pressure; CLASSES],
     /// Per class, the slabs that can hand out a block, most recently listed
     /// first.
     partial: [*mut Slab; CLASSES],
@@ -208,6 +210,8 @@ fn map_slab() -> *mut Slab {
 impl Central {
     const fn new() -> Self {
         Central {
+            #[cfg(pool_trial = "adaptive")]
+            pressure: [transfer::Pressure::default_window(); CLASSES],
             partial: [null_mut(); CLASSES],
             newest: null_mut(),
             oldest: null_mut(),
@@ -573,7 +577,7 @@ pub(crate) fn alloc(class: usize) -> *mut u8 {
         .unwrap_or_else(|_| {
             let mut central = lock();
             let block = central.take(class);
-            #[cfg(pool_trial = "transfer")]
+            #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
             if block.is_null() {
                 transfer::reclaim(&mut central, None);
                 return central.take(class);
@@ -591,13 +595,16 @@ fn refill(bin: &mut Bin, class: usize) -> *mut u8 {
 
 #[cold]
 fn refill_count(bin: &mut Bin, class: usize, want: usize) -> *mut u8 {
-    #[cfg(pool_trial = "transfer")]
+    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
     if transfer::take(class, want, bin) {
         return bin.pop();
     }
+    #[cfg(pool_trial = "adaptive")]
+    let mut central = transfer::observe_lock(class);
+    #[cfg(not(pool_trial = "adaptive"))]
     let mut central = lock();
     central.fill(class, bin, want);
-    #[cfg(pool_trial = "transfer")]
+    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
     if bin.count == 0 {
         transfer::reclaim(&mut central, None);
         central.fill(class, bin, want);
@@ -645,7 +652,7 @@ pub(crate) fn free(block: *mut u8, class: usize) {
         let front = if cfg!(pool_trial = "front") { 32 } else { 0 };
         // SAFETY: as above.
         if bin.count + front > unsafe { *LIMITS.get_unchecked(class) } {
-            flush(bin);
+            flush(bin, class);
         }
     });
     if cached.is_err() {
@@ -670,8 +677,15 @@ fn check_free(block: *mut u8, class: usize) {
 /// Return half of a full bin under one lock.
 #[cold]
 #[inline(never)]
-fn flush(bin: &mut Bin) {
+fn flush(bin: &mut Bin, _class: usize) {
     let half = (bin.count + if cfg!(pool_trial = "front") { 32 } else { 0 }) / 2;
+    #[cfg(pool_trial = "adaptive")]
+    if transfer::offer(_class, bin) {
+        return;
+    }
+    #[cfg(pool_trial = "adaptive")]
+    let mut central = transfer::observe_lock(_class);
+    #[cfg(not(pool_trial = "adaptive"))]
     let mut central = lock();
     central.trim(now_ms());
     bin.give_back(&mut central, half);

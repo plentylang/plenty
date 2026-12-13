@@ -17,3 +17,9 @@ rustc --edition 2024 --test --cfg 'pool_trial="transfer"' \
     --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check-transfer"
 "$out/check-transfer" --exact pressure_retry_reuses_a_slab_held_by_another_class
 "$out/check-transfer" --exact refill_sweeps_an_idle_class
+rustc --edition 2024 --test --cfg 'pool_trial="adaptive"' \
+    --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check-adaptive"
+for test in pressure_retry_reuses_a_slab_held_by_another_class refill_sweeps_an_idle_class \
+    only_sustained_contention_enables_one_class_temporarily; do
+    "$out/check-adaptive" --exact "$test"
+done

@@ -82,7 +82,7 @@ fn spike_handoff() {
 
 // These tests use a fresh process with System as the test runner's allocator.
 // This isolates the real runtime cache from unrelated test allocations.
-#[cfg(pool_trial = "transfer")]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
 fn leave_one_slab_in_reserve() -> usize {
     std::thread::spawn(|| {
         FIXED_MS.set(Some(100));
@@ -100,6 +100,10 @@ fn leave_one_slab_in_reserve() -> usize {
             blocks.push(block);
         }
         assert!(alloc(class).is_null());
+        #[cfg(pool_trial = "adaptive")]
+        for _ in 0..8 {
+            lock().pressure[class].observe(100, class);
+        }
         for block in blocks {
             free(block, class);
         }
@@ -111,7 +115,7 @@ fn leave_one_slab_in_reserve() -> usize {
     .unwrap()
 }
 
-#[cfg(pool_trial = "transfer")]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
 #[test]
 fn pressure_retry_reuses_a_slab_held_by_another_class() {
     let slab = leave_one_slab_in_reserve();
@@ -124,7 +128,7 @@ fn pressure_retry_reuses_a_slab_held_by_another_class() {
     free(p, 0);
 }
 
-#[cfg(pool_trial = "transfer")]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
 #[test]
 fn refill_sweeps_an_idle_class() {
     let slab = leave_one_slab_in_reserve();
@@ -145,4 +149,35 @@ fn refill_sweeps_an_idle_class() {
     assert!(!p.is_null());
     assert_eq!(Slab::of(p) as usize, slab);
     central.give(p);
+}
+
+#[cfg(pool_trial = "adaptive")]
+#[test]
+fn only_sustained_contention_enables_one_class_temporarily() {
+    let class = 15;
+    let count = LIMITS[class];
+    let mut bin = VACANT;
+    lock().fill(class, &mut bin, count + 1);
+    let initial = bin.head;
+    for now in [100, 200] {
+        FIXED_MS.set(Some(now));
+        for _ in 0..7 {
+            lock().pressure[class].observe(now, class);
+        }
+        assert!(!transfer::offer(class, &mut bin));
+        assert_eq!(bin.count, count + 1);
+    }
+    lock().pressure[class].observe(200, class);
+    assert!(!transfer::offer(14, &mut bin));
+    assert!(transfer::offer(class, &mut bin));
+    assert_eq!(bin.count, 1);
+    assert_eq!(bin.head, initial);
+    let mut taken = VACANT;
+    assert!(transfer::take(class, count / 2, &mut taken));
+    assert_eq!(taken.count, count);
+    taken.push(bin.pop());
+    FIXED_MS.set(Some(200 + DECAY_MS));
+    assert!(!transfer::offer(class, &mut taken));
+    assert_eq!(taken.count, count + 1);
+    taken.give_back(&mut lock(), taken.count);
 }

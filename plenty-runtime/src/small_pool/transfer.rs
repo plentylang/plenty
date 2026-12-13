@@ -1,9 +1,72 @@
-//! Experimental half-bin transfer. The slab counts include every block in
+//! Experimental batch transfer. The slab counts include every block in
 //! flight. Publishing or claiming a list only changes who owns those blocks.
 use super::*;
 use std::sync::atomic::AtomicU64;
 
+#[cfg(not(pool_trial = "adaptive"))]
 const DEPTH: usize = 8;
+// Adaptive transfers a full bin and retains the overflow block locally.
+// Four bins keep the same upper bound as eight half-bins.
+#[cfg(pool_trial = "adaptive")]
+const DEPTH: usize = 4;
+#[cfg(pool_trial = "adaptive")]
+static UNTIL: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+
+#[cfg(pool_trial = "adaptive")]
+#[derive(Clone, Copy)]
+pub(super) struct Pressure {
+    start: u64,
+    misses: u8,
+}
+
+#[cfg(pool_trial = "adaptive")]
+impl Pressure {
+    pub(super) const fn default_window() -> Self {
+        Self {
+            start: 0,
+            misses: 0,
+        }
+    }
+
+    pub(super) fn observe(&mut self, now: u64, class: usize) {
+        if self.misses == 0 || now.saturating_sub(self.start) >= 100 {
+            self.start = now;
+            self.misses = 0;
+        }
+        self.misses += 1;
+        if self.misses == 8 {
+            UNTIL[class].store(now + DECAY_MS, Ordering::Relaxed);
+            self.misses = 0;
+        }
+    }
+}
+
+#[cfg(pool_trial = "adaptive")]
+pub(super) fn observe_lock(class: usize) -> std::sync::MutexGuard<'static, Central> {
+    if let Ok(central) = CENTRAL.try_lock() {
+        return central;
+    }
+    let mut central = lock();
+    central.pressure[class].observe(now_ms(), class);
+    central
+}
+
+#[cfg(pool_trial = "adaptive")]
+pub(super) fn offer(class: usize, bin: &mut Bin) -> bool {
+    let now = sweep();
+    if now >= UNTIL[class].load(Ordering::Relaxed) {
+        return false;
+    }
+    // A flush follows one push past capacity. Detach the overflow block
+    // before publishing the rest. No spare TLS array or list walk needed.
+    let overflow = bin.pop();
+    let accepted = CLASSES_SHARED[class].put(*bin, now);
+    if accepted {
+        *bin = VACANT;
+    }
+    bin.push(overflow);
+    accepted
+}
 
 #[derive(Clone, Copy)]
 struct Batch {
@@ -100,7 +163,11 @@ fn sweep() -> u64 {
 }
 
 pub(super) fn take(class: usize, want: usize, bin: &mut Bin) -> bool {
-    sweep();
+    let _now = sweep();
+    #[cfg(pool_trial = "adaptive")]
+    if _now >= UNTIL[class].load(Ordering::Relaxed) {
+        return false;
+    }
     if want == LIMITS[class] / 2
         && let Some(batch) = CLASSES_SHARED[class].pop()
     {
@@ -110,6 +177,7 @@ pub(super) fn take(class: usize, want: usize, bin: &mut Bin) -> bool {
     false
 }
 
+#[cfg(pool_trial = "transfer")]
 #[cold]
 pub(super) fn give(class: usize, mut bin: Bin) {
     let now = sweep();
@@ -129,18 +197,19 @@ mod tests {
         FIXED_MS.set(Some(100));
         let class = Class::new();
         let mut central = Central::new();
-        let half = LIMITS[15] / 2;
+        // Populate one slab plus one block with either transfer size.
+        let batch_size = LIMITS[15] * 4 / DEPTH;
         for t in 0..DEPTH {
             let mut bin = VACANT;
-            central.fill(15, &mut bin, half);
-            assert_eq!(bin.count, half);
+            central.fill(15, &mut bin, batch_size);
+            assert_eq!(bin.count, batch_size);
             assert!(class.put(bin, 100 + t as u64));
         }
         assert!(!class.put(VACANT, 110));
         class.drain(&mut central, Some(100 + DECAY_MS));
         assert_eq!(class.0.lock().unwrap().len, DEPTH - 1);
         let batch = class.pop().unwrap();
-        assert_eq!(batch.count, half);
+        assert_eq!(batch.count, batch_size);
         assert!(class.put(batch, 120));
         REFUSE_MAPPING.set(true);
         assert!(central.take(0).is_null());

@@ -1,4 +1,5 @@
 """Interleave runtime variants on the same cores, checking every result."""
+import argparse
 import csv
 import os
 import statistics
@@ -19,15 +20,16 @@ CASES = {
 }
 
 
-def measure(name, source, args, writer):
+def measure(name, source, args, writer, modes=MODES, repeats=None):
     parallel = args.startswith("8 ")
     cpus = os.environ.get("POOL_CPUS", "0,2,4,6,8,10,12,14").split(",")
     os.sched_setaffinity(0, {int(c) for c in (cpus if parallel else cpus[:1])})
     reference = None
-    samples = {mode: [] for mode in MODES}
-    # Each mode occupies each position once per five rounds.
-    for i in range(-1, 10 if parallel else 5):
-        order = MODES[i % 5:] + MODES[:i % 5]
+    samples = {mode: [] for mode in modes}
+    # Rotate the first variant on every repetition.
+    for i in range(-1, repeats or (10 if parallel else 5)):
+        offset = i % len(modes)
+        order = modes[offset:] + modes[:offset]
         for mode in order:
             exe = OUT / f"{source}.plenty.{mode}"
             start = time.perf_counter_ns()
@@ -54,9 +56,20 @@ def measure(name, source, args, writer):
 
 
 if __name__ == "__main__":
-    with (OUT / "apps.csv").open("w") as log:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--adaptive", action="store_true")
+    trial = parser.parse_args().adaptive
+    cases = CASES
+    modes = MODES
+    if trial:
+        modes = ["base", "transfer", "adaptive"]
+        cases = {
+            "logs-one-small": ("logs", "1 32 512"),
+            **{name: case for name, case in CASES.items() if name not in ("sets", "text")},
+        }
+    with (OUT / ("adaptive.csv" if trial else "apps.csv")).open("w") as log:
         writer = csv.writer(log)
         writer.writerow(["case", "mode", "round", "ms", "peak_kib", "output"])
-        for case, (src, argv) in CASES.items():
-            measure(case, src, argv, writer)
+        for case, (src, argv) in cases.items():
+            measure(case, src, argv, writer, modes, 9 if trial else None)
             log.flush()
