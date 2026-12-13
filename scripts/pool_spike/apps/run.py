@@ -5,6 +5,7 @@ import os
 import resource
 import statistics
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,6 +20,24 @@ CASES = {
     "text": ("textwrap_bench", "prose 262144 16"),
     "sets": ("set_bench", ""),
 }
+
+
+def verify_controls(source="logs"):
+    # A zero initializer moves the deadlines to BSS. Check the matched
+    # pair after linking so a layout change cannot silently skew timings.
+    with tempfile.TemporaryDirectory() as temp:
+        images = []
+        for mode in ("expired", "prearmed"):
+            exe = OUT / f"{source}.plenty.{mode}"
+            code = Path(temp) / mode
+            subprocess.run(["objcopy", "-O", "binary", "--only-section=.text",
+                            exe, code], check=True)
+            symbols = subprocess.check_output(["nm", "-S", exe], text=True)
+            address, = [line.split()[0] for line in symbols.splitlines()
+                        if "transfer" in line and "UNTIL" in line]
+            images.append((address, code.read_bytes()))
+        if images[0] != images[1]:
+            raise ValueError("control code or deadline address differs")
 
 
 def child_cpu_ms():
@@ -68,6 +87,8 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--adaptive", action="store_true")
     group.add_argument("--policy", action="store_true")
+    group.add_argument("--serial", action="store_true")
+    group.add_argument("--serial-controls", action="store_true")
     options = parser.parse_args()
     trial = options.adaptive or options.policy
     cases = CASES
@@ -84,9 +105,31 @@ if __name__ == "__main__":
             f"logs-large-{n}": ("logs", f"{n} 1024 96") for n in (2, 4)
         })
     filename = "policy.csv" if options.policy else "adaptive.csv" if trial else "apps.csv"
+    if options.serial or options.serial_controls:
+        filename = "serial.csv"
+        modes = ["base", "full", "adaptive"]
+        cases = {
+            "logs-small": ("logs", "1 32 512"),
+            "logs-large": CASES["logs-serial"],
+            "records-small": ("records", "1 32 128"),
+            "records-large": ("records", "1 256 16"),
+            "text": CASES["text"],
+            "sets": CASES["sets"],
+        }
+    if options.serial_controls:
+        verify_controls("records")
+        verify_controls("textwrap_bench")
+        filename = "serial-controls.csv"
+        modes = ["adaptive", "full", "base", "expired", "prearmed"]
+        cases = {k: v for k, v in cases.items() if v[0] in ("records", "textwrap_bench")}
     with (OUT / filename).open("w") as log:
         writer = csv.writer(log)
         writer.writerow(["case", "mode", "round", "ms", "peak_kib", "output", "cpu_ms"])
         for case, (src, argv) in cases.items():
-            measure(case, src, argv, writer, modes, 9 if trial else None)
+            repeats = 9 if trial else None
+            if options.serial:
+                repeats = 6 if case == "sets" else 18
+            if options.serial_controls:
+                repeats = 15
+            measure(case, src, argv, writer, modes, repeats)
             log.flush()

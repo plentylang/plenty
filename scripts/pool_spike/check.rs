@@ -274,3 +274,63 @@ fn first_renewal_replaces_initial_permission() {
     assert!(!transfer::offer(class, &mut taken));
     taken.give_back(&mut lock(), taken.count);
 }
+
+// Run each case in a fresh process. Fixed time prevents unmapping, so
+// addresses recorded from the live blocks remain mapped after worker exit.
+#[cfg(target_os = "linux")]
+#[test]
+fn uncontended_residency() {
+    use std::collections::BTreeSet;
+    fn report(phase: &str, slabs: &BTreeSet<usize>) {
+        // SAFETY: sysconf has no pointer arguments.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+        assert!(SLAB_BYTES.is_multiple_of(page));
+        let mut flags = vec![0u8; SLAB_BYTES / page];
+        let mut resident = 0;
+        for &addr in slabs {
+            // SAFETY: slab-aligned mapping, one output byte per page.
+            let rc = unsafe { libc::mincore(addr as *mut _, SLAB_BYTES, flags.as_mut_ptr()) };
+            assert_eq!(rc, 0);
+            resident += flags.iter().filter(|&&f| f & 1 != 0).count();
+        }
+        println!(
+            "{phase}: {} KiB mapped, {} KiB resident",
+            slabs.len() * SLAB_BYTES / 1024,
+            resident * page / 1024
+        );
+    }
+
+    FIXED_MS.set(Some(100));
+    let kib = std::env::var("POOL_KIB").unwrap_or_else(|_| "24".into());
+    let kib = kib.parse::<usize>().unwrap();
+    let rotate = std::env::var_os("POOL_ROTATE").is_some();
+    let mut slabs = BTreeSet::new();
+    let step = if rotate { 1 } else { CLASSES };
+    for start in (0..CLASSES).step_by(step) {
+        slabs = std::thread::spawn(move || {
+            FIXED_MS.set(Some(100));
+            for class in start..start + step {
+                let n = kib * 1024 / block_bytes(class);
+                let blocks: Vec<_> = (0..n).map(|_| alloc(class)).collect();
+                for block in blocks {
+                    assert!(!block.is_null());
+                    slabs.insert(Slab::of(block) as usize);
+                    free(block, class);
+                }
+            }
+            if !rotate {
+                report("before exit", &slabs);
+            }
+            slabs
+        })
+        .join()
+        .unwrap();
+    }
+    report("after exit", &slabs);
+    let mut central = lock();
+    #[cfg(any(pool_trial = "adaptive", pool_trial = "full", pool_trial = "transfer"))]
+    transfer::reclaim(&mut central, Some(100 + DECAY_MS));
+    central.trim(100 + 2 * DECAY_MS);
+    assert!(central.partial.iter().all(|p| p.is_null()));
+    assert!(central.newest.is_null());
+}

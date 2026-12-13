@@ -288,3 +288,79 @@ benefit of immediate permission appeared with one worker on 32 pages
 own previous overflow. Test whether local reuse can capture that gain
 without pinning slabs across worker lifetimes. A single log workload
 does not justify enabling sharing by default.
+
+## Cost without competing workers
+
+After both build scripts, run these from the repository root on Linux.
+
+```sh
+POOL_CPUS=0 python3 -B scripts/pool_spike/apps/run.py --serial
+POOL_CPUS=2 python3 -B scripts/pool_spike/apps/run.py --serial-controls
+bash scripts/pool_spike/residency.sh
+```
+
+The first sweep pins each process to one CPU. Log splitting and JSON
+use one pool worker plus the calling thread. Text wrapping and sets run
+directly. The table shows median elapsed milliseconds and the median of
+each round's percentage difference from base. Negative means faster.
+There were 18 rounds per case, six for sets, with rotating launch order.
+
+| Case | Base | Full | Adaptive | Full vs base | Adaptive vs base |
+|---|---:|---:|---:|---:|---:|
+| Logs, 32 lines | 77.5 | 78.3 | 77.3 | -0.3% | -0.3% |
+| Logs, 1024 lines | 146.0 | 139.7 | 145.3 | -3.6% | -0.1% |
+| JSON, 32 records | 170.0 | 175.3 | 176.7 | +3.0% | +4.0% |
+| JSON, 256 records | 167.4 | 172.5 | 174.5 | +2.9% | +4.6% |
+| Text wrapping | 377.4 | 388.7 | 375.3 | +3.0% | -1.1% |
+| Sets | 3154.2 | 3046.8 | 3002.0 | -3.1% | -4.5% |
+
+Median peak RSS for full differed from base by at most 64 KiB across
+these cases. Whole-build comparisons include changes to code layout.
+
+The second sweep on another core repeated JSON and text wrapping for
+15 rounds and included the matched controls from the activation test.
+Full took 3.4% and 4.0% longer than base on small and large JSON pages,
+adaptive 4.8% and 4.3%. Both lost all 15 pairs on each JSON case. With
+identical code and deadline addresses, prearmed beat expired in 12 of
+15 rounds on each JSON case (1.7% and 2.2% shorter paired times).
+For wrapping, full took 2.1% longer than base, adaptive 1.5% less,
+and prearmed 0.4% less than expired. All 513 timed results matched.
+The matched comparison keeps the adaptive machinery in both builds.
+It cannot distinguish shared slow-path costs from binary layout effects
+versus base. Investigate the JSON regression before changing defaults.
+
+### Slab residency
+
+The isolated test allocates and frees one burst at a time in each of
+the 16 size classes, in allocation order. Either one thread visits
+all classes or a new thread handles each class, joining before the next
+starts. The fixed clock prevents expiry. Linux mincore counts resident
+pages in distinct slabs observed through allocated blocks immediately
+after the last worker exits. The test then drains and trims the pool.
+These are slab pages only. The table gives KiB resident.
+
+| Burst per class | One worker, all builds | Sequential workers, base or adaptive | Sequential workers, full |
+|---|---:|---:|---:|
+| 8 KiB | 140 | 12 | 12 |
+| 24 KiB | 460 | 32 | 460 |
+| 96 KiB | 1644 | 128 | 1644 |
+
+One worker can keep blocks in private bins for all classes. After
+worker exit, empty slabs are reusable by the next class. Full can leave
+batches behind in the reserve, tying slabs to their original classes.
+The 96 KiB case mapped 2 MiB with full versus 128 KiB with base or
+adaptive across sequential workers. This deliberately stresses class
+turnover before expiry. The reserve payload cap does not bound the
+number of resident slab pages. Idle time alone does not run a sweep.
+
+### Maintenance cost
+
+Both policies need class locks, reserve lists, expiry, and failure
+recovery. Adaptive adds a failed try-lock counter and window start under
+the central mutex, an atomic deadline per class, and checks when offering
+or taking a batch. There is no extra thread-local storage or extra lock.
+On this target the 16 pressure records and deadlines take 384 bytes
+before padding. The policy introduces two parameters (eight misses and
+100 ms) and reuses the one-second decay interval. Tests must cover
+activation, renewal, isolation between classes and expiry. The expired
+and prearmed initializers serve only the benchmark.

@@ -3,32 +3,12 @@ import csv
 import os
 import statistics
 import subprocess
-import tempfile
 import time
-from pathlib import Path
 
-from run import OUT, child_cpu_ms
+from run import OUT, child_cpu_ms, verify_controls
 
 MODES = ("base", "expired", "prearmed", "full")
 CPUS = list(map(int, os.environ.get("POOL_CPUS", "0,2,4,6,8,10,12,14").split(",")))
-
-
-def verify_controls():
-    # A zero initializer moves the deadlines to BSS. Check the matched
-    # pair after linking so a layout change cannot silently skew timings.
-    with tempfile.TemporaryDirectory() as temp:
-        images = []
-        for mode in ("expired", "prearmed"):
-            exe = OUT / f"logs.plenty.{mode}"
-            code = Path(temp) / mode
-            subprocess.run(["objcopy", "-O", "binary", "--only-section=.text",
-                            exe, code], check=True)
-            symbols = subprocess.check_output(["nm", "-S", exe], text=True)
-            address, = [line.split()[0] for line in symbols.splitlines()
-                        if "transfer" in line and "UNTIL" in line]
-            images.append((address, code.read_bytes()))
-        if images[0] != images[1]:
-            raise ValueError("control code or deadline address differs")
 
 
 def burst(workers, pages, reverse, writer):
