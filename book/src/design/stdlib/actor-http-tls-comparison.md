@@ -5,6 +5,92 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Where the single worker spends time
+
+The largest difference on all three routes was **between requests**. After
+a small response write returned, Plenty took 3.45 µs to enter the next
+socket read. Axum took 0.57 µs. This is the worker moving on to another
+request, usually on a different connection. It includes finishing the
+current turn, finding ready work and entering another turn.
+
+These are extra nanoseconds per request for Plenty relative to Axum.
+The socket probe measured elapsed time across six rounds per server and
+route, with 57,600 verified requests per round. Each value is the difference
+of the two means, rounded independently.
+
+| Route | Inside receive | Receive return to send entry | Inside send | Send return to next receive | Total gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small GET | 83 | 1,019 | 266 | 2,887 | 4,255 |
+| 16 KiB GET | 87 | 2,234 | 162 | 2,948 | 5,431 |
+| 1 KiB echo | 81 | 1,043 | 199 | 2,677 | 4,001 |
+
+Every timed request used one receive and one send. The middle interval
+includes TLS, parsing, application work and response construction. For the
+16 KiB GET, Plenty fills a buffer on each request and Axum uses static
+bytes. The socket calls themselves took substantial time in both servers.
+Together they explain only 0.25–0.35 µs of the difference. Timings include
+preemption and instrumentation overhead.
+
+### Inside the gap between requests
+
+A separate small-GET trace also timestamped selector and context calls.
+Of Plenty's 3.52 µs between requests, about 0.41 µs followed the send
+before switching back, 0.43 µs elapsed returning to the scheduler,
+1.25 µs ran between scheduler return and fresh context setup outside
+`epoll_wait`, and 0.22 µs was in `epoll_wait`. Context setup took 0.45 µs
+including `getcontext` and the interval before `swapcontext`. Switching
+in and reaching the next read took 0.77 µs. The additional timestamps
+increase the measured interval. These values describe that trace alone.
+
+The same trace separated intervals containing a selector poll from
+intervals without one. Across six rounds, **even without a poll** Plenty
+averaged 2.94 µs between requests and Axum 0.37 µs. A larger selector
+batch alone cannot eliminate that difference.
+
+| Small GET interval | Plenty count | Plenty mean | Axum count | Axum mean |
+| --- | ---: | ---: | ---: | ---: |
+| No `epoll_wait` | 302,372 | 2.94 µs | 339,730 | 0.37 µs |
+| Includes `epoll_wait` | 43,222 | 7.60 µs | 5,864 | 9.89 µs |
+
+Each round has 57,599 complete intervals. Rows include all the work in
+each interval, including dispatch of newly collected events.
+
+Separate counts over 5,120 warmed small requests found 15,360 signal-mask
+calls in Plenty and zero in Axum. Plenty called `epoll_wait` 643 times
+and Axum 87 times. Call counts alone cannot determine elapsed cost.
+
+Four user-space cycle profiles with 57,600 small requests each sampled
+22,387 cycles per Plenty request and 10,141 per Axum request. Classifying
+samples by stack pointer placed 15,841 Plenty cycles on actor stacks and
+6,244 on non-main threads outside actor stacks. Main-thread and missing
+stack samples account for the remainder. The 6,244 cycles include
+`PinnedRoot.turn` (934 exclusive cycles), `RootReservation.pop` (353),
+payload copying (347), `PinnedWorker.next_ticket` (265) and
+`WorkerQueues.enqueue` (265). Axum also schedules work. The entire worker
+cost cannot be counted as excess. On actor stacks, allocating and releasing
+shared heap blocks together accounted for 925 cycles, borrowed string
+views for 684 and entry checkpoints for 665. These samples exclude kernel
+time and cannot be added to wall times.
+
+### Throughput without probes
+
+The [trial records](../../assets/actor-https-phases.json) cover revision
+`92d7d4a08` on x86-64 GNU/Linux. Four native TLS clients drove 64 warmed
+connections on separate physical cores from the server. Each rate is the
+median of six interleaved rounds of 51,200 timed requests. The driver
+rotated CPU sets and server order, verified response bytes and reconciled
+shutdown reports. Reproduction commands are in
+`benchmarks/axum-reference/README.md`.
+
+| Workers | Route | Actor requests/s | Axum requests/s | Actor / Axum |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Small GET | 84,765 | 121,672 | 69.7% |
+| 1 | 16 KiB GET | 55,663 | 81,017 | 68.7% |
+| 1 | 1 KiB echo | 77,126 | 106,852 | 72.2% |
+| 4 | Small GET | 303,017 | 432,159 | 70.1% |
+| 4 | 16 KiB GET | 219,395 | 290,429 | 75.5% |
+| 4 | 1 KiB echo | 276,847 | 385,274 | 71.9% |
+
 ## Borrowing byte storage during growth
 
 TCP input and HTTP response construction grow buffers through an exclusive
