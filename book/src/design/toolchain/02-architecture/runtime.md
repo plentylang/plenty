@@ -174,23 +174,18 @@ context exits. Libraries leave signal handling to their host and register no
 alternate signal stack on threads they create.
 
 Executable startup installs a `SIGSEGV` handler unless one already exists. Each
-thread reserves an alternate signal stack in its own entry frame: 16 KiB on
-x86-64 and 64 KiB on AArch64, which has larger saved register contexts. It removes
-the stack when Plenty code returns, with no heap allocation or mapping. Startup
-checks the runtime page size and kernel minimum signal-stack requirement before
-installing the handler; an inadequate reserved stack leaves the default signal
-behavior in place. ARM qualification currently covers 4 KiB pages.
-Generated frames larger than a page probe each page. The handler recognizes a
-data fault below the entry frame and no more than one page below the faulting
-stack pointer. AArch64 loop probes leave SP unchanged, so the compiler also
-registers their exact store addresses in the read-only trap table (except in
-[explicit executable callback mode](../../facilities/04-interop/exports.md#executable-callbacks),
-which retains probing but does not register these specialized diagnostics). At
-those addresses only, the handler checks the negative probe offset in x16 against the
-frame size in x17 and uses the resulting probe address as the stack frontier.
-Other faults retain the default action. Foreign code skipping stack pages is
-outside this detection. Stack sizes remain the system's limits, and core-file
-policy follows the system.
+thread reserves an alternate signal stack in its own entry frame—16 KiB on
+x86-64 and 64 KiB on AArch64 (which saves larger register contexts)—and removes
+it on return without heap allocation or mapping. Startup checks the runtime
+page size and kernel minimum signal-stack size first; if the reserved stack is
+too small, the default signal behavior remains. ARM qualification covers 4 KiB
+pages.
+
+Generated frames larger than one page probe each page:
+
+- **Fault matching:** The handler recognizes a data fault below the entry frame and at most one page below the faulting stack pointer.
+- **AArch64 loop probes:** Because loop probes leave `SP` unchanged, the compiler registers their store addresses in the read-only trap table (except in [explicit executable callback mode](../../facilities/04-interop/exports.md#executable-callbacks), which probes without registering these diagnostics). At registered addresses, the handler checks the negative probe offset in `x16` against the frame size in `x17` to compute the stack frontier.
+- **Limits:** Other faults, and foreign code that skips stack pages, keep the default signal action. Stack sizes and core-file policy follow system limits.
 
 ## Rust panics
 
@@ -228,80 +223,31 @@ are relative to the source root, which keeps objects
 is a local symbol with no relocations, so each Plenty library in a program keeps
 its own.
 
-Inline checks (integer overflow, division by zero, shift counts, float-to-integer
-casts, `unwrap`) branch to a cold trap block; checks of one kind at one
-position share the block. In an ordinary executable the block is a single x86
-`ud2` or AArch64 `udf`, with its own Cranelift trap code, and the object holds a trap table mapping
-each such address to the check's kind and site record. Its addresses are
-32-bit offsets the linker resolves, so a PIE applies no relocations to it
-and its pages stay unread until a check fails. `plenty_main`
-registers the table, and startup installs a `SIGILL` handler. It uses the
-alternate signal stack by default; if a custom `SIGILL` action was already
-installed, its `SA_ONSTACK` and `SA_RESTART` choices and signal mask are retained.
-Unrelated signals invoke that saved action without removing Plenty's
-checked-trap handler. On a kernel-raised `SIGILL` at a listed check address the
-handler resumes the thread in the check's helper with the site as its
-argument, so the report, exit status and thread behaviour match a direct
-call. x86 restores a call-compatible stack; AArch64 restores PC, aligned SP and
-argument registers for a native C helper entry. Any other
-`SIGILL` goes to the previous action. The table lists only
-functions reachable from exported functions and destructors, so linker
-garbage collection still removes the rest. A function has 247 trap codes;
-later checks, and every check in a library, `--fuzz` build or
-[explicit executable callback build](../../facilities/04-interop/exports.md#executable-callbacks),
-compute the pointer in the cold block and call the helper. Executable callback
-builds omit the startup table altogether so it cannot root unused callback or
-destructor bodies after native section GC. Live native references and type
-metadata still retain their originating bodies through ordinary relocations.
-Neither check form adds a helper call on the passing path. A check whose
-condition the compiler computes from constants and finds false, such as the
-divisor's zero test in `x // 10` or the count test in `x >> 13`, emits no branch
-or trap call, in debug and release builds. A check that may fire, or always
-fires, keeps both. Collection helpers
-that check an index, key, range parameter, or separator take it as an argument:
-one address computation per call. An operation entry writes its result at a
-fixed offset in the argument block, which frees an argument for the site. Iteration reads and operations that cannot trap pass null. The runtime
-reads the record only when the trap fires and formats the report directly to
-standard error.
+### Inline checks and trap table
 
-For objects containing embedded std functions, user calls into std save and
-restore a thread-local pointer to the nearest user call site, except when a
-transitive analysis proves that the callee never reads it. This proof admits
-native operations that cannot trap, branches, enum and class operations on
-values whose release runs no compiled code, and direct calls to other proven
-functions. It includes allocation and fallible byte-to-text conversion: returning
-an error does not read the diagnostic context. Recursive components qualify
-only when every operation and every outgoing call qualifies. Unknown operations,
-indirect calls, generators, trapping operations and values whose cleanup can
-invoke user code remain conservative (issues #750 and #948).
+Inline checks (integer overflow, division by zero, shift counts,
+float-to-integer casts, `unwrap`) branch to a cold trap block shared by checks
+of one kind at one position. Neither check form adds a helper call on the
+passing path:
 
-A std body inlined into user code can also omit the context scope when only its
-own trap sites read it. Its inlined trap records name the user call site instead
-(issue #842). Such a body may call a proven context-free helper, construct a
-borrowed view, and release code-free owned values. A helper that can itself trap
-does not qualify for that direct-call proof: its source record needs the original
-user caller. Loops remain outside both proofs. These rules preserve trap kinds,
-messages, source positions and caller notes.
-A record's caller field is 0 in user code, 1 in std code that reads the
-thread-local caller, and otherwise the signed byte distance from the record to
-its user caller's record in the same table. User code also
-saves and restores it around generator advancement, collection operations that
-can run callbacks, and cleanup that can run compiled code: a class `__del__`,
-a generator, or a closure, channel or executor, which may own either. Releasing strings,
-byte storage, and records, boxes or collections of only those runs the runtime
-alone, which neither traps nor reads the context, so those releases skip it
-(issue #750). Std code saves and restores it only around
-indirect calls and direct calls to functions that may change it: a function
-may change the context when it tail-calls std from user code, makes an indirect
-tail call, calls such a function in tail position, or is a generator or a
-function without Plenty source. The runtime restores the context itself after
-each destructor, generator resumption, and sort-key comparison it runs, so no
-runtime helper changes it. Direct
-user-to-user calls need no context operations. Tail calls transfer the pointer without retaining
-the discarded frame. A std trap prints the original site and a caller note;
-ordinary user traps ignore this context. Site records are immutable, so the
-context needs no allocation. Worker threads start without a caller, and executor
-jobs clear the context between jobs. The pointer names a site, not a stack trace.
+- **Trap-table mode (ordinary executables):** The cold block emits a single x86 `ud2` or AArch64 `udf` with a distinct Cranelift trap code, mapped in an object-local trap table of linker-resolved 32-bit offsets (no PIE relocations; pages stay unread until a trap fires). `plenty_main` registers the table and installs a `SIGILL` handler on the alternate signal stack (preserving any existing `SIGILL` handler's `SA_ONSTACK`, `SA_RESTART`, and mask for unrelated signals). On a listed address, the handler resumes into the check's C helper with the site record (restoring a call-compatible stack on x86, or PC, aligned SP, and argument registers on AArch64). Only functions reachable from exports and destructors appear in the table, preserving linker section GC.
+- **Direct-call fallback:** Used after a function's 247 trap codes are exhausted, and for every check in libraries, `--fuzz` builds, and [explicit executable callback builds](../../facilities/04-interop/exports.md#executable-callbacks). Callback builds omit the startup trap table so it cannot root unused callback or destructor bodies past section GC; live references and type metadata retain needed bodies through ordinary relocations.
+- **Constant checks:** When a check's condition folds to constant false (such as the zero test in `x // 10` or shift count in `x >> 13`), no branch or trap is emitted in debug or release builds.
+- **Collection helpers:** Helpers that check an index, key, range parameter, or separator receive the site pointer as an argument (operations write their result at a fixed offset in the argument block to free an argument slot). Non-trapping operations and iteration reads pass null. The runtime reads the site record only when a trap fires and formats directly to stderr.
+
+### Std caller context
+
+When an object embeds `std` functions, user calls into `std` save and restore a
+thread-local pointer to the nearest user call site unless analysis proves the
+context is unnecessary. Site records are immutable, so the context allocates
+nothing; it identifies a call site, not a stack trace.
+
+- **Context-free callee proof:** User calls skip saving/restoring when a transitive proof shows the callee never reads the context. Eligible operations are non-trapping native ops, branches, enum/class ops whose cleanup runs no compiled code, allocation and fallible byte-to-text conversion (errors do not read diagnostic context), and direct calls to other proven functions (including recursive components where every op and call qualifies). Unknown ops, indirect calls, generators, trapping ops, and code-running cleanups remain conservative (issues #750, #948).
+- **Inlined `std` body proof:** An inlined `std` body also omits the context scope when only its own trap sites read it, rewriting those inlined records to name the user call site directly (issue #842). It may call proven context-free helpers, form borrowed views, and release code-free owners, but not helpers that can trap. Loops stay outside both proofs.
+- **Caller field encoding:** `0` in user code, `1` in `std` code that reads the thread-local caller, or the signed byte offset to the user caller's record in the same table.
+- **User-side saves:** Required around generator advancement, collection callbacks, and cleanups that may run compiled code (class `__del__`, generators, closures, channels, executors). Pure-runtime releases (strings, byte buffers, and records/boxes/collections of only those) skip it (issue #750). Direct user-to-user calls need no save; tail calls transfer the pointer without retaining the discarded frame.
+- **Std-side and runtime saves:** `std` saves/restores only around indirect calls and direct calls that may alter the context (user tail-calls into `std`, indirect tail calls, generators, or functions without Plenty source). The runtime restores context after destructors, generator resumptions, and sort-key comparisons.
+- **Formatting and threads:** A `std` trap prints its own site plus a caller note; user traps ignore the context. Worker threads start with no caller, and executor jobs clear it between jobs.
 
 A null site prints the message alone. Stack overflow, the token front end, and
 runtime contract failures such as a library object from another loaded instance

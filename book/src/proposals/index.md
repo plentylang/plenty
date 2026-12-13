@@ -107,6 +107,8 @@ records and local merge metadata; it did not rerun their feature suites.
 | [Portable `std.simd` and automatic pipeline SIMD](std-simd.md) | [Explicit SIMD](../design/stdlib/simd.md) with portable lanes and bounded native lowering | B23: broader API and automatic pipeline transformations |
 | [Columnar lists](columnar-list.md) | [Primitive-field `clist`](../design/facilities/01-builtins/clists.md) with local scalar pipelines | B76: richer views, fields, chunks and interchange |
 | [Timsort for stable, adaptive sorting](timsort.md) | [Stable key sorting](../design/facilities/01-builtins/lists.md) using merge sort (issue #806) | B37: adaptive merging and default-name migration remain proposals |
+| [Actor budgets and retained stacks](actor-budget-scheduling.md) | Compiler checkpoints, per-handler contexts, and guarded actor stacks ([actors and stages](../design/stdlib/actor.md#actors-and-stages)) | B85: sustained load and AArch64 qualification; archive once closed |
+| [Checking blocking operations in actor callbacks](actor-blocking-effects.md) | Compile-time checks for blocking waits in Plenty dependencies and foreign bindings ([blocking effects](../design/stdlib/actor.md#blocking-effects)) | B85, B22: archive once follow-up blocking-work offload settles |
 
 ## Not implemented
 
@@ -117,8 +119,6 @@ records and local merge metadata; it did not rerun their feature suites.
 | [One borrowed text type](unified-borrowed-text.md) — exploratory unification of `&str` and `&substr`; representation and generic-reference semantics remain adoption gates | B12; returned text relates to B11 |
 | [Runtime-independent networking protocols](sans-io-protocols.md) — agreed codec/session/driver direction; complete shared WebSocket session and both drivers remain proposed | B94, B85 |
 | [Model checking Plenty transition logic](transition-model-checking.md) — explore finite event orderings against shared application logic and replay counterexamples | B17 |
-| [Actor budgets and retained stacks](actor-budget-scheduling.md) — implemented compiler checkpoints, per-handler contexts and guarded actor stacks | B85 |
-| [Checking blocking operations in actor callbacks](actor-blocking-effects.md) — implemented compile errors for waits inferred through Plenty dependencies or declared by foreign bindings | B85, B22 |
 | [Multicore actors](multicore-actors.md) — proposed pinned workers, synchronous cross-worker delivery and supervision | B85 |
 | [Blocking work for actors](actor-blocking-work.md) — bounded native workers, independent job ownership and event-based completion | B85 |
 | [Async/await exploration](async-await.md) — owned movable frames, fallible admission and synchronous cancellation; isolated spike only | Unscheduled exploration; async implementation remains out of scope pending an adoption decision |

@@ -721,11 +721,11 @@ actor heaps and are neither limited nor freed by a trap.
 
 ## Limits
 
-- Serial stages run on the thread that creates the first actor heap. Heap
-  operations from other application threads fail. Starting a thread in a
-  handler traps the actor, since the thread could outlive the heap holding
-  its task. The [native ownership probe](../../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery)
-  exercises a private runtime entry for dedicated workers. The [stage control regression](../../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) exercises two root callbacks on that entry with separate stop flags and a shared stage counter. The [private root dispatcher](../../proposals/multicore-actors/evidence.md#scheduling-pinned-roots) runs checkpoint slices and ordinary mail on each root’s assigned worker. Its [private run barrier](../../proposals/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) waits for every worker to finish its current slice and reclaim deferred heaps before the controller can observe the stage. A [private child handoff](../../proposals/multicore-actors/evidence.md#child-construction-on-the-parent-worker) runs the construction hook on the parent worker and dispatches the resulting node on its assigned home. The [child exit regression](../../proposals/multicore-actors/evidence.md#child-exits-across-workers) exercises ordered `Down` delivery to a parent on another worker, including when its ordinary mailbox is full. The [handler spawn regression](../../proposals/multicore-actors/evidence.md#child-requests-from-handlers) checks immediate admission, requests retained across checkpoints, and ordinary and isolated construction failures on that private scheduler. Its [supervision regression](../../proposals/multicore-actors/evidence.md#supervised-rebuilding-on-pinned-workers) rebuilds a child at the same address and accepts mail while its parent is parked. [Cross-worker requests](../../proposals/multicore-actors/evidence.md#requests-across-workers) use one bounded record per outstanding request and retain their deadlines across a stage pause. The [worker readiness and timer regression](../../proposals/multicore-actors/evidence.md#worker-socket-readiness-and-timers) exercises registrations made on the home worker, socket reads parked across runs and bounded one-shot and periodic timers. The [private shutdown regression](../../proposals/multicore-actors/evidence.md#reusable-shutdown-on-pinned-workers) verifies owner-thread cleanup, release of parked sockets, preserved counters and fresh root admission on the same workers. The [stage-owned worker regression](../../proposals/multicore-actors/evidence.md#stage-owned-worker-threads) covers partial startup failures and joining the dedicated threads on drop. On these workers, a [root start](../../proposals/multicore-actors/evidence.md#starting-one-root-on-its-worker) runs one slice on the root's home before returning. Queued peers and readable sockets wait for the next run. Each root start or run makes newly registered counters available to the callbacks it dispatches. The [general controller regression](../../proposals/multicore-actors/evidence.md#general-stage-controller) covers queued stops, timer growth, heap observations and reuse.
+- Serial stages run on the thread that creates the first actor heap; heap
+  operations from other application threads fail. Starting a thread inside a
+  handler traps the actor because the thread could outlive the heap holding its
+  task. Experimental multicore pinned-worker runtime evidence is tracked in
+  [multicore actors evidence](../../proposals/multicore-actors/evidence.md).
 - An actor node cannot hold `str`; use `Bytes`, which also accepts text.
 - Copying a message copies owned values. Where `copy` would share storage
   instead, a `str` is duplicated and any other shared value stops the program
@@ -733,11 +733,13 @@ actor heaps and are neither limited nor freed by a trap.
 - One message type per stage; a request and its reply are both `M`.
 - Restart is one-for-one: a child's restart does not stop or restart its
   siblings, and the parent is not stopped when the restart limit is reached.
-- The process can track 4096 actor-owned descriptors for contained cleanup.
-  On Linux, accepting a TCP connection needs a free cleanup entry. A full table returns `NetError.HandleLimit` and leaves the peer queued. The [pinned-worker TCP regression](../../proposals/multicore-actors/evidence.md#accepted-tcp-streams-on-pinned-workers) exercises this limit. Other files opened beyond the limit can stay open after a trap. A token that
-  cannot register its wake descriptor uses bounded cancellation checks.
-- A stage holds at most `max_capacity` (1,048,576) actors, since a watch key
-  holds a 20-bit slot.
+- The process tracks up to 4,096 actor-owned descriptors for contained cleanup.
+  On Linux, accepting a TCP connection requires a free entry; a full table
+  returns `NetError.HandleLimit` and leaves the peer queued. Other files opened
+  beyond the limit may stay open after a trap. A token that cannot register its
+  wake descriptor falls back to bounded cancellation checks.
+- A stage holds at most `max_capacity` (1,048,576) actors (20-bit watch-key
+  slot).
 
 ## Acknowledgements
 

@@ -70,16 +70,35 @@ operations use `lock`-prefixed instructions or a `lock cmpxchg` loop.
 `std.sync.Mutex[T]` is the generic class in `stdlib/std/sync.plenty`: an
 `Atomic[u32]` state word and the value, stored inline, so moves, destruction,
 and worker eligibility are ordinary class behavior. Its fields are private;
-`lock()` and `into_inner()` are compiler intrinsics. A lock block stores the
-mutex reference in a hidden guard local and roots the value's exclusive loan
-there, while the mutex's own shared loan stays live until the block's exit.
-The ownership checker treats the guard as live from the lock to the unlock and
-rejects a join reached while a live guard's `T` matches a `Mutex[T]` the
-worker's inputs can reach. Each pool submission records the `Mutex[T]` types
-its job input can reach, beside the sender message types, in the function's
-submission list and in the future's local provenance; `result()` and each
-shutdown run the same guard scan against them. Reachability walks through
-`Shared[...]` contents.
+`lock()` and `into_inner()` are compiler intrinsics.
+
+A lock block stores the mutex reference in a hidden guard local and roots the
+value's exclusive loan there, while the mutex's shared loan stays live until
+the block exits. The ownership checker tracks the guard from lock to unlock and
+rejects any join reached while a live guard's `T` matches a `Mutex[T]`
+reachable from the worker's inputs. Pool submissions record reachable
+`Mutex[T]` types beside sender message types in the function's submission list
+and the future's local provenance; `result()` and shutdown run the same guard
+scan, walking through `Shared[...]` contents.
+
+### Lock state and fast/slow paths
+
+Locking follows mutex 2 of Drepper's *Futexes Are Tricky* in the state word:
+
+- **Low two bits (lock state):** `0` unlocked, `1` locked, `2` locked with possible waiters.
+- **Bit 2 (`4`):** `lock_when` waiters sleeping on a separate sequence word.
+
+Operations:
+
+- **`lock()`:** Inline `atomic_cas` from `0` to `1`. On failure, `plenty_mutex_lock_slow` compare-exchanges the lock bits to `2` (preserving bit 2) and sleeps with `FUTEX_WAIT_PRIVATE` until they become `0`, retrying `EINTR` and `EAGAIN`.
+- **`unlock()`:** Inline `atomic_rmw` exchange to `0`. Calls `plenty_mutex_release` only when the replaced value exceeded `1`: lock bits `2` wake one lock waiter (`FUTEX_WAKE_PRIVATE`), and bit 2 increments the sequence word and wakes all condition sleepers.
+- **`lock_now()`:** Calls `plenty_mutex_try_lock` only when its compare-exchange observes `4` (unlocked with condition waiters).
+- **`lock_when` (`plenty_mutex_wait`):** Returns immediately if the monotonic deadline has passed. Otherwise reads the sequence word under the lock, exchanges the state to `4` (waking a lock waiter if the lock bits were `2`), sleeps on the sequence word for at most 10 ms, and relocks via the slow path. Reading the sequence word under the lock ensures an intervening unlock updates the word before the sleep, preventing lost wakes.
+
+Linux issues the `futex` syscall directly; Apple targets use one shared pthread
+condition variable, and Windows uses `WaitOnAddress`. Locking allocates
+nothing, and a held lock is never abandoned by unwinding because traps
+terminate the process.
 
 ## Shared owners
 
@@ -91,24 +110,3 @@ emits the box's move-out or mutable projection for a handle. `share()` is the
 ordinary retain of a loaded owner. Construction rejects contents that reach an
 executor or future, or that reach the same `Shared[T]` through a `Mutex` or a
 channel endpoint.
-
-Locking follows mutex 2 of Drepper's "Futexes Are Tricky" in the state word's
-low two bits: 0 is unlocked, 1 locked, and 2 locked with possible waiters. Bit
-2 (4) records `lock_when` waiters, which sleep on a separate sequence word.
-Lock is an inline `atomic_cas` from 0 to 1. On failure,
-`plenty_mutex_lock_slow` compare-exchanges the lock bits to 2, keeping bit 2,
-and sleeps with `FUTEX_WAIT_PRIVATE` until it finds them 0; `EINTR` and
-`EAGAIN` retry. Unlock is an inline `atomic_rmw` exchange to 0, and calls
-`plenty_mutex_release` only when it replaced a value above 1: lock bits 2 wake
-one lock waiter (`FUTEX_WAKE_PRIVATE`), and bit 2 increments the sequence word
-and wakes all of its sleepers. `lock_now()` calls `plenty_mutex_try_lock` only
-when its compare-exchange found 4, an unlocked word with condition waiters.
-`plenty_mutex_wait`, one `lock_when` round, returns at once if the monotonic
-deadline has passed; otherwise it reads the sequence word, exchanges the state
-to 4 (waking a lock waiter if the lock bits were 2), sleeps on the sequence
-word for at most 10 ms, and relocks with the slow path. Reading the sequence
-under the lock means an unlock between the release and the sleep changes the
-word first, so no wake is lost. The runtime issues the `futex` system call
-directly; Apple targets use one shared pthread condition variable, and Windows
-`WaitOnAddress`. Nothing allocates; a held lock is never abandoned by unwinding,
-because traps terminate the process.
