@@ -30,9 +30,6 @@ jobs:
   portability:
     if: *check-main
     uses: ./.github/workflows/portability.yml
-    permissions:
-      contents: read
-      actions: read
 
   archives:
     if: *check-main

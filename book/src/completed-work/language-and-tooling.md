@@ -1759,6 +1759,8 @@ Remaining inference/value candidates stay **B16** in the [backlog](../backlog.md
 [Release automation](../development/releasing.md#release) checks the starting commit
 against GitHub main and successful CI before invoking cargo-release. Tag pushes
 build and publish versioned assets without repeating the CI suites.
+[Native qualification](../development/ci-workflow.md#native-os-qualification)
+keeps stable checks in portability, pinned builds in archives and timing in unified CI.
 
 [Multiple transitive dependency versions](https://github.com/plentylang/completed-proposals/blob/main/multiversion-dependencies.md)
 are implemented with exact source identities, one outgoing mapping per source,

@@ -205,7 +205,7 @@ preserves the local output layout.
 | Publish | Tag pushes only. Creates a draft release with every target's archives and checksums, then publishes it (`publish.sh`) |
 | Check timing report | Runs after the CI jobs, even when predecessors fail; retains summary and raw job/step data for 30 days when produced. Cancellation can prevent reporting. |
 
-A manual [native OS qualification run](ci-workflow.md#native-os-qualification)
+The [native archive workflow](ci-workflow.md#native-os-qualification)
 prepares the compiler and dataframe engine concurrently, then packages their
 artifacts on a fresh runner. `build-native.sh --out-dir DIR --test --phase prepare`
 only builds/tests the pinned compiler. `--phase package --engine-dir DIR`

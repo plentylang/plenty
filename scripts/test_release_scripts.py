@@ -624,13 +624,9 @@ class ReleasePreparation(unittest.TestCase):
         self.assertIn("needs: [plan, native-package]", job("native-smoke"))
         for name in ("test", "smoke", "native-smoke"):
             self.assertIn("inputs.package_only != true", job(name))
-        # New tags can restore the compatible default-branch qualification cache:
-        # the cache action's default job-id suffix otherwise prevents that.
-        qualification = (REPO / ".github/workflows/portability.yml").read_text()
-        shared = re.findall(r"shared-key: (.+)", workflow)
-        self.assertEqual(len(shared), 2)
-        for key in shared:
-            self.assertIn("shared-key: " + key, qualification)
+        self.assertIn("smoke-native.py", job("native-smoke"))
+        self.assertIn("shared-key: portability-release-", job("native-build"))
+        self.assertIn("shared-key: portability-dataframe-", job("native-engine"))
         self.assertIn(". -> target/release-compiler", job("build"))
         self.assertNotIn("plenty-dataframe -> target", job("build"))
         self.assertIn("plenty-${{ matrix.engine }} -> target", job("engine"))

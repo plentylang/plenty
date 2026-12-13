@@ -16,47 +16,41 @@ class NativeCiWorkflow(unittest.TestCase):
         self.native = (ROOT / ".github/workflows/portability.yml").read_text()
         self.release = (ROOT / ".github/workflows/archives.yml").read_text()
 
-    def test_stable_release_and_engine_preparation_are_independent(self):
-        for name in ("compiler", "release-compiler", "dataframe"):
-            with self.subTest(job=name):
-                self.assertNotIn("needs:", job(self.native, name))
+    def test_portability_only_runs_stable_compiler_matrix(self):
+        self.assertNotIn("workflow_dispatch:", self.native)
+        self.assertEqual(re.findall(r"^  ([\w-]+):", self.native.split("jobs:\n")[1], re.M),
+                         ["compiler"])
         stable = job(self.native, "compiler")
+        for target in ("aarch64-apple-darwin", "x86_64-pc-windows-msvc"):
+            self.assertIn("target: " + target, stable)
+        self.assertIn("rustup toolchain install stable", stable)
         for check in ("native/tools.rs", "native/ring_sources.rs", "platform-tests/Cargo.toml",
                       "cargo build --locked --workspace --timings",
                       "cargo test --locked --workspace --lib", "test_arm_stack_probes::"):
             self.assertIn(check, stable)
         self.assertNotIn("--phase prepare", stable)
-        pinned = job(self.native, "release-compiler")
-        self.assertIn("--test --phase prepare", pinned)
-        self.assertIn("native-compiler-${{ matrix.target }}", pinned)
-        self.assertIn("--validate", job(self.native, "dataframe"))
-        self.assertIn("needs: [compiler, release-compiler, dataframe]", job(self.native, "package"))
-        self.assertIn("smoke-native.py", job(self.native, "package"))
 
     def test_windows_checkouts_match_release_lf_policy_before_hashing(self):
-        for name in ("compiler", "release-compiler", "dataframe", "package"):
-            body = job(self.native, name)
-            self.assertLess(body.index("git config --global core.autocrlf false"),
-                            body.index("uses: actions/checkout@"))
-        for name in ("native-build", "native-engine"):
-            body = job(self.release, name)
+        for workflow, name in ((self.native, "compiler"), (self.release, "native-build"),
+                               (self.release, "native-engine"), (self.release, "native-package")):
+            body = job(workflow, name)
             self.assertLess(body.index("git config --global core.autocrlf false"),
                             body.index("uses: actions/checkout@"))
 
-    def test_shared_cache_policy_and_valid_cargo_color_match(self):
+    def test_cache_policy_and_valid_cargo_color(self):
         for workflow in (self.native, self.release):
             self.assertIn("\nenv:\n  CARGO_TERM_COLOR: always\n", workflow)
             # Empty CARGO_TERM_COLOR breaks cargo metadata inside rust-cache.
             self.assertNotRegex(workflow, r'CARGO_TERM_COLOR:\s*[\'\"]{2}')
-        for key in re.findall(r"shared-key: (.+)", self.release):
-            self.assertIn("shared-key: " + key, self.native)
-        for name in ("release-compiler", "dataframe"):
-            self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job(self.native, name))
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job(self.native, "compiler"))
 
-    def test_report_waits_for_all_qualification_jobs_even_on_failure(self):
-        body = job(self.native, "timings")
+    def test_unified_report_waits_for_native_and_archive_jobs_even_on_failure(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        body = job(ci, "timings")
         self.assertIn("if: always()", body)
-        self.assertIn("needs: [compiler, release-compiler, dataframe, package]", body)
+        needs = re.search(r"needs: \[(.+)\]", body).group(1).split(", ")
+        self.assertIn("portability", needs)
+        self.assertIn("archives", needs)
         self.assertIn("actions: read", body)
         self.assertIn("scripts/check_timings.py ci", body)
         self.assertIn("retention-days: 30", body)

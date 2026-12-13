@@ -68,53 +68,23 @@ links with `/usr/libexec/mold/ld` (`scripts/ci_check_mold.sh`); see
 
 ### Native OS qualification
 
-The experimental macOS ARM64 and Windows x86-64 checks in
-`.github/workflows/portability.yml` run stable qualification in unified CI.
-The archive workflow handles pinned preparation, packaging and smoke tests
-once for that commit. Manual portability runs include all three preparation jobs,
-then a dependent packaging job. The structure keeps qualification and release
-pipelines isolated and enables parallelism across stable qualification,
-pinned-release compiler and engine preparation.
+Unified CI runs two workflows in parallel on macOS ARM64 and Windows x86-64.
 
-**Stable qualification:** the `compiler` job runs stable Rust, builds the
-compiler and runtime, executes boundary checks (native tools and ring crypto
-sources), runs the full compiler build and unit tests, and on macOS executes
-AArch64 stack-probe integration tests. Stable qualification dependencies live
-in `target/qualification/` and retain their independent cache key.
+- `portability.yml` builds the compiler and runtime with stable Rust, checks
+  native tools and ring crypto sources, and runs unit tests. macOS also runs
+  AArch64 stack-probe integration tests. Stable dependencies use a separate
+  cache under `target/qualification/`.
+- [Release archives](releasing.md#what-the-workflow-does) uses the pinned Rust
+  toolchain in `archives.yml`. Independent jobs prepare the compiler and
+  dataframe engine. Packaging requires both, audits the binaries and adds
+  notices. Fresh runners smoke-test the archives, including relocation.
 
-**Pinned release preparation:** `release-compiler` and `dataframe` jobs run
-independently with the pinned Rust version from `scripts/release/toolchain.env`.
-Both use shared-key ingredients (target policy, build-script contents) and
-maintain independent caches: `target/native-release/` for the compiler and
-`plenty-dataframe/target/` for the engine. The compiler job builds, tests and
-preserves the release binaries; the engine job builds, validates and preserves
-the release engine. Neither upgrades stable or touches the other's workspace.
-
-**Packaging:** a dependent `package` job on each matrix downloads both compiler
-and engine artifacts from the same run. It installs the pinned Rust toolchain
-for licensing extraction, audits the executables and engine baselines, installs
-notices, and runs the complete archive smoke checks including relocation. Tar
-artifacts retain executable modes and macOS signatures. Packaging requires all
-three preceding jobs to succeed.
-
-**Checkout and cache parity:** native jobs use `core.autocrlf false` before
-checkout so Windows policy-file hashes match Release. Both workflows set valid
-`CARGO_TERM_COLOR: always`; the former empty Release override made Cargo
-metadata discovery and cache cleanup fail. Shared keys retain target-policy/build-script
-identity; the cache action independently fingerprints Rust toolchains,
-environment and lockfiles. Pinned preparation no longer upgrades stable in the
-same job. Preinstalled toolchains can still cause cache misses when runner
-images change.
-
-**Timing reports:** the `timings` job runs after all preparation and packaging
-jobs, whether or not earlier jobs fail, and retains the summary and raw data
-with a 30-day retention. A measured portability run (43647440733 at 6a466afb)
-had a total span of 1038 seconds (17m18): macOS compiler stage 802 seconds,
-Windows compiler stage 641 seconds, Windows engine stage 127 seconds. For
-comparison, the prior run (43626875810) spanned 1682 seconds. Cache conditions
-and host load differ between runs. These are old-pipeline baselines; the
-changed workflow has not been run on hosted runners. Cache reuse is documented in the
-[completed-work record](../completed-work/language-and-tooling.md#native-qualification-build-reuse-issue-850).
+Both workflows disable Git line-ending conversion before checkout so Windows
+hashes the same policy files. Compiler and engine caches include their own
+target policy and build inputs. Tar archives preserve executable modes and
+macOS signatures. The [unified timing report](#timings) covers both workflows.
+See the [native build reuse record](../completed-work/language-and-tooling.md#native-qualification-build-reuse-issue-850)
+for historical measurements.
 
 No new OS is admitted by these checks. Separate cache actions prevent cleanup
 from removing another workspace's dependencies. Cache keys distinguish each
