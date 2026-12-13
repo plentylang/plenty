@@ -2070,3 +2070,16 @@ Across four [paired HTTPS measurements](../design/stdlib/actor-http-tls-comparis
 the mean small-GET interval between requests without a selector poll
 fell from 2.65 to 2.30 µs. A worker still restores parked callbacks with
 the full context switch. AArch64 keeps its existing entry path.
+
+## Local readiness delivery (issue #1091)
+
+Pinned workers publish scalar watch messages without starting a heap copy
+and can claim idle actors directly in FIFO order. A worker checks rebuilds
+and mail under one lock. The HTTP selector and local ticket window now
+both hold 64 entries. Regression cases cover reserved capacity, stale
+incarnations, repeated readiness and returning a claim on pause.
+
+In the [paired HTTPS runs](../design/stdlib/actor-http-tls-comparison.md#local-readiness-delivery)
+the mean one-worker interval between small GETs fell from 2.80 to 2.51 µs.
+The larger batch may delay a newly ready socket. The throughput gap to
+Axum remains on all three routes.

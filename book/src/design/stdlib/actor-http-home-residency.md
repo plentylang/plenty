@@ -46,15 +46,24 @@ To dilute HTTP work, another control increased the recurrence from 100,000 to 12
 
 ## Home-local checkpoint queues
 
-A running pinned worker retains up to eight dispatch tickets in FIFO order.
+A running pinned worker retains dispatch tickets in FIFO order. General
+stages retain up to eight. The [HTTP pool](actor-http-tls-comparison.md#local-readiness-delivery)
+retains up to 64 to match its selector batch. Both use a fixed array of 64
+tickets per worker.
 The directory marks each ticket as claimed while the worker holds it. Another
 worker can publish mail to that actor without giving it a second turn. A
 checkpoint appends its continuation behind the work already waiting on its
 home. If more tickets are ready than fit locally, the directory keeps the
 overflow in its existing queue. The scheduler allocates no storage per turn.
 
-The home still reaps deferred heaps, polls its selector and checks its earliest
-timer before dispatch. Ready publication, timer installation and epoch changes
+The home can append a watch ticket directly when the actor is idle, no
+exit notice is pending, the directory queue is empty and the local queue
+has space. It checks mailbox capacity under the directory lock, counting
+reservations held by remote copies. The readiness message stays in the
+mailbox until dispatch, so normal priority rules still apply.
+
+The home still reaps deferred heaps and checks its earliest timer before
+dispatch. Directory enqueue, timer installation and epoch changes
 set a per-home atomic flag under the directory mutex. The home checks the flag
 before dispatching from the local queue. Under the same mutex it imports new
 work, records the earliest deadline and clears the flag when the directory

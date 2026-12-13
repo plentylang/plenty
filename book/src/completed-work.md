@@ -84,6 +84,8 @@ The [completed proposals archive](https://github.com/plentylang/completed-propos
   separates socket time from work between requests.
   [Fresh callback entry](completed-work/performance.md#fresh-callback-entry-issue-1090)
   reduces the cost of starting an actor turn on x86-64 GNU/Linux.
+  [Local readiness delivery](completed-work/performance.md#local-readiness-delivery-issue-1091)
+  reduces actor mailbox and polling work.
   [Byte method access](completed-work/performance.md#byte-method-access-issue-741)
   records the narrow checked helpers delivered for issue #741 and the
   [loop-cached byte access](completed-work/performance.md#loop-cached-byte-access-issue-843)
