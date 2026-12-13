@@ -11,10 +11,17 @@ from run import OUT
 cpus = os.environ.get("POOL_CPUS", "0,2,4,6,8,10,12,14")
 os.sched_setaffinity(0, {int(c) for c in cpus.split(",")})
 parser = argparse.ArgumentParser()
-parser.add_argument("--adaptive", action="store_true")
-trial = parser.parse_args().adaptive
-samples = {"base": [], ("adaptive" if trial else "transfer"): []}
-with (OUT / ("long-adaptive.csv" if trial else "long.csv")).open("w") as log:
+group = parser.add_mutually_exclusive_group()
+group.add_argument("--adaptive", action="store_true")
+group.add_argument("--policy", action="store_true")
+options = parser.parse_args()
+if options.policy:
+    samples = {"full": [], "adaptive": []}
+    filename = "long-policy.csv"
+else:
+    samples = {"base": [], ("adaptive" if options.adaptive else "transfer"): []}
+    filename = "long-adaptive.csv" if options.adaptive else "long.csv"
+with (OUT / filename).open("w") as log:
     writer = csv.writer(log)
     writer.writerow(["mode", "repeat", "ms", "peak_kib", "context_switches"])
     for i in range(-1, 4):

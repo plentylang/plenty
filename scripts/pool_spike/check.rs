@@ -82,7 +82,7 @@ fn spike_handoff() {
 
 // These tests use a fresh process with System as the test runner's allocator.
 // This isolates the real runtime cache from unrelated test allocations.
-#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
 fn leave_one_slab_in_reserve() -> usize {
     std::thread::spawn(|| {
         FIXED_MS.set(Some(100));
@@ -115,7 +115,7 @@ fn leave_one_slab_in_reserve() -> usize {
     .unwrap()
 }
 
-#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
 #[test]
 fn pressure_retry_reuses_a_slab_held_by_another_class() {
     let slab = leave_one_slab_in_reserve();
@@ -128,7 +128,7 @@ fn pressure_retry_reuses_a_slab_held_by_another_class() {
     free(p, 0);
 }
 
-#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
 #[test]
 fn refill_sweeps_an_idle_class() {
     let slab = leave_one_slab_in_reserve();
@@ -180,4 +180,77 @@ fn only_sustained_contention_enables_one_class_temporarily() {
     assert!(!transfer::offer(class, &mut taken));
     assert_eq!(taken.count, count + 1);
     taken.give_back(&mut lock(), taken.count);
+}
+
+#[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
+#[test]
+fn burst_then_quiet_then_burst() {
+    let class = CLASSES - 1;
+    let count = LIMITS[class];
+    let mut bin = VACANT;
+    FIXED_MS.set(Some(100));
+    lock().fill(class, &mut bin, count + 1);
+    let signal = |now| {
+        FIXED_MS.set(Some(now));
+        #[cfg(pool_trial = "adaptive")]
+        for _ in 0..8 {
+            lock().pressure[class].observe(now, class);
+        }
+    };
+    signal(100);
+    // Renew just before the first window expires. Publish late enough
+    // that the batch is still fresh when the renewed window closes.
+    signal(100 + DECAY_MS - 1);
+    FIXED_MS.set(Some(100 + DECAY_MS));
+    assert!(transfer::offer(class, &mut bin));
+    let mut taken = VACANT;
+    FIXED_MS.set(Some(100 + 2 * DECAY_MS - 1));
+    let hit = transfer::take(class, count / 2, &mut taken);
+    assert_eq!(hit, cfg!(pool_trial = "full"));
+    if !hit {
+        // A new burst can claim the fresh batch before the next sweep.
+        signal(100 + 2 * DECAY_MS - 1);
+        assert!(transfer::take(class, count / 2, &mut taken));
+    }
+    assert_eq!(taken.count, count);
+    taken.push(bin.pop());
+    taken.give_back(&mut lock(), taken.count);
+}
+
+// Sequential workers each need less than one slab. With no overlapping
+// lifetimes, a single mapping should suffice unless a reserve pins it.
+#[cfg(not(pool_trial = "transfer"))]
+#[test]
+fn serial_workers_rotate_size_classes() {
+    FIXED_MS.set(Some(100));
+    for (class, limit) in LIMITS.into_iter().enumerate() {
+        std::thread::spawn(move || {
+            FIXED_MS.set(Some(100));
+            let blocks: Vec<_> = (0..limit + limit / 2).map(|_| alloc(class)).collect();
+            let slab = Slab::of(blocks[0]);
+            for block in blocks {
+                assert!(!block.is_null());
+                assert_eq!(Slab::of(block), slab);
+                free(block, class);
+            }
+        })
+        .join()
+        .unwrap();
+        let central = lock();
+        let pinned = central.partial.iter().filter(|p| !p.is_null()).count();
+        if cfg!(pool_trial = "full") {
+            assert_eq!(pinned, class + 1);
+            assert!(central.newest.is_null());
+        } else {
+            assert_eq!(pinned, 0);
+            assert!(!central.newest.is_null());
+            assert_eq!(central.newest, central.oldest);
+        }
+    }
+    let mut central = lock();
+    #[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
+    transfer::reclaim(&mut central, Some(100 + DECAY_MS));
+    central.trim(100 + 2 * DECAY_MS);
+    assert!(central.partial.iter().all(|p| p.is_null()));
+    assert!(central.newest.is_null());
 }

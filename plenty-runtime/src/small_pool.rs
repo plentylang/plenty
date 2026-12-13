@@ -29,7 +29,7 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+#[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
 mod transfer;
 
 const QUANTUM: usize = 16;
@@ -577,7 +577,7 @@ pub(crate) fn alloc(class: usize) -> *mut u8 {
         .unwrap_or_else(|_| {
             let mut central = lock();
             let block = central.take(class);
-            #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+            #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
             if block.is_null() {
                 transfer::reclaim(&mut central, None);
                 return central.take(class);
@@ -595,7 +595,7 @@ fn refill(bin: &mut Bin, class: usize) -> *mut u8 {
 
 #[cold]
 fn refill_count(bin: &mut Bin, class: usize, want: usize) -> *mut u8 {
-    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
     if transfer::take(class, want, bin) {
         return bin.pop();
     }
@@ -604,7 +604,7 @@ fn refill_count(bin: &mut Bin, class: usize, want: usize) -> *mut u8 {
     #[cfg(not(pool_trial = "adaptive"))]
     let mut central = lock();
     central.fill(class, bin, want);
-    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive"))]
+    #[cfg(any(pool_trial = "transfer", pool_trial = "adaptive", pool_trial = "full"))]
     if bin.count == 0 {
         transfer::reclaim(&mut central, None);
         central.fill(class, bin, want);
@@ -679,7 +679,7 @@ fn check_free(block: *mut u8, class: usize) {
 #[inline(never)]
 fn flush(bin: &mut Bin, _class: usize) {
     let half = (bin.count + if cfg!(pool_trial = "front") { 32 } else { 0 }) / 2;
-    #[cfg(pool_trial = "adaptive")]
+    #[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
     if transfer::offer(_class, bin) {
         return;
     }

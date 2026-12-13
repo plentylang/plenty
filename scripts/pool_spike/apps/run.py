@@ -2,6 +2,7 @@
 import argparse
 import csv
 import os
+import resource
 import statistics
 import subprocess
 import time
@@ -20,8 +21,13 @@ CASES = {
 }
 
 
+def child_cpu_ms():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (usage.ru_utime + usage.ru_stime) * 1000
+
+
 def measure(name, source, args, writer, modes=MODES, repeats=None):
-    parallel = args.startswith("8 ")
+    parallel = args.startswith(("2 ", "4 ", "8 "))
     cpus = os.environ.get("POOL_CPUS", "0,2,4,6,8,10,12,14").split(",")
     os.sched_setaffinity(0, {int(c) for c in (cpus if parallel else cpus[:1])})
     reference = None
@@ -32,12 +38,14 @@ def measure(name, source, args, writer, modes=MODES, repeats=None):
         order = modes[offset:] + modes[:offset]
         for mode in order:
             exe = OUT / f"{source}.plenty.{mode}"
+            cpu_start = child_cpu_ms()
             start = time.perf_counter_ns()
             result = subprocess.run(
                 ["/usr/bin/time", "-f", "%M", exe, *args.split()],
                 capture_output=True, check=True, timeout=60, text=True,
             )
             ms = (time.perf_counter_ns() - start) / 1e6
+            cpu_ms = child_cpu_ms() - cpu_start
             peak = int(result.stderr.strip())
             output = result.stdout.split()
             # textwrap prints its internal timer before the byte checksum.
@@ -47,18 +55,21 @@ def measure(name, source, args, writer, modes=MODES, repeats=None):
             if not checksum or checksum != reference:
                 raise ValueError((name, mode, checksum, reference))
             if i >= 0:
-                samples[mode].append((ms, peak))
-                writer.writerow([name, mode, i, ms, peak, " ".join(checksum)])
+                samples[mode].append((ms, peak, cpu_ms))
+                writer.writerow([name, mode, i, ms, peak, " ".join(checksum), cpu_ms])
     for mode, rows in samples.items():
-        times, peaks = zip(*rows)
+        times, peaks, cpu = zip(*rows)
         print(name, mode, round(statistics.median(times), 2),
-              statistics.median(peaks), flush=True)
+              statistics.median(peaks), round(statistics.median(cpu), 2), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--adaptive", action="store_true")
-    trial = parser.parse_args().adaptive
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--adaptive", action="store_true")
+    group.add_argument("--policy", action="store_true")
+    options = parser.parse_args()
+    trial = options.adaptive or options.policy
     cases = CASES
     modes = MODES
     if trial:
@@ -67,9 +78,15 @@ if __name__ == "__main__":
             "logs-one-small": ("logs", "1 32 512"),
             **{name: case for name, case in CASES.items() if name not in ("sets", "text")},
         }
-    with (OUT / ("adaptive.csv" if trial else "apps.csv")).open("w") as log:
+    if options.policy:
+        modes = ["base", "full", "adaptive"]
+        cases.update({
+            f"logs-large-{n}": ("logs", f"{n} 1024 96") for n in (2, 4)
+        })
+    filename = "policy.csv" if options.policy else "adaptive.csv" if trial else "apps.csv"
+    with (OUT / filename).open("w") as log:
         writer = csv.writer(log)
-        writer.writerow(["case", "mode", "round", "ms", "peak_kib", "output"])
+        writer.writerow(["case", "mode", "round", "ms", "peak_kib", "output", "cpu_ms"])
         for case, (src, argv) in cases.items():
             measure(case, src, argv, writer, modes, 9 if trial else None)
             log.flush()

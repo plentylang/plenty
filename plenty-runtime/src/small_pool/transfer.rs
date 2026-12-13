@@ -3,11 +3,11 @@
 use super::*;
 use std::sync::atomic::AtomicU64;
 
-#[cfg(not(pool_trial = "adaptive"))]
+#[cfg(pool_trial = "transfer")]
 const DEPTH: usize = 8;
-// Adaptive transfers a full bin and retains the overflow block locally.
+// Full-bin transfer retains the overflow block locally.
 // Four bins keep the same upper bound as eight half-bins.
-#[cfg(pool_trial = "adaptive")]
+#[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
 const DEPTH: usize = 4;
 #[cfg(pool_trial = "adaptive")]
 static UNTIL: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
@@ -51,9 +51,10 @@ pub(super) fn observe_lock(class: usize) -> std::sync::MutexGuard<'static, Centr
     central
 }
 
-#[cfg(pool_trial = "adaptive")]
+#[cfg(any(pool_trial = "adaptive", pool_trial = "full"))]
 pub(super) fn offer(class: usize, bin: &mut Bin) -> bool {
     let now = sweep();
+    #[cfg(pool_trial = "adaptive")]
     if now >= UNTIL[class].load(Ordering::Relaxed) {
         return false;
     }

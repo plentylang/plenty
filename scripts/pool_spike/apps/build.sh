@@ -15,10 +15,10 @@ sources=(scripts/pool_spike/apps/{logs,records}.plenty examples/{textwrap,set}_b
 for src in "${sources[@]}"; do
     "$compiler" --emit-object "$src" -o "$out/$(basename "$src").o"
 done
-for mode in base transfer adaptive grow front combined; do
+for mode in base transfer adaptive full grow front combined; do
     flags=()
     case "$mode" in
-        transfer|adaptive|grow|front) flags+=(--cfg "pool_trial=\"$mode\"") ;;
+        transfer|adaptive|full|grow|front) flags+=(--cfg "pool_trial=\"$mode\"") ;;
         combined) flags+=(--cfg 'pool_trial="transfer"' --cfg 'pool_trial="front"') ;;
     esac
     cargo rustc --locked --release -p plenty-runtime --features executable -- "${flags[@]}"

@@ -8,6 +8,7 @@ programs on Linux. No trial is enabled in a normal build.
 | base | Default thread-local free lists |
 | transfer | Per-class exchange of full half-bins, with expiry and pressure recovery |
 | adaptive | Whole bins shared only for size classes with recent slab lock contention |
+| full | Whole bins shared without checking contention |
 | grow | Gradual refills, using the default linked lists |
 | front | Gradual refills and a 32-pointer array ahead of each list |
 | combined | Transfer plus front |
@@ -48,12 +49,14 @@ python3 -B scripts/pool_spike/apps/run.py
 python3 -B scripts/pool_spike/apps/long.py
 python3 -B scripts/pool_spike/apps/run.py --adaptive
 python3 -B scripts/pool_spike/apps/long.py --adaptive
+python3 -B scripts/pool_spike/apps/run.py --policy
+python3 -B scripts/pool_spike/apps/long.py --policy
 RUSTFLAGS='--cfg=pool_trial="transfer" --cfg=pool_trial="front"' \
   cargo test --locked -p plenty-runtime --features allocation-checks --lib
 ```
 
 The build compiles each Plenty source once with the optimized compiler
-and links that same object against six release archives built by Cargo
+and links that same object against seven release archives built by Cargo
 with the executable feature. This controls for compiler output. Cargo's
 runtime build differs from the compiler's vendored thin-LTO packaging.
 The runner rotates execution order and compares output on every run.
@@ -170,3 +173,63 @@ workloads and contention thresholds. The isolated checks in the standalone
 build script exercise window reset, activation, isolation between classes,
 expiry and pressure recovery. The adaptive runtime suite uses
 `RUSTFLAGS='--cfg=pool_trial="adaptive"'` with the test command above.
+
+## Whole-bin sharing with and without contention checks
+
+The `--policy` runs compare adaptive sharing with `full`, which always
+offers and accepts whole bins. Both use four slots per class, the same
+sweep and retry policy, and a 264-byte thread-local cache on this host.
+The difference includes the cost of detecting contention. The short
+runs include the default allocator. The longer runs alternate the two
+sharing policies. Results go to `policy.csv` and `long-policy.csv`.
+
+### Idle memory and reuse
+
+The standalone test `serial_workers_rotate_size_classes` runs 16 workers
+one after another at a fixed clock time. Each allocates about 24 KiB in
+a different size class, frees it and exits. With no contention, base and
+adaptive recycle one 64 KiB slab across all workers. Full leaves one
+partially occupied slab per class, keeping 1 MiB mapped until reclamation
+in this test. These are slab mappings. The test does not measure RSS.
+
+A separate clock-controlled test exercises two bursts. Renewing the
+activation window keeps sharing available past the first deadline.
+At expiry adaptive stops taking batches, even if a recent deposit is
+younger than one second. A new burst can reuse that batch before a sweep.
+The pressure retry can reclaim it even while sharing is inactive.
+
+### Application comparison
+
+Two sweeps used the same release executables on a busy shared host.
+Each elapsed cell gives the median milliseconds for sweep one / sweep
+two. Each sweep rotates three builds over nine rounds after warmup.
+The last columns count rounds where adaptive finished sooner than
+the indicated build. Worker counts refer to the thread pool. The
+single-worker large log case uses 32 pages and the parallel large log
+cases each use 96, so compare builds within a row.
+
+| Workload | Base | Full | Adaptive | Faster than base | Faster than full |
+|---|---:|---:|---:|---:|---:|
+| Logs, 32 lines, 1 worker | 239 / 187 | 316 / 207 | 310 / 206 | 7/18 | 9/18 |
+| Logs, 1024 lines, 1 worker | 261 / 327 | 295 / 326 | 319 / 334 | 6/18 | 4/18 |
+| Logs, 1024 lines, 2 workers | 550 / 763 | 557 / 719 | 584 / 791 | 6/18 | 7/18 |
+| Logs, 1024 lines, 4 workers | 495 / 669 | 439 / 592 | 399 / 640 | 15/18 | 4/18 |
+| Logs, 1024 lines, 8 workers | 541 / 439 | 428 / 379 | 396 / 342 | 17/18 | 10/18 |
+| Logs, 32 lines, 8 workers | 259 / 283 | 276 / 288 | 258 / 278 | 8/18 | 12/18 |
+| JSON, 32 records, 8 workers | 292 / 247 | 304 / 263 | 292 / 269 | 12/18 | 11/18 |
+| JSON, 256 records, 8 workers | 426 / 442 | 392 / 430 | 383 / 417 | 12/18 | 10/18 |
+
+The second sweep added CPU milliseconds for the process tree, including
+GNU time. On one worker the adaptive and base CPU medians were close
+(160.7 vs 161.0 ms for short pages, 290.4 vs 291.2 ms for long pages).
+Elapsed time often favored base. Scheduling noise makes the serial cost
+uncertain. On eight workers with large pages, adaptive used 1064 ms of
+CPU against 1235 ms for base and 1087 ms for full.
+
+Across four alternating pairs of 1536-page runs, each sharing policy won
+twice. Median elapsed time was 5.888 s for full and 6.194 s for adaptive.
+All 432 short and eight long timed checks matched. The strongest evidence
+for gating is reuse across serial workers. Sharing helps the large parallel
+log workload with either policy. Full won 14 of 18 four-worker rounds
+against adaptive, so measure activation cost under controlled load before
+choosing a default.
