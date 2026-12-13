@@ -19,7 +19,7 @@ can vary with actor scheduling. Inclusive rows overlap.
 
 Axum took 20,517 instructions. The single-field GET already recognized
 `Host:` directly and had little change (30,226 to 30,183). The compiler
-now builds [literal byte tables](bytes.md) once. All lengths use the same
+now builds [literal byte tables](../../design/stdlib/bytes.md) once. All lengths use the same
 native validation loop. Connection matching reads borrowed UTF-8 bytes,
 folds only ASCII letters and rejects a non-ASCII element without losing a
 later match. A close token still takes precedence.
@@ -30,7 +30,7 @@ appends (5,179) and two collection destructions (3,115 across the request).
 
 ## Scoped request heads
 
-The [scoped actor handler](actor-http-server.md#scoped-handlers) reads
+The [scoped actor handler](../../design/stdlib/actor-http-server.md#scoped-handlers) reads
 the route without materializing unused headers. The decoder validates
 every field, records the request line and Host offsets and computes
 framing, persistence and expectation flags in the same pass. A borrowed
@@ -44,7 +44,7 @@ covered 256 verified requests. Only the request target and Host value
 needed byte-to-text conversion. The six list appends and both collection
 destructions disappeared. Returning the large head in a nested result
 introduced extra payload copies in an early version. The
-[decoder](http-decoder.md#compact-heads) writes the optional head into
+[decoder](../../design/stdlib/http-decoder.md#compact-heads) writes the optional head into
 the caller's output slot instead.
 
 The allocation-failure test feeds six fields with `Host: localhost`.

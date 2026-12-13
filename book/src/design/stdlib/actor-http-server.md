@@ -6,7 +6,7 @@ and [resumable HTTP decoder](http-decoder.md) modules. Application callbacks
 run on one thread by default. Plain whole-request servers can opt into several pinned workers. A contained trap discards the connection's heap and closes
 its tracked sockets; admission and unrelated connections continue.
 
-The [qualification record](actor-http-qualification.md) separates tested
+The [qualification record](../../development/http/actor-http-qualification.md) separates tested
 behavior from outstanding production-readiness gates. Qualification currently
 targets x86-64 GNU/Linux. HTTP/2 and HTTP/3 are outside this implementation.
 
@@ -23,7 +23,7 @@ Both HTTP servers remain supported, with different execution contracts.
 | Existing helpers | Router, uploads, files, WebSockets and SSE | HTTP framing and response primitives; application dispatch |
 
 Choose using the application's failure model, I/O needs and measured workload.
-The [comparison harness](actor-http-qualification.md#performance-comparison)
+The [comparison harness](../../development/http/actor-http-qualification.md#performance-comparison)
 does not assume that either implementation is faster. Actor factories and handlers follow the [actor
 blocking-effect rules](actor.md#blocking-effects), including calls made by
 their dependencies.

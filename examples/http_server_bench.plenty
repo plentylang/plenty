@@ -1,7 +1,7 @@
 # The std.http.server benchmark target: serves fixed responses on a loopback
 # port until a request to /stop. `examples/http_server_bench.py` builds it,
 # drives it with ApacheBench and records throughput, latency and memory;
-# results are in book/src/design/stdlib/http-qualification.md.
+# results are in book/src/development/http/http-qualification.md.
 #
 # WORKERS and IDLE set `config.workers` and `config.idle_connections`.
 import std.bytes

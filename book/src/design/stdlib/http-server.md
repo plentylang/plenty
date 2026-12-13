@@ -5,13 +5,13 @@ connections: method and path routing, a fixed pool of worker threads fed by a
 bounded admission queue, a deadline for each phase of a request, and
 graceful shutdown. Framing comes from [`std.http`](http.md).
 `import std.http.tls` serves HTTPS through [`std.tls`](tls.md). The tutorial lesson [Serve HTTP requests](../../tutorial/11-concurrency/http-server.md)
-shows a complete server. [Qualification](http-qualification.md) records
+shows a complete server. [Qualification](../../development/http/http-qualification.md) records
 which production gates the server passes, its measured baselines, and
 deployment guidance; the server is production-ready.
 
 The separate [`std.actor.http.server`](actor-http-server.md) uses supervised
 connection actors and nonblocking callbacks. Its
-[qualification](actor-http-qualification.md) is independent; the two modules
+[qualification](../../development/http/actor-http-qualification.md) is independent; the two modules
 offer different execution and failure models and remain separate public APIs.
 
 ```plenty
@@ -641,7 +641,7 @@ There is no global date cache, background task or caller clock configuration.
   only some hosts compares `exchange.authority` itself.
 - `OPTIONS *` and `CONNECT` targets get `400`.
 - A trap in a handler ends the process; see
-  [handler errors and traps](http-qualification.md#handler-errors-and-traps).
+  [handler errors and traps](../../development/http/http-qualification.md#handler-errors-and-traps).
 
 ## Acknowledgements
 

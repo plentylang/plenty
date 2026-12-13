@@ -257,7 +257,7 @@ enough. 80 KiB served full records with 1 KiB buffers, and 96 KiB with
 graph now owned by each actor session. Measure the current application and its
 certificate/root set before choosing a heap limit.
 
-The [HTTP server TLS comparison](actor-http-tls-comparison.md#tls-handshake-and-idle-memory)
+The [HTTP server TLS comparison](../../development/http/actor-http-tls-comparison.md#tls-handshake-and-idle-memory)
 records current process RSS and handshake timings after reconstruction, with an
 ECDSA P-256 server certificate. Those resident-memory measurements do not replace
 the echo application's per-actor heap measurements above.
@@ -323,4 +323,4 @@ private keys are zeroized on normal destruction; trap cleanup discards actor pag
   to move the unconsumed range in place without allocating.
 - No session resumption, as in `std.tls`.
 - [`std.actor.http.server`](actor-http-server.md) builds HTTP/1.1 over these
-  sessions; its [qualification](actor-http-qualification.md) is separate.
+  sessions; its [qualification](../../development/http/actor-http-qualification.md) is separate.

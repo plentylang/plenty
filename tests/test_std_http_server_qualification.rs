@@ -4,7 +4,7 @@
 //! descriptor and heap leaks, allocation failure on the accepting thread, a
 //! relocated compiler building a JSON service, and an installed toolchain
 //! building a CLI/data tool and a service as a package offline. Results and
-//! the gates they cover are in `book/src/design/stdlib/http-qualification.md`.
+//! the gates they cover are in `book/src/development/http/http-qualification.md`.
 //! Everything runs on loopback; no test needs a network.
 
 mod support;

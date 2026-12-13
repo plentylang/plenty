@@ -1,7 +1,7 @@
 # Reverse-proxy tests
 
 `tests/test_std_http_server_proxy.rs` runs `std.http.server` behind nginx and
-Caddy (see [reverse proxies](../design/stdlib/http-qualification.md#reverse-proxies)).
+Caddy (see [reverse proxies](http/http-qualification.md#reverse-proxies)).
 They need Docker and curl, so they run only when asked:
 
 ```sh

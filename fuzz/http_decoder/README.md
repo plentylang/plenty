@@ -11,7 +11,7 @@ The compiler's `--fuzz` command links libFuzzer and instruments the generated
 code for coverage; this is not an AddressSanitizer or ThreadSanitizer run.
 `--runs N` replaces the time budget; `--jobs N` runs independent workers
 sharing the corpus. Build requirements and the worker-server target are in
-[HTTP qualification](../../book/src/design/stdlib/http-qualification.md#fuzzing).
+[HTTP qualification](../../book/src/development/http/http-qualification.md#fuzzing).
 
 The first input byte selects feed sizes from 1 to 64 bytes, small limits,
 and alternating single-byte feeds. Each input is also decoded with a

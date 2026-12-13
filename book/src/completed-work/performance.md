@@ -2039,14 +2039,14 @@ Across eight paired rounds at 192 connections, throughput for a small GET,
 a 16 KiB GET and a 1 KiB echo improved by 7.4%, 8.0% and 6.4% with one
 worker and by 2.7%, 5.1% and 4.3% with four. At 64 connections the six
 median changes ranged from −1.4% to +0.8%. These comparisons used the same
-actor server before and after the change. The [Axum comparison](../design/stdlib/actor-http-tls-comparison.md)
+actor server before and after the change. The [Axum comparison](../development/http/actor-http-tls-comparison.md)
 remains a separate qualification.
 
 ## Actor HTTPS request timing (issue #1081)
 
 The equal-core benchmark can run the native 64-connection workload from
 the checkout. A separate single-worker probe measures socket calls and
-the intervals between them. The [request timing comparison](../design/stdlib/actor-http-tls-comparison.md#where-the-single-worker-spends-time)
+the intervals between them. The [request timing comparison](../development/http/actor-http-tls-comparison.md#where-the-single-worker-spends-time)
 attributes 54–68% of the observed gap to the interval between a completed
 write and the worker's next read.
 
@@ -2066,14 +2066,14 @@ signal mask directly. Its scheduler context is saved once before calling
 the handler on a guarded stack. A regression test changes the actor and
 scheduler masks independently across a checkpoint and a new turn.
 
-Across four [paired HTTPS measurements](../design/stdlib/actor-http-tls-comparison.md#fresh-callback-entry)
+Across four [paired HTTPS measurements](../development/http/actor-http-tls-comparison.md#fresh-callback-entry)
 the mean small-GET interval between requests without a selector poll
 fell from 2.65 to 2.30 µs. A worker still restores parked callbacks with
 the full context switch. AArch64 keeps its existing entry path.
 
 ## Actor native guards (issue #1094)
 
-[Actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#native-call-guards)
+[Actor HTTPS](../development/http/actor-http-tls-comparison.md#native-call-guards)
 entered and left a suspension guard around native operations that could
 never reenter Plenty. Identifying those imports and passing byte searches
 and clock reads directly saved about 900 instructions per warmed small GET
@@ -2088,7 +2088,7 @@ and mail under one lock. The HTTP selector and local ticket window now
 both hold 64 entries. Regression cases cover reserved capacity, stale
 incarnations, repeated readiness and returning a claim on pause.
 
-In the [paired HTTPS runs](../design/stdlib/actor-http-tls-comparison.md#local-readiness-delivery)
+In the [paired HTTPS runs](../development/http/actor-http-tls-comparison.md#local-readiness-delivery)
 the mean one-worker interval between small GETs fell from 2.80 to 2.51 µs.
 The larger batch may delay a newly ready socket. The throughput gap to
 Axum remains on all three routes.
@@ -2101,7 +2101,7 @@ borrow a validated head with one bounded wire copy. Streaming handlers
 still receive owned heads. Both decoders use bounded byte searches when
 gathering partial lines.
 
-The [six-field HTTPS burst](../design/stdlib/actor-https-instructions.md#scoped-request-heads)
+The [six-field HTTPS burst](../development/http/actor-https-instructions.md#scoped-request-heads)
 retired 27% fewer instructions in Callgrind. At delivery the decoder held
 384 extra actor heap bytes, down from 1,408. Fragmented heads still need
 scratch capacity. Tests cover error ordering, allocation failure, borrowed
@@ -2110,7 +2110,7 @@ fields, reset, pipelining, expectations and trailers.
 ## HTTP field scans (issue #1096)
 
 Repeated ASCII validation and scalar iteration dominated
-[six-header requests](../design/stdlib/actor-https-instructions.md#six-header-requests).
+[six-header requests](../development/http/actor-https-instructions.md#six-header-requests).
 The compiler precomputes literal byte predicates and HTTP compares connection
 tokens over borrowed bytes. Warmed Callgrind instructions fell 14% on x86-64
 GNU/Linux. Tests cover binary sets, dynamic fallback, malformed fields,
@@ -2125,9 +2125,9 @@ HTTP avoids building byte tables for short spans, reuses common method
 and field names, and skips impossible name matches. The actor transport
 avoids redundant TLS reads and clock samples.
 
-On x86-64 GNU/Linux, [warmed small GETs](../design/stdlib/actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
+On x86-64 GNU/Linux, [warmed small GETs](../development/http/actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
 fell from 35,885 to 29,689 user instructions. Eight paired rounds per
-worker count put [throughput](../design/stdlib/actor-http-tls-comparison.md#instruction-counts-under-load)
+worker count put [throughput](../development/http/actor-http-tls-comparison.md#instruction-counts-under-load)
 at 79–85% of Axum across six comparisons. Scalar, empty and nested payload
 cases and HTTP byte classification on both sides of the short-scan cutoff
 have regression tests. Mixed-load tail latency remains unmeasured.

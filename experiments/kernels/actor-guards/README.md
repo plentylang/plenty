@@ -33,7 +33,7 @@ GCC uses 12 instructions including a call to `memchr`.
 | Total | 112 | 72 | 38 |
 
 Callgrind 3.28 required the same actor reservation workaround as the
-[HTTPS attribution](../../../book/src/design/stdlib/actor-https-instructions.md).
+[HTTPS attribution](../../../book/src/development/http/actor-https-instructions.md).
 The C search includes its wrapper, one PLT jump and 19 instructions in
 the AVX2 implementation of `memchr`. Plenty scans the short tail in scalar
 code. Startup, including actor admission, is included in native timings.

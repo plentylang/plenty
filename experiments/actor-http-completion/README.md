@@ -72,7 +72,7 @@ Its inline width is `0x7a0` and the type name starts at `0x2203b8`.
 The compiler emits operation 117 in `src/codegen/inline.rs`, and the runtime
 dispatches it to `ranges::copy_payload` in `plenty-runtime/src/aggregates.rs`.
 
-[Measurements and interpretation](../../book/src/design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting)
+[Measurements and interpretation](../../book/src/development/http/actor-http-fixed-routes.md#isolating-completion-accounting)
 
 An additional comparison used the final implementation, including its idle
 callback checks. With the same four-worker, 144,000-request workload, median

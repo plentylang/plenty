@@ -1,7 +1,7 @@
 # Actor HTTP TLS comparison
 
-Matched measurements for [`std.http.server`](http-server.md) and
-[`std.actor.http.server`](actor-http-server.md). The
+Matched measurements for [`std.http.server`](../../design/stdlib/http-server.md) and
+[`std.actor.http.server`](../../design/stdlib/actor-http-server.md). The
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
@@ -857,7 +857,7 @@ comparison, pass ordinary and stock positionally and the new actor as
 ### Generating a 16 KiB response directly
 
 For a fixed body, an actor handler can now fill the HTTP queue through
-[`respond_buffer`](actor-http-server.md#produce-a-fixed-length-body-in-the-queue).
+[`respond_buffer`](../../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue).
 The borrowed actor fixture kept 16 KiB of repeated bytes per active handler
 and copied them on each reply. The direct fixture asks the queue to initialize
 the same body with `fill=120u8`. All three servers returned identical bytes.

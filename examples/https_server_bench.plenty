@@ -2,7 +2,7 @@
 # TLS. A separate program so the plain benchmark links no TLS backend.
 # `examples/http_server_bench.py --tls` builds it, drives it with ApacheBench
 # and records throughput, latency and memory; results are in
-# book/src/design/stdlib/http-qualification.md.
+# book/src/development/http/http-qualification.md.
 #
 # CERT and KEY name the PEM certificate chain and private key. WORKERS and
 # IDLE set `config.workers` and `config.idle_connections`.
