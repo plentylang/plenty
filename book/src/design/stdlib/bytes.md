@@ -11,8 +11,7 @@ by default or [lossy](#lossy-text) on request.
 
 For an empty selected buffer use `out.bytes_with_capacity(n)?`. As with `std.bytes.with_capacity(n)?`, zero is valid and negative capacity returns `AllocError.CapacityOverflow`. To reuse a buffer with ordinary or selected storage, see [Choose storage for a task](alloc.md#choose-storage-for-a-task).
 
-The module is embedded Plenty code over a private native storage owner. It is
-available on the supported x86-64 Linux GNU target.
+The module is embedded Plenty code over a private native storage owner.
 
 ## Constructing
 
@@ -274,13 +273,6 @@ without a `get` call per byte.
 
 ## The range rule
 
-Internal index arithmetic uses small explicit `unchecked:` regions only where
-validated ranges or native scan bounds prove the result fits in `i64`.
-Growable sizes remain native allocation results, and invalid ranges still trap
-before native access. This does not make caller arithmetic
-unchecked: index updates such as `buffer[i] += 1u8` follow the caller's ordinary
-arithmetic contract.
-
 Every range must satisfy `0 <= start <= stop <= len`, and every index passed to
 a method `0 <= index < len`. Methods have no negative indexing and no clamping,
 unlike [list slicing](../facilities/01-builtins/lists.md) and
@@ -383,49 +375,12 @@ examined. `find_bytes` searches for the needle's first byte and compares at
 each candidate: linear for ordinary data, and at most the range length times
 the needle length when the needle's first byte repeats throughout the range.
 
-Measured with a release compiler on x86-64 Linux, 8,388,608 elements, pinned to
-one core:
-
-| Program | `Bytes` | `list[u8]` |
-|---|---|---|
-| Build and copy once: peak resident memory | 18.9 MB | 526.8 MB |
-| Build and copy once: wall time | 0.01 s (`resize` + `copy`) | 1.4 s (`append` loop + `copy`) |
-| Build, then read every element: peak resident memory | 10.8 MB | 264.6 MB |
-| Build, then read every element: wall time | 0.7 s (`resize` + `get` loop) | 1.6 s (`append` loop + index loop) |
-| Append one element at a time | 0.6 s (`push` loop) | included above |
-
-An empty program peaks at 2.4 MB. A single-element call costs roughly 70 to
-85 ns here, so prefer the bulk operations; the saving is storage and copying.
-
-A scan call costs about the same as a `get` call, however long its range.
-Finding the only comma at the end of a 67,108,864-byte buffer, same machine,
-pinned to one core:
-
-| Program | Wall time |
-|---|---|
-| `find(44u8, 0, len)` | 4 ms |
-| `find_in` with a four-byte set | 18 ms |
-| `find_not_in` with a 94-byte set | 15 ms |
-| `count(44u8, 0, len)` | 17 ms |
-| A `get` loop over the same range | 2.3 s |
-
-Index syntax and iteration read the storage through a borrowed reference rather
-than calling a `std.bytes` method. Reading every element of an 8,388,608-byte
-buffer, same machine, pinned to one core:
-
-| Loop | Wall time |
-|---|---|
-| `buffer.get(i)` over `range(n)` | 0.56 s |
-| `buffer[i]` over `range(n)` | 0.43 s |
-| `for b in &buffer` | 0.15 s |
-
-These timings predate issues #741 and #843. A `get` or `set` loop that cannot
-resize or replace the buffer now reads its length and first-byte address once
-and accesses each byte directly, with one comparison for an index the loop
-does not prove in range; see the
-[collections architecture](../toolchain/02-architecture/collections.md).
-
-`fill` over 67,108,864 bytes takes about 5 ms.
+Index syntax, iteration, and `get`/`set` loops read the storage directly: a loop
+that cannot resize or replace the buffer loads its length and base address once
+and accesses each byte with at most one bounds comparison; see the
+[collections architecture](../toolchain/02-architecture/collections.md). Bulk
+operations (`fill`, `extend`, `overwrite`, `copy_within`, and native scans) are
+much faster than element-by-element loops.
 
 ## Transport
 

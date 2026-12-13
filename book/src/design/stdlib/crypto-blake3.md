@@ -55,9 +55,7 @@ volatile writes. This includes keyed and derivation modes. Caller-owned keys,
 input buffers, result buffers and temporary upstream stack copies are not
 scrubbed; see [key material](crypto.md#key-material).
 
-The unmodified sources and licenses are vendored alongside `arrayvec` 0.7.9,
-`constant_time_eq` 0.6.2 and `cpufeatures` 0.3.1. Release notices include these
-Cargo dependencies. Tests use the upstream 1.8.7 known-answer vectors for
+Tests use the upstream known-answer vectors for
 all three modes and allocation-failure instrumentation for the Plenty API.
 
 ## Acknowledgements

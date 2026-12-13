@@ -2,8 +2,7 @@
 
 `import std.test` provides assertions, fixtures, and test doubles for the
 tests that [`plenty test`](../toolchain/01-building/packages.md#tests) runs,
-with one error type, `TestError`. The module is checked Plenty code. Any
-program may import it; it depends on the runner only for reading
+with one error type, `TestError`. Any program may import it; it depends on the runner only for reading
 `PLENTY_TEST_SEED` and for [failure injection](#failure-injection).
 
 A test file with `main` passes when it exits with status zero, so a plain

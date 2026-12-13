@@ -4,9 +4,7 @@
 named URL component, and splits and builds query strings. It has one error
 type, `UrlError`.
 
-The module is checked Plenty code over [`std.bytes`](bytes.md) and its
-byte-view search primitives, with no separate runtime library. It is available on the supported x86-64 Linux GNU
-target. A URL is not a filesystem path: [`std.path`](path.md) is a separate
+A URL is not a filesystem path: [`std.path`](path.md) is a separate
 type and nothing converts between them.
 
 ```plenty
@@ -34,10 +32,8 @@ a%20b%2Fc
 q=fish%20%26%20chips&n=1
 ```
 
-Text inputs accept `&strview`, including selected `&text[start:stop]` ranges.
-Parsing and percent decoding read those bytes directly; parsed components
-and returned text own their storage. Limits and error offsets are relative to
-the selected range.
+Parsed components and returned text own their storage. Limits and error
+offsets are relative to the selected `&strview` range.
 
 ## The accepted syntax
 

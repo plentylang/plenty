@@ -107,11 +107,9 @@ implements platform link traversal, directory checks and error behavior instead
 of duplicating that resolver in Plenty. No `realpath(NULL)` allocation escapes
 into the language.
 
-The baseline is Rust's explicit `metadata`/`symlink_metadata` split and
-non-following DirEntry behavior. This differs from Python's default followed
-DirEntry predicates/stat; those defaults are not mixed. The native backend uses
-Linux's stable 256-byte `statx` ABI, also used by Rust's Unix fs backend, to avoid
-std's infallible long-path CString allocation. On Linux it requires a 64-bit target and
+Unlike Python's followed `DirEntry` defaults, `metadata` and `symlink_metadata`
+are explicit and `DirEntry` does not follow symlinks. On Linux the native
+backend uses the 256-byte `statx` ABI to avoid infallible path allocation. On Linux it requires a 64-bit target and
 libc/kernel statx support; absent kernel support or required basic fields returns
 `IoError.Unsupported`. On 64-bit macOS, path observations use `fstatat` and held files use `fstat`. Native layouts and descriptors are private.
 

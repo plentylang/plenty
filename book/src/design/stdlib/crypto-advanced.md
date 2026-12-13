@@ -185,16 +185,8 @@ stack, caller-owned seeds/keys/shared-secret buffers, or allocator caches.
 
 There are no password KDFs, streaming AEAD, or persistent private-key stores
 in this API. Ed25519 keys can be read from PKCS #8 and SubjectPublicKeyInfo
-with the [key import functions](crypto-keys.md#import). It supports the project's
-x86-64 Linux GNU target. Runtime entry symbols keep unused primitive paths
+with the [key import functions](crypto-keys.md#import). Unused primitives are
 eligible for linker garbage collection; `ring` is also used by `std.tls`.
-
-## Arithmetic bounds
-
-AEAD validates protocol lengths before adding or removing its 16-byte tag.
-These bounded operations cannot overflow; existing invalid-length, allocation,
-and authentication errors remain unchanged, including validation and allocation
-before encryption mutates plaintext.
 
 ## Acknowledgements
 

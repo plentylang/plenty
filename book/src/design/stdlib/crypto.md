@@ -23,8 +23,6 @@ X25519 key agreement, and HKDF](crypto-advanced.md) and
 [RSA and ECDSA signatures with key import](crypto-keys.md), with
 `AdvancedError`.
 
-The module is available on the supported x86-64 Linux GNU target.
-
 ```plenty
 import std.bytes
 import std.crypto
@@ -223,14 +221,10 @@ only through its own runtime entry symbols, so a program that does not use
 - No zero-on-drop buffer type; see [Key material](#key-material).
 - One target, x86-64 Linux GNU.
 
+## Output bounds
 
-
-## Arithmetic and output bounds
-
-Finalization validates the caller offset before subtracting it from the target
-length or touching the digest state. Only that bounds-proven arithmetic opts out
-of recoverable integer errors; invalid offsets still trap, and allocation and
-finished-state errors keep their existing contracts.
+Finalization validates the caller offset before touching the digest state; an
+invalid offset traps.
 
 ## Acknowledgements
 

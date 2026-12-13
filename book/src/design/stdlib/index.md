@@ -20,7 +20,7 @@ toolchain and locked native dependencies.
 | [`std.actor.tls`](actor-tls.md) | TLS sessions in connection actors with plaintext backpressure | `TlsError`, `TimerError` |
 | [`std.actor.blocking`](actor-blocking.md) | Bounded offload workers with independent byte payloads, typed completions and cancellation | `BlockingError`, `BlockingSubmitError` |
 | [`std.actor.http.server`](actor-http-server.md) | HTTP/1.1 and HTTPS connection actors with bounded or streaming handlers, deadlines and draining | `ServerError` |
-| [`std.alloc`](alloc.md) | System and custom allocators for collections, copies, slices, set algebra, boxes and byte blocks; a [byte budget and a startup pool](alloc.md#budgets-and-pools); fixed-capacity [lists](alloc.md#fixed-capacity-lists), [sets and dictionaries](alloc.md#fixed-capacity-sets-and-dictionaries) and [byte buffers](alloc.md#fixed-capacity-byte-buffers); inline [static lists](alloc.md#static-lists), [sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers); [growth protocols](alloc.md#growth-protocols) `ListLike`, `SetLike` and `DictLike` for code that grows any of them; allocation-free layouts | `AllocError`, `BoxError[T]`, `CapacityError[T]`, `LayoutError`, `RegistrationError[P]` |
+| [`std.alloc`](alloc.md) | Explicit system and custom allocators, budgets and pools, fixed-capacity and inline static collections, growth protocols and safe byte blocks | `AllocError`, `BoxError[T]`, `CapacityError[T]`, `LayoutError`, `RegistrationError[P]` |
 | [`std.archive`](archive.md) | TAR and ZIP streams with bounded extraction and explicit link policies | `ArchiveError` |
 | [`std.atomic`](atomic.md) | Inline atomic integers and booleans with compile-time checked orderings, and fences | None |
 | [`std.bigint`](bigint.md) | Signed arbitrary-precision integers, fallible arithmetic, bounded radix conversion and inline small values | `BigIntError` |
@@ -193,6 +193,17 @@ native codes, and allocation failure. Module functions accept
 [named arguments and defaults](../language/06-functions/01-signatures-and-calls.md).
 For the exact declaration, including defaults, hover over a function in an
 editor using the [Plenty language server](../toolchain/01-building/language-server.md).
+
+Defaults across modules (module pages note only exceptions):
+
+- **Borrowed text inputs:** Read-only text parameters accept
+  [`&strview`](text-input-views.md) (whole `str`, `&str`, or `&text[start:stop]`
+  substring ranges) without a caller-side copy; APIs that retain a string handle
+  or define protocol callbacks take ordinary `&str`
+  ([ownership conventions](conventions.md#ownership)).
+- **Implementation and targets:** Unless a module notes a wrapped native
+  library, optional engine, or platform limit, it is written in checked Plenty
+  and available on the supported native targets.
 
 ## Acknowledgements
 

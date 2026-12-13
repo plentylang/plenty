@@ -1,9 +1,7 @@
 # `std.uuid`
 
 UUID values for records, requests and files, with random v4 and timestamp-prefixed
-v7 generation. The implementation is checked Plenty using
-[`std.bytes`](bytes.md), [`std.secrets`](secrets.md) and [`std.time`](time.md).
-No extra native library is linked. Start with the
+v7 generation. Start with the
 [tutorial](../../tutorial/07-modules/20-standard-uuid.md).
 
 ```plenty
@@ -25,9 +23,6 @@ def main() -> Result[(), AllocError | IoError | ParseError | std.bytes.BytesErro
 True
 36 Option[u8].Some(4) False
 ```
-
-`parse` accepts `&strview`, including a selected substring range, and reads
-its ASCII bytes directly. Surrounding bytes outside the view are not parsed.
 
 ## Values and conversion
 
@@ -116,13 +111,8 @@ Plenty deliberately accepts fewer text spellings than either reference and
 does not adopt Python's v7 counter or Rust's stateful `now_v7` ordering policy.
 Name-based v3/v5 and v1/v6/v8 generators are not implemented.
 
-## Arithmetic bounds
-
-Parsing and formatting use fixed 36-byte text and 16-byte wire layouts. Output
-offsets are validated before subtraction or mutation, and UUIDv7 validates the
-48-bit millisecond range before requesting entropy. Bounds-proven arithmetic
-opt-outs preserve existing parse, range, entropy, and allocation errors without
-adding arithmetic errors to the public API.
+UUIDv7 validates the 48-bit millisecond range before requesting entropy; output
+offsets are validated before mutation.
 
 ## Acknowledgements
 

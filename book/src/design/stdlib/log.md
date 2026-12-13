@@ -4,10 +4,7 @@
 contract. There is no global logger: a program builds a `Logger` around a sink
 it chooses and passes the logger, or the sink, to the code that logs. A library
 that logs takes `&mut Logger[S]` as a generic parameter, so its caller decides
-the destination, threshold, and clock. The module is checked Plenty over
-[`std.io`](io.md), [`std.fmt`](fmt.md), and [`std.time`](time.md), with no
-native code of its own. It is available on the supported x86-64 Linux GNU
-target.
+the destination, threshold, and clock.
 
 ```plenty
 import std.io

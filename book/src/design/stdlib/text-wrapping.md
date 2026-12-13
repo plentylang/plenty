@@ -36,7 +36,7 @@ Hello [...]
 | `indent(text, prefix, max_bytes=1048576, max_input_bytes=1048576)` | Prefix each nonblank line, retaining original line endings |
 | `indent_with(text, prefix, predicate, max_bytes=1048576, max_input_bytes=1048576)` | Prefix lines selected by a `Callable[[&str], bool]` |
 
-Text and prefix arguments are borrowed `&strview`. Boolean options on `shorten`
+Boolean options on `shorten`
 are independent flags; pass changed flags by name. `shorten` first collapses
 runs of Unicode White_Space to single ASCII spaces and trims the ends. Its
 wrapping and truncation then follow the same rules as a one-line wrapper;

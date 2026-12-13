@@ -9,15 +9,9 @@ with one error type, `MarkdownError`. It has two levels:
 - **HTML**: an `HtmlRenderer` turns events into HTML text. `to_html`, `render`,
   and `write_html` connect a parser to a renderer.
 
-The module is checked Plenty code with no native primitives of its own. It
-follows the algorithms of the reference implementation, commonmark.js, and
+The module follows the algorithms of the reference implementation, commonmark.js, and
 renders the HTML that the specification's examples show. It reads
-[`std.bytes`](bytes.md) buffers, writes [`std.io`](io.md) streams, and is
-available on the supported x86-64 Linux GNU target.
-
-Text entry points accept `&strview`, including selected substring ranges.
-They read the selected bytes directly into the parser’s owned working state;
-no caller-side owning string copy is needed.
+[`std.bytes`](bytes.md) buffers and writes [`std.io`](io.md) streams.
 
 ## Accepted text
 

@@ -2,9 +2,7 @@
 
 `import std.http.cookie` reads the `Cookie` fields of a request and writes
 `Set-Cookie` fields (RFC 6265). Reading is lenient; writing is strict, so no
-value can add an attribute or a header field. The module is checked Plenty
-in `stdlib/std/http/cookie.plenty` and adds no runtime primitives; signing
-uses [`std.crypto`](crypto.md).
+value can add an attribute or a header field. Signing uses [`std.crypto`](crypto.md).
 
 ```plenty
 import std.time

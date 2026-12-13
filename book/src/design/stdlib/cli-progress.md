@@ -88,9 +88,7 @@ does not write: explicitly finish before normal early returns if a clean line is
 needed. An output failure may leave a partial line.
 
 This initial API has no automatic ticking, multiple-bar coordination, templates,
-labels, colors, terminal resizing or iterator adapters. It follows the manually
-updated, terminal-only stderr model of
-[indicatif](https://docs.rs/indicatif/0.18.6/indicatif/), without embedding it.
+labels, colors, terminal resizing or iterator adapters.
 See [Show progress](../../tutorial/08-resources/progress.md) for a small example.
 
 ## Acknowledgements

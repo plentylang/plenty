@@ -8,9 +8,7 @@ error in `std.serial.SerialError[JsonError]`. It also exposes two lower levels:
   the document. Typed codecs use these through the `std.serial` adapter.
 - **Value tree**: `Json`, built from and written through the same events.
 
-The module is checked Plenty code with no native primitives of its own. It
-reads and writes [`std.bytes`](bytes.md) buffers and [`std.io`](io.md) streams,
-and is available on the supported x86-64 Linux GNU target.
+The module reads and writes [`std.bytes`](bytes.md) buffers and [`std.io`](io.md) streams.
 
 ```plenty
 import std.bytes
@@ -48,10 +46,8 @@ langs has 2 items
 {"id":7,"person":{"name":"Ada","langs":["en","fr"]}}
 ```
 
-`parse_text`, `find`, and `Encoder.number` accept `&strview`, including
-`&text[start:stop]`. The parser reads the selected UTF-8 bytes directly; tree
-values and encoded output own their data. Serialization protocol callbacks
-keep their ordinary `&str` signatures.
+Tree values and encoded output own their data. Serialization protocol callbacks
+take ordinary `&str`.
 
 ## Accepted text
 

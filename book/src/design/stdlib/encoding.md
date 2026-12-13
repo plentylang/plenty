@@ -169,14 +169,8 @@ operation returns `Result[T, EncodingError]`. A failed operation leaves its
 `target` unchanged and releases anything it allocated. Wrap a result with
 [`std.error.context`](error.md) to name the operation.
 
-Hex, base64, MIME and PEM expansion sizes are checked before allocating output.
-They return `Allocation(CapacityOverflow)` rather than trapping on integer
-overflow. Bounded decoder cursors, fixed-width packing and alphabet arithmetic
-use explicit `unchecked:` regions whose source comments state their bounds.
-PEM decoding records the validated body endpoint instead of reconstructing it
-with a potentially overflowing size formula. Invalid input keeps its existing
-codec error and source offset; callers' arithmetic modes do not change these
-contracts.
+Hex, base64, MIME and PEM expansion sizes are checked before allocating output
+and return `Allocation(CapacityOverflow)` rather than trapping on overflow.
 
 ## Ownership and threads
 

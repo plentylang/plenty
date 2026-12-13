@@ -67,12 +67,9 @@ call a `display` method only in its
 [formatter form](../facilities/01-builtins/formatting.md). Use NUL framing with
 [binary transport](../facilities/02-io/bytes-paths.md) when passing arbitrary Linux paths.
 
-The Rust implementation baseline is `library/std/src/path.rs`; Python's
-`PurePath`/`Path` separation motivates keeping lexical operations distinct from
-[filesystem observations](fs/metadata.md). Broader buffers and portable path
-representations remain [B12/B39 candidates](../../backlog.md); issue #76 owns
-compact buffers/views. Closed issue #61 records the initial raw transport,
-and issue #49 records the catalogue's decomposition rather than implementation.
+Lexical operations stay separate from [filesystem observations](fs/metadata.md).
+Broader buffers and portable path representations are
+[backlog](../../backlog.md) candidates.
 
 ## Acknowledgements
 

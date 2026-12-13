@@ -69,11 +69,8 @@ max_depth)` and `to_debug(...)` construct a formatter, invoke the corresponding
 user contract below, and return a string. They return no partial string on error.
 Use a formatter directly to inspect partial progress or reuse storage.
 
-Text arguments accept [`&strview`](../language/04-expressions/slices.md#substring-views),
-including borrowed substring ranges, without an owning input copy. Direct stderr
-formatting preserves its allocation-free text write path. `substr`,
-`debug_substr`, `substr_spec` and `repr_substr_string` remain compatible aliases
-of the corresponding general text operations.
+`substr`, `debug_substr`, `substr_spec` and `repr_substr_string` are aliases of
+the corresponding general text operations.
 
 All formatting methods use an exclusive receiver and return
 `Result[(), FormatError]`:
@@ -228,13 +225,8 @@ escapes, delimiters and padding, not input characters. Direct writes through the
 public `writer` field are outside the counter/budget contract. Callers must not
 alter its position or contents during a formatting operation.
 
-Formatting internals use explicit `unchecked:` regions for arithmetic already
-bounded by validated output budgets, scratch positions, radix digit counts,
-format widths/precision or recursion limits. Unrepresentable user input does
-not acquire a hidden arithmetic trap: existing `InvalidSpec`, `LimitExceeded`,
-allocation and output errors retain their contracts. User display/debug methods
-still have their own declared arithmetic boundaries, independent of formatter
-implementation modes.
+Unrepresentable widths, precisions or budgets report `InvalidSpec` or
+`LimitExceeded`, never an arithmetic trap.
 
 ## Cost and availability
 
@@ -256,8 +248,7 @@ Memory is caller scratch plus writer state and bounded recursive call frames.
 
 Formatters are affine because they own `Bytes`; copying is rejected. Loans and
 worker transfers follow the underlying writer's normal ownership/effect rules.
-The embedded module works offline with a relocated matching toolchain on the
-supported x86-64 Linux GNU target and adds no external library dependency.
+The module adds no external library dependency.
 
 ## Select storage for collected text
 

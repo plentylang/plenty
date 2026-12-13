@@ -4,10 +4,8 @@
 caller creates, seeds, owns, and passes explicitly, with one error type,
 `RandomError`.
 
-The module is checked Plenty code with no native primitives. It never reads
-the operating system, the clock, or any process-wide state: there is no global
-generator and no automatic seeding. It is available on the supported x86-64
-Linux GNU target.
+The module never reads the operating system, the clock, or any process-wide
+state: there is no global generator and no automatic seeding.
 
 A generator's output is predictable from its seed, and from a few outputs. Do
 not use it for keys, tokens, passwords, or anything an adversary must not

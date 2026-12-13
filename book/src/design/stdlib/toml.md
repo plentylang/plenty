@@ -12,9 +12,7 @@ For editing human-maintained files, `document_text` and `document` create a
 [`Document`](toml-editing.md) that preserves the source layout. Use the value
 tree writer below for generated files.
 
-The module is checked Plenty code with no native primitives of its own. It
-reads and writes [`std.bytes`](bytes.md) buffers and [`std.io`](io.md) streams,
-and is available on the supported x86-64 Linux GNU target.
+The module reads and writes [`std.bytes`](bytes.md) buffers and [`std.io`](io.md) streams.
 
 ```plenty
 import std.toml
@@ -48,10 +46,8 @@ port = 8080
 hosts = ["a", "b"]
 ```
 
-Text entry points accept `&strview`, including `&text[start:stop]`. Parsing
-keeps its existing owned working copy, and `Document` retains its own source
-copy for edits. Lookup keys accept views; serialization protocol callbacks
-keep ordinary `&str` signatures.
+`Document` retains its own source copy for edits. Serialization protocol
+callbacks take ordinary `&str`.
 
 ## Accepted text
 
