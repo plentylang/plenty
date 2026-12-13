@@ -5,7 +5,7 @@ import std.bytes
 import std.http
 import std.io
 from std.bytes import Bytes
-from std.http import Framing, Header, HttpError, Limits, RequestHead, RequestTarget
+from std.http import CompactHead, Framing, Header, HttpError, Limits, RequestHead, RequestTarget
 from std.io import StreamError
 
 # One call consumes at most this many input bytes. Callers must also bound
@@ -111,6 +111,76 @@ pub class Decoder:
                 self._state = failed
                 Err(error)
 
+    # Consume only the head. Body, trailer and End events still use feed.
+    pub def feed_compact_head(self: &mut Decoder, source: &[u8], event: &mut Option[CompactHead]) -> Result[i64, HttpError]:
+        *event = Nothing
+        if self._state == failed:
+            return Err(HttpError.Broken)
+        if self._state != head:
+            return Ok(0)
+        match self.compact_step(&source[:feed_budget], event):
+            case Ok(progress):
+                Ok(progress)
+            case Err(error):
+                self._state = failed
+                Err(error)
+
+    def compact_step(self: &mut Decoder, source: &[u8], event: &mut Option[CompactHead]) -> Result[i64, HttpError]:
+        # As for step, all cursors stay within one feed and each complete
+        # line includes CRLF. Check structural errors before field syntax.
+        unchecked:
+            if not self._started and self._line.len() == 0 and self._section.len() == 0 and len(source) > 0 and source[0] != 13u8:
+                # Only commit a successful prefix. On malformed wire input
+                # gather must still report structural errors before syntax.
+                split = __bytes_find_bytes(source, b"\r\n\r\n")
+                if split >= 0:
+                    extent = split + 4
+                    match std.http.parse_compact_request(&source[:extent], &self._limits):
+                        case Ok(parsed):
+                            self._started = True
+                            self.begin_body(parsed.framing())?
+                            *event = Some(parsed)
+                            return Ok(extent)
+                        case Err(HttpError.Allocation(cause)):
+                            # Allocation can only follow nonblank request input.
+                            # Keep is_started consistent with the gathered path.
+                            self._started = True
+                            return Err(HttpError.Allocation(cause))
+                        case Err(_):
+                            pass
+            mut at = 0
+            while at < len(source):
+                taken, complete = self.gather(&source[at:])?
+                at += taken
+                if not complete:
+                    break
+                if self.head_line(self._line.len() - 2)?:
+                    parsed = std.http.parse_compact_request(&self._section, &self._limits)?
+                    self._section.clear()
+                    self.begin_body(parsed.framing())?
+                    *event = Some(parsed)
+                    return Ok(at)
+            Ok(at)
+
+    def head_line(self: &mut Decoder, size: i64) -> Result[bool, HttpError]:
+        allocated(self._section.extend(&self._line))?
+        self._line.clear()
+        if not self._request_line:
+            if size > 0:
+                self._request_line = True
+                self._started = True
+        elif size == 0:
+            return Ok(True)
+        else:
+            if self._fields >= self._limits.max_headers.get():
+                return Err(HttpError.TooManyHeaders)
+            # Strictly below max_headers.
+            unchecked:
+                self._fields += 1
+        if self._section.len() == self._limits.max_head:
+            return Err(HttpError.HeadTooLarge)
+        Ok(False)
+
     # Finish a pending End or a complete remaining fixed-length body in
     # one feed budget. Nothing leaves the source and decoder untouched.
     pub def finish_buffered_body(self: &mut Decoder, source: &[u8]) -> Result[Option[Bytes], HttpError]:
@@ -182,22 +252,13 @@ pub class Decoder:
                     return Ok(at)
                 size = self._line.len() - 2
                 if self._state == head:
-                    allocated(self._section.extend(&self._line))?
-                    if not self._request_line:
-                        if size > 0:
-                            self._request_line = True
-                            self._started = True
-                    elif size == 0:
-                        self._line.clear()
+                    if self.head_line(size)?:
                         empty = array[i64, 8].filled(0)
                         parsed = parse_lines(&self._section, &empty, False)?
                         self._section.clear()
                         self.parsed_head(parsed, event)?
                         return Ok(at)
-                    else:
-                        if self._fields >= self._limits.max_headers.get():
-                            return Err(HttpError.TooManyHeaders)
-                        self._fields += 1
+                    continue
                 elif self._state == chunk_size:
                     length = std.http.parse_chunk_size(&self._line[:size])?
                     if length > self._limits.max_body.get() - self._total:
@@ -253,16 +314,14 @@ pub class Decoder:
                 end = room
             mut complete = False
             # The scan is bounded by feed_budget and reads the view in place.
-            mut at = 0
-            while at < end:
-                byte = source[at]
-                if self._state == head and byte != 13u8 and byte != 10u8:
-                    self._started = True
-                if byte == 10u8:
-                    end = at + 1
+            match std.bytes.find_byte(&source[:end], 10u8):
+                case Some(offset):
+                    end = offset + 1
                     complete = True
-                    break
-                at += 1
+                case Nothing:
+                    pass
+            if self._state == head and not self._started and __bytes_find_in(&source[:end], b"\r\n", 0u8) >= 0:
+                self._started = True
             allocated(self._line.extend(&source[:end]))?
             if complete:
                 length = self._line.len()
@@ -274,6 +333,12 @@ pub class Decoder:
 
     def parsed_head(self: &mut Decoder, request: RequestHead, event: &mut Option[Event]) -> Result[(), HttpError]:
         framing = std.http.request_framing(&request)?
+        self.begin_body(framing)?
+        target = std.http.request_target(&request)?
+        *event = Some(Event.Head(request, target, framing))
+        Ok(())
+
+    def begin_body(self: &mut Decoder, framing: Framing) -> Result[(), HttpError]:
         match &framing:
             case Framing.Length(length):
                 if *length > self._limits.max_body.get():
@@ -286,8 +351,6 @@ pub class Decoder:
                 self._state = ending
             case Framing.UntilClose:
                 return Err(HttpError.Broken)
-        target = std.http.request_target(&request)?
-        *event = Some(Event.Head(request, target, framing))
         Ok(())
 
     def parsed_trailers(self: &mut Decoder) -> Result[list[Header], HttpError]:

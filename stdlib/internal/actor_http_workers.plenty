@@ -15,6 +15,17 @@ def run_parallel[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](
     create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
     run_pinned[SimpleFactory[F, H, FE, HE], Whole[H, HE], i64](listener, create, tls, config, stop, slots, clocks, workers)
 
+pub def serve_scoped_parallel[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    run_scoped_parallel[F, H, FE, HE](listener, Nothing, factory, config, stop, workers)
+
+pub def serve_tls_scoped_parallel[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    run_scoped_parallel[F, H, FE, HE](listener, Some(tls), factory, config, stop, workers)
+
+def run_scoped_parallel[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, tls: Option[ServerConfig], factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
+    slots, clocks = parallel_sizes(config, workers)?
+    create = ScopedFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    run_pinned[ScopedFactory[F, H, FE, HE], Scoped[H, HE], i64](listener, create, tls, config, stop, slots, clocks, workers)
+
 pub def serve_events_parallel[F: Callable[[], Result[H, FE]], H: Handler[M, HE], M, FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken, workers: i64) -> Result[ParallelReport, ServerError]:
     run_events_parallel[F, H, M, FE, HE](listener, Nothing, factory, config, stop, workers)
 

@@ -1,0 +1,29 @@
+pub class ScopedApp:
+    pub calls: i64
+
+    pub def handle(self: &mut ScopedApp, request: &std.actor.http.server.ScopedRequest, response: &mut Response) -> Result[(), AppError]:
+        self.calls += 1
+        if request.head.destination.path == "/stop":
+            response.shutdown_server()
+            response.send_text(200, "stopping")?
+            return Ok(())
+        mut text = f"{self.calls} {request.head.method} {request.head.destination.path} {request.body.to_text()?}"?
+        for field in request.head.fields():
+            if field.has_name("X"):
+                text = f"{text} {std.bytes.to_text(field.name())?}={std.bytes.to_text(field.value())?}"?
+        match &request.trailers:
+            case Some(fields):
+                if len(fields) == 0:
+                    text = f"{text}empty trailers"?
+                for field in fields:
+                    text = f"{text} {field.name}={field.value}"?
+            case Nothing:
+                pass
+        response.send_text(200, &text)?
+        Ok(())
+
+def factory() -> Result[ScopedApp, AppError]:
+    Ok(ScopedApp(0))
+
+def run(listener: std.net.TcpListener, config: &std.actor.http.server.Config, stop: &CancellationToken) -> std.actor.http.server.Report:
+    std.actor.http.server.serve_scoped(listener, factory, config, stop).unwrap()

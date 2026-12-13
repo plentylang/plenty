@@ -1509,3 +1509,73 @@ eof
 "#,
     );
 }
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn compact_head_allocation_failures_and_borrowed_iteration() {
+    let setup = r#"
+raw = std.bytes.from_text("POST /long-request-path?key=value HTTP/1.1\r\nHost: example.test\r\nX-Long-Header: a-long-value\r\n\r\n")?
+limits = std.http.limits()
+"#;
+    fails_cleanly_at_every_allocation(setup, "std.http.parse_compact_request(&raw, &limits)");
+    let body = format!(
+        r#"{setup}
+head = std.http.parse_compact_request(&raw, &limits).unwrap()
+print("__test_begin_no_allocations__")?
+mut found = False
+for field in head.fields():
+    if field.has_name("x-long-header"):
+        found = len(field.value()) == 12
+print("__test_end_no_allocations__")?
+print(found)?
+"#
+    );
+    assert_eq!(output(&program(&body)), "True");
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn compact_decoder_needs_fewer_allocations_and_poisons_on_failure() {
+    fn allocations(event: &str, feed: &str) -> usize {
+        let mut body = String::from(
+            r#"raw = std.bytes.from_text("GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Test/1.0 (Linux x86_64)\r\nAccept: text/plain, */*\r\naccept-encoding: gzip, deflate, br\r\nConnection: keep-alive\r\nX-Request-ID: 0123456789abcdef0123456789abcdef\r\n\r\n")?
+limits = std.http.limits()
+"#,
+        );
+        for n in 0..32 {
+            body.push_str(&format!(
+                r#"mut d{n} = std.http.decoder.decoder(&limits).unwrap()
+mut e{n}: Option[{event}] = Nothing
+print("__test_fail_allocations_after_{n}__")?
+r{n} = d{n}.{feed}(&raw, &mut e{n})
+print("__test_restore_allocations__")?
+print(tag(&r{n}), e{n}.is_some(), d{n}.is_started(), d{n}.has_head())?
+if tag(&r{n}) == "alloc":
+    match d{n}.feed(b""):
+        case Err(HttpError.Broken):
+            pass
+        case _:
+            print("expected broken decoder")?
+"#
+            ));
+        }
+        let source = format!("import std.http.decoder\n{}", program(&body));
+        let result = output(&source);
+        let tags: Vec<_> = result.lines().collect();
+        let failures = tags
+            .iter()
+            .take_while(|t| **t == "alloc False True False")
+            .count();
+        assert_eq!(tags.len(), 32, "{tags:?}");
+        assert!((1..32).contains(&failures), "{tags:?}");
+        assert!(
+            tags[failures..].iter().all(|t| *t == "ok True True True"),
+            "{tags:?}"
+        );
+        failures
+    }
+    let compact = allocations("std.http.CompactHead", "feed_compact_head");
+    let owned = allocations("std.http.decoder.Event", "feed_into");
+    eprintln!("six-field decoder allocation budgets: compact {compact}, owned {owned}");
+    assert!(compact < owned);
+}

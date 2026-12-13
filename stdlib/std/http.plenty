@@ -182,7 +182,7 @@ pub def same_name(left: &strview, right: &strview) -> bool:
 
 # Whether any comma-separated element of `value` is `token`, ignoring ASCII
 # case. `token` is lowercase ASCII.
-def lists_token(value: &strview, token: bytes) -> bool:
+def lists_token_bytes(value: &[u8], token: bytes) -> bool:
     # Commas and blanks cannot occur inside a multibyte UTF-8 scalar.
     # Any non-ASCII byte rules out its element, up to the next comma.
     # matched advances only below the length of the lowercase ASCII token.
@@ -190,7 +190,7 @@ def lists_token(value: &strview, token: bytes) -> bool:
         size = len(token)
         mut matched = 0
         mut ended = False
-        for item in value.as_bytes():
+        for item in value:
             byte = *item
             if byte == 44u8:
                 if matched == size:
@@ -209,7 +209,7 @@ def lists_token(value: &strview, token: bytes) -> bool:
 
 def connection_lists(headers: &list[Header], token: bytes) -> bool:
     for index in range(len(headers)):
-        if headers[index].name.byte_len() == 10 and same_name(headers[index].name, "connection") and lists_token(headers[index].value, token):
+        if headers[index].name.byte_len() == 10 and same_name(headers[index].name, "connection") and lists_token_bytes(headers[index].value.as_bytes(), token):
             return True
     False
 
@@ -273,18 +273,60 @@ pub def parse_field(line: &[u8]) -> Result[Header, HttpError]:
             colon = run(line, 0, size, 0)
             if colon == 0 or colon == size or line[colon] != 58u8:
                 return Err(HttpError.InvalidHeader)
-        mut start = colon + 1
-        while start < size and blank(line[start]):
-            start += 1
-        mut stop = size
-        while stop > start and blank(line[stop - 1]):
-            stop -= 1
+        start, stop = trim_value(line, colon)
         if run(line, start, stop, 1) != stop:
             return Err(HttpError.InvalidHeader)
         if name.byte_len() == 0:
             name = text_of(line, 0, colon, HttpError.InvalidHeader)?
         value = text_of(line, start, stop, HttpError.InvalidHeader)?
         Ok(Header(name, value))
+
+def trim_value(line: &[u8], colon: i64) -> (i64, i64):
+    # The caller found the separator strictly inside this line.
+    unchecked:
+        size = len(line)
+        mut start = colon + 1
+        while start < size and blank(line[start]):
+            start += 1
+        mut stop = size
+        while stop > start and blank(line[stop - 1]):
+            stop -= 1
+        (start, stop)
+
+# Validated field with byte offsets into a single borrowed line.
+pub class FieldView:
+    _line: &[u8]
+    _colon: i64
+    _start: i64
+    _stop: i64
+
+    pub def name(self) -> &[u8]:
+        &self._line[:self._colon]
+
+    pub def value(self) -> &[u8]:
+        &self._line[self._start:self._stop]
+
+    pub def has_name(self, name: &strview) -> bool:
+        folded(self.name(), name)
+
+def folded(value: &[u8], name: &strview) -> bool:
+    # Fold only ASCII letters, within their validated ranges.
+    unchecked:
+        raw = name.as_bytes()
+        if len(value) != len(raw):
+            return False
+        for i in range(len(raw)):
+            a = value[i]
+            b = raw[i]
+            if a > 127u8:
+                return False
+            if a != b:
+                if a >= 65u8 and a <= 90u8:
+                    if b != a + 32u8:
+                        return False
+                elif a < 97u8 or a > 122u8 or b != a - 32u8:
+                    return False
+        True
 
 # Field lines up to the blank line that ends a head or trailer section.
 def read_fields[R: Reader](conn: &mut BufReader[R], line: &mut Bytes, max_line: i64, budget: i64, max_headers: i64, headers: &mut list[Header]) -> Result[(), HttpError]:
@@ -318,6 +360,10 @@ def version(data: &[u8], start: i64, stop: i64, invalid: HttpError) -> Result[i6
         Ok(minor - 48)
 
 pub def parse_request_line(line: &[u8]) -> Result[RequestHead, HttpError]:
+    method, target, minor = request_line(line)?
+    Ok(RequestHead(method, target, minor, listed(list[Header].new())?))
+
+def request_line(line: &[u8]) -> Result[(str, str, i64), HttpError]:
     # Each separator is found strictly below size before advancing past it.
     unchecked:
         size = len(line)
@@ -343,7 +389,7 @@ pub def parse_request_line(line: &[u8]) -> Result[RequestHead, HttpError]:
         if method.byte_len() == 0:
             method = text_of(line, 0, method_end, HttpError.InvalidRequestLine)?
         target = text_of(line, method_end + 1, target_end, HttpError.InvalidRequestLine)?
-        Ok(RequestHead(method, target, minor, listed(list[Header].new())?))
+        Ok((method, target, minor))
 
 pub def parse_status_line(line: &[u8]) -> Result[ResponseHead, HttpError]:
     # The twelve-byte check bounds offsets; exactly three digits produce status <= 999.
@@ -405,11 +451,10 @@ pub def read_response[R: Reader](conn: &mut BufReader[R], limits: &Limits) -> Re
         read_fields(conn, &mut line, limits.max_line, limits.max_head - size - 2, limits.max_headers.get(), &mut head.headers)?
         Ok(Some(head))
 
-def content_length(value: &strview) -> Result[i64, HttpError]:
-    if value.byte_len() == 0:
+def content_length_bytes(raw: &[u8]) -> Result[i64, HttpError]:
+    if len(raw) == 0:
         return Err(HttpError.InvalidContentLength)
     mut total = 0
-    raw = value.as_bytes()
     for index in range(len(raw)):
         code = i64(raw[index])
         if not digit(code):
@@ -441,22 +486,24 @@ def declared(headers: &list[Header], minor: i64) -> Result[Option[Framing], Http
             size = headers[index].name.byte_len()
             if size == 14 and same_name(headers[index].name, "content-length"):
                 lengths += 1
-                length = content_length(headers[index].value)?
+                length = content_length_bytes(headers[index].value.as_bytes())?
             elif size == 17 and same_name(headers[index].name, "transfer-encoding"):
                 encodings += 1
                 chunked = same_name(headers[index].value, "chunked")
-        if lengths > 1 or encodings > 1:
-            return Err(HttpError.DuplicateFraming)
-        if lengths == 1 and encodings == 1:
-            return Err(HttpError.ConflictingFraming)
-        if encodings == 1:
-            if minor == 0 or not chunked:
-                return Err(HttpError.UnsupportedTransferEncoding)
-            return Ok(Some(Framing.Chunked))
-        if lengths == 1:
-            return Ok(Some(Framing.Length(length)))
-        Ok(Nothing)
+        declared_framing(minor, lengths, length, encodings, chunked)
 
+def declared_framing(minor: i64, lengths: i64, length: i64, encodings: i64, chunked: bool) -> Result[Option[Framing], HttpError]:
+    if lengths > 1 or encodings > 1:
+        return Err(HttpError.DuplicateFraming)
+    if lengths == 1 and encodings == 1:
+        return Err(HttpError.ConflictingFraming)
+    if encodings == 1:
+        if minor == 0 or not chunked:
+            return Err(HttpError.UnsupportedTransferEncoding)
+        return Ok(Some(Framing.Chunked))
+    if lengths == 1:
+        return Ok(Some(Framing.Length(length)))
+    Ok(Nothing)
 # A request without Content-Length or Transfer-Encoding has no body.
 pub def request_framing(head: &RequestHead) -> Result[Framing, HttpError]:
     match declared(&head.headers, head.minor)?:
@@ -611,15 +658,19 @@ pub def request_target(head: &RequestHead) -> Result[RequestTarget, HttpError]:
             return Err(HttpError.MissingHost)
         if host >= 0 and not valid_authority(head.headers[host].value):
             return Err(HttpError.InvalidHost)
-        target = &head.target
+        authority = head.headers[host].value if host >= 0 else ""
+        split_target(&head.target, authority)
+
+def split_target(target: &str, host: str) -> Result[RequestTarget, HttpError]:
+    # Target cursors advance only below size.
+    unchecked:
         size = len(target)
         mut start = 0
         mut authority = ""
         if target.startswith("/"):
-            if host >= 0:
-                authority = head.headers[host].value
+            authority = host
             if not "?" in target:
-                return Ok(RequestTarget(authority, head.target, ""))
+                return Ok(RequestTarget(authority, *target, ""))
         else:
             begin = authority_start(target)?
             start = begin
@@ -638,6 +689,174 @@ pub def request_target(head: &RequestHead) -> Result[RequestTarget, HttpError]:
         if stop < size:
             query = listed(target.slice(stop + 1, size))?
         Ok(RequestTarget(authority, path, query))
+
+# A validated head backed by one bounded copy of the input. The cursor
+# only splits lines that the caller actually inspects.
+pub class CompactHead:
+    pub method: str
+    pub target: str
+    pub minor: i64
+    pub destination: RequestTarget
+    _saved: SavedHead
+
+    pub def framing(self) -> Framing:
+        self._saved._framing
+
+    pub def is_persistent(self) -> bool:
+        self._saved._persistent
+
+    pub def has_continue(self) -> bool:
+        self._saved._expect
+
+    pub def fields(self) -> Fields:
+        Fields(&self._saved._raw[:], self._saved._first)
+
+    pub def save(self: CompactHead) -> SavedHead:
+        self._saved
+
+# Only bytes and scalar metadata cross an actor turn. Keep the two
+# locations needed to recover text, independent of the number of fields.
+pub class SavedHead:
+    _raw: Bytes
+    _line: i64
+    _first: i64
+    _host_start: i64
+    _host_end: i64
+    _persistent: bool
+    _expect: bool
+    _framing: Framing
+
+    pub def restore(self: SavedHead) -> Result[CompactHead, HttpError]:
+        # first immediately follows the request line CRLF.
+        end = unchecked:
+            self._first - 2
+        method, target, minor = request_line(&self._raw[self._line:end])?
+        host = text_of(&self._raw, self._host_start, self._host_end, HttpError.InvalidHeader)?
+        destination = split_target(&target, host)?
+        Ok(CompactHead(method, target, minor, destination, self))
+
+pub class Fields:
+    _source: &[u8]
+    _at: i64
+
+    pub def next(self: &mut Fields) -> Option[FieldView]:
+        # Each line was checked, including the final empty CRLF.
+        at = self._at
+        stop = unchecked:
+            if at >= len(self._source) - 2:
+                return Nothing
+            lf = at + std.bytes.find_byte(&self._source[at:], line_feed).unwrap()
+            self._at = lf + 1
+            lf - 1
+        # No syntax or UTF-8 revalidation. Both delimiters were mandatory.
+        line = &self._source[at:stop]
+        colon = std.bytes.find_byte(line, 58u8).unwrap()
+        start, end = trim_value(line, colon)
+        Some(FieldView(line, colon, start, end))
+
+# Parse exactly one complete head. Resolve framing before Host and target,
+# and defer semantic errors until every field has passed syntax checks.
+pub def parse_compact_request(source: &[u8], limits: &Limits) -> Result[CompactHead, HttpError]:
+    checked(limits)?
+    # Every cursor moves to a found LF or one byte past it. Counts are
+    # bounded by the number of disjoint nonempty lines in the input.
+    unchecked:
+        mut at = 0
+        mut lf = compact_line(source, at, limits)?
+        while lf - at == 1:
+            at = lf + 1
+            lf = compact_line(source, at, limits)?
+        line_start = at
+        method, target, minor = request_line(&source[at:lf - 1])?
+        at = lf + 1
+        first = at
+        mut count = 0
+        mut hosts = 0
+        mut host_start = 0
+        mut host_end = 0
+        mut lengths = 0
+        mut length = 0
+        mut encodings = 0
+        mut chunked = False
+        mut closing = False
+        mut keep = minor == 1
+        mut expect = False
+        while True:
+            lf = compact_line(source, at, limits)?
+            if lf - at == 1:
+                if lf + 1 != len(source):
+                    return Err(HttpError.LengthMismatch)
+                break
+            if count >= limits.max_headers.get():
+                return Err(HttpError.TooManyHeaders)
+            count += 1
+            line = &source[at:lf - 1]
+            size = run(line, 0, len(line), 0)
+            if size == 0 or size == len(line) or line[size] != 58u8:
+                return Err(HttpError.InvalidHeader)
+            start, stop = trim_value(line, size)
+            if run(line, start, stop, 1) != stop:
+                return Err(HttpError.InvalidHeader)
+            field = FieldView(line, size, start, stop)
+            if size == 4 and field.has_name("host"):
+                hosts += 1
+                host_start = at + field._start
+                host_end = at + field._stop
+            elif size == 14 and field.has_name("content-length"):
+                lengths += 1
+                match content_length_bytes(field.value()):
+                    case Ok(n):
+                        if length >= 0:
+                            length = n
+                    case Err(_):
+                        length = -1
+            elif size == 17 and field.has_name("transfer-encoding"):
+                encodings += 1
+                chunked = folded(field.value(), "chunked")
+            elif size == 10 and field.has_name("connection"):
+                closing = closing or lists_token_bytes(field.value(), b"close")
+                keep = keep or lists_token_bytes(field.value(), b"keep-alive")
+            elif size == 6 and minor == 1 and field.has_name("expect"):
+                expect = expect or folded(field.value(), "100-continue")
+            at = lf + 1
+        # Names and delimiters are ASCII. No UTF-8 sequence can cross
+        # them, so a single check covers every field value.
+        if __bytes_run(&source[first:], 1u8) != len(source) - first:
+            return Err(HttpError.InvalidHeader)
+        if length < 0:
+            return Err(HttpError.InvalidContentLength)
+        framing = declared_framing(minor, lengths, length, encodings, chunked)?.unwrap_or(Framing.Empty)
+        if length > limits.max_body.get():
+            return Err(HttpError.BodyTooLarge)
+        if hosts > 1:
+            return Err(HttpError.DuplicateHost)
+        if hosts == 0 and minor == 1:
+            return Err(HttpError.MissingHost)
+        mut host = ""
+        if hosts == 1:
+            host = text_of(source, host_start, host_end, HttpError.InvalidHeader)?
+            if not valid_authority(&host):
+                return Err(HttpError.InvalidHost)
+        destination = split_target(&target, host)?
+        raw = listed(std.bytes.from_bytes(source))?
+        saved = SavedHead(raw, line_start, first, host_start, host_end, keep and not closing, expect, framing)
+        Ok(CompactHead(method, target, minor, destination, saved))
+
+def compact_line(source: &[u8], at: i64, limits: &Limits) -> Result[i64, HttpError]:
+    # The previous LF, if any, was in the bounded head.
+    unchecked:
+        left = limits.max_head - at
+        room = limits.max_line if limits.max_line <= left else left
+        rest = &source[at:]
+        match std.bytes.find_byte(&rest[:room], line_feed):
+            case Some(offset):
+                if offset < 1 or rest[offset - 1] != carriage_return:
+                    return Err(HttpError.BareLineFeed)
+                Ok(at + offset)
+            case Nothing:
+                if len(rest) < room:
+                    return Err(HttpError.Truncated)
+                Err(HttpError.LineTooLong if limits.max_line <= left else HttpError.HeadTooLarge)
 
 # As for requests; a close-delimited body also ends the connection.
 pub def response_keeps_alive(head: &ResponseHead, framing: &Framing) -> bool:

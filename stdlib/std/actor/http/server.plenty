@@ -19,7 +19,7 @@ import std.io
 import std.http.server
 from std.actor.blocking import BlockingError, Pool, PoolKey
 from std.bytes import Bytes, BytesError
-from std.http import Framing, HttpError, Limits, RequestHead, RequestTarget, ResponseHead
+from std.http import CompactHead, Framing, HttpError, Limits, RequestHead, RequestTarget, ResponseHead
 from std.time import Deadline, Duration, seconds
 
 @copy
@@ -859,6 +859,38 @@ class Client[F, H]:
             self.resume(context)?
         Ok(())
 
+    def start_request[M](self: &mut Client[F, H], is_head: bool, minor: i64, persistent: bool, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
+        # Only one head per request, reset only below max_requests.
+        unchecked:
+            self.requests += 1
+        reply._head = is_head
+        reply._minor = minor
+        reply._keep = not self.draining and self.requests < self.config.max_requests.get() and persistent
+        self.phase = 3
+        self.set_deadline(context)
+
+    # A complete body advances to the response phase. A refusal also
+    # finishes the response, so neither adapter calls the handler then.
+    def buffered_body[M](self: &mut Client[F, H], wire: &mut Wire, decoder: &mut Decoder, reply: &mut Response, context: &mut Context[Notice[M], ServerError]) -> Result[Option[Bytes], ServerError]:
+        data = wire.input()
+        match decoder.finish_buffered_body(&data[wire.input_start():wire.input_stop()]):
+            case Ok(Some(body)):
+                count = body.len()
+                if count > 0:
+                    wire.consume(count, context)?
+                reply._body_done = True
+                self.phase = 4
+                self.set_deadline(context)?
+                Ok(Some(body))
+            case Err(cause):
+                drop(context.send(self.parent, Notice[M].Rejected))
+                self.refuse(reply, error_status(&cause))?
+                self.phase = 4
+                self.set_deadline(context)?
+                Ok(Nothing)
+            case Ok(Nothing):
+                Ok(Nothing)
+
     def advance[M](self: &mut Client[F, H], wire: &mut Wire, decoder: &mut Decoder, reply: &mut Response, handler: &mut H, context: &mut Context[Notice[M], ServerError]) -> Result[(), ServerError]:
         if self.shutdown_pending:
             self.resume(context)?
@@ -891,7 +923,12 @@ class Client[F, H]:
                 break
             input = wire.input()
             mut event: Option[std.http.decoder.Event] = Nothing
-            next = decoder.feed_into(&input[wire.input_start():wire.input_stop()], &mut event)
+            mut parsed: Option[CompactHead] = Nothing
+            source = &input[wire.input_start():wire.input_stop()]
+            next = if self.phase == 2 and self.factory.is_scoped():
+                decoder.feed_compact_head(source, &mut parsed)
+            else:
+                decoder.feed_into(source, &mut event)
             match next:
                 case Err(error):
                     drop(context.send(self.parent, Notice[M].Rejected))
@@ -902,47 +939,38 @@ class Client[F, H]:
                 case Ok(consumed):
                     wire.consume(consumed, context)?
                     progress = consumed > 0
+                    match parsed:
+                        case Some(head):
+                            self.start_request(head.method == "HEAD", head.minor, head.is_persistent(), reply, context)?
+                            mut body: Option[Bytes] = Nothing
+                            if head.has_continue():
+                                send_continue(head.framing(), reply)?
+                            else:
+                                body = self.buffered_body(wire, decoder, reply, context)?
+                                if reply.is_done():
+                                    break
+                            failed = self.factory.compact(handler, head, body, reply).is_err()
+                            self.after_call(failed, reply, context)?
+                            continue
+                        case Nothing:
+                            pass
                     match event:
                         case Some(std.http.decoder.Event.Head(head, target, framing)):
-                            # Only one head per request; keep-alive resets the
-                            # decoder only while requests < max_requests <= MAX.
-                            unchecked:
-                                self.requests += 1
-                            reply._head = head.method == "HEAD"
-                            reply._minor = head.minor
-                            reply._keep = not self.draining and self.requests < self.config.max_requests.get() and std.http.request_keeps_alive(&head)
+                            self.start_request(head.method == "HEAD", head.minor, std.http.request_keeps_alive(&head), reply, context)?
                             expect = wants_continue(&head)
-                            self.phase = 3
-                            self.set_deadline(context)?
                             if self.factory.whole_request() and not expect:
-                                body_input = wire.input()
-                                match decoder.finish_buffered_body(&body_input[wire.input_start():wire.input_stop()]):
-                                    case Ok(Some(body)):
-                                        count = body.len()
-                                        if count > 0:
-                                            wire.consume(count, context)?
-                                        reply._body_done = True
-                                        self.phase = 4
-                                        self.set_deadline(context)?
+                                match self.buffered_body(wire, decoder, reply, context)?:
+                                    case Some(body):
                                         failed = self.factory.complete(handler, head, target, body, reply).is_err()
                                         self.after_call(failed, reply, context)?
                                         progress = True
                                         break
-                                    case Err(cause):
-                                        drop(context.send(self.parent, Notice[M].Rejected))
-                                        self.refuse(reply, error_status(&cause))?
-                                        self.phase = 4
-                                        self.set_deadline(context)?
-                                        break
-                                    case Ok(Nothing):
-                                        pass
+                                    case Nothing:
+                                        if reply.is_done():
+                                            break
                             self.call(handler, Event[M].Head(head, target), reply, context)?
                             if expect and not reply.is_started():
-                                match framing:
-                                    case Framing.Length(0) | Framing.Empty:
-                                        pass
-                                    case _:
-                                        storage(reply._output.extend(b"HTTP/1.1 100 Continue\r\n\r\n"))?
+                                send_continue(framing, reply)?
                             progress = True
                         case Some(std.http.decoder.Event.Body(bytes)):
                             self.call(handler, Event[M].Body(bytes), reply, context)?
@@ -1098,6 +1126,14 @@ def error_status(error: &HttpError) -> i64:
         case _:
             400
 
+def send_continue(framing: Framing, reply: &mut Response) -> Result[(), ServerError]:
+    match framing:
+        case Framing.Length(0) | Framing.Empty:
+            pass
+        case _:
+            storage(reply._output.extend(b"HTTP/1.1 100 Continue\r\n\r\n"))?
+    Ok(())
+
 def wants_continue(head: &RequestHead) -> bool:
     if head.minor == 0:
         return False
@@ -1119,6 +1155,12 @@ pub protocol RequestHandler[E]:
 class StreamingFactory[F, H, E]:
     pub factory: F
 
+    pub def is_scoped(self) -> bool:
+        False
+
+    pub def compact(self, handler: &mut H, head: CompactHead, body: Option[Bytes], reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
     pub def whole_request(self) -> bool:
         False
 
@@ -1131,6 +1173,12 @@ class StreamingFactory[F, H, E]:
 class PoolFactory[F, H, E]:
     pub factory: F
     pub pool: PoolKey
+
+    pub def is_scoped(self) -> bool:
+        False
+
+    pub def compact(self, handler: &mut H, head: CompactHead, body: Option[Bytes], reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
 
     pub def whole_request(self) -> bool:
         False
@@ -1145,6 +1193,12 @@ class SimpleFactory[F, H, FE, HE]:
     pub factory: F
     pub limits: Limits
 
+    pub def is_scoped(self) -> bool:
+        False
+
+    pub def compact(self, handler: &mut Whole[H, HE], head: CompactHead, body: Option[Bytes], reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
     pub def whole_request(self) -> bool:
         True
 
@@ -1152,37 +1206,58 @@ class SimpleFactory[F, H, FE, HE]:
         handler.complete(head, target, body, reply)
 
     pub def create(self) -> Result[Whole[H, HE], FE | BytesError | AllocError]:
-        Ok(Whole[H, HE](self.factory()?, std.bytes.empty()?, std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?))
+        Ok(Whole[H, HE](self.factory()?, std.bytes.empty()?, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
+
+class BufferedBody:
+    bytes: Bytes
+    trailers: Bytes
+    limits: Limits
+
+    def append(self: &mut BufferedBody, bytes: Bytes) -> Result[(), HttpError]:
+        # The body starts empty and every append preserves body <= max.
+        unchecked:
+            if bytes.len() > self.limits.max_body.get() - self.bytes.len():
+                return Err(HttpError.BodyTooLarge)
+        if self.bytes.len() == 0:
+            self.bytes = bytes
+        else:
+            self.bytes.extend(&bytes).map_error(HttpError.Allocation)?
+        Ok(())
+
+    def take_trailers(self: &mut BufferedBody) -> Result[list[std.http.Header], HttpError | AllocError | std.io.StreamError]:
+        saved = replace(self.trailers, std.bytes.empty()?)
+        limits = Limits(saved.len(), saved.len(), self.limits.max_headers, 0)
+        mut reader = std.io.buffered_reader(std.io.cursor(saved), 4096)?
+        head = std.http.read_response(&mut reader, &limits)?.ok_or(HttpError.Truncated)?
+        Ok(head.headers)
+
+def finish_response(response: &mut Response) -> Result[(), ServerError]:
+    if not response.is_started():
+        response.send_text(500, "Handler sent no response")?
+    elif not response.is_done():
+        response.finish()?
+    Ok(())
 
 class Whole[H, E]:
     pub handler: H
     pub head: Bytes
-    pub body: Bytes
-    pub trailers: Bytes
-    pub limits: Limits
+    pub buffer: BufferedBody
 
     pub def receive(self: &mut Whole[H, E], event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), E | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
         match event:
             case Event.Head(head, _):
                 self.head = std.http.encode_request(&head)?
             case Event.Body(bytes):
-                # The body starts empty and every append preserves body <= max.
-                unchecked:
-                    if bytes.len() > self.limits.max_body.get() - self.body.len():
-                        return Err(HttpError.BodyTooLarge)
-                if self.body.len() == 0:
-                    self.body = bytes
-                else:
-                    self.body.extend(&bytes)?
+                self.buffer.append(bytes)?
             case Event.Trailers(fields):
-                self.trailers = std.http.encode_response(&ResponseHead(1, 200, "OK", fields))?
+                self.buffer.trailers = std.http.encode_response(&ResponseHead(1, 200, "OK", fields))?
             case Event.End:
                 saved = replace(self.head, std.bytes.empty()?)
-                parse_limits = Limits(saved.len(), saved.len(), self.limits.max_headers, 0)
+                parse_limits = Limits(saved.len(), saved.len(), self.buffer.limits.max_headers, 0)
                 mut reader = std.io.buffered_reader(std.io.cursor(saved), 4096)?
                 head = std.http.read_request(&mut reader, &parse_limits)?.ok_or(HttpError.Truncated)?
                 target = std.http.request_target(&head)?
-                body = replace(self.body, std.bytes.empty()?)
+                body = replace(self.buffer.bytes, std.bytes.empty()?)
                 self.complete(head, target, body, response)?
             case _:
                 pass
@@ -1190,18 +1265,81 @@ class Whole[H, E]:
 
     pub def complete(self: &mut Whole[H, E], head: RequestHead, target: RequestTarget, body: Bytes, response: &mut Response) -> Result[(), E | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
         mut trailers: list[std.http.Header] = []?
-        if self.trailers.len() > 0:
-            saved_trailers = replace(self.trailers, std.bytes.empty()?)
-            trailer_limits = Limits(saved_trailers.len(), saved_trailers.len(), self.limits.max_headers, 0)
-            mut trailer_reader = std.io.buffered_reader(std.io.cursor(saved_trailers), 4096)?
-            trailer_head = std.http.read_response(&mut trailer_reader, &trailer_limits)?.ok_or(HttpError.Truncated)?
-            trailers = trailer_head.headers
+        if self.buffer.trailers.len() > 0:
+            trailers = self.buffer.take_trailers()?
         self.handler.handle(Request(head, target, body, trailers), response)?
-        if not response.is_started():
-            response.send_text(500, "Handler sent no response")?
-        elif not response.is_done():
-            response.finish()?
+        finish_response(response)?
         Ok(())
+
+pub class ScopedRequest:
+    pub head: CompactHead
+    pub body: Bytes
+    pub trailers: Option[list[std.http.Header]]
+
+pub protocol ScopedHandler[E]:
+    def handle(self: &mut ScopedHandler[E], request: &ScopedRequest, response: &mut Response) -> Result[(), E]:
+        pass
+
+class ScopedFactory[F, H, FE, HE]:
+    pub factory: F
+    pub limits: Limits
+
+    pub def is_scoped(self) -> bool:
+        True
+
+    pub def whole_request(self) -> bool:
+        False
+
+    pub def complete(self, handler: &mut Scoped[H, HE], head: RequestHead, target: RequestTarget, body: Bytes, reply: &mut Response) -> Result[(), ServerError]:
+        Err(ServerError.Handler)
+
+    pub def compact(self, handler: &mut Scoped[H, HE], head: CompactHead, body: Option[Bytes], reply: &mut Response) -> Result[(), HE | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
+        match body:
+            case Some(bytes):
+                handler.complete(head, bytes, reply)
+            case Nothing:
+                handler.head = Some(head.save())
+                Ok(())
+
+    pub def create(self) -> Result[Scoped[H, HE], FE | BytesError | AllocError]:
+        Ok(Scoped[H, HE](self.factory()?, Nothing, BufferedBody(std.bytes.empty()?, std.bytes.empty()?, copy(&self.limits)?)))
+
+class Scoped[H, E]:
+    pub handler: H
+    pub head: Option[std.http.SavedHead]
+    pub buffer: BufferedBody
+
+    pub def receive(self: &mut Scoped[H, E], event: Event[i64], response: &mut Response, context: &mut Context[Notice[i64], ServerError]) -> Result[(), E | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
+        match event:
+            case Event.Body(bytes):
+                self.buffer.append(bytes)?
+            case Event.Trailers(fields):
+                self.buffer.trailers = std.http.encode_response(&ResponseHead(1, 200, "OK", fields))?
+            case Event.End:
+                saved = replace(self.head, Nothing).ok_or(HttpError.Broken)?
+                head = saved.restore()?
+                body = replace(self.buffer.bytes, std.bytes.empty()?)
+                self.complete(head, body, response)?
+            case _:
+                pass
+        Ok(())
+
+    pub def complete(self: &mut Scoped[H, E], head: CompactHead, body: Bytes, response: &mut Response) -> Result[(), E | HttpError | BytesError | AllocError | std.io.StreamError | ServerError]:
+        mut trailers: Option[list[std.http.Header]] = Nothing
+        if self.buffer.trailers.len() > 0:
+            trailers = Some(self.buffer.take_trailers()?)
+        request = ScopedRequest(head, body, trailers)
+        self.handler.handle(&request, response)?
+        finish_response(response)?
+        Ok(())
+
+pub def serve_scoped[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
+    create = ScopedFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    network(run[ScopedFactory[F, H, FE, HE], Scoped[H, HE], i64](listener, create, Nothing, config, stop))
+
+pub def serve_tls_scoped[F: Callable[[], Result[H, FE]], H: ScopedHandler[HE], FE, HE](listener: TcpListener, tls: ServerConfig, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
+    create = ScopedFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)
+    network(run[ScopedFactory[F, H, FE, HE], Scoped[H, HE], i64](listener, create, Some(tls), config, stop))
 
 pub def serve[F: Callable[[], Result[H, FE]], H: RequestHandler[HE], FE, HE](listener: TcpListener, factory: F, config: &Config, stop: &CancellationToken) -> Result[Report, ServerError]:
     create = SimpleFactory[F, H, FE, HE](factory, storage(copy(&config.limits))?)

@@ -52,3 +52,33 @@ callgrind_annotate --tree=both --threshold=100 --auto=no /tmp/actor.cg.1
 
 Divide the first dump by 256. Exclude warmup and shutdown. Inclusive costs
 overlap. Use native runs without the preload library for timing.
+
+## Owned and compact request heads
+
+Build the probe with the release compiler. Each run uses one pinned actor
+with a large checkpoint budget. It repeatedly feeds the same request,
+checks the route, persistence and expectation, collects End and resets the
+decoder. There are no sockets or TLS. Run both modes on the same idle CPU.
+
+```sh
+k=experiments/kernels/http-fields
+target/release/plenty --compile --no-strip "$k/heads.plenty" -o /tmp/heads
+for mode in owned compact; do
+    taskset -c 4 /tmp/heads "$mode" 6 4096 50000
+    perf stat -e cycles:u,instructions:u taskset -c 4 /tmp/heads "$mode" 6 7 13000
+done
+```
+
+Arguments after the mode are shape, maximum bytes per feed and repetitions.
+Shape 1 sends the usual Host field. Shape 6 matches the six-field burst.
+Shape 2 adds a long value for an 8,044-byte head. Try 4,096 and 127 bytes
+per feed for this shape. The decoder caps each feed at 4,096 bytes.
+
+Output gives completed repetitions, extra actor heap bytes while the last
+head is live, and extra bytes after reset. The baseline includes the input
+and fresh decoder. These are allocator charges including retained scratch
+capacity. They exclude stack storage and do not measure peak memory.
+Alternate execution order between rounds and divide elapsed time by the
+completed count. Both modes in this binary use the improved line search.
+To time the original search, build the owned loop with the baseline compiler
+after removing the compact branch and its CompactHead import.

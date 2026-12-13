@@ -1,0 +1,94 @@
+# Measure only decoding on a pinned actor, without TLS or sockets.
+import std.actor
+import std.bytes
+import std.http
+import std.http.decoder
+from std.actor import Address, Context, Mail
+from std.http import CompactHead, HttpError
+from std.http.decoder import Event
+
+def wants_continue(head: &std.http.RequestHead) -> bool:
+    if head.minor == 0:
+        return False
+    for field in &head.headers:
+        if field.name.byte_len() == 6 and std.http.same_name(&field.name, "expect") and std.http.same_name(&field.value, "100-continue"):
+            return True
+    False
+
+pub class Probe:
+    pub compact: bool
+    pub shape: i64
+    pub step: i64
+    pub runs: i64
+    pub held: i64
+    pub idle: i64
+    pub completed: i64
+
+    pub def started(self: &mut Probe, ctx: &mut Context[i64, HttpError]) -> Result[(), HttpError]:
+        prefix = b"GET / HTTP/1.1\r\nhost: localhost\r\n" if self.shape == 6 else b"GET / HTTP/1.1\r\nHost: localhost\r\n"
+        mut wire = std.bytes.from_bytes(prefix).unwrap()
+        if self.shape == 6:
+            wire.extend(b"User-Agent: Test/1.0 (Linux x86_64)\r\nAccept: text/plain, */*\r\naccept-encoding: gzip, deflate, br\r\nConnection: keep-alive\r\nX-Request-ID: 0123456789abcdef0123456789abcdef\r\n").unwrap()
+        elif self.shape == 2:
+            wire.extend(b"X-Long: ").unwrap()
+            wire.resize(8040, 120u8).unwrap()
+            wire.extend(b"\r\n").unwrap()
+        wire.extend(b"\r\n").unwrap()
+        mut parser = std.http.decoder.decoder(&std.http.limits())?
+        before = ctx.heap_used()
+        for i in range(self.runs):
+            mut at = 0
+            while at < wire.len():
+                # Test inputs and fragment sizes are below 64 KiB.
+                end = unchecked:
+                    at + self.step
+                source = &wire[at:end]
+                if self.compact:
+                    mut event: Option[CompactHead] = Nothing
+                    used = parser.feed_compact_head(source, &mut event)?
+                    at = at.wrapping_add(used)
+                    if used == 0:
+                        return Err(HttpError.Broken)
+                    match event:
+                        case Some(head):
+                            self.held = ctx.heap_used().wrapping_sub(before)
+                            if head.destination.path != "/" or not head.is_persistent() or head.has_continue():
+                                return Err(HttpError.Broken)
+                        case Nothing:
+                            pass
+                else:
+                    mut owned: Option[Event] = Nothing
+                    used = parser.feed_into(source, &mut owned)?
+                    at = at.wrapping_add(used)
+                    if used == 0:
+                        return Err(HttpError.Broken)
+                    match owned:
+                        case Some(Event.Head(head, target, _)):
+                            self.held = ctx.heap_used().wrapping_sub(before)
+                            if target.path != "/" or not std.http.request_keeps_alive(&head) or wants_continue(&head):
+                                return Err(HttpError.Broken)
+                        case _:
+                            pass
+            drop(parser.feed(b"")?)
+            parser.reset()?
+            self.idle = ctx.heap_used().wrapping_sub(before)
+            self.completed = i.wrapping_add(1)
+        Ok(())
+
+    pub def receive(self: &mut Probe, mail: Mail[i64, HttpError], ctx: &mut Context[i64, HttpError]) -> Result[(), HttpError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, HttpError]) -> Result[Option[Probe], HttpError]:
+        Ok(Nothing)
+
+def main() -> ():
+    argv = args().unwrap()
+    runs = i64.parse(&argv[4]).unwrap()
+    step = i64.parse(&argv[3]).unwrap()
+    if step < 1 or step > 65536 or runs <= 0:
+        return
+    mut actors = std.actor.stage_with_budget[Probe, i64, HttpError](1, 1, 1, checkpoint_budget=1000000000000).unwrap()
+    addr = actors.start(Probe(argv[1] == "compact", i64.parse(&argv[2]).unwrap(), step, runs, 0, 0, 0), 1048576).unwrap()
+    node = actors.node(addr).unwrap()
+    print(node.completed, node.held, node.idle).unwrap()
+    actors.shutdown()
