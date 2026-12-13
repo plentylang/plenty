@@ -520,26 +520,12 @@ For an independent `str` in selected storage, use
 [`out.slice_text(view, start, stop, step)?`](../../stdlib/alloc.md#copy-a-text-slice-with-an-output-allocator).
 Text brackets never select the source's provider.
 
-`&strview` is a separate type from `&str`. A `&str` refers to a whole `str`,
-whose [representation](../../toolchain/02-architecture/values.md#strings)
-stores its byte length and scalar count ahead of the text, and every `str`
-operation reads them. A run inside a string has no such prefix, so a view
-holds the run's address and byte length instead. `strview` is only written as
-`&strview`; there is no owned `strview` and no `&mut strview`, since a `str` is
-immutable. The original spelling `&substr` remains a fully compatible alias;
-annotations using either spelling denote the same type. Diagnostics use
-`&strview`. Taking `&s` without a view annotation still produces an ordinary
-`&str`, including in generic `&T` code. A `&strview` parameter also takes a
-whole string: `f(s)` implicitly borrows it, and `f(&s)`, a `&str` binding, or a `str` literal work too. Each
-converts as `&s[:]` would, without copying, retaining, or allocating. Owned
-temporary arguments are evaluated once and stay alive through the containing
-full expression, including later arguments and error propagation. An annotated
-local still needs a borrow, such as `whole: &strview = &s`, or a literal;
-implicit borrowing applies to calls.
-The reverse does not hold: a `&str` parameter cannot take a `&strview`
-without a copy. Declare the parameter `&strview` to accept both a view and a
-whole string, or pass an owned copy, `f(s[a:b]?)`, which the call lends as a
-temporary.
+`&strview` is distinct from `&str`:
+
+- **Representation:** A `&str` points to a whole `str` whose [header](../../toolchain/02-architecture/values.md#strings) caches byte length and scalar count; a `&strview` holds the selected UTF-8 range's address and byte length. There is no owned `strview` or `&mut strview` because `str` is immutable.
+- **Spelling and inference:** `&substr` is an alias for `&strview` (diagnostics print `&strview`). Taking `&s` without a view annotation produces `&str`, including in generic `&T` code.
+- **Conversions at calls and locals:** A `&strview` parameter accepts `s` (implicit borrow), `&s`, a `&str`, or a `str` literal with zero copying or allocation (owned temporaries stay alive for the containing full expression). Annotated locals require an explicit borrow (`whole: &strview = &s`) or a literal.
+- **No reverse conversion:** A `&str` parameter rejects `&strview`; declare the parameter `&strview` to accept both, or pass an owned slice copy (`f(s[a:b]?)`).
 
 | Operation | Meaning |
 | --- | --- |

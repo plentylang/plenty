@@ -7,89 +7,16 @@ comprehension such as `[0.0 for _ in range(count)]?` builds repeated elements.
 
 To select storage at construction without changing how you append, see [Choose storage for a task](../../stdlib/alloc.md#choose-storage-for-a-task).
 
-Inside `for` and `while` loops, scalar indexing of a named list already in
-scope reads the list's length and row address once, before the loop, and then
-uses checked direct loads and stores. An immutable shared reference always
-qualifies. An owned list, exclusive reference, or retargetable binding
-qualifies only when the loop cannot resize, replace, or move the list: the loop
-makes no call and performs no list operation other than scalar element reads,
-writes, and length queries. Each list keeps its own bounds check, and a
-negative index is still normalized; unrelated lists need not have equal
-lengths. Generator bodies and other loops keep ordinary indexed access.
-In nested loops, an immutable shared reference bound before the outer loop is
-read once, before the outermost loop that follows its binding. Any other list
-is read before the outermost enclosing loop that meets the same condition and
-follows its binding, and sibling inner loops share that read (issue #943). An
-enclosing loop that appends to the list, replaces or retargets the binding, or
-passes it mutably to a call keeps the read inside it, before the inner loop.
-A length that is the inner loop's own `range(len(xs))` stop also stays there.
+In `for` and `while` loops that cannot resize, replace, or move a named list,
+the compiler hoists header reads before the loop and omits provably redundant
+bounds checks while preserving exact trap behavior:
 
-An access that cannot fail has no bounds check. In
-`for i in range(start, len(xs))` with a nonnegative constant `start` and
-step 1, `xs[i]` cannot fail when `xs` is a `&list[T]` parameter or a
-[slice view](../../language/04-expressions/slices.md#slice-views): its
-length cannot change while the function runs. The stop may also be a
-local set from `len(xs)` earlier and not changed since, as in
-`n = len(xs)` followed by `for i in range(n)`. With the stop written as
-`len(xs)` for the same list `xs`, an owned list, an exclusive reference, or a
-shared reference made inside the function also qualifies when the loop uses
-the row cache described above: the loop cannot change the list, so the cache
-takes its length from the range's stop; a length saved in a local before
-the loop does not qualify for these lists. Indexing any other list with `i`,
-a range with any other stop, or a loop that can resize the list keeps the
-check, so a length read before a `clear()` still traps. The counter of
-`for i, x in enumerate(xs)` over such a list or view qualifies the same way,
-when the call has no start; indexing another list with it still checks the
-bound but skips negative-index normalization.
+- **Direct `range` and `enumerate` loops:** `for i in range(start, len(xs))` (nonnegative constant `start`, step `1`) and `for i, x in enumerate(xs)` omit bounds checks on `&list[T]` parameters, slice views (including a saved `n = len(xs)`), and non-resizing loops over owned or `&mut` lists. Owned `for x in xs` loops omit both bounds and counter-overflow checks.
+- **Converging `while lo < hi` slice loops:** Check once before entry when the body begins by indexing `hi` (and optionally `lo`), `lo` only grows from a nonnegative start, and `hi` decrements by constants.
+- **Small `range` and `while` loops:** Loops with step `1`, nonnegative `start`, no calls, and no nested `range` loop (including `u8`/`u16`-widened table lookups) test loop bounds once before entry and fall back to a checked copy if any index could fail.
 
-`for x in xs` over an owned list reads the list's length and rows once,
-before the loop, like iteration over a borrowed list: the loop owns the
-list, and no other code can reach it. Each element read has no bounds check,
-and the position advances without an overflow check.
-
-A `while lo < hi` loop over a slice view checks once, before the loop, when
-its body begins by indexing the view with `hi`, and possibly `lo`, as
-`v.swap(lo, hi)` or `t += v[hi]` does. The view must be one the loop does not
-reassign, `lo` must start nonnegative and only grow, and `hi` must change only
-by checked subtraction of constants. Each pass's `hi` is then at most its
-first value, and `lo` is below `hi`. The check runs only when the loop does,
-and fails with the first pass's message and site. A body that starts with any
-other operation that can fail, such as `t * 10 + v[hi]`, keeps its checks.
-
-Any other `for i in range(start, stop)` loop with step 1 and a nonnegative
-`start` is compiled twice when its body is small, makes no call, and has no
-nested range loop, as in `for i in range(n): dst[i] = src[i]`. `start` is
-nonnegative when it is a constant, a range counter, or a checked sum of such
-values, as in `for j in range(i + 1, n)`. One test before the loop compares
-`stop` with the length of each list or view the body indexes by `i` or `i + k`,
-for a constant `k` from 0 to 64, and checks each index that no pass changes,
-such as `bodies[i]` in that inner loop. When every index is in bounds, the copy
-without those checks runs; otherwise the checked copy runs, so a body that
-breaks, returns, or fails before reaching a bad index behaves as before, and
-the bad index traps with its usual message and site. A negative unchanged
-index also selects the checked copy, which counts it from the end. The length
-must be read once before the loop: a borrowed list or view, or a list that
-uses the row cache described above. A division keeps its own checks in both
-copies. The body limit, 256 operations, bounds the code size the second copy
-adds. An overflow check on `i + k` with `k > 1` remains.
-
-A `while` loop without the `lo < hi` form above is compiled twice under the
-same conditions. Either kind of loop may hold a nested `while` loop. Its test
-covers each unchanged index and each nonnegative constant index, such as
-`perm[0]` in `while perm[0] != 0:`; a negative constant index keeps its check
-in both copies. A nested
-loop also sees the lengths its enclosing loops never change: with
-`n = len(u)`, a `for j in range(n)` loop inside `for i in range(n)` reads
-`u[j]` and `u[i]` without checks.
-
-An index widened from a `u8` or `u16` value, as in the table lookup
-`table[i64(*byte)]`, is never negative and is at most 255 or 65,535. It needs
-no negative-index normalization, and the test before the loop compares that
-largest value with the table's length. A table with more entries than that
-value (at least 256 for a `u8` index, 65,536 for a `u16`) runs the copy
-without the check; a shorter one runs the checked copy, which reports an
-out-of-range index as before (issue #760). An `i8` or `i16` source
-may be negative and keeps its checks.
+For eligibility, hoisting across nested loops, and code-size limits, see
+[loop header caching and bounds-check elimination](../../toolchain/02-architecture/collections.md#loop-header-caching-and-bounds-check-elimination).
 
 ## Storage costs
 
@@ -246,54 +173,23 @@ repair inline addresses immediately, without retaining or dropping elements.
 The wide-row algorithm uses O(log n) stack space and no heap workspace. A tuple
 of numbers and strings has its field offsets resolved once per sort.
 
-`items.sort_by_key(key) -> ()` accepts any element type. The key is a named
-function, a reusable shared-call closure, or an anonymous function written in
-place, such as `items.sort_by_key(def(x: &i64) -> i64: *x)`; it takes `&T` for the element type `T` and returns an
-integer, float, string, or tuple of those. `items.sort_by_key(key, True)` orders
-descending. The list is exclusively borrowed for the operation; callbacks
-cannot also borrow it through a capture. Keys use the same total order as
-`sort`, including signed zero and NaN placement. The runtime sorts the rows
-with the wide-row introsort above, for every element width, and calls a
-generated comparator that computes both keys. The sort is unstable: equal-key
-elements may change relative order. It allocates no buffer and recomputes keys
-during O(n log n) comparisons, so the callback should give consistent keys and
-remains responsible for its own explicit allocations. An inconsistent key
-yields an unspecified order but keeps every element.
-A key returning `Result[K, E]` is also accepted: the sort then returns
-`Result[(), E]` instead of `()`. The first error stops further key calls;
-the runtime finishes its safe row moves and returns that error unchanged.
-The list may already be reordered, but every element remains owned exactly
-once. Both keys and errors may own strings. Callers handle this public result
-normally, even inside `unchecked:`; no private callback channel is involved.
-For example, a negating key declares
-`def(x: &i64) -> Result[i64, OverflowError[i64]]: Ok(-*x)`.
-One-shot and mutable-call closures and reference-valued keys are unsupported.
-Elements are moved by row exchange, with no copying or early destruction.
+`items.sort_by_key(key, descending=False) -> ()` accepts any element type and
+sorts in place using the same total order as `sort` (including signed zero and
+NaN placement):
 
-`items.sort_stable_by_key(key) -> Result[(), AllocError]` takes the same keys
-and the same optional `descending` flag as `sort_by_key`, and keeps elements with equal
-keys in their original relative order, including in descending order. Records
-ordered by a timestamp need no position tie breaker. `Timestamp` is not itself
-a key; use the tuple `(t.seconds, t.nanoseconds)`, which orders the same way.
-Workspace is the cost of stability: a single scratch block of `floor(n / 2)`
-rows is reserved before any row moves. If that allocation fails the list is
-unchanged and the call returns `AllocError`. Input already in key order is
-detected with `n - 1` comparisons and returns without allocating or moving.
-Otherwise a top-down merge sort uses insertion sort for runs of at most 16
-rows, skips merging two runs already in order, and takes O(n log n)
-comparisons, each computing two keys, plus O(log n) stack. The ordinary method's scratch block uses system storage even for a list made with a selected allocator; it is freed before the call returns. Moves into and out of scratch repair inline
-addresses, and every element stays owned exactly once, even when a key is
-inconsistent; an inconsistent key yields an unspecified order.
-A key returning `Result[K, E]` makes the result `Result[(), AllocError | E]`,
-or `Result[(), AllocError]` when `E` is `AllocError`. As with `sort_by_key`,
-the first key error stops further key calls, the runtime finishes its safe
-moves, and the call returns that error; the list may be partly reordered.
-On allocation failure the list is unchanged, but the ordered-input check may
-already have called the key. The two errors never occur together: the
-allocation is attempted only after that check finds an out-of-order pair, and
-after a key error every comparison reports equal, so the check cannot find one.
+- **Callback:** A named function, reusable shared-call closure, or anonymous function (`def(x: &i64) -> i64: *x`) taking `&T` and returning an integer, float, string, or tuple of those. One-shot closures, mutable-call closures, reference-valued keys, and captures that borrow the sorted list are rejected.
+- **Cost and stability:** Unstable wide-row introsort with no heap buffer; recomputes keys during O(n log n) comparisons and moves rows in place without copying or early destruction. An inconsistent key yields an unspecified order while keeping every element owned once.
+- **Fallible keys:** A key returning `Result[K, E]` (for example `def(x: &i64) -> Result[i64, OverflowError[i64]]: Ok(-*x)`) makes `sort_by_key` return `Result[(), E]`. The first error stops further key calls, finishes safe row moves, and returns that error (even inside `unchecked:`). Both keys and errors may own strings; the list may be partly reordered, with every element owned once.
 
-To select just the merge workspace, use `workspace.sort_stable_by_key(&mut items, key, descending=False)` from [`std.alloc`](../../stdlib/alloc.md#select-stable-sort-workspace). The ordered-input check and callback error rules are unchanged.
+`items.sort_stable_by_key(key, descending=False) -> Result[(), AllocError]`
+accepts the same keys and `descending` flag, preserving the relative order of
+equal-key elements in both ascending and descending order (for `Timestamp`, use
+`(t.seconds, t.nanoseconds)` as the key):
+
+- **Workspace and algorithm:** Reserves one scratch block of `floor(n / 2)` rows from system storage before moving any row and frees it before returning. Already-ordered input is detected in `n - 1` comparisons with no allocation or moves. Otherwise runs top-down merge sort (insertion sort for runs `<= 16`, skipping already-ordered merges) in O(n log n) comparisons and O(log n) stack. Row moves repair inline addresses and keep every element owned once.
+- **Fallible keys and errors:** A key returning `Result[K, E]` makes the result `Result[(), AllocError | E]` (or `Result[(), AllocError]` when `E` is `AllocError`). On allocation failure the list is unchanged (though the ordered-input check may have called the key). A key error stops further key calls and returns after safe moves; allocation is attempted only after an out-of-order pair is found, so both errors never occur together.
+
+To select just the merge workspace, use `workspace.sort_stable_by_key(&mut items, key, descending=False)` from [`std.alloc`](../../stdlib/alloc.md#select-stable-sort-workspace), with the same ordered-input and callback error rules.
 
 An exclusive [slice view](../../language/04-expressions/slices.md#operations-on-views),
 `&mut [T]`, has `sort`, `sort_by_key` and `sort_stable_by_key` with these

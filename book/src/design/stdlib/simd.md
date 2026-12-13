@@ -217,79 +217,29 @@ the `Lanes` variant because Plenty has no static enum methods. Unlike Rust's
 wrapping integer operators, `add/sub/mul` preserve Plenty's checked arithmetic;
 modular operations have explicit `wrapping_*` names.
 
-The implementation uses existing inline enums, whose payload stores each lane
-in a tagged scalar slot. A four-lane payload, `f64x4` included, currently occupies 64 bytes, plus
-the ordinary value handle; this is **not** a packed 16-byte vector or a native
-register ABI. Mask variants expose logical booleans, not hardware masks. Neither
-vector nor mask layout is a C, serialization, Arrow or Parquet contract.
+The implementation uses inline enums whose payload stores each lane in a tagged
+scalar slot (64 bytes for four lanes, `f64x4` included, plus the value handle),
+not a packed hardware vector ABI. Mask variants expose logical booleans, not
+hardware masks. Neither vector nor mask layout is a C, serialization, Arrow, or
+Parquet contract.
 
-On x86-64, the default optimized profile lowers wrapping arithmetic, float arithmetic (including `sqrt`), comparisons
-and selection to baseline 128-bit SIMD. The two-lane conversions lower to `cvtpd2ps` and
-`cvtps2pd`. Numeric `Lanes` constructors and
-`to_tuple()` followed by unpacking preserve native lanes without a scalar call
-or a round trip through tuple storage. Unborrowed matching numeric tuple locals
-used by unpacking can also stay native; escaping tuples retain their ordinary ABI.
-Integer `wrapping_sum` reduces lanes
-directly without calling the scalar module body. Numeric vector locals without mutable
-borrows stay in vector registers across supported operations and loops. Values
-materialize in ordinary tagged storage at calls, containers and observable
-borrows; parameters, masks, generators and mutable-borrowed locals retain that
-storage path. This is an internal optimization, not a different ownership rule.
-List loads and stores read or write all lanes as one unaligned packed vector
-after the same bounds test as the scalar bodies; each call reads the list's
-length and performs that test, and a span that does not fit still yields
-`Nothing` or `False` without a trap. An unborrowed `Option[Vector]` local,
-`match` and `unwrap()` keep a loaded vector native. `get_*` and `set` test the
-index against the view's vector count with one comparison, then read or write
-one unaligned packed vector. In a `range` loop whose counter is the index and
-whose views were bound before the loop (view parameters, or
-`xs: &[f64] = &values`), the counts are tested once before the loop and the
-loop body keeps no test; the original loop remains as the fallback and reports
-the trap. Converting a list to a view inside the loop keeps the comparison on
-each access. `len_*`, `tail_*` and `splat_*` lower to inline arithmetic.
-Checked integer arithmetic,
-mask summaries and ordered float reductions keep
-their ordinary scalar implementations. On other compiler hosts, the module's
-scalar bodies remain available. The AArch64 implementation currently uses these
-scalar bodies, including in optimized builds; ARM vector acceleration is separate
-work.
-The same source semantics apply with and without optimization. No runtime ISA
-selection is performed. At
-[`--cpu x86-64-v3`](../toolchain/01-building/linking.md#cpu-levels) the 128-bit
-operations use VEX encodings, nothing is fused into FMA, and results are
-bit-identical to the default level and to the unoptimized scalar bodies,
-including NaN payloads, signed zeros and infinities.
+### Native lowering and target coverage
 
-Below x86-64-v3, `f64x4` lowers to two 128-bit `f64x2` halves: each operation
-is two native operations, a load or store is two unaligned 16-byte accesses
-after one bounds test, and `low()`, `high()` and `concat` select or pair halves
-without moving lanes. A `mask64x4` is likewise two native 128-bit masks. `f64x4.to_f32x4()` narrows
-each half and joins them with one lane move; `f32x4.to_f64x4()` widens lanes
-0-1, then moves lanes 2-3 down and widens them. `f64x4` costs what the same work written as two `f64x2` values costs.
+Source semantics are identical with and without optimization, with no runtime
+ISA dispatch:
 
-At x86-64-v3 on Linux and macOS, an `f64x4` or `mask64x4` is one 256-bit `ymm`
-register: arithmetic, `sqrt`, comparisons, `select` and bitwise mask operations
-are one AVX instruction, a load or store is one unaligned 32-byte access after
-one bounds test, `low()` and `high()` extract a 128-bit half and `concat`
-inserts one; the float lane conversions convert the two halves. Only a function that performs an `f64x4` operation holds such a
-value; it spills the value across calls and clears the upper halves before each
-call and return, and if the backend cannot lower it, the function is compiled
-with two halves instead (see
-[CPU levels](../toolchain/01-building/linking.md#cpu-levels)); all of its float
-spills and moves are 256 bits. On AMD Zen 4, 256-bit division and square root
-take half the time per lane of their 128-bit forms; on Intel cores whose
-dividers are 128 bits wide only addition and multiplication are expected to
-gain ([measurements](../../completed-work/performance.md#f64x4-in-ymm-registers-issue-962-stage-4)).
-Windows keeps the two halves at every level. Lane counts that are not a multiple
-of the vector width still need a scalar or narrower tail, and that tail can cost
-more than the vector work it follows.
+- **x86-64 (default optimized profile):** Lowers wrapping arithmetic, float arithmetic (including `sqrt`), comparisons, `select`, integer `wrapping_sum`, `len_*`/`tail_*`/`splat_*`, and two-lane float conversions (`cvtpd2ps`/`cvtps2pd`) to 128-bit SIMD. Unborrowed numeric vector locals (and unpacked `Lanes`/`to_tuple()` and `Option[Vector]` results) stay in vector registers across loops and materialize to tagged storage at calls, containers, parameters, masks, generators, and mutable borrows.
+- **Memory access:** List loads/stores perform one unaligned packed vector access after the same bounds check as the scalar body (returning `Nothing` or `False` when a span does not fit). View `get_*`/`set` test one vector-count bound; `range` loops indexing pre-bound views hoist the count test once before the loop (falling back to the checked loop on failure).
+- **256-bit `f64x4` / `mask64x4`:** Below [`--cpu x86-64-v3`](../toolchain/01-building/linking.md#cpu-levels) (and on Windows at every level), these lower to two 128-bit halves. At `x86-64-v3` on Linux and macOS, they use single 256-bit `ymm` registers with VEX encodings (no FMA fusion; results are bit-identical to scalar and 128-bit builds, including NaN payloads, signed zeros, and infinities; see [Zen 4 vs. Intel measurements](../../completed-work/performance.md#f64x4-in-ymm-registers-issue-962-stage-4)).
+- **Scalar fallbacks:** Checked integer arithmetic, mask summaries, ordered float reductions, and AArch64 targets use the module's scalar Plenty implementations.
 
-Storage boundaries, copying and lane assembly can dominate short operations.
-Explicit SIMD is not a blanket speedup over scalar code, and this module does
-not replace the packed-column lowering used by `clist`. `f32x8`, integer vectors wider than 128 bits, fused multiply-add, a view type that owns its vector count, generic
-lane counts, gathers/scatters, casts other than the float lane conversions, shifts and integer division are not in this
-initial surface. See the [tutorial](../../tutorial/07-modules/19-portable-simd.md)
-and the [implementation evidence](../../proposals/std-simd/implementation.md).
+Storage boundaries, copying, and scalar tails for non-multiple lane counts can
+outweigh vector gains on short inputs, and this module does not replace `clist`
+packed-column lowering. Not included in this surface: `f32x8`, integer vectors
+wider than 128 bits, FMA, vector-count-owning views, generic lane counts,
+gathers/scatters, casts beyond float lane conversions, shifts, and integer
+division. See the [tutorial](../../tutorial/07-modules/19-portable-simd.md) and
+[implementation evidence](../../proposals/std-simd/implementation.md).
 
 ## Acknowledgements
 

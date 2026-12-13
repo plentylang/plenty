@@ -78,267 +78,96 @@ until mutation or receiver release; codegen snapshots it before either.
 
 ## Narrow native helpers
 
-Integer, float and `bool` element reads and writes through a list place are
-inline machine code, with no runtime call (issue #509). This applies to any
-list place: a local, a field (`self.xs[i]`, `a.b.xs[i] = v`), a borrowed
-receiver, or an inner row (`grid[i][j] += 1`), in any loop. Codegen loads the
-list's first-row address, stored byte count and popped-row flag from the owner
-at the offsets in `plenty-runtime/src/list_layout.rs`, which the runtime
-asserts against its `repr(C)` `Collection` and `Entries`; a scalar row is 1, 2,
-4 or 8 bytes according to its type. One unsigned comparison accepts an index
-in `0..len`; any other index takes a cold path that adds the length and checks
-again, so a nonnegative index needs no normalization (issue #715). A constant
-index, or one known nonnegative, takes the single comparison only, and both
-paths join on the row address (issue #720). An access to the same rows,
-length and index values as a check earlier in the block, or in the chain of
-check and trap-guard blocks leading to it, reuses that check's address, since
-it cannot fail if the first passed (issue #721). It then
-loads or stores the declared bytes. Reads preserve payload bits before
-narrowing; an `f32` or `f64` element, or a quantity over one, loads as that
-float type, so x86-64 needs no move from an integer register (issue #812).
-A summing loop still loads the element into a register before `addsd`
-rather than using it as a memory operand: Cranelift 0.137.0 does not sink a
-load whose user's result is passed to both the back edge and the exit, and the
-loop's separate latch block keeps the addition apart from the load. The
-reproduction and a proposed Cranelift change are in
-`experiments/kernels/float-loads/upstream-use-state.md` (issue #853).
-Writes store the same bits a write through an element reference would. An index out of bounds calls
-`plenty_trap_list_index`, which reports the index as written, the length and
-the site, as the generic path does. The failure block stores the index and
-length to the function's scratch slot and passes its address: as register
-arguments, they would pin the loop's values to the call's argument registers
-and add moves to every iteration. The length of a borrowed scalar list is
-read the same way. The list's loan keeps the rows in place for each access.
-Outside the loop caches below, codegen does not cache the address across source
-operations, so growth between accesses is observed.
+### Scalar list indexing
+
+Integer, float, and `bool` reads and writes through any list place (local,
+field such as `self.xs[i]`, borrowed receiver, or nested row `grid[i][j] += 1`)
+compile to inline machine code with no runtime call (issue #509):
+
+- **Header layout:** Codegen loads the first-row address, stored byte count, and popped-row flag using offsets from `plenty-runtime/src/list_layout.rs` (checked against `repr(C)` `Collection` and `Entries`). Scalar rows are 1, 2, 4, or 8 bytes. The length of a borrowed list of any element type is read inline the same way (byte count divided by constant row size, shifted for powers of two, minus the popped-row flag).
+- **Bounds and negative-index check:** One unsigned comparison accepts `0..len`; other indices take a cold path that adds `len` and rechecks, avoiding normalization on nonnegative indices (issue #715). Constant or proven-nonnegative indices emit only the single comparison, joining on the row address (issue #720). Dominated checks on the same rows, length, and index reuse the verified address (issue #721).
+- **Typed loads and stores:** Reads preserve payload bits before narrowing; `f32`/`f64` elements (and quantities over them) load directly into float registers (issue #812). In a summing loop, Cranelift 0.137.0 still loads into a register before `addsd` rather than folding a memory operand because the result feeds both back edge and exit across a separate latch block (`experiments/kernels/float-loads/upstream-use-state.md`, issue #853).
+- **Trap path:** Out-of-bounds indices store the original index and length into a function scratch slot and call `plenty_trap_list_index` with its address, keeping loop values off call-argument registers.
+- **Aliasing:** Outside the loop caches below, addresses are not cached across source operations, so growth between accesses is observed. Owned temporary lengths and scalar reads/by-value iteration use `plenty_list_len` and `plenty_list_scalar_get`, bypassing the generic operation argument block ([entry symbols](runtime.md#entry-symbols)).
+
+### Loop header caching and bounds-check elimination
 
 A `for` or `while` loop caches the length and first-row address of a named
-scalar list, or of a scalar-list field of a named class value
-(`self.items[i]`), defined before it (issues #429, #715 and #717). The frontend
-emits the header reads before the loop and lowers `xs[i]` in the loop to
-`ListScalarGetView` or `ListScalarSetView`, which take the cached values as
-operands. A list of any other element type gets the same cache for the row
-references that field access and element references take (`bodies[i].x`,
-`&mut bodies[i]`): `ElementRefView` takes the cached values and computes the
-row address inline (issue #739). Field access on a named clist (`rows[i].x`)
-caches the row count and each accessed field's column address:
-clist `GetView` and `SetView` take them as operands, and the fields of
-one row share a bounds check (issue #759). An immutable shared reference cannot change during the loop. For an
-owned list or owner, an exclusive reference, or a retargetable binding, the
-frontend checks the finished loop's operations against a list that cannot
-resize or replace any list (arithmetic, control flow, loan bookkeeping, `?`,
-scalar row access, row references, length queries, view construction, calls, and no write to
-the binding). A direct call is allowed when none of its arguments can resize
-the list: Plenty has no globals, so a callee reaches a list only through its
-arguments. Shared borrows and `&mut` passed to a slice view cannot resize it,
-nor can `&mut` to an unrelated owned local, or `&mut` to a value that holds
-no managed value or reference, such as a class of scalar fields. The loop falls back for a `&mut`
-list or class argument, including a method receiver, that reaches the cached
-list or its owner or that is borrowed from a reference parameter; for a
-by-value argument that holds references; for indirect and closure calls; and
-for any other operation. The fallback rewrites those accesses to `ListScalarGetRef`,
-`ListScalarSetRef`, `ElementRef`, and clist `Get` and `Set`, which read the
-header at each access. The cache is held in
-ordinary locals rather than in loads marked `readonly`: Cranelift treats a
-`readonly` load as valid for the whole function, which a later `append` would
-violate.
+scalar list (or scalar-list field `self.items[i]`) defined before the loop
+(issues #429, #715, #717), lowering `xs[i]` to `ListScalarGetView` /
+`ListScalarSetView`:
 
-A loop that keeps a cache offers it to the enclosing loop (issue #943). When
-the binding precedes the enclosing loop and that loop passes the same test
-over all of its operations, the header reads are removed from before the
-inner loop and emitted before the enclosing one, which offers them outward in
-turn. Otherwise they stay where they were. Sibling loops that cache the same
-list, clist row count or clist column share one read: later ones copy the
-cached locals. Three caches stay before their own loop: a length that is the
-loop's `range(len(xs))` stop, because the
-[range bounds proof](../../facilities/01-builtins/lists.md) needs the stop and
-the length in one local; a `Bytes` cache; and any cache in a loop the test
-rejects, such as a `for` loop over a collection. An inner `range` loop's
-`RangeLength` passes the test.
+- **Other element types and clists:** Non-scalar lists cache row headers for `ElementRefView` (`bodies[i].x`, `&mut bodies[i]`, issue #739). Named clists cache row count and accessed column pointers for `GetView`/`SetView`, sharing one bounds check across fields of the same row (issue #759).
+- **Mutability and call eligibility:** Immutable shared references always qualify. Owned lists, exclusive references, and retargetable bindings qualify when the finished loop cannot resize or replace the list (only arithmetic, control flow, loan bookkeeping, `?`, row access/references, length queries, views, and safe direct calls; no write to the binding). Because Plenty has no globals, a direct call is safe unless it takes a `&mut` list/class reaching the cached list or borrowed from a reference parameter, or a by-value argument holding references. Indirect calls, closures, and other ops fall back to `ListScalarGetRef` / `ListScalarSetRef` / `ElementRef` / clist `Get`/`Set`. Caches live in ordinary locals rather than Cranelift `readonly` loads so a later `append` remains visible.
+- **Outer-loop hoisting:** A loop offers its caches to enclosing loops (issue #943). If the binding precedes an enclosing loop that passes the same test (including inner `RangeLength`), header reads hoist outward and sibling loops share one read. Exceptions that stay before their own loop: a length serving as the loop's own `range(len(xs))` stop (needed in one local by the range bounds proof), `Bytes` caches, and loops rejected by the test (such as collection `for` loops). Where the [guarded numerical state pass](numerical-loops.md) replaces an outer loop, it restores fallback reads.
+- **Bounds-check elimination and loop duplication:**
+  - `for i in range(start, len(xs))` (nonnegative constant `start`, step 1) and `for i, x in enumerate(xs)` (no start) omit bounds checks on immutable parameters, slice views (including a saved local `n = len(xs)`), or loop-cached lists when the stop is literally `len(xs)`. Owned `for x in xs` loops omit both bounds and counter-overflow checks.
+  - A `while lo < hi` loop over an un-reassigned slice view checks once before entry when its body starts by indexing `hi` (and optionally `lo`), `lo` starts nonnegative and only grows, and `hi` changes only by checked subtraction of constants.
+  - Other small `for i in range(start, stop)` (step 1, nonnegative `start`) and `while` loops (body at most 256 operations, no calls, no nested `range` loop) compile a checked and unchecked copy behind one pre-loop test comparing `stop` (or `u8`/`u16` max `255`/`65,535`, issue #760) against each cached list/view length for indices `i`, `i + k` (`0 <= k <= 64`), unchanged indices, and nonnegative constants. Divisions and `i + k` (`k > 1`) overflow checks remain in both copies.
+  - After a dominating row bounds check on an SSA `i64` index, adding `1` omits its overflow check because valid indices cannot equal `i64.MAX` (issue #930).
 
-Where the [guarded numerical state pass](numerical-loops.md) replaces the
-outer loop, it returns these reads to the fallback path, so its guarded
-version carries no cached header.
+### `Bytes` loop caching and text/byte helpers
 
-After a successful row bounds check, the original `i64` index cannot equal
-`i64.MAX`: collection/view lengths fit in `i64`, and negative-index
-normalization cannot admit a positive maximum. While the cached check still
-dominates the current block, adding one to that same SSA value needs no
-overflow exit (issue #930). A branch join or a changed index does not inherit
-this proof. The original bounds check and its trap remain.
+The loop-caching analysis also caches a `std.bytes.Bytes` place (local,
+reference parameter, or field path) for `get(i)` and `set(i, value)` (issue
+#843):
 
-The same analysis caches a `std.bytes.Bytes` place (a local, a reference
-parameter, or a field path such as `holder.data`) for `data.get(i)` and
-`data.set(i, value)` (issue #843). Before the loop the frontend reads the
-buffer's length with `plenty_bytes_len`, or reuses the range's stop when it is
-`data.len()`. It uses `plenty_byte_view_rows` for read-only caches and
-`plenty_byte_view_rows_mut` for caches that serve a write. The writable helper
-requires an exclusive setup borrow. If an earlier loan of the same owner may
-still be live at loop entry, the setter keeps its method call and borrows at
-the original call site (issue #1013). In the loop the cached methods lower to
-`BytesGetView` and `BytesSetView`. When the range proves the index in bounds,
-the access is one byte load or store. Otherwise one unsigned comparison with the cached
-length guards it, and a failing index calls the method in a cold block. The
-method traps there with its own message, std position and caller note, since
-the length it reads is the cached one. Any operation in the loop that could
-resize or replace the buffer restores the method calls: a resizing method such
-as `push` or `clear`, a call taking `&mut` to the buffer or its owner, an
-assignment or `replace` of the binding or a parent, or an operation the
-analysis does not classify.
+- **Setup:** Reads length via `plenty_bytes_len` (or reuses a `data.len()` range stop) and rows via `plenty_byte_view_rows` (reads) or `plenty_byte_view_rows_mut` (writes, requiring an exclusive setup borrow; if an earlier loan of the owner may be live at loop entry, the setter keeps its method call, issue #1013).
+- **Loop body:** Lowers to `BytesGetView`/`BytesSetView`—a direct load/store when the range proves bounds, or one unsigned check with a cold fallback to the method so the original `std` message and caller note are preserved. Any resizing method (`push`, `clear`), `&mut` call on the buffer/owner, reassignment, or unclassified op restores method calls.
 
-The length of a borrowed list of any element type is read from the header
-inline: the stored byte count divided by the constant row size, a shift when
-it is a power of two, minus the popped-row flag. The length of an owned
-temporary uses `plenty_list_len`, and indexing an owned temporary scalar list or iterating one by value uses
-`plenty_list_scalar_get`, bypassing the argument block of a
-[runtime operation](runtime.md#entry-symbols). These helpers take a live owner
-pointer and an `i64` index. Named receivers are borrowed without temporary
-retain/release; temporary owners are released after obtaining the result.
+Outside cached loops, scalar text and byte queries call narrow helpers directly:
 
-Text and `bytes` queries that return a scalar (`len`, `byte_len`, `isascii`,
-indexing, `ord`) call one narrow helper each, such as `plenty_text_len` or
-`plenty_bytes_item`. `len`, indexing and iteration of a `bytes` value are
-[inline loads](emission.md#bytes-values).
-`plenty_text_ord` returns the code point, or `u64::MAX` when the text is not
-one scalar, and codegen builds the `Result` inline. Results, bounds traps, and
-sites match the generic operations'. A query of a borrowed place reads through
-the reference. A query of an owned local or full-expression temporary reads the
-value in its slot: codegen removes the retain the load added and skips the
-matching release, since nothing runs between the load and the helper call.
+- **`std.bytes` and `bytes`:** `Bytes` reads/writes/len call `plenty_bytes_item`, `plenty_bytes_set_item`, and `plenty_bytes_len`; `Bytes.push` reads its storage owner through the exclusive field reference into `plenty_bytes_push` with no retain/release. Static `bytes` `len`, indexing, and iteration are [inline loads](emission.md#bytes-values).
+- **`str` queries:** `len`, `byte_len`, `isascii`, scalar indexing, `ord`, and forward/reverse iteration cursors call `plenty_text_*` helpers (`plenty_text_ord` returns `u64::MAX` for non-single-scalar text; codegen builds `Result` inline; scalar results are always inline).
+- **Ownership elision:** A text or byte owner reached through a place (local, parameter, field, row) or full-expression temporary is read in place without retain/release, since nothing runs between the load and the helper. Indexing traps match the generic path's site and message.
+
+### Read-only operand elision
 
 `startswith`, `endswith`, `find`, `rfind`, and `count` call
-`plenty_text_starts_with` and its siblings with both texts in registers;
-`plenty_text_find` and `plenty_text_rfind` return `u64::MAX` for no match, and
-codegen builds the `Option` inline. These searches, `in`, `==`, `<`, and the
-runtime operations whose operands are all texts or scalars (`replace`,
-`upper`, string concatenation, and so on) read in place each text operand that
-its source still holds: a copy loaded from a local or read through a
-reference, or a string literal. Codegen tracks these copies across the
-operand pushes that run no code and release nothing (loads, literals,
-references, last-use moves, and stack swaps); it removes each copy's retain and
-skips its release. Any other op, including a conditional or call that computes
-an operand, ends the tracking.
+`plenty_text_starts_with` and siblings with both texts in registers (`find` and
+`rfind` return `u64::MAX` on miss and build `Option` inline).
 
-Runtime operations that only read their operands read every such copy in
-place, whatever its type: dictionary `get`, `get_ref`, `get_mut`, and indexing;
-list `get_ref` and `get_mut`; `in` on a
-list, dictionary, set, range, or text; list `find`, `rfind`, and `count`; set
-subset, superset, and disjoint tests; and `Bytes` reads, writes, and scans that
-do not resize the buffer. In `counts.get_mut(&key)` the key is not counted, nor
-is a dictionary read through a shared reference, and a `Bytes` method's read of
-`self._owner` counts nothing. These operations run no Plenty code (keys hash
-and compare structurally) and release or replace no stored value. Operations
-that can, such as `pop`, `discard`, and inserts, keep the copy's count, because
-a stored value they release may be the copy's source.
+Codegen reads copied operands in place—removing their retain and skipping their
+release—when the source remains live across side-effect-free operand pushes
+(loads, literals, references, last-use moves, stack swaps; tracking stops at
+calls or conditionals). This applies to:
 
-Inserts store their operands without adjusting counts (issue #762). Every
-operand codegen passes is owned, whether its read moved it or counted a copy,
-so `insert`, `add`, `append`, and a `get_or_insert` miss make that count the
-collection's, and a failed insert releases it once. A `get_or_insert` hit
-keeps the stored entry: the runtime releases affine operands, and codegen
-tests a hit flag in the result and releases copyable ones inline.
-`get_or_insert` does not go through the operation dispatcher: codegen calls
-`plenty_dict_get_or_insert(dictionary, key, value)` with the operands in
-registers and reads the two result words from the return registers. A `str`
-key with a value type that is not affine calls
-`plenty_dict_get_or_insert_text` instead. That helper selects by the key's form with a
-tail call. An inline key (at most seven bytes) is hashed and probed in one
-function, which returns a hit whose stored key is the same word without a
-call. A heap or literal key is hashed and probed in another, which returns a
-hit whose stored key is the same object or another heap text with the same
-bytes, also without a call. A miss, an empty table, and a first candidate
-that does not match that way leave through a tail call. The hit reads no `Slot`
-record; only a miss builds one (issue #931).
+- Text searches, `in`, `==`, `<`, and all-text/scalar runtime ops (`replace`, `upper`, concatenation).
+- Read-only collection ops of any element type: dictionary `get`/`get_ref`/`get_mut`/indexing; list `get_ref`/`get_mut`/`find`/`rfind`/`count`; `in` on lists, dictionaries, sets, ranges, and text; set subset/superset/disjoint checks; and non-resizing `Bytes` reads/writes/scans.
 
-Lazy `get_or_insert_with` uses compiler-private probe and commit operations.
-The probe writes its existing value address, hash, vacant bucket and table
-length to caller-owned stack storage. Generated control flow invokes the
-ordinary checked factory only on a miss, then commits with the saved probe.
-No Rust reference or runtime scratch storage survives across the callback.
-Growth reuses the hash and relocates the bucket if the table changed. The
-frontend drops unused key/factory operands on hits and maps factory errors
-into `DictInitError.Factory`; the runtime adopts key/value on commit and
-releases them on allocation failure.
+Operations that may release a stored value (`pop`, `discard`, inserts) keep the
+copy's retain because the released entry could be the operand's source.
 
-`get_or_insert_bytes` calls
-`plenty_dict_get_or_insert_bytes(dictionary, address, count, value)` with the
-source view's two words (issue #949). It hashes the bytes with the text hash
-and returns a hit whose first candidate is the same inline word, or a heap
-text with the same bytes, without a call. Every other outcome leaves through
-a tail call to a function that finishes the probe by byte comparison and, on
-a miss, validates the bytes, builds the key and inserts it at the probed
-bucket with the hash already computed. No path stores bytes that were not
-validated. Generated code releases the default on a hit, whatever its type;
-the runtime releases it on an error. A mutation
-of a receiver through `&mut` (`counts.insert(k, v)` on a parameter or local,
-`pop`, `discard`, `clear`, set updates, `reverse`, `sort`, and so on) reads the
-collection's owner in place under the exclusive loan, so the receiver is
-neither retained nor released. `clear`, `reverse`, `sort`, `swap`, and the set
-updates return unit rather than an alias of the receiver, so they make no
-count change either (issue #813). Literals, comprehensions, and `collect()`
-do the same: each element moves into the insert from a hidden local, and the
-collection under construction is loaded from its owner directly before the
-insert, so a counted element costs no retain or release (issue #826).
-`intersection_update` and `difference_update` also read their set argument in
-place when its source still holds it (issue #825). That source can be a `&set`
-parameter, a local, a temporary parked in an expression local because its
-keys have `__del__`, or an element or field reached through a reference, as in
-`grid[0].difference_update(&grid[1])` or `s.difference_update(&grid[i])`. The
-argument stays under its shared loan, and a removed member's `__del__` reaches
-only that member, since keys cannot hold collections. The receiver may be a
-local, a `&mut` parameter, a field of one, or a list element such as `grid[0]`
-or `grid[i][j]`: computing an element's address can only trap, which releases
-nothing (issue #831). Dictionary values cannot be borrowed
-mutably by index, so no dictionary element is such a receiver.
+### Dictionary inserts and `get_or_insert`
 
-An element reference (`&xs[i]`, `&mut xs[i]`, `&mut grid[i][j]`, and the
-implicit one under `bodies[i].x`) of any element type checks the index inline
-like scalar access and computes the row's address, `rows + index * row_bytes`,
-where `row_bytes` is the element's constant row size (issue #739). An index
-out of bounds calls `plenty_trap_list_index` with the same message as other
-list indexing. That address is the reference; reads and writes through it are direct loads and stores. Dictionary
-element references still use a runtime operation.
+Inserts transfer ownership of their operands without adjusting counts (issue
+#762): every passed operand is already owned, so `insert`, `add`, `append`, and
+`get_or_insert` misses adopt that count and failed inserts release it once.
 
-A borrowed list loop (`for x in &xs`, `for x in &mut xs`, `reversed(&xs)`, or a
-loop over a list reference) iterates through the reference without copying the
-list's owner. Before the first iteration it reads the length and the
-first row's address from the header and uses the element's constant row size
-as the distance between rows. Each element reference is
-then `rows + index * row_bytes`, the slot a generic element reference names, so
-a scalar read is one load with no call. The loop holds the list's loan from its
-first condition to its last body use; no mutation can grow, shrink, or move the
-rows meanwhile, which is what makes the cached length and address valid. Element
-values keep reference semantics: writes through `&mut` land in the list, and an
-element can be passed on or returned under the list's loan.
+- **`get_or_insert`:** Calls `plenty_dict_get_or_insert(dictionary, key, value)` directly with register operands and two return words. On a hit, the runtime releases affine operands and codegen tests the hit flag to release copyable operands inline.
+- **`str` keys with copyable values:** Call `plenty_dict_get_or_insert_text`, which tail-calls a key-form-specific fast path (inline `<= 7`-byte keys vs. heap/literal keys) that returns first-candidate hits without building a `Slot` record; misses and non-trivial probes tail-call the slow path (issue #931).
+- **Lazy `get_or_insert_with`:** Uses compiler-private probe and commit ops. The probe writes the existing address, hash, vacant bucket, and table length to caller-owned stack storage; generated control flow invokes the checked factory only on a miss and commits with the saved probe (relocating the bucket if the factory grew the table). Unused operands drop on hits, factory errors map to `DictInitError.Factory`, and allocation failure releases adopted operands.
+- **`get_or_insert_bytes`:** Calls `plenty_dict_get_or_insert_bytes(dictionary, address, count, value)` with the view's two words (issue #949). First-candidate inline/heap hits return without a call; other outcomes tail-call byte comparison and—on a miss—validate UTF-8, build the key, and insert using the precomputed hash. Generated code releases the default on hits; the runtime releases it on errors.
 
-A shared slice view of a `Bytes` buffer or `bytes` value reads its first-byte
-address and length with `plenty_byte_view`. An exclusive `Bytes` slice uses
-`plenty_byte_view_mut`, which derives the writable address from the backing
-vector's mutable pointer (issue #1013). Both helpers return the address and
-length in registers. A slice of any source with a written bound first tests
-`start <= stop <= len` with two unsigned comparisons and, when they hold, takes
-the bounds as written; a negative or out-of-range bound fails a comparison and
-runs the clamps in a cold block, with the same result as before (issue #931).
-`Bytes.to_text` and its range forms convert through
-`plenty_bytes_to_text(address, count)`, which also returns its two result
-words in registers. It answers an ASCII range of at most seven bytes as inline
-text itself; longer or non-ASCII ranges are validated and copied once, and
-allocation failure is reported as before.
+### In-place receiver mutations
 
-`std.bytes` element reads and writes and `Bytes.len` use `plenty_bytes_item`,
-`plenty_bytes_set_item`, and `plenty_bytes_len`. `Bytes.push` calls
-`plenty_bytes_push` with its storage owner read through the exclusive field
-reference, so appending a byte neither retains nor releases the owner and
-reaches the allocator only when the buffer grows. Text `len`, `byte_len`,
-`isascii`, scalar indexing, and the forward and reverse iteration cursors use
-`plenty_text_*` helpers. A text or byte owner reached through a place (a local,
-parameter, field, or row) is read through a shared reference under the
-caller's loan, so the query neither retains nor releases it; other receivers
-are released after the call. A scalar text result is always inline. Indexing
-traps report the same site and message as the generic path.
+Mutations through `&mut` receivers (`insert`, `pop`, `discard`, `clear`, set
+updates, `reverse`, `sort`) read the collection owner in place under the
+exclusive loan with no retain/release.
+
+- **Unit-returning mutators:** `clear`, `reverse`, `sort`, `swap`, and set updates return `()` instead of aliasing the receiver, avoiding count updates (issue #813).
+- **Builders:** Literals, comprehensions, and `collect()` move each element from a hidden local directly into the builder's owner with no retain/release (issue #826).
+- **Set updates:** `intersection_update` and `difference_update` also read their `&set` argument in place when its source remains live (parameter, local, parked temporary, or reference-reached field/element such as `grid[0].difference_update(&grid[1])`, issue #825). Removed keys cannot hold collections, so a key's `__del__` cannot alias the argument. The receiver may be a local, `&mut` parameter, field, or list element (`grid[i][j]`), since index evaluation can only trap (issue #831); dictionary values cannot be mutably borrowed by index.
+
+### Element references, borrowed loops, and slices
+
+- **Element references:** `&xs[i]`, `&mut xs[i]`, `&mut grid[i][j]`, and implicit field projections (`bodies[i].x`) check the index inline and compute `rows + index * row_bytes` (issue #739); out-of-bounds calls `plenty_trap_list_index`. Dictionary element references still use a runtime operation.
+- **Borrowed list loops:** `for x in &xs`, `for x in &mut xs`, and `reversed(&xs)` read length and first-row address once before the loop and step by `row_bytes` without copying the owner. The loop holds the list's loan from its first condition to its last body use, keeping the cached pointer valid while preserving reference semantics for writes and returns.
+- **Byte slice views and text conversion:** Shared views call `plenty_byte_view`; exclusive `Bytes` slices call `plenty_byte_view_mut` (issue #1013), both returning `(address, length)` in registers. Written slice bounds test `start <= stop <= len` with two unsigned comparisons and clamp negative or out-of-range bounds in a cold block (issue #931). `Bytes.to_text` calls `plenty_bytes_to_text(address, count)`, returning inline text directly for ASCII ranges up to 7 bytes and validating/copying once otherwise.
 
 Managed reads and some nested projections retain the generic ownership path.
-String length is cached, UTF-8 scalar indexing scans boundaries, and text iteration
-uses a byte cursor. Compiler-generated builder/iterator locals count toward the
-256-slot limit. `examples/collection_bench.py` and `examples/collection-bench.md`
-provide reproducible workloads and measured costs.
+String length is cached, UTF-8 scalar indexing scans boundaries, and text
+iteration uses a byte cursor. Compiler-generated builder/iterator locals count
+toward the 256-slot limit. `examples/collection_bench.py` and
+`examples/collection-bench.md` provide reproducible workloads and measured
+costs.

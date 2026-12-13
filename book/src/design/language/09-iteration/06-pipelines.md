@@ -377,14 +377,6 @@ callbacks keep their function boundary; use `try_fold` for a callback returning
 `Result[A, E]`. An infallible callback must handle arithmetic locally or
 contain an explicit, justified `unchecked:` suite.
 
-Serial `sum()` starts at zero. `sum(start)` starts with the supplied value of
-the item type. Integer addition stops at the first overflow and returns
-`Result[T, OverflowError[T]]`, including inside `unchecked:`. Floating
-addition returns the item type and follows sequential IEEE arithmetic.
-Coercible numeric newtypes with forwarded addition preserve their wrapper.
-The [iterable sum reference](../../stdlib/math.md#summing-an-iterable) covers
-their start and constructor visibility rules.
-
 `filter_value(value)` evaluates `value` once, at construction, and compares
 each item with `item == value` in the loop; the item passes through unchanged.
 The value takes the item type `T` as its expected type, so `filter_value(2)`
@@ -487,20 +479,12 @@ copyable, such as a number or `str`, as `sum`, `min`, and `max` do:
 callback takes `(i64, i64) -> i64`. Other borrowed items cannot be stored in an
 `Option`; map them to an owned value first.
 
-`sum`, `min`, and `max` read a borrowed `&T` or `&mut T` item as its value
-(`*item`), so `iter(&values).max()` returns `Option[i64]` for a `list[i64]` and
-copies the selected `str`. They take no arguments and add no allocation. `sum`
-accepts numeric items; `min` and `max` accept numeric and `str` items. Pairs,
-tuples, and other types are rejected: map them to a supported item first, or use
-`fold` or `reduce`. Float `min` and `max` follow IEEE 754-2019 `minimum` and
-`maximum`: `-0.0` orders below `0.0`, and any NaN item makes the result
-`Some(NaN)`. The NaN returned is the first NaN item. They still consume every
-item. [`std.math.min_all` and `max_all`](../../stdlib/math.md) share this rule
-and give the same result for the same items. A float `sum` adds in source
-order with IEEE 754 addition, with no compensated summation: any NaN item
-makes the sum NaN, and an empty float `sum` is `0.0`. Integer sums return the first overflow's
-wrapped payload without allocation. Handle their ordinary result explicitly;
-an outer `checked:` suite does not catch errors returned by a terminal.
+`sum`, `min`, and `max` read borrowed `&T` or `&mut T` items by value
+(`*item`) and add no allocation; pairs, tuples, and unsupported types are
+rejected (map them first, or use `fold`/`reduce`):
+
+- **`sum()` and `sum(start)`:** Accept numeric items (starting from zero or a supplied value of the item type). Integer sums stop on the first overflow and return `Result[T, OverflowError[T]]` (even inside `unchecked:`; an outer `checked:` block does not catch terminal results). Float sums return the item type using sequential IEEE 754 addition (no compensated summation; any `NaN` yields `NaN`; empty `sum()` is `0.0`). Coercible numeric newtypes with forwarded addition preserve their wrapper; see the [iterable sum reference](../../stdlib/math.md#summing-an-iterable).
+- **`min()` and `max()`:** Take no arguments and accept numeric and `str` items (copying the selected `str`). Float comparisons follow IEEE 754-2019 `minimum`/`maximum` (`-0.0 < 0.0`; any `NaN` yields `Some(NaN)` with the first `NaN`, consuming every item), matching [`std.math.min_all` and `max_all`](../../stdlib/math.md).
 
 Collecting needs an expected collection type, from a binding annotation,
 argument, or return type. There is no default collection:
@@ -755,36 +739,18 @@ nothing and submits no jobs.
 
 ## Cost
 
-A local (non-parallel) pipeline itself adds no heap allocation or per-adapter
-generator frame.
-Source expressions, callbacks, and destructors retain their own costs. A
-generator source still pays its normal resume cost. Collecting reserves once
-for a known-length range or list pipeline containing only `map`, `take`,
-`skip`, `enumerate`, or `chain` of two known-length sides; a filter, `filter_value`, `zip`, `zip_longest`,
-`flat_map`, or unknown-length source grows as it goes.
-A terminal over a `chain` runs one loop per side, so it tests no flag per
-item; when `zip` or `flat_map` follows the `chain`, and in `for` loops,
-`collect`, comprehensions, and generator conversion, one loop tests a flag per
-item. `flat_map` adds the callback and
-the inner source's own setup per outer item: a list-returning callback
-allocates one list per outer item, while a range-returning callback allocates
-nothing.
-`filter_value` adds one `==` comparison per item and no call; for scalar items
-the optimized loop matches a hand-written `if *item == value` loop.
-Closure literals in a chain add no call. Optimized native code also
-substitutes small, straight-line scalar leaf functions and stored closures at
-their call sites (at most 24 meaningful operations). Immutable scalar captures
-can stay in registers. Arithmetic checks and source locations are preserved.
-Larger named callbacks and stored closures retain direct calls; fusion alone
-does not guarantee inline-loop performance for every body.
-The reproducible [benchmark](../../../development/profiling-pipeline-results.md#serial-pipeline-callbacks)
-covers named callbacks, closure literals, scalar captures and a branching
-callback.
+A local (non-parallel) pipeline adds no heap allocation or per-adapter
+generator frame; sources, callbacks, and destructors keep their own costs (a
+generator source keeps its normal resume cost):
 
-Explicit conversion adds one suspension boundary for the whole pipeline,
-rather than one frame per adapter. A generator source inside that frame still
-has its own suspension boundary. Local fluent consumption keeps its fused
-loop without relying on generator-frame fusion as an optimization.
+- **Collection reservation:** `collect()` reserves once for a known-length range or list pipeline using only `map`, `take`, `skip`, `enumerate`, or `chain` of two known-length sides. Pipelines with `filter`, `filter_value`, `zip`, `zip_longest`, `flat_map`, or unknown-length sources grow as they go.
+- **Adapter loops:** A terminal over `chain` runs one loop per side with no per-item flag (when `zip`/`flat_map` follows `chain`, or in `for` loops, `collect`, comprehensions, and `.generator()`, one loop tests a flag per item). `flat_map` pays the callback and inner-source setup per outer item (a list allocates; a range does not). `filter_value` adds one `==` comparison and no call, matching a hand-written scalar `if *item == value` loop.
+- **Callback inlining:** Closure literals lower directly into the loop. Optimized builds also inline small straight-line scalar leaf functions and stored closures (`<= 24` meaningful ops), keeping immutable scalar captures in registers while preserving arithmetic checks and source positions. Larger callbacks keep direct calls; see the [serial pipeline callback benchmark](../../../development/profiling-pipeline-results.md#serial-pipeline-callbacks).
+
+Explicit `.generator()` conversion adds one suspension boundary for the whole
+pipeline rather than one frame per adapter (an inner generator source keeps its
+own boundary). Local fluent consumption stays a fused loop without relying on
+generator-frame fusion.
 
 The [proposal](https://github.com/plentylang/completed-proposals/blob/main/fluent-iterators.md) describes the broader
 design; [B75](../../../backlog.md) tracks follow-up work. Pipelines

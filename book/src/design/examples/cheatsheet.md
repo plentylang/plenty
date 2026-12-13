@@ -485,28 +485,10 @@ Point(x=0.0, y=0.0) Point(x=1.5, y=0.0)
 False
 ```
 
-Classes have typed fields and a generated positional constructor; there is no
-inheritance. An explicit `__init__` returns `()` for a plain class result or
-`Result[(), E]` for precisely `Result[Class, E]`, with explicit `Ok(())` on
-success. Construction adds no allocation error; initializer operations and
-parameter defaults must declare or map their own errors. Bare `self` is a shared borrow; mutating methods declare
-`self: &mut Class`. Explicit `self: Class` transfers an owned receiver into the
-method, just like a by-value function parameter; the caller cannot reuse an
-affine receiver. Classes and declared enums move by default. `@copy` before
-`class` or `enum` makes instances copy like integers; every field or variant
-payload must copy, and a copy class cannot define `__del__`. A generic `@copy`
-type copies when its fields or payloads copy, and `T: CopyType` requires an
-argument that copies ([copy classes](../language/03-types/classes.md#copy-classes),
-[copy enums](../language/03-types/enums.md#copy-enums)). `@newtype` on a one-field class forwards the field's operators between two values of that class ([newtype forwarding](../language/04-expressions/operators.md#newtype-forwarding)). With [`@coerce`](../language/03-types/classes.md#newtype-argument-coercion), a newtype also supplies its field to a value or shared-reference argument of the matching type. A field can move out of an owned binding or receiver, after
-which the object cannot be used as a whole until that field is assigned again;
-see [moving fields](../language/05-ownership/01-bindings-moves-and-copies.md#moving-fields).
-Variants are always qualified (`Shape.Dot`), and matching a
-borrowed enum binds references, so payloads are dereferenced with `*`.
-`case Counter(name, hits=0)` takes a class apart, written like its constructor, with
-every field named once
-([class patterns](../language/04-expressions/matching.md#class-patterns)). See
-[classes](../language/03-types/classes.md), [enums](../language/03-types/enums.md),
-and [borrowed matching](../language/05-ownership/06-borrowed-matching.md).
+- **Construction & receivers:** Classes have typed fields, a generated positional constructor, and no inheritance. An explicit `__init__` returns `()` or `Result[(), E]` (producing `Result[Class, E]`, with explicit `Ok(())`); construction adds no allocation error. Bare `self` borrows shared; `self: &mut Class` mutates; `self: Class` moves the receiver.
+- **Move, copy, and fields:** Classes and enums move by default. `@copy` makes a class or enum copyable when all fields/payloads copy (no `__del__`); `T: CopyType` constrains generics ([copy classes](../language/03-types/classes.md#copy-classes), [copy enums](../language/03-types/enums.md#copy-enums)). Moving a field out of an owned binding disables whole-object use until reassigned ([moving fields](../language/05-ownership/01-bindings-moves-and-copies.md#moving-fields)).
+- **Newtypes:** `@newtype` on a one-field class forwards operators ([newtype forwarding](../language/04-expressions/operators.md#newtype-forwarding)); [`@coerce`](../language/03-types/classes.md#newtype-argument-coercion) also supplies the field to matching value or shared-reference arguments.
+- **Matching:** Enum variants are always qualified (`Shape.Dot`); matching a borrowed enum binds references (`*` to dereference). `case Counter(name, hits=0)` destructures a class with every field named once ([class patterns](../language/04-expressions/matching.md#class-patterns)). See [classes](../language/03-types/classes.md), [enums](../language/03-types/enums.md), and [borrowed matching](../language/05-ownership/06-borrowed-matching.md).
 
 Classes and enums can define [arithmetic hooks](../language/04-expressions/operators.md)
 such as `__add__(self, other: &T) -> T`, `__rmul__`, and `__neg__`.
@@ -684,25 +666,9 @@ Generators have the [pipeline](#local-pipelines) methods, such as
 
 ## Local pipelines
 
-Local transformations can use `iter(source).map(callback).filter(predicate)`
-with a loop or a terminal such as `fold(initial, callback)` or `count()`.
-Borrowed sources and callback captures stay borrowed until the pipeline is
-consumed. Generators expose the same fluent methods directly. An unfinished
-pipeline stays local; `.generator()` explicitly transfers owned sources and
-owned captures into one resumable frame that can be passed or returned. A
-source borrowed through a `&T` or view parameter makes a frame that keeps that
-argument borrowed until its last use. See
-[local iterator pipelines](../language/09-iteration/06-pipelines.md).
-`enumerate`, `zip`, and `zip_longest` produce pair items. Mapping takes two parameters,
-predicates borrow both, and folds take the accumulator followed by the pair's
-components. Use `zip_longest(right, fill=0)` to keep every row and fill
-missing numbers with zero. Omit the fill to receive two options. Collect owned pairs into an expected `dict[K, V]` with `collect()`. `a.chain(b)` continues with a
-second source of the same item type; `flat_map(f)` emits the items of the owned
-source `f` returns for each item. `filter_value(v)` keeps items equal to `v`
-(`True` by default) without a callback; borrowed items accept `v` or `&v`.
-After `.par(&pool).map(f)`, use `.merge()` for an input-ordered stream or
-`.merge_unordered()` for ready batches. Both yield fallible items to the
-serial consumer. See [streaming worker results](../language/09-iteration/06-pipelines.md#streaming-worker-results).
+- **Chains & lifetimes:** Build fluent pipelines with `iter(source).map(f).filter(p)` (generators expose the same methods) and consume them in a loop or terminal (`fold`, `count`, `collect`, etc.). Borrowed sources and captures stay borrowed until consumed. Use `.generator()` to package owned sources/captures (or parameter borrows) into a passable/returnable `Generator[T]`.
+- **Adapters:** `enumerate`, `zip`, and `zip_longest` (with optional `fill=...`, else `Option` pairs) produce spread pair items; collect owned pairs into a typed `dict[K, V]` with `collect()`. `a.chain(b)` concatenates same-typed sources; `flat_map(f)` flattens owned iterable results; `filter_value(v)` keeps items equal to `v` (`True` by default, accepting `v` or `&v` for borrowed items).
+- **Parallel streams:** After `.par(&pool).map(f)`, `.merge()` yields ordered fallible items and `.merge_unordered()` yields ready batches ([streaming worker results](../language/09-iteration/06-pipelines.md#streaming-worker-results)). See [local iterator pipelines](../language/09-iteration/06-pipelines.md).
 
 ```plenty
 def add_square(total: i64, value: i64) -> Result[i64, OverflowError[i64]]:

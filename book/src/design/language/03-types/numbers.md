@@ -328,35 +328,17 @@ def main() -> Result[(), IoError]:
 48 0
 ```
 
-The error type follows the operators and operand types, not their values,
-with one exception: a divisor or shift count written as an integer literal,
-such as `4`, `-3` or `(4u8)`, or as an integer
-[module constant](../02-source/modules.md#constants), removes the failures it
-rules out. A constant proves what the literal it
-evaluates to proves, whether it is local, imported or aliased, and whatever
-constant expression initializes it. A nonzero divisor cannot
-divide by zero, and one other than `-1` cannot overflow, so `n // 4`
-and `n % -3` add no error, `n // -1` adds only `OverflowError[T]` for a signed
-`T`, and `n // 0` still adds `ZeroDivisionError`; the same holds for
-`n // step` after `const step: i64 = 4`. A valid shift count, as in `x << 3`,
-adds no error, nor does a count masked by such a literal or constant, as in
-`x << (n & 7)`. In a block the rule applies to the operand's form
-only. A variable assigned from a literal or constant, a negated constant such
-as `-step`, a guard such as
-`if d != 0:` or `if n < 64:` and arithmetic such as `1 + 1` leave the block's
-error type unchanged, whatever their [intervals](intervals.md) prove; use
-a [`NonZero[T]`](#nonzero-integers) or [`Positive[T]`](#positive-and-non-negative-integers)
-divisor to carry a proof checked elsewhere. Guards do not narrow other
-operations either: `-x` adds `OverflowError[T]` even inside
-`if x != T.MIN:`. Handle that error, or use
-[`unchecked:`](#unchecked-blocks) where the guard makes the failure
-impossible. Because `// 2` above cannot divide by zero, `result` is a
-`Result[i64, OverflowError[i64]]` and the match needs no
-`ZeroDivisionError` arm. A block whose only failing
-operation was such a division is a block with no arithmetic that can fail. A declared
-`Result` whose error includes every possible failure is kept, so a block can
-be the body of a function that returns `Result[i64, OverflowError[i64] |
-ParseError]`.
+A `checked:` block's error type follows its operators and operand types, not
+runtime values, with one compile-time exception: a divisor or shift count
+written as an integer literal (`4`, `-3`, `(4u8)`) or an integer
+[module constant](../02-source/modules.md#constants) (local, imported, or
+aliased, regardless of its constant initializer) removes the failures its value
+rules out:
+
+- **Divisors:** Nonzero values omit `ZeroDivisionError`; values other than `-1` omit signed division `OverflowError[T]`. Thus `n // 4`, `n % -3`, and `n // step` (with `const step: i64 = 4`) add no error, `n // -1` adds only `OverflowError[T]` for signed `T`, and `n // 0` adds `ZeroDivisionError`. In `halve_sum`, `// 2` adds no `ZeroDivisionError`, so `result` has type `Result[i64, OverflowError[i64]]`.
+- **Shift counts:** A valid literal or constant shift count (`x << 3`), or a count masked by one (`x << (n & 7)`), adds no `ShiftCountError`.
+- **Syntactic scope:** Only the literal or constant form qualifies. A local assigned from a constant, a negated constant (`-step`), runtime guards (`if d != 0:`, `if n < 64:`, `if x != T.MIN:`), and expressions like `1 + 1` do not narrow the block's error type—whatever their [intervals](intervals.md) prove. Carry a checked proof with [`NonZero[T]`](#nonzero-integers) or [`Positive[T]`](#positive-and-non-negative-integers), handle the error, or use [`unchecked:`](#unchecked-blocks) when a guard rules it out.
+- **No-failure and widened results:** A block whose only checked operation is ruled out by a constant has no arithmetic that can fail. A wider declared `Result` that includes every possible failure is accepted (for example, returning a `checked:` block from a function returning `Result[i64, OverflowError[i64] | ParseError]`).
 
 The rule is lexical within one function. Compound assignment such as
 `x += 1`, comprehensions, and operators that
