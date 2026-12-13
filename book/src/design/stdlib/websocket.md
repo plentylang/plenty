@@ -5,9 +5,7 @@
 as a [`std.http.server`](http-server.md) exchange that switches protocols
 or as a client, then framed text and binary messages, ping and pong, and
 the closing handshake. [`std.http.wss`](#wss) adds `wss` clients through
-[`std.tls`](tls.md). Both modules are checked Plenty in `stdlib/std/http/`
-and add no runtime primitives; the handshake's SHA-1 comes from
-[`std.crypto`](crypto.md). The tutorial lesson
+[`std.tls`](tls.md); the handshake's SHA-1 comes from [`std.crypto`](crypto.md). The tutorial lesson
 [Talk over WebSockets](../../tutorial/11-concurrency/websockets.md) shows a
 complete program.
 

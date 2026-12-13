@@ -8,7 +8,7 @@ A client verifies the server's certificate chain against chosen trust roots
 and checks that it names the server; a server presents a certificate chain
 and key, and may ask clients for theirs. Handshakes, reads, and writes take the same deadline and
 cancellation token as the TCP stream under them. The module has one error
-type, `TlsError`, and is available on the supported x86-64 Linux GNU target.
+type, `TlsError`.
 
 > **Upstream code, used as-is.** The TLS protocol, certificate verification
 > and all cryptography are [rustls](https://github.com/rustls/rustls) with its
@@ -456,7 +456,6 @@ certificates and application protocols.
 - HTTPS in [`std.http`](http.md) is not built in; wrap a `TlsStream` with its
   framing.
 - Windows x64 supports trust-root loading and client configuration. Network handshakes require a supported TCP backend.
-
 
 ## Acknowledgements
 

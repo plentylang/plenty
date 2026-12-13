@@ -7,13 +7,10 @@ pattern or search can consume has an explicit limit. Pattern and search errors
 use `RegexError`; arithmetic on freely constructed `Match` offsets has the
 separate contract described below.
 
-Haystacks, replacement templates and group names accept
-[`&strview`](../language/04-expressions/slices.md#substring-views), including
-borrowed substring ranges. Byte offsets are relative to the supplied view.
-Searching inspects its borrowed input directly. `compile` takes its retained
-pattern as ordinary `&str` and shares its owning handle; compiling a selected
-range requires an explicit owned copy first. Match extraction and replacements
-return independent owned results.
+`compile` takes its retained pattern as ordinary `&str` and shares its owning
+handle; compiling a selected range requires an explicit owned copy first. Byte
+offsets are relative to the supplied `&strview`, and match extraction and
+replacements return independent owned results.
 
 The parser, compiler and matching engines are Plenty code in the module:
 a Pike VM, bounded ASCII prefix filters, direct byte searches, a lazy DFA and
@@ -246,70 +243,24 @@ transitions, and is retained across fallback. Exact step counts depend on
 the engine and its cache. Iteration can rescan text after a match, so choose
 `max_work` for the whole call.
 
-The compiler selects these accelerators without changing match semantics:
-
-- A case-sensitive literal prefix uses substring search in text. For programs
-  of at most 256 instructions, a bit-parallel filter can instead recognize up
-  to eight mandatory ASCII positions across alternatives and positive range
-  classes. It admits possible matches for the matching engine to confirm; nullable,
-  case-insensitive or non-ASCII paths shorten or disable this filter.
-  Up to eight paths can occupy separate eight-bit lanes, preventing false
-  candidates made by mixing alternatives. Extraction visits at most 2,048
-  instructions and keeps at most 17 pending paths; exceeding those bounds
-  retains the position-wise union.
-- When the extracted paths expand to at most eight ASCII literals of the same
-  three-to-eight-byte width, a 64-byte scalar probe returns nearby candidates
-  promptly. Longer scans use native substring search in overlapping windows
-  of at most 1,024 bytes, selecting the earliest candidate across all literals.
-  A complete two-to-eight-byte literal set can return a match directly when
-  the compiler proves that all paths finish at that width and the pattern has
-  no assertions or subgroup captures. Other prefixes still require confirmation.
-  The compiled metadata holds at most eight short strings. Wider classes or
-  excessive path products retain the scalar filter.
-- In text searches, simple greedy ASCII delimiter patterns such as
-  `<[^>]*>`, `<[^>]+>` and `\|[^|][^|]*\|` find the opening byte and the first
-  closing byte. The work budget bounds both scans, including skipped text.
-  The raw-byte search still decodes UTF-8 so malformed bytes cannot match a
-  negated character class.
-- For ASCII-only programs of at most 62 instructions without assertions, a
-  lazy DFA answers existence searches. When every match has the same byte
-  length, it also supplies match offsets for searches, cursors and replacements.
-  At its initial state it uses the same mandatory-prefix filter to skip
-  impossible starts. Its 64-state cache is local to the matcher and reused by a cursor. Cache
-  exhaustion disables the DFA for that matcher and resumes the VM.
-- For small programs without assertions, a one-pass table accelerates searches
-  that need only whole-match offsets when each ASCII byte has at most one
-  preferred consuming path. It retains greedy/lazy ordering. Non-ASCII input
-  transfers to the VM. Failed anchored attempts can consume at most one input
-  length before fallback, preventing quadratic rescanning. The table has at
-  most 62 × 129 entries and is built only with sufficient memory headroom.
-
-ASCII accelerators read the borrowed UTF-8 byte view directly. Bulk search,
-split and replacement reuse the view across matches and read offsets from
-matcher scratch. Public cursor calls still validate the start offset against
-the input they receive. Scalar decoding and assertions retain their Unicode
-boundary semantics.
-
-Captures requiring subgroup positions use the Pike VM, with prefix filtering
-where applicable. Unsupported patterns continue to use the VM. Each search
-allocates scratch; a `Cursor` reuses it. No new public API or opt-in flag is
-needed. The [regex-redux measurements](../../development/benchmarks-game.md)
-exercise cleaning, counting and replacement with the same patterns as the
-Rust `regex` reference; remaining gaps include Unicode DFA transitions and
-the remaining scalar scan lowering (issue #760).
+Without changing match semantics, the compiler selects fast paths for common
+patterns: literal and ASCII prefix filters (using native substring search),
+direct delimiter scans for simple greedy ASCII patterns, and a bounded lazy DFA
+or one-pass table for small ASCII patterns without assertions or subgroup
+captures. Patterns requiring subgroup captures or Unicode DFA transitions use
+the Pike VM (with prefix filtering where applicable). Each search allocates
+scratch; a `Cursor` reuses it across matches. See
+[Benchmarks Game](../../development/benchmarks-game.md) for measured
+regex-redux comparisons.
 
 ## Choices
 
 The module uses its own matcher rather than the Rust `regex` crate because
-that crate allocates infallibly and would abort on allocation failure, and
-its Unicode tables would enlarge every program that imports `std.regex`.
-The narrower `memchr::memmem::find` primitive uses constant space and no
-allocation. Its SIMD byte search and portable fallbacks justify native code;
-Plenty's current SIMD API has no byte-vector search operations. Literal
-extraction, batching, work limits and all matching policy remain Plenty. The
-syntax is the subset of the Rust crate's syntax with the same meaning, except
-that Perl classes and `\b` are ASCII-only, which the tests check against
-the crate.
+that crate allocates infallibly (aborting on allocation failure) and its Unicode
+tables would enlarge every program that imports `std.regex`. Native byte search
+uses `memchr::memmem::find`, which allocates nothing and uses constant space.
+Pattern syntax is the subset of the Rust crate's syntax with the same meaning,
+except that Perl classes and `\b` are ASCII-only.
 
 ## Acknowledgements
 

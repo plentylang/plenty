@@ -17,8 +17,7 @@ additive [`std.http.typed`](http-typed.md) readers support fixed-length, chunked
 and close-delimited framing over `std.io.typed`. They assume validated heads;
 the clients and servers above continue to use this module's framing API.
 
-The module is checked Plenty in `stdlib/std/http.plenty`; it adds no runtime
-primitives. The same code runs over a [`std.net`](net.md) `TcpStream`, a
+The same code runs over a [`std.net`](net.md) `TcpStream`, a
 `Cursor` in a test, or any other `Reader` and `Writer`.
 
 ```plenty

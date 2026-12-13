@@ -209,13 +209,10 @@ An operation that takes ownership of a value and can fail before using it
 value's type: `Undelivered[M]` and `RequestError[M]` in `std.actor`,
 `SendError[T]` for [channels](../facilities/03-concurrency/channels.md),
 `SubmitError[F]` for executors, `SpawnError[F]` for thread starts, `BoxError[T]` for
-`std.alloc` boxes. Exception:
-a scoped `spawn` with borrowed arguments reports the job-free `SpawnError[()]`
-and drops its moved arguments, because an error cannot carry a loan. A second
-exception is `std.alloc`'s `Allocator.list(source)`: it consumes its generator on
-every return, including failure before its first resume. This keeps one consuming
-contract for owned and borrowing frames; their loans end when the call returns. See
-[selected boxes and collection](alloc.md#selected-boxes-and-collection).
+`std.alloc` boxes. Exception: a scoped `spawn` with borrowed arguments reports the job-free
+`SpawnError[()]` and drops its moved arguments, because an error cannot carry a
+loan. [`Allocator.list`](alloc.md#selected-boxes-and-collection) also consumes
+its generator on every return so borrowed frames end their loans before return.
 
 ## Parameters
 
@@ -262,11 +259,9 @@ compatibility aliases. SSE's optional `event` and `id` follow the required
 
 ### Limits
 
-Every input-driven allocation has a cap. Exception: `std.alloc`'s
-`Allocator.list(source)` is an unbounded general-purpose collector with no
-`max_` parameter. Callers can bound the source or select a budgeted provider;
-the system root imposes no finite budget. Allocation errors still propagate; see
-[selected boxes and collection](alloc.md#selected-boxes-and-collection).
+Every input-driven allocation has a cap. Exception:
+[`Allocator.list`](alloc.md#selected-boxes-and-collection) is an unbounded
+collector (bound the source or pass a budgeted allocator).
 
 - One or two caps: named `max_<thing>: NonNegative[i64]` parameters with defaults
   (`std.url.parse(text, max_bytes)`, `std.db.kv.connect(..., max_length)`).

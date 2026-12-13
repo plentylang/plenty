@@ -75,9 +75,7 @@ non-following metadata lookup and propagates any lookup error. `FileType` is
 never regular files. Cached native types can become stale; entry metadata is
 fresh on every call. See [metadata and links](fs/metadata.md).
 
-Python's `os.scandir` and Rust's `read_dir`/`DirEntry` provide the API baseline.
-The runtime follows their Unix errno-reset/EOF distinction but copies detached
-entry data fallibly instead of adopting Rust DirEntry's descriptor retention.
+Entry data is copied fallibly rather than retaining a directory descriptor.
 Native enumeration currently supports 64-bit Linux and macOS; unsupported hosts return
 `IoError.Unsupported`. See [walking](fs/walking.md) for tree traversal.
 

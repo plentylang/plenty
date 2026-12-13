@@ -6,8 +6,7 @@ the `text/event-stream` format browsers read with `EventSource`, from a
 [`std.http.server`](http-server.md) handler. The handler turns its exchange
 into an event stream that outlives the server's response deadline, then
 sends events until it closes the stream, the client goes away, or the
-server shuts down. The module is checked Plenty in
-`stdlib/std/http/sse.plenty` and adds no runtime primitives. The tutorial
+server shuts down. The tutorial
 lesson [Stream events to browsers](../../tutorial/11-concurrency/server-sent-events.md)
 shows a complete program. There is no client-side reader. Line-scan and write-progress offsets stay
 within their respective buffers, including the final line break; no wrapping

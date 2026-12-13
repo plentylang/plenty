@@ -1,8 +1,7 @@
 # std.stat
 
 `import std.stat` supplies descriptive statistics over `&list[f64]` and
-normal, uniform and exponential distributions. It is checked Plenty code;
-there is no native statistics dependency or global random state.
+normal, uniform and exponential distributions, with no global random state.
 
 ```plenty
 import std.random
@@ -119,9 +118,6 @@ This module does not provide hypothesis tests, regression, weighted statistics,
 discrete distributions, arbitrary precision or dataframe aggregation. Use
 [`std.dataframe`](dataframe.md) for bulk analytical queries.
 
-Algorithm references: [Python statistics](https://docs.python.org/3/library/statistics.html),
-[statrs distributions](https://docs.rs/statrs/latest/statrs/distribution/index.html),
-and [Lee's analysis of the Laplace fraction](https://www.ism.ac.jp/editsec/aism/pdf/044_1_0107.pdf).
 See the [statistics tutorial](../../tutorial/07-modules/22-statistics.md) for examples.
 
 ## Acknowledgements

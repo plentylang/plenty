@@ -4,8 +4,7 @@
 [`std.http.server`](http-server.md) handler: URL-encoded forms, JSON
 documents and multipart uploads. Every reader checks the request's
 `Content-Type`, works within caller limits, and fails with a `BodyError`
-that maps to a response status. The module is checked Plenty in
-`stdlib/std/http/body.plenty` and adds no runtime primitives. The lesson
+that maps to a response status. The lesson
 [Read forms, cookies and forwarded clients](../../tutorial/11-concurrency/http-forms.md)
 uses it.
 

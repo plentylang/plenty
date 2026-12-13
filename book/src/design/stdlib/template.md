@@ -21,10 +21,8 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <p>Hello Ada &amp; Grace!</p>
 ```
 
-Read-only text inputs accept `&strview`, including source ranges and lookup
-names. Registration takes its retained name as `&str`, sharing its owning
-handle; parsed source text keeps the existing fallible allocation contract. Lookup, validation, rendering, and escaping
-inspect their selected input without a caller-side owning string copy.
+Registration takes its retained name as ordinary `&str`, sharing its owning
+handle.
 
 ## Declared context validation
 

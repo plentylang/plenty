@@ -2,8 +2,7 @@
 
 `import std.http.proxy` finds the client of a request that came through
 reverse proxies. A forwarding header is believed only from a proxy the
-program names. The module is checked Plenty in
-`stdlib/std/http/proxy.plenty` and adds no runtime primitives. This page
+program names. This page
 also gives the deployment guidance for [`std.http.server`](http-server.md).
 
 ```plenty

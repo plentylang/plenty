@@ -4,8 +4,7 @@
 connections: method and path routing, a fixed pool of worker threads fed by a
 bounded admission queue, a deadline for each phase of a request, and
 graceful shutdown. Framing comes from [`std.http`](http.md).
-`import std.http.tls` serves HTTPS through [`std.tls`](tls.md). Both modules
-are checked Plenty in `stdlib/std/http/` and add no runtime primitives. The tutorial lesson [Serve HTTP requests](../../tutorial/11-concurrency/http-server.md)
+`import std.http.tls` serves HTTPS through [`std.tls`](tls.md). The tutorial lesson [Serve HTTP requests](../../tutorial/11-concurrency/http-server.md)
 shows a complete server. [Qualification](http-qualification.md) records
 which production gates the server passes, its measured baselines, and
 deployment guidance; the server is production-ready.

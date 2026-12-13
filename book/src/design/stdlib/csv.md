@@ -5,9 +5,7 @@
 call from a fixed buffer. A `Writer` encodes one record at a time. Neither
 loads a whole file, and every size is bounded by the `Dialect`.
 
-The module is checked Plenty over [`std.bytes`](bytes.md) and `std.io`, with no
-native calls of its own. It is available on the supported x86-64 Linux GNU
-target.
+The module reads and writes through [`std.bytes`](bytes.md) and `std.io`.
 
 ```plenty
 import std.bytes

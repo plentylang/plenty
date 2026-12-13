@@ -511,340 +511,187 @@ no room for cy
 The annotation on `result` states the error for a `list[str]`:
 `ImportError[AllocError]`, with no capacity variant.
 
-### Consume dictionary values
+### Shared rules for selected outputs
 
-`out.into_values(source)` consumes an owned dictionary and returns `Result[list[V], AllocError]`. It reserves the result in `out` before transferring values in insertion order. Only the outer list uses `out`; the values keep their backing. On refusal, the provider error is returned without retry and the dictionary drops all keys and values. On success, only the keys drop with the dictionary. Use `source.into_values()` for the ordinary system-backed result.
+Every `Allocator` method below borrows `self` (`&Allocator`) and follows these
+defaults unless its entry notes an exception:
 
-### Select stable-sort workspace
+- **Retention and independence:** Returned owners retain `out` for growth and
+  release after the source and allocator handle drop. Empty owners still
+  allocate their backing object. Ordinary builtin methods and bracket slices
+  always use the system allocator regardless of the input's provider.
+- **Inline text threshold:** Text-producing methods store up to **7 UTF-8
+  bytes** (including empty text) inline without calling `out`. Longer results
+  request one independent block from `out` (even when unchanged or copying a
+  single element) with no scratch buffer unless noted.
+- **Slice bounds (`start`, `stop`, `step`):** Bounds follow ordinary bracket
+  slicing (`Unset.Unset` omits a bound, negative bounds count from the end and
+  clamp, stop is exclusive). For a negative step, an omitted stop runs past
+  index `0`, whereas `stop=-1` names the last element. `step: NonZero[i64]`
+  accepts nonzero literals directly or `NonZero.try_from(k)?`.
+- **Errors and rollback:** Unrepresentable lengths return
+  `AllocError.CapacityOverflow`; provider refusal returns the provider's
+  `AllocError` with no system fallback, releasing partial output and leaving
+  inputs unchanged.
+- **Checked serialization and worker waits:** When a program emits selected
+  `clist`, `Bytes`, or `str` producers alongside a compiled custom provider,
+  [checked serialization](serial.md) cannot bound provider callback stack use
+  for operations that may grow or release those types (and rejects programs
+  whose rejection path cannot be bounded), and
+  [worker join/pool checks](../facilities/03-concurrency/channels.md#which-workers-can-wait)
+  include mutex types held by compiled provider state. Shared read-only borrows
+  (such as reading a length or scalar field) do not call the provider.
 
-`workspace.sort_stable_by_key(&mut rows, key, descending=False)` sorts a list or exclusive slice view in place. Ordered input needs no allocation; otherwise the sort requests one temporary block from `workspace` before moving rows. Refusal leaves rows unchanged, with no fallback. The key may already have run. A key returning `Result[K, E]` adds `E` to the allocation error type and may fail after some rows have moved. The block is released before return. Neither the row owner nor allocations inside the key change policy.
+### Selected copies, slices and sorting
 
-### Copy a list slice with an output allocator
+#### Consume dictionary values
+
+`out.into_values(source) -> Result[list[V], AllocError]` consumes an owned
+dictionary, reserving the result list in `out` before transferring values in
+insertion order. Only the outer list uses `out`; values keep their backing. On
+refusal the dictionary drops all keys and values; on success only the keys drop.
+
+#### Select stable-sort workspace
+
+`workspace.sort_stable_by_key(&mut rows, key, descending=False)` sorts a list
+or `&mut [T]` view in place. Ordered input allocates nothing; otherwise one
+temporary merge block is requested from `workspace` before moving rows and
+released before return. A fallible `key` returning `Result[K, E]` adds `E` to
+the error type and may fail after some rows have moved. Neither the row owner
+nor allocations inside `key` change policy.
+
+#### Copy a list slice with an output allocator
 
 `Allocator.slice[T](self, source: &list[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]`
-borrows the allocator and the source. `out.slice(&xs, a, b, k)?` copies the
-same elements, in the same order, as `xs[a:b:k]?`, but selects `out` for the
-new list. Neither form inherits the source list's provider.
+copies the same elements as `xs[a:b:k]?` into a list backed by `out`. `T` must
+be loan-free and support explicit copying (no recursive owned types or custom
+destructors; `@copy` is not required). Newly copied boxes and collections use
+`out`; immutable text and `Shared` handles keep their existing backing. Use
+`&xs[a:b]` to borrow without allocating, or `temporary.slice(a, b)` to transfer
+affine elements without copying.
 
-`Unset` is a copyable enum with one variant, `Unset.Unset`. Passing it for
-`start` or `stop` is the same as omitting that argument. Integer bounds count
-from the end when negative and clamp to the list, with an exclusive stop.
-With a positive step the default range runs from zero to the length. With a
-negative step it runs from the last element to *before* the first; `stop=-1`
-instead names the last element. A nonzero step literal converts implicitly;
-`0` is a compile error. For a computed `i64`, use `NonZero.try_from(k)?`:
-zero returns `RangeError.OutOfRange` at the conversion, not at `slice`.
-
-Only selected elements are duplicated. As in a [list bracket slice](../language/04-expressions/slices.md#receivers-and-results),
-`T` need not be `CopyType`, but its owned parts must support explicit copying:
-recursive owned data and custom destructors are rejected even for an empty
-range. Elements cannot carry loans. Newly copied boxes and collections use
-`out` throughout; immutable text can keep its backing, and each `Shared` handle
-(including a whole list element) shares the same content.
-
-The result has at most `len(source)` elements. Even an empty result allocates
-its list object and bookkeeping. New owners retain the output provider for
-growth and cleanup after the source and handle are dropped. An unrepresentable
-allocation size returns `CapacityOverflow`; a provider refusal returns that
-provider's `AllocError` without fallback. Either failure releases partial
-copies and leaves the source intact.
-
-This method takes a list, not a slice view, text, bytes or a columnar list.
-Use `&xs[a:b]` to borrow a contiguous range without allocating. The two-bound
-[list method](../facilities/01-builtins/lists.md#slices) `temporary.slice(a, b)` can
-transfer affine elements with their existing storage instead of copying them.
-
-### Copy a columnar list slice
+#### Copy a columnar list slice
 
 `Allocator.slice_clist[T](self, source: &clist[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[clist[T], AllocError]`
+copies selected rows column by column into a single selected block without
+running initializers or materializing row objects. Requires access to every
+field of the [primitive row class](../facilities/01-builtins/clists.md); `@copy`
+is not required.
 
-`out.slice_clist(&rows, step=-1)?` makes an independent columnar list with
-its rows in reverse order. Bounds and steps follow the [list slice rules](#copy-a-list-slice-with-an-output-allocator).
-Like `rows[a:b:k]?`, the call requires access to every field of the
-[primitive row class](../facilities/01-builtins/clists.md); `@copy` is not required.
-It copies the selected values column by column without running initializers or
-materializing temporary row objects. The result carries no loan from either input.
+#### Copy a slice view into a list
 
-A single selected block holds the owner and the columns for at most
-`len(source)` copied rows, with capacity rounded up for alignment. An empty
-result still requests an owner so future growth uses `out`. An unrepresentable
-layout returns `CapacityOverflow`; provider refusal returns its `AllocError`.
-Neither changes the source or retries elsewhere. After the handle is dropped,
-`reserve` and growing `append` still use its provider, as does final release.
-A bracket slice of the result does **not** inherit its provider.
+- `Allocator.copy_view[T](self, source: &[T]) -> Result[list[T], AllocError]`
+  copies every element of a slice view in order (a `&[u8]` produces `list[u8]`,
+  not `Bytes`). Elements follow [`out.copy`](#copy-with-an-output-allocator) and
+  reject bare `Shared[T]` elements.
+- `Allocator.share_view[T](self, source: &[Shared[T]]) -> Result[list[Shared[T]], AllocError]`
+  builds a selected list sharing each existing `Shared[T]` payload without
+  moving or copying payloads.
 
-[Checked serialization](serial.md) accounts for callbacks even when a clist's
-provider is not visible at the call site. When the program emits this method
-and registers a compiled provider, checked segments that may grow or release
-a clist have no finite stack budget. Reading the count or a scalar field
-does not itself invoke a callback.
+#### Copy with an output allocator
 
-For [task joins and pool waits](../facilities/03-concurrency/channels.md#which-workers-can-wait),
-constructing a selected clist can wait. When both the slice method and a
-compiled provider are present, growing or dropping a clist can wait too,
-including cleanup of a field, local, or queued message. The owner type does
-not distinguish ordinary from selected storage. If a worker can construct the
-slice through an allocator it receives, or grow or release a clist reachable
-from its inputs, the [join-under-lock check](../facilities/03-concurrency/mutex.md#waits-the-compiler-rejects)
-includes the mutex types held by compiled provider state. A shared borrow used
-only to inspect a count or a scalar field does not call the provider.
+`Allocator.copy[T](self, value: &T) -> Result[T, AllocError]` duplicates
+`value` without moving it, using `out` for every newly copied `Box`, list,
+dictionary or set (including inside records and active enum payloads). Inline
+fields allocate nothing; immutable strings and nested `Shared` handles keep
+their existing backing. `T` must be loan-free and satisfy explicit-copy rules
+(no recursive types, generators, captured closures, bare `Shared`, or custom
+destructors; `@copy` is not required). To copy elements of a view, use
+[`copy_view`](#copy-a-slice-view-into-a-list).
 
-### Share a view of handles into a list
+### Selected byte operations
 
-`out.share_view(source)` takes `&[Shared[T]]` and returns `Result[list[Shared[T]], AllocError]`. The result list uses `out` for storage, growth and release. Each element shares its existing payload, including repeated handles to the same object. Neither the payloads nor the source list move. Allocation failure leaves the source unchanged and never retries on the system. Unlike `copy_view`, this operation explicitly asks to share each handle.
+All methods below read `&[u8]` views without UTF-8 validation (preserving NUL
+and high bytes) and return `Result[Bytes, AllocError]` (or
+`Result[list[Bytes], AllocError]` for splits) backed by `out`.
 
-### Copy a slice view into a list
-
-`Allocator.copy_view[T](self, source: &[T]) -> Result[list[T], AllocError]`
-borrows the allocator and reads the view in order. Pass `out.copy_view(v)?`
-when a helper has only the view, or `out.copy_view(&xs[a:b])?` to copy an
-adjacent range. The result contains exactly `len(source)` elements. A `&[u8]`
-over packed bytes (such as a `Bytes` buffer) and one over a `list[u8]` both
-produce `list[u8]`, not `Bytes`. Views have no step; for a strided list copy
-use [`out.slice`](#copy-a-list-slice-with-an-output-allocator) on the owner.
-
-Each element follows [`out.copy`](#copy-with-an-output-allocator): newly
-copied boxes and collections use `out` recursively, while immutable text and
-nested `Shared` handles can keep their backing. Elements must be storable,
-loan-free and eligible for explicit copy; they need not be `CopyType`.
-Unlike ordinary [`list(v)?` and `v[a:b]?`](../language/04-expressions/slices.md#operations-on-views),
-which call `share()` for a bare `Shared` element, `copy_view` rejects that
-element type. There is no `share_view` method.
-
-The result owns its list storage, even when empty, and retains the output
-provider for growth and cleanup. It carries no source loan: a named view still
-borrows its source until its last use, but the list can outlive both the source
-and the allocator handle. An unrepresentable capacity returns `CapacityOverflow`;
-a provider refusal returns the provider's `AllocError` without fallback. On
-failure the method drops any partial list and copied elements. The source is
-unchanged on either return.
-
-### Copy a byte slice into packed storage
+#### Copy a byte slice into packed storage
 
 `Allocator.slice_bytes(self, source: &[u8], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[Bytes, AllocError]`
-reads a byte view and returns an independent `std.bytes.Bytes`, not the
-`list[u8]` that [`copy_view`](#copy-a-slice-view-into-a-list) returns.
-Pass a `bytes` literal, a borrowed `Bytes` or `list[u8]`, or a subview. Bounds
-apply to **the view**, not the underlying owner. For example,
-`out.slice_bytes(&buf[2:6], step=-1)?` reverses just those four bytes if
-`buf` is at least six bytes long.
+copies the selected range (relative to **the view**) directly into packed
+`Bytes` without an intermediate list. Unlike `buf.slice(a, b)?`, bounds clamp
+and `step` is supported.
 
-As with [list slices](#copy-a-list-slice-with-an-output-allocator), negative
-bounds count from the end, bounds clamp, and the stop is exclusive. Omit a
-bound or pass `alloc.Unset.Unset` (with `import std.alloc as alloc`). For a
-reverse step, an omitted stop lies *before* index zero; `stop=-1` names the
-last byte instead. A nonzero literal step is accepted directly; convert a computed
-`i64` with `NonZero.try_from(k)?` before the call.
+#### Change ASCII case or strip byte edges
 
-The owner and its packed payload use `out`; an empty result still allocates
-its owner. Only the selected bytes are copied (at most `len(source)`), directly
-into their final storage without a temporary list.
-The result carries no source loan and keeps the output provider for growth and
-cleanup after both source and allocator handle are dropped. Unrepresentable
-storage returns `CapacityOverflow`; a refusal returns the provider's `AllocError`
-without fallback. Partial storage is released and the source is unchanged.
+| Method | Behavior |
+| --- | --- |
+| `lower_bytes(source)`, `upper_bytes(source)` | Map ASCII `A`–`Z` / `a`–`z` into independent packed `Bytes` |
+| `strip_bytes(source, set)`, `lstrip_bytes(source, set)`, `rstrip_bytes(source, set)` | Trim ASCII whitespace (when `set` is omitted) or individual bytes in `set` from both/left/right ends |
+| `replace_bytes(source, old, replacement)` | Nonoverlapping literal replacement; empty `old` inserts at every boundary; checks capacity as output grows |
+| `join_bytes(separator, parts)` | Joins a list of elements borrowable as `&[u8]` (not `str`), checking total length before allocating |
 
-A [checked serializer](serial.md) cannot bound the stack used by a compiled
-provider behind a `Bytes`. If the program emits both `slice_bytes` and compiled
-provider registration, a segment that may grow or release byte storage can
-return `Fault.StackLimit` before the segment runs, even for an ordinary buffer
-or one with spare capacity. If the adapter's rejection path cannot be bounded
-either, the compiler rejects the program instead.
+#### Split byte views into fields
 
-By contrast, `buf[a:b:k]?` uses the same bounds but ordinary output storage,
-regardless of `buf`'s provider. `buf.slice(a, b)?` also uses ordinary storage,
-but takes no step and traps unless `0 <= a <= b <= buf.len()`.
+- `split_bytes(source, separator)` matches `separator` left-to-right without
+  overlap, keeping empty fields (empty input gives one empty `Bytes`; empty
+  separator traps before allocating).
+- `split_whitespace_bytes(source)` skips runs of ASCII whitespace (empty or
+  all-whitespace input gives an empty list).
 
-### Change ASCII case or strip byte edges
+Both the outer list and every `Bytes` field (including empty ones) retain `out`.
 
-`out.lower_bytes(source)` and `out.upper_bytes(source)` copy a borrowed `&[u8]`
-into independent packed storage, mapping only ASCII `A`–`Z` or `a`–`z`.
-High bytes and NUL are data, with no UTF-8 validation.
+### Selected text operations
 
-`out.strip_bytes(source, set)`, `out.lstrip_bytes(source, set)` and
-`out.rstrip_bytes(source, set)` copy the bytes left after trimming both ends,
-the left end or the right end. Omit `set` for ASCII whitespace (space, tab,
-LF, CR, vertical tab and form feed), or supply a `&[u8]` of individual bytes
-to remove. An empty set removes nothing. Neither input is changed or retained.
+All text methods below take `&strview` inputs (except `decode_text*` taking
+`&[u8]`, `join_text` taking `&[str]`, and `join_text_stream` consuming
+`Generator[str]`) and return `Result[str, AllocError]` unless noted.
 
-All five return `Result[Bytes, AllocError]`. They allocate only the final owner
-and up to `len(source)` bytes of payload through `out`, even if the bytes
-are unchanged. An empty result still needs a selected owner. As with
-[`slice_bytes`](#copy-a-byte-slice-into-packed-storage), growth and release use
-the retained provider. Size overflow or provider refusal is reported without
-system fallback; provisional storage is released.
+| Method | Behavior |
+| --- | --- |
+| `concat_text(left, right)` | Concatenates two views directly into inline or selected storage |
+| `repeat_text(source, count)` | Repeats `source` `count` times (nonpositive count or empty input yields `""`; checks total length before allocating) |
+| `replace_text(source, old, new)` | Nonoverlapping literal replacement (empty `old` inserts at every scalar boundary; sizes before allocating) |
+| `strip_text(source)`, `lstrip_text`, `rstrip_text` | Trims Unicode `White_Space` from both/left/right ends |
+| `removeprefix_text(source, prefix)`, `removesuffix_text` | Removes at most one exact prefix or suffix |
+| `lower_text(source)`, `upper_text(source)` | Per-scalar Unicode case mapping (inline threshold applies to mapped UTF-8 length) |
+| `quote_text(source)` | Double-quoted `str.repr` spelling (never invokes user `debug` methods) |
+| `join_text(separator, parts: &[str])` | Measures borrowed pieces and writes directly without scratch |
+| `join_text_stream(separator, source: Generator[str])` | Uses a selected scratch buffer (both scratch and final text can be live during finalization); refusal drops scratch, current item and generator |
+| `split_text(source)` / `split_text(source, separator)` -> `Result[list[str], AllocError]` | Without `separator`: splits on Unicode `White_Space`, omitting empty fields. With `separator`: literal split keeping empty fields (empty literal is a compile error; computed empty separator traps before allocating). Both list and non-inline fields use `out` |
+| `decode_text(source: &[u8]) -> Result[str, BytesError]` | Validates UTF-8 before allocating (`BytesError.InvalidUtf8` / `BytesError.Allocation`) |
+| `decode_text_lossy(source: &[u8])` | Replaces each maximal malformed UTF-8 subpart with U+FFFD, measuring before writing without scratch |
 
-### Replace bytes in a frame
+#### Split text into lines
 
-`out.replace_bytes(source, old, replacement)` returns `Result[Bytes, AllocError]`. Matches are nonoverlapping. An empty needle inserts the replacement before, between and after the source bytes. Even when nothing matches, the result is an independent copy. Capacity is checked as the output grows, not preflighted; an unrepresentable capacity returns `AllocError.CapacityOverflow`. The returned `Bytes`, including an empty result, retains `out` for growth and release. Refusal releases partial output without consuming the inputs or retrying with system storage.
+`splitlines_text(source, keepends=False) -> Result[list[str], AllocError]`
+uses the same [line boundaries as `.splitlines()`](../facilities/01-builtins/text-splitting.md#lines)
+(CRLF counts once; a final terminator adds no extra line; `keepends=True`
+retains each terminator). Both the list and every line longer than 7 UTF-8
+bytes use `out`.
 
-### Join byte fields
-
-`out.join_bytes(separator, parts)` returns `Result[Bytes, AllocError]`. Each list element must be borrowable as `&[u8]` (for example, `list[u8]` or `Shared[list[u8]]`, not `str`). As in [ordinary byte joining](bytes-stringlike.md#copies-allocation-and-joining), separators appear only between parts. If the total including separators exceeds `i64.MAX`, the method returns `AllocError.CapacityOverflow` before requesting storage. Otherwise it reserves the result and writes directly into it. The returned `Bytes`, including an empty result, retains `out` for growth and release. Refusal releases partial output without consuming the inputs or retrying with system storage.
-
-### Split byte views into fields
-
-`out.split_bytes(source, separator)` borrows two `&[u8]` views and returns
-`Result[list[Bytes], AllocError]`. It matches the whole separator from left
-to right without overlap, keeping leading, adjacent and trailing empty fields.
-Empty input gives one empty `Bytes`. An empty separator traps before the first
-provider request.
-
-`out.split_whitespace_bytes(source)` borrows a `&[u8]` and returns the same
-type. It skips runs of ASCII space, tab, LF, vertical tab, form feed and CR;
-empty or all-whitespace input gives an empty list. Neither operation decodes
-text. NUL and high bytes can occur in fields or in an explicit separator.
-
-As with [ordinary byte splitting](bytes-stringlike.md), at most `len(source)`
-bytes are copied across at most one more field than input bytes. Here the list
-and **every field**, including an empty `Bytes`, retain `out` for later growth
-and release. Inputs need not outlive the result. On allocation failure the
-operation returns the `AllocError`, releases partial output and leaves the
-inputs usable. There is no scratch buffer or system fallback.
-
-### Join a generator of strings
-
-`out.join_text_stream(separator, source)` borrows a `&strview` and consumes a `Generator[str]`. It returns `Result[str, AllocError]`. The join copies each piece into a growable UTF-8 byte buffer, inserting the separator only between pieces. It releases its handle to the piece before resuming the generator. The generator's own allocations keep their original policy.
-
-Both the scratch buffer and any non-inline result use `out`. Even an empty stream can fail when creating scratch. During finalization, scratch and the result can both be live. Refusal drops the scratch, current item and generator (including its captures); it neither retries nor returns a resumable generator. Use `join_text` for an existing view to avoid scratch entirely.
-
-### Join a borrowed view of strings
-
-`out.join_text(separator, parts)` borrows a `&strview` and a `&[str]`, returning `Result[str, AllocError]`. The separator goes **between** elements, including empty elements. An empty view yields empty text. Even a single long element is copied into `out`, not retained from the input. The method measures the borrowed pieces, then writes directly into inline text (up to seven UTF-8 bytes) or one selected block. It uses no scratch buffer or system fallback. Failure leaves both inputs unchanged. This method does not accept one-pass generators; ordinary `separator.join(parts)` is unchanged.
-
-### Remove a text prefix or suffix
-
-`out.removeprefix_text(source, prefix)` and `out.removesuffix_text(source, suffix)` borrow whole strings or substrings (`&strview`) and return `Result[str, AllocError]`. They remove at most one exact match at the named end. An empty or absent affix leaves the contents unchanged, but the result is still independent: up to seven UTF-8 bytes fit inline, otherwise one block comes from `out`. No scratch or fallback is used. Ordinary `.removeprefix()` and `.removesuffix()` are unchanged.
-
-### Split text into selected storage
-
-`out.split_text(source)` borrows a whole string or substring (`&strview`) and returns `Result[list[str], AllocError]`. Like ordinary `.split()`, it splits on runs of Unicode `White_Space` and omits empty fields. NUL and U+200B (zero-width space) stay in the field. Empty or all-whitespace input produces an empty list that still uses `out` for later growth.
-
-`out.split_text(source, separator)` borrows two whole strings or substrings (`&strview`) and returns `Result[list[str], AllocError]`. Like ordinary `.split(separator)`, it matches literally from left to right and preserves empty fields. Empty input gives one empty field. A literal empty separator is rejected at compile time; a computed empty separator traps before allocation rather than returning `AllocError`.
-
-The list uses `out`, as does each field longer than seven UTF-8 bytes. Even when nothing matches, a long field is copied rather than shared with the source. On allocation failure the list and all completed fields are released, both inputs remain usable, and there is no system retry. Neither form changes ordinary `.split()` or `.splitlines()` policy or semantics.
-
-### Split text into lines
-
-`out.splitlines_text(source, keepends=False)` borrows a whole string or substring (`&strview`) and returns `Result[list[str], AllocError]`. It uses the same [line boundaries as ordinary `.splitlines()`](../facilities/01-builtins/text-splitting.md#lines): CRLF counts once, blank lines keep their positions, and a final terminator does not add another line. Pass `keepends=True` to include the original terminator in each line.
-
-The list uses `out` even for empty input, so later growth of that empty list also uses `out`. Each line is copied independently: up to seven UTF-8 bytes (including any retained ending) fit inline; longer lines use `out`. There is no intermediate list or system retry. Refusal releases partial output and leaves the source usable.
-
-Use `out.decode_text_lossy(source: &[u8]) -> Result[str, AllocError]` for display when malformed UTF-8 is acceptable. Like `Bytes.to_text_lossy_range`, it emits one U+FFFD per maximal malformed subpart, including a truncated trailing sequence. Only the selected range matters. It measures the repaired output before writing, without heap scratch; up to seven output bytes fit inline, otherwise one independent block comes from `out`. Unrepresentable length returns `AllocError.CapacityOverflow`; allocator refusal is propagated without system retry.
-
-`out.decode_text(source: &[u8])` validates only the borrowed range. Both `&data` for a whole `Bytes` and `&data[start:stop]` work without an intermediate buffer. A range containing invalid or incomplete UTF-8 returns `BytesError.InvalidUtf8` before requesting storage. Up to seven UTF-8 bytes fit inline; longer text is copied into one selected block. Refusal returns `BytesError.Allocation` without system fallback.
-
-### Quote plain text
-
-`out.quote_text(source)` borrows text and returns its double-quoted `str.repr` spelling. It measures escapes before writing directly into the result. Up to seven UTF-8 bytes including quotes fit inline; otherwise it requests one block from `out`. Refusal leaves the source usable. This is not a general formatter and never calls a user-defined debug method.
-
-### Convert text case with an output allocator
-
-`out.lower_text(source)` and `out.upper_text(source)` borrow a whole string or substring (`&strview`) and return `Result[str, AllocError]`. They use the same per-scalar Unicode mappings as `.lower()` and `.upper()`: `ß` uppercases to `SS`, and `İ` lowercases to `i` plus a combining dot. The **mapped** UTF-8 length determines storage. Up to seven bytes fit inline; longer results use one block from `out`, even when no character changes. Neither method needs scratch storage or retries on the system; refusal leaves the source usable. Ordinary case conversion retains its system-storage policy.
-
-### Trim text with an output allocator
-
-`out.strip_text(source)` removes Unicode `White_Space` from both ends; `out.lstrip_text(source)` and `out.rstrip_text(source)` remove it only from the left or right. All three borrow a whole string or substring (`&strview`) and return `Result[str, AllocError]`. Interior whitespace is preserved. Empty or all-whitespace input yields empty text. Up to seven retained UTF-8 bytes fit inline; longer results use one block from `out` even if nothing was trimmed. There is no scratch or fallback, and refusal leaves the source usable. Ordinary `.strip()`, `.lstrip()`, and `.rstrip()` keep their system-storage policy.
-
-### Replace literal text with an output allocator
-
-`out.replace_text(source, old, new)` borrows three whole strings or substrings (`&strview`) and returns `Result[str, AllocError]`. Matches are literal, non-overlapping and replaced from left to right. An empty `old` inserts `new` at each Unicode scalar boundary, including both ends. The method checks the final size before allocation. Up to seven UTF-8 bytes fit inline; longer results use one block from `out`, even if nothing matched. It needs no scratch or system fallback. Refusal leaves all inputs usable. Ordinary `.replace()` keeps its system-storage policy.
-
-### Repeat text with an output allocator
-
-`out.repeat_text(source, count)` borrows a whole string or substring (`&strview`) and returns `Result[str, AllocError]`. A nonpositive `i64` count or an empty source yields empty text. If the repeated length exceeds `i64.MAX`, it returns `AllocError.CapacityOverflow` before calling the provider. Up to seven UTF-8 bytes fit inline. Longer results use one block from `out`, even when `count` is one. No scratch storage or fallback is needed; refusal leaves the source usable. Ordinary `source.repeat(count)` keeps its system-storage policy.
-
-### Concatenate text with an output allocator
-
-`out.concat_text(left, right)` borrows two text views (`&strview`), including whole strings, and returns `Result[str, AllocError]`. Up to seven **UTF-8 bytes** fit inline. For longer results it writes both ranges directly into one block from `out`, even if one input is empty. The result can outlive both inputs and the allocator handle. Refusal leaves both inputs usable, without a system retry. Ordinary `+` and `.concat()` keep their system-storage policy.
-
-### Copy a text slice with an output allocator
+#### Copy a text slice with an output allocator
 
 `Allocator.slice_text(self, source: &strview, start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[str, AllocError]`
-returns independent immutable text. Pass a whole string, a literal, or a
-[substring view](../language/04-expressions/slices.md#substring-views).
-Bounds count **Unicode scalars within the input view**, not UTF-8 bytes or
-grapheme clusters. As with text brackets, negative bounds count from the end,
-bounds clamp, and the stop is exclusive. Omission (`alloc.Unset.Unset`) is
-not the same as `-1` when stepping backwards. Pass a nonzero literal step or
-convert a computed step with `NonZero.try_from(k)?`.
-
-The result is no larger in bytes than the input. Up to seven UTF-8 bytes,
-including empty text, fit in the result word without calling `out`. Longer
-results request one block from `out` for the header and bytes; even a full
-slice copies rather than sharing the input. There is no temporary string or
-index buffer. The result outlives both the loan and the allocator handle;
-counted copies retain the backing until the last release. An unrepresentable
-layout returns `CapacityOverflow`; provider refusal returns its `AllocError`
-without changing the input or retrying with system storage. Ordinary `s[a:b:k]?`
-and `view[a:b:k]?` still use ordinary storage, regardless of the source.
-
-**Checked serialization:** if the program emits both `slice_text` and a compiled
-provider registration, releasing an owning `str` may call a provider with
-unknown stack use. The checked rejection bridge takes a `Fault` that may itself
-own a string, so even an adapter that simply returns its fault cannot prove
-that rejection is safe. See [checked codec stack budgets](serial.md). Text
-selection with no compiled provider does not impose that restriction.
-
-**Worker waits:** with both a `slice_text` producer and a compiled provider,
-constructing a slice or releasing an owning `str` can call code that waits.
-This includes implicit cleanup of string fields. If the worker receives the
-allocator used to construct the slice, or can release text from its inputs,
-[join and pool checks](../facilities/03-concurrency/channels.md#which-workers-can-wait)
-account for mutex types reachable through the provider, even though `str` does
-not name the provider. Reading a length through a shared loan does not call it.
+copies a range counted in **Unicode scalars within the input view** (not UTF-8
+bytes or grapheme clusters) directly into inline or selected storage with no
+temporary index buffer.
 
 ### Dictionaries and sets
 
 | Signature | Result on success |
 | --- | --- |
-| `Allocator.empty_dict[K: KeyType, V](self) -> Result[dict[K, V], AllocError]` | An empty dictionary; no entries are reserved. |
-| `Allocator.dict_with_capacity[K: KeyType, V](self, capacity: i64) -> Result[dict[K, V], AllocError]` | An empty dictionary with room for at least `capacity` entries. |
-| `Allocator.empty_set[T: KeyType](self) -> Result[set[T], AllocError]` | An empty set; no hash entries are reserved. |
-| `Allocator.set_with_capacity[T: KeyType](self, capacity: i64) -> Result[set[T], AllocError]` | An empty hash-backed set with room for at least `capacity` members, or a bitset with room for its whole domain. |
+| `Allocator.empty_dict[K: KeyType, V](self) -> Result[dict[K, V], AllocError]` | Empty dictionary with no reserved entries |
+| `Allocator.dict_with_capacity[K: KeyType, V](self, capacity: i64) -> Result[dict[K, V], AllocError]` | Empty dictionary with room for at least `capacity` entries |
+| `Allocator.empty_set[T: KeyType](self) -> Result[set[T], AllocError]` | Empty set with no reserved entries |
+| `Allocator.set_with_capacity[T: KeyType](self, capacity: i64) -> Result[set[T], AllocError]` | Empty hash-backed set with room for at least `capacity` members, or a bitset covering its whole domain |
 
-All four methods borrow the allocator. Even an empty owner allocates. For a
-hash-backed collection, the object, bookkeeping, rows, insertion-order links
-and buckets all use the selected allocator, including later reserve and rehash.
-Partial construction releases any storage obtained. If growth fails, existing
-entries and their lookup behavior are unchanged. Provider errors propagate as
-`AllocError`, without retrying through the system allocator.
-
-Both capacity arguments count entries, not bytes. Zero is valid; a negative or
-unrepresentable request returns `AllocError.CapacityOverflow`. For a
-[finite-domain bitset](../facilities/01-builtins/sets.md#small-enum-bitsets),
-the constructor still checks the ordinary entry-count limit before calling the
-provider. A valid request larger than the domain is allowed: the owner allocates
-once, with room for every possible member regardless of the hint. Valid reserve
-and insertion need no further backing allocation.
-
-The [ordinary collection rules](../facilities/01-builtins/collections.md) apply:
-keys and members must satisfy `KeyType`; dictionary values must be heap-storable.
-For example, a reference or generator cannot be a stored value, and hidden task
-or channel ownership is rejected. Selecting a table does not select storage for
-nested values, even a string key constructed from bytes. Neither `copy` nor
-ordinary set methods inherit an input's allocator for their result.
+Capacity counts entries (zero is valid; negative or unrepresentable returns
+`CapacityOverflow`). Hash-backed owners route object, rows, order links and
+buckets through `out` across growth and rehash; [finite-domain bitsets](../facilities/01-builtins/sets.md#small-enum-bitsets)
+allocate once with room for every member. Ordinary [collection rules](../facilities/01-builtins/collections.md)
+(`KeyType`, heap-storable values) apply; selecting a table does not select
+storage for nested values.
 
 ### Copy dictionary keys into a set
 
 `Allocator.to_set[K: KeyType](self, view: KeyView[K]) -> Result[set[K], AllocError]`
-borrows the allocator and the dictionary behind `view`. Pass a named key view
-as `out.to_set(view)` (not `&view`), or project the keys directly as
-`out.to_set(d.keys())`, including when `d` is a borrowed dictionary. Only the
-keys are copied. They must support explicit copying: affine keys are allowed,
-but keys containing custom cleanup are not. Values need not be copyable.
-
-The independent set has one member per dictionary entry. It retains `out`'s
-provider for its storage, growth and cleanup; immutable text in a key can keep
-its existing backing. If allocation fails, the call releases partial output and
-returns the provider's `AllocError` without fallback. Neither success nor failure
-changes the dictionary, and a named view remains usable.
-
-Only this trusted method can declare a `KeyView` parameter. User functions
-borrow the dictionary and call `keys()` locally; they cannot take or return
-the view. For a scoped worker, pass the eligible dictionary and allocator by
-shared borrow, not the view as a job argument or capture. The dictionary's
-value type still participates in worker eligibility checks.
+materializes a dictionary's keys into a selected set without copying values.
+Pass a named key view as `out.to_set(view)` (not `&view`) or `out.to_set(d.keys())`.
+Keys must support explicit copying (no custom destructors; `@copy` not
+required); immutable text in keys may keep its backing. Only this trusted
+method declares a `KeyView` parameter: user functions and workers borrow the
+dictionary itself (value types still participate in worker eligibility).
 
 ### Set algebra with an output allocator
 
@@ -855,116 +702,30 @@ value type still participates in worker eligibility checks.
 | `Allocator.difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In `left` but not `right` |
 | `Allocator.symmetric_difference[K: KeyType](self, left: &set[K], right: &set[K]) -> Result[set[K], AllocError]` | In exactly one set |
 
-A direct call to any of these four `std.alloc` methods accepts a shared set
-or a dictionary's keys in either position. For example:
-
-| Operands | Call |
-| --- | --- |
-| Two sets | `out.union(&a, &b)` |
-| Set and key view | `out.intersection(&a, d.keys())` |
-| Key view and set | `out.difference(d.keys(), &b)` |
-| Two key views | `out.symmetric_difference(d.keys(), other.keys())` |
-
-Both operands must have exactly the same `K`, whether inferred or written as in
-`out.difference[str](names, &replied)`. For a local `names = d.keys()`, pass
-`names`, not `&names`. The dictionary itself, `d.values()` and `d.items()` are
-not algebra operands. Two dictionaries may have different, even noncopyable, value
-types: the call probes and copies keys only. Unlike `out.to_set(view)`, which
-copies every key into a set, algebra never materializes a view as an input set.
-Only keys belonging in the result are copied.
-
-This is a direct-call rule for these trusted methods, not a public overload or
-a conversion to `&set[K]`. The declared signatures above still apply to
-function values. A key view keeps its whole dictionary borrowed through the
-call (until last use for a named view). It cannot be stored in a collection,
-passed to or returned from a user function, or captured or passed to a job.
-Pass the eligible dictionary itself by shared borrow and project its keys
-inside the worker instead; eligibility includes the value type.
-
-`K: KeyType` alone does not guarantee that a key can be duplicated. A legal
-affine record key that supports explicit copying works without `@copy`. A key
-with custom cleanup (`__del__`), even in a nested field or variant payload, is
-rejected at compile time, even if the result would be empty.
-
-The result is an independent `set[K]` that retains `out`'s provider for growth
-and cleanup; neither input's provider is selected implicitly. Result storage, any scratch storage and any new allocations needed
-to copy keys use that provider. Already shared leaves such as immutable strings
-retain their existing backing. A finite-domain bitset needs just the result
-owner allocation. If allocation fails, the operation releases partial output
-and returns the `AllocError` without fallback. Both inputs remain unchanged on
-success and failure.
-
-### Copy with an output allocator
-
-`Allocator.copy[T](self, value: &T) -> Result[T, AllocError]` borrows both
-inputs. Use `out.copy(&value)?` to duplicate an existing value without moving
-it. When the copy needs a new `Box`, list, dictionary or set, even inside a
-record or active enum payload, `out` pays for the owner and its backing. These
-owners keep that provider for growth and destruction after `out` is dropped.
-Unlike `out.box(value)`, this does not move nested owners with their original
-storage. Unlike builtin [`copy(value)`](../facilities/01-builtins/construction-copy.md#explicit-copying),
-it chooses the destination explicitly.
-
-Inline fields need no heap allocation of their own. Immutable strings can keep
-the same backing; a nested `Shared` handle gains a reference to the same value,
-not a copy of its contents. Selection does not migrate those shared leaves.
-The walk is bounded by the existing value, not a producer; there is no
-separate size parameter. If the provider refuses a request, the copy releases its partial
-output and returns the `AllocError` without retrying through the source or
-system allocator. The source stays usable on either return.
-
-`T` must satisfy the builtin explicit-copy rules but need not implement
-`CopyType`: a class with an owned list field can be copied without `@copy`,
-but recursive types, generators, captured closures and records with custom
-destruction cannot be duplicated. For a bare `Shared`, use `handle.share()`.
-
-Selected copy additionally requires that `T` cannot carry a loan. For example,
-a class with a `data: &[i64]` field is rejected: copying the field would copy
-the view, not its backing. Wrapping a borrowed value does not remove its loan.
-To copy the elements of a view into selected storage, use
-[`out.copy_view(view)`](#copy-a-slice-view-into-a-list).
-The ordinary worker borrow and transfer rules and the module's
-[actor exclusion](#current-boundaries) still apply.
+Direct calls accept a `&set[K]` or a dictionary `KeyView[K]` (`d.keys()`, or a
+named `names = d.keys()` without `&`) in either position without materializing
+the view as an input set; both operands must share the same `K`, while
+dictionary value types may differ or be noncopyable. As a direct-call rule,
+function values keep the `&set[K]` signatures, and key views cannot be stored,
+returned, or sent to workers (borrow the dictionary inside the worker instead).
+Only keys belonging in the result are copied (affine keys allowed; custom
+destructors rejected at compile time).
 
 ### Selected boxes and collection
 
 | Signature | Ownership, allocation and errors |
 | --- | --- |
-| `Allocator.box[T](self, value: T) -> Result[Box[T], BoxError[T]]` | Borrows the allocator and moves `value` into one ordinary `Box[T]` allocation whose storage uses the selected allocator. Failure returns the unchanged value. |
-| `Allocator.list[T](self, source: Generator[T]) -> Result[list[T], AllocError]` | Borrows the allocator and consumes `source`, building a new list with the selected allocator. Growth allocates as `append` does; no capacity is reserved from the source. |
+| `Allocator.box[T](self, value: T) -> Result[Box[T], BoxError[T]]` | Moves `value` into a concrete `Box[T]` backed by `out`; `BoxError.Allocation(value, error)` returns `value` unchanged on refusal |
+| `Allocator.list[T](self, source: Generator[T]) -> Result[list[T], AllocError]` | Consumes `source` via ordinary `for`/`append` into a selected list (no capacity pre-reservation; elements are not flattened) |
 
-`BoxError[T]` has one variant, `Allocation(T, AllocError)`. On failure it returns
-the original value unchanged; nothing is moved into the box, and no fallback
-allocator is tried.
-
-A successful `Allocator.box` transfers the value into an ordinary concrete
-`Box[T]`. Moves, borrows, `*box` extraction and destruction follow the
-[boxes](../facilities/01-builtins/boxes.md) rules; the result is not a protocol
-object or callable adaptation. The box keeps its allocator, so taking its content
-with `*box` or dropping the box releases storage through that allocator after the
-caller's handle is gone. Allocations already inside `T` keep their original
-allocators. Borrowed values (`&x`) and values with hidden task or channel
-ownership are rejected, as ordinary element rules require.
-
-`Allocator.list` is ordinary `for` iteration: it creates an empty selected list,
-as `empty_list` does, and appends each yielded element in order. Pass a generator
-expression or generator call as the sole argument so `T` is inferred:
-`owner.list(a for a in b)?`. Elements are ordinary elements, not flattened: a
-generator of `Result[i64, AllocError]` produces `list[Result[i64, AllocError]]`.
-
-The call consumes `source` on every return. On success the list owns every
-yielded element. On failure, including one before the first resume, the
-generator's captures, the current item not yet inserted and the partial list are
-dropped exactly once, and the call returns `Err(AllocError)` with no resumable
-generator. Loans held by the captures end when the call returns, so a borrowed
-source can be used again afterwards.
-
-The collector has no item limit of its own. The system root is unbounded, so a
-source that never ends runs until allocation fails. An explicit provider may
-refuse growth with `OutOfMemory`, which bounds the collection. Source termination
-and allocations made while the generator produces elements remain the caller's
-concern. When the element count is known, `list_with_capacity` reserves it
-before appending.
+- **`Allocator.box`:** Returns an ordinary concrete [`Box[T]`](../facilities/01-builtins/boxes.md)
+  (not a protocol or callable object). Allocations already inside `T` keep
+  their original allocators; borrowed values and hidden task/channel ownership
+  are rejected.
+- **`Allocator.list`:** Consumes `source` on every return (dropping captures,
+  the uninserted item and partial list once on refusal so borrowed captures end
+  their loans). Imposes no item cap of its own: bound the source or pass a
+  budgeted allocator, or use `list_with_capacity` when the count is known.
 
 ### Custom providers
 
@@ -1112,22 +873,9 @@ shared parent if needed. Registering either inside an actor or arena context
 traps, which compiled Plenty programs cannot reach: retained allocators and
 actors are already rejected in the same program.
 
-**Costs.** A pool reserves storage at startup and imposes a fixed memory
-ceiling. Both providers add work to each request. In an optimized x86-64
-Linux build, constructing a capacity-64 `FixedList[i64]`, appending and
-reading one value, then dropping the list took about 1,516 instructions
-with the system root, 6,546 with a budget and 8,598 with a pool.
-These are whole-program user instruction counts divided by 100,000
-iterations (`experiments/kernels/block-moves/blocks.plenty`).
-
-The compiler moves the block and its raw storage through `Option` and
-`Result` without walking their fields (issue #1083). Each list still makes
-three provider requests. The pool keeps the link storage for each free
-slot and overwrites it on reuse (issue #1087). Only the block itself moves
-on and off the free list. The budget requests blocks
-from its parent and releases them when they are returned. After running
-the block destructor, the runtime skips the integer array because its
-elements own nothing (issue #1088).
+**Costs.** Both providers add per-request callback overhead compared to the
+system root, because every collection construction makes multiple provider
+requests (three for a list, about five for a dictionary).
 
 ### Safe byte blocks
 
@@ -1146,24 +894,10 @@ Invalid positions trap with the operation and argument, such as
 its new start address; splitting an aligned block at an odd offset yields
 suffix alignment one.
 
-The list constructors return `AllocError` when storage cannot be obtained.
-Partial construction releases successful allocations through their selected
-allocator. A failed growth leaves the existing list intact; a failed collection
-drops its partial list as described in [selected boxes and collection](#selected-boxes-and-collection).
-Element types must be heap-storable and must not hide task/channel ownership
-behind erasure.
-
-`Allocator` is affine: move it or explicitly call `share()`, rather than copying
-it. Its representation is private. Lists retain the allocator through element
-cleanup and storage release. The native system root uses explicit system
-allocation rather than ambient actor/arena routing; it has no backing state to
-free on final handle drop.
-
-`ByteBlock` cannot be directly constructed, copied or cloned; its representation
-is private. Shared read borrows remain supported. Moving or dropping one range
-does not invalidate other ranges from the same backing. Only the final range
-releases the backing through its retained provenance. `Layout` can be copied,
-stored or discarded without allocation.
+`Allocator` and `ByteBlock` are affine with private representations (use
+`Allocator.share()` to clone a handle; `Layout` is copyable). Moving or
+dropping one split `ByteBlock` does not invalidate sibling ranges; only the
+final range releases the backing through its retained provider.
 
 ## Workers
 

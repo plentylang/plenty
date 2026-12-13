@@ -1,9 +1,8 @@
 # `std.http.files`
 
 `import std.http.files` answers [`std.http.server`](http-server.md) requests
-with files below one directory. The module is checked Plenty in
-`stdlib/std/http/files.plenty`; it uses [`std.fs`](fs.md) `Root` handles and
-`file_metadata`, and adds no runtime primitives of its own.
+with files below one directory using [`std.fs`](fs.md) `Root` handles and
+`file_metadata`.
 
 | Item | Meaning |
 |---|---|

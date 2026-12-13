@@ -118,10 +118,7 @@ unsupported types. They allocate nothing. Integer helpers return ordinary
 public `Result` values even when called inside `unchecked:`; caller modes
 do not change a callee's contract.
 
-Combinatorics and `divmod` handle local arithmetic results and preserve their
-established `MathError` contract. The infallible unsigned `gcd` remainder and
-`isqrt` loop use explicit `unchecked:` regions with bounds documented in
-source. These are proven-bounded operations, not wrapping arithmetic.
+Combinatorics and `divmod` report overflow through `MathError`.
 
 The list extrema borrow their inputs and preserve them. For `f32` and `f64`,
 `min`, `max`, `min_all`, and `max_all` follow IEEE 754-2019 `minimum` and
@@ -185,9 +182,7 @@ The existing numeric-method boundary exposes these to `f32`, `f64`, and generic
 conversions, tolerance comparisons, guards, and error construction remain Plenty
 source. Generic arithmetic and integer combinatorics need no runtime additions.
 
-This first module is inspired by CPython's `Doc/library/math.rst` and
-`Modules/mathmodule.c`, particularly its domain/overflow policy and `isclose`.
-It is not the complete Python math API. Missing operations include `hypot`,
+The module is not the complete Python math API. Missing operations include `hypot`,
 `dist`, `fsum`, `sumprod`, `frexp`, `ldexp`, `nextafter`, `ulp`, `remainder`,
 `fma`, special functions, and newer pi-scaled trigonometry. Accurate summation
 and bit-level float decomposition need separate contracts and tests; simple

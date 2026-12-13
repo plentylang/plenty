@@ -2,8 +2,7 @@
 
 `import std.mime` parses, builds, formats and compares media types such as
 `text/html; charset=utf-8`, and maps file extensions to a `Content-Type`.
-The module is checked Plenty in `stdlib/std/mime.plenty` and links no native
-code. [`std.http.files`](http-files.md) uses its extension table.
+[`std.http.files`](http-files.md) uses its extension table.
 
 ```plenty
 import std.mime
@@ -28,10 +27,9 @@ multipart/form-data; boundary="x7 y"
 image/svg+xml Option[str].Some("font/woff2")
 ```
 
-Read-only text inputs accept `&strview`, including selected substring ranges.
 `set_param` takes its stored value as ordinary `&str`, sharing its handle
-except when normalizing a charset. Parsed media types own their text; `type_name()` and
-`subtype()` continue to return ordinary `&str` references to owned fields.
+except when normalizing a charset. `type_name()` and `subtype()` return `&str`
+references to owned fields.
 
 ## Media types
 

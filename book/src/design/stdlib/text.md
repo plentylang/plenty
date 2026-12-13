@@ -5,10 +5,7 @@ scans. [Word wrapping and indentation](text-wrapping.md) add Python-style
 paragraph tools. Import `std.text`; every allocating operation returns
 `Result[..., TextError]`.
 
-Text inputs use [`&strview`](../language/04-expressions/slices.md#substring-views),
-so strings, ordinary string references and borrowed substring ranges work with
-the same operations. `join` keeps its owning-string collection argument; only
-the separator is a text view. No intermediate owning input string is required.
+`join` takes a collection of owned strings; only its separator is a `&strview`.
 
 | Operation | Behavior |
 |---|---|
@@ -128,10 +125,7 @@ the limit is not an exact resident-memory quota. `to_text` copies O(output bytes
 Joining and hard wrapping take O(input + output bytes) amortized time, plus output
 storage. Hard wrapping writes scalars directly into geometrically grown storage.
 
-Algorithms are checked Plenty using `std.bytes`; no new OS backend is required.
-Sources and storage primitives are bundled for offline compilation with a
-relocated matching toolchain on x86_64 Linux GNU. See the
-[runnable lesson](../../tutorial/08-resources/25-text-unicode.md).
+See the [runnable lesson](../../tutorial/08-resources/25-text-unicode.md).
 
 See [word wrapping and indentation](text-wrapping.md) for `wrap`, `fill`,
 `shorten`, `dedent`, `indent`, `indent_with`, and reusable `TextWrapper`.

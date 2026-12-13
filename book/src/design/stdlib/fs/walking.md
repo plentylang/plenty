@@ -68,11 +68,9 @@ only the frames about to be appended, not frames already held. An
 unrepresentable additional frame count returns
 `WalkError.Allocation(AllocError.CapacityOverflow)` before appending.
 
-Python `os.walk` supplies top-down/bottom-up and pruning precedent. Grouping
-directory symlinks with files follows `pathlib.Path.walk` with link following
-disabled. The explicit next/error continuation is Plenty's adaptation of an
-error callback; failures are visible by default. The implementation is embedded
-Plenty source in `stdlib/std/fs.plenty`, not a separate native traversal engine.
+Directory symlinks are grouped with files, as in `pathlib.Path.walk` with link
+following disabled. The explicit next/error continuation replaces an error
+callback, so failures are visible by default.
 
 ## Acknowledgements
 

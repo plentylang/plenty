@@ -8,9 +8,8 @@ Prefer [`std.process.Command.arg`](process.md#building-a-command) when you
 already have individual arguments: pass them directly, without quoting.
 Use `split` for an argument string supplied by a configuration file or user.
 
-Both text inputs accept `&strview`, so a selected `&text[start:stop]` range
-needs no caller-side copy. Returned words and quoted text are owned strings;
-reported scalar positions are relative to the selected range.
+Returned words and quoted text are owned strings; reported scalar positions
+are relative to the selected `&strview` range.
 
 ## Interface
 
@@ -84,9 +83,7 @@ returned words. Quoting takes linear time and may allocate intermediate text
 when escaping apostrophes. These are whole-string APIs; callers handling
 untrusted, arbitrarily large input should bound that input before parsing.
 
-The API draws on [Python's `shlex`](https://docs.python.org/3/library/shlex.html)
-and the [Rust `shlex` crate](https://docs.rs/shlex/2.0.1/shlex/), with the
-specific splitting rules above rather than a compatibility mode switch.
+The splitting rules above are fixed; there is no compatibility mode switch.
 
 ## Acknowledgements
 

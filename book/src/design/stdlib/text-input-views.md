@@ -59,18 +59,16 @@ relax path, SQL, TLS or mode validation.
 
 ## Scope
 
-The inventory covers 196 public declarations: 120 Plenty-level declarations,
-49 runtime-backed declarations in 13 modules, and two byte-bridge declarations
-(`from_text` and `matches_text`) accept text views. The other 25 declarations
-preserve ordinary string references: two MIME getters, three serial protocol
-helpers, nine JSON protocol callbacks, four TOML protocol callbacks, and seven
-whole-handle retention APIs.
+Read-only text parameters across the standard library accept `&strview`. APIs
+keep ordinary `&str` where a getter returns a reference to an owned string
+field (MIME getters), where a protocol or callback signature fixes `&str`
+(serialization, JSON/TOML protocol callbacks, `indent_with`), or where the API
+shares an existing immutable string handle rather than allocating a copy:
 
-The seven retention declarations are `std.http.client.request`, `Client.get`,
-`std.http.cookie.set_cookie`, `removal`, `std.regex.compile`,
-`std.http.server.Exchange.send`, and `std.actor.http.server.Response.send`.
-They share existing immutable string handles rather than allocating replacement
-text. Four view-capable declarations mix parameter roles:
+- **Whole-handle retention APIs:** `std.http.client.request`, `Client.get`,
+  `std.http.cookie.set_cookie`, `removal`, `std.regex.compile`,
+  `std.http.server.Exchange.send`, and `std.actor.http.server.Response.send`.
+- **Mixed-role APIs:**
 
 | API | Ordinary `&str` retained argument | `&strview` inspected argument |
 | --- | --- | --- |
@@ -78,12 +76,6 @@ text. Four view-capable declarations mix parameter roles:
 | `std.http.server.Router.add` | Method | Pattern to parse |
 | `std.template.Engine.add` | Template name | Source to parse |
 | `std.mime.MediaType.set_param` | Stored value | Name to normalize |
-
-These mixed declarations are already included in the 120 view-capable count.
-The retention boundary restores 13 ordinary parameter roles across 11
-declarations; those are parameter and declaration counts, not additional
-disjoint inventory groups. `indent_with` also keeps its ordinary-reference
-callback contract.
 
 A raw two-word view contains a byte address and byte count, not an owning
 string handle. Implicitly copying it inside every retaining API would discard

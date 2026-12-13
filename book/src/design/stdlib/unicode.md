@@ -79,9 +79,7 @@ ship inside both runtime archives. Supported target: x86_64 Linux GNU. See
 [the lesson](../../tutorial/08-resources/25-text-unicode.md) and
 [`std.text`](text.md) for bounded output construction and error variants.
 
-Text and single-scalar inputs accept `&strview`, including selected substring
-ranges. Normalization returns owned text and keeps the same scalar limits;
-no scalar count is cached in the borrowed view.
+Normalization returns owned text.
 
 ## Acknowledgements
 

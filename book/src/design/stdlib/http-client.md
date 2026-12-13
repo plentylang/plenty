@@ -8,8 +8,7 @@ replayed only when that is safe. Request bodies are in memory or streamed
 from a `std.io` `Reader`. Head parsing, writes and body framing use
 [`std.http.typed`](http-typed.md), with shared [`std.http`](http.md) validation, and
 sockets from [`std.net`](net.md); [`std.http.https`](#https) adds `https`
-URLs through [`std.tls`](tls.md). Both modules are checked Plenty in
-`stdlib/std/http/` and add no runtime primitives. The tutorial lessons
+URLs through [`std.tls`](tls.md). The tutorial lessons
 [Send HTTP requests](../../tutorial/11-concurrency/http-client.md),
 [Share one HTTP client between workers](../../tutorial/11-concurrency/shared-http-client.md)
 and [Send HTTPS requests](../../tutorial/11-concurrency/https-client.md) show
