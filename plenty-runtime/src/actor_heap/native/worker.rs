@@ -98,6 +98,9 @@ pub(super) fn poll(deadline: Option<u64>, selector: RawFd) -> i64 {
 pub(super) fn retire(heap: i64) -> i64 {
     let result = discard(heap);
     if result == PINNED {
+        // Final reaping can run after the worker's selector has closed.
+        #[cfg(target_env = "gnu")]
+        activation::retire_wait(heap);
         let index = heap as usize;
         DEFERRED.with(|set| {
             let mut bits = set.get();
