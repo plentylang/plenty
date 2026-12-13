@@ -80,6 +80,28 @@ pub def qualification_worker_clocks[N]() -> ():
         case _:
             valid = False
     valid = valid and not ops.cancel_timer(who, new)
+
+    # A copy in flight holds the last credit. After release, two reports
+    # produce one local ticket, which pause must return with mail intact.
+    home = owner.place.worker
+    mut worker = pinned_worker[N, i64, AllocError](home, control.worker_operations(), 1).unwrap()
+    key = watch_key(1, slot_of(who.key()), generation_of(who.key()))
+    with control.directory.lock() as slots:
+        initial = slots.take(home).unwrap()
+        slots.finish(initial, False, False)
+        slots.barrier.set_running(True)
+        copy_key = slots.begin(who)
+        slots.event(home, Event(key, Readiness(True, False, False, False)), &mut worker.local, True)
+        valid = valid and copy_key >= 0 and worker.local.count == 0 and slots.stats.full == 1
+        drop(__actor_heap(op_delivery_end, 0))
+        slots.event(home, Event(key, Readiness(True, False, False, False)), &mut worker.local, True)
+        slots.event(home, Event(key, Readiness(True, False, False, False)), &mut worker.local, True)
+        valid = valid and worker.local.count == 1 and slots.stats.full == 1
+        slots.barrier.set_running(False)
+        slots.return_claims(home, &mut worker.local)
+        returned = slots.take(home).unwrap()
+        valid = valid and returned.actor == who and slots.take(home).is_none()
+    valid = valid and owner.pop().is_some() and owner.pop().is_none()
     owner.close()
     drop(__actor_heap(op_worker_retire, replacement))
     print(valid, heaps_live()).unwrap()

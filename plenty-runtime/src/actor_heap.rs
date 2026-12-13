@@ -77,6 +77,7 @@ const PREPARE_WORKERS: i64 = 27;
 const WORKER_ENTER: i64 = 28;
 const WORKER_LEAVE: i64 = 29;
 const DELIVERY_USED: i64 = 30;
+const DELIVERY_RESERVED: i64 = 31;
 const PINNED: i64 = -5;
 
 /// Why a handler trapped. `plenty_actor_run` returns the number, and
@@ -1397,7 +1398,7 @@ mod native {
             // slot metadata while initialization is in progress.
             match op {
                 USED_TOTAL | COMMITTED_TOTAL | LIVE_COUNT | STACK_RESERVED => return 0,
-                USED | DELIVERY_USED | DISCARD => return -1,
+                USED | DELIVERY_USED | DELIVERY_RESERVED | DISCARD => return -1,
                 SWITCH if argument < 0 => return -1,
                 _ => {}
             }
@@ -1412,6 +1413,7 @@ mod native {
         match op {
             DELIVERY_KEY => delivery::publish(argument),
             DELIVERY_USED => delivery::used(argument),
+            DELIVERY_RESERVED => delivery::reserved(argument),
             DELIVERY_BEGIN => delivery::begin(argument),
             DELIVERY_PIN_EXIT => delivery::pin(argument, false),
             DELIVERY_ROUTE => delivery::route(),

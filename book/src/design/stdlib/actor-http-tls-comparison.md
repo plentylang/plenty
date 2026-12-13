@@ -5,6 +5,65 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Local readiness delivery
+
+A worker used to start a cross-heap copy for a socket readiness message,
+even though it contains only a watch key and flags. The worker now checks
+reserved capacity and publishes those values under the directory lock.
+When the [local queue](actor-http-home-residency.md#home-local-checkpoint-queues)
+has room and no older directory ticket or exit fence intervenes, it claims
+the idle actor directly. Dispatch checks rebuilds and mail with one lock
+acquisition and uses ownership of the node to distinguish a completed
+callback from a suspended one.
+
+The HTTP pool now collects up to 64 events and can service up to 64 turns
+before polling again. This amortizes selector work across busy connections.
+It can also delay discovery of a newly ready socket during a long batch.
+Timers and newly published work still get checked between turns. General
+parallel stages keep their eight-turn limit.
+
+The [release trials](../../assets/actor-https-readiness.json) compare against
+`e08164883`, including [fresh callback entry](#fresh-callback-entry), on
+x86-64 GNU/Linux. Each of eight rounds timed 51,200 checked requests over
+64 warm TLS connections with rotating CPU sets and run order. Rates are
+median requests/s. Change is the median paired change. Share divides the
+two median rates.
+
+| Workers | Route | Before | After | Change | Axum | Share |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Small GET | 88,590 | 91,878 | +4.7% | 120,928 | 76.0% |
+| 1 | 16 KiB GET | 61,758 | 64,171 | +4.2% | 83,218 | 77.1% |
+| 1 | Echo | 79,342 | 83,625 | +4.9% | 107,518 | 77.8% |
+| 4 | Small GET | 312,448 | 323,629 | +2.6% | 423,183 | 76.5% |
+| 4 | 16 KiB GET | 217,049 | 224,135 | +4.2% | 294,240 | 76.2% |
+| 4 | Echo | 282,591 | 298,715 | +4.6% | 379,535 | 78.7% |
+
+One worker improved in 22 of 24 pairs. Excluding the unusually slow
+seventh small-GET baseline would still give +4.7%. Four workers improved
+in 18 of 24 pairs with changes from −15.3% to +36.9%. No median reached
+80% of Axum. These trials measure throughput only, leaving tail latency
+under mixed loads unmeasured.
+
+Four separate one-worker probe rounds measured mean microseconds from
+send return to the next receive entry. The small GET had a poll in
+25,623 of 204,796 intervals before and 3,520 after. Larger batches change
+which intervals include a poll, so the two no-poll samples cover different
+subsets of requests.
+
+| Route | All before | All after | Axum all | No poll before | No poll after | Axum no poll |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small GET | 2.80 | 2.51 | 0.54 | 2.28 | 2.17 | 0.39 |
+| 16 KiB GET | 2.94 | 2.64 | 0.56 | 2.38 | 2.24 | 0.41 |
+| Echo | 2.86 | 2.47 | 0.57 | 2.32 | 2.13 | 0.43 |
+
+A separate trace of 5,120 warmed small GETs counted 644 calls to
+`epoll_wait` before, 93 after and 87 for Axum. Both Plenty versions made
+10,240 signal-mask calls. Across four separate runs of 57,600 small GETs,
+median user-space instructions per request fell from 37,868 to 35,886
+and cycles from 21,223 to 19,630. Axum used 16,284 instructions and
+10,264 cycles. These counts cover the entire server request path. They
+cannot attribute all remaining work to scheduling.
+
 ## Fresh callback entry
 
 On x86-64 GNU/Linux a fresh actor callback used to capture the worker
@@ -332,7 +391,9 @@ include per-run CPU usage and the paired executable comparisons.
 A pinned HTTP worker could collect 64 level-triggered events and service at
 most eight tickets before polling again. On a busy worker this repeatedly
 polled the same per-actor watch groups before their actors could read.
-The HTTP pool now collects up to eight events at once. The general stage
+This experiment reduced the HTTP batch to eight events. The
+[64-turn HTTP window](#local-readiness-delivery) later raised both bounds
+together. The general stage
 retains its configured selector capacity and the eight-turn polling bound.
 
 With one worker, 64 persistent connections and 5,185 verified small requests,

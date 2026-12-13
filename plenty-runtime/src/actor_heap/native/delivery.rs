@@ -180,6 +180,22 @@ pub(super) fn used(key: i64) -> i64 {
     }
 }
 
+/// The home holds the stage directory lock from this snapshot through
+/// scalar publication. Only another holder of that lock can start a copy
+/// or append mail. No payload or heap pointer escapes the critical section.
+pub(super) fn reserved(key: i64) -> i64 {
+    if key < MAX_HEAPS as i64 {
+        return -1;
+    }
+    let slot = &SLOTS[(key % MAX_HEAPS as i64) as usize];
+    let life = slot.delivery.lock().unwrap();
+    if life.open && life.generation == key / MAX_HEAPS as i64 {
+        life.reserved as i64
+    } else {
+        -1
+    }
+}
+
 pub(super) fn begin(key: i64) -> i64 {
     pin(key, true)
 }
@@ -391,11 +407,15 @@ mod tests {
                 assert!(live(heap).is_none());
             });
             let key = offered.recv().unwrap();
+            assert_eq!(reserved(key), 0);
+            assert_eq!(reserved(key + MAX_HEAPS as i64), -1);
             assert_eq!(begin(key), 0);
+            assert_eq!(reserved(key), 1);
             assign.send(registered.recv().unwrap()).unwrap();
             constructor.join().unwrap(); // its eventfd is now closed
             deliver.send(key).unwrap();
             retiring.recv().unwrap();
+            assert_eq!(reserved(key), -1);
             end();
             home.join().unwrap();
         });
