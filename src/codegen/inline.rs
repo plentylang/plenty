@@ -4,6 +4,18 @@ use super::*;
 use cranelift_codegen::ir::{MemFlagsData, Value as NativeValue};
 
 impl Lowerer<'_, '_> {
+    /// Argument addresses belong to the caller. A leading match immediately
+    /// makes its own copy, before any nested call or mutation is possible.
+    pub(super) fn snapshot_inputs(&mut self, body: &[Op], inputs: usize) {
+        let forwarded = self.moves.forward_match(body, &self.locals[..inputs]);
+        for (i, (_, ty)) in self.locals.iter().enumerate().take(inputs) {
+            if ty.has_inline_storage() && Some(i) != forwarded {
+                let value = self.read_local(i as u8);
+                self.write_local(i as u8, value);
+            }
+        }
+    }
+
     /// Copy `bytes` from `source` to `destination`, which
     /// may overlap. Cranelift inlines copies of up to 32 bytes and calls
     /// `memmove` above that; a nested record is usually larger, and the call
@@ -687,6 +699,8 @@ pub(super) struct Moves {
     /// Such `Op::MoveLocal`s, identified by address: the body outlives its
     /// lowering.
     candidates: crate::hash::HashSet<*const Op>,
+    /// Local reads consumed immediately by the leading match.
+    immediate: crate::hash::HashSet<*const Op>,
     /// The values of such moves, until their consumer is lowered. A call
     /// that might keep an argument's address copies them there instead, and
     /// [`Lowerer::settle_moves`] does for any other operation.
@@ -729,6 +743,7 @@ impl Moves {
         }
         Self {
             candidates,
+            immediate: Default::default(),
             pending: Vec::new(),
         }
     }
@@ -749,6 +764,76 @@ impl Moves {
                 | Op::PushStr(_)
                 | Op::PushBool(_)
         )
+    }
+
+    /// Forward only a parameter matched on entry. This removes the caller
+    /// snapshot and the move snapshot together, without scanning other
+    /// statements or changing the code for unrelated transfers (issue #1093).
+    fn forward_match(&mut self, body: &[Op], inputs: &[(Variable, Ty)]) -> Option<usize> {
+        use crate::sum::EnumOp;
+        let first = body.iter().position(|op| !matches!(op, Op::Site(_)))?;
+        let [
+            transfer @ Op::MoveLocal(src),
+            Op::StoreLocal(dst),
+            load @ Op::LoadLocal(read),
+            Op::Enum(EnumOp::Tag(_)),
+            rest @ ..,
+        ] = &body[first..]
+        else {
+            return None;
+        };
+        let src = *src as usize;
+        let (_, ty) = inputs.get(src)?;
+        if (*dst as usize) < inputs.len()
+            || dst != read
+            || !matches!(rest.first(), Some(Op::Match(_)))
+        {
+            return None;
+        }
+        // Some packs the inner tag above its own bit. For flat variants
+        // clearing the header leaves all payload bytes intact, and no
+        // projected field can keep an address into the source slot.
+        let Ty::Enum(outer) = ty else { return None };
+        if !outer.is_option() || !ty.has_inline_storage() || ty.managed() {
+            return None;
+        }
+        let definition = outer.get();
+        let [Ty::Enum(inner)] = definition.variants[1].fields.as_slice() else {
+            return None;
+        };
+        if inner
+            .get()
+            .variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .any(Ty::has_inline_storage)
+        {
+            return None;
+        }
+        self.immediate.insert(transfer);
+        self.immediate.insert(load);
+        // Nested patterns can use one match to select an arm and a second
+        // to extract its bindings. Only recognize an adjacent projection.
+        for op in rest {
+            let Op::Match(arms) = op else { break };
+            for arm in arms.iter() {
+                if let [
+                    take @ Op::MoveLocal(slot),
+                    Op::Enum(EnumOp::Take(_, 1, 0)),
+                    Op::Split(..) | Op::Enum(EnumOp::Field(..)),
+                    ..,
+                ] = arm.body.as_ref()
+                    && slot == dst
+                {
+                    self.immediate.insert(take);
+                }
+            }
+        }
+        Some(src)
+    }
+
+    pub(super) fn immediate(&self, op: &Op) -> bool {
+        self.immediate.contains(&(op as *const Op))
     }
 
     /// Whether the move `op` of a value of type `ty` skips its copy.

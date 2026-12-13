@@ -2536,14 +2536,7 @@ fn build_user_function_at(
             joins: Default::default(),
         };
         lower.note_stable_inputs(decl.sig.inputs.len());
-        // Argument addresses belong to the caller. Snapshot inline values into
-        // this function's locals before any mutation or nested call can occur.
-        for (i, (_, ty)) in decl.sig.inputs.iter().enumerate() {
-            if ty.has_inline_storage() {
-                let value = lower.read_local(i as u8);
-                lower.write_local(i as u8, value);
-            }
-        }
+        lower.snapshot_inputs(body, decl.sig.inputs.len());
         // A view access keeps its scalar body, which reports an invalid index.
         let simd = portable_simd::operation(name, decl, lower.module.optimizes())
             .filter(|simd| !simd.indexed());
@@ -3283,7 +3276,9 @@ impl Lowerer<'_, '_> {
             Op::MoveLocal(i) => {
                 let value = self.read_local(*i);
                 let ty = self.locals[*i as usize].1.clone();
-                let value = if self.moves.in_place(op, &ty) {
+                let value = if self.moves.immediate(op) {
+                    value
+                } else if self.moves.in_place(op, &ty) {
                     self.moves.pending.push(value);
                     value
                 } else {
@@ -3408,7 +3403,7 @@ impl Lowerer<'_, '_> {
             Op::RangeLength(element) => self.lower_range_length(element)?,
             Op::RangeParts(element) => self.lower_range_parts(element)?,
             Op::LoadLocal(i) => {
-                self.lower_load_local(*i)?;
+                self.lower_load_local(*i, op)?;
                 self.tags.loaded = self.stack.last().map(|&(value, _)| (value, *i));
                 if let Some(FreshLoad {
                     value,
@@ -4581,7 +4576,7 @@ impl Lowerer<'_, '_> {
     /// resulting SSA value onto the compile-time stack. The compiler
     /// only emits `LoadLocal` inside a function body, so `self.locals`
     /// is always populated when we get here.
-    fn lower_load_local(&mut self, i: u8) -> Result<()> {
+    fn lower_load_local(&mut self, i: u8, op: &Op) -> Result<()> {
         let (_, ty) = self
             .locals
             .get(i as usize)
@@ -4590,7 +4585,7 @@ impl Lowerer<'_, '_> {
                 format!("AOT: LoadLocal({i}) has no matching input").into()
             })?;
         let v = self.read_local(i);
-        let v = if ty.can_copy() {
+        let v = if ty.can_copy() && !self.moves.immediate(op) {
             self.snapshot_inline(v, &ty)
         } else {
             v

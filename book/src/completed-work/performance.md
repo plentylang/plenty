@@ -2108,3 +2108,17 @@ worker count put [throughput](../design/stdlib/actor-http-tls-comparison.md#inst
 at 79–85% of Axum across six comparisons. Scalar, empty and nested payload
 cases and HTTP byte classification on both sides of the short-scan cutoff
 have regression tests. Mixed-load tail latency remains unmeasured.
+
+## Immediate enum moves (issue #1093)
+
+A match could stage an inline payload several times before reading
+its [tag and fields](../design/language/03-types/enums.md).
+The native compiler now forwards a flat, unmanaged optional enum
+parameter into a match at function entry. Each arm can read the
+fields directly from the match temporary. The alternating optional
+message loop on x86-64 GNU/Linux fell
+from 114.5 to 69 instructions per pass. The match function shrank from
+730 to 322 bytes. Broader forwarding slowed actor HTTPS. The entry
+restriction restored the baseline server binary byte for byte. Tests cover
+scratch slots, intervening calls, reassignment and nested payloads.
+Construction and repeated tag tests still cost work.

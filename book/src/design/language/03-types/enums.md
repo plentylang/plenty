@@ -58,6 +58,12 @@ recursive data types.
 Standard [Option and Result](../08-errors/index.md) add prelude constructors and
 contextual inference. Generic enums follow [generic data](../07-generics/data.md).
 
+When a function immediately matches an `Option[E]` parameter, the native
+compiler can copy the payload straight into the match temporary and read
+the tag and fields there. This applies when `E` is an enum with inline
+storage, no managed fields and no fields that need inline storage of
+their own. The optimization leaves the ownership rules unchanged.
+
 ## Copy enums
 
 `@copy` on the line before `enum` declares a copy enum. Every payload of every
