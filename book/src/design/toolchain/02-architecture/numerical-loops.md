@@ -61,24 +61,9 @@ start of the fallback instead.
 
 ## Eligibility and limits
 
-Only `f32`/`f64` cells are promoted: an element of a float list, a float field
-of a `@copy` record in a list, or one row of a float column of a `clist`
-(issue #930). The other fields of the record or row class do not matter to
-this: the float columns of a row that also has integer or `bool` columns are
-cells once the function has a hinted list, although such a row type supplies
-no hint itself. A column or field of another type is never a cell, and a loop
-that reads or writes one is left as written. Clist rows are values stored
-in the columns, so no instance is shared between two rows or with another
-variable, and the cells of one clist are distinct memory.
-There may be one borrowed list root and distinct owned list roots; local
-reference aliases and multiple borrowed roots are rejected. Two owned
-lists are different allocations, and a borrowed parameter cannot refer to a
-list the function owns, so no two promoted roots share a cell. Inside the loop,
-recognized work consists of scalar floating arithmetic and square root,
-constant-proven integer calculations, wrapping range bookkeeping, and accesses
-to constant nonnegative indices. The outer range count must be dynamic at this
-pass; it stays a loop. Inner loop conditions and iteration counts must
-be computable under the guarded facts.
+- **Promoted cells:** Only `f32`/`f64` cells are promoted—elements of a float list, float fields of a `@copy` record in a list, or rows of a `clist` float column (issue #930). Non-float fields on the same record/row do not block promotion once a hinted list exists (though mixed row types supply no hint themselves), and loops accessing non-float cells stay as written. Because `clist` rows are value-stored in columns, cells of one `clist` never alias.
+- **Roots and aliasing:** At most one borrowed list root plus any number of distinct owned list roots are allowed (local reference aliases and multiple borrowed roots are rejected). Owned lists are distinct allocations and cannot alias a borrowed parameter, guaranteeing disjoint cells.
+- **Loop body and bounds:** Supported work is scalar float arithmetic, `sqrt`, constant-proven integer math, wrapping range bookkeeping, and constant nonnegative indices. The outer range count must be dynamic (remaining a loop); inner loop conditions and trip counts must be computable under the guarded facts.
 
 Floating `std.simd` [view accesses](../../stdlib/simd.md#indexed-access-through-views)
 on a view of all rows of a promoted list take part (issue #929). `get_*`

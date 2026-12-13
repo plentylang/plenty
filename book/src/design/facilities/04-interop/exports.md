@@ -145,25 +145,8 @@ Stack probing stays enabled. On unqualified AArch64 callback builds, specialized
 below-SP loop-probe-PC overflow diagnostics are not registered; stack-page
 protection remains, but that specialized diagnostic is not promised.
 
-This initial mode is qualified on Linux GNU x86-64, requires the baseline CPU
-level and excludes test hooks,
-fuzzing, distribution output and CLI package-graph builds. Invalid modes/names
-or output/header collisions (including ASCII case variants) are errors. On macOS
-and Windows, `--compile --executable-exports` rejects selection of an engine
-that would need a dylib or DLL beside the executable: the staged pair does not
-include sidecars. Object emission does not install engines; external build
-systems must manage native linking and deployment themselves. Object/header
-and executable/header sets
-use the [library publication guarantees](../../toolchain/01-building/artifacts.md#publication-guarantees).
-Whole-program caching is bypassed in this explicit mode so header and adapters
-come from one checked frontend result; compiled-function caching remains active.
-An owned handle and an exclusive borrow can have **identical C prototypes**.
-Native callers that depend on one ownership convention should pin the full
-`NAME_plenty_contract_v1_HASH` from a reviewed, compatible interface. Enforce
-this independently of the newly generated header: require the pinned symbol at
-[final link](../../toolchain/01-building/linking.md#external-build-systems),
-or declare and call it on a live path before creating an owner or invoking any
-callbacks. Merely including today’s header, or extracting today’s hash during
-each build, does not check the caller’s expectation. Adding even an unrelated
-export changes this [whole-interface guard](contracts.md#compatibility-fingerprints);
-review intentional changes before updating the pin.
+### Limits and ABI pinning
+
+- **Platform and build scope:** Qualified on Linux GNU x86-64 at the baseline CPU level; excludes test hooks, fuzzing, distribution output, and CLI package-graph builds. Invalid modes/names and output/header collisions (including ASCII case variants) are errors.
+- **Sidecar engines and publication:** On macOS and Windows, `--compile --executable-exports` rejects engines that need a sidecar dylib/DLL. Object emission does not install engines; external build systems manage native linking and deployment. Staged object/header and executable/header pairs follow the [library publication guarantees](../../toolchain/01-building/artifacts.md#publication-guarantees). Whole-program caching is bypassed so header and adapters match one frontend check; compiled-function caching stays active.
+- **Pinning the compatibility fingerprint:** Because an owned handle and an exclusive borrow can share **identical C prototypes**, native callers must pin the full `NAME_plenty_contract_v1_HASH` from a reviewed interface—independently of the regenerated header—either by requiring the symbol at [final link](../../toolchain/01-building/linking.md#external-build-systems) or declaring and calling it on a live path before creating an owner or invoking callbacks. Adding any export changes this [whole-interface guard](contracts.md#compatibility-fingerprints); review changes before updating the pin.

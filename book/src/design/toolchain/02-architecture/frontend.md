@@ -9,29 +9,10 @@ Type references retain source positions. Aliases resolve through an iterative,
 cached dependency walk before signatures are collected; alias-only cycles are
 rejected without recursive traversal of long chains.
 
-Nominal definitions reserve identities before resolving fields. Weak stored
-edges and table-owning handles represent recursive type graphs without compiler
-memory cycles. Concrete type facts and native metadata use finite graph walks.
-Cloning a structural type shares its already-owned child storage. When a field
-escapes a nominal table, cloning promotes its weak edges and copies only the
-structural paths that contain them. This is a single pass through the structural
-type, without following nominal table links; stored definitions still keep weak
-edges so sharing cannot create a table ownership cycle. Callable and boxed
-callable signatures follow the same rule: a signature is shared unless an input
-or the output holds a weak edge.
-A complete class or enum caches its facts; a collection or box combines its
-contents' facts instead of walking again.
-Aliases normalize to `Ty` values and generate no runtime operations.
-Generic instance arguments distinguish `Type(Ty)` from typed constant values;
-values never become storage types. The constant evaluator also serves value
-arguments during type resolution, before ordinary module-constant folding.
-Quantity constant output types resolve lazily with cycle detection. The
-[`Bounded` checker](../../language/03-types/bounded.md) validates each concrete
-interval and lowers admitted literals, checked conversions and `from` on a
-[proved range](../../language/03-types/bounded.md#proved-ranges) to a retyping
-of the integer (`ClassOp::WrapBounded`), not a constructor call. `from`
-compares the argument's [interval](../../language/03-types/intervals.md) with
-the bounds.
+Nominal definitions reserve identities before resolving fields:
+
+- **Cycle-free type graphs:** Weak stored edges and table-owning handles represent recursive types without compiler memory cycles; concrete type facts and native metadata use finite walks. Cloning a structural type (including callable and boxed-callable signatures) shares child storage unless a path contains a weak edge escaping a nominal table, in which case a single pass promotes weak edges and copies only those paths while keeping stored definitions weak. Complete classes and enums cache their facts; collections and boxes combine their contents' facts.
+- **Aliases, values, and bounds:** Aliases normalize to `Ty` with no runtime ops. Generic arguments separate `Type(Ty)` from typed constants (which never become storage types); the constant evaluator resolves value arguments before ordinary module-constant folding, and quantity constant output types resolve lazily with cycle detection. The [`Bounded` checker](../../language/03-types/bounded.md) validates concrete intervals and lowers admitted literals, checked conversions, and `from` on a [proved range](../../language/03-types/bounded.md#proved-ranges) (comparing the argument's [interval](../../language/03-types/intervals.md)) to a retyping (`ClassOp::WrapBounded`) rather than a constructor call.
 
 The checker computes intervals while lowering (`src/frontend/intervals.rs`,
 with the arithmetic in `src/interval.rs`). Lowering an integer expression
@@ -122,22 +103,17 @@ only continuing branches, validates transfers against signatures or loop entry
 stacks, and rejects operations after guaranteed exits. Loops lower to headers,
 bodies, and exits; the `for` increment precedes each `continue`.
 
-An `if` statement lowers to one operation that holds its `elif` arms as a list,
-each with its own condition, so no pass recurses once per arm and a chain costs
-linear time. Every pass does recurse once per level of block or expression
-nesting, as do the clone and drop of the syntax tree. The parser therefore
-[bounds that depth to 64](../../language/04-expressions/index.md#nesting) and
-later passes rely on it instead of checking again. Every shape at the limit
-compiles on a 2 MiB thread stack, the default for a spawned Rust thread, even
-in an unoptimized compiler. Lowering walks the left spine of an `and`/`or`
-chain in a loop, and the functions it recurses through per level (`expr`,
-calls, methods, operand observation and expected-type lowering) keep only
-dispatch in their own frames: an unoptimized build gives every local of every
-match arm its own stack slot, so the other arms are separate functions whose
-frames are gone before the next level starts. The parser is then the deepest
-pass for nested blocks and calls. Per level of a nested `match` its frames
-total about 28 KiB, 21 KiB of which is `Parser::statement`; per nested call
-they total about 22 KiB, 19 KiB of which is `Parser::expr_inner`.
+An `if` statement lowers to one operation holding its `elif` arms in a list,
+keeping `elif` chains linear in time and stack. Every pass (plus AST clone and
+drop) recurses once per level of block or expression nesting, so the parser
+[caps nesting depth at 64](../../language/04-expressions/index.md#nesting) and
+later passes rely on that bound without rechecking.
+
+Every shape at depth 64 compiles on a 2 MiB Rust thread stack even in
+unoptimized compiler builds:
+
+- Lowering walks the left spine of `and`/`or` chains iteratively, and per-level recursive functions (`expr`, calls, methods, operand observation, expected-type lowering) keep only dispatch in their frames by outlining match arms into separate functions.
+- The parser is therefore the deepest pass (~28 KiB per nested `match`, including 21 KiB in `Parser::statement`; ~22 KiB per nested call, including 19 KiB in `Parser::expr_inner`).
 
 Ownership checking tracks definite slot availability through branches and loop
 backedges. Borrow checking flattens typed access facts into a separate source-level

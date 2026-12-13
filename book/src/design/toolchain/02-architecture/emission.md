@@ -10,25 +10,11 @@ module constants; different values consume separate instances. Substitution
 turns body reads into typed literals and adds no runtime parameter.
 
 Placeholder identities and queued concrete signatures break recursive checking
-dependencies. Each generic function or method allows 16,384 instances. A
-dependency chain of newly required instances may be 256 steps longer than the
-number of generic functions and methods declared plus generator consumers
-specialized. A program has finitely many generic declarations, so expansion
-without end must grow the instances of one of them without end. A chain in
-which no declaration repeats is no longer than that number, so only repeats
-can exceed the depth limit: a finite chain through distinct generic functions,
-however long, does not reach it (issue #435). Independent calls start at depth one, even when they specialize
-the same template with different arguments. A new instance inherits its first
-requiring caller's depth plus one; lifted closures and generated call wrappers
-preserve that depth. Repeated calls, ordinary recursion, and alias-equivalent
-arguments reuse cached specializations without spending any limit. The depth
-check guards expansion, rather than counting the unrelated generics in a
-library. It is a conservative implementation bound, not a proof of infinite
-recursion. The per-template limit bounds expansion that branches within the
-depth limit, such as `f[T]` requiring both `f[list[T]]` and `f[Box[T]]`. A
-separate budget of 262,144 instances per compilation bounds the resources of
-expansion that drags other generic functions along, and reports a
-resource-budget diagnostic (issue #428).
+dependencies. Three bounds guard generic specialization:
+
+- **Per-template cap:** Each generic function or method allows 16,384 instances, bounding branching expansion such as `f[T]` requiring `f[list[T]]` and `f[Box[T]]`.
+- **Dependency depth:** A chain of newly required instances may be at most `256 + (generic functions/methods declared + specialized generator consumers)` deep. Because a chain without repeated declarations cannot exceed that declaration count, any finite chain through distinct generics succeeds (issue #435). Independent calls start at depth 1; a new instance inherits its first requiring caller's depth + 1 (preserved across lifted closures and call wrappers). Repeated calls, ordinary recursion, and alias-equivalent arguments reuse cached instances at zero cost. This is a conservative guard, not a proof of non-termination.
+- **Total compilation budget:** 262,144 instances per compilation, bounding expansion that drags in other generics and reporting a resource-budget diagnostic (issue #428).
 
 Generic data and generator consumers follow the same scheme (issue #430). Each
 generic class or enum allows 16,384 instances, with definitions nested at most
@@ -49,33 +35,13 @@ method still unqueued of a type declared outside `std` and dependencies once
 the queue empties, repeating while those bodies
 create instances (issue #517).
 
-Before native preparation, emission removes unreachable definitions from the
-embedded standard library (issue #400). It keeps every user definition, C export
-and generator as a root, then follows direct/tail calls, function
-addresses, closure and boxed-callable adapters, thread/executor workers and sort
-key adapters through nested operations. A standard class's `__del__` is retained
-when a retained body arms the class after construction (issue #506). Release runs
-the hook only for an armed instance, so this covers values dropped through
-fields, containers, payloads, captures and queues; a descriptor of a class that
-no retained body arms has no hook. Standard-library provenance comes from
-the embedded-module loader, not a filename or symbol prefix. Generated foreign-call
-wrappers preserve that provenance too (issue #688): an unused standard-library
-engine import must not leave native references for the COFF linker to resolve.
-Executable builds on every target use a narrower root set for their temporary
-object: entry operations and C exports, followed through the same function
-references and concrete generator types in live signatures and locals. This
-happens before native stack budgeting: a list factory in an unused helper
-cannot add allocator callbacks to a reachable SQLite decoder.
-Unreachable user helpers and generators are omitted together with the native
-imports only they need. On Windows this also avoids unresolved COFF imports
-from discarded sections (issue #690). A
-reached foreign call keeps its real import; no fallback definition is generated.
-All bodies still receive frontend and ownership checks. This applies in both
-fast-compile and optimized executable builds, so an unreachable user function has no
-executable symbol or breakpoint location. Explicit `--emit-object`,
-library objects and `--dump` preserve their existing user-definition and generator
-roots for inspection and external linking. External COFF consumers of such an
-object must provide its native imports, including those in unused helpers.
+Before native preparation, emission prunes unreachable definitions from the
+embedded standard library (issue #400) while keeping every body checked by the
+frontend and ownership passes:
+
+- **Traversal:** Follows direct/tail calls, function addresses, closure and boxed-callable adapters, thread/executor workers, and sort-key adapters through nested operations. A standard class's `__del__` is retained only when a retained body arms the class after construction (issue #506); descriptors for unarmed classes carry no hook. Standard-library provenance comes from the embedded-module loader (preserved on generated foreign-call wrappers so unused engine imports do not leak into COFF linkers, issue #688).
+- **Executable builds:** Root only on entry operations and C exports (plus live generator types in signatures and locals), before native stack budgeting so unused helpers cannot add allocator callbacks to reachable decoders. Unreachable user helpers, generators, and their exclusive native imports are omitted in both fast-compile and optimized builds (also preventing unresolved COFF imports from discarded Windows sections, issue #690). Reached foreign calls keep their real imports with no fallback definition.
+- **Objects, libraries, and `--dump`:** `--emit-object`, library objects, and `--dump` retain all user definitions and generators as roots for inspection and external linking; external COFF consumers must supply all their native imports, including from unused helpers.
 
 Retained definitions keep their declaration order. All frontend and ownership checks run before this
 step, including checks of bodies subsequently omitted. This saves native work

@@ -188,26 +188,13 @@ These are Plenty profiles, independent of Cargo's profiles for building the comp
 ## Build reuse
 
 `build`, `run`, and `test` skip a target whose output exists and whose inputs
-are unchanged since its last successful build; the package's status line then
-reads `Fresh` instead of `Compiling`. `build` reuses a library check the same
-way; `check` always checks again. The inputs are the name of every file below
-each graph package's `src/` (not only the imported ones, so an added module
-rebuilds), every file the last build read with its contents, the package graph,
-the entry file, the target kind, the profile and linker options, and the
-compiler executable (path, size, and modification time; the compiler embeds
-`std` and the runtime). A symbolic link below `src/` counts by the name of its
-target. The walk does not follow a link to a directory, so a module added
-inside a linked directory is noticed only when an import resolves to it, by the
-import checks below. The canonical entry and source roots are inputs too, so
-moving a package rebuilds. A graph the compiler rejects, such as one with a
-[linked source root](#dependencies), is not walked. Reuse makes the checks the [program
-cache](../02-architecture/cache.md#program-objects) makes: every import must
-still resolve to the same file, and every [included file](#included-files) must
-still be one the package may include. A file in the package directory that no
-target reads, such as a large data set, costs nothing. Fingerprints live in
-`target/PROFILE/.fingerprint/`. A build forgets the old fingerprint before it
-starts, so a failed or interrupted build is never reused. Reuse is per target: a
-stale target is recompiled whole.
+are unchanged since its last successful build (printing `Fresh` instead of
+`Compiling`); `build` reuses library checks the same way, while `check` always
+rechecks. Reuse is per target, recompiling a stale target whole:
+
+- **Tracked inputs:** Every filename under each graph package's `src/` (so newly added modules trigger rebuilds), contents of every file read by the last build, canonical entry and source roots (so moving a package rebuilds), the package graph, target kind, profile and linker flags, and the compiler executable (path, size, mtime—since it embeds `std` and the runtime). Unread files outside `src/` (such as large datasets) cost nothing.
+- **Symlinks and import checks:** A symlink under `src/` hashes its target name; directory symlinks are not walked, so additions inside one are detected only when an import resolves to them. Rejected graphs (such as a [linked source root](#dependencies)) are not walked. Reuse applies the same [program-cache checks](../02-architecture/cache.md#program-objects): every import must still resolve to the same file and every [included file](#included-files) must remain permitted.
+- **Fingerprints:** Stored in `target/PROFILE/.fingerprint/`. A build clears its old fingerprint before starting, so a failed or interrupted build is never reused.
 
 ## Manifest
 

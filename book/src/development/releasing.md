@@ -246,32 +246,14 @@ turns the list into job matrices:
 | `aarch64-apple-darwin` (experimental) | `macos-15` | compiler with dataframe dylib (`.tar.gz`), macOS 11 or later |
 | `x86_64-pc-windows-msvc` (experimental) | `windows-2025` | compiler with dataframe DLL (`.zip`), Windows 10 or later |
 
-Each target publishes one asset, `plenty-VERSION-TRIPLE.EXT`, and its checksum.
-`release_engines` in `target.sh` lists the engines bundled for a target. Linux bundles both ELF engines; Windows bundles the dataframe DLL, built and
-validated natively by `build-native.sh`. macOS bundles the dataframe dylib,
-also built and validated natively, with a macOS 11 deployment minimum,
-`@rpath/libplenty_dataframe_v1.dylib` identity, system-only dependencies and
-verified ad-hoc signature. Native archive modes distinguish the two compiler
-executables (0755) from engine libraries and notices (0644).
-Windows packaging audits x86-64 PE headers, Windows/MSVC dependencies and all
-facade exports. The native clean smoke tests check a Parquet query, compiler relocation,
-`--dist` application relocation and failure without the engine. Native archives are
-not notarized or signed with a distribution identity; macOS executables and
-the dataframe dylib carry linker-generated ad-hoc signatures, and the Windows build links the dynamic MSVC runtime that the
-documented Build Tools prerequisite installs. `archive.py` writes those archives
-with sorted entries, fixed owners and modes, and `SOURCE_DATE_EPOCH` timestamps.
-The release notes mark them experimental. The [ARM harness](linux-aarch64.md)
-records the emulated evidence gathered before native ARM runners.
-A Linux archive contains `bin/libplenty_NAME_v1.so` beside the compiler and
-`bin/NAME-notices/` with licenses, dependency notices and `engine.json`
-identifying the release/source, target and library checksum. `build.sh` builds
-each engine and `package.sh --engine NAME=LIBRARY` installs it through
-`package-engine.py`; the archive README covers using and shipping the engines.
-`package-engine.py NAME` rejects an incorrect SONAME, embedded search paths,
-unsupported native dependencies/symbol versions, and missing symbols required
-by that checkout's stdlib facade. This catches stale engines with the same
-ABI-generation name. The workflow builds all components from the tagged
-source; it never substitutes an engine downloaded from another release.
+Each target publishes `plenty-VERSION-TRIPLE.EXT` and its checksum. All
+components are built from the tagged source (never reusing engines from other
+releases), with `release_engines` in `target.sh` selecting each target's
+bundled engines:
+
+- **Linux (x86-64 and AArch64):** Bundles both ELF engines as `bin/libplenty_NAME_v1.so` beside the compiler, plus `bin/NAME-notices/` (licenses, notices, and `engine.json` recording release/source, target, and checksum). `build.sh` builds each engine and `package.sh --engine NAME=LIBRARY` installs it via `package-engine.py`, which rejects wrong SONAMEs, embedded search paths, unsupported dependencies/symbol versions, and missing stdlib facade symbols. See the [ARM harness](linux-aarch64.md) for pre-native-runner emulated evidence.
+- **macOS and Windows (experimental):** `build-native.sh` natively builds and validates the dataframe dylib (macOS 11+ minimum, `@rpath/libplenty_dataframe_v1.dylib`, system-only dependencies, linker ad-hoc signatures) or DLL (audited x86-64 PE headers, dynamic MSVC runtime via Build Tools, all facade exports). Native archives are unsigned/unnotarized beyond ad-hoc macOS signatures and marked experimental in release notes; clean smoke tests verify Parquet queries, compiler/`--dist` relocation, and missing-engine errors.
+- **Reproducible packaging:** `archive.py` writes sorted entries with fixed owners, modes (`0755` compiler binaries, `0644` libraries/notices), and `SOURCE_DATE_EPOCH` timestamps. The archive README covers using and shipping the engines.
 
 Normal compiler builds remain independent of Polars and faer, and the compiler
 links neither; programs load an engine only when they reach it.

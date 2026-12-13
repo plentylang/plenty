@@ -279,28 +279,11 @@ loopback. The configurations are `tests/fixtures/proxy/nginx.conf` and
 Each test runs against both proxies. Clients connect from `127.0.0.2`, so the
 handler can tell them from the proxy at `127.0.0.1`.
 
-The harness reserves distinct TCP ports and the TLS port's UDP socket through
-configuration setup, then releases them immediately before starting Docker.
-Caddy also opens that UDP port for HTTP/3; this is not HTTP/3 qualification.
-Process-local logical leases retain both port numbers across that handoff and
-until the proxy's Drop cleanup completes, including startup failure and unwind.
-Concurrent cooperating fixtures reject an already claimed port in either role
-and select another pair; only registry operations hold the mutex, not Docker
-startup or scenarios. Deterministic non-Docker tests force reuse during the
-socket-free gap, check cross-role exclusion and RAII release, and stress eight
-concurrent reservers (issue #719). These are helper tests, not renewed real-proxy
-qualification. A separate exact batch on the reviewed port-ownership source
-passes all eight worker and two actor nginx/Caddy cases with two test threads
-(local PR #918), including actual container removal and unchanged foreign
-container state. This is bounded proxy qualification, not a whole-workspace or
-performance result. Unrelated processes remain outside this ownership registry.
-Host networking still has a socket handoff window, so readiness checks a unique
-proxy-local response over both HTTP and verified TLS, without adding upstream
-requests. An unexpected HTTP status or identity fails immediately rather than
-being retried. Shutdown setup failures retain response headers and body,
-listener/upstream ports, container logs and upstream stderr. These checks harden
-endpoint identification; they do not establish the cause of the intermittent
-pre-shutdown `400` reported in issue #647.
+Port reservation and readiness checks isolate concurrent proxy fixtures:
+
+- **Port leases:** The harness reserves distinct TCP ports and the TLS port's UDP socket during setup, then releases them right before starting Docker (Caddy also binds that UDP port for HTTP/3; HTTP/3 is not qualified). Process-local logical leases hold both port numbers until proxy `Drop` finishes (including on startup failure or unwind), rejecting colliding pairs across cooperating fixtures while holding the registry mutex only during registry updates. Unrelated OS processes remain outside this registry.
+- **Readiness and diagnostics:** Because host networking still has a socket handoff window, readiness checks a unique proxy-local response over HTTP and verified TLS without hitting the upstream, failing immediately on an unexpected status or identity. Shutdown setup failures preserve response headers/body, ports, container logs, and upstream stderr (hardening endpoint identification, without establishing the cause of the intermittent pre-shutdown `400` in issue #647).
+- **Coverage:** Non-Docker helper tests verify reuse during the socket-free gap, cross-role exclusion, RAII release, and 8 concurrent reservers (issue #719). A separate real-proxy batch passed all 8 worker and 2 actor nginx/Caddy cases under two test threads (local PR #918), verifying container cleanup and untouched foreign containers.
 
 | Test | Checks |
 |---|---|
