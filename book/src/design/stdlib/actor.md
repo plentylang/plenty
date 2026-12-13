@@ -198,8 +198,12 @@ a suspended actor. End a node borrow before running or mutating the stage.
 cancellation can return control while a handler is inside a loop or waiting
 for a socket. A later `run` continues scheduling it, including any outstanding
 socket wait and its original deadline. A checkpoint counts work approximately.
-Unreported waits inside foreign
-calls, callbacks invoked from protected native operations, synchronous
+The compiler suppresses suspension while native code could call back
+into Plenty with borrowed state or locks held. A short list of runtime
+operations, including byte searches and clock reads, cannot call back
+and need no entry or exit guard. This leaves function and loop charges
+unchanged. Foreign calls and potential allocator callbacks retain their
+guards. Unreported waits inside foreign calls, callbacks invoked from protected native operations, synchronous
 destructors and spawn hooks can still delay all actors and deadline checks.
 
 `Stage.shutdown()` releases queued mail, timers, tracked handles, pending

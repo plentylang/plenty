@@ -600,8 +600,12 @@ def main() -> Result[(), SignalError]:
 
 def main() -> ():
     _now = std.time.monotonic_now()
+    _wall = std.time.wall_now()
 "#,
-        patterns: &[Pattern::Operations(184..188)],
+        patterns: &[
+            Pattern::Operations(184..188),
+            Pattern::Entry("plenty_monotonic"),
+        ],
     },
     NativeModule {
         module: "std.sync",
@@ -665,6 +669,23 @@ fn linked_modules(functions: &[String]) -> Vec<(&'static str, Vec<&str>)> {
             (!found.is_empty()).then_some((row.module, found))
         })
         .collect()
+}
+
+#[test]
+fn monotonic_clock_alone_skips_the_time_dispatcher() {
+    let linked = functions(
+        r#"import std.time
+
+def main() -> ():
+    _now = std.time.monotonic_now()
+"#,
+    );
+    assert!(linked.iter().any(|name| name == "plenty_monotonic"));
+    assert!(
+        !linked
+            .iter()
+            .any(|name| support::operation_in(name, 184..188))
+    );
 }
 
 /// Hello links no module's native code, and each module's program links its

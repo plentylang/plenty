@@ -2071,6 +2071,15 @@ the mean small-GET interval between requests without a selector poll
 fell from 2.65 to 2.30 µs. A worker still restores parked callbacks with
 the full context switch. AArch64 keeps its existing entry path.
 
+## Actor native guards (issue #1094)
+
+[Actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#native-call-guards)
+entered and left a suspension guard around native operations that could
+never reenter Plenty. Identifying those imports and passing byte searches
+and clock reads directly saved about 900 instructions per warmed small GET
+on x86-64 GNU/Linux. Generated-code tests check both the unguarded scan
+and protected stage setup. Charging at function entries remains.
+
 ## Local readiness delivery (issue #1091)
 
 Pinned workers publish scalar watch messages without starting a heap copy

@@ -5,6 +5,23 @@ Matched measurements for [`std.http.server`](http-server.md) and
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Native call guards
+
+On x86-64 GNU/Linux the [warmed burst](actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
+on `0b7e1ce65` entered a native guard 74 times per small GET. Request-line
+parsing accounted for five, request-target checks for four and fixed
+response setup for four. Checkpoints were spread across 78 callers,
+including validation runs (13), decoder steps (12) and authority checks
+(10). These costs are separate. Checkpoints charge work to the actor,
+while guards defer suspension across native callbacks.
+
+The compiler now omits guards for specific runtime imports that cannot
+call Plenty and uses narrow calls for the monotonic clock and single-byte
+search. The same profile recorded 30 guard pairs and 29,328 instructions
+per GET, down from 30,226. Checkpoint calls stayed near 136, with about
+1,747 instructions in that helper. Foreign calls, potential allocator
+callbacks and destruction keep their protection.
+
 ## Instruction counts under load
 
 The [instruction profiles](actor-https-instructions.md#warm-connections-after-local-readiness-delivery)

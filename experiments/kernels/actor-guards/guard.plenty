@@ -1,0 +1,29 @@
+from std.actor import Address, Context, Mail, stage_with_budget
+
+# Force retained actor instrumentation, including in the shared scan kernel.
+pub class Runner:
+    pub value: i64
+
+    pub def started(self: &mut Runner, ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        self.value = scan(b"abcdefg")
+        ctx.stop()
+        Ok(())
+
+    pub def receive(self: &mut Runner, mail: Mail[i64, AllocError], ctx: &mut Context[i64, AllocError]) -> Result[(), AllocError]:
+        Ok(())
+
+    pub def spawn(self, tag: i64, child: Address, ctx: &mut Context[i64, AllocError]) -> Result[Option[Runner], AllocError]:
+        Ok(Nothing)
+
+def scan(data: &[u8]) -> i64:
+    __bytes_find(data, 103u8)
+
+def main() -> ():
+    mut actors = stage_with_budget[Runner, i64, AllocError](1, 1, 1, checkpoint_budget=1000).unwrap()
+    actors.start(Runner(0), 65536).unwrap()
+    actors.shutdown()
+    mut total = 0
+    data = b"abcdefg"
+    for _ in range(1000000):
+        total = total.wrapping_add(scan(data))
+    print(total).unwrap()

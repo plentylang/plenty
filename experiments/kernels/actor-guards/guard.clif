@@ -1,0 +1,77 @@
+function %guarded(i128) -> i64 tail {
+    ss0 = explicit_slot 96, align = 16
+    gv0 = symbol colocated u1:0 ; .Ldata3 (metadata i64)
+    sig0 = (i64, i64, i64) system_v
+    sig1 = () system_v
+    sig2 = () system_v
+    sig3 = () system_v
+    fn0 = colocated u2:1 sig0 ; plenty_op_230
+    fn1 = colocated u2:2 sig1 ; plenty_actor_native_enter
+    fn2 = colocated u2:3 sig2 ; plenty_actor_native_leave
+    fn3 = colocated u2:4 sig3 ; plenty_actor_checkpoint
+
+block0(v0: i128):
+    call fn3()
+    ; line 19
+    v9 = stack_addr.i64 ss0
+    store notrap aligned v0, v9
+    v13 = iconst.i64 103
+    v6 = uextend.i128 v13  ; v13 = 103
+    store notrap aligned v6, v9+16
+    v1 = iconst.i64 0
+    store notrap aligned v1, v9+32  ; v1 = 0
+    store notrap aligned v1, v9+40  ; v1 = 0
+    call fn1()
+    v8 = symbol_value.i64 gv0
+    call fn0(v9, v8, v1)  ; v1 = 0
+    call fn2()
+    v10 = load.i128 notrap aligned v9+48
+    v11 = ireduce.i64 v10
+    return v11
+}
+
+
+function %pure(i128) -> i64 tail {
+    ss0 = explicit_slot 96, align = 16
+    gv0 = symbol colocated u1:0 ; .Ldata3 (metadata i64)
+    sig0 = (i64, i64, i64) system_v
+    sig1 = () system_v
+    sig2 = () system_v
+    sig3 = () system_v
+    fn0 = colocated u2:1 sig0 ; plenty_op_230
+    fn1 = colocated u2:2 sig1 ; plenty_actor_native_enter
+    fn2 = colocated u2:3 sig2 ; plenty_actor_native_leave
+    fn3 = colocated u2:4 sig3 ; plenty_actor_checkpoint
+
+block0(v0: i128):
+    call fn3()
+    ; line 19
+    v9 = stack_addr.i64 ss0
+    store notrap aligned v0, v9
+    v13 = iconst.i64 103
+    v6 = uextend.i128 v13  ; v13 = 103
+    store notrap aligned v6, v9+16
+    v1 = iconst.i64 0
+    store notrap aligned v1, v9+32  ; v1 = 0
+    store notrap aligned v1, v9+40  ; v1 = 0
+    v8 = symbol_value.i64 gv0
+    call fn0(v9, v8, v1)  ; v1 = 0
+    v10 = load.i128 notrap aligned v9+48
+    v11 = ireduce.i64 v10
+    return v11
+}
+
+
+function %direct(i128) -> i64 tail {
+    sig0 = (i64, i64, i64) -> i64 system_v
+    sig1 = () system_v
+    fn0 = colocated u0:1 sig0
+    fn1 = colocated u0:2 sig1
+
+block0(v0: i128):
+    call fn1()
+    v1, v2 = isplit v0
+    v3 = iconst.i64 103
+    v4 = call fn0(v1, v2, v3)
+    return v4
+}

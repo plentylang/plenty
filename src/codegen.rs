@@ -1345,6 +1345,8 @@ struct Runtime {
     serial_stack_ready: FuncId,
     standard_calls: bool,
     provider_effects: ProviderEffects,
+    monotonic: FuncId,
+    bytes_find: FuncId,
     caller_enter: FuncId,
     caller_leave: FuncId,
     thread_start: FuncId,
@@ -1576,6 +1578,13 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
         )?,
         standard_calls: false,
         provider_effects: ProviderEffects::default(),
+        monotonic: helper(module, "plenty_monotonic", &[], Some(types::I64))?,
+        bytes_find: helper(
+            module,
+            "plenty_bytes_find",
+            &[PTR_TY, types::I64, types::I64],
+            Some(types::I64),
+        )?,
         caller_enter: {
             let mut sig = module.make_signature();
             sig.call_conv = crate::target::native_call_conv();

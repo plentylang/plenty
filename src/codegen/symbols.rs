@@ -253,15 +253,33 @@ impl Symbols {
     /// code while holding shared native state. The latter resumes only the
     /// current generator (see `Lowerer::lower_next`). Single-descriptor waits
     /// also explicitly support switching with only actor-owned loans live.
-    /// The inline payload mover (117) and borrowed text view (593) cannot
-    /// enter Plenty or call a custom allocator.
+    /// Also omit guards around operations that only inspect borrowed
+    /// storage or actor frame metadata. Check the import kind first, so
+    /// user-declared foreign calls always keep their guards.
     pub(super) fn actor_safe_native_call(&self, func: &ir::Function, callee: ir::FuncRef) -> bool {
         let ir::ExternalName::User(name) = func.dfg.ext_funcs[callee].name else {
             return false;
         };
         let name = &func.params.user_named_funcs()[name];
-        name.namespace == REQUESTED
-            && matches!(&self.requests[name.index as usize], Request::Import(symbol, _) if matches!(symbol.as_str(), "plenty_op_24" | "plenty_op_117" | "plenty_op_593" | "plenty_op_390" | "plenty_op_419" | "plenty_actor_native_enter" | "plenty_actor_native_leave"))
+        if name.namespace != REQUESTED {
+            return false;
+        }
+        let Request::Import(symbol, _) = &self.requests[name.index as usize] else {
+            return false;
+        };
+        matches!(
+            symbol.as_str(),
+            "plenty_actor_native_enter" | "plenty_actor_native_leave"
+                | "plenty_actor_frame" | "plenty_actor_parked"
+                | "plenty_actor_resident" | "plenty_actor_access"
+                | "plenty_op_24" // generator next
+                | "plenty_op_390" | "plenty_op_419" // descriptor waits
+                | "plenty_op_117" // inline payload copy
+                | "plenty_op_7" | "plenty_op_8" // structural membership and equality
+                | "plenty_op_231" | "plenty_op_234" | "plenty_op_235" // byte scans
+                | "plenty_op_480" // TLS state bits
+                | "plenty_op_593" | "plenty_op_605" // text view and ASCII comparison
+        )
     }
 
     /// Import the native library function `name`.

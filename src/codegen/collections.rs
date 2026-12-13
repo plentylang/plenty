@@ -397,6 +397,7 @@ impl Lowerer<'_, '_> {
             CollectionOp::Bytes(BytesOp::Item) => (runtime.bytes_item, true, Site::Trap),
             CollectionOp::Bytes(BytesOp::SetItem) => (runtime.bytes_set_item, true, Site::Trap),
             CollectionOp::Bytes(BytesOp::ValueItem) => (runtime.bytes_item, false, Site::Trap),
+            CollectionOp::Bytes(BytesOp::Find) => (runtime.bytes_find, true, Site::None),
             CollectionOp::Bytes(BytesOp::Get) => (runtime.bytes_get, false, Site::None),
             CollectionOp::Bytes(BytesOp::Set) => (runtime.bytes_set, false, Site::None),
             CollectionOp::Bytes(BytesOp::Len) => (runtime.bytes_len, false, Site::None),
@@ -867,6 +868,14 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn lower_collection(&mut self, operation: &CollectionOp) -> Result<()> {
+        if let CollectionOp::Time(crate::time::TimeOp::Monotonic) = operation {
+            let helper = self
+                .module
+                .declare_func_in_func(self.runtime.monotonic, self.bcx.func);
+            let call = self.bcx.ins().call(helper, &[]);
+            self.stack.push((self.bcx.inst_results(call)[0], Ty::U64));
+            return Ok(());
+        }
         if let CollectionOp::ArrayNew(ty) = operation {
             let storage = self.record_storage(ty.inline_bytes());
             let value = self.bcx.ins().uextend(types::I128, storage);
