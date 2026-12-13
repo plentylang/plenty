@@ -57,7 +57,7 @@ changing implementation code without changing extracted documentation need
 not invalidate its embeddings. A rename is a deletion plus an addition.
 
 - `repo:doc:PATH`: tracked Markdown, including the book and root/project docs.
-  Vendor trees and the duplicate `BACKLOG.md` alias are excluded.
+  Vendor trees, tracked symlinks (such as `CLAUDE.md`), and the duplicate `BACKLOG.md` alias are excluded.
 - `repo:source:PATH`: Rust `///`/`//!` documentation with declaration context;
   Python and Plenty module/function/class triple-quoted docstrings; and Plenty
   module headers and comment blocks preceding declarations. Source is grouped

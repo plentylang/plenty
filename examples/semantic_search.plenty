@@ -377,9 +377,17 @@ def corpus(root: &str, issues: &str) -> Result[list[Document], SearchFailure]:
     if issues != expected:
         return Err(SearchError.Corpus(f"use the primary issues database: {expected}"?))
     mut documents: list[Document] = []?
-    files = git_output(root, &["ls-files", "--cached", "-z"]?)?
+    entries = git_output(root, &["ls-files", "--stage", "-z"]?)?
     deleted = git_output(root, &["ls-files", "--deleted", "-z"]?)?.split("\0")?
-    for filename in files.split("\0")?:
+    for entry in entries.split("\0")?:
+        if entry == "" or (not entry.startswith("100644 ") and not entry.startswith("100755 ")):
+            continue
+        mut filename = ""
+        match entry.find("\t"):
+            case Some(tab):
+                filename = entry.slice(tab + 1, len(entry))?
+            case Nothing:
+                continue
         if filename == "" or "vendor/" in filename or filename == "BACKLOG.md" or filename in deleted:
             continue
         markdown = filename.endswith(".md")

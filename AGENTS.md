@@ -47,15 +47,15 @@ export PLENTY_REVIEW_CLI="$(dirname "$PLENTY_MAIN_WORKTREE")/issues-browser/cli.
 test -n "$PLENTY_MAIN_WORKTREE" && test -f "$PLENTY_ISSUES_DB"
 ```
 
-Use short transactions, a 5s busy timeout, and `PRAGMA foreign_keys = ON`; never hold a transaction while researching, building, or waiting. Persisting tracked `issues.db` is a separate coordinated change — never ordinary-copy an active WAL database or reset/overwrite the live file.
+Use short transactions, a 5s busy timeout, and `PRAGMA foreign_keys = ON`; never hold a transaction while researching, building, or waiting. Persisting tracked `issues.db` is a separate coordinated change using a consistent SQLite snapshot and transactional reconciliation so other workers' rows are preserved — never ordinary-copy an active WAL database or reset/overwrite the live file.
 
 ### Claim an issue before starting
 
 Read all comments and open PRs first (informal ownership comments and open PRs also require coordination), then claim atomically via `scripts/issue_claim.py` (`BEGIN IMMEDIATE`, 5s timeout). Never check and post an ordinary comment separately.
 
 - Use a unique `--author` per agent/task (e.g. `codex-issue-15-<session>`). Never impersonate an owner or assume a claim expired.
-- **Proceed only if `claim` succeeds.** A competing claim, closed/missing issue, or error exits nonzero.
-- Keep the returned claim comment number (`#N`). Claims (`[claim]`) stay active through review and revisions; only the owner releases (`[release #N]`). For a user-authorized takeover, release under the original owner citing the authorization, then claim under the new owner. Never delete or edit old claims.
+- **Proceed only if `claim` succeeds.** A competing claim, closed/missing issue, or error exits nonzero. Continuing your own assigned task reuses its existing claim (re-running `claim` fails by design even for the same author).
+- Keep the returned claim comment number (`#N`). Claims (`[claim]`) stay active through review and revisions; only the owner releases (`[release #N]`), and other comments (including PR links) do not release claims. For a user-authorized takeover, release under the original owner citing the authorization, then claim under the new owner. Never delete or edit old claims.
 
 ```sh
 sqlite3 -readonly "$PLENTY_ISSUES_DB" \
@@ -99,7 +99,7 @@ The user reviews PRs and authorizes merging. Never merge or rewrite a branch und
 **"merge the PR"** authorizes the full completion workflow without further prompts:
 
 1. Merge the branch into its local target.
-2. Mark the PR `merged` (`pr-update --status merged` — metadata only; does not run Git or close issues).
+2. Mark the PR `merged` (`pr-update --number N --revision R --status merged` — metadata only; does not run Git or close issues).
 3. Close resolved linked issues (`status = 'closed'` and `resolution` with the actual fixing commit in one `UPDATE`). Keep issues open until actually merged; closing an unmerged PR does not resolve an issue (the owner must release the claim if abandoning).
 4. Release the task's claim (`issue_claim.py release`).
 5. Reconcile docs and `book/src/backlog.md` if the merge changed them.
@@ -120,7 +120,7 @@ The user reviews PRs and authorizes merging. Never merge or rewrite a branch und
 | Search | `sqlite3 -readonly "$PLENTY_ISSUES_DB" "SELECT i.number, i.status, i.title FROM issues_fts JOIN issues i ON i.number = issues_fts.rowid WHERE issues_fts MATCH 'stack overflow' ORDER BY rank"` |
 | Add | In one `BEGIN IMMEDIATE` transaction, repeat the duplicate search, run parameterized `INSERT INTO issues(title, severity, details) VALUES (?, ?, ?)`, and read the assigned ID (never `MAX(number) + 1`). |
 
-Search full text before adding; narrow noisy queries with `issues_fts MATCH 'title : "verifier"'`. Close in one statement:
+Search full text before adding; narrow noisy queries with `issues_fts MATCH 'title : "verifier"'`. For edits, read and update in one short transaction or compare the original value in the `UPDATE` predicate to avoid overwriting concurrent edits. Close in one statement, leaving `details` as the record of the problem:
 
 ```sh
 sqlite3 -cmd ".timeout 5000" "$PLENTY_ISSUES_DB" \
@@ -146,13 +146,14 @@ sqlite3 -cmd ".timeout 5000" "$PLENTY_ISSUES_DB" \
 | `target/release/plenty FILE` | Probe with an existing release build (rebuild after compiler/runtime edits) |
 | `mdbook serve book --open` | Preview docs locally |
 
+- **Rust checks**: Format (`cargo fmt --all -- --check`), lint (`clippy`), and run applicable tests before committing. Preserve original exit status when filtering output; a matching `grep` does not prove tests passed.
 - **Timing reports**: Direct Cargo commands save no reports; use `just test` for full-suite checks. Inspect CI or compare reports with `python3 -B scripts/check_timings.py ci --repo OWNER/REPO --run RUN_ID` and `report NEW.json --baseline OLD.json` ([local reports](book/src/development/workflow.md#check-timing-reports), [CI timings](book/src/development/ci-workflow.md#timings)).
-- **Exit status**: Preserve original exit status when filtering output; a matching `grep` does not prove tests passed.
-- **Dependencies and forks**: Preserve `Cargo.lock` and validate with `--locked`; update dependencies deliberately via `cargo update`. Cranelift (`../wasmtime`) and regalloc2 (`../regalloc2`) build from the `fork` branches of `plentylang/wasmtime` and `plentylang/regalloc2` (Apache-2.0 WITH LLVM-exception). Read Cranelift's API in `../wasmtime/cranelift` or `~/.cargo/git/checkouts/` (not context7); we depend on individual `cranelift-*` crates. Keep fork commits small and upstreamable, run fork tests + Plenty measurements, and get user authorization before pushing a fork ([fork workflow](book/src/development/workflow.md#cranelift-and-regalloc2-forks), [dependency versions](book/src/development/workflow.md#dependency-versions)).
+- **Dependencies**: Preserve `Cargo.lock` and validate with `--locked`; update dependencies deliberately via `cargo update` ([dependency versions](book/src/development/workflow.md#dependency-versions)).
+- **Cranelift and regalloc2 forks**: Built from the `fork` branches of `plentylang/wasmtime` (`../wasmtime`) and `plentylang/regalloc2` (`../regalloc2`, Apache-2.0 WITH LLVM-exception). Read Cranelift's API in `../wasmtime/cranelift` or `~/.cargo/git/checkouts/` (not context7); we depend on individual `cranelift-*` crates. Keep fork commits small and upstreamable, run fork tests plus Plenty measurements, and get user authorization before pushing ([fork workflow](book/src/development/workflow.md#cranelift-and-regalloc2-forks)).
 
 ### Shell conditions and pipelines
 
-Agent shells run with `set -o pipefail`. Early-exiting readers (`grep -q`, `grep -m1`) can cause SIGPIPE (exit 141). Prefer pipe-free conditions or `grep -c`:
+Agent shells run with `set -o pipefail`. Early-exiting readers (`grep -q`, `grep -m1`) can cause SIGPIPE (exit 141). Prefer pipe-free conditions or `grep -c`. To wait for a merge, test the branch while it exists, or test the merge commit's subject:
 
 ```sh
 until git -C "$PLENTY_MAIN_WORKTREE" merge-base --is-ancestor claude/issue-15 main; do sleep 30; done
@@ -220,7 +221,7 @@ Report the complete-site result in the PR (or the exact missing check and blocke
 
 ## Code and standard-library conventions
 
-- **Plenty vs. native wrappers**: Implement small, straightforward `std` functionality directly in Plenty. Wrap Rust or C only with concrete justification (substantial complexity like SQLite/Polars, or security-sensitive primitives like cryptography and timing-attack resistance). Explain the choice and preserve allocation-failure and API contracts.
+- **Plenty vs. native wrappers**: Prefer implementing small, straightforward `std` functionality directly in Plenty. Wrap Rust or C when there is concrete justification (substantial complexity such as SQLite/Polars, or security-sensitive primitives such as cryptography and timing-attack resistance); never reimplement complex storage engines or security primitives just to avoid a dependency. Explain the choice and preserve allocation-failure and API contracts.
 - **Acknowledgements**: On a `std` reference page, add a final `## Acknowledgements` section listing each wrapped library, ported code/data, published algorithm, or modelled API (link, role, and license if code/data ships). Credit only recorded facts; omit when empty. Shipping code/data also needs an entry in `scripts/release/third_party_notices.py` (`book/src/development/releasing.md`) and a module header credit.
 - **Comments**: Explain *why* (invariants, non-obvious constraints, reference links) — never restate the code.
 - **Phase-guard tests**: Tests asserting a feature is rejected until later work lands must name the backlog ID in a comment so they are deleted when it lands.
