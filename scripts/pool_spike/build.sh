@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Keep the experiment in the same module as the private slab machinery.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=target/pool-spike
+mkdir -p "$out"
+cargo build --locked --release -p libc --target-dir "$out"
+cat plenty-runtime/src/small_pool.rs scripts/pool_spike/{pool,bench}.rs > "$out/main.rs"
+for mode in bench profile; do
+    rustc --edition 2024 -O --cfg "$mode" --extern libc="$out/release/liblibc.rlib" "$out/main.rs" -o "$out/$mode"
+done
+cat "$out/main.rs" scripts/pool_spike/check.rs > "$out/check.rs"
+rustc --edition 2024 --test --extern libc="$out/release/liblibc.rlib" "$out/check.rs" -o "$out/check"
+"$out/check" --exact spike_handoff
