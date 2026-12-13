@@ -306,26 +306,16 @@ and before/after evidence are retained in
 `experiments/bigint-comparison/algorithm/`.
 
 The follow-up in `experiments/bigint-comparison/algorithms-next/` adds Toom-3
-for medium products, with evaluations at 0, ±1, 2, and infinity, and replaces
-the large-product path with five-prime NTT/CRT over 128-bit digits (two `u64`
-limbs). The independently generated, approximately 60-bit Proth primes have
-exact primality witnesses retained in `algorithms-next/constants.py`. Residue,
-root and product arithmetic uses exact Montgomery reduction with R = 2⁶⁴;
-Garner CRT reconstructs coefficients in five scalar `u64` words before
-base-2¹²⁸ carries. At 65,536 bits per operand, packing reduces the transform
-length to 1,024 from the original 8,192 and intermediate 32-bit path's 4,096.
-Karatsuba and Toom-3 write their low and high products into disjoint final-output
-regions, avoiding two owned recursive product arrays. Evaluation and
-interpolation scratch remains
-fallible. Toom-3 currently starts at 128 limbs with nonempty thirds in both
-operands and a size ratio at most 5:4; the NTT retains its 1,024-limb minimum per
-operand, 2:1 ratio, seven-eighths occupancy and 524,288 combined-limb limit.
-Occupancy includes odd-limb padding in the actual 128-bit digit counts; the
-primes' 2⁴⁰ transform order exceeds the retained cap. Independent Python,
-Malachite and Plenty oracle checks pass 608 products; the constants proof checks
-the arithmetic bounds and primality witnesses. There is no new public API,
-native dependency, copied third-party code or tables, floating-point arithmetic,
-or SIMD.
+for medium products (128+ limbs, ≤ 5:4 ratio, writing low/high products directly
+into final output regions) and replaces the large-product path with five-prime
+NTT/CRT over 128-bit digits (1,024+ limbs per operand, ≤ 2:1 ratio, 524,288
+combined-limb cap). The ~60-bit Proth primes carry primality witnesses in
+`algorithms-next/constants.py`; arithmetic uses Montgomery reduction (R = 2⁶⁴)
+and five-word Garner CRT before base-2¹²⁸ carries.
+
+Packing cuts 65,536-bit transform length from 8,192 to 1,024. Independent
+Python, Malachite and Plenty oracle checks pass 608 products with no new public
+API, native dependency, floating-point arithmetic or SIMD.
 
 Final measurements reduce multiplication from about 40.84 million to
 16.31 million instructions at 65,536 bits (2.50×), and from 84.36 million to
@@ -635,7 +625,7 @@ assignments. Extensions retain their original B IDs in the
 | B39 / #76 | [Bytes](../design/stdlib/bytes.md): owned buffers, checked ranges, explicit copies, borrowed access, list-style indexing, loops, native fill and bulk scans (issue #115). Copying slices (issue #579), borrowed `&[u8]` subranges and mutable borrowed loops (issues #581/#594) shipped. Static `bytes` literals and `ByteSource` support in byte operations and std stream writes shipped (issue #156, local PRs #198/#203). Original lossless Unix transport remains `list[u8]` (issue #61). |
 | B40 / #77 | [Binary streams](../design/stdlib/io.md): statically dispatched reader/writer/seek/close, explicit partial progress, exact/bounded reads/writes/copy, fixed buffering and distinct flush/close failures, with file/process/memory adapters over Bytes. [Sequential binary Cursor fields](../design/stdlib/io-binary.md) add checked reads/writes, payload caps and contextual truncation (issue #658). |
 | B41 / #78 | [Error context](../design/stdlib/error.md): typed operation/path/cause, explicit conversion, descriptions, stderr fallback reports, unit Results (issue #110), `Formattable` causes and readable entrypoint reports. |
-| B42 / #79 | [Time](../design/stdlib/time.md): checked durations, monotonic instants/deadlines, timestamps and sleep; [typed std time APIs and cancellable waits](../completed-work.md#typed-time-and-cancellable-waits) (issue #635). Calendar/time-zone/RFC 3339 support is the official external `plentylang/tz` package (issue #463); `Zoned.until`/`since` calendar differences shipped in v0.3.0 (issue #566). |
+| B42 / #79 | [Time](../design/stdlib/time.md): checked durations, monotonic instants/deadlines, timestamps and sleep; [typed std time APIs and cancellable waits](#typed-time-and-cancellable-waits) (issue #635). Calendar/time-zone/RFC 3339 support is the official external `plentylang/tz` package (issue #463); `Zoned.until`/`since` calendar differences shipped in v0.3.0 (issue #566). |
 | B43 / #80 | [Environment](../design/stdlib/env.md)/[process](../design/stdlib/process.md): lossless variables/snapshots/cwd, argument-vector spawning without a shell, child env/cwd, piped streams, bounded deadlock-free collection, exit/signal status, termination and reaping. [Explicit child-file inheritance](#explicit-child-file-inheritance) selects owned files and lock copies (issue #777). [Shlex](../design/stdlib/shlex.md) splits/quotes shell words without executing/expanding (issue #478). |
 | B43 / #80 | [Environment](../design/stdlib/env.md)/[process](../design/stdlib/process.md): lossless variables/snapshots/cwd, argument-vector spawning without a shell, child env/cwd, piped streams, bounded deadlock-free collection, exit/signal status, termination and reaping; redirection to owned files, including append mode, and `stderr_to_stdout` (issue #778). [Shlex](../design/stdlib/shlex.md) splits/quotes shell words without executing/expanding (issue #478). |
 | B44 / #81 | [CLI](../design/stdlib/cli.md): validated schemas, typed/repeatable arguments, `--`, help/errors and lossless paths. [Progress](../design/stdlib/cli-progress.md) adds terminal-only throttled bars/spinners/counts/rates/ETA (issue #477); [fileinput](../design/stdlib/cli-fileinput.md) adds buffered fallible line iteration over native/raw command-line paths and stdin fallback (issue #553). |
@@ -804,268 +794,107 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 ## B85: Actors
 
-Compiled enum moves [pass their arguments in registers](../design/stdlib/actor-http-tls-comparison.md#passing-enum-moves-in-registers) and reuse the tag width from the type descriptor. Four x86-64 one-worker runs measured 916 fewer retired userspace instructions per small actor HTTPS GET (issue #1081).
-
-Actor TLS [sends small application records directly](../design/stdlib/actor-http-tls-comparison.md#sending-small-tls-records-directly) when the TCP queue is empty. Six paired x86-64 rounds measured 2.8% and 3.3% higher small-GET throughput with one and four workers (issue #1081).
-
-The [HTTP decoder](../design/stdlib/http-decoder.md#progress-and-events) reuses validated line endings when parsing contiguous request heads. A warmed small actor HTTPS GET took 351 fewer userspace instructions on x86-64.
-
-[Borrowing byte storage during growth](../design/stdlib/actor-http-tls-comparison.md#borrowing-byte-storage-during-growth) removed 246 instructions per warmed small HTTPS GET on x86-64 (issue #1081).
-
-Pinned workers [poll the Linux selector directly](../design/stdlib/ready.md) at a zero deadline. A 5,185-request x86-64 actor HTTPS trace eliminated 836 `ppoll` calls (issue #1081).
-
-The runtime [constructs empty header and trailer collections](../design/stdlib/actor-http-tls-comparison.md#constructing-empty-http-collections) with 356 fewer userspace instructions per warmed small HTTPS GET on x86-64 (issue #1081).
-
-Actor callbacks use a [fixed-size witness for stage operations](../design/stdlib/actor-http-tls-comparison.md#storage-for-actor-callback-contexts). On x86-64 this removed four 624-byte copies and one 624-byte clear per warmed small HTTPS GET (issue #1081). The [warmed request profiles](../design/stdlib/actor-https-instructions.md) identify the callers responsible for the remaining copies and HTTP parsing costs.
-
-Actor-owned sockets can [deliver readiness directly on their worker selector](../design/stdlib/actor-http-tls-comparison.md#delivering-socket-readiness-directly), avoiding an epoll group lookup on each event (issue #1081).
-
-Actor TLS [borrows session and destination storage](../design/stdlib/actor-http-tls-comparison.md#borrowing-tls-buffers-during-actor-turns). Four warmed small requests used 69 fewer retains and 271 fewer releases (issue #1081).
-
-Actor TLS [sends full records directly on Linux](../design/stdlib/actor-http-tls-comparison.md#sending-full-tls-records-directly). Short writes retain the unsent suffix. The actor HTTPS throughput target remains in B85 (issue #1081).
-
-Compiled enum moves [use per-variant layout metadata](../design/stdlib/actor-http-tls-comparison.md#moving-enum-payloads-during-actor-turns). One-worker actor HTTPS used 16.7% fewer userspace instructions per small GET (issue #1081).
-
-Pinned HTTP workers [collect up to eight readiness events per poll](../design/stdlib/actor-http-tls-comparison.md#matching-the-http-readiness-batch-to-worker-turns), matching their local ticket capacity (issue #1081).
-
-Actor HTTP now [decodes into caller storage](../design/stdlib/actor-http-tls-comparison.md#delivering-decoded-requests-into-caller-storage). The paired release benchmarks cover sixteen connections and a separate native-client load at 64 connections (issue #1081).
-
-[Four-worker x86-64 actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#four-worker-axum-reference) served 97–106% of four-worker Axum on the warm sixteen-connection workload.
-
-[Single-worker actor HTTPS](../design/stdlib/actor-http-tls-comparison.md#single-worker-actor-https-after-readiness-batching) improved 2.48–2.78 times across three warm routes on x86-64 through readiness batching, stable connection state and HTTP/TLS buffer reuse.
-
-The [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
-runs on a blocking worker, bounds each HTTP response and uses numeric origins,
-redirects and forward proxies. Loopback coverage exercises budget refusal and
-reuse, chunked bodies, stalled origins, cancellation and a pinned [actor fetch
-service](../tutorial/11-concurrency/actor-http-fetch.md).
-
-The [blocking pool API](../design/stdlib/actor-blocking.md) connects a bounded
-native job registry to serial actors, pinned homes and event HTTP/HTTPS
-servers. Completion delivery uses reserved job records, including for actors
-with zero ordinary mailbox capacity and no timers. Each callback validates
-its attachment and physical incarnation before claiming a typed result.
-Stage teardown retires its jobs without joining uncooperative workers. A real-socket
-HTTP test holds a file read open on a FIFO. Both the serial server and the
-two-worker pinned server answer a healthy request and return 503 for a second
-file request while the single job slot is occupied. Closing the writer
-completes the original response with the bytes read from the FIFO.
-
-The [registry slot reuse model](../proposals/actor-blocking-work/runtime.md#registry-slot-reuse-model) checked 122 states for each of two worker-return assumptions and reproduced seven counterexamples. A native registry regression drives both release orders after a timeout, checks capacity while one claim remains and verifies that a stale job handle cannot take or abandon its same-owner replacement.
-
-The [pinned completion model](../proposals/actor-blocking-work/runtime.md#pinned-completion-model) checks two jobs sharing a one-notice scan budget on a busy or parked home. It covers timeout followed by late return, one same-address restart and one detach/reattach. Removing the epoch increment, durable wake or full-batch continuation, or sampling the epoch after scanning, can strand a live owner’s job.
-
-Pinned workers with an attached idle pool now take cached local tickets
-without locking the directory or the pool registry at every checkpoint
-(issue #1075). A busy-home regression releases a real FIFO read while two
-actors take turns on the same core. Both callbacks stay runnable until the
-third actor receives its completion. A separate timeout test checks that the
-deadline monitor publishes a change while the native call remains blocked.
-
-On x86-64 GNU/Linux, 32 actors each completed the same eight-million-step
-checksum. Both modes opened an idle pool before timing. Each worker count
-and budget ran two warm-up pairs and 14 measured pairs, alternating the order
-of the attached and unattached runs. The table gives the percentage change in
-median elapsed time on attaching the pool. The process had one or two physical cores available to match its worker count.
-
-| Checkpoint budget | Workers | Before | With publication counter |
-|---:|---:|---:|---:|
-| 1,024 | 1 | +3.47% | +0.61% |
-| 1,024 | 2 | +4.29% | −0.07% |
-| 64 | 1 | +5.33% | +0.25% |
-| 64 | 2 | +8.77% | −0.37% |
-
-At the default budget the two-worker median was 458.46 ms without attachment
-and 458.15 ms with it. An instrumented run counted two registry lookups in
-250,020 checkpoint samples, one initial lookup per home. A separate busy-home run kept both peers spinning for 100 ms after the owner
-claimed a real result. The terminal notice and its end-of-batch check were
-the last registry calls, with over 10,000 more checkpoint samples.
-
-A separate default-budget comparison ran after the concurrent pressure soak
-ended. It interleaved old and new binaries and both attachment modes across
-one, two and four physical cores, with two warm-ups and 12 measured runs
-per configuration. The table gives median elapsed times for the attached pool.
-
-| Workers | Before | With publication counter |
-|---:|---:|---:|
-| 1 | 852.77 ms | 830.88 ms |
-| 2 | 436.56 ms | 439.13 ms |
-| 4 | 213.40 ms | 205.58 ms |
-
-Four-worker speedup against one worker was 4.00× before and 4.04× after.
-On four cores, attachment added 4.45% before the change and 0.15% after
-it. With the new scheduler and four workers, the median ratio of whole-process
-CPU time to elapsed time was 3.77 cores. All 168 measured and warm-up
-processes returned 32 correct checksums. These measurements cover pinned
-CPU callbacks on x86-64 GNU/Linux. The [HTTP pressure measurements](../design/stdlib/actor-http-resource-pressure.md)
-use server workloads and separate qualification runs. A [reproducible fixed-work driver](../design/stdlib/actor-http-resource-pressure.md#fixed-work-actor-stage-without-a-network-client) measures both budgets with one, two and four cores in the manual native ARM workflow.
-
-On native AArch64, [fixed-work stages](../design/stdlib/actor-http-resource-pressure.md#native-arm-fixed-work-results) with the idle pool attached reached 3.71× on four workers at the default checkpoint budget. The [mixed numeric GET run](../design/stdlib/actor-http-resource-pressure.md#native-arm-numeric-get-results) passed nine timeout and allocation-failure rounds across one, two and four workers.
-
-The [private blocking-work pool](../proposals/actor-blocking-work/runtime.md#native-pool)
-preallocates bounded job records and starts native workers plus a deadline
-monitor. It preserves independent output until claimed, times out blocked
-workers without reusing their slots, and validates stale handles after
-detachment and close. Native tests exercise file-read allocation failure,
-partial worker startup, deadlines, teardown and selector wakeups.
-
-The [manual native ARM matrix](../design/stdlib/actor-http-resource-pressure.md#short-native-arm-matrix) passed all twelve 4 KiB AArch64 pressure stages at revision `332698d6b`. CPU-heavy HTTP reached 1.90× with two workers and 3.07× with four. The four-worker row shared one core with the client.
-
-The [pinned stack and signal regression](../proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) checks host signal delivery on two actor workers and process-level guard exhaustion on a pinned actor. The native AArch64 shards exercise the same regression as x86-64.
-
-The [home-local checkpoint queue model](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs)
-checks starvation under repeated checkpoint yields and publication or pause
-while a worker prepares to sleep (issue #1072). Its [native regression](../proposals/multicore-actors/evidence.md#home-ready-publication-and-sleeper-registration) forces publication and pause against a live pinned scheduler and caught all five seeded faults.
-
-[Actors](../design/stdlib/actor.md) deliver supervised single-thread execution,
-per-actor heaps on x86-64 and AArch64 GNU/Linux, bounded copied-message mailboxes and trap
-containment (issue #536, local PR #657). Typed trap exits, heap-safe spawn
-checks, allocation-free timers, timeout/gone request-reply and opt-in one-for-one
-fixed-window restart shipped (issue #537, local PR #658).
-
-[Actor networking](../design/stdlib/actor-net.md) adds actor-per-connection
-listeners, pause/refuse admission, bounded back-pressure buffers, one-timer
-idle/stall/read deadlines and nonblocking dial/lookup (issue #538, local PR #660).
-[Actor TLS](../design/stdlib/actor-tls.md) uses a nonblocking TLS session
-(issue #543, local PR #664). General Watchable handles, named readiness,
-spawn tags on Down and in-place connection-buffer compaction shipped
-(issues #540–#542/#545, local PRs #661/#662).
-
-[`std.actor.http.server`](../design/stdlib/actor-http-server.md) adds a second
-HTTP/1.1 server with isolated connection construction, bounded complete-request
-handlers, resumable TCP/TLS streaming, deadlines and draining. The shared
-[`std.http.decoder`](../design/stdlib/http-decoder.md) supplies byte-feed
-request framing. Stage observations, isolated spawning and immediate/destructor
-shutdown support its lifecycle; runnable deadline and live-stage cleanup fixes
-address issues #638 and #639. Fair child-exit delivery and safe runnable-slot
-reuse under connection churn address issues #640 and #642. Scalar-wrapper list
-references use their actual storage width (issue #643), preventing neighboring
-actor-address entries from being overwritten. The [qualification record](../design/stdlib/actor-http-qualification.md)
-separates implementation delivery from production readiness and comparative
-measurements. The worker HTTP server remains independently supported.
-The [qualification record](../design/stdlib/actor-http-qualification.md) includes
-540,000 successful matched HTTP/TLS benchmark requests, a mixed-failure run
-with 400 contained traps and stable resources, and relocated native binaries.
-TLS sessions reconstruct a private configuration graph within their actor heap,
-so trapped sessions and repeated configuration rotation release retired generations
-without dropping interrupted rustls state (issue #641). This adds per-session
-configuration memory and setup work; the original TLS comparison predates that
-change. Completion acknowledgements and bounded retry timers reduced concurrent
-keep-alive mailbox retry overhead while preserving application mail, completion
-accounting and shutdown control (issue #644). The qualification record retains
-the original comparison and adds a controlled before/after HTTP measurement. A
-[refreshed TLS comparison](../design/stdlib/actor-http-tls-comparison.md)
-after both fixes records 270,000 successful requests, 9,000 verified handshakes,
-current idle RSS and 400 contained traps with stable after-batch resources.
-
-[Actor budget checkpoints](../proposals/actor-budget-scheduling.md) let
-ordinary Plenty handlers yield inside nested calls and loops. Each admitted
-actor has a guarded stack, and each handler owns its node and context while
-suspended. Mail waits for the active handler to return. A deadline or
-cancellation can return control to the caller, which can run the stage again
-or discard suspended handlers under the [stage shutdown contract](../design/stdlib/actor.md#actors-and-stages).
-Admission reserves the full callback frame before publishing the actor. A
-declined deferred restart resolves incoming requests, and stage-owned counters
-preserve HTTP completion counts through forced drain (issues #1057–#1059).
-Stages now accept a positive runtime checkpoint budget with a default of 1,024.
-The HTTP server exposes the same setting for its internal stage (issue #1060).
-The [native probe](../proposals/actor-budget-scheduling/evidence.md) records
-the experiment that preceded compiler and stage integration.
-
-The compiler rejects synchronous waits reached from [actor callbacks](../design/stdlib/actor.md#blocking-effects),
-including calls through Plenty dependencies and foreign calls declared
-`@may_block`. Opaque native code relies on the binding author's declaration.
-
-[Socket waits](../design/stdlib/actor.md#waiting-for-socket-io) can now suspend
-`started` and `receive` inside a shared helper. The stage can run peers until
-readiness, cancellation or a deadline wakes the call. TCP, UDP and DNS keep
-their ordinary result types. Single-attempt operations and readiness messages
-remain available when the same actor must continue receiving other mail. A
-parked reader can keep an explicit write watch without repeatedly waking
-the stage. Its watches resume level-triggered delivery on the private wake
-(issue #1063).
-
-The [B85 allocating mail rollback model](../proposals/multicore-actors/qualification.md#allocating-application-mail-and-retry-after-rollback) reproduced a stranded completion in both directions after two partial copies rolled back. TLC checked a dedicated one-shot retry across 4,280 states, including temporary copy refusal with spare capacity. The release-watcher alternative required atomic subscription and capacity-only refusal. The [pinned HTTP retry regression](../proposals/multicore-actors/evidence.md#http-control-retry-after-allocating-mail-rolls-back) implements the reserved one-shot and exercises both credit directions, mixed publication and rollback, stale delivery and teardown with slot reuse.
-
-Issue #1073 covers the interaction between remote Stop and the HTTP retry cell. A pinned actor can enqueue Stop after fifteen older messages while its retry is pending. The ordinary ring wraps at sixteen entries and leaves the retry cell available until delivery or teardown.
-
-The [B85 HTTP retry model](../proposals/multicore-actors/qualification.md#http-retry-triggers) checked delivery of retained offers and credits through actual timer, self-Resume and ordinary-mail callbacks. TLC exhausted 5,721 states with finite traffic and 8,383 with repeated contention. Separate counterexamples exposed sender starvation and loss of the last retry trigger on reservation rollback. A late flag-clear control reproduced issue #1067 after a live client queued a replacement Resume.
-
-The [HTTP worker scaling measurements](../design/stdlib/actor-http-worker-scaling.md) compare identical serial and pinned-worker handlers at one, two and four workers, using CPU-heavy and mixed workloads on x86-64 GNU/Linux. The [controller notification comparison](../design/stdlib/actor-http-worker-scaling.md#controller-pause-notification-at-the-default-budget) records the pause change for issue #1069, including throughput, fast-request latency and condition waits at the default checkpoint budget. The [home-residency experiment](../design/stdlib/actor-http-home-residency.md) records the child transfer change for issue #1071, allocation-refusal recovery, and separate-process controls. [Home-local checkpoint queues](../design/stdlib/actor-http-home-residency.md#home-local-checkpoint-queues) retain a bounded FIFO per worker and restore pending turns on pause (issue #1072).
-
-The [B85 HTTP completion and drain model](../proposals/multicore-actors/qualification.md#http-completion-and-drain-model) checked the handshake between two connections and one acceptor. TLC explored 2,792 fair-service states and 8,024 deadline states. Graceful return accounted for every flushed response and returned credit. Forced return preserved every count published before cutoff. Ten seeded faults produced counterexamples, including a repeated successful offer, a missing drain publication and forced shutdown without an expired deadline.
-
-The [B85 child handoff model](../proposals/multicore-actors/runtime.md#child-handoff-model-check) checked one cleanup owner across construction, publication and teardown. TLC exhausted 1,502 states and reproduced eight faults, including a final copy release waking the former constructor after shutdown had retired the child on its home.
-
-The [B85 mailbox model check](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) exercised two producers and one retirement or same-address restart. TLC exhausted 1,899 states and reproduced each of five seeded failures, including loss of a replacement's mailbox credit and a missed wake after the old heap's final pin.
-
-The [worker-wake model check](../proposals/multicore-actors/qualification.md#tests-that-distinguish-the-designs) exercises two pinned workers across mail publication, socket readiness and pause. TLC exhausted 835 states with the durable wake and reproduced stranded peer mail when the signal was reduced to a pulse.
-
-The [multicore actor proposal](../proposals/multicore-actors.md) specifies how the delivered checkpoint, blocking-effect and socket-wait contracts would carry over to pinned worker threads. [Delivery and construction experiments](../proposals/multicore-actors/evidence.md) test the proposed boundaries. The [native ownership regression](../proposals/multicore-actors/evidence.md#native-heap-ownership-and-trap-recovery) runs two dedicated workers alongside an ordinary serial stage through allocation refusal, trap cleanup and budget resumption. The [private stage controller](../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) assigns generation-checked root reservations to workers and shares saturating counters. The compiler checks the concrete callback graph and transfer types before worker admission. The [cross-worker mailbox](../proposals/multicore-actors/evidence.md#cross-worker-mailbox-delivery) pins the receiver during structural copies and revalidates publication across replacement. The [private pinned root dispatcher](../proposals/multicore-actors/evidence.md#scheduling-pinned-roots) alternates runnable peers at checkpoints, wakes idle workers on delivery and reclaims retired heaps on their owner. The [private run barrier](../proposals/multicore-actors/evidence.md#pausing-and-resuming-pinned-roots) pauses these workers for observation and resumes queued mail and checkpointed callbacks. The [private child handoff](../proposals/multicore-actors/evidence.md#child-construction-on-the-parent-worker) delivers mail queued during construction after the child starts on its assigned home. A child that stops, fails or traps on that worker now [notifies its parent in mailbox order](../proposals/multicore-actors/evidence.md#child-exits-across-workers). Handlers now [reserve children directly](../proposals/multicore-actors/evidence.md#child-requests-from-handlers), retaining early mail and settling ordinary and isolated hook failures after the parent returns. [Supervised rebuilding](../proposals/multicore-actors/evidence.md#supervised-rebuilding-on-pinned-workers) keeps the child address and home while replacing its heap and mailbox, including when the parent is parked. [Cross-worker requests](../proposals/multicore-actors/evidence.md#requests-across-workers) now complete once across answer, timeout and receiver restart. The [private worker selector and timers](../proposals/multicore-actors/evidence.md#worker-socket-readiness-and-timers) resume parked UDP reads through a full mailbox and coalesce periodic ticks. [Reusable worker shutdown](../proposals/multicore-actors/evidence.md#reusable-shutdown-on-pinned-workers) waits for pinned copies, closes parked sockets and admits fresh roots on the same workers. The [private stage now owns its threads](../proposals/multicore-actors/evidence.md#stage-owned-worker-threads) and joins them on drop or partial startup failure.
-
-The [public whole-request HTTP entry point](../design/stdlib/actor-http-server.md#parallel-whole-requests) runs plain TCP connection handlers on an explicit number of pinned workers. It reports counted completions, refusals, protocol errors and whether shutdown drained. Two-worker loopback tests cover overlapping callbacks, exact responses under backpressure, forced return and shutdown of a published connection before its first turn. Compile checks preserve serial use of valid single-thread factories and reject unsafe parallel callbacks and unqualified node fields.
-
-The [public parallel stage](../design/stdlib/actor.md#parallel-stages) accepts an explicit worker count. It returns unstarted root nodes on admission failure, checks callback eligibility and keeps each actor on its assigned OS thread. The [runnable tutorial](../tutorial/11-concurrency/parallel-actors.md) counts primes in independent numeric intervals on two workers. The [native AArch64 qualification](../proposals/multicore-actors/qualification.md#guarded-stacks-and-host-signals-on-pinned-workers) exercised the controller, pinned dispatch, trap containment and host signals on a 4 KiB GNU/Linux kernel.
-
-The [blocking-worker compiler boundary](../proposals/actor-blocking-work/ownership.md#eligibility-and-api-capability) checks named callbacks, preserves fieldless error variants and keeps the worker's native entry private to the standard library. The native regression enters a Plenty callback from a pthread in fast-compile and optimized builds.
-
-The [general pinned-stage controller](../proposals/multicore-actors/evidence.md#general-stage-controller) adds bounded stop requests, transactional timer growth and generation-checked heap observations across worker threads. A two-worker lifecycle regression checks allocation refusal, detached addresses, rejected-node ownership and repeated shutdown on x86-64 GNU/Linux. The controller also reports serial-compatible lifetime and delivery statistics, and the compiler rejects sending a nested controller handle to a worker.
-
-The [parallel HTTPS entry point](../design/stdlib/actor-http-server.md#parallel-whole-requests) serves whole requests with an owned TLS configuration on pinned workers. The two-worker regression exercises handshake refusal and timeout, traps followed by healthy requests, TLS shutdown and actor heap reclamation.
-
-The [Linux post-drain observer](../design/stdlib/actor-http-resource-pressure.md#observing-joined-workers-on-linux) distinguishes live workers from joined tasks that remain briefly visible in procfs (issue #1074), preserving the initial snapshot and checking the final descriptor and thread baselines.
-
-The [multicore HTTP resource-pressure matrix](../design/stdlib/actor-http-resource-pressure.md) exercises the whole-request and event APIs on TCP and TLS. It reconciles peer-visible responses, admission refusals and protocol errors after each stage, checks worker and actor resource recovery across repeated stages in one process, and verifies progress while a slow reader has closed its TCP window.
-
-In [two-hour whole-request runs](../design/stdlib/actor-http-resource-pressure.md#two-hour-whole-request-pressure), independent HTTP and verified HTTPS clients reconciled 204,324,355 responses across two concurrent x86-64 servers. Each actor-local allocation refusal returned 503 and its connection recovered. Both servers drained to their original descriptor and thread counts.
-
-The [fixed-route HTTPS diagnostic](../design/stdlib/actor-http-fixed-routes.md) records elapsed time, connection placement and Linux scheduling time for each actor worker across identical request counts. The [completion-accounting experiment](../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting) isolated the cost of the former per-response credit exchange. The [HTTP server](../design/stdlib/actor-http-server.md#errors-reports-and-shutdown) now publishes the stage counter directly from each connection after its response flushes, before decoder reuse or retirement. A forced report snapshots those publications after stage shutdown.
-
-[Resident parallel actor state](../design/stdlib/actor-http-fixed-routes.md#resident-actor-state) gives each admitted node a stable slot in its activation. Ordinary turns borrow it on the home worker. The child constructor hands the same storage to the new home. Native tests exercise handoff, checkpoint suspension, failure, retirement and destructor trapping. The [fixed-route profile](../design/stdlib/actor-http-fixed-routes.md#checkpoint-cost-in-the-cpu-route) measures checkpoint cycles at one and four workers and identifies the calling loop. [Inline checkpoint charging](../design/stdlib/actor-http-fixed-routes.md#inline-checkpoint-charging) reduces the common cost of short loops while preserving the charge at each header (issue #1076). The [native ARM comparison](../design/stdlib/actor-http-fixed-routes.md#resident-actor-state-on-native-aarch64) records stock and resident results at one and two workers.
-
-The [equal-core HTTPS comparison](../design/stdlib/actor-http-tls-comparison.md#equal-core-parallel-https-on-x86-64) records ordinary and actor throughput, CPU cost, peak RSS and matched-rate tail latency on one and four x86-64 cores. A 32 KiB actor output-buffer probe narrowed the large-response gap with a measured memory cost (issue #1077).
-
-Actor HTTP connections start with up to 4 KiB of TCP output and can grow to the configured ceiling. The default fits a full 16 KiB TLS application record. The [x86-64 measurements](../design/stdlib/actor-http-tls-comparison.md#demand-sized-actor-output) compare throughput, CPU and idle memory with the fixed-buffer actor server (issue #1078).
-
-Actor HTTP handlers can [produce a fixed-length body directly in the response queue](../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue). The same queue owns the bytes through partial plain and TLS writes (issue #1079).
-
-The [single-core Axum comparison](../design/stdlib/actor-http-tls-comparison.md#single-core-axum-reference)
-records ordinary and actor reference throughput. Immediate TCP transfers, a larger TLS
-ciphertext output buffer and fixed-width date formatting raised ordinary 16 KiB
-throughput from 16,602 to 20,384 requests/s in the paired run (issue #1080).
-A follow-up combines short buffered heads with 4–16 KiB body writes and flushes
-the TLS records together. Single-worker servers can now reuse an idle
-connection through an admission-visible bounded queue. The [matched three-route
-results](../design/stdlib/actor-http-tls-comparison.md#reusing-a-recently-active-connection-on-one-worker)
-record the remaining gap to Axum.
-
-Borrowed Option and Result presence checks in the HTTP request path now
-read the variant tag in place (issue #1080). A generated-code regression
-checks all four predicates on fields whose payload owns a list. A matched
-x86-64 run of the single-worker server gave 59,266 versus 58,467 small
-GETs/s, 41,965 versus 43,581 large GETs/s, and 52,384 versus 52,284
-echoes/s. This compiler change removes the payload ownership calls. The
-three route measurements showed no consistent throughput improvement.
-
-
-The ordinary single-worker HTTPS server reached the [80% Axum throughput
-target on all three x86-64 routes](../design/stdlib/actor-http-tls-comparison.md#reusing-worker-buffers-and-parsed-input)
-(issue #1080). Workers reuse connection storage and validated response heads.
-They parse complete request heads from gathered input and preserve remaining
-body and pipeline bytes. The paired measurements cover warm HTTP/1.1 over
-TLS with sixteen persistent connections.
-
-The [mixed TLS event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#verified-tls-with-a-blocked-upstream) covers verified HTTPS clients during stalled and allocation-limited upstream fetches.
-
-The [mixed numeric HTTP GET qualification](../design/stdlib/actor-http-resource-pressure.md#numeric-http-get-under-mixed-traffic) uses a controlled upstream alongside five healthy HTTP clients. The driver verifies typed upstream timeouts, worker-budget refusal, successful reuse of the same pool, client and actor-delivery latency, and complete resource drain on x86-64 GNU/Linux.
-
-The [mixed event-handler qualification](../design/stdlib/actor-http-resource-pressure.md#mixed-cpu-and-blocking-file-event-requests) runs fast and CPU-heavy requests alongside a native file worker. It measures worker-return-to-actor-callback latency, checks that a saturated pool still permits healthy responses, and reconciles requests, descriptors, worker threads and actor heaps after shutdown. The 1-, 2- and 4-worker short runs passed on x86-64 and [native AArch64 GNU/Linux](../design/stdlib/actor-http-resource-pressure.md#short-native-arm-results-with-blocking-completions). A [four-worker x86-64 run](../design/stdlib/actor-http-resource-pressure.md#two-hour-x86-64-results-with-blocking-completions) delivered 41,327,385 file results over two hours and returned to its starting descriptor and thread counts.
-
-The [parallel event entry points](../design/stdlib/actor-http-streaming.md) support plain TCP and TLS, independently copied application mail, bounded writes and connection-local state across requests. The two-worker regression checks a binary echo spanning many writes while a second connection is active, then checks reuse, drain and heap reclamation.
-
-[Starting a root on the private stage](../proposals/multicore-actors/evidence.md#starting-one-root-on-its-worker) now runs its first slice on its assigned worker before returning. Other actors remain paused, including children constructed in that slice. The [accepted TCP handoff regression](../proposals/multicore-actors/evidence.md#accepted-tcp-streams-on-pinned-workers) checks a watched echo and exactly one close on the owning worker across trap, shutdown and descriptor reuse. The [TCP write backpressure regression](../proposals/multicore-actors/evidence.md#tcp-write-backpressure) checks that a parked writer releases its worker for another actor, resumes to deliver every byte, and can be shut down while the peer is still withholding reads. The [pinned DNS regression](../proposals/multicore-actors/evidence.md#dns-completion-on-pinned-workers) covers a resolver callback resuming after another actor runs on its worker, and shutdown while the native lookup is still outstanding. The [TLS child handoff regression](../proposals/multicore-actors/evidence.md#actor-owned-tls-child-handoff) verifies both certificate generations after parent retirement and checks socket and heap cleanup on normal close, contained trap and shutdown before first dispatch. The [private plain HTTP driver](../proposals/multicore-actors/evidence.md#whole-request-http-admission-and-drain) shares the serial drain-completion signal and verifies counted responses, concurrent progress under backpressure, forced drain and shutdown before the child starts. The [completion-credit contention regression](../proposals/multicore-actors/evidence.md#http-completion-credit-under-mailbox-contention) checks pipelined decoder reuse and independent peer progress with both control-message destinations full. Issue #1067 keeps a replacement runnable retry marked as queued when the timer pool is exhausted.
-
-The private controller now publishes [counters registered between runs](../proposals/multicore-actors/evidence.md#stage-control-and-compiler-checks) to existing workers, including on stage reuse after shutdown (issue #1066).
+### Core runtime, networking, TLS and HTTP
+
+- **Supervised actors (`std.actor`):** single-thread execution, per-actor heaps
+  on x86-64 and AArch64 GNU/Linux, bounded copied-message mailboxes, trap
+  containment, typed trap exits, allocation-free timers, timeout/gone
+  request-reply and opt-in one-for-one restart (issues #536–#537, #540–#542,
+  #545; [reference](../design/stdlib/actor.md)).
+- **Networking and TLS (`std.actor.net`, `std.actor.tls`):** actor-per-connection
+  listeners, pause/refuse admission, bounded back-pressure buffers, one-timer
+  deadlines, nonblocking dial/lookup, nonblocking TLS sessions, general
+  `Watchable` handles and in-place buffer compaction (issues #538, #543;
+  [net](../design/stdlib/actor-net.md), [TLS](../design/stdlib/actor-tls.md)).
+- **HTTP/1.1 server (`std.actor.http.server`):** isolated connection
+  construction, bounded whole-request and resumable TCP/TLS streaming handlers
+  using [`std.http.decoder`](../design/stdlib/http-decoder.md), deadlines,
+  draining and stage observations. Follow-up fixes addressed runnable deadline
+  and live-stage cleanup (#638–#639), fair child-exit delivery and slot reuse
+  (#640, #642), scalar-wrapper reference widths (#643), per-session private TLS
+  configuration graphs (#641) and keep-alive completion acknowledgements (#644).
+  The [qualification record](../design/stdlib/actor-http-qualification.md) and
+  [refreshed TLS comparison](../design/stdlib/actor-http-tls-comparison.md)
+  verify 540,000 matched HTTP/TLS requests, 270,000 post-fix TLS requests
+  (9,000 handshakes) and 400 contained traps with stable resources.
+
+### Budget checkpoints, socket waits and blocking offload
+
+- **Budget checkpoints:** ordinary handlers yield inside nested calls and loops
+  on guarded stacks with a configurable positive checkpoint budget (default
+  1,024; issues #1057–#1060; [design](../proposals/actor-budget-scheduling.md),
+  [native probe](../proposals/actor-budget-scheduling/evidence.md)).
+- **Blocking-effect checks and socket waits:** the compiler rejects synchronous
+  waits reached from [actor callbacks](../design/stdlib/actor.md#blocking-effects),
+  including `@may_block` foreign calls. [Socket waits](../design/stdlib/actor.md#waiting-for-socket-io)
+  suspend `started`/`receive` inside shared helpers until readiness,
+  cancellation or deadline while preserving explicit write watches (issue #1063).
+- **Blocking offload (`std.actor.blocking`):** bounded native job registry
+  connecting serial actors, pinned homes and event HTTP/HTTPS servers to native
+  file/blocking workers and a bounded [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
+  ([reference](../design/stdlib/actor-blocking.md),
+  [runtime/model checks](../proposals/actor-blocking-work/runtime.md#native-pool),
+  [ownership](../proposals/actor-blocking-work/ownership.md#eligibility-and-api-capability),
+  [fetch tutorial](../tutorial/11-concurrency/actor-http-fetch.md)).
+  A publication counter lets pinned workers with an attached idle pool take
+  cached local tickets without per-checkpoint registry locking (issue #1075),
+  cutting four-core idle-attachment overhead from +4.45% to +0.15% on x86-64
+  and reaching 3.71× four-worker speedup on native AArch64
+  ([results](../design/stdlib/actor-http-resource-pressure.md#native-arm-fixed-work-results)).
+
+### Multicore pinned stages and parallel HTTP/HTTPS
+
+- **Public parallel stages and servers:** [`std.actor`](../design/stdlib/actor.md#parallel-stages)
+  exposes explicit-worker pinned stages ([tutorial](../tutorial/11-concurrency/parallel-actors.md)),
+  and [`std.actor.http.server`](../design/stdlib/actor-http-server.md#parallel-whole-requests)
+  / [streaming](../design/stdlib/actor-http-streaming.md) expose parallel
+  whole-request and event TCP/TLS entry points. Pinned workers retain bounded
+  home-local checkpoint queues (issue #1072), publish registered counters across
+  reused stages (#1066) and handle remote `Stop` and timer-exhaustion retries
+  without stranding completions (#1067, #1069, #1071, #1073).
+- **Verification and pressure qualification:** TLA+/TLC models and matching
+  native regressions cover mailbox retirement/restart, durable worker wakes,
+  child handoff, HTTP completion/drain, retry rollback and home-local checkpoint
+  queues ([evidence](../proposals/multicore-actors/evidence.md),
+  [qualification](../proposals/multicore-actors/qualification.md)). Two-hour
+  x86-64 pressure runs reconciled 204.3M whole-request HTTP/HTTPS responses and
+  41.3M mixed blocking-file event responses with clean descriptor/thread drain
+  (issue #1074; [pressure matrix](../design/stdlib/actor-http-resource-pressure.md)).
+  4 KiB native AArch64 qualification passed all twelve pressure stages (3.07× on
+  four workers sharing a core with the client) plus pinned stack-guard and host
+  signal regressions.
+
+### Actor HTTPS throughput and instruction work
+
+- **Resident state, checkpointing and output queues:**
+  [resident parallel actor state](../design/stdlib/actor-http-fixed-routes.md#resident-actor-state)
+  keeps admitted nodes in stable activation slots; direct stage-counter
+  publication removes per-response credit exchange; [inline checkpoint charging](../design/stdlib/actor-http-fixed-routes.md#inline-checkpoint-charging)
+  reduces short-loop overhead (#1076); demand-sized output buffers start at
+  4 KiB and grow to a 16 KiB TLS record (#1077–#1078); and handlers can
+  [produce fixed-length bodies directly in the response queue](../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue)
+  (#1079).
+- **Axum comparisons and #1080/#1081 reductions:** the ordinary single-worker
+  HTTPS server reached the 80% Axum throughput target across all three x86-64
+  routes via connection/buffer reuse and combined head/body TLS writes (#1080).
+  Four-worker actor HTTPS reached 97–106% of four-worker Axum on warm
+  16-connection traffic, and single-worker actor HTTPS improved 2.48–2.78×
+  across three warm routes (#1081) via per-variant enum move metadata and
+  register arguments (−16.7% instructions), direct TLS record sends,
+  fixed-size callback context witnesses, borrowed byte/TLS buffers, direct
+  worker-selector polling and eight-event readiness batching, decoded-request
+  delivery into caller storage and line-ending reuse in `std.http.decoder`
+  ([TLS comparison](../design/stdlib/actor-http-tls-comparison.md),
+  [warmed request profiles](../design/stdlib/actor-https-instructions.md)).
+
+## Typed time and cancellable waits
+
+Delivered B42 (issues #635, #792): database busy timeouts, JWT validation,
+cookie lifetimes, HTTP dates and SSE retry hints use `Duration` and
+`Timestamp`; WebSocket, SSE, readiness and child deadline waits accept caller
+cancellation; and [`std.sync`](../design/stdlib/sync.md#typed-deadline-waits)
+provides typed, cancellable channel, future, token and two-channel selection
+waits (retaining millisecond primitives as low-level compatibility APIs).
 
 ## Standard-library argument and error contracts
 

@@ -102,551 +102,121 @@ and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 
-### Buffered delimiter reads after refused growth
-
-A counting-provider test verifies that retrying `read_until` on the same reader appends the refused segment once and preserves read-ahead for the following record.
-
-### Bounded reads into selected storage
-
-Native tests for `read_up_to` distinguish refused growth after a short read from successful growth followed by EOF or a reader error. No API change.
-
-### Checked SQLite TEXT with spare blocks
-
-A [checked SQLite field decoder](../design/stdlib/serial.md) can now use a counting provider with spare blocks and registration storage obtained directly from the system allocator. The test reads non-inline text, releases a selected tag rejected by a derived enum decoder, and observes allocation refusal without fallback. Nested block backing, custom bootstrap storage and recursive release still prevent safe rejection; a recursive allocation helper is not entered. No reader-wide allocation policy or runtime representation changed.
-
-### Compiled provider entry frames
-
-The [checked serialization](../design/stdlib/serial.md) budget graph now records each native allocation and release entry, the call to its Plenty wrapper, and argument space. Missing frames and unguarded cycles are not finite bounds. A SQLite TEXT test demonstrates nested release through a second instance of the same preallocated provider. No new custom-provider codec path is admitted by frame accounting alone. When a reject path cannot be bounded, the diagnostic names the function and reports the specific cause, such as an unknown callback or an unavailable native frame.
-
-### Checked system-only SQLite TEXT reads
-
-A [checked decoder](../design/stdlib/serial.md) can now construct a non-inline SQLite TEXT field with a retained system handle when the emitted program has no compiled provider adapters. The compiler skips a code-free allocator use marker and recognizes the native-only TEXT read and handle release. It still rejects unbounded compiled provider cleanup on the fault-reporting path.
-
-### SQLite row reservation before decoding
-
-A [typed SQLite reader](../design/stdlib/sqlite-rows.md) reserves room in the destination before decoding. Growth refusal leaves the fetched row pending without running field decoders. The native runtime can write SQLite TEXT and BLOB into an unpublished row using the destination allocator. A runtime test reads columns in reverse declaration order: BLOB refusal on row six releases its TEXT, preserves five rows, and permits retry on the same statement row. The generated decoder now writes supported implicitly constructed classes directly into the list slot and rolls back just the initialized fields. Compiled tests cover reordered columns, an alias, an absent optional field, BLOB and Base64, retry and skip. The compiler dump verifies field placement instead of a whole-row decode. On the direct path, TEXT, native BLOB and Base64 fields use the destination’s storage policy. A compiled counting provider refuses row six’s BLOB after TEXT succeeds: exactly one release precedes the error, five rows remain visible, and retry produces all seven rows. Starting empty, a separate provider sees three row-buffer allocations for ten two-integer rows. An ordinary destination also works with an unrelated block, dictionary or set provider. Worker joins and nested submissions distinguish those ordinary fields from fields that can retain the provider’s mutex. Using an unproven provider for the destination is still rejected. The field reads retain SQLite handle effects. Stack budgets, direct joins and nested submissions now use the same list-type analysis. A selected `list[i64]` elsewhere in a closed executable does not add callbacks to an ordinary `list[Picture]` row read. Module checks remain conservative about caller-supplied lists. Tests at the 64-field limit cover all-optional text and byte records. Payload helpers translate SQL NULL outside the generated field arms so those records fit the compiler’s local-slot limit. Row placement, reader selection, and the native stack proof share a field classifier; constructor eligibility and safe destruction remain separate checks.
-
-The worker and checked-stack analyses now share [list destination facts](../design/toolchain/02-architecture/allocator-storage.md#list-destination-facts) for list growth, SQLite payload ownership, and partial-row cleanup. The same three passes also share the rules for growth of an existing byte buffer or column list, including the sender-address buffer of a datagram receive. Worker admission and runtime behavior are unchanged. Checked codecs now budget allocation for growth of a selected row list, not for reversing or swapping its rows. The stack proof still includes release of owned operands and their fields.
-
-### Explicit text factory result facts
-
-Worker ownership, nested submission and codegen checks share [explicit text factory result facts](../design/toolchain/02-architecture/allocator-storage.md#explicit-text-factory-results). Join produces text; split can select both list backing and its text fields. Unknown factories retain the conservative list-backing fallback. No change to allocator routing or worker admission is intended.
-
-### SQLite row publication retry
-
-A [typed reader](../design/stdlib/sqlite-rows.md) collecting into a prepopulated selected list preserves five completed appends when its destination refuses growth on the sixth row. A same-reader retry publishes that row exactly once. A later SQLite step error terminates the reader without losing completed rows. This tests the destination's allocator, not a configured field allocator.
-
-### SQLite selected text column reads
-
-[`Statement.text_in`](../design/stdlib/sqlite.md) constructs independent text in the selected allocator; validation, refusal, same-row retry and owner lifetime are tested. Ordinary statement use retains its existing effects.
-
-### SQLite BLOB destination reuse
-
-[Statement.blob_append](../design/stdlib/sqlite.md) copies the current BLOB into caller storage. Counting-provider coverage distinguishes refused growth, same-row retry and capacity reuse.
-
-### SQLite named row collection
-
-[SQLite row readers](../design/stdlib/sqlite-rows.md) derive field mapping from std.serial, retain unpublished rows for retry and respect an existing destination list’s allocator. `Bytes` fields accept native BLOBs directly and retain Base64 TEXT compatibility. Field storage remains ordinary.
-
-### SQLite BLOB retry on the current row
-
-A forced Plenty allocation refusal leaves the current BLOB available for retry. The regression verifies the returned bytes after stepping through a distinct second row to completion.
-
-### Gzip finish after refused writer growth
-
-A one-byte writer and a provider that refuses growth once exercise partial delivery during gzip finalization. Retrying on the same compressor produces the uninterrupted stream byte for byte.
-
-### Streaming gzip destination storage
-
-A counting-provider and reader regression checks that one-byte gzip reads drain pending output into an existing selected range. The [allocation inventory](../design/toolchain/02-architecture/allocation-sites.md#streaming-gzip-into-an-existing-buffer) traces native storage separately.
-
-### JSON reader refill at the input limit
-
-A recording reader distinguishes window allocation refusal, an exact-fit EOF probe, and one byte consumed past the limit. No API change.
-
-### Shared JSON decoder byte set
-
-The decoder borrows its plain ASCII set instead of constructing it for each input. The window, nesting stack, and token scratch remain per decoder.
-
-### Shared JSON escape set
-
-The encoder scans a static byte literal rather than constructing an owned escape set for each document. Pending output and nesting state still use ordinary buffers.
-
-### JSON tree writer allocation audit
-
-[Traced encoder and writer storage](../design/toolchain/02-architecture/allocation-sites.md#json-tree-output-encoder-storage-versus-writer-storage). Native coverage separates allocation refusal before the first write from writer failure after an accepted prefix. No API or runtime change.
-
-### Base64 destination decoding
-
-[`base64_decode_append`](../design/stdlib/encoding.md#codecs) decodes into ordinary or selected `Bytes` without a second owner. Malformed input leaves the destination unchanged without requesting growth.
-
-### Selected byte buffers in the standard library
-
-The selected formatter, byte join and replacement, and streaming text join use
-`bytes_with_capacity` to create buffers, not a slice of an empty literal. The
-constructor itself still uses the selected slice primitive to create its owner.
-
-### Storage selection guide
-
-[Choose storage for a task](../design/stdlib/alloc.md#choose-storage-for-a-task) links ordinary list, byte-buffer and formatting operations to the point where the caller chooses storage.
-
-### Selected nested debug methods
-
-[`Formatter.format_in`](../design/stdlib/fmt.md#select-structural-field-scratch)
-now stages each nested `debug` spelling using the field allocator. Layout and
-ASCII escaping reuse the rendered spelling. `tests/test_std_alloc_field_repr.rs`
-covers invocation order, refusal partway through a field, callback errors,
-writer progress and execution with ordinary allocations disabled. The selection
-does not change ordinary formatting or allocations requested by callback code.
-
-### Base64 allocation audit
-
-Traced the ordinary Base64 and Base64url byte and text functions from borrowed
-input to [packed output and text staging](../design/toolchain/02-architecture/allocation-sites.md#base64-packed-result-or-text-staging).
-The text allocation budget test distinguishes inline output from allocation-free
-encoding. No public API changed; selecting the codec buffer remains in [B13](../backlog.md#b13-coverage-checklist).
-
-### Selected structural field scratch
-
-The [field audit](../design/toolchain/02-architecture/allocation-sites.md#who-pays-for-an-f-string-field)
-found an ordinary buffer behind aggregate f-string fields, even with a selected
-collector. `output.format_in(&scratch, f"{rows}")` builds hook-free structural
-spellings through the selected allocator. Render refusal precedes any write of
-this field. `tests/test_std_alloc_field_repr.rs` exercises refusal, nested values,
-layout, writer progress and preallocated scratch without system allocation.
-This first step covered structural values without hooks.
-
-### Submitter checks allocator callbacks
-
-Issue #1014 extends the [submitting-worker wait rule](../design/facilities/03-concurrency/executors.md) to allocator callbacks and registered state destruction. The check matches coordination types rather than allocator instances; it does not ban all custom allocation on pool workers.
-
-### Dictionary key transfer
-
-Verified insertion order and exactly-once cleanup when consuming an owned dictionary into a selected key list, including refusal before transfer. No new key API is needed.
-
-### Selected dictionary values
-
-`Allocator.into_values` consumes a dictionary into a selected list in insertion order. Reservation failure consumes the intact source; success transfers values without changing their backing.
-
-### Consuming list storage
-
-Verified destination-only growth and refusal for `extend`, and selected range transfer by consuming an owned list into a pre-reserved destination. Neither needs a new allocator API. The ordinary transfer slice still constructs its result in system storage.
-
-### Selected stable-sort workspace
-
-`Allocator.sort_stable_by_key` sorts lists and exclusive views without changing row ownership. Disordered input reserves one selected scratch block; ordered input skips the provider.
-
-### List ordering allocation audit
-
-The [allocation inventory](../design/toolchain/02-architecture/allocation-sites.md#list-ordering-result-versus-workspace) distinguishes the copied result of `sorted` from the workspace of in-place stable sorting and any allocations inside a key callback. No API changed.
-
-### Selected scratch for padded user hooks
-
-[`Formatter.format_in`](../design/stdlib/fmt.md#select-scratch-for-a-user-formatting-method) selects field scratch independently of the destination. A padded `display` or `debug` runs once into selected storage, including the temporary spelling for `!a`. Existing output limits, progress and ordinary actor formatting are unchanged. This does not select storage inside the user's method or migrate aggregate representation.
-
-### Padded quoted fields
-
-Plain quoted text with a format spec writes to the existing formatter without building a second cursor or materializing the field string. Width and precision count the escaped spelling's scalars. Hook rendering is unchanged.
-
-### F-string field allocation audit
-
-The [field inventory](../design/toolchain/02-architecture/allocation-sites.md#who-pays-for-an-f-string-field) distinguishes direct integer output, staged nested representation, and storage inside and around formatting hooks. No formatting behavior or API changed.
-
-### Decoding borrowed byte ranges
-
-`Allocator.decode_text_lossy` replaces malformed subparts without intermediate storage, including when a borrowed field cuts a UTF-8 sequence.
-
-`Allocator.decode_text` accepts a byte view directly, preserving whole-buffer calls and avoiding a temporary packed copy. Invalid UTF-8 is reported before allocation.
-
-### Selected byte replacement
-
-[`Allocator.replace_bytes`](../design/stdlib/alloc.md#replace-bytes-in-a-frame) returns independent selected packed bytes. Matches are nonoverlapping. An empty needle inserts the replacement before, between and after the source bytes. Even when nothing matches, the result is an independent copy.
-
-### Selected byte joining
-
-[`Allocator.join_bytes`](../design/stdlib/alloc.md#join-byte-fields) returns independent selected packed bytes. The method borrows the list and its byte parts. It checks the total length, including separators, before requesting storage, then reserves the result and writes directly into it.
-
-### Selected byte splitting
-
-[`Allocator.split_bytes` and `split_whitespace_bytes`](../design/stdlib/alloc.md#split-byte-views-into-fields) split borrowed binary data without a system temporary. Each packed field and the list retain the allocator, including empty results. A refusal releases partial output without changing the inputs.
-
-### Selected whitespace split
-
-Omitting the separator in [`Allocator.split_text`](../design/stdlib/alloc.md#split-text-into-selected-storage) skips runs of Unicode whitespace. Even an empty result retains its growth allocator.
-
-The [quoted-text formatting audit](../design/toolchain/02-architecture/allocation-sites.md#formatting-quoted-text-from-strrepr) traces ordinary `str.repr` scratch and result storage. [`Allocator.quote_text`](../design/stdlib/alloc.md#quote-plain-text) now quotes borrowed text directly into inline or selected storage without a growable buffer.
-
-The [formatter buffer and UTF-8 copy inventory](../design/toolchain/02-architecture/allocation-sites.md#formatter-buffers-and-packed-utf-8-copies) distinguishes caller-supplied scratch from collected output and shows how to copy a text range’s UTF-8 bytes directly into selected storage.
-
-[Collected formatting](../design/stdlib/fmt.md#select-storage-for-collected-text) now accepts an allocator for scratch and cursor growth and an independent allocator for finishing valid UTF-8 into text.
-
-### Selected line splitting
-
-[`Allocator.splitlines_text`](../design/stdlib/alloc.md#split-text-into-lines) builds a selected list and independent lines directly from the ordinary line iterator, optionally retaining each original terminator.
-
-### Selected explicit-separator split
-
-[`Allocator.split_text`](../design/stdlib/alloc.md#split-text-into-selected-storage) routes the list and its independently owned fields through the selected allocator. Partial output is released on refusal.
-
-### Selected Unicode case conversion
-
-[`Allocator.lower_text` and `upper_text`](../design/stdlib/alloc.md#convert-text-case-with-an-output-allocator) size and write the mapped Unicode result directly into inline or selected storage.
-
-### Selected exact affix removal
-
-[`Allocator.removeprefix_text` and `removesuffix_text`](../design/stdlib/alloc.md#remove-a-text-prefix-or-suffix) remove one exact prefix or suffix and use the selected allocator for the independent result. Both reuse `slice_text` in Plenty.
-
-### Selected whitespace trimming
-
-[`Allocator.strip_text`, `lstrip_text`, and `rstrip_text`](../design/stdlib/alloc.md#trim-text-with-an-output-allocator) trim Unicode whitespace and copy the retained text directly into inline or selected storage.
-
-### Selected literal text replacement
-
-[`Allocator.replace_text`](../design/stdlib/alloc.md#replace-literal-text-with-an-output-allocator) copies literal replacements into inline or selected storage without scratch. Ordinary replacement is unchanged.
-
-### Selected text repetition
-
-[`Allocator.repeat_text`](../design/stdlib/alloc.md#repeat-text-with-an-output-allocator) repeats borrowed text directly into inline or selected storage after checking the total length. Ordinary repetition is unchanged.
-
-### Selected streaming text join
-
-[`Allocator.join_text_stream`](../design/stdlib/alloc.md#join-a-generator-of-strings) consumes a generator, releases each yielded string before resuming it, and routes both its growable UTF-8 buffer and the final text through the chosen allocator.
-
-### Selected borrowed text join
-
-[`Allocator.join_text`](../design/stdlib/alloc.md#join-a-borrowed-view-of-strings) joins a borrowed view of strings directly into inline or selected result storage. Generator input and formatting are not part of this operation.
-
-### Selected text concatenation
-
-[`Allocator.concat_text`](../design/stdlib/alloc.md#concatenate-text-with-an-output-allocator) copies two borrowed UTF-8 ranges directly into inline or allocator-selected result storage. It does not change ordinary concatenation, joining or formatting.
-
-### Materialize a view of shared handles
-
-[`Allocator.share_view`](../design/stdlib/alloc.md#share-a-view-of-handles-into-a-list) returns an independent selected list and shares the existing payload at every input position. Empty ranges, repeated handles, provider refusal and retained growth are covered by compiled tests. General `copy_view` still rejects direct `Shared` elements.
-### Public selected text slices
-
-[`Allocator.slice_text`](../design/stdlib/alloc.md#copy-a-text-slice-with-an-output-allocator)
-copies Unicode scalars from a borrowed whole string or substring into an
-independent `str`. The [label example](../tutorial/04-collections/allocation.md#keep-text-from-a-borrowed-label)
-shows that the input can change immediately afterwards. Short results stay
-inline; longer results retain the output provider, including when dropped on
-a worker. See the [slice inventory](../design/toolchain/02-architecture/allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
-for routing and regression tests. Other allocating text operations remain B13 work.
-
-### Public selected columnar list slices
-
-[`Allocator.slice_clist`](../design/stdlib/alloc.md#copy-a-columnar-list-slice)
-copies primitive row fields into their final columns without heap scratch.
-The result keeps the output allocator for growth and release, even for an
-empty selection. Bracket slicing remains ordinary. The [sampled readings
-example](../tutorial/04-collections/allocation.md#keep-a-sample-of-columnar-rows)
-shows source independence. This selects owning slices, not all clist constructors.
-
-### Public selected packed byte slices
-
-[`Allocator.slice_bytes`](../design/stdlib/alloc.md#copy-a-byte-slice-into-packed-storage)
-lets callers copy a range or stride from a byte view straight into packed
-`Bytes` using the output allocator. The [frame example](../tutorial/04-collections/allocation.md#keep-part-of-a-byte-frame)
-grows the result after dropping the frame and allocator handle. Ordinary byte
-brackets and the strict `Bytes.slice` method do not inherit a provider.
-The [slice inventory](../design/toolchain/02-architecture/allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
-records routing, rollback and regression coverage. This selects byte-slice
-results, not storage for all allocating `std.bytes` operations.
-
-### Selected ASCII byte case and strip copies
-
-[Selected case and strip operations](../design/stdlib/alloc.md#change-ascii-case-or-strip-byte-edges)
-produce packed byte buffers without first allocating an ordinary result. They
-preserve arbitrary binary data outside the ASCII mappings or selected trim
-set. The [padded label example](../tutorial/04-collections/allocation.md#normalize-a-padded-byte-label)
-uses both operations without decoding. Tests cover allocation refusal, release
-of provisional backing, and retained growth even when all bytes were trimmed.
-
-### Public selected view-to-list copies
-
-[`Allocator.copy_view`](../design/stdlib/alloc.md#copy-a-slice-view-into-a-list)
-lets a helper with only a `&[T]` return an owned `list[T]` in caller-selected
-storage. It copies just the viewed elements, using the selected provider for
-new nested owners too. The [scores example](../tutorial/04-collections/allocation.md#keep-scores-from-a-borrowed-view)
-shows the result surviving an edit to the source. `tests/test_std_alloc_copy_view.rs`
-covers list and packed-byte inputs, refusal partway through a nested copy,
-retained growth, and loan and element restrictions. The [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
-distinguishes this method from ordinary view copy/share.
-
-### Public selected list slices
-
-[`Allocator.slice`](../design/stdlib/alloc.md#copy-a-list-slice-with-an-output-allocator)
-lets callers choose storage for selected list elements without first copying
-an entire list. It borrows the input and uses bracket bounds and copy rules;
-`Unset.Unset` represents an omitted bound without reserving any `i64` value.
-The [allocation lesson](../tutorial/04-collections/allocation.md#copy-selected-list-elements)
-shows why an omitted reverse stop differs from `-1`.
-
-`tests/test_std_alloc_slice.rs` covers public calls and rejection cases. The
-[allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
-identifies separate native tests of retained growth, shared leaves and rollback.
-Other owning slice paths remain in [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
-
-### Public selected key-view conversion
-
-[`out.to_set(view)`](../design/stdlib/alloc.md#copy-dictionary-keys-into-a-set)
-materializes just the keys of a borrowed dictionary in a caller-selected set.
-Values stay in place even when they cannot be copied. The trusted method takes
-an existing view or a `keys()` projection; user functions still borrow the
-dictionary, as in the [player names example](../tutorial/04-collections/allocation.md#keep-the-player-names-without-copying-the-scores).
-
-`tests/test_std_alloc_key_view.rs` covers the public calls, refusal and scoped
-worker rules. The [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#dictionary-key-views-and-independent-results)
-identifies the separate native rollback and finite-set tests. For binary operations, see
-[selected set algebra](#public-selected-set-algebra).
-
-### Public selected copy
-
-[`Allocator.copy`](../design/stdlib/alloc.md#copy-with-an-output-allocator)
-exposes the destination-aware copy walk for eligible values, not just members
-of a set result. Newly duplicated owners use the output provider throughout;
-inline data needs no heap scratch and retained leaves keep their provenance.
-Partial failure returns `AllocError` and leaves the source intact. The
-[allocation lesson](../tutorial/04-collections/allocation.md#copy-a-value-into-selected-storage)
-shows a copied record whose nested list grows after the handle is dropped.
-
-`tests/test_std_alloc_copy.rs` covers typed references, inline results, a worker
-copy with a refusing provider, and compiler restrictions. The
-[allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md)
-distinguishes that compiled entry from direct native walker coverage and from
-ordinary key-view and slice results. See [B13](../backlog.md#b13-explicit-allocator-implementation-sequence)
-for remaining scope.
-
-### Public selected set algebra
-
-[`Allocator.union`, `intersection`, `difference` and `symmetric_difference`](../design/stdlib/alloc.md#set-algebra-with-an-output-allocator)
-let callers choose the provider for an independent result rather than relying on
-ordinary set allocation. Direct calls now accept matching sets or dictionary
-key views in either position without changing the public set/set declarations.
-Both inputs stay borrowed and unchanged on error. No input set is materialized
-and dictionary values are not copied. The result and any newly allocated key
-copies use the chosen provider; existing shared leaves retain their backing.
-Legal affine keys need not be `@copy`; keys with custom cleanup are rejected.
-
-`tests/test_std_alloc_set_algebra.rs` covers the four public calls on hash sets
-and bitsets, mixed operands and argument order, partial provider failure,
-worker borrows, result lifetime and type restrictions. The [allocation lesson](../tutorial/04-collections/allocation.md#choose-storage-for-a-set-result)
-shows how to select an allocator for a difference. Other independent collection
-results and the storage-policy audit remain in [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
-
-### Private selected set algebra
-
-The native runtime can build an independent result with a provider distinct
-from either input's provider. Tests cover failure during result construction,
-result lifetime after input destruction, and compact finite sets. This covers
-four operations on borrowed ordinary sets. Recursive copying now uses the
-result allocator for new boxes and collections while retaining shared leaves.
-Native tests cover a legal affine record key and, separately, all 21 allocation
-failure points in a nested dictionary copy. This initial increment changed no public binding. See [independent set results](../design/toolchain/02-architecture/allocator-storage.md#independent-set-results).
-
-### Public selected dictionaries and sets
-
-[`Allocator.empty_dict`, `dict_with_capacity`, `empty_set` and `set_with_capacity`](../design/stdlib/alloc.md#dictionaries-and-sets)
-construct ordinary builtin owners. Hash-backed owners retain the selected
-allocator for the object, rows, order links and buckets through growth and drop.
-Finite-domain sets keep their inline bitset in one selected owner allocation.
-Selection does not change key admission, borrowing or worker transfer, or choose
-an allocator for nested strings, independent copies or set-algebra results.
-`tests/test_std_alloc_dict_set.rs` covers the public constructors; see the
-[runnable allocation lesson](../tutorial/04-collections/allocation.md#select-collection-storage-explicitly).
-
-### Private selected hash-table storage
-
-Hash-backed dictionaries and sets can retain an explicit allocator for their
-rows, order links and bucket tables in the native runtime. Previously, those
-links and buckets used ordinary vectors even though dense lists already
-supported selected rows. Native tests exercise growth with ambient allocation
-refused, sparse relocation, failed rehash and cross-provider cleanup. See
-[native hash-table storage](../design/toolchain/02-architecture/allocator-storage.md#native-hash-table-storage)
-for the failure contract. This earlier runtime increment did not expose Plenty constructors.
-
-### Public selected boxes and generator collection
-
-[`Allocator.box`](../design/stdlib/alloc.md#selected-boxes-and-collection) moves a
-value into an ordinary concrete `Box[T]` whose storage uses the selected
-allocator. Success transfers ownership; failure returns the unchanged value in
-`BoxError[T].Allocation`. The box keeps its provider for taking and destruction.
-Its compiled path uses the private `__allocator_box` intrinsic (opcode 658) with a
-borrowed source and a success-only commit, so allocations already inside the
-content keep their original allocators.
-
-[`Allocator.list`](../design/stdlib/alloc.md#selected-boxes-and-collection)
-collects a generator as ordinary Plenty iteration over a selected empty list and
-`append`. It adds no collector intrinsic and reserves no capacity from the source.
-The call consumes the generator on every return: failures drop its captures, the
-current uninserted item and the partial list exactly once, with no resumable
-result. The collector has no item cap of its own; the system root is unbounded,
-and source termination and producer allocations remain the caller's concern.
-
-The collector's consuming-failure and no-cap policies are narrow exceptions in the
-[std conventions](../design/stdlib/conventions.md#returning-moved-inputs), with
-their limit recorded under [Limits](../design/stdlib/conventions.md#limits). The
-rule is not relaxed for other std APIs. Actor exclusion, callback safety and
-registration's two bootstrap allocations are unchanged. Issue #994 fixes native
-allocator dispatch to reject unsupported contexts before reading descriptors;
-ten bounded arena subprocess probes exercise both actual dispatcher entry paths.
-
-Coverage is in `tests/test_std_alloc_consumers.rs`. The [B13 migration](../backlog.md#b13-explicit-allocator-implementation-sequence)
-extends beyond these constructors and the collector.
+Public [`std.alloc`](../design/stdlib/alloc.md) delivers explicit allocator
+handles, compiled custom providers, safe byte blocks and selected builtin
+owners, slices, copies, text/byte operations, formatting scratch and audited
+library I/O. See [Choose storage for a task](../design/stdlib/alloc.md#choose-storage-for-a-task)
+and the [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md);
+remaining migration and audit scope stays in
+[B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
 ### Public compiled custom providers
 
-[`std.alloc`](../design/stdlib/alloc.md#custom-providers) now registers ordinary
-Plenty providers through `allocator(bootstrap, provider)`. Previously only the
-system root was publicly selectable. Public mutable `allocate`/`release`
-methods use safe blocks; state, effects and destructors are worker-certified
-even without `spawn`. Serialized callbacks allow retained handles to keep the
-existing builtin list type and its element-dependent restrictions.
+[`std.alloc`](../design/stdlib/alloc.md#custom-providers) registers ordinary
+Plenty providers through `allocator(bootstrap, provider)`. Public mutable
+`allocate`/`release` methods use safe `ByteBlock` owners; state, effects and
+destructors are worker-certified even without `spawn`, and serialized callbacks
+keep the ordinary builtin owner types and restrictions.
 
-Registration makes exactly two explicit-bootstrap allocations (selected state
-box and control), with no hidden fallback. Both failure points return the
-original provider unchanged in `RegistrationError[P]`; success retains provider
-and bootstrap storage through owner cleanup. Existing nested allocations are
-not redirected. Requests include metadata/padding; release receives the full
-original backing zeroed, after typed cleanup. Returned allocation errors remain
-recoverable; callback, transitive-cleanup and final-state traps are process-fatal.
-Whole-program actor exclusion and native context guards remain in force, not a
-certificate for arbitrary foreign provenance.
+Registration makes two explicit-bootstrap allocations (state box and control)
+with no silent fallback, returning the unchanged provider in
+`RegistrationError[P]` on refusal and retaining provider and bootstrap storage
+through owner cleanup. Release receives the full original backing zeroed after
+typed cleanup. Returned allocation errors are recoverable; callback,
+transitive-cleanup and final-state traps are process-fatal. Whole-program actor
+exclusion and native context guards remain enforced (`tests/test_std_alloc_provider.rs`).
 
-`tests/test_std_alloc_provider.rs` supplies compiled coverage for retention,
-failure/rollback, worker execution, callback serialization, private ABI transfer,
-block validation, fatal traps and admission. The registration allocation-budget
-case requires `runtime-checks`. Validation passed: 332 compiler, 6,975 integration
-and 341 runtime tests, executable book examples, Clippy and the complete 3,324-page
-docs-site check. Focused Valgrind coverage traced 36 successful compiled executions;
-30 trap executions ran natively, not under Valgrind. The PR records full counts,
-ignored tests and timing evidence.
+### Selected builtin owners, slices and copies
 
-This delivers public compiled custom providers, not comprehensive allocation
-control. Selected boxes and generator collection were then still outstanding; the
-[public selected-box milestone](#public-selected-boxes-and-generator-collection)
-later delivered them. Broader language/std allocator coverage remains in
-[B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
-Scoped/resettable arenas and thread-confined experiments stay separate.
+- **Boxes, lists and generator collection:** `Allocator.box` moves a value into
+  a `Box[T]` backed by the selected allocator (returning the unchanged value in
+  `BoxError[T].Allocation` on refusal; private `__allocator_box` intrinsic).
+  `Allocator.list` collects a generator into a selected list (consuming the
+  generator on failure; narrow exception in [std conventions](../design/stdlib/conventions.md#returning-moved-inputs)).
+  Issue #994 fixed native allocator dispatch to reject unsupported contexts
+  before reading descriptors (`tests/test_std_alloc_consumers.rs`).
+- **Dictionaries, sets and algebra:** `empty_dict`, `dict_with_capacity`,
+  `empty_set`, `set_with_capacity` (`tests/test_std_alloc_dict_set.rs`),
+  `to_set` for dictionary key views (`tests/test_std_alloc_key_view.rs`),
+  `into_values` and `union`/`intersection`/`difference`/`symmetric_difference`
+  on matching sets or dictionary key views (`tests/test_std_alloc_set_algebra.rs`).
+  Hash-backed owners retain the selected allocator across growth and drop;
+  finite-domain sets keep inline bitsets in one selected allocation.
+- **Copies, slices and ordering:** `Allocator.copy` (`tests/test_std_alloc_copy.rs`),
+  `copy_view` (`tests/test_std_alloc_copy_view.rs`), `share_view` (materializing
+  shared handles without copying payloads), `slice` (`tests/test_std_alloc_slice.rs`),
+  `slice_clist` and `sort_stable_by_key` (selecting scratch only on disordered
+  input). Audited consuming list `extend`/range transfer and dictionary key
+  transfer into selected lists without adding new APIs.
+- **Worker safety:** issue #1014 extended the
+  [submitting-worker wait rule](../design/facilities/03-concurrency/executors.md)
+  to allocator callbacks and registered state destruction.
 
-### Earlier increments
+### Selected text, bytes and formatting
 
-The records below retain each increment's scope and validation at delivery;
-limitations subsequently removed are superseded by the public bridge above.
+- **Text operations:** `slice_text`, `concat_text`, `join_text`,
+  `join_text_stream`, `repeat_text`, `replace_text`, `strip_text`/`lstrip_text`/
+  `rstrip_text`, `removeprefix_text`/`removesuffix_text`, `lower_text`/
+  `upper_text`, `split_text` (whitespace and explicit separator),
+  `splitlines_text` and `quote_text` write inline or selected storage directly
+  without system temporaries and release partial output on refusal.
+- **Byte operations:** `bytes_with_capacity`, `slice_bytes`, ASCII case/strip
+  copies, `split_bytes`/`split_whitespace_bytes`, `replace_bytes`, `join_bytes`,
+  and `decode_text`/`decode_text_lossy` over borrowed byte ranges (validating
+  UTF-8 before allocation and avoiding scratch on lossy decoding).
+- **Formatting:** [collected formatting](../design/stdlib/fmt.md#select-storage-for-collected-text)
+  accepts separate buffer and final-text allocators.
+  [`Formatter.format_in`](../design/stdlib/fmt.md#select-structural-field-scratch)
+  selects field scratch for padded `display`/`debug` hooks, structural fields
+  and nested `debug` spellings (`tests/test_std_alloc_field_repr.rs`). Padded
+  quoted fields stream directly to the existing formatter without materializing
+  a temporary.
 
-The [first public allocator binding](../design/stdlib/alloc.md) (`std.alloc`)
-exposes the explicit system allocator to application code. `system()` obtains an
-allocation-free system-root handle, `Allocator.share()` yields another handle, and
-`empty_list[T]()`/`list_with_capacity[T](capacity)` construct builtin `list[T]`
-with that allocator selected. Handles support workers; lists retain their
-ordinary element-dependent worker and borrowing rules. Allocation failure returns `AllocError` with
-`OutOfMemory`/`CapacityOverflow` variants. Five focused integration tests cover
-handle escape and list growth, worker transfer and construction/destruction,
-nested records with exact-once destruction, and actor heap rejection. That increment
-excluded custom providers, boxing, generator collection and the full
-std-wide migration. This is groundwork for complete allocator selection, not
-yet completion of B13.
+### Selected SQLite, JSON, Base64, gzip and stream I/O
 
-The [safe-block binding](../design/stdlib/alloc.md#safe-byte-blocks) adds copyable,
-validated `Layout` requests and affine `ByteBlock` owners. Layout validation and
-disjoint splitting allocate nothing; even empty ranges retain backing. Block
-creation zeroes bytes, preserves allocation errors and supports requested
-alignment. Private representation prevents forging or duplicating owners;
-checked borrows permit worker reads and exclusive mutation. Compiled tests cover
-validation/privacy, zeroing/alignment, moves/returns/container relocation,
-workers, bounds traps and allocation-free splitting under injected failure.
-Native tests cover custom-provider error preservation and final backing/provider
-destruction on a worker. Public custom-provider registration was not yet present.
+- **SQLite row decoding and column reads:**
+  [typed SQLite readers](../design/stdlib/sqlite-rows.md) derive field mapping
+  from `std.serial`, reserve destination list space before decoding, write
+  supported implicitly constructed classes directly into the list slot (rolling
+  back initialized fields on refusal so the statement row remains pending for
+  retry), and accept native BLOBs alongside Base64 TEXT. `Statement.text_in`
+  and `Statement.blob_append` copy TEXT/BLOB columns into selected storage with
+  same-row retry. Checked decoders support system-only and preallocated
+  counting-provider TEXT reads (`std.serial` budget graphs account for native
+  allocation/release wrapper frames). Worker joins, nested submissions and
+  checked-stack proofs share
+  [list destination facts](../design/toolchain/02-architecture/allocator-storage.md#list-destination-facts)
+  and [explicit text factory result facts](../design/toolchain/02-architecture/allocator-storage.md#explicit-text-factory-results).
+- **JSON, Base64, gzip and streams:** JSON decoders and encoders borrow static
+  plain-ASCII and escape byte sets instead of allocating per document, with
+  refill and tree-writer storage audited in the
+  [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#json-tree-output-encoder-storage-versus-writer-storage).
+  [`base64_decode_append`](../design/stdlib/encoding.md#codecs) decodes into
+  caller-selected `Bytes` without growth on malformed input. Streaming gzip
+  drains into selected output and recovers from refused writer growth during
+  finalization; `read_until` and `read_up_to` preserve read-ahead and short-read
+  state on refused growth.
 
-The [experimental std module](../design/stdlib/experimental-alloc.md) supplies
-retained system and bounded arena handles plus an integer-only list. Small
-programs exercise either allocator and both together, including growth after
-caller handles are dropped. Existing generator syntax already accepts
-`allocator.list(a for a in b)?`; no parser change was needed. Seven integration
-tests cover routing, partial failures, parent lifetimes and conservative thread
-rejection; executable cases pass with optimization off/on and under Valgrind,
-including injected failures of real C allocations. This is a narrow prototype,
-not builtin allocator support or completion of B13. The
-[evidence](../proposals/allocator-experiments.md) records its boundaries;
-remaining scope stays in [B13](../backlog.md).
+### Earlier increments and native substrate
 
-The safe backing-block increment adds checked `ByteBlock` ownership, disjoint
-splitting and a `BlockProvider` protocol. An ordinary external bump allocator
-manages those blocks without raw pointers; returned storage survives the policy
-object and original allocator handle. Byte extents, zero initialization,
-alignment after splits, failure cleanup, private construction, prohibited copying
-and thread confinement have executable checks. The expanded allocator suite
-passes with optimization off/on and its successful cases under Valgrind,
-including injected metadata/backing allocation failures; complete docs checks
-also pass.
-
-The [generic owner](../design/stdlib/experimental-owned-list.md) completes the
-bounded stage-1 gate. `OwnedList[T, P]` retains the provider by value, moves owned
-elements through checked backing storage with private compiler slot operations,
-and returns emptied buffers through the provider's `release` callback before
-destroying it. Failed growth preserves existing values and returns the rejected
-input; partial construction cleans up exactly once. Tests cover nested records,
-arrays, enums, strings and collections, custom destructors, zero/unit payloads,
-provider cache reuse, malformed providers and actual allocation failures, in both
-compilation modes with Valgrind. Builtin owner integration, a permanent allocator
-handle representation and the comprehensive migration remain B13 work.
-
-The [native retained-handle substrate](../design/toolchain/02-architecture/allocator-storage.md)
-adds explicit bootstrap allocation, checked owned backing, atomic retention and
-serialized Rust provider callbacks. Thirteen native tests cover failures,
-alignment, lifetime, cache reuse and worker cleanup, with Valgrind checks.
-The system root bypasses ambient actor/arena routing while preserving allocation
-instrumentation. This is native infrastructure only: compiler-certified Plenty
-callbacks, builtin list/box lowering and the migration are not implemented by it.
-
-Native constructors now route ordinary box/list object storage and list row
-growth through selected providers. They retain provenance through iterative
-child destruction, release replaced buffers only after inline relocation, and
-preserve existing rows on failure. Eleven new native tests include nested owned
-records, callback ordering, partial allocation failures, worker cleanup and a
-10,000-node box graph on a small stack; combined allocator checks pass Valgrind.
-These constructors initially had no compiler or public Plenty binding.
-
-Native allocator allocation/release/destruction scopes now prevent actor and
-arena recovery from abandoning their locks or moved ownership. Callback traps
-are process-fatal; returned allocation errors remain recoverable. Eleven
-subprocess cases exercise real recovery frames, while scope tests cover nesting,
-thread isolation, allocation-free entry/reporting and native Rust unwinding.
-This is not compiler certification of provider state or effects.
-
-Private compiler admission groundwork now checks provider state, callback
-receivers, transitive/indirect effects and destructors without a worker spawn.
-It rejects actor operations reachable from callbacks. Native registration rejects
-active actor/arena contexts before allocating or taking state, returning the
-provider unchanged. Nine compiler tests and a bounded native probe cover these
-checks. At that stage there was no frontend constructor or compiled callback ABI;
-initial integration was chosen to exclude actor/arena
-interoperability rather than silently reroute allocations.
-
-This work also fixes issue #990: worker and hidden-ownership traversal skipped
-fixed-array elements. Arrays, including zero-length type witnesses, now preserve
-element thread contracts and destructor checks. Two compiled-program regressions
-reject unqualified opaque elements and unsafe destructors; a valid movable-owner
-array destroys its elements on a worker. These checks do not change allocator
-selection in existing programs.
-
-Issue #991 fixed managed cleanup escaping the allocator callback boundary during
-an existing destruction pass. Callbacks now use an isolated nested drop queue,
-so their managed cleanup finishes before the callback returns or unlocks its
-provider. The outer queue is restored on normal return and native Rust unwinding.
-Three native tests cover callback kinds and queue isolation, recoverable allocation
-failure, and iterative cleanup of 10,000 nodes on a 128 KiB stack. Three additional
-actor subprocess cases confirm that transitive cleanup traps remain process-fatal.
-Header/ABI layouts are unchanged; no public bridge is added.
-
-Private admission now excludes retained allocator use and actor operations in
-the same lowered program. A new `ThreadOp::AllocatorUse` marker covers system-only
-use; provider registration also implies use. The check scans unused and unrelated
-bodies before the no-worker fast path, including actor heap observation helpers.
-Five new tests cover system-only use, unrelated/unused and nested bodies,
-feature-alone compatibility and thread-safe exports. Neither marker initially had a
-frontend producer, leaving existing programs unchanged. That increment did not complete
-public bindings or certify foreign-host and ambient-arena boundaries.
+- **Initial public bindings:** `std.alloc.system()`, `Allocator.share()`,
+  `empty_list`/`list_with_capacity`, copyable validated `Layout` and affine
+  zeroed `ByteBlock` with allocation-free disjoint splitting.
+- **Stage-1 experimental prototypes:** retained system/bounded-arena handles
+  ([`experimental-alloc`](../design/stdlib/experimental-alloc.md),
+  [evidence](../proposals/allocator-experiments.md)) and the generic
+  [`OwnedList[T, P]`](../design/stdlib/experimental-owned-list.md) proving safe
+  external block providers, typed relocation, failed-growth input preservation
+  and exact-once cleanup.
+- **Native retained-handle substrate:** explicit bootstrap allocation, atomic
+  retention, serialized Rust provider callbacks and selected storage for
+  boxes, dense lists and hash-backed dictionaries/sets
+  ([allocator storage](../design/toolchain/02-architecture/allocator-storage.md)).
+- **Recovery and admission groundwork:** allocation/release/destruction scopes
+  preventing actor/arena recovery from abandoning provider locks; isolated
+  nested drop queues during callback cleanup (issue #991); fixed-array element
+  traversal in worker/destructor checks (issue #990); and whole-program
+  `ThreadOp::AllocatorUse` exclusion against actor operations.
 
 ## Shared integration fixture compilation (2026-11-14)
 
@@ -1419,292 +989,53 @@ See [iteration](../design/language/09-iteration/01-iterables.md) and
 
 ## B14: Errors
 
-[General anonymous sums](../design/language/03-types/anonymous-sums.md) preserve
-payloads, normalize membership and support injection/widening. Precise errors,
-`?` and explicit success values replaced the former `try`/`try_` allocation
-conventions; `Failure` is a last resort (issue #342), not the recommended default.
-`Option.unwrap_or` and `ok_or` shipped as part of issue #35.
-[Sum fallback conveniences](../design/language/08-errors/01-sums-and-propagation.md#defaults-and-recovery)
-(issues #800/#820) add Result.unwrap_or, lazy unwrap_or_else on both sums,
-Option.ok_or_else, and map_or/map_or_else on both sums. Owned consuming
-callbacks preserve conditional evaluation and cleanup; returning a Result from
-both mapping branches handles a fallible fallback without special propagation.
-Both sums also provide message-bearing expect with caller-located traps. B71 records typed
-presentation and `Result.map_error`/variant mapper values (issue #556).
+- **Anonymous sums and combinators:** [general anonymous sums](../design/language/03-types/anonymous-sums.md)
+  preserve payloads, normalize membership and support injection/widening.
+  Precise errors, `?` and explicit success values replaced legacy `try`/`try_`
+  allocation conventions (`Failure` is a last resort, issue #342). `Option`/
+  `Result` gained `unwrap_or`, `unwrap_or_else`, `ok_or`, `ok_or_else`,
+  `map_or`, `map_or_else` and caller-located `expect` (issues #35, #800, #820;
+  [defaults and recovery](../design/language/08-errors/01-sums-and-propagation.md#defaults-and-recovery)).
+  Class match patterns shipped with issue #558.
+- **Operators and `checked:` blocks:** [arithmetic hooks](../design/language/04-expressions/operators.md)
+  (including reflected and in-place methods, issue #512), `@newtype` forwarding
+  (issue #555) and [`checked:` blocks](../design/language/03-types/numbers.md#checked-blocks)
+  with float `div_checked` and nontrapping `MIN % -1` (issue #557).
+- **Checked-default arithmetic core:** native arithmetic follows each function's
+  or closure's declared error boundary instead of per-operator propagation
+  syntax (issue #861; [reference](../design/language/03-types/numbers.md#function-arithmetic-contracts),
+  [implementation record](https://github.com/plentylang/completed-proposals/blob/main/checked-by-default/implementation.md#current-implementation)).
+  Dynamic shifts can fail with `ShiftCountError[T]`, out-of-range literal shift
+  counts are compile errors, and float arguments to `T.try_from` provide
+  recoverable truncating conversion (issue #862). Integer module constants prove
+  divisors, shift counts and masks like literals (issue #863;
+  [literal divisors](#literal-divisors-issue-796)). Generalized initializers
+  preserve declared `E` without adding `AllocError`, and partial-`self` closure
+  capture is guarded (issue #709).
+- **`unchecked:` simplification (breaking CLI/syntax change):** lexical
+  `unchecked:` suites originally shipped with `--unchecked trap|assume` and
+  `unchecked trap:` (local PR #924; issue #764 extended assumed suites to
+  list/view/`Bytes` indexing). Both `--unchecked` and `unchecked trap:` were
+  later removed: every `unchecked:` suite traps on violation, and the obsolete
+  private callback channel (issue #614) was removed.
+- **Standard-library and repository migration:** every `std` module, parallel
+  reductions, FFI/export fixtures, runnable docs/skill examples and the
+  benchmark template migrated to explicit arithmetic error contracts (preserving
+  domain errors such as `OutOfRange`/`InputTooLarge`/`TooLarge` and saturating
+  diagnostic counters). Migration fixed filesystem walk reservation (issue #702),
+  full-range HTTP `Content-Length` parsing (#703), process-arg capacity growth
+  (#704), archive PAX decimal parsing (#705,
+  [library record](libraries.md#b38-library-breadth)), `i64.MAX` file metadata
+  rejection (#706), propagated numeric-literal context (#710), inline sort-error
+  ownership (#711) and `Unit` checked-suite verification (#712).
+- **Qualification:** full host validation (including optional dataframe/linalg
+  engines, Docker, libFuzzer, Neovim and executable docs) and controlled timing,
+  code-inspection and benchmark runs completed after fixing a concurrent port
+  collision in Caddy tests (issue #719) and an authenticated-tool alias bug in
+  the profile driver (issue #731). See
+  [checked-default validation](checked-default-validation.md) for measured
+  results and observation limits.
 
-[Arithmetic hooks](../design/language/04-expressions/operators.md) shipped for
-classes/enums, including reflected and explicit in-place methods (issue #512).
-One-field `@newtype` forwarding preserves nominal typing and explicit-hook
-precedence (issue #555). [`checked:` blocks](../design/language/03-types/numbers.md#checked-blocks)
-return typed integer overflow/zero-division errors for arithmetic written in the
-block; float `div_checked` and nontrapping `MIN % -1` accompanied them
-(issue #557). The lexical private callback channel from issue #614 (B93)
-is superseded by independent declared function/closure error contracts in the
-[checked-default compiler core](https://github.com/plentylang/completed-proposals/blob/main/checked-by-default/implementation.md#current-implementation).
-The [reference rationale](../design/language/03-types/numbers.md#function-arithmetic-contracts)
-and [numeric tutorial](../tutorial/02-values/numeric-operations.md#recover-from-overflow)
-explain why native arithmetic uses the function's declared error boundary:
-formulas stay readable without per-operator propagation syntax, while callers
-handle explicit error contracts rather than stack-unwinding exceptions
-(issue #861).
-Shifts follow the same boundary: a count that is not an integer literal can
-fail with `ShiftCountError[T]`, an out-of-range literal count is a compile
-error, and left shifts still discard high bits. Casts keep trapping; float
-arguments to `T.try_from` give their recoverable form with the cast's
-truncation (issue #862). Integer module constants prove divisors, shift
-counts and masks as their literals do (issue #863; see
-[literal divisors](#literal-divisors-issue-796)).
-That core also supports lexical `unchecked:` suites. Their
-[build modes](../design/language/03-types/numbers.md#unchecked-blocks) followed
-(local PR #924): `--unchecked trap` checks the preconditions by default,
-`--unchecked assume` omits the checks outside `std`, and `unchecked trap:`
-always traps; caches key on the mode. Issue #764 extends assumed suites to list,
-slice-view and `Bytes` index reads, writes and borrows: indices must be
-nonnegative and in range, and both bounds checks and negative normalization
-are omitted. Trapping scopes, other indexing and `std` keep their contracts.
-The `--unchecked` option and assumed suites were later removed, a breaking
-command-line change: `--unchecked` is now an unknown option in `plenty`,
-`plentyc` and `plenty script`. Every `unchecked:` suite traps on a violation.
-The `unchecked trap:` spelling was removed in the same breaking change; it is
-now a syntax error that suggests `unchecked:`.
-The private
-callback channel is removed. Initial std migration covers math helpers, bytes
-and time: integer reductions preserve typed overflow payloads, separate float
-helpers retain infallible IEEE values, serial pipeline sums return public
-results, and key sorting transports fallible callbacks' ordinary errors.
-Encoding sizes, stream extents, formatting counters, filesystem budgets and
-entropy-source offsets now preserve their existing error contracts or use
-bounds-proven opt-outs. Filesystem walks reserve only newly appended frames
-(issue #702); an allocation-failure regression distinguishes failure before
-reservation from failure while scanning a popped sibling. Coordinated adoption
-of remaining std modules, tests/examples and documentation is **not complete**
-and remains B14.
-
-Core HTTP decimal/chunk sizes, networking/readiness, bounded text operations,
-deterministic random helpers and testing streams are migrated. HTTP accepts the
-full representable Content-Length range without overflowing an ASCII-digit
-intermediate (issue #703); larger lengths remain protocol errors. HTTP and DNS
-reply-buffer extents report existing allocation-capacity errors before consuming
-another chunk. `FakeStream.fail_after` now returns a precise overflow result and
-preserves the previous schedule on failure. Counter exhaustion returns stream
-OutOfRange before mutation. Representation-limit probes exercise the actual
-private helpers without huge allocations, and RNG golden/reference sequences,
-text-wrap compatibility/allocation tests and testing-toolchain checks pass.
-
-URL output sizing, process request/output extents and incremental HTTP decoder
-arithmetic are migrated. URL expansion checks its final representation before
-allocation; terminal scans stop at the input endpoint. Process argument encoding
-reserves only additional bytes (issue #704), with zero-allocation spare-capacity
-and failed-mutation tests in debug and optimized output. Existing allocation
-causes remain intact. The process and readiness suites pass; incremental decoder
-parity tests pass apart from the still-unmigrated actor integration.
-
-Typed HTTP framing and client arithmetic now preserve existing typed transport
-causes and progress. Complete chunk wire extents are checked before delivery;
-representation failure is OutOfRange, separate from invalid transport counts.
-Boundary tests use an affine cause type without constructing huge buffers and
-verify allocation-free arithmetic in debug and optimized output. Client
-deadline saturation, bounded counters and callback independence are explicit.
-The I/O range integration and typed composition/prototype examples pass;
-those cross-module dependencies were resolved by the coordinated checkpoint
-below.
-
-JSON position arithmetic now reports the existing InputTooLarge fault before
-advancing a failing byte or ASCII-run cursor; input/output budgets and partial
-output progress remain intact. Unicode normalization arithmetic has explicit
-scalar-ceiling, successful-append and positive-index bounds. Both public APIs
-are unchanged. The component's 35 runtime-check tests pass on an isolated build
-target, including optimized/unoptimized boundaries and the Unicode normalization
-corpus; independent review found no defects. A separately reviewed TOML/regex
-checkpoint adds 40 passing component tests and preserves parse errors, document
-edit atomicity, regex work/memory limits and replacement error precedence.
-Public Match lengths now expose typed subtraction overflow; TOML location
-exhaustion uses InputTooLarge with unavailable zero coordinates at the valid
-offset. XML/CSV and broader adoption were not yet included at that checkpoint.
-
-The coordinated numerical, transport, server and actor checkpoint is integrated
-with independent source reviews. Ordinary integer SIMD operations return
-lane-typed overflow results; floats and explicit wrapping operations retain
-their contracts. Complex powers cover the full signed exponent range; matrix
-construction/indexing and statistics keep their typed errors. Diagnostic logger,
-server-report and actor counters saturate under the user-approved policy.
-Exact streamed progress, allocation extents, crypto/DER/UUID and JWT time bounds
-retain existing errors rather than hiding overflow.
-
-Actor identity generations never wrap: exhausted slots and clock records retire.
-Mailbox rebasing preserves every target-owned child-exit fence and prefix order;
-affine callback arithmetic errors reach the parent without leaking actor heaps.
-Combined targeted runtime-check validation reports 733 passes, two failures in
-still-unmigrated HTTP body/cookie dependencies and one pre-existing ignored test.
-Full crypto, JWT, HTTPS, standalone server/client and actor TLS tests now pass
-together. The optional native-engine linalg bodies were initially unrun;
-broad documentation examples, remaining modules and full measurements were
-not yet included at that checkpoint.
-
-Reviewed CLI/progress arithmetic now preserves exact work counts and output-failure
-state; the countbytes example exposes its aggregate overflow contract. Dataframe
-extents retain allocation-capacity causes, and plot counts/layout/rendering have
-explicit bounds without changing numerical aggregates. All 48 plot tests pass;
-the initial 13 dataframe native-engine self-skips were later replaced by real
-engine execution: all 17 dataframe and nine linalg tests pass, including native
-relocation and allocation cleanup after fixture-only arithmetic fixes.
-HTTP body/cookie helpers preserve semantic TooLarge errors and multipart/upload
-ownership. Actor HTTP has equivalent bounded lingering state without clamping
-actual consumed bytes; its 26 TCP/TLS/control/error tests pass. Remaining HTTP
-core failures still reach websocket. A reviewed proxy/helper checkpoint restores
-all 19 helper tests, preserving descriptor/cancellation/RFC/bulk-scan assertions.
-XML/CSV arithmetic preserves exact positions and explicit pending-output flushing
-at representation exhaustion. Temporary/system/watch/SQLite wrappers and
-compression retain their domain errors and resource/progress contracts; real
-procfs/inotify/SQLite and gzip/Brotli interop tests run. Actor HTTP interop retains
-curl and all 600 corpus mutations. Optional sqlite-vec and Docker cases remain
-unrun at this checkpoint.
-
-The final reviewed std arithmetic checkpoints cover archive, HTTP files/SSE/
-WebSocket, MIME/template/markdown, sketches and diff/image. Public mutable diff
-lengths return overflow Results. File metadata above i64.MAX is rejected before
-conditional validators (issue #706); all 11 file adapter tests now pass after
-MIME integration. The combined final component selection has 143 scoped passes,
-followed by image 23, Markdown 10, math 23 and registry/index 2 passes. The index
-reports no remaining diagnosed module. New byte-ring PNG filter operations are
-explicitly wrapping; parser columns, numerical sketch totals and semantic output
-progress remain checked rather than saturated. Independent review prompted a
-Markdown source-comment correction and an image OOM fixture change to exercise
-conversion rather than copying; both were applied and validated.
-These are focused checkpoints, not full-suite/native/export/performance acceptance.
-Reviewed parallel integer sums now expose precise first-overflow Results after
-workers drain, preserving serial-prefix behavior and callbacks-once semantics.
-All 30 pipeline tests pass. The initial implementation retains O(n) numeric values
-and combines them serially; no performance improvement is claimed. Generated
-split/count helpers have source bounds and exact extent errors; enumeration keeps
-its explicit trapping boundary.
-Reviewed early/advanced lessons, reference and skill examples use public callback
-Results and explicit worker error handling. The reviewed generic deque, heap,
-graph and LRU arithmetic checkpoint preserves public declarations and exact
-allocation/ownership contracts; its 49 targeted tests pass. Full executable
-documentation now has all 20 tests passing, rather than the initial 3 / 17.
-Reviewed fallible tree/pipeline reducers preserve ordinary callback Results,
-typed worker-error ownership and deterministic selection; 24 parallel and 37
-parallel-pipeline tests pass. Pair adapters reconstruct only the existing
-two-field split and retain affine field/error cleanup. Registry success alone did not cover these
-generic instantiations. Native export/FFI fixture adoption preserves scalar and
-fieldless error ABIs, C/C++ guard-page assertions and exact resource cleanup;
-its 23 component tests pass. Repository fixtures/examples, full native and
-all-features validation were not yet complete at that checkpoint. An earlier all-features
-baseline compiled successfully but reported 4,465 passes, 1,109 failures and
-eight ignores; 27 confirmed self-skips are included in the reported passes.
-That snapshot predates the generic/native follow-ups and is not a current pass.
-A newer complete gate at `ff52bd7e` compiled with 4,813 reported passes, 813
-failures and eight ignores, including the same 27 optional self-skips. No failed
-outer name is new relative to the older baseline, and no std-source diagnostic
-remains. Reviewed borrowing, tail/stack, control/trap and flow/shared fixture
-batches subsequently pass all 568 parent-run cases, including 258 identical
-failed names from that snapshot. No fresh whole-suite pass is inferred from
-these scoped results. Reviewed concurrency and collection fixture batches add
-183 and 428 passing parent-run cases with native worker/guard-page/ownership
-oracles retained. The pre-existing propagated numeric-literal context defect
-(issue #710) is repaired through a non-evaluating success-payload hint. A rebuilt
-main baseline rejects the original source; normal/release native regressions and
-the unchanged unsuffixed-literal callable oracle now pass. Parent checks cover
-all 109 callable and ten literal-form cases. One unoptimized range-generator
-oracle was precisely updated with explicit user approval to require its bounded
-helper and caller-provenance calls; this does not establish zero-call or
-performance equivalence.
-
-Reviewed generalized initializer errors preserve exactly the declared E, including
-generic whole-result parameters, aliases, named defaults and constructor values.
-Construction adds no AllocError implicitly. Partial initialization and affine
-error/default ownership are tested in both native modes; all 114 constructor/
-checked-default cases pass. Issue #709's partial-self closure-capture guard is
-integrated, while destructor/context exits remain infallible and C-export error
-layouts are unchanged. Generator/serial-pipeline fixture adoption has 184 passing
-cases with suspension, fusion, allocation and drop oracles intact; its corrected
-imported-callback test separately proves inlining and isolated cold/warm/edit cache
-behavior. HTTP qualification retains real TCP/TLS/curl/corpus/installed-toolchain
-assertions, with 15 passing cases and precise aggregate-overflow context. These are
-scoped checkpoints, not a substitute for the red whole-workspace baseline.
-The historical `af8aa15d` gate had 5,375 reported passes, 259 failures and
-eight ignores. After the reviewed final fixture and example batches, the complete
-host gate at `2ef36dce` passes 5,650 tests with zero failures and eight existing
-ignores. All 259 exact failed names now pass, along with sixteen new outer tests;
-all 27 known optional self-skips execute their bodies. Real native dataframe,
-linalg, tutorial engine, Docker, libFuzzer and Neovim execution is recorded.
-Existing external engines were not rebuilt; transient host-tool conditionals are
-not exhaustively traced. Two selected ignored trials pass separately. This green
-snapshot does not establish performance acceptance or validate the pending shared
-Unit checked-suite repair (issue #712). Reviewed shipped examples and structure companions pass 20 structure tests and all three
-exhaustive-example tests. The explicitly run sqlite-vec transaction/inference
-preservation trial passes with deterministic test inference, not a real embedding
-model. Local skill assembly passes 19 sync tests and 152-page/837-target link
-validation; no publication, agent trial or performance acceptance is inferred.
-A native adapter audit found and repaired inline sort-error ownership (issue
-#711): typed caller-owned storage now receives the payload before the comparator
-returns. Reviewed native range/managed-error and layout regressions pass in both
-modes without heap allocation; all 21 checked-default cases pass after parent
-integration. Native probes did not reproduce wrong output before the repair;
-the pre-repair structural regression distinguishes the lifetime/layout fix.
-The independently reviewed Unit checked-suite verifier repair (issue #712) is
-also integrated: Unit success preserves its entry type stack, while nonunit
-behavior remains unchanged. Five verifier tests and four native both-mode tests
-cover mutations, cleanup, propagation and floating division. A new comparison
-baseline fork contains the identical production repair, explicitly labelled
-“main + #712 fix”; final common-fix build and full-gate validation remain separate.
-Reviewed call-retention probes preserve their arithmetic and error oracles and
-require actual optimized native leaf calls, not source-policy inference.
-Independent final-pin untimed review accepts all 124 check/native-build
-configurations, 284 exact runtime cases and six optimized native call gates on
-the common-fix baseline/candidate pair. The full 1000/4000-unit corpora compile
-and execute their designated checksum entrypoints in all four modes and both
-generated profiles. All 24 cleanup outcomes pass; four C/I zero-allocation
-intervals have four genuinely allocating controls. These bounded calling-thread
-checks do not establish allocation totals, timing, size or whole-suite acceptance.
-Reviewed checkpoint continuation observes all 5,667 registered pairs across
-stages: 5,659 passes and eight normal ignores, including all 27 optional bodies.
-The separate uninterrupted post-#712 run completes both zero-test doctest packages
-but fails one Caddy readiness assertion: concurrent fixtures selected the same
-HTTP port. Its 5,658 passes, one failure and eight ignores remain a failed gate;
-issue #719 tracks a separate fixture fix, not an established arithmetic regression.
-A later user-approved isolated fork applies only that reviewed Rust fixture patch,
-leaving production compiler/runtime/std and native Plenty fixtures unchanged.
-Its uninterrupted host gate passes 5,669 tests with zero failures and eight normal
-ignores, including all 27 optional bodies and ten added fixture helpers; both
-actual zero-test doctest packages complete. Independent review accepts this bounded
-host qualification. Neither PR branch is merged or rewritten, and the earlier
-failed run is not relabelled. Missing wrapper classifications, sampled-process
-limits, older compatible engines and the disclosed non-test pre-clean observation
-gap remain explicit limits.
-Exploratory runtime/compiler/code smokes pass 16 runtime samples, 32 compiler
-samples and 12 code reports, retaining full corpus sizes, native oracles, optimized
-call gates and allocation-proof integrity. One sample without warmups is not
-performance acceptance. The first two-job profile attempt remains blocked before
-either producer by issue #731's authenticated-system-tool alias defect. The
-reviewed repair preserves strict non-tool alias rejection and consumes the exact
-authenticated record bytes; 102 profile and 182 combined controller mocks pass.
-The new external driver passes independent review and 58 synthetic methods, then
-a fresh two-job smoke succeeds.
-
-The full approved schedules complete serially: 2466 timed general jobs (366
-warmups and 2100 samples), all 22 code reports and all 16 official profile jobs.
-Exact attributed requests and approximate binary-unit byte displays remain
-separate metrics. Independent evidence review finds no issues with collection,
-not a general speedup or whole-proposal acceptance. Existing optimized code is
-inspected in 20 representative native symbols: guard/result/cleanup/return
-structures are accounted for, including the C→I corpus's extra widening/tag test
-and shared-cleanup differences. A bounded native/export audit establishes no
-new defect; neither review claims universal ABI coverage.
-
-The compiler benchmark template now uses precise independent arithmetic Results,
-without changing the original workload, controls or five tests. Four new tests
-bring its example suite to nine passes, including actual 1000/4000-unit checking,
-native checksums and mutation/failure paths. Fifteen arithmetic integration tests,
-formatting and strict workspace/all-target Clippy pass. Frozen comparison inputs
-remain unchanged. See [collected results and limits](checked-default-validation.md)
-for distributions, attribution, source bridging and bounded code analysis.
-Separate pre-existing archive-decimal and PNG-framing limits were recorded
-as issues #705 and #707, outside these arithmetic checkpoints. The
-[archive decimal boundary fix](libraries.md#b38-library-breadth) addresses #705.
-
-Class match patterns shipped with issue #558.
 Outstanding conveniences stay **B14/B71** in the [backlog](../backlog.md).
 
 ## B16: Values and syntax
@@ -1935,6 +1266,13 @@ share one summary per specialized function. Tests cover recursion, long chains,
 missing bodies, capability-bearing/erased callbacks, owned cleanup and source
 provenance. This changes explanations, not the accepted program set; pool
 identity/order and aggregate-only argument limitations remain unchanged.
+
+Pool scheduler guidance (issue #895) adds the
+[helper-loop lesson](../tutorial/11-concurrency/scheduler-loops.md),
+[partial-preparation example](../tutorial/11-concurrency/scheduler-preparation.md)
+and [executor explanations](../design/facilities/03-concurrency/executors.md#helper-based-schedulers)
+covering helper submission/reception, receiver-last exit cleanup and the
+boundary between #893/#894 and remaining conservative checks.
 
 See [threads](../design/facilities/03-concurrency/threads.md),
 [channels](../design/facilities/03-concurrency/channels.md),
