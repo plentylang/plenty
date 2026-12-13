@@ -2525,7 +2525,7 @@ fn build_user_function_at(
             counters: Default::default(),
             position: sites::Position::in_file(decl.source.clone(), decl.standard_library),
             trap_blocks: HashMap::default(),
-            moves: inline::Moves::find(body, false),
+            moves: inline::Moves::find(body),
             joins: Default::default(),
         };
         lower.note_stable_inputs(decl.sig.inputs.len());
@@ -3269,7 +3269,7 @@ impl Lowerer<'_, '_> {
             Op::MoveLocal(i) => {
                 let value = self.read_local(*i);
                 let ty = self.locals[*i as usize].1.clone();
-                let value = if self.moves.immediate(op, &ty) {
+                let value = if self.moves.immediate(op) {
                     value
                 } else if self.moves.in_place(op, &ty) {
                     self.moves.pending.push(value);
@@ -4578,7 +4578,7 @@ impl Lowerer<'_, '_> {
                 format!("AOT: LoadLocal({i}) has no matching input").into()
             })?;
         let v = self.read_local(i);
-        let v = if ty.can_copy() && !self.moves.immediate(op, &ty) {
+        let v = if ty.can_copy() && !self.moves.immediate(op) {
             self.snapshot_inline(v, &ty)
         } else {
             v

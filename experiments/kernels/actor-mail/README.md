@@ -63,7 +63,11 @@ temporary payload snapshots. The local transfer stage also avoids
 snapshotting a parameter immediately moved into a fresh slot. The final
 stage reads scalar fields directly through the enclosing option.
 The ordinary store still copies bytes into the destination, and managed
-values keep their ownership operations. The isolated `read_tag` variant
+values keep their ownership operations. The adopted version only forwards
+a flat, unmanaged optional enum parameter into a match at function entry.
+Forwarding unrelated local transfers slowed the HTTPS benchmark. With
+this restriction the server binary matches baseline byte for byte and
+the kernel binary matches the scalar extraction build. The isolated `read_tag` variant
 takes seven instructions including five for the frame and return. It
 needs only a register move and mask for the tag.
 

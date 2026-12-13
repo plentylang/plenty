@@ -303,24 +303,31 @@ def main() -> ():
 fn matching_an_optional_pair_needs_no_payload_scratch_slots() {
     let dir = tempfile::tempdir().unwrap();
     let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
-    std::fs::write(dir.path().join("p.plenty"), source).unwrap();
-    let output = plenty(
-        dir.path(),
-        &[
-            "--release",
-            "--dump",
-            "clif-opt",
-            "--dump-filter",
-            "value",
-            "p.plenty",
-            "-o",
-            "-",
-        ],
-    );
-    assert!(output.status.success(), "{output:?}");
-    let dump = String::from_utf8(output.stdout).unwrap();
-    let function = section(&dump, "value ");
-    assert!(!function.contains("explicit_slot 32,"), "{function}");
+    let lowered = |program: &str| {
+        std::fs::write(dir.path().join("p.plenty"), program).unwrap();
+        let output = plenty(
+            dir.path(),
+            &[
+                "--release",
+                "--dump",
+                "clif-opt",
+                "--dump-filter",
+                "value",
+                "p.plenty",
+                "-o",
+                "-",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        section(&String::from_utf8(output.stdout).unwrap(), "value ")
+    };
+    let direct = lowered(source);
+    assert!(!direct.contains("explicit_slot 32,"), "{direct}");
+
+    // An intervening call ends the proof that the caller's slot is untouched.
+    let later =
+        lowered(&source.replace("    match item:", "    print(0).unwrap()\n    match item:"));
+    assert!(later.contains("explicit_slot 32,"), "{later}");
 }
 
 #[test]
