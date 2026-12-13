@@ -222,20 +222,18 @@ every function's operations nor a second copy of the object (issue #54).
 Cranelift's verifier checks compiler-generated IR, not source programs. It runs
 in debug compiler builds, including tests; release builds omit it.
 
-The compiler uses Cranelift's backtracking register allocator. Its time grows
-with the square of a function's branch arguments, the values its branches pass
-to block parameters: two for each variable assigned in a conditional arm, for
-example. A function with more than 2,048 branch arguments is compiled with
-Cranelift's single-pass allocator instead, whose time is linear (issue #56).
-The largest function in the test suite has 156. Generated code reaches the
-limit: about a thousand conditional assignments, two thousand `match` arms, or
-a thousand-element collection literal in one function. In measurement such a
-function's machine code was 60% to 135% larger and took 1.1 to 3.6 times the
-CPU cycles to run. Applied to whole programs, the single-pass allocator reduced
-emission CPU time but increased code size and slowed native workloads, so no
-other function uses it. The choice depends on the function alone, so it is the
-same for every core count. `tests/test_large_functions.rs` runs functions over
-the limit.
+The compiler uses Cranelift's backtracking register allocator, whose time grows
+with the square of a function's branch arguments (for example, two per variable
+assigned in a conditional arm). Functions exceeding **2,048 branch arguments**
+switch to Cranelift's linear-time single-pass allocator instead (issue #56):
+
+- **Where the limit triggers:** Generated code such as ~1,000 conditional
+  assignments, ~2,000 `match` arms, or a 1,000-element collection literal in one
+  function (the largest function in the test suite has 156;
+  `tests/test_large_functions.rs` exercises functions above the limit).
+- **Trade-off:** Single-pass machine code was 60%–135% larger and 1.1×–3.6×
+  slower in measurements, so smaller functions keep the backtracking allocator.
+  The choice depends only on the function, not on worker count.
 
 ## Identical code folding
 
@@ -290,22 +288,21 @@ key changes when a constant's value or a predicate's body does.
 
 ## Call-site inlining
 
-In optimized builds, `src/codegen/inline_calls.rs` lowers some calls by
-lowering the callee's typed body in the caller (issues #548 and #722). The
-body keeps its own locals, source position, trap sites and cleanup, so traps
-and `?` failures behave as the call would; only its final return becomes a
-jump. A callee is inlined when it is not recursive, not a generator, defines
-no function and its operations, counting the callees inlined into it, stay
-within a bound. A terminal direct call is allowed when the enclosing callee
-has no managed inputs or locals and that terminal target is itself inlined
-(scalar leaf or bounded call-site body). If expansion exceeds the bound, a
-cleanup-free wrapper can instead retain callees whose complete graph is proven
-independent of caller context (issue #948). A retained terminal callee uses an
-ordinary call followed by the inline return: it returns into the containing
-frame, including through the normal result-storage ABI. The wrapper's own
-traps retain their original call-site notes. Trapping direct terminal callees
-still require full substitution; unknown and indirect terminal calls keep the
-wrapper native (issue #958). The operation bounds are unchanged:
+In optimized builds, `src/codegen/inline_calls.rs` lowers eligible calls by
+expanding the callee's typed body inside the caller (issues #548, #722). The
+inlined body keeps its own locals, source positions, trap sites, and cleanup so
+traps and `?` behave identically; only its final return becomes a jump.
+
+A callee qualifies when it is non-recursive, not a generator, defines no nested
+function, and fits its operation budget (counting nested inlined callees):
+
+- **Terminal direct calls:** Allowed in cleanup-free callees (no managed inputs
+  or locals) when the terminal target itself inlines. If full expansion exceeds
+  the budget, a cleanup-free wrapper retains context-independent callees as
+  ordinary calls (`issue #948`) while preserving the wrapper's trap-site notes;
+  trapping terminal callees still require full substitution, and unknown or
+  indirect terminal calls stay native (`issue #958`).
+- **Operation bounds:**
 
 | Callee | Bound |
 |---|---|
@@ -415,17 +412,17 @@ path; a call does not change them. A zero test or one-word release that reads
 such bytes is removed (issue #549). A constructed value whose fields have all
 been moved out is the common case.
 
-A backward liveness pass over each function finds these reads. Loops are
-solved to a fixed point; `break`, `continue`, early returns and the error path
-of `?` are followed. Only managed copyable types qualify: they have no
-destructor, so ending the last owner earlier changes no output. Generator
-bodies are skipped. A borrowed local moves only at a read after which none of
-its loans is live, by the loan liveness of the ownership checker in
-`src/ownership.rs` (issue #755). Reading a key after its `get_mut` lookup has
-ended moves it into `insert`; a read followed by a use of a reference to the
-local still copies. A local with any borrow that records no loan is never
-moved. A one-word read that feeds a collection query keeps the borrowed read
-from issue #379, which costs less than a move.
+A backward liveness pass finds these last reads (fixed point over loops,
+following `break`, `continue`, early returns, and `?` error paths). Only
+managed copyable types qualify (they have no destructor, so ending the last
+owner earlier cannot change observable output), and generator bodies are
+skipped.
+
+For borrowed locals, loan liveness from `src/ownership.rs` controls eligibility
+(issue #755): a local moves only at a read with no live loans (for example,
+reading a key into `insert` after its `get_mut` ends), never if a borrow
+records no loan, and one-word collection-query reads keep their cheaper
+borrowed read (issue #379).
 
 When a `match` reads the tag of a local it has just copied, the copy's counting
 is removed, so testing an owned scrutinee costs no runtime call. The pass runs
@@ -447,17 +444,17 @@ order. `2.0 * x` and `x * 2.0` become `x + x`, which rounds, overflows, and
 propagates signed zero, infinities and NaN identically. No other float
 operation is rewritten; there is no reassociation, fusion, or fast-math mode.
 
-A non-zero constant on the left of `-` or `/`, which cannot move, is emitted as
-lane 0 of a `vconst` vector constant (issue #380). Cranelift does not
-rematerialize a `vconst`, and x86-64 loads it from the constant pool with one
-`movupd`, so `1.5 - x` reads its constant without a general-purpose register.
-The operation and its operand bits are unchanged. Zero keeps its `f64const`,
-which lowers to a register-clearing `xorpd`, and a constant whose other operand
-is also constant is left for Cranelift to fold. In a throughput-bound loop with
-four `c - x` terms (`taskset`, `perf stat`, 10⁹ iterations, Ryzen 7 7840HS) the
-change lowers cycles from 8.8 to 5.4 billion, matching the same loop with the
-constants passed as arguments; in a loop bounded by a dependency chain the
-`movabs` was off the chain and the cycles do not change.
+A non-zero constant on the left of `-` or `/` cannot move, so lowering emits it
+as lane 0 of a `vconst` vector constant (issue #380). Cranelift does not
+rematerialize `vconst`, and x86-64 loads it from the constant pool with one
+`movupd`, avoiding a general-purpose register while keeping identical bits.
+Zero keeps `f64const` (`xorpd`), and constant pairs are left for Cranelift to
+fold.
+
+In a throughput-bound loop with four `c - x` terms (`taskset`, `perf stat`,
+10⁹ iterations, Ryzen 7 7840HS), this cut cycles from 8.8B to 5.4B (matching
+argument-passed constants); dependency-bound loops are unaffected because
+`movabs` sits off the critical path.
 
 An ordered comparison has the same register operand. x86-64 `ucomisd` keeps
 one operand in a register and reads the other from memory, and Cranelift swaps
@@ -501,17 +498,16 @@ sequences, equal bit for bit to Rust's `floor`, `ceil`, `trunc` and
 Cranelift's `floor`, `ceil`, `trunc` and `nearest` are library calls rather
 than SSE4.1 `roundsd`.
 
-For a magnitude `a` below 2⁵² (2²³ for `f32`), `(a + 2⁵²) - 2⁵²` is `a`
-rounded to a whole number, ties to even, because numbers in `[2⁵², 2⁵³)` are
-spaced 1 apart. `round` uses that directly. `trunc` steps back one when the
-rounded magnitude exceeds `a`; `floor` and `ceil` apply the sign of `x` and step
-one down or up when the rounded value lies past `x`. The step is a vector
-compare (`cmppd`) whose lane mask selects the constant 1, so no branch depends
-on the fraction. ORing in the sign bit of `x` gives `-0.0` for a negative `x`
-whose result is zero. A larger magnitude or an infinity is already whole and is
-returned unchanged, behind the one branch; a NaN passes through the arithmetic,
-which quiets it and keeps its sign and payload. A constant receiver is folded
-while lowering.
+For a magnitude `a` below 2⁵² (2²³ for `f32`), `(a + 2⁵²) - 2⁵²` rounds `a` to
+an integer (ties to even), because floats in `[2⁵², 2⁵³)` have spacing 1:
+
+- `round` uses that value directly; `trunc` steps back by 1 when the rounded
+  magnitude exceeds `a`; `floor` and `ceil` apply `x`'s sign and adjust down or
+  up using a branchless `cmppd` mask selecting `1.0`.
+- ORing `x`'s sign bit preserves `-0.0` for negative values rounding to zero.
+- Behind one magnitude branch, larger finite values and infinities return
+  unchanged, while NaNs pass through the arithmetic to quiet with sign and
+  payload intact; constant receivers fold during lowering.
 
 The calls went through `plenty_f64_math` to Rust's `libm`, which rounds with
 integer operations and data-dependent branches, and forced live float registers
@@ -536,15 +532,15 @@ more compiler instructions.
 ## Loop layout
 
 A loop header whose condition ends in a compare branches to the exit on the
-complemented compare, so the exit is the branch's first successor (issue #767,
-`lower_loop_copy` in `src/codegen/collections.rs`). Cranelift orders blocks by
-a depth-first search that visits the first successor first, then emits them in
-reverse postorder. With the body as the first successor, every loop body lands
-after all code reachable from its exit, at the end of the enclosing loop. A
-value used after an inner loop and live across it then sits in a register
-through the out-of-line body, while the header keeps it on the stack: regalloc2
-reloads it at the start of each pass. With the exit first, the body follows its
-header. In `fannkuch-redux` this removes reloads from three hot inner loops.
+complemented compare, placing the exit as the branch's first successor (issue
+#767, `lower_loop_copy` in `src/codegen/collections.rs`).
+
+Because Cranelift emits blocks in reverse postorder from a DFS visiting the
+first successor first, placing the body first pushed inner loops after all
+exit-reachable code, forcing regalloc2 to spill and reload values live across
+the loop at every iteration. Putting the exit first keeps the body directly
+after its header (removing reloads from three hot inner loops in
+`fannkuch-redux`).
 
 A condition that is not a compare, such as the join of a short-circuit `and`,
 keeps the body as the first successor: inverting it would cost a compare and a
@@ -608,16 +604,15 @@ function. regalloc2 splits such a bundle a few times, then cuts it into
 minimal pieces whose spill choice ignores loop depth, so a loop's counter or
 total ended up stored and reloaded on every pass.
 
-In a function with a loop, counting loops of callees inlined into it, an exit
-therefore stores its carried values in a stack slot and jumps to a reload
-block, which loads them and enters the shared blocks (issues #771 and #811).
-The loads address the slot from a different base than the stores, so
-Cranelift's alias analysis cannot replace a lone exit's loads with the stored
-values and reform the merge. A loop-free function passes parameters: it has
-no hot loop to protect, and a hot return path, such as a constructor called
-in a loop, would pay a store and a load. `break` and `continue` pass
-parameters too. Staging returns removes 4.4% of `n-body`'s instructions and
-1.6% of `fannkuch-redux`'s.
+In any function containing a loop (including loops from inlined callees), an
+exit therefore stages its carried values in a stack slot and jumps to a reload
+block feeding the shared exit blocks (issues #771, #811). Reloading from a
+distinct base address prevents Cranelift's alias analysis from forwarding a
+lone exit's stores and re-merging the bundle.
+
+Loop-free functions, `break`, and `continue` keep block parameters so hot
+loop-free calls (such as constructors) avoid extra stores and loads. Staging
+returns removes 4.4% of `n-body`'s instructions and 1.6% of `fannkuch-redux`'s.
 
 ## Loop counter checks
 
@@ -811,18 +806,16 @@ dependency chain, while the two copies are eliminated at register renaming.
 The lowerer therefore subtracts there. See
 `experiments/kernels/field-rng/README.md` for the measurements.
 
-A unit step that follows a successful index check of the same value, as in
-`while limits[k] < r: k += 1`, is below the row count and needs no check.
-In an unrotated loop the check runs in the header, and the body continues
-its dominance chain. A loop whose condition indexes a view or a cached list
-with an `i64` local at its top level also treats that local as its counter
-(`analyze_indexed`): the first unit step of each pass has no check, and an
-index that only grows from a nonnegative start needs no negative-index
-normalization.
-The index check of a `bytes` value counts as well, and the chain continues
-through the in-range arm of a cached `Bytes.get` or `Bytes.set` guard, whose
-other arm is a cold method call: in `block.set(i, ALU[position])` followed by
-`position += 1`, the step is a plain add.
+A unit step following a dominating index check of the same value (such as
+`while limits[k] < r: k += 1`) is provably below the row count and omits its
+overflow check. A loop whose top-level condition indexes a view, cached list,
+or `bytes` value with an `i64` local also treats that local as its counter
+(`analyze_indexed`), omitting both its first unit-step overflow check and
+negative-index normalization when it starts nonnegative and only grows.
+
+The same dominance chain continues through the in-range arm of a cached
+`Bytes.get` or `Bytes.set` guard (whose cold arm calls the method), so
+`block.set(i, ALU[position])` followed by `position += 1` emits a plain add.
 
 ## Floor division by a positive divisor
 
@@ -839,19 +832,19 @@ type, needs less (`floored` and `floored_remainder` in
 
 ## Reference parameters
 
-A reference is two words, an address and a tag shift, taken apart by `isplit`
-at each access. Cranelift numbers no multi-result instruction, so two accesses
-through one reference had two address values, and its store-to-load
-forwarding, which compares addresses by value, did not apply: after
-`self.seed = x`, `self.seed` read memory again (issue #937). A reference
-parameter is now split once, in the entry block, and every access uses those
-words (`split_reference` in `src/codegen/references.rs`). Inside a loop a
-local's read is a new value until the loop's header is sealed, so a reference
-local that the loop never writes and that held a parameter on entry is
-recorded on entry (`Bounds::parameter_locals`) and its reads use the
-parameter's words, in inlined callees as well. A reference built in view from
-an address uses that address. References that are neither, such as a local
-assigned in a branch, are split at each access as before.
+A reference is two words (address and tag shift) unpacked via `isplit`. Because
+Cranelift does not value-number multi-result instructions, splitting at every
+access broke store-to-load forwarding across consecutive accesses to the same
+reference (issue #937).
+
+`split_reference` (`src/codegen/references.rs`) splits each reference parameter
+once in the entry block so all accesses share its address value:
+
+- Unmodified locals initialized from a parameter on entry
+  (`Bounds::parameter_locals`) reuse the parameter's words across loops and
+  inlined callees.
+- References built directly from a visible address reuse that address; other
+  references (such as locals assigned in a branch) split at each access.
 
 ## Short circuits in conditions
 
@@ -902,153 +895,31 @@ same trap, position and message as before.
 
 Kernels and counts are in `experiments/kernels/bytes-literals/`.
 
+## Lent pipelines
+
+When a function takes `&mut Iter[T]`, frame specialization passes one stack
+pointer per owned pipeline state slot (source cursor, owned captures, counters,
+`chain` phase, `flat_map` inner source, `zip`/`take_while` flags) plus each
+held reference value as hidden arguments. The borrower copies owned state into
+local slots on entry and writes it back on every exit (`?`, `return`, early
+loop exit), expanding `next(p)` inline with zero heap allocation; unlent
+pipelines pay nothing.
+
 ## Measuring compilation
 
-A local run of [compiler-benchmark](https://github.com/nordlow/compiler-benchmark)
-used 40,000 functions, three requested runs, and disabled caches. The machine
-and run date were not recorded, so these numbers are not independently
-reproducible:
-
-| Compiler | Build + run (µs/function) |
-| --- | ---: |
-| Clang 22.1.8 | 172 |
-| Plenty 0.2.4 | 233 |
-| Zig 0.16.0 | 269 |
-| GCC 16.2.1 | 367 |
-| Go 1.26.10 | 440 |
-
-Plenty's build took approximately 9.3 seconds, with 176 MB peak RSS. Generated-code
-optimization was off; only the non-generic Plenty workload was implemented.
-All four adapter tests passed, including native-result verification.
-
-`examples/compile_bench.rs` generates units containing a protocol, class, enum,
-and three functions. It reports median checking time, optionally full AOT/linking,
-and a fourfold-input scaling ratio. Functions and methods independently declare
-precise arithmetic errors, use explicit successful `Ok` returns and propagate
-fallible callees without wrapping each operator. The current template generates
-40,003/160,003 lines for 1000/4000 units; see its
-[functional validation and controlled comparison](../../../completed-work/checked-default-validation.md).
-Historical measurements retain their original source shapes.
-`tests/test_compile_scaling.rs` guards against
-superlinear checking of classes, functions, protocols, enum variants, and
-`match` cases.
-
-For time and allocations per compiler phase in one run, build with the
-`profile` feature; see [Profiling the compiler](../../../development/profiling.md).
-
-For the 2026-10-10 release measurement on an AMD Ryzen 7 7840HS, x86_64 Linux,
-16 hardware threads: 4,000 units / 156,003 lines checked in 1.61 s and 16,000
-units / 624,003 lines in 6.69 s. Parallel emission and omitting release-build
-verification reduced full AOT of 1,000
-units / 39,003 lines from 3.25 s to 0.87 s, and object emission of 5,000
-units / 195,003 lines from 16.9 s to 4.35 s (2.6 s checking). With one core the
-latter took 13.2 s, isolating verifier removal. These are workload
-measurements, not general latency guarantees.
-
-The 2026-10-12 release measurement used the same machine restricted to its
-eight physical cores, and 5,000 units / 195,003 lines. Checking function bodies
-on all cores reduced the independent check from 0.48 s to 0.09 s and `--check`
-from 1.81 s to 1.44 s (five runs each). Object emission then spends, in seconds:
-
-| Phase | Threads | Time |
-|---|---|---|
-| Parsing and name resolution | 1 | 0.31 |
-| Type resolution, class expansion, generic preparation, signatures | 1 | 0.35 |
-| Lowering bodies to operations | 1 | 0.41 |
-| Layout, operation validation, rest of the frontend | 1 | 0.13 |
-| Independent check | 8 | 0.09 |
-| Tail-call preparation; declaring functions, strings, adapters | 1 | 0.19 |
-| Building IR and compiling it | 8 | 2.1 |
-| Serializing and writing the object | 1 | 0.22 |
-
-On one core, building IR takes 0.95 s and compiling it 13.1 s. On eight, the
-compile step holds every core: the main thread spends 0.05 s defining compiled
-functions and otherwise builds IR or compiles.
-
-With all 16 hardware threads the same emission took 9.9 s, against 4.2 s on
-the eight cores. The instruction count was the same; above about ten busy
-threads this machine ran at 1.1 GHz instead of 3.9 GHz. Measure on a fixed set
-of cores, for example `taskset -c 0,2,4,6,8,10,12,14`. The 2026-10-20
-measurement below did not reproduce the slowdown.
-
-The 2026-10-15 release measurement used the same eight cores while other
-builds loaded the machine, with paired runs of the compiler before and after
-building IR on worker threads. Object emission of 5,000 units took 6.0 to 6.5 s
-before and 5.7 to 5.9 s after (three runs each); 20,000 units took 25.8 to
-26.7 s and 23.2 to 24.4 s (two each). CPU time and peak memory were unchanged.
-The per-function trap-site tables added 0.4 MB of read-only data to the
-5,000-unit object (66.6 MB) and 0.2% to a linked 1,000-unit program's code
-and data. The remaining serial work is the frontend, about 1.9 s of the
-5,000-unit emission.
-
-The 2026-10-16 release measurement used the same eight cores, again beside
-other builds, with paired runs before and after resolving names, validating
-frames, preparing tail calls, and finding thread and executor adapters on all
-cores. For 5,000 units these phases took 48, 19, 35, and 20 ms instead of 99,
-85, 47, and 35 ms. `--check` took 1.77 to 2.02 s before and 1.62 to 1.84 s
-after, and object emission 6.1 to 7.9 s before and 6.0 to 6.3 s after (five
-runs each).
-Peak memory was unchanged. On 1,000 units the difference was within noise.
-
-The 2026-10-20 release measurement compared glibc malloc with mimalloc in
-paired, alternating runs of `--emit-object` (no linking), with a load average
-of 4 to 7 from other builds. Medians of three runs for 5,000 units, wall time
-with user and system CPU time in seconds:
-
-| Cache | Cores | glibc | mimalloc |
-|---|---|---|---|
-| Off | 8 physical | 2.26 (7.7 + 0.41) | 1.98 (7.2 + 0.37) |
-| Off | 16 hardware threads | 2.07 (10.7 + 0.61) | 1.74 (9.9 + 0.45) |
-| Warm | 8 physical | 2.11 (3.7 + 1.55) | 1.42 (2.4 + 0.49) |
-| Warm | 16 hardware threads | 2.13 (4.8 + 3.16) | 1.39 (2.9 + 0.57) |
-
-With mimalloc, voluntary context switches fell from 556,000 to 1,200 for the
-warm 16-thread build, and peak memory was 375 MB against 388 to 414 MB. For
-1,000 units the warm build took 0.26 s instead of 0.37 s on 16 threads, and
-peak memory rose from 92 to 110 MB. Sixteen threads were as fast as eight or
-faster, so the worker count stays one per available processor. In this run the
-clock stayed near 4 GHz on 16 threads; sixteen threads executed the same
-instructions as eight in 31% more cycles, from sharing cores.
-Parsing, type resolution, class expansion, generic preparation, signatures,
-and lowering remain on one thread, about 0.75 s of the 5,000-unit frontend,
-as do declaring functions (0.1 s) and writing the object.
-
-The 2026-10-17 release measurement used eight logical processors on four
-cores (`taskset -c 0-7`), beside other builds, before and after resolving each
-declaration once: class templates are copied without method bodies, concrete
-types are defined without copying their declarations, and signatures are
-registered from the types generic preparation resolved. Checking 5,000 units
-spent, in milliseconds (medians of nine runs each):
-
-| Phase | Threads | Before | After |
-|---|---|---|---|
-| Parsing | 1 | 279 | 279 |
-| Name resolution | 1 and all | 53 | 53 |
-| Type resolution | 1 | 107 | 86 |
-| Public API check and class expansion | 1 | 63 | 64 |
-| Generic preparation | 1 | 140 | 149 |
-| Signature registration | 1 | 85 | 28 |
-| Lowering bodies to operations | 1 | 465 | 462 |
-| Frame validation | all | 24 | 25 |
-| Independent check | all | 128 | 134 |
-| Freeing the program | 1 | 121 | 124 |
-
-`--check` took 1.51 s before and 1.46 s after (eight runs each); 1,000 units
-took 0.30 s and 0.28 s (ten runs each), and a program whose imports load 21
-standard modules 119 ms and 112 ms (twenty runs each). Peak memory fell from
-406 MB to 404 MB at 5,000 units. Object emission of 5,000 units took 5.25 s
-and 5.21 s (medians of six runs each), within noise.
-
-Running the declaration phases, from type resolution to signature
-registration, on several threads could save about 0.1 s of their 0.33 s at
-most. Type resolution creates nominal identities and generic instances in
-program order, and registration fills the signature table; only resolving
-signatures and expanding classes read the tables without changing them, and
-they would need thread-safe type tables. The parallel designs measured for
-parsing and lowering are in [Frontend and checking](frontend.md). Freeing the
-program after the independent check costs 0.12 s, which a process about to
-exit could leave to the operating system.
+- **`examples/compile_bench.rs`:** Generates units containing a protocol,
+  class, enum, and three functions (40,003 / 160,003 lines for 1,000 / 4,000
+  units; see
+  [checked-default validation](../../../completed-work/checked-default-validation.md)),
+  reporting median checking time, optional full AOT/linking, and fourfold
+  scaling ratio.
+- **`tests/test_compile_scaling.rs`:** Guards against superlinear checking of
+  classes, functions, protocols, enum variants, and `match` cases.
+- **Phase profiling and historical runs:** Build with `--features profile` (or
+  `profile-alloc`) per [Profiling the compiler](../../../development/profiling.md).
+  Dated `compile_bench` and `compiler-benchmark` release measurements live in
+  [Compilation timing measurements](../../../development/profiling-compilation-results.md).
 
 Report build mode, machine, input size, repetitions, and included phases with
-new results. Measure checking, IR construction, native emission, runtime
-extraction, and linking separately when assessing compiler changes.
+new results, measuring checking, IR construction, native emission, runtime
+extraction, and linking separately.

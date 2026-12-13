@@ -36,14 +36,12 @@ Borrowed captures/arguments, generator frames, and uncertified indirect effects
 are rejected; a generator argument's diagnostic names the parameter. Executors and futures cannot enter workers; a
 [`Submitter`](#submit-from-workers) can.
 
-User jobs must own their inputs because a future can outlive the borrow that
-would feed it. [Parallel pipelines](../../language/09-iteration/06-pipelines.md#parallel-pipelines)
-can read list rows in place for synchronous terminals such as `collect()`,
-which wait for all submitted jobs before returning, including after a failed
-submission. Streaming `.merge()` and `.merge_unordered()` jobs own their input
-batches, and dropping the stream waits for accepted jobs. User-facing scoped pool jobs, a
-deferred B22 extension, would build on the same guarantee. Channel protocols can
-still deadlock.
+User jobs must own their inputs because a future can outlive a borrow.
+[Parallel pipelines](../../language/09-iteration/06-pipelines.md#parallel-pipelines)
+read list rows in place for synchronous terminals such as `collect()`, which
+wait for all submitted jobs before returning; streaming `.merge()` and
+`.merge_unordered()` jobs own their input batches, and dropping the stream
+waits for accepted jobs. Channel protocols can deadlock.
 
 `SubmitError[F]` has `Full(job)`, `Shutdown(job)`, `OutOfMemory(job)`, and
 `CapacityOverflow(job)`. Each owns the complete unstarted job for retry,
@@ -204,37 +202,25 @@ waits without a limit, so when a queued job holds the peer, use the stream's
 `read_before` or `write_before`, which end at a deadline or the token (see
 [networking](../../stdlib/net.md)).
 
-The same check follows retained allocator callbacks and final provider-state cleanup: dropping a selected owner may take a lock even if the worker has no explicit `lock()` call. Provider identity is erased, so a callback of a possible compiled provider can cause rejection even if this particular allocation came from a nonlocking provider. A provider with no conflicting wait is not itself a reason for rejection.
+The check also follows retained allocator callbacks and final provider cleanup,
+because dropping a selected owner can lock a mutex. Because provider identity
+is erased, any reachable compiled provider factory for a collection type can
+contribute a lock to worker joins and nested submissions; modules and
+executables with foreign exports conservatively assume selected lists can
+arrive from callers.
 
-Worker joins and nested submissions use the same rule for selected list backing.
-In a closed executable, only reachable factories count: a `list[i64]` factory
-in an unused helper cannot add a provider lock to a worker join. A reachable
-factory counts even if its result never goes to the worker. Splitting text can
-select `list[str]`, not `list[i64]`; a recursive copy can select nested lists,
-and a zero-copy quantity conversion keeps the list’s backing. Modules and
-executables with foreign exports can receive selected lists from callers, even
-when they have no list factory of their own.
+Everything is matched by type, following calls and closures (not functions
+compiled elsewhere). A job may send blocking on a queue whose receiver only
+another thread holds (see the
+[tutorial lesson](../../../tutorial/11-concurrency/submit-from-workers.md)),
+and `_nowait` operations, `is_cancelled()`, atomics, and other I/O are
+accepted. Use an [atomic](../../stdlib/atomic.md) rather than a mutex for
+counters or flags shared with submitted jobs. Code on a scoped thread or `main`
+is not a pool worker and may submit and wait.
 
-Everything is matched by type, as the shutdown rules match it. A job may
-still send blocking on a queue whose receiver only another thread holds, as
-the [tutorial lesson](../../../tutorial/11-concurrency/submit-from-workers.md)
-does. The `_nowait` operations, `is_cancelled()`, atomics, and other I/O are
-accepted. To share counters or flags with submitted jobs, use an
-[atomic](../../stdlib/atomic.md) rather than a mutex.
-
-A job waiting on something no submitted job can reach is outside the rule;
-such protocols can still deadlock, as for any pool job. Code started on a
-scoped thread, or `main`, is not a pool worker, so it may submit and then wait.
-
-For the [shutdown rules](#shutdown-and-live-receivers), a job that can
-submit through a `Submitter` can also hold every sender, and reach every mutex,
-that a job it can submit can. A job that holds a `Submitter` but never sends
-blocking still blocks a shutdown while a live receiver remains, when a job it
-submits can send blocking on that receiver's queue.
-
-The rule follows calls and closure calls; a closure made in a job runs where it
-is called. It does not see submissions in a function compiled elsewhere, and it
-matches queues by type, not identity.
+For the [shutdown rules](#shutdown-and-live-receivers), a submitting job
+transitively counts as holding every sender and reaching every mutex of the
+jobs it can submit.
 
 ## Shutdown and live receivers
 
@@ -251,36 +237,23 @@ A job that [cannot wait](channels.md#which-workers-can-wait) for another
 thread, such as one that sends only with `send_nowait`, therefore does not
 block a shutdown.
 
-A pool shuts down at `pool.shutdown()`, including through a
-`&ThreadPoolExecutor`, at `drop(pool)`, when its binding is reassigned, and
-wherever its owner leaves scope: the end of its `with` block or of the function,
-`return`, `?`, `break`, and `continue`. A call that receives a pool, by value or
-by reference, counts as a shutdown when a function it reaches, directly or
-through further calls, calls `shutdown()` or owns a pool. Unknown calls are
-conservative, with a bounded exception for a capture-free `Callable` whose
-input and result types cannot expose pool authority or job hazards. For example,
-calling an unrelated `Callable[[], ()]` no longer makes a submission-only helper
-count as shutting down a pool, whether it takes `&ThreadPoolExecutor` or
-`Submitter`. This does not resolve the callback's actual target. Plain data and
-`Submitter` carry no shutdown authority; borrowed and aggregate types are
-searched recursively. Pool, channel and mutex capabilities, destructor-bearing
-classes, erased values and unclassified types remain conservative. Known closure
-bodies are followed; unresolved closures, boxed/protocol calls and missing
-function bodies remain unknown. Future-result wait checks are unchanged.
+A pool shuts down at `pool.shutdown()`, `drop(pool)`, reassignment, and any
+scope exit (`with` end, function return, `?`, `break`, `continue`). A call
+receiving a pool (by value or reference) counts as a shutdown if any reachable
+callee calls `shutdown()` or owns a pool:
 
-A rejected helper call reports whether shutdown was **discovered** (an explicit
-shutdown or owned-pool cleanup) or **assumed** (an unresolved call). Notes identify
-the enclosing function, available source positions and the call chain, including
-missing bodies and erased callbacks. Concrete witnesses take precedence over
-unknown calls. Chains show at most eight edges nearest the cause, with an omitted
-edge count for longer paths. A passed pool binding is identified when available;
-this is not proof that the shutdown and submitted job belong to that same pool.
-The same explanations apply to helpers handed only job inputs or a `Submitter`.
-
-Explicit shutdowns and owned-pool cleanup still count, even for an unrelated
-local pool. These summaries do not match pool identity or prove call order or
-general deadlock freedom. Locals are released last declared first, so a receiver
-bound after the pool is dropped before the pool shuts down.
+- **Unknown calls:** Conservative by default (unresolved closures, boxed or
+  protocol calls, missing bodies), except a capture-free `Callable` whose
+  parameter and return types carry only plain data or `Submitter` (no pool,
+  channel, mutex, destructor-bearing class, or erased type). Known closure
+  bodies are followed.
+- **Diagnostics:** A rejected helper reports whether shutdown was **discovered**
+  (explicit shutdown or owned-pool cleanup, taking precedence) or **assumed**
+  (unresolved call), with up to eight call-chain edges nearest the cause and
+  the passed pool binding when available.
+- **Scope:** Explicit shutdowns and owned-pool cleanup count even for an
+  unrelated local pool. Locals drop in reverse declaration order, so a receiver
+  bound after the pool drops before shutdown.
 
 Jobs are not matched to pools and are never assumed to have finished (what a
 job or binding *can hold* follows the task rules):
@@ -352,45 +325,26 @@ check at `result()`, before any later receiver cleanup.
 
 ## Helper-based schedulers
 
-Ordinary helpers may submit and receive while the owning pool stays alive.
-The [shutdown contract](#shutdown-and-live-receivers) describes the bounded
-capture-free `Callable` exception for borrowed-pool and `Submitter` helpers.
+Helpers may submit and receive while the owning pool stays alive. When a safe
+helper is rejected because of capability-bearing unknown calls, missing bodies,
+or an unrelated owned pool, read the diagnostic's discovered-vs-assumed cause
+and call chain, then isolate pool submission in a narrow helper rather than
+inlining the whole loop (see the
+[scheduler lesson](../../../tutorial/11-concurrency/scheduler-loops.md#when-the-current-checker-rejects-a-larger-helper)).
 
-Capability-bearing or erased unknown calls, missing bodies and ownership of an
-unrelated pool can still combine with transitive submissions to reject a safe
-helper. This remaining limitation is not a requirement to inline all loops.
+Keep in mind:
 
-Read the diagnostic's discovered-versus-assumed shutdown provenance and
-bounded call chain before restructuring. They explain one cause, not every
-possible cause or proof of runtime execution.
-
-Keep a narrow submission helper when this limitation requires separating setup
-and bookkeeping from the pool-handed call. The
-[scheduler lesson](../../../tutorial/11-concurrency/scheduler-loops.md#when-the-current-checker-rejects-a-larger-helper)
-explains that fallback and preserving partial-preparation and typed-error
-contracts. Cancellation does not interrupt ordinary blocking sends; use
-[cooperative cleanup](cancellation.md) and keep endpoint/lock release before joins.
-Capacity equal to worker count alone does not bound outstanding messages from
-both queued and running jobs; see [submission and completion capacity](#submission-and-completion-capacity).
-
-The aggregate-argument gap above is distinct from direct field borrowing:
-`helper(&holder.pool, ...)` hands the call a pool, while passing only
-`helper(&holder, ...)` can miss recording submissions through its pool field.
-A callback whose shutdown effect remains unknown, such as an erased or
-capability-bearing callback, can nevertheless trigger rejection in the latter
-helper through the callee-owned-pool check. Neither wrapping a pool nor observing
-that one wrapper example rejects establishes safety or complete coverage.
+- `helper(&holder.pool, ...)` passes a pool directly, whereas `helper(&holder, ...)`
+  can miss submissions through a struct's pool field (though unknown callbacks
+  in the callee can still trigger the owned-pool check).
+- Cancellation does not interrupt blocking sends; use
+  [cooperative cleanup](cancellation.md) and bound outstanding work per
+  [submission and completion capacity](#submission-and-completion-capacity).
 
 ## Shutdown and held locks
 
-A job waiting for a mutex this function holds would keep the shutdown waiting
-too. Submission therefore also records the guarded types of the `Mutex[T]`
-values a job can reach, including through `Shared` handles:
-
-> A pool cannot be shut down while the function holds a lock on a `Mutex[T]`,
-> once it has submitted a job that can reach a `Mutex[T]` of the same `T`.
-
-Shutdown points, job counting, and the false positives are those of the
-receiver rule; mutexes are matched by type, as for
-[joins under a lock](mutex.md#waits-the-compiler-rejects). End the lock's
-`with` block before the pool shuts down.
+Pool shutdown also rejects a held `Mutex[T]` when a previously submitted job
+can reach a `Mutex[T]` of the same `T` (including through `Shared` handles),
+using the same shutdown points, job counting, and type matching as the receiver
+rule above and [joins under a lock](mutex.md#waits-the-compiler-rejects). End
+the lock's `with` block before the pool shuts down.

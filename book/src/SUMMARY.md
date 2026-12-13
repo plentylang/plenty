@@ -820,6 +820,7 @@
     - [pidigits](development/benchmarks-game/pidigits.md)
     - [regex-redux](development/benchmarks-game/regex-redux.md)
 - [Profiling the compiler](development/profiling.md)
+  - [Compilation timing measurements](development/profiling-compilation-results.md)
   - [Function storage and list-row measurements](development/profiling-allocation-results.md)
   - [Match dispatch measurements](development/profiling-match-results.md)
   - [Serial pipeline measurements](development/profiling-pipeline-results.md)

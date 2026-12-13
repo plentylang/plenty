@@ -2,8 +2,8 @@
 
 A subscript whose brackets contain a top-level `:` is a slice. It copies the
 selected elements into a new value and returns `Result[_, AllocError]`, so the
-copy is visible as a `?` (issue #579). A tuple slice allocates nothing and
-returns the tuple itself (see [tuple slices](#tuple-slices)):
+copy is visible as a `?`. A tuple slice allocates nothing and returns the tuple
+itself (see [tuple slices](#tuple-slices)):
 
 ```plenty
 def main() -> Result[(), AllocError | IoError]:
@@ -109,7 +109,7 @@ only lists or text does not load it.
 Tuple slice bounds and step must be integer literals, because the result type
 depends on them: `(1, "two", 3.0)[1:]` has type `(str, f64)`. A slice that
 selects no component is `()`. A tuple slice copies components inline and
-allocates nothing, so it returns no `Result` and takes no `?` (issue #625):
+allocates nothing, so it returns no `Result` and takes no `?`:
 
 ```plenty
 def main() -> Result[(), IoError]:
@@ -123,8 +123,8 @@ def main() -> Result[(), IoError]:
 ("two", 3.0) (3.0, "two", 1)
 ```
 
-A tuple whose selected components are affine is rejected for now; unpack it and
-copy the components instead.
+A tuple whose selected components are affine is rejected; unpack it and copy
+the components instead.
 
 A clist receiver must be a named place, and the slice is subject to the same
 borrow checks as other [clist](../../facilities/01-builtins/clists.md) reads.
@@ -134,8 +134,8 @@ use [`out.slice_clist(&rows, start, stop, step)`](../../stdlib/alloc.md#copy-a-c
 ## Slice views
 
 `&xs[a:b]` borrows the selected elements in place, and `&mut xs[a:b]` borrows
-them exclusively (issue #581). A view copies nothing and allocates nothing, so it
-needs no `?`. Use one to pass part of a list or buffer to a function:
+them exclusively. A view copies nothing and allocates nothing, so it needs no
+`?`. Use one to pass part of a list or buffer to a function:
 
 ```plenty
 def total(values: &[i64]) -> Result[i64, OverflowError[i64]]:
@@ -183,30 +183,6 @@ result, as in `w.write(&encode(x)?[2:])`: the result lives until the end of the
 statement. Bind a call result to a name before binding a view of it to a name,
 and before passing an exclusive view of it.
 
-| Operation | Meaning |
-| --- | --- |
-| `len(v)` | Number of elements in the view |
-| `v[i]` | Element `i` of the view, with list index rules: a negative index counts from the end, and an index outside the view traps |
-| `v[i] = x` | Replace element `i`; needs an exclusive view in a `mut` binding |
-| `v.swap(i, j)` | Exchange elements `i` and `j` in place, with [`list.swap`](../../facilities/01-builtins/lists.md#reordering-and-extending)'s contract; needs an exclusive view |
-| `v.reverse()` | Reverse the view's elements in place; needs an exclusive view |
-| `v.get(i)` | `Option[T]` copy of element `i`, `Nothing` outside the view; non-affine elements only |
-| `x in v`, `x not in v` | Whether an element equals `x` |
-| `v.count(x)`, `v.find(x)`, `v.rfind(x)` | Number of equal elements, and the first or last matching position within the view as `Option[i64]` |
-| `list(v)?`, `v[a:b]?` | An owned `list[T]` of copies of the elements, or of the selected ones |
-| `&v[i]`, `&mut v[i]` | Reference to element `i` |
-| `&v[a:b]`, `&mut v[a:b]` | Narrower view; bounds count from the start of `v` |
-| `for x in v` | `&T` per element, or `&mut T` for an exclusive view; `reversed(v)` and `enumerate(v)` also work |
-| `iter(v)` | A [pipeline](../09-iteration/06-pipelines.md) over the elements, with the items of `for x in v` |
-| `v == w`, `v != w` | Equal lengths and equal elements; both sides are views of one element type |
-| `print(v)`, `str.repr(v)`, `f"{v}"` | The elements as a list, `[2, 3]`; a `&[u8]` as a `bytes` literal, `b"bc"` |
-
-A view's length never changes, so `v[i]` in `for i in range(len(v))` or
-`for i, x in enumerate(v)` compiles without a bounds check, as described for
-[lists](../../facilities/01-builtins/lists.md). An in-place reversal,
-`while lo < hi:` starting with `v.swap(lo, hi)` or `v[hi]`, checks its
-first pass's indices once, before the loop, as described there.
-
 ```plenty
 def even(x: &i64) -> bool:
     two: NonZero[i64] = 2
@@ -226,19 +202,12 @@ def main() -> Result[(), AllocError | IoError]:
 b"bc"
 ```
 
-A view prints as a reference does, through to its elements; a `Bytes` buffer
-itself keeps its own spelling. [Operations on views](#operations-on-views)
-compares a view's methods with a list's. Byte views additionally support
+A view prints as a list (`[2, 3]`, or as a `bytes` literal `b"bc"` for `&[u8]`).
+Byte views also support
 [binary string operations and membership](../../stdlib/bytes-stringlike.md).
-
-`v.swap(i, j)` counts both indices within the view, so a negative index counts
-from the view's end, and an index outside the view traps before either element
-moves. Both indices are evaluated before the view is borrowed, so they may read
-it, as `len(v) - 1` does. Equal indices leave the view unchanged. It accepts
-every element type and allocates, copies, retains, and drops nothing. For
-numbers and `bool` it compiles to the inline bounds checks, loads, and stores
-of `list.swap`; other element types make one runtime call, which repairs inline
-payload addresses. A shared view is read-only and has no `swap`:
+Because a view's length is fixed, `for i in range(len(v))`, `enumerate(v)`, and
+converging `while lo < hi` reversals omit per-iteration bounds checks (see
+[lists](../../facilities/01-builtins/lists.md)):
 
 ```plenty
 def reverse(v: &mut [i64]) -> Result[(), OverflowError[i64]]:
@@ -263,68 +232,28 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 
 ### Operations on views
 
-A view reads and reorders its elements as a list does, but its length is
-fixed: a method that would add or remove elements belongs to the owner.
+A view reads and reorders its elements with the same contracts as
+[lists](../../facilities/01-builtins/lists.md) (indexing, negative indices,
+traps, evaluation order, `==`, and callbacks), with positions counted from the
+start of the view. Length-changing operations belong to the owner:
 
-| Operation | `list[T]` | `&[T]` | `&mut [T]` |
-| --- | --- | --- | --- |
-| `len`, `v[i]`, `&v[a:b]`, `for`, `iter`, `==`, `print` | yes | yes | yes |
-| `v[i] = x`, `swap`, `reverse` | yes | read-only | yes |
-| `in`, `count`, `find`, `rfind` | yes | yes | yes |
-| `list(v)?`, `v[a:b]?` | yes | yes | yes |
-| `v[a:b:k]?` with a step | yes | copy from the owner | copy from the owner |
-| `sort`, `sort_by_key`, `sort_stable_by_key` | yes | read-only | yes |
-| `sorted(v)?` | yes | copy with `list(v)?`, then sort | copy with `list(v)?`, then sort |
-| `append`, `extend`, `insert`, `pop`, `clear`, `reserve` | yes | length is fixed | length is fixed |
-| `get` | yes | yes | yes |
-| `get_ref` | yes | yes | yes |
-| `get_mut` | yes | read-only | yes |
+| Operation | `list[T]` | `&[T]` | `&mut [T]` | Notes |
+| --- | --- | --- | --- | --- |
+| `len`, `v[i]`, `&v[i]`, `&v[a:b]`, `for`, `reversed`, `enumerate`, `iter`, `==`, `print` | yes | yes | yes | `for`/`iter` yield `&T` (or `&mut T` for `&mut [T]`) |
+| `v.get`, `v.get_ref` | yes | yes | yes | Same contracts as [`list.get` / `get_ref`](../../facilities/01-builtins/lists.md#lookup-and-removal) |
+| `v.get_mut`, `&mut v[i]`, `&mut v[a:b]`, `v[i] = x` | yes | read-only | yes | `v[i] = x` requires a `mut` binding; `get_mut` borrows the whole view |
+| `in`, `not in`, `count`, `find`, `rfind` | yes | yes | yes | Same element types and IEEE float rules as [lists](../../facilities/01-builtins/lists.md#lookup-and-removal) |
+| `swap`, `reverse`, `sort`, `sort_by_key`, `sort_stable_by_key` | yes | read-only | yes | Same contracts as [list reordering](../../facilities/01-builtins/lists.md#reordering-and-extending); affects only elements in the view |
+| `list(v)?`, `v[a:b]?` | yes | yes | yes | Copy into owned `list[T]` via `copy()`/`share()` (no step; use `xs[a:b:k]?` on owner). On `&[u8]`, `v[a:b]?` is rejected; write `list(&v[a:b])?` |
+| `sorted(v)?` | yes | copy first | copy first | Copy with `list(v)?`, then sort |
+| `append`, `extend`, `insert`, `pop`, `clear`, `reserve` | yes | fixed length | fixed length | Call on the owning list after the view's last use |
 
-`x in v`, `v.count(x)`, `v.find(x)`, and `v.rfind(x)` compare `x` with each
-element using the element type's `==`, so they take the element types a list's
-[membership](../../facilities/01-builtins/lists.md#lookup-and-removal) takes:
-numbers, `bool`, strings, classes, enums, tuples, nested lists, and unions of
-them. A list's `count`, `find`, and `rfind` take the same set. Floats use IEEE
-equality, so NaN never matches and signed zeros do. Positions count from the
-start of the view. `in` evaluates `x` before
-the view, as list membership does, and the methods evaluate the receiver
-first; `x` is borrowed, as a `&T` argument is, and the search allocates
-nothing.
-Each compiles to an ordinary loop over the view, specialized for its element
-type.
-
-`list(v)?` and `v[a:b]?` copy elements as a list's
-[copying slice](../../facilities/01-builtins/lists.md#slices) does: each
-element with `copy()`, and each `Shared` handle with `share()`. They reserve
-storage for every element first, then copy in order; an element type that
-`copy()` rejects is a compile error. `v[a:b]?` takes the view's bounds rules
-and no step; copy every k-th element from the owner, `xs[a:b:k]?`. On a
-`&[u8]` view, `v[a:b]?` is rejected, since the owner may be a list or a
-`Bytes` buffer: write `list(&v[a:b])?` for a list. `copy(v)` and `set(v)` are
-rejected with a pointer to `list(v)?`.
-
-To choose storage for the list and its recursively copied elements, pass the
-view to [`out.copy_view(v)?`](../../stdlib/alloc.md#copy-a-slice-view-into-a-list).
-This copies `&[u8]` to `list[u8]` regardless of the backing. It uses explicit
-copy for each element, so it cannot materialize a view of bare `Shared`
-handles the way `list(v)?` can. For a selected packed `Bytes` rather than a
-list, use [`out.slice_bytes(v, start, stop, step)?`](../../stdlib/alloc.md#copy-a-byte-slice-into-packed-storage);
-its bounds and step select bytes relative to `v`.
-
-`v.get(i)` returns `Some` copy of element `i`, or `Nothing` outside the view,
-with [`list.get`](../../facilities/01-builtins/lists.md#lookup-and-removal)'s
-contract: a negative index counts from the view's end, and the element type
-must not be affine; borrow an affine element with `v.get_ref(i)`.
-
-`v.get_ref(i)` and, on an exclusive view, `v.get_mut(i)` lend element `i` in
-place with the contracts of
-[`list.get_ref` and `list.get_mut`](../../facilities/01-builtins/lists.md#lookup-and-removal):
-every element type, a negative index counts from the view's end, and the result
-is `Nothing` outside the view instead of trapping as `&v[i]` does. The index is
-observed before the view. The result holds a loan of the whole view, shared for
-`get_ref` and exclusive for `get_mut`, and so of the view's owner, until its
-last use. The lookup compiles inline to one bounds comparison, with no runtime
-call or allocation.
+`copy(v)` and `set(v)` are rejected in favor of `list(v)?`. To choose output
+storage when materializing a view, use
+[`out.copy_view(v)?`](../../stdlib/alloc.md#copy-a-slice-view-into-a-list) (for
+a list) or
+[`out.slice_bytes(v, start, stop, step)?`](../../stdlib/alloc.md#copy-a-byte-slice-into-packed-storage)
+(for packed `Bytes`).
 
 ```plenty
 def main() -> Result[(), AllocError | IoError]:
@@ -344,9 +273,6 @@ def main() -> Result[(), AllocError | IoError]:
 Option[&list[i64]].Some([2]) False
 [[1], [2], [3, 30]]
 ```
-
-`v.reverse()` reorders an exclusive view's elements with `list.reverse`'s
-contract: every element type, and no allocation, copy, retain, or drop.
 
 ```plenty
 class Point:
@@ -372,17 +298,6 @@ True 2 Option[i64].Some(0) Option[i64].Some(2)
 [4, 3, 1, 2, 1]
 True
 ```
-
-`v.sort()`, `v.sort_by_key(key)` and `v.sort_stable_by_key(key)?` order an
-exclusive view's elements with the list
-[sorts](../../facilities/01-builtins/lists.md#reordering-and-extending)'
-contracts: the same element types, key callbacks, positional descending flag
-and results. The unstable sorts allocate nothing; the stable sort reserves its
-scratch before moving any element, so an `AllocError` leaves the view
-unchanged. Elements outside the view stay in place. Each calls the runtime
-sort that the list uses, so a view sort runs the same code as sorting a list of
-the same elements. A shared view is read-only and has no sorts. `sorted`
-takes a list, not a view: copy the view with `list(v)?` and sort the copy.
 
 ```plenty
 def length(word: &str) -> i64:
@@ -469,24 +384,19 @@ reference or view parameter is the
 [origin](../05-ownership/04-returned-references.md) of a returned reference.
 Views may be passed to [scoped workers](../../facilities/03-concurrency/index.md).
 
-A function may return a view under the
-[returned-reference origin rule](../05-ownership/04-returned-references.md#returning-views).
-A single `Option` or `Result` success payload may carry it under the same
-rule. A direct view field makes its class a
-[single-origin view class](../05-ownership/view-classes.md), subject to fixed
-fields and checked source/receiver lifetimes. A view cannot be stored in a
-tuple, collection or user enum payload, or captured by an anonymous function.
-Store an owned copy or bounds when the data must outlive its owner's loan
-(backlog B11).
+A function may return a view (or `Option`/`Result` carrying one) under the
+[returned-reference origin rule](../05-ownership/04-returned-references.md#returning-views),
+and a direct view field makes its class a
+[single-origin view class](../05-ownership/view-classes.md). Views cannot be
+stored in tuples, collections, user enum payloads, or closure captures; store an
+owned copy or index bounds when data must outlive the loan.
 
 ### Substring views
 
-`&s[a:b]` on a `str` borrows the selected text in place as a `&strview`
-(issue #595). Like other views it copies nothing, allocates nothing, and takes
-no `?`. Its bounds are those of the copying slice `s[a:b]?`: they count
-Unicode scalars, a negative bound counts from the end, and bounds outside the
-text clamp. A view therefore always starts and ends on a scalar boundary, and
-`s[a:b]? == &s[a:b]` for any `a` and `b`.
+`&s[a:b]` on a `str` borrows the selected text in place as a `&strview`. Like
+other views it copies nothing, allocates nothing, and takes no `?`. Bounds count
+Unicode scalars with the same clamping as `s[a:b]?`, so a view always starts and
+ends on a scalar boundary and `s[a:b]? == &s[a:b]`.
 
 ```plenty
 def vowels(text: &strview) -> Result[i64, OverflowError[i64]]:
@@ -575,31 +485,16 @@ may return this byte view when it borrows from its first reference or view
 parameter, just as it may return a narrowed slice view.
 
 A substring view borrows its string as other views borrow their owner: while
-it is live, the string cannot be reassigned or moved. Returning the view keeps
-that loan in the caller; storing it in a class or collection remains unsupported
-(backlog B11).
+live, the string cannot be reassigned or moved. Returning the view keeps that
+loan in the caller; storing it in a collection, tuple, or user enum is
+unsupported.
 
 ## Limits
 
-| Source | Diagnostic |
-| --- | --- |
-| `ys: list[i64] = xs[1:]` | ``slice returns Result[list[i64], AllocError]; use `?` to propagate allocation failure`` |
-| `xs[::0]` | `slice step cannot be zero` |
-| `xs[::k]` with `k: i64` | ``slice step must be `NonZero[i64]`, not `i64` `` |
-| `&xs[::2]` | `a slice view selects adjacent elements, so it takes no step` |
-| `&mut s[1:3]` on a `str` | ``a `str` is immutable, so a substring view is shared only; write `&s[a:b]` `` |
-| `f(&s[1:])` for `f(s: &str)` | ``this argument is a &strview view, but the parameter takes &str; declare the parameter `&strview` to borrow it without copying, or pass an owned copy, `s[a:b]?` `` |
-| `width(s)` for `width(v: &[u8])` and `s: str` | ``this parameter takes a slice view; a `str` is text, so pass `s.as_bytes()` for its UTF-8 bytes`` |
-| `fill(xs)` for `fill(v: &mut [i64])` | ``this parameter takes a slice view: pass `&mut xs` for a whole list or buffer, or `&mut xs[a:b]` for part of it`` |
-| `v.append(x)` on a view | `` `append` changes a list's length, and a slice view's length is fixed; call it on the list after the view's last use `` |
-| `v.sort()` on a shared view | ``a shared slice view is read-only, so it has no `sort`; take an exclusive view with `&mut xs[a:b]` `` |
-| `sorted(v)` on a view | ``sorted takes a list, not a slice view: copy the view with `list(v)?` and sort the copy`` |
-| `v[a:b]?` on a `&[u8]` | ``a copying slice of &[u8] could be a `list[u8]` or a `Bytes` buffer; write `list(&v[a:b])?` for a list, or `extend` an empty `Bytes` with `&v[a:b]` `` |
-| `xs[1:3] = ys` | `slice assignment is not supported; assign elements by index, or build a new list` |
-| `m[1:2, 0]` | `a slice cannot have several dimensions` |
-| `t[n:]` on a tuple | `tuple slice bounds must be integer literals; the result type depends on them` |
-| `t[1:]?` on a tuple | ``a tuple slice `t[a:b]` does not allocate, so it takes no `?`; write `t[a:b]` `` |
-| `d[1:]` on a dict | `dict does not support slicing` |
+- Slice assignment (`xs[1:3] = ys`), multi-dimensional slices (`m[1:2, 0]`),
+  first-class `slice(...)` objects, and slicing a `dict` or `set` are
+  unsupported.
+- View classes cannot be stored in another class's fields:
 
 ```plenty-error
 class Window:
@@ -616,5 +511,11 @@ def main() -> ():
 view classes cannot be stored in class fields
 ```
 
-First-class `slice(...)` values are not implemented. The [slice syntax proposal](https://github.com/plentylang/completed-proposals/blob/main/slice-syntax.md)
+- Copy slices return `Result[_, AllocError]` (except tuple slices, which never
+  allocate and take no `?`). Steps must be `NonZero[i64]`, and views take no
+  step. Passing a `str` to `&[u8]` requires `s.as_bytes()`; passing a `&strview`
+  to `&str` requires copying (`s[a:b]?`) or changing the parameter to
+  `&strview`.
+
+The [slice syntax proposal](https://github.com/plentylang/completed-proposals/blob/main/slice-syntax.md)
 records the design and alternatives.

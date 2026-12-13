@@ -65,24 +65,16 @@ def main() -> Result[(), IoError | ParseError | OverflowError[i64]]:
 - Types never widen implicitly; cast with `f64(n)`, `u8(n)` (traps if out of
   range), `T.try_from(n)` (also for floats), or `T.wrapping_from(n)`. `T.parse(text)` returns
   `Result[T, ParseError]`.
-- `//` floors and `%` is integer-only. Integer arithmetic returns errors from
-  the function: include `OverflowError[T]` and, for divisors other than
-  nonzero literals or module constants, `ZeroDivisionError` in its `Result`
-  signature. `x // 2` cannot fail at all. A shift by a count other than a
-  literal or module constant adds `ShiftCountError[T]`. Still write `Ok(...)` on
-  success; operators themselves return ordinary numbers. No `**`: use `x.pow(n)`.
-- Arithmetic the compiler proves cannot fail adds no error. It follows fixed
-  [interval rules](../language/03-types/intervals.md): literals, module
-  constants, `Bounded`/`NonNegative`/`Positive` `.get()`, `len(x)`, `x % c`,
-  `x & c`, casts, immutable locals and `range` loop variables have known
-  ranges, so `i64(a_u8) * 3 + 1` and `(seed.get() * 3877 + 29573) % 139968`
-  need no `OverflowError`. A comparison such as `if 0 <= n and n < 100:`
-  narrows an immutable local or parameter where it holds. `mut` locals and
-  call results have no range.
-- `abs`, `min`, `max`, `sum` come from [`std.math`](../stdlib/math.md).
+- `//` floors; `%` is integer-only; no `**` (use `x.pow(n)`). Integer
+  arithmetic returns errors from the function (`OverflowError[T]`,
+  `ZeroDivisionError`, `ShiftCountError[T]`), omitted when
+  [interval analysis](../language/03-types/intervals.md) or literal/constant
+  divisors and shift counts prove safety. Operators still produce plain
+  numbers, so return `Ok(...)` explicitly.
+- `abs`, `min`, `max`, and `sum` come from [`std.math`](../stdlib/math.md).
 
 Use `checked:` for local recovery instead of returning arithmetic errors from
-the function. Its last line is the `Ok` value:
+the function, or `unchecked:` to assert preconditions and trap on violation:
 
 ```plenty
 def scaled(n: i64, d: i64) -> Result[i64, OverflowError[i64] | ZeroDivisionError]:
@@ -97,32 +89,16 @@ def main() -> Result[(), IoError]:
 3500 True True
 ```
 
-- `Positive[T]` (> 0) and `NonNegative[T]` (>= 0) accept signed integer `T`.
-  Literals convert where expected; computed values use `Positive.try_from(n)?`
-  or `NonNegative.try_from(n)?`. Read with `.get()`; widen a Positive with
-  `NonZero.from(p)` or `NonNegative.from(p)`. See [integer domains](../language/03-types/numbers.md#positive-and-non-negative-integers).
-
-- [`Bounded[T, lo, hi]`](../language/03-types/bounded.md) accepts the eight integer
-  types and inclusive compile-time bounds. Literals convert where expected;
-  an alias such as `type Percent = Bounded[u8, 0, 100]` provides
-  `Percent.try_from(n)?` for runtime inputs. `Bounded[i64, 0, 15].from(n % 16)`
-  has no check: `from` accepts a value whose
-  [interval](../language/03-types/intervals.md) lies inside the target, such
-  as `x % c`, `x & c`, `b.get() + 1`, or a `Bounded` inside the target. Read
-  `.get()` for arithmetic.
-  [Value parameters](../language/07-generics/values.md) use `const N: i64` or
-  `[T: IntType, const N: T]`.
-
-- Each function and closure has its own declared arithmetic contract,
-  independent of its definition or call site. There is no private callback
-  channel. Handle a callee's `Result` normally.
-- `unchecked:` asserts that its arithmetic cannot fail and yields an ordinary
-  suite value, not a `Result`. A violation traps. Use wrapping operations for modular arithmetic. Keep opt-outs small and document
-  their bounds.
-- `?`, `return`, `break`, and `continue` inside it act on the function or loop.
-- Float arithmetic stays IEEE: overflow may produce infinity and division by
-  zero may produce infinity or NaN. For recoverable zero division,
-  `x.div_checked(y)` is `Result[F, ZeroDivisionError]`.
+- Each function and closure keeps its own arithmetic contract; `?`, `return`,
+  `break`, and `continue` inside `checked:`/`unchecked:` act on the enclosing
+  function or loop.
+- Domain types (`NonZero[T]`,
+  [`Positive[T]`, `NonNegative[T]`](../language/03-types/numbers.md#positive-and-non-negative-integers),
+  [`Bounded[T, lo, hi]`](../language/03-types/bounded.md)) convert literals at
+  compile time, check computed values with `try_from(n)?`, and read back via
+  `.get()`.
+- Float arithmetic follows IEEE 754; use `x.div_checked(y)` for recoverable
+  zero division.
 
 See [numbers](../language/03-types/numbers.md#checked-blocks) and
 [assignment](../language/04-expressions/assignment.md).
@@ -149,26 +125,15 @@ Option[i64].Some(2) True True
 A a el 42
 ```
 
-`str` is immutable. Operations that build text return
-`Result[str, AllocError]`; `?` binds tighter than `+`, so write `(a + b)?`.
-An f-string has type `Result[str, AllocError]`, or
-`Result[str, AllocError | FormatError]` when a field runs a `display` or
-`debug` method or a spec is computed. Escapes are `\n`, `\t`,
-`\r`, `\0`, `\\`, quotes, and `\u{H...}` (`"e\u{301}"`); there is no `\x` or
-`\N{...}`. `len` counts Unicode scalars;
-`text.byte_len()` counts bytes. A [slice](../language/04-expressions/slices.md)
-such as `name[1:]?` or `name[::-1]?` copies, so it needs `?`. See
+`str` is immutable. Building text returns `Result[str, AllocError]` (or adds
+`FormatError` for f-strings with custom formatting hooks); `?` binds tighter
+than `+`, so write `(a + b)?`. Escapes are `\n`, `\t`, `\r`, `\0`, `\\`, quotes,
+and `\u{H...}`. `len` counts Unicode scalars; `byte_len()` counts bytes.
+`name[1:]?` copies, while `&name[1:]` borrows a `&strview` (alias `&substr`); a
+`&strview` parameter accepts `s`, `&s`, or `&s[a:b]` without copying. See
 [text](../facilities/01-builtins/text.md),
-[building text](../facilities/01-builtins/text-building.md), and
-[format strings](../language/04-expressions/format-strings.md).
-
-`&substr` remains a compatible alias for `&strview`. A plain `&s` still
-produces an ordinary `&str`. A `&strview` function parameter accepts a whole
-string as `f(s)`, implicitly borrowed without copying, or a substring as `f(&s[a:b])`. Explicit whole-string
-borrows, existing `&str` bindings, and literals work too. Views support scalar
-text operations and byte access; see [substring views](../language/04-expressions/slices.md#substring-views)
-for operations and ownership limits. Scalar `len(view)` scans; `view.byte_len()`
-and `view.as_bytes()` are O(1).
+[format strings](../language/04-expressions/format-strings.md), and
+[substring views](../language/04-expressions/slices.md#substring-views).
 
 ## Collections
 
@@ -210,77 +175,20 @@ b 5
 2 [0, 4, 16]
 ```
 
-Displays, comprehensions, `append`, `insert`, and `add` can fail to allocate,
-so they return `Result`. Empty displays need a type: `xs: list[i64] = []?`.
-For [list insertion](../facilities/01-builtins/lists.md#insertion),
-`items.insert(i, value)?` needs both `AllocError` and `IndexError[T]`.
-An invalid position returns `IndexError.OutOfRange(value)` with the element.
-Indexing a missing element or key traps; `get` returns an `Option` copy, and
-`get_ref`/`get_mut` return an `Option` reference.
-Dictionaries have no indexed assignment: `insert` adds or replaces,
-`get_mut` returns `Option[&mut V]` to change a value in place, and
-`get_or_insert(k, default)?` returns `&mut V` after inserting a missing key;
-`get_or_insert_with(k, factory)?` calls a zero-argument factory only on a miss
-(`DictInitError[E]` preserves a fallible factory error);
-for a `str` key still held as bytes, `get_or_insert_bytes(&buffer[a:b], default)?`
-builds the key only when it is absent.
-`for v in (&mut d).values():` and `for k, v in (&mut d).items():` change
-every value in place. See
-[collections](../facilities/01-builtins/collections.md),
+- Displays, comprehensions, `append`, `insert`, and `add` allocate and return
+  `Result`; empty displays need a type (`xs: list[i64] = []?`). List
+  [`insert(i, value)?`](../facilities/01-builtins/lists.md#insertion) returns
+  `AllocError | IndexError[T]`.
+- Indexing a missing element or key traps; use `get` (`Option[T]`), `get_ref`,
+  or `get_mut`.
+- Dictionaries have no indexed assignment: use `insert(k, v)?`, `get_mut(k)`,
+  `get_or_insert(k, default)?`, `get_or_insert_with(k, factory)?`,
+  `get_or_insert_bytes(&bytes[a:b], default)?`, or
+  `for v in (&mut d).values():` / `(&mut d).items():`.
+
+See [collections](../facilities/01-builtins/collections.md),
 [lists](../facilities/01-builtins/lists.md), and
 [dictionaries](../facilities/01-builtins/dictionaries.md).
-
-## Fixed-capacity lists
-
-```plenty
-from std.alloc import FixedList, CapacityError
-
-def main() -> Result[(), AllocError | IoError]:
-    mut queue = FixedList[i64].with_capacity(2)?
-    queue.append(1).unwrap()
-    queue.append(2).unwrap()
-    match queue.append(3):
-        case Ok(_):
-            pass
-        case Err(CapacityError.Full(back)):
-            print("full, got back", back)?
-    print(queue, queue[0], len(queue), queue.remaining())?
-    Ok(())
-```
-```output
-full, got back 3
-[1, 2] 1 2 0
-```
-
-`FixedList[T].with_capacity(n)?`, called on the class, is the only step that
-allocates. `append` returns `Result[(), CapacityError[T]]` and gives the value
-back when full. Borrow it as a view with `&xs` or `&mut xs`. See
-[fixed-capacity lists](../stdlib/alloc.md#fixed-capacity-lists).
-`FixedSet[T]`, `FixedDict[K, V]` and `FixedBytes` follow the same rules; a
-dictionary `insert` that replaces an existing key never fails. See
-[fixed-capacity sets and dictionaries](../stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
-and [byte buffers](../stdlib/alloc.md#fixed-capacity-byte-buffers).
-`StaticList[T, N]()` has the same operations with inline storage: construction
-returns the list directly, never allocates, and moving it copies all `N`
-slots. See [static lists](../stdlib/alloc.md#static-lists).
-`StaticSet[T, N]()`, `StaticDict[K, V, N]()` and `StaticBytes[N]()` do the
-same for sets, dictionaries and bytes; see
-[static sets, dictionaries and byte buffers](../stdlib/alloc.md#static-sets-dictionaries-and-byte-buffers).
-To grow any of the three list kinds in one function, bound it by
-`ListLike[T]` from `std.alloc` and return `Result[_, L.Error]`; `SetLike[T]`
-and `DictLike[K, V]` do the same for sets and dictionaries. See
-[growth protocols](../stdlib/alloc.md#growth-protocols).
-
-## Fixed inline arrays
-
-A concrete `array[T, N]` expectation makes a nonempty `[a, b]` literal an
-allocation-free fixed array. `N` is a nonnegative `i64` constant/value parameter.
-Use `array[T, N].filled(value)` for copyable elements or `.from_fn(factory)`
-for a reusable `i64 -> T` callback; `.try_from_fn(factory)` returns a `Result`.
-`len(a)` is fixed; runtime `i64` indices accept negatives and trap out of range.
-Use `&a[i]`, `&mut a[i]`, `a[i] = value`, and `for item in &a` / `&mut a`.
-Empty arrays use `.filled`; empty literals and comprehensions retain list
-meaning. See [arrays](../language/03-types/arrays.md).
 
 ## Tuples
 
@@ -413,19 +321,6 @@ closure that changes a `mut` capture. See
 
 ## Classes and enums
 
-Use [`@serial`](../stdlib/serial-derive.md) above a class or enum to generate
-missing typed JSON/TOML hooks. Decoding preserves normal construction and
-constructor defaults; handwritten hooks customize a representation. The
-[typed configuration lesson](../../tutorial/07-modules/30-typed-configuration.md)
-shows one schema used with both formats.
-
-For primitive-field classes, `clist[T]()` creates allocation-free empty
-[columnar storage](../facilities/01-builtins/clists.md).
-`items.append(row)` returns `Result[(), AppendError[T]]`; `items[i].field`
-reads a scalar, `items.copy_row(i)` returns `Option[T]`, and
-`items.column(T.field)` is a borrowed local pipeline yielding scalar values.
-Whole-row and packed-field references are unsupported.
-
 ```plenty
 @copy
 class Point:
@@ -487,58 +382,8 @@ False
 
 - **Construction & receivers:** Classes have typed fields, a generated positional constructor, and no inheritance. An explicit `__init__` returns `()` or `Result[(), E]` (producing `Result[Class, E]`, with explicit `Ok(())`); construction adds no allocation error. Bare `self` borrows shared; `self: &mut Class` mutates; `self: Class` moves the receiver.
 - **Move, copy, and fields:** Classes and enums move by default. `@copy` makes a class or enum copyable when all fields/payloads copy (no `__del__`); `T: CopyType` constrains generics ([copy classes](../language/03-types/classes.md#copy-classes), [copy enums](../language/03-types/enums.md#copy-enums)). Moving a field out of an owned binding disables whole-object use until reassigned ([moving fields](../language/05-ownership/01-bindings-moves-and-copies.md#moving-fields)).
-- **Newtypes:** `@newtype` on a one-field class forwards operators ([newtype forwarding](../language/04-expressions/operators.md#newtype-forwarding)); [`@coerce`](../language/03-types/classes.md#newtype-argument-coercion) also supplies the field to matching value or shared-reference arguments.
+- **Newtypes & operators:** `@newtype` on a one-field class forwards operators ([newtype forwarding](../language/04-expressions/operators.md#newtype-forwarding)); [`@coerce`](../language/03-types/classes.md#newtype-argument-coercion) also supplies the field to matching arguments. Classes and enums may define [arithmetic hooks](../language/04-expressions/operators.md) (`__add__`, `__rmul__`, `__neg__`, `__iadd__`); other `__name__` methods (`__eq__`, `__str__`, `__len__`) are [rejected](../language/04-expressions/operators.md#reserved-method-names) (use `display`/`debug` and named methods).
 - **Matching:** Enum variants are always qualified (`Shape.Dot`); matching a borrowed enum binds references (`*` to dereference). `case Counter(name, hits=0)` destructures a class with every field named once ([class patterns](../language/04-expressions/matching.md#class-patterns)). See [classes](../language/03-types/classes.md), [enums](../language/03-types/enums.md), and [borrowed matching](../language/05-ownership/06-borrowed-matching.md).
-
-Classes and enums can define [arithmetic hooks](../language/04-expressions/operators.md)
-such as `__add__(self, other: &T) -> T`, `__rmul__`, and `__neg__`.
-Binary, reflected, and in-place hooks can overload on the other operand’s type.
-Operators borrow their operands and dispatch statically. Fallible hooks return
-`Result`: write `(a + b)?`. In-place hooks such as
-`__iadd__(self: &mut T, other: &T) -> ()` mutate an existing destination;
-there is no automatic `+=` fallback. Equality remains structural. Other
-`__name__` methods, such as `__eq__`, `__str__` and `__len__`, are
-[rejected](../language/04-expressions/operators.md#reserved-method-names):
-write `display`/`debug` for formatting and named methods for the rest.
-
-## Protocol associated types
-
-Declare an [associated type](../language/07-generics/protocols.md#associated-types)
-with `type Item` inside `protocol Source:`. In `def read_once[S: Source]`,
-`S.Item` is the type determined by the conforming type's method signatures.
-Write `S: Source[Item = i64]` for exact equality with `i64`, or
-`D: Sink[Input = S.Item]` for equality with another projection.
-
-## Compile-time dimensions
-
-Use `dimension` for a base or a derived dimension, and `D: Dimension` for an
-argument that carries no runtime value:
-
-```plenty
-dimension Length("m")
-dimension Time("s")
-dimension Velocity = Length / Time
-const metre: Quantity[f64, Length] = Quantity[f64, Length](1.0)
-
-def main() -> Result[(), IoError]:
-    distance = 12.0 * metre
-    elapsed = Quantity[f64, Time](4.0)
-    speed: Quantity[f64, Velocity] = distance / elapsed
-    print(speed)?
-    Ok(())
-```
-```output
-3.0 m/s
-```
-
-Products and quotients normalize; `Pow[A, n]` and `Root[A, n]` require integer
-exponents and exact roots. `One` is dimensionless. A dimension cannot be a value
-type. `Quantity[T, D]` checks dimensions in arithmetic and `.get()` reads its
-stored number. For floats, `.to(unit)` divides by a quantity of the same type.
-[`std.units`](../stdlib/units.md) provides SI dimensions, units such as `u.km`
-and constants; declare your own only for other bases.
-See [dimensions](../language/03-types/dimensions.md) and
-[quantities](../language/03-types/quantities.md).
 
 ## Option, Result, and errors
 
@@ -617,24 +462,21 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 team team
 ```
 
-Numbers, `bool`, `str`, `bytes`, ranges, and named function values copy. A
-tuple, `Option`, `Result`, or anonymous sum (`A | B`) copies when all of its
-parts copy. A class or enum copies only when it is declared `@copy`, and a
-generic one only when its payloads or fields also copy. Every other value
-moves: collections, boxes, closures that capture, generators, and other class
-or enum instances.
-After `moved = values`, `values` is unusable.
-`str` assignment keeps both names usable without `copy`; immutable storage may
-be shared. `copy(x)?` explicitly duplicates eligible owned mutable contents.
-An eligible ordinary class does not need `@copy` for this explicit operation;
-nested [Shared](../facilities/01-builtins/shared.md) handles retain the same content.
-Custom destruction, recursive data, generators and captured closures restrict
-copying. `&x` lends shared access and
-`&mut x` exclusive access; a `&T` or `&[T]` parameter borrows an owner
-implicitly, but `&mut` must be written. Iterating `&list` yields `&T`, so dereference with `*`.
-References cannot be stored in classes, enums, tuples, or collections. See
-[moves and copies](../language/05-ownership/01-bindings-moves-and-copies.md) and
-[borrowing](../language/05-ownership/02-borrowing.md).
+- **Copy vs. move:** Numbers, `bool`, `str`, `bytes`, ranges, named function
+  values, `@copy` classes/enums, and tuples/`Option`/`Result`/unions of
+  copyable parts copy on assignment; everything else moves (making the previous
+  binding unusable).
+- **Explicit duplication:** `copy(x)?` duplicates eligible mutable values
+  (retaining nested [`Shared`](../facilities/01-builtins/shared.md) handles);
+  custom `__del__`, recursive data, generators, and captured closures cannot be
+  copied.
+- **Borrowing:** `&x` borrows shared; `&mut x` borrows exclusively. A `&T` or
+  `&[T]` parameter borrows an owner implicitly (`&mut` is always written).
+  Iterating `&list` yields `&T` (read with `*`). References cannot be stored in
+  ordinary classes, enums, tuples, or collections.
+
+See [moves and copies](../language/05-ownership/01-bindings-moves-and-copies.md)
+and [borrowing](../language/05-ownership/02-borrowing.md).
 
 ## Generators
 
@@ -757,44 +599,15 @@ use of moved binding `values`
 
 Run `plenty --check FILE` to type-check without building.
 
-## Foreign host interfaces
+## Specialized features
 
-C exports can accept and return opaque pointers declared in trusted `.plentyi`
-modules. `= exact "symbol"` selects a protocol-required native symbol, and
-`@thread_safe` on a scalar/pointer export checks host-thread eligibility.
-[Raw host interfaces](../facilities/04-interop/raw-host-interfaces.md) explain
-trusted scalar loads/stores, C callback addresses, resident storage and aliasing.
-These operations do not relax ordinary Plenty reference rules.
-`@host_callback` on a trusted indirect `extern def` promises that the host
-protocol permits the call in the current certified host-entry context. It
-does not permit calls from ordinary Plenty workers; see
-[host protocol callbacks](../facilities/04-interop/host-threads.md#host-protocol-callbacks).
-
-Trusted interfaces can also declare [initialized C data exports](../facilities/04-interop/exported-objects.md) with `= object "symbol"(size=..., align=...):`, followed by explicit offset/type/value initializer fields. These objects are native ABI layouts, not Plenty classes.
-
-## Borrowed records
-
-A [view class](../language/05-ownership/view-classes.md) stores one borrowed
-origin together with ordinary state. Borrowed fields are fixed after
-initialization; method results keep both receiver and source borrowed.
-An ordinary `next(self: &mut Cursor) -> Option[T]` method makes a class a
-[user iterator](../language/09-iteration/08-user-iterators.md): loop over the
-owned cursor or lend `&mut cursor`. Borrowed items keep the iterator borrowed
-until their last use, so advancing while an earlier item lives is rejected.
-
-```plenty
-class Cursor:
-    data: &[i64]
-    position: i64
-    def remaining(self: &Cursor) -> &[i64]:
-        &self.data[self.position:]
-
-def main() -> Result[(), AllocError | IoError]:
-    values = [2, 4]?
-    cursor = Cursor(&values, 1)
-    print(cursor.remaining()[0])?
-    Ok(())
-```
-```output
-4
-```
+| Feature | Reference |
+| --- | --- |
+| Fixed-capacity, static, and custom-allocator collections (`FixedList`, `StaticList`, `ListLike`) | [`std.alloc`](../stdlib/alloc.md) |
+| Fixed inline `array[T, N]` and value generics (`const N: i64`) | [Arrays](../language/03-types/arrays.md), [value parameters](../language/07-generics/values.md) |
+| Columnar storage (`clist[T]`) | [Columnar lists](../facilities/01-builtins/clists.md) |
+| Derived JSON/TOML serialization (`@serial`) | [`@serial`](../stdlib/serial-derive.md) |
+| Protocol associated types (`type Item`, `S: Source[Item = i64]`) | [Associated types](../language/07-generics/protocols.md#associated-types) |
+| Compile-time dimensions and `Quantity[T, D]` | [Dimensions](../language/03-types/dimensions.md), [quantities](../language/03-types/quantities.md), [`std.units`](../stdlib/units.md) |
+| Borrowed view classes and user iterators (`next(self: &mut Cursor)`) | [View classes](../language/05-ownership/view-classes.md), [user iterators](../language/09-iteration/08-user-iterators.md) |
+| Foreign C exports, raw host interfaces, and initialized C objects | [Raw host interfaces](../facilities/04-interop/raw-host-interfaces.md), [host threads](../facilities/04-interop/host-threads.md#host-protocol-callbacks), [exported objects](../facilities/04-interop/exported-objects.md) |

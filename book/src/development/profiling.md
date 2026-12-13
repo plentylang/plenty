@@ -158,6 +158,7 @@ then record nothing, because no test sets `PLENTY_PROFILE` except
 
 ## Other benchmarks and historical results
 
+- [Compilation timings](profiling-compilation-results.md): historical `compile_bench` and `compiler-benchmark` release runs.
 - <span id="reusing-function-storage"></span><span id="inline-scalar-list-rows"></span>[Function storage and scalar list rows](profiling-allocation-results.md): allocation and generated-code measurements.
 - <span id="dense-match-dispatch"></span><span id="string-match-dispatch"></span><span id="production-policy"></span>[Match dispatch](profiling-match-results.md): dense integer, enum and string dispatch experiments.
 - <span id="serial-pipeline-callbacks"></span><span id="closure-literal-splicing"></span><span id="fluent-generators-and-explicit-conversion"></span>[Serial pipelines and generators](profiling-pipeline-results.md): callback and generator benchmark commands and results.

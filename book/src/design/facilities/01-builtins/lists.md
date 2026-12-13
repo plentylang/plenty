@@ -7,15 +7,9 @@ comprehension such as `[0.0 for _ in range(count)]?` builds repeated elements.
 
 To select storage at construction without changing how you append, see [Choose storage for a task](../../stdlib/alloc.md#choose-storage-for-a-task).
 
-In `for` and `while` loops that cannot resize, replace, or move a named list,
-the compiler hoists header reads before the loop and omits provably redundant
-bounds checks while preserving exact trap behavior:
-
-- **Direct `range` and `enumerate` loops:** `for i in range(start, len(xs))` (nonnegative constant `start`, step `1`) and `for i, x in enumerate(xs)` omit bounds checks on `&list[T]` parameters, slice views (including a saved `n = len(xs)`), and non-resizing loops over owned or `&mut` lists. Owned `for x in xs` loops omit both bounds and counter-overflow checks.
-- **Converging `while lo < hi` slice loops:** Check once before entry when the body begins by indexing `hi` (and optionally `lo`), `lo` only grows from a nonnegative start, and `hi` decrements by constants.
-- **Small `range` and `while` loops:** Loops with step `1`, nonnegative `start`, no calls, and no nested `range` loop (including `u8`/`u16`-widened table lookups) test loop bounds once before entry and fall back to a checked copy if any index could fail.
-
-For eligibility, hoisting across nested loops, and code-size limits, see
+In loops that cannot resize, replace, or move a named list, the compiler hoists
+header reads and omits provably redundant bounds checks while preserving trap
+behavior; see
 [loop header caching and bounds-check elimination](../../toolchain/02-architecture/collections.md#loop-header-caching-and-bounds-check-elimination).
 
 ## Storage costs
@@ -164,32 +158,36 @@ It requires exclusive access and one of these element types:
 | Tuples of these types | By the first component, then the next where those are equal |
 
 Every other element type, including `bool`, classes, enums, and collections, is
-a compile-time error. Elements that compare equal are indistinguishable, so the
-result is fully determined. `items.sort(True)` orders descending; an omitted or
-`False` argument orders ascending. Sorting takes O(n log n) comparisons.
-Wide inline rows use three-way introsort with insertion sort for small partitions
-and a heapsort fallback; rows without inline payloads use Rust's unstable slice sort. Row swaps
-repair inline addresses immediately, without retaining or dropping elements.
-The wide-row algorithm uses O(log n) stack space and no heap workspace. A tuple
-of numbers and strings has its field offsets resolved once per sort.
+a compile-time error. `items.sort(True)` orders descending; an omitted or
+`False` argument orders ascending. Sorting moves rows in place in O(n log n)
+comparisons and O(log n) stack space with no heap workspace, without copying,
+retaining, or dropping elements.
 
-`items.sort_by_key(key, descending=False) -> ()` accepts any element type and
-sorts in place using the same total order as `sort` (including signed zero and
-NaN placement):
+`items.sort_by_key(key, descending=False)` and
+`items.sort_stable_by_key(key, descending=False)` accept any element type and
+sort in place using the same total order (including signed zero and NaN
+placement; for `Timestamp`, use `(t.seconds, t.nanoseconds)`):
 
-- **Callback:** A named function, reusable shared-call closure, or anonymous function (`def(x: &i64) -> i64: *x`) taking `&T` and returning an integer, float, string, or tuple of those. One-shot closures, mutable-call closures, reference-valued keys, and captures that borrow the sorted list are rejected.
-- **Cost and stability:** Unstable wide-row introsort with no heap buffer; recomputes keys during O(n log n) comparisons and moves rows in place without copying or early destruction. An inconsistent key yields an unspecified order while keeping every element owned once.
-- **Fallible keys:** A key returning `Result[K, E]` (for example `def(x: &i64) -> Result[i64, OverflowError[i64]]: Ok(-*x)`) makes `sort_by_key` return `Result[(), E]`. The first error stops further key calls, finishes safe row moves, and returns that error (even inside `unchecked:`). Both keys and errors may own strings; the list may be partly reordered, with every element owned once.
+| Method | Result | Stability and workspace |
+| --- | --- | --- |
+| `items.sort_by_key(key, descending=False)` | `()` (or `Result[(), E]`) | Unstable; no heap workspace; O(n log n) comparisons and O(log n) stack |
+| `items.sort_stable_by_key(key, descending=False)` | `Result[(), AllocError]` (or `Result[(), AllocError \| E]`) | Stable; checks for already-ordered input in `n - 1` comparisons (no allocation), otherwise reserves one `floor(n / 2)`-row scratch block from system storage before moving rows |
 
-`items.sort_stable_by_key(key, descending=False) -> Result[(), AllocError]`
-accepts the same keys and `descending` flag, preserving the relative order of
-equal-key elements in both ascending and descending order (for `Timestamp`, use
-`(t.seconds, t.nanoseconds)` as the key):
-
-- **Workspace and algorithm:** Reserves one scratch block of `floor(n / 2)` rows from system storage before moving any row and frees it before returning. Already-ordered input is detected in `n - 1` comparisons with no allocation or moves. Otherwise runs top-down merge sort (insertion sort for runs `<= 16`, skipping already-ordered merges) in O(n log n) comparisons and O(log n) stack. Row moves repair inline addresses and keep every element owned once.
-- **Fallible keys and errors:** A key returning `Result[K, E]` makes the result `Result[(), AllocError | E]` (or `Result[(), AllocError]` when `E` is `AllocError`). On allocation failure the list is unchanged (though the ordered-input check may have called the key). A key error stops further key calls and returns after safe moves; allocation is attempted only after an out-of-order pair is found, so both errors never occur together.
-
-To select just the merge workspace, use `workspace.sort_stable_by_key(&mut items, key, descending=False)` from [`std.alloc`](../../stdlib/alloc.md#select-stable-sort-workspace), with the same ordered-input and callback error rules.
+- **Callback:** A named function, reusable shared-call closure, or anonymous
+  function taking `&T` and returning an integer, float, `str`, or tuple of
+  those. One-shot closures, mutable-call closures, reference-valued keys, and
+  captures borrowing the sorted list are rejected. Keys are recomputed during
+  comparisons; an inconsistent key yields an unspecified order while keeping
+  every element owned once.
+- **Fallible keys:** A key returning `Result[K, E]` propagates `E` (even inside
+  `unchecked:`). The first key error stops further calls, finishes safe row
+  moves (leaving the list partly reordered with every element owned once), and
+  returns that error. For `sort_stable_by_key`, workspace allocation runs only
+  after an out-of-order pair is found, so `AllocError` leaves the list
+  unchanged and never collides with a key error.
+- **Selected workspace:** `workspace.sort_stable_by_key(&mut items, key, descending=False)`
+  from [`std.alloc`](../../stdlib/alloc.md#select-stable-sort-workspace) places
+  the merge scratch in `workspace` with the same contracts.
 
 An exclusive [slice view](../../language/04-expressions/slices.md#operations-on-views),
 `&mut [T]`, has `sort`, `sort_by_key` and `sort_stable_by_key` with these
