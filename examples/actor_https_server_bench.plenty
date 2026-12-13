@@ -7,7 +7,7 @@ import std.env
 import std.http
 import std.net
 import std.tls
-from std.actor.http.server import Request, Response
+from std.actor.http.server import ScopedRequest, Response
 from std.bytes import Bytes
 from std.sync import CancellationToken
 
@@ -16,8 +16,8 @@ type Error = AllocError | std.bytes.BytesError | std.actor.http.server.ServerErr
 pub class Bench:
     pub small: Bytes
 
-    pub def handle(self: &mut Bench, request: Request, response: &mut Response) -> Result[(), Error]:
-        match request.target.path:
+    pub def handle(self: &mut Bench, request: &ScopedRequest, response: &mut Response) -> Result[(), Error]:
+        match request.head.destination.path:
             case "/":
                 response.send(200, "text/plain", &self.small)?
             case "/16k":
@@ -39,7 +39,7 @@ pub class Bench:
 def make() -> Result[Bench, Error]:
     Ok(Bench(std.bytes.from_text("hello, world\n")?))
 
-def setting(name: &str, fallback: i64) -> Result[i64, IoError | ParseError]:
+def setting(name: &strview, fallback: i64) -> Result[i64, IoError | ParseError]:
     match std.env.get(name)?:
         case Some(text):
             Ok(i64.parse(&text)?)
@@ -57,9 +57,9 @@ def main() -> Result[(), AllocError | IoError | ParseError | std.net.NetError | 
     stop = CancellationToken()?
     match std.env.get("PARALLEL_WORKERS")?:
         case Some(count):
-            report = std.actor.http.server.serve_tls_parallel(listener, tls, make, &config, &stop, i64.parse(&count)?)?
+            report = std.actor.http.server.serve_tls_scoped_parallel(listener, tls, make, &config, &stop, i64.parse(&count)?)?
             print("requests", report.requests, "rejected", report.rejected, "errors", report.protocol_errors, "drained", report.drained)?
         case Nothing:
-            report = std.actor.http.server.serve_tls(listener, tls, make, &config, &stop)?
+            report = std.actor.http.server.serve_tls_scoped(listener, tls, make, &config, &stop)?
             print("actors", report.actors, "requests", report.requests, "rejected", report.rejected)?
     Ok(())

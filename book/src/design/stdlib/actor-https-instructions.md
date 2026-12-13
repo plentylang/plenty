@@ -24,15 +24,83 @@ native validation loop. Connection matching reads borrowed UTF-8 bytes,
 folds only ASCII letters and rejects a non-ASCII element without losing a
 later match. A close token still takes precedence.
 
-The six fields still require 13 text conversions including the request
-target (4,145 inclusive instructions), six list appends (5,179) and two
-collection destructions (3,115 across the request). The decoder reuses
-its line buffer. A span into it would expire before the next field, and a
-streaming handler can keep its owned head. A scoped path would need to
-retain a bounded head buffer, store offsets, validate UTF-8 immediately
-and materialize an owned head when it escapes. That would change memory
-accounting and where allocation can fail. The measured implementation
-retains the existing ownership and error behavior.
+With the owned decoder, the six fields required 13 text conversions
+including the request target (4,145 inclusive instructions), six list
+appends (5,179) and two collection destructions (3,115 across the request).
+
+## Scoped request heads
+
+The [scoped actor handler](actor-http-server.md#scoped-handlers) reads
+the route without materializing unused headers. The decoder validates
+every field, records the request line and Host offsets and computes
+framing, persistence and expectation flags in the same pass. A borrowed
+cursor finds other fields on demand. A full table would store offsets even
+for fields that the handler never reads. Keeping the original head bytes
+also avoids lending out the decoder's reusable line buffer.
+
+In a fresh x86-64 GNU/Linux Callgrind run starting at `0353f4f80`, the
+six-field GET fell from 48,690 to 35,659 instructions. The first dump
+covered 256 verified requests. Only the request target and Host value
+needed byte-to-text conversion. The six list appends and both collection
+destructions disappeared. Returning the large head in a nested result
+introduced extra payload copies in an early version. The
+[decoder](http-decoder.md#compact-heads) writes the optional head into
+the caller's output slot instead.
+
+The allocation-failure test feeds six fields with `Host: localhost`.
+The first successful allocation budget fell from 13 to 3. Every lower
+budget produced an allocation error, cleared the output and poisoned the
+decoder. Borrowed field iteration required no allocations.
+
+### Decoder measurements
+
+The `experiments/kernels/http-fields/heads.plenty` probe checks routing,
+persistence and expectation on a pinned actor without TLS or sockets.
+Times are median nanoseconds per request over ten alternating rounds on
+one x86-64 CPU. The baseline uses the owned loop alone at `0353f4f80`.
+Both current modes share the probe binary and select the loop at run time.
+
+| Head | Feed size | Baseline ns | Owned ns | Compact ns | Extra live bytes, owned → compact | After reset, both |
+|---|---:|---:|---:|---:|---:|---:|
+| Host | 4,096 | 819 | 948 | 961 | 576 → 192 | 0 |
+| Six fields | 4,096 | 2,043 | 2,265 | 1,500 | 1,408 → 384 | 0 |
+| Six fields | 7 | 4,079 | 4,379 | 3,621 | 1,984 → 960 | 576 |
+| 8,044 bytes | 4,096 | 18,227 | 6,579 | 6,873 | 33,344 → 32,896 | 24,576 |
+| 8,044 bytes | 127 | 20,446 | 9,614 | 9,731 | 41,536 → 41,088 | 32,768 |
+
+The heap readings exclude the input and fresh decoder. They measure
+live allocator charges at delivery and after reset. The original loop
+checked every byte of a fragmented line for LF and updated the started
+flag repeatedly. Both paths now search a bounded span and stop checking
+for nonblank input once the request starts. That accounts for most of
+the long-head gain. Both retain line and section capacity. A single
+Host field already had a fast path and the extra wire copy can outweigh
+the time saved on list operations. Repeated field iteration also repeats
+the delimiter search.
+
+### Native HTTPS
+
+Each counter sample covered 57,600 verified GETs on 64 warm connections
+to a single worker. These are medians of four samples per server, using
+`perf stat` in user mode. The owned column runs the original handler on
+the updated library. The scoped column uses the updated benchmark.
+
+| Per GET | Baseline | Owned | Scoped | Axum |
+|---|---:|---:|---:|---:|
+| Six fields, instructions | 48,141 | 48,960 | 34,760 | 19,768 |
+| Six fields, cycles | 22,824 | 22,398 | 19,129 | 10,857 |
+| Host, instructions | 28,285 | 28,796 | 27,677 | 16,282 |
+| Host, cycles | 15,737 | 16,334 | 16,714 | 9,649 |
+
+Separate throughput runs used 51,200 verified requests per server per
+round, rotating server order and swapping CPU sets. For six fields,
+the scoped handler won all ten rounds. Median requests per second rose
+from 81,669 to 86,618, against 111,674 in Axum. With just Host, the
+scoped handler won one of eight rounds. The median fell from 94,649 to
+92,259, against 116,695 in Axum. The small instruction saving on that
+route came with more cycles. This is a tradeoff for handlers that read
+few fields from larger heads. These trials do not measure mixed-load
+tail latency or the cost of consuming every field.
 
 ## Warm connections after local readiness delivery
 

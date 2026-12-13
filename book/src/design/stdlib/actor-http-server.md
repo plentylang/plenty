@@ -77,6 +77,35 @@ reserve. Larger bodies use the [streaming interface](actor-http-streaming.md).
 Returning without a response produces `500`; an unfinished response is
 finished before the callback completes, which can fail on a length mismatch.
 
+### Scoped handlers
+
+When a handler reads only the route or a few fields, use
+`serve_scoped`, `serve_tls_scoped`, `serve_scoped_parallel` or
+`serve_tls_scoped_parallel`. Each takes the same arguments and returns the
+same report and errors as the corresponding complete-request entry point.
+The same limits, shutdown, TLS and worker rules apply. The factory returns
+an implementation of `ScopedHandler[E]`.
+
+```text
+def handle(self: &mut H, request: &ScopedRequest, response: &mut Response) -> Result[(), E]
+```
+
+`request.head` is a [CompactHead](http.md#compact-request-heads).
+Route on `request.head.destination.path` and `request.head.method`.
+Use `for field in request.head.fields():` to read validated name and value
+bytes without allocating a list or converting them to strings.
+`request.body` is a bounded `Bytes` buffer. For chunked requests,
+`request.trailers` is `Some(list[Header])`, including an empty list when
+there were no trailer fields. Other requests have `Nothing`.
+
+The callback borrows all of this data. Copy any bytes needed later into
+the connection's heap and handle allocation failure. The server keeps
+one bounded head buffer while receiving the body. Fragmented input can
+also use [decoder scratch space](http-decoder.md#compact-heads). The
+same actor heap limit applies to these buffers and to trailer parsing.
+Use `RequestHandler` for a movable request or the
+[event interface](actor-http-streaming.md) for a streaming body.
+
 ### Produce a fixed-length body in the queue
 
 Use `response.respond_buffer(head, size, fill=0u8)?` when the handler knows

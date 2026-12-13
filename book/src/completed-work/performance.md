@@ -2093,6 +2093,20 @@ the mean one-worker interval between small GETs fell from 2.80 to 2.51 µs.
 The larger batch may delay a newly ready socket. The throughput gap to
 Axum remains on all three routes.
 
+## Scoped request heads (issue #1097)
+
+Complete actor requests used to build and destroy a header list even when
+the handler read only the path. [Scoped handlers](../design/stdlib/actor-http-server.md#scoped-handlers)
+borrow a validated head with one bounded wire copy. Streaming handlers
+still receive owned heads. Both decoders use bounded byte searches when
+gathering partial lines.
+
+The [six-field HTTPS burst](../design/stdlib/actor-https-instructions.md#scoped-request-heads)
+retired 27% fewer instructions in Callgrind. At delivery the decoder held
+384 extra actor heap bytes, down from 1,408. Fragmented heads still need
+scratch capacity. Tests cover error ordering, allocation failure, borrowed
+fields, reset, pipelining, expectations and trailers.
+
 ## HTTP field scans (issue #1096)
 
 Repeated ASCII validation and scalar iteration dominated
@@ -2100,7 +2114,7 @@ Repeated ASCII validation and scalar iteration dominated
 The compiler precomputes literal byte predicates and HTTP compares connection
 tokens over borrowed bytes. Warmed Callgrind instructions fell 14% on x86-64
 GNU/Linux. Tests cover binary sets, dynamic fallback, malformed fields,
-mixed case, whitespace and close precedence. Header storage remains owned.
+mixed case, whitespace and close precedence. These measurements used owned headers.
 
 ## Actor HTTPS instructions (issue #1092)
 

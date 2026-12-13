@@ -168,7 +168,7 @@ def reference(input: &Bytes, limits: &std.http.Limits) -> Result[(i64, i64), Htt
                 requests += 1
                 reader = std.http.finish(&mut body)?
 
-def incremental(input: &Bytes, limits: &std.http.Limits, step: i64) -> Result[(i64, i64), HttpError | OverflowError[i64]]:
+def incremental(input: &Bytes, limits: &std.http.Limits, step: i64, compact: bool) -> Result[(i64, i64), HttpError | OverflowError[i64]]:
     mut parser = std.http.decoder.decoder(limits)?
     mut at = 0
     mut requests = 0
@@ -177,6 +177,13 @@ def incremental(input: &Bytes, limits: &std.http.Limits, step: i64) -> Result[(i
         mut stop = at + step
         if stop > input.len():
             stop = input.len()
+        if compact and not parser.has_head():
+            mut head: Option[std.http.CompactHead] = Nothing
+            used = parser.feed_compact_head(&input[at:stop], &mut head)?
+            ensure(used > 0 and used <= std.http.decoder.feed_budget)
+            ensure(parser.has_head() == head.is_some())
+            at += used
+            continue
         consumed, event = parser.feed(&input[at:stop])?
         ensure(consumed <= std.http.decoder.feed_budget)
         at += consumed
@@ -202,7 +209,11 @@ def compare(encoded: &str, limits: &std.http.Limits) -> ():
     input = std.encoding.hex_from_text(encoded).unwrap()
     baseline = reference(&input, limits)
     for step in [1, 7, 4096, 65536].unwrap():
-        actual = incremental(&input, limits, step)
+        actual = incremental(&input, limits, step, False)
+        compact = incremental(&input, limits, step, True)
+        if compact != actual:
+            print(encoded, step, str.repr(&actual).unwrap(), str.repr(&compact).unwrap()).unwrap()
+            ensure(False)
         if actual != baseline:
             print(encoded, step, str.repr(&baseline).unwrap(), str.repr(&actual).unwrap()).unwrap()
             ensure(False)
@@ -286,6 +297,8 @@ fn exact_limits_chunk_extensions_overflow_and_truncated_prefixes() {
         "2, 2, 0, 0",
         "16, 64, 2, 2",
         "17, 64, 2, 2",
+        "64, 64, 2, 2",
+        "64, 64, 3, 2",
         "8192, 27, 1, 2",
         "8192, 28, 1, 2",
         "8192, 65536, 0, 0",
@@ -296,6 +309,7 @@ fn exact_limits_chunk_extensions_overflow_and_truncated_prefixes() {
             "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
             "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
             "GET / HTTP/1.0\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: x\r\nB: y\r\nC: z\r\n\r\n",
         ] {
             calls.push_str(&format!(
                 "    compare(\"{}\", &std.http.Limits({limits}))\n",
@@ -394,5 +408,75 @@ def main() -> ():
 "#
         ),
         "abc\nabc\n",
+    );
+}
+
+#[test]
+fn compact_fields_survive_reuse_and_keep_wire_order() {
+    support::assert_stdout(
+        &format!(
+            r#"{IMPORTS}
+def main() -> ():
+    mut parser = std.http.decoder.decoder(&std.http.limits()).unwrap()
+    mut event: Option[std.http.CompactHead] = Nothing
+    wire = b"\r\nGET https://other.test/path?q HTTP/1.1\r\nhOst: original\r\nX-A: \tval \r\nx-a:\xc3\xa9\r\nX-A:\t\r\nConnection: keep-alive, CLOSE\r\nExpect: 100-Continue\r\n\r\nGET / HTTP/1.0\r\n\r\n"
+    n = parser.feed_compact_head(wire, &mut event).unwrap()
+    saved = event.unwrap().save()
+    drop(parser.finish_buffered_body(&wire[n:]).unwrap().unwrap())
+    parser.reset().unwrap()
+    mut second: Option[std.http.CompactHead] = Nothing
+    ensure(parser.feed_compact_head(&wire[n:], &mut second).unwrap() == len(&wire[n:]))
+    ensure(not second.unwrap().is_persistent())
+    head = saved.restore().unwrap()
+    print(head.method, head.minor, head.target, head.destination.authority, head.destination.path, head.destination.query, head.is_persistent(), head.has_continue()).unwrap()
+    for field in head.fields():
+        if field.has_name("x-A"):
+            print(std.bytes.to_text(field.name()).unwrap(), len(field.value()), std.bytes.to_text(field.value()).unwrap()).unwrap()
+    old = std.http.parse_compact_request(b"GET / HTTP/1.0\r\nConnection: Keep-Alive\r\nExpect: 100-continue\r\n\r\n", &std.http.limits()).unwrap()
+    ensure(old.is_persistent() and not old.has_continue())
+    ensure(std.http.parse_compact_request(wire, &std.http.limits()).is_err())
+"#
+        ),
+        "GET 1 https://other.test/path?q other.test /path q False True\nX-A 3 val\nx-a 2 é\nX-A 0 \n",
+    );
+}
+
+#[test]
+fn compact_fields_cannot_outlive_the_cursor_borrow() {
+    let error = support::check_error(
+        r#"
+import std.http
+def main() -> ():
+    head = std.http.parse_compact_request(b"GET / HTTP/1.0\r\nX: a\r\nY: b\r\n\r\n", &std.http.limits()).unwrap()
+    mut fields = head.fields()
+    field = fields.next().unwrap()
+    drop(fields.next())
+    print(field.has_name("X")).unwrap()
+"#,
+    );
+    assert!(error.contains("conflicting borrow"), "{error}");
+}
+
+#[test]
+fn compact_head_errors_match_owned_when_multiple_checks_fail() {
+    support::assert_stdout(
+        &format!(
+            r#"{IMPORTS}
+def main() -> ():
+    for wire in &[b"GET / HTTP/1.1\r\nContent-Length: bad\r\nX: \xff\r\n\r\n", b"GET / HTTP/1.1\r\nBad name:\r\nX: \n\r\n\r\n", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Length: 10000000\r\n\r\n", b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: x\r\n\r\n"].unwrap():
+        mut owned = std.http.decoder.decoder(&std.http.limits()).unwrap()
+        mut compact = std.http.decoder.decoder(&std.http.limits()).unwrap()
+        mut event = Some(std.http.parse_compact_request(b"GET / HTTP/1.0\r\n\r\n", &std.http.limits()).unwrap())
+        match owned.feed(*wire):
+            case Err(error):
+                ensure(compact.feed_compact_head(*wire, &mut event) == Result[i64, HttpError].Err(error))
+            case _:
+                ensure(False)
+        ensure(event.is_none())
+        ensure(compact.feed_compact_head(b"", &mut event) == Result[i64, HttpError].Err(HttpError.Broken))
+    print("ok").unwrap()
+"#
+        ),
+        "ok\n",
     );
 }

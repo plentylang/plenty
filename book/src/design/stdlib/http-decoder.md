@@ -84,6 +84,22 @@ before any nonblank request has begun, and reports truncated or malformed
 input otherwise. If body completion is pending, collect its `End` with an
 empty feed. `finish` does not make an incomplete request reusable.
 
+## Compact heads
+
+Call `decoder.feed_compact_head(source: &[u8], event: &mut Option[CompactHead])`
+to get a [compact request head](http.md#compact-request-heads). It returns
+`Result[i64, HttpError]` with the consumed byte count, clears the previous
+output on every call and follows the same feed budget, limits, failure
+and EOF rules as `feed_into`. Advance the input by the returned count.
+A partial head produces `Nothing`. After a complete head, further calls
+consume zero and produce `Nothing` until reset. Use `feed`, `feed_into`
+or `finish_buffered_body` for the body, trailers and completion.
+
+The returned head owns its bytes independently of the decoder. A
+fragmented head also uses the decoder's reusable line and section buffers.
+These can retain capacity after reset. No view points into a reused line.
+The owned `Event.Head` path remains available through `feed` and `feed_into`.
+
 ## State and reuse
 
 | Method | Contract |

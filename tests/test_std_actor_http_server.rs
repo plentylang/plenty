@@ -1701,3 +1701,37 @@ fn numeric_fetch_budget_refusals_leave_the_worker_available() {
         "{report}"
     );
 }
+
+#[test]
+fn scoped_http_keeps_fields_until_body_completion_and_resets() {
+    let server = Server::start(include_str!("fixtures/actor_http/scoped.plenty"), &[]);
+    let mut client = server.connect();
+    client.get_mut().write_all(
+        b"POST /first HTTP/1.1\r\nHost: x\r\nX: one\r\nx: two\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n",
+    ).unwrap();
+    assert_eq!(response(&mut client, false).status, 100);
+    client.get_mut().write_all(
+        b"abcPOST /second HTTP/1.1\r\nHost: x\r\nX: three\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nEnd: yes\r\n\r\nHEAD / HTTP/1.1\r\nHost: x\r\n\r\nPOST /empty HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /last HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    ).unwrap();
+    assert_eq!(
+        response(&mut client, false).body,
+        b"1 POST /first abc X=one x=two"
+    );
+    assert_eq!(
+        response(&mut client, false).body,
+        b"2 POST /second x X=three End=yes"
+    );
+    let head = response(&mut client, true);
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("content-length"), Some("9"));
+    assert_eq!(
+        response(&mut client, false).body,
+        b"4 POST /empty empty trailers"
+    );
+    assert_eq!(response(&mut client, false).body, b"5 GET /last ");
+    closed(&mut client);
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    let summary = server.finish();
+    assert_eq!(counter(&summary, "requests"), 6);
+    assert_eq!(counter(&summary, "trapped"), 0);
+}

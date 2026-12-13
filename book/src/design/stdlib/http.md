@@ -92,6 +92,64 @@ type error; read them with `.get()`. `max_line` and `max_head` must be at least
 `max_line` bytes plus the parsed fields; the body is never held unless the
 caller collects it.
 
+## Compact request heads
+
+Use `parse_compact_request(source: &[u8], limits: &Limits)` when the entire
+head is available and most fields will go unread. It returns
+`Result[CompactHead, HttpError]`. Include the final empty CRLF line.
+An incomplete head can give `Truncated`, and bytes after a valid head give
+`LengthMismatch`. For partial input, bodies or pipelining, use the
+[resumable decoder](http-decoder.md#compact-heads).
+
+The parser enforces the same line, head, field count and declared body
+limits as the decoder. It checks every name, value and UTF-8 sequence,
+then framing, Host and target, even when the caller ignores all fields.
+The result owns one copy of the wire head bounded by `max_head`, plus
+the request line and resolved target text. Allocation failure gives
+`HttpError.Allocation`. A large amount of optional whitespace takes space
+in that copy even though returned values are trimmed.
+
+| Member | Meaning |
+|---|---|
+| `method: str`, `target: str`, `minor: i64` | Parsed request line |
+| `destination: RequestTarget` | Validated authority, path and query |
+| `framing() -> Framing` | Validated body framing |
+| `is_persistent() -> bool` | Connection reuse allowed by the request |
+| `has_continue() -> bool` | HTTP/1.1 with an Expect field equal to `100-continue` ignoring ASCII case |
+| `fields() -> Fields` | Borrowed forward cursor in wire order, including duplicates |
+| `save() -> SavedHead` | Consume the head, keeping its original bytes and offsets without shared text |
+
+These methods allocate nothing. Each `Fields.next()` returns
+`Option[FieldView]` and advances over one line. Use its byte views
+`name()` and `value()` before advancing again. The name retains its
+spelling. The value excludes surrounding spaces and tabs.
+`has_name(name: &strview)` compares names ignoring ASCII case.
+Iteration allocates nothing. A fresh cursor starts at the first field.
+
+```plenty
+import std.bytes
+import std.http
+
+def main() -> Result[(), std.http.HttpError | std.bytes.BytesError | IoError]:
+    wire = b"GET / HTTP/1.1\r\nHost: example.test\r\nX-Tag: red\r\nx-tag: blue\r\n\r\n"
+    head = std.http.parse_compact_request(wire, &std.http.limits())?
+    for field in head.fields():
+        if field.has_name("X-Tag"):
+            print(std.bytes.to_text(field.value())?)?
+    Ok(())
+```
+```output
+red
+blue
+```
+
+A `SavedHead` can stay in actor state while a body arrives.
+`saved.restore() -> Result[CompactHead, HttpError]` consumes the saved value
+and restores text from the original bytes. It can fail with
+`HttpError.Allocation`. Use the parsed fields as read-only metadata.
+Saving preserves the original wire data, including when a caller has
+edited public fields.
+
 ## Reading heads
 
 | Function | Result |
