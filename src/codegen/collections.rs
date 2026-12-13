@@ -393,6 +393,7 @@ impl Lowerer<'_, '_> {
                 };
                 (runtime.list_scalar_get, false, site)
             }
+            CollectionOp::Bytes(BytesOp::FindTable) => (runtime.bytes_find_table, true, Site::None),
             CollectionOp::Bytes(BytesOp::Item) => (runtime.bytes_item, true, Site::Trap),
             CollectionOp::Bytes(BytesOp::SetItem) => (runtime.bytes_set_item, true, Site::Trap),
             CollectionOp::Bytes(BytesOp::ValueItem) => (runtime.bytes_item, false, Site::Trap),

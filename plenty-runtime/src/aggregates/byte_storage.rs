@@ -398,6 +398,10 @@ pub(super) unsafe fn call(
             // Scans read a `&[u8]` view; indices are relative to it.
             230 => found(byte_scan::find(view_bytes(a), b as u8)),
             231 => found(byte_scan::find_in(view_bytes(a), view_bytes(b), c != 0)),
+            crate::collection_opcodes::BYTES_FIND_TABLE => found(find_table(
+                view_bytes(a),
+                strings::heap_bytes(b as *const strings::Text),
+            )),
             232 => found(byte_scan::find_bytes(view_bytes(a), view_bytes(b))),
             // memchr guarantees linear time and constant space even for
             // repetitive input. The dependency already serves regex searches.
@@ -548,6 +552,30 @@ pub(crate) unsafe extern "C" fn plenty_byte_view_mut(owner: *mut u8) -> Words {
     // keeps it in place. No reference to disjoint bytes is formed here.
     let (address, len) = unsafe { (*owner.cast::<Storage>()).view_parts_mut() };
     Words(address as u64, len as u64)
+}
+
+fn find_table(bytes: &[u8], predicate: &[u8]) -> Option<usize> {
+    let table = predicate.first_chunk::<256>().expect("compiler byte table");
+    // Use one index for the loop bound and result (issue #1096).
+    (0..bytes.len()).find(|&i| table[bytes[i] as usize] != 0)
+}
+
+/// As for the dynamic set scan, return a view-relative index or -1.
+///
+/// # Safety
+/// The source is borrowed for this call. The compiler supplies a 256-byte
+/// literal with a nonzero entry exactly where the scan should stop.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn plenty_bytes_find_table(
+    address: *const u8,
+    count: u64,
+    predicate: *const strings::Text,
+) -> i64 {
+    // SAFETY: the loan and literal live through both reads. Empty views
+    // may have null addresses, which view_bytes handles.
+    let bytes = unsafe { view_bytes(address as usize as u128 | (count as u128) << 64) };
+    let predicate = unsafe { strings::heap_bytes(predicate) };
+    find_table(bytes, predicate).map_or(-1, |index| index as i64)
 }
 
 /// `__bytes_to_text` without the dispatcher's argument block (issue #931):

@@ -105,6 +105,8 @@ pub const BYTES_RFIND: i64 = 284;
 /// std's `FixedBytes.push`: exclusive storage, byte, limit -> whether the
 /// byte fit below the limit. Generated code calls `plenty_bytes_push_within`.
 pub const BYTES_PUSH_WITHIN: i64 = 285;
+/// The first byte satisfying a compiler-generated literal predicate.
+pub const BYTES_FIND_TABLE: i64 = 286;
 pub const CLIST_SLICE: i64 = 532;
 /// Bits of a slice's flags operand: which bounds the source wrote. An omitted
 /// bound's default depends on the step's sign, so no bound value can stand

@@ -81,6 +81,16 @@ async fn main() -> Result<(), Error> {
     };
     let mut req = if path == "/echo" {
         b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n".to_vec()
+    } else if env::var_os("BENCH_SIX_HEADERS").is_some() {
+        format!(
+            "GET {path} HTTP/1.1\r\nhost: localhost\r\n\
+             User-Agent: Test/1.0 (Linux x86_64)\r\n\
+             Accept: text/plain, */*\r\n\
+             accept-encoding: gzip, deflate, br\r\n\
+             Connection: keep-alive\r\n\
+             X-Request-ID: 0123456789abcdef0123456789abcdef\r\n\r\n"
+        )
+        .into_bytes()
     } else {
         format!("GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", path).into_bytes()
     };

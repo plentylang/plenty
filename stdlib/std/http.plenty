@@ -155,36 +155,14 @@ def hex_value(code: i64) -> i64:
             return code - 87
         -1
 
-# Index printable ASCII from space. A space marks a separator. Short
-# tokens and targets need only a few comparisons, so avoid constructing
-# a 256-entry membership table on each scan. Keep bulk scans for long runs.
-const token_bytes: bytes = b" ! #$%&'  *+ -. 0123456789       ABCDEFGHIJKLMNOPQRSTUVWXYZ   ^_`abcdefghijklmnopqrstuvwxyz | ~ "
-
 # The end of the run of `start..stop` that `kind` accepts: 0 RFC 9110
 # tchar, 1 field content, 2 visible ASCII. Field content is visible ASCII,
 # space, tab, and bytes above 127, which must then form UTF-8 because values
-# are `str`; it is scanned for the bytes it rejects. Long runs use bulk
-# scans. Callers pass ranges within `data`.
+# are `str`; it is scanned for the bytes it rejects. The compiler builds each
+# literal byte table once. Callers pass ranges within `data`.
 def run(data: &[u8], start: i64, stop: i64, kind: i64) -> i64:
     # Private callers pass 0 <= start <= stop <= len(data); found is within that span.
     unchecked:
-        if stop - start <= 32:
-            if kind == 0:
-                for index in range(start, stop):
-                    code = i64(data[index])
-                    if code < 33 or code > 126 or token_bytes[code - 32] == 32u8:
-                        return index
-            elif kind == 1:
-                for index in range(start, stop):
-                    byte = data[index]
-                    if (byte < 32u8 and byte != 9u8) or byte == 127u8:
-                        return index
-            else:
-                for index in range(start, stop):
-                    byte = data[index]
-                    if byte < 33u8 or byte > 126u8:
-                        return index
-            return stop
         span = &data[start:stop]
         found = match kind:
             case 0:
@@ -197,18 +175,6 @@ def run(data: &[u8], start: i64, stop: i64, kind: i64) -> i64:
             return stop
         start + found
 
-def folded(scalar: &strview) -> i64:
-    # Only ASCII A..Z reach the +32 case; all Unicode scalar values fit i64.
-    unchecked:
-        match ord(scalar):
-            case Ok(code):
-                value = i64(code)
-                if value >= 65 and value <= 90:
-                    return value + 32
-                value
-            case Err(_):
-                -1
-
 # Whether `left` and `right` are equal ignoring ASCII case. Never allocates;
 # non-ASCII text is never equal. One native comparison over both byte views.
 pub def same_name(left: &strview, right: &strview) -> bool:
@@ -216,30 +182,32 @@ pub def same_name(left: &strview, right: &strview) -> bool:
 
 # Whether any comma-separated element of `value` is `token`, ignoring ASCII
 # case. `token` is lowercase ASCII.
-def lists_token(value: &strview, token: &strview) -> bool:
-    # matched advances only while 0 <= matched < the lowercase ASCII token length.
+def lists_token(value: &strview, token: bytes) -> bool:
+    # Commas and blanks cannot occur inside a multibyte UTF-8 scalar.
+    # Any non-ASCII byte rules out its element, up to the next comma.
+    # matched advances only below the length of the lowercase ASCII token.
     unchecked:
-        size = token.byte_len()
+        size = len(token)
         mut matched = 0
         mut ended = False
-        for scalar in value:
-            if scalar == ",":
+        for item in value.as_bytes():
+            byte = *item
+            if byte == 44u8:
                 if matched == size:
                     return True
                 matched = 0
                 ended = False
-            elif scalar == " " or scalar == "\t":
+            elif blank(byte):
                 if matched != 0:
                     ended = True
             elif ended or matched < 0 or matched >= size:
                 matched = -1
-            elif folded(scalar) == folded(token[matched]):
-                matched += 1
             else:
-                matched = -1
+                lower = byte + 32u8 if byte >= 65u8 and byte <= 90u8 else byte
+                matched = matched + 1 if lower == token[matched] else -1
         matched == size
 
-def connection_lists(headers: &list[Header], token: &strview) -> bool:
+def connection_lists(headers: &list[Header], token: bytes) -> bool:
     for index in range(len(headers)):
         if headers[index].name.byte_len() == 10 and same_name(headers[index].name, "connection") and lists_token(headers[index].value, token):
             return True
@@ -515,9 +483,9 @@ pub def response_framing(head: &ResponseHead, method: &strview) -> Result[Framin
             Ok(Framing.UntilClose)
 
 def persistent(headers: &list[Header], minor: i64) -> bool:
-    if connection_lists(headers, "close"):
+    if connection_lists(headers, b"close"):
         return False
-    minor == 1 or connection_lists(headers, "keep-alive")
+    minor == 1 or connection_lists(headers, b"keep-alive")
 
 # Whether the client lets the connection carry another request: HTTP/1.1
 # unless `Connection: close`, HTTP/1.0 only with `Connection: keep-alive`.

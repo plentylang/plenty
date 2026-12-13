@@ -251,8 +251,8 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
             match bytes {
                 New | Len | Capacity | Get | Set | Reserve | Resize | Push | Append | Overwrite
                 | FromList | ToList | FromText | ToText | WriteFloat | WriteFloatSpec | Find
-                | FindIn | FindBytes | Count | Matches | MatchesText | Run | Fill | Item
-                | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes
+                | FindIn | FindTable | FindBytes | Count | Matches | MatchesText | Run | Fill
+                | Item | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes
                 | PushWithin => true,
             }
         }

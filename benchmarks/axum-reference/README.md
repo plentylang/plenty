@@ -63,6 +63,11 @@ per-request latency. Compare the medians of `requests_s` for each server,
 route and worker count separately. Keep the 16- and 64-connection results
 separate because both concurrency and client implementation differ.
 
+Set `BENCH_SIX_HEADERS=1` on the native comparison command for the
+[six-field workload](../../experiments/kernels/http-fields/README.md).
+Both GET routes send the same six fields to each server. The echo request
+is unchanged. Unset the variable for the one-field baseline.
+
 ## Timing the single-worker request path
 
 On x86-64 GNU/Linux the optional probe timestamps the server's socket calls

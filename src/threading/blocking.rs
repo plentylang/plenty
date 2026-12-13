@@ -92,8 +92,8 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
         // Join reads a string list twice and allocates its result fallibly.
         // Pop transfers the existing string word out of its row.
         C::TextTryJoin(Ty::List(element)) | C::ListPop(Ty::List(element)) => **element == Ty::Str,
-        // Indexing a static byte literal returns a scalar, just like BytesOp::Item.
-        C::Get(Ty::ByteStr) => true,
+        // Reading the length or a byte of a static literal cannot allocate.
+        C::Len(Ty::ByteStr) | C::Get(Ty::ByteStr) => true,
         C::QueryRef(query) => {
             use crate::collection::Query;
             matches!(
@@ -135,6 +135,7 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
                 | BytesOp::SliceLiteral
                 | BytesOp::Find
                 | BytesOp::FindIn
+                | BytesOp::FindTable
                 // Both prefix checks compare borrowed slices without allocation.
                 | BytesOp::Matches
                 | BytesOp::MatchesText

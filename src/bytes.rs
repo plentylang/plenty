@@ -47,6 +47,8 @@ pub enum BytesOp {
     /// std-only, for `FixedBytes`: append within a byte limit no larger than
     /// the reserved capacity -> whether there was room. Never reallocates.
     PushWithin,
+    /// Compiler-only scan against an immortal, precomputed 256-byte predicate.
+    FindTable,
 }
 
 impl BytesOp {
@@ -126,6 +128,7 @@ impl BytesOp {
             // Scans read a view. Find returns an index into the view, or -1
             // for none; Count returns the number of matching bytes.
             Self::Find | Self::Count => return (vec![view(), Ty::U8], Ty::I64),
+            Self::FindTable => return (vec![view(), Ty::ByteStr], Ty::I64),
             // The last operand selects members (1) or non-members (0).
             Self::FindIn => return (vec![view(), view(), Ty::U8], Ty::I64),
             Self::FindBytes | Self::RFindBytes => return (vec![view(), view()], Ty::I64),
@@ -184,6 +187,7 @@ impl BytesOp {
         // The scans, fill, and indexed access sit in their own range (230-239);
         // 184 onward belongs to others.
         match self {
+            Self::FindTable => crate::collection_opcodes::BYTES_FIND_TABLE,
             Self::WriteFloat => 280,
             Self::WriteFloatSpec => 281,
             Self::CopyWithin => 282,
