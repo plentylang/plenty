@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -20,18 +21,21 @@ struct trace {
     uint64_t events[4 * 64 * 1000];
 };
 static struct trace *log_buffer;
+static _Thread_local unsigned polled;
+static __typeof__(epoll_wait) *next_epoll_wait;
 static __typeof__(sendmsg) *next_sendmsg;
 static __typeof__(recv) *next_recv;
 static __typeof__(send) *next_send;
 static __typeof__(writev) *next_writev;
 
 __attribute__((constructor)) static void init(void) {
+    next_epoll_wait = dlsym(RTLD_NEXT, "epoll_wait");
     next_sendmsg = dlsym(RTLD_NEXT, "sendmsg");
     next_recv = dlsym(RTLD_NEXT, "recv");
     next_send = dlsym(RTLD_NEXT, "send");
     next_writev = dlsym(RTLD_NEXT, "writev");
     const char *path = getenv("PLENTY_PHASE_LOG");
-    if (!path || !next_sendmsg || !next_recv || !next_send || !next_writev)
+    if (!path || !next_epoll_wait || !next_sendmsg || !next_recv || !next_send || !next_writev)
         abort();
     int fd = open(path, O_RDWR);
     if (fd < 0)
@@ -54,9 +58,17 @@ static inline void stamp(enum event kind) {
     unsigned pos = atomic_fetch_add_explicit(&log_buffer->count, 1, memory_order_relaxed);
     if (pos < sizeof(log_buffer->events) / sizeof(uint64_t)) {
         uint64_t ns = t.tv_sec * 1000000000ULL + t.tv_nsec;
-        log_buffer->events[pos] = (ns << 2) | kind;
+        log_buffer->events[pos] = (ns << 3) | polled | kind;
+        polled = 0;
     }
     errno = saved;
+}
+
+// Only the receiving worker's own waits count. Mark its next socket event
+// without taking any additional timestamps.
+int epoll_wait(int fd, struct epoll_event *events, int count, int timeout) {
+    polled = 4;
+    return next_epoll_wait(fd, events, count, timeout);
 }
 
 ssize_t recv(int fd, void *data, size_t len, int flags) {

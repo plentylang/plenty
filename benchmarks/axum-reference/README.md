@@ -87,3 +87,12 @@ This diagnostic depends on one receive followed by one send per request.
 The driver rejects trials with unexpected call order or counts, including
 short transfers that require extra calls. The probe observes `recv`, `send`,
 `sendmsg` and `writev`. It applies only to these loopback fixtures.
+
+The probe also marks the worker's next socket event after an `epoll_wait`.
+The `gaps` object splits complete send-return to receive-entry intervals
+into `with_epoll_wait` and `without_epoll_wait`. For each group, sum
+`total_ns` across trials and divide by the group's summed `count` to get
+the mean. The marker records any call, including a nonblocking poll.
+Recompile the probe with the driver when changing revisions because they
+share the event format. Add `--previous-actor PATH` to time a baseline
+alongside the new actor and Axum.

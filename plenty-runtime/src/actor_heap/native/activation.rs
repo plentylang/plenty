@@ -297,6 +297,59 @@ pub(super) unsafe extern "C" fn plenty_actor_turn_with_operations(
     })
 }
 
+// A fresh callback inherits the worker's current signal mask and FP state.
+// Save the scheduler once and enter directly, avoiding a swapcontext that
+// would install the very same mask. Park and resume still use swapcontext.
+//
+// SysV x86-64. The scheduler calls this once and gets one return. Keep both
+// returns from getcontext inside assembly, away from Rust's optimizer. The
+// stack-top argument doubles as a first-entry marker in our own frame, above
+// the saved RSP's red zone. Restoring this context finds the cleared marker.
+// SAFETY: scheduler must stay live and immovable until return. top must be
+// the 16-byte aligned end of the exclusively owned, empty guarded stack.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "C" fn start_fresh(scheduler: *mut libc::ucontext_t, top: *mut libc::c_void) -> i32 {
+    std::arch::naked_asm!(
+        "push rsi",
+        "call {save}",
+        "endbr64",
+        "test eax, eax",
+        "jnz 2f",
+        "mov rdx, [rsp]",
+        "test rdx, rdx",
+        "jz 2f",
+        "mov qword ptr [rsp], 0",
+        "mov rsp, rdx",
+        "xor ebp, ebp",
+        "call {entry}",
+        "ud2",
+        "2:",
+        "add rsp, 8",
+        "ret",
+        save = sym libc::getcontext,
+        entry = sym enter,
+    )
+}
+
+unsafe fn switch(actor: *mut Activation, scheduler: *mut libc::ucontext_t) -> bool {
+    // SAFETY: step installed the current dispatch and selected an empty
+    // stack for fresh entry. Only parked actors have a context to resume.
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        if !(*actor).parked {
+            let top = (*actor)
+                .stack_guard
+                .byte_add(PAGE_BYTES.load(Ordering::Relaxed) + STACK_BYTES);
+            return start_fresh(scheduler, top) == 0;
+        }
+        if libc::swapcontext(scheduler, &raw const (*actor).context) != 0 {
+            libc::abort();
+        }
+        true
+    }
+}
+
 unsafe fn step(heap: i64, entry: Entry) -> i64 {
     let actor = record(heap);
     if actor.is_null() || running() {
@@ -310,6 +363,7 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
     // location. No borrowed caller frame is saved into the activation's input.
     unsafe {
         if !(*actor).parked {
+            #[cfg(not(target_arch = "x86_64"))]
             if libc::getcontext(&raw mut (*actor).context) != 0 {
                 LAST_TRAP.with(|trap| trap.set(TrapKind::Other as i64));
                 return TrapKind::Other as i64;
@@ -325,13 +379,16 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
                     ptr::swap(&raw mut (*actor).stack_guard, &raw mut (*donor).stack_guard);
                 }
             }
-            (*actor).context.uc_stack.ss_sp = (*actor)
-                .stack_guard
-                .byte_add(PAGE_BYTES.load(Ordering::Relaxed));
-            (*actor).context.uc_stack.ss_size = STACK_BYTES;
-            (*actor).context.uc_stack.ss_flags = 0;
-            (*actor).context.uc_link = ptr::null_mut();
-            libc::makecontext(&raw mut (*actor).context, enter, 0);
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                (*actor).context.uc_stack.ss_sp = (*actor)
+                    .stack_guard
+                    .byte_add(PAGE_BYTES.load(Ordering::Relaxed));
+                (*actor).context.uc_stack.ss_size = STACK_BYTES;
+                (*actor).context.uc_stack.ss_flags = 0;
+                (*actor).context.uc_link = ptr::null_mut();
+                libc::makecontext(&raw mut (*actor).context, enter, 0);
+            }
         } else {
             if !(*actor)
                 .entry
@@ -344,8 +401,11 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
         (*actor).remaining = (*actor).budget;
         (*actor).scheduler = &raw mut scheduler;
         ACTIVE.with(|active| active.set(actor));
-        if libc::swapcontext(scheduler.context.as_mut_ptr(), &raw const (*actor).context) != 0 {
-            libc::abort();
+        if !switch(actor, scheduler.context.as_mut_ptr()) {
+            ACTIVE.with(|active| active.set(ptr::null_mut()));
+            (*actor).scheduler = ptr::null_mut();
+            LAST_TRAP.with(|trap| trap.set(TrapKind::Other as i64));
+            return TrapKind::Other as i64;
         }
         if !(*actor).parked {
             LAST_FINISHED.with(|last| last.set(heap));
@@ -453,6 +513,51 @@ pub(in crate::actor_heap) fn park_io(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn change_blocked(signal: i32, how: i32) -> bool {
+        // SAFETY: this test runs in a child process on one thread. Change
+        // only the specified signal and report whether it was blocked before.
+        unsafe {
+            let mut mask = MaybeUninit::uninit();
+            let mut old = MaybeUninit::uninit();
+            assert_eq!(libc::sigemptyset(mask.as_mut_ptr()), 0);
+            assert_eq!(libc::sigaddset(mask.as_mut_ptr(), signal), 0);
+            assert_eq!(
+                libc::pthread_sigmask(how, mask.as_ptr(), old.as_mut_ptr()),
+                0
+            );
+            libc::sigismember(old.as_ptr(), signal) == 1
+        }
+    }
+
+    #[test]
+    fn fresh_turn_inherits_mask_and_parked_turn_restores_its_own() {
+        if !in_probe_process() {
+            return;
+        }
+        unsafe extern "C" fn change_mask(frame: *mut u8) -> *mut u8 {
+            assert!(change_blocked(libc::SIGUSR1, libc::SIG_UNBLOCK));
+            assert!(!change_blocked(libc::SIGUSR2, libc::SIG_BLOCK));
+            plenty_actor_checkpoint();
+            assert!(!change_blocked(libc::SIGUSR1, libc::SIG_UNBLOCK));
+            assert!(change_blocked(libc::SIGUSR2, libc::SIG_BLOCK));
+            frame
+        }
+
+        let heap = create(8192);
+        assert!(admit(heap, 16, 1, -1, 0, 0));
+        for _ in 0..2 {
+            change_blocked(libc::SIGUSR1, libc::SIG_BLOCK);
+            change_blocked(libc::SIGUSR2, libc::SIG_UNBLOCK);
+            assert_eq!(unsafe { step(heap, change_mask) }, YIELDED);
+            assert!(change_blocked(libc::SIGUSR1, libc::SIG_UNBLOCK));
+            assert!(!change_blocked(libc::SIGUSR2, libc::SIG_UNBLOCK));
+            assert_eq!(unsafe { step(heap, change_mask) }, 0);
+            assert!(!change_blocked(libc::SIGUSR1, libc::SIG_UNBLOCK));
+            assert!(!change_blocked(libc::SIGUSR2, libc::SIG_UNBLOCK));
+        }
+        assert_eq!(discard(heap), 0);
+    }
 
     // Record the actual stack bounds before and after a checkpoint. With a
     // budget of one, the scheduler runs peers between these two writes.

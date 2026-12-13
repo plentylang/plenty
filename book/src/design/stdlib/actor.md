@@ -673,6 +673,13 @@ reservations. A suspended callback keeps its stack and resumes at the same
 addresses. This lets short callbacks share resident pages while preserving
 the full stack reservation for every admitted actor.
 
+On x86-64 GNU/Linux a fresh callback starts directly on its guarded stack
+after the worker saves its scheduler context. It inherits the current
+signal mask. A callback that suspends retains its own mask and registers.
+Returning to the scheduler restores the worker's saved context in either
+case. The [HTTPS comparison](actor-http-tls-comparison.md#fresh-callback-entry)
+measures the effect on short turns.
+
 Each handler has its own `Context`. It borrows shared stage tables only while
 performing an operation such as sending mail or registering a timer. The root
 node passed to `Stage.start` was built outside its heap. Any storage it

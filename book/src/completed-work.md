@@ -82,6 +82,8 @@ The [completed proposals archive](https://github.com/plentylang/completed-propos
   (issue #743).
   [Actor HTTPS request timing](completed-work/performance.md#actor-https-request-timing-issue-1081)
   separates socket time from work between requests.
+  [Fresh callback entry](completed-work/performance.md#fresh-callback-entry-issue-1090)
+  reduces the cost of starting an actor turn on x86-64 GNU/Linux.
   [Byte method access](completed-work/performance.md#byte-method-access-issue-741)
   records the narrow checked helpers delivered for issue #741 and the
   [loop-cached byte access](completed-work/performance.md#loop-cached-byte-access-issue-843)
