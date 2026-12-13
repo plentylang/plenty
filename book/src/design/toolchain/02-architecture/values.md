@@ -93,26 +93,12 @@ copies its arguments on entry, so the caller's storage is not read again.
 Inlined constructors, generator producers and portable SIMD operations keep
 argument addresses, so moves into them still copy.
 
-A class with a record also has a plan in its runtime descriptor: the word
-offsets of the strings it owns, including those of flat class fields, whether
-those strings are all it owns, and whether its bytes hold any address into
-themselves. When the strings are all it owns (no `__del__` at any depth, no
-other managed field), the runtime visits the recorded string offsets instead of walking all fields.
-Ordinary leaves can be freed in place; a selected leaf can run a provider
-callback and must finish before the next field. A record holding no internal addresses moves without
-relocation. Only its owner's value word changes. When planning moves of
-sum payloads, the compiler counts no address repairs for flat array or
-slot-store fields whose contents have no internal addresses. This includes
-the array in `ByteBlock`. When the array itself is a variant payload,
-only its logical bytes move. The enclosing record includes field padding.
-A destructor affects release and adds state to
-the record, but moving that state requires no destructor call.
-The plan also records whether the destructor is the only cleanup. If
-every field is unmanaged, the runtime stops after checking the state and
-running the armed destructor. Observers still consume their count first.
-A partially initialized record with managed fields still releases them
-even when the destructor is disarmed. A list can skip per-row release
-entirely only when the row class owns nothing and has no destructor.
+A class with a record also stores a cleanup and move plan in its runtime
+descriptor:
+
+- **Owned string offsets:** Lists the word offsets of owned strings (including inside flat class fields) and flags whether strings are the only managed fields (no `__del__` at any depth). When true, release visits only those offsets instead of walking every field (ordinary leaves free in place; selected-storage leaves finish their provider callback before the next field).
+- **Internal-address flag:** Records whether the record's bytes hold any address into themselves. Records without internal addresses move without relocation (only the owner word changes). Flat array and slot-store fields without internal addresses (such as `ByteBlock`'s array) need no address repair; when an array itself is a variant payload, only its logical bytes move, while enclosing records include padding.
+- **Destructor-only cleanup:** Moving a record with `__del__` moves its armed state without running the destructor. If every field is unmanaged, release checks the armed flag and runs the destructor (observers still drop their count first). Partially initialized records with managed fields still release those fields even when `__del__` is disarmed. Lists skip per-row release only when the row class owns nothing and has no destructor.
 
 References use two native words: an address and packed inline-sum tag-offset
 information. They point into typed local, frame, field, or collection storage;

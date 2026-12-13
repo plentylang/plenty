@@ -139,35 +139,15 @@ of how much stack remained at run time. Hosts embedding compiled Plenty code
 must keep the executing thread's stack mapping and stack resource limit
 unchanged; Unix stack bounds are cached per thread.
 
-If an emitted program both creates [`Bytes` in selected storage](alloc.md#copy-a-byte-slice-into-packed-storage)
-**and** registers a compiled allocator provider, a checked segment that may
-grow or destroy a byte owner has no finite stack budget. For example, `push`
-on an encoder's borrowed output can call the provider even if the caller
-created that buffer before encoding. Cleanup can also reach a buffer inside a
-record or collection. The caller reports `Fault.StackLimit` instead of entering
-such a segment; if reporting the fault may itself call a provider, compilation
-fails. This is a type-based check, not a test of the actual allocator or spare
-capacity. In a mixed program even an ordinary buffer may be refused. Borrowed
-indexing and scans of a byte view do not themselves grow or destroy an owner.
-This rule applies independently to [selected text slices](alloc.md#copy-a-text-slice-with-an-output-allocator).
-If both `slice_text` and compiled provider registration are emitted, cleanup of
-an owned `str` (including inside a sum, record or collection) may invoke the
-provider. Reading the length of a borrowed string or `&strview` does not itself
-release an owner. However, the rejection bridge takes `Fault` by value, and
-several variants, including `UnknownField(str)`, own text. The type-based check
-therefore cannot bound that bridge even for an adapter that just returns its
-fault. Such a checked codec call fails to compile in the mixed program; it
-does not call the adapter on an unknown stack budget. Calling `slice_text` with
-only a system allocator in the emitted program, or registering a provider
-without emitting `slice_text`, does not enable this text restriction.
+When an emitted program **both** registers a compiled allocator provider **and**
+creates selected storage for a type, checked segments touching that type apply
+type-based stack-budget restrictions (independent of actual allocator or spare
+capacity):
 
-In a checked codec with a proven spare-block provider, reversing or swapping rows
-in a selected list does not need a budget for the provider’s allocation callback.
-Growing that list still does. Cleanup of the list and its fields is budgeted separately.
-
-A checked SQLite field decoder can call [`Statement.text_in`](sqlite.md) when only the system allocator is present in the emitted program. That operation has no Plenty provider callback to budget. A closed executable with no C exports can also use a compiled spare-block provider in this path. The current proof recognizes direct setup calls of the form `alloc.system().block(request)` with a borrowed layout parameter and `alloc.allocator(&alloc.system(), state)` with moved state. All block creation and registrations must qualify. The state can hold system-backed blocks, ordinary lists of those blocks, booleans and `i64` counters, with no user destructor. Other selected-storage operations, indirect factory calls and more complex origins do not qualify. The compiler checks the emitted allocate and release wrappers and last-handle cleanup; it does not infer a bound from block size or remaining capacity.
-
-A proven callback can refuse normally. An unknown or recursive allocation segment still returns `Fault.StackLimit` before entry; an unbounded rejection path still fails compilation. This exception selects neither the typed reader's result list nor SQLite's internal workspace.
+- **Selected [`Bytes`](alloc.md#copy-a-byte-slice-into-packed-storage):** A checked segment that may grow or destroy a byte owner (including `push` on a borrowed encoder output or cleanup of a record/collection containing `Bytes`) has no finite stack budget and reports `Fault.StackLimit` before entry—or fails to compile if reporting the fault could itself call a provider. Even ordinary `Bytes` buffers can be refused in a mixed program; borrowed indexing and scans do not grow or destroy an owner.
+- **Selected [text slices](alloc.md#copy-a-text-slice-with-an-output-allocator) (`slice_text`):** Cleanup of an owned `str` (including inside sums, records, or collections) may invoke the provider; reading borrowed `str`/`&strview` length does not. Because the rejection bridge takes `Fault` by value and variants such as `UnknownField(str)` own text, checked codec calls fail to compile in a program that emits both `slice_text` and provider registration. Emitting only one of the two does not enable this restriction.
+- **Selected lists with a proven spare-block provider:** Reversing or swapping rows does not need an allocation-callback budget; growing the list still does, and cleanup is budgeted separately.
+- **SQLite [`Statement.text_in`](sqlite.md) in checked decoders:** Always permitted when only the system allocator is present. Closed executables without C exports may also use a compiled spare-block provider when every block creation and registration uses direct `alloc.system().block(request)` (borrowed layout) and `alloc.allocator(&alloc.system(), state)` (moved state holding only system-backed blocks, lists of those blocks, `bool`, and `i64` counters, with no `__del__`). The compiler budgets emitted allocate/release wrappers and last-handle cleanup (not block sizes). Proven callbacks can refuse normally; unknown/recursive segments still report `Fault.StackLimit` before entry and unbounded rejection paths fail compilation. This exception selects neither the typed reader's result list nor SQLite's internal workspace.
 
 The same rule applies independently to [`clist` slices in selected storage](alloc.md#copy-a-columnar-list-slice).
 In a program that emits `Allocator.slice_clist` and registers a compiled

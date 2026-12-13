@@ -282,23 +282,13 @@ local pool. These summaries do not match pool identity or prove call order or
 general deadlock freedom. Locals are released last declared first, so a receiver
 bound after the pool is dropped before the pool shuts down.
 
-Jobs are not matched to pools and are never assumed to have finished. A job
-submitted with `submit` or `submit_nowait` counts at every later shutdown in the
-function, and at every shutdown in a loop that contains the submission. A
-`submit(...)?` or `submit(...).drop_job()?` that fails has submitted nothing on
-the path that leaves. A call that receives a pool, by value, by reference, or
-borrowed from a field such as `&holder.pool`, counts as submitting, at the call,
-every job that a function it reaches submits directly or through further calls,
-to that pool or any other. A shutdown inside that call sees those jobs too.
-A call handed no pool still counts as a shutdown at the call when a function
-it reaches submits a job and can shut a pool down: the job may run in a pool
-the callee makes and drops before returning. Only the jobs' senders and
-mutexes of types that the call's arguments, or a closure's captures, can
-reach count, since a job of the callee's own pool can hold a caller's
-endpoint only through them. A helper that drains a channel it makes itself is
-therefore accepted beside a caller's receiver of the same type.
-`map`, `map_result`, and `reduce_tree` finish their jobs before returning and do
-not count. What a job and a binding *can hold* is defined as for tasks.
+Jobs are not matched to pools and are never assumed to have finished (what a
+job or binding *can hold* follows the task rules):
+
+- **Direct submissions:** A job from `submit` or `submit_nowait` counts at every later shutdown in the function and every shutdown in an enclosing loop. A failed `submit(...)?` or `submit(...).drop_job()?` submits nothing on its error exit.
+- **Calls receiving a pool:** Passing a pool by value, reference, or field borrow (`&holder.pool`) counts as submitting—at the call—every job any reachable callee submits to any pool; shutdowns inside that call see those jobs too.
+- **Calls without a pool:** Count as a shutdown at the call if any reachable callee both submits a job and can shut a pool down (for example, a pool created and dropped inside the callee). Only sender and mutex types reachable from the call's arguments or closure captures count, so a helper draining its own internal channel does not conflict with a caller's receiver of the same type.
+- **Synchronous bulk helpers:** `map`, `map_result`, and `reduce_tree` finish their jobs before returning and do not count.
 
 The [recommended patterns](channels.md#recommended-patterns) for tasks apply.
 When the function does not wait for the job's result inside the block, guard

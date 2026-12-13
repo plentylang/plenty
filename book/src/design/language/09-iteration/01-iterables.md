@@ -79,26 +79,14 @@ use `keys_snapshot()` / `values_snapshot()` for owned lists and `into_keys()` /
 `into_values()` to consume the owner. See [dictionary views](../../facilities/01-builtins/dictionaries.md#snapshots-and-views)
 for the key view's set operations and storage restrictions.
 
-Loop targets permit recursive tuple unpacking, such as `for (x, y), label in rows`.
-Comprehensions and generator expressions accept the same targets. Each name is
-a new immutable binding local to that iteration scope, shadowing any outer local
-without changing it. A clause evaluates its source before introducing its own
-bindings; filters and subsequent sources see the new bindings. Enclosing tuple
-parentheses do not change the shape: `for ((x, y), label) in rows` is equivalent,
-including over borrowed `zip` and dictionary item sources. Over borrowed elements, each name
-borrows its component in place: `for n, s in &pairs` binds `n` as `&item[0]`
-and `s` as `&item[1]`, and `for n, _ in &mut pairs` makes `n` a `&mut`
-reference, so `*n += 1` changes the list. The names borrow distinct fields of
-the element, so `swap(n, s)` under `for n, s in &mut pairs` passes both as
-`&mut` arguments, as `swap(&mut p[0], &mut p[1])` does for an element `p` of a
-`&mut` loop. Borrowing the list or another element while they are live
-conflicts. Iteration itself, including string
-scalar production and generator `next`, adds no allocation; iterable creation
-and body expressions keep their own contracts. Classes use the ordinary
-exclusive [`next` method protocol](08-user-iterators.md); there is no dunder
-special-method dispatch or async iteration.
-[Generator expressions](03-generators.md#generator-expressions) construct
-lazy owned frames and follow the generator iteration rules.
+Loop, comprehension, and generator-expression targets support recursive tuple
+unpacking (such as `for (x, y), label in rows`; outer tuple parentheses like
+`for ((x, y), label) in rows` are equivalent, including over borrowed `zip` and
+dictionary items):
+
+- **Scoping:** Each target name creates a new immutable local for that iteration (shadowing outer locals without mutating them). Each clause evaluates its source before introducing its bindings, which subsequent filters and sources can read.
+- **Borrowed unpacking:** Over borrowed elements, each name borrows its component in place: `for n, s in &pairs` binds `&item[0]` and `&item[1]`, and `for n, s in &mut pairs` binds distinct `&mut` field borrows (allowing `swap(n, s)`, while conflicting with borrowing the whole list or another element).
+- **Cost and protocol:** Iteration itself (including string scalar production and generator `next`) adds no allocation; iterable construction and body expressions keep their own contracts. User classes implement the exclusive [`next` method protocol](08-user-iterators.md) (no dunder protocol or async iteration). [Generator expressions](03-generators.md#generator-expressions) build lazy owned frames.
 
 [Shared windows and chunks](07-windows.md) yield borrowed groups without
 constructing a stored iterator or copying their elements.
