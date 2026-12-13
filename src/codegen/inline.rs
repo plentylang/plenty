@@ -289,7 +289,7 @@ impl Lowerer<'_, '_> {
     /// A single field is the payload itself; several form a record laid out
     /// as a class's.
     fn fix_variant(&mut self, fields: &[Ty], base: NativeValue) {
-        match fields {
+        match payload_fields(fields) {
             [] => {}
             [field] => {
                 let field = field.newtype_base();
@@ -597,9 +597,22 @@ fn slot_fixes(ty: &Ty) -> Option<usize> {
     }
 }
 
+/// A tuple as the sole payload shares its owner's storage. Its only variant
+/// has no layout choice, so planning and emitting repairs can use its fields
+/// directly without inspecting (or changing) the packed tuple tag.
+fn payload_fields(fields: &[Ty]) -> &[Ty] {
+    if let [Ty::Enum(t)] = fields
+        && t.tuple()
+    {
+        &t.local().variants[0].fields
+    } else {
+        fields
+    }
+}
+
 /// The address fixes inside one variant's payload once it has moved.
 fn variant_fixes(fields: &[Ty]) -> Option<usize> {
-    match fields {
+    match payload_fields(fields) {
         [] => Some(0),
         [field] if !field.has_inline_storage() => Some(0),
         [field] => match &*field.newtype_base() {
@@ -650,7 +663,7 @@ fn variant_storage(fields: &[Ty]) -> bool {
 fn plain_variants(ty: &crate::nominal::Nominal<crate::sum::EnumType>) -> Option<Vec<(usize, u64)>> {
     let mut variants = Vec::new();
     for (tag, variant) in ty.get().variants.iter().enumerate() {
-        match variant.fields.as_slice() {
+        match payload_fields(&variant.fields) {
             [] => {}
             [field] if !field.has_inline_storage() => {}
             [field] => match &*field.newtype_base() {

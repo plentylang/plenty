@@ -1,0 +1,16 @@
+import std.http
+import std.http.decoder
+
+def decode(parser: &mut std.http.decoder.Decoder, wire: &[u8]) -> Result[(i64, Option[std.http.CompactHead]), std.http.HttpError]:
+    mut head: Option[std.http.CompactHead] = Nothing
+    n = parser.feed_compact_head(wire, &mut head)?
+    Ok((n, head))
+
+def main() -> ():
+    mut parser = std.http.decoder.decoder(&std.http.limits()).unwrap()
+    for _ in range(1000):
+        n, head = decode(&mut parser, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap()
+        if head.unwrap().destination.path != "/" or n != 35:
+            print(n).unwrap()
+        drop(parser.feed(b"").unwrap())
+        parser.reset().unwrap()
