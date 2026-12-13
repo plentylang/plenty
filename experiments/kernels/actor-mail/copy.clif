@@ -40,3 +40,25 @@ block0(v0: i64, v1: i64, v2: i64):
     v3 = band v1, v4
     return v3
 }
+
+; Flat Option[Mail] dispatch. Only Ready has an address in the low word.
+function %packed(i128) -> i64 tail {
+block0(v0: i128):
+    v1, v2 = isplit v0
+    v11 = iconst.i64 7
+    v3 = band v2, v11
+    v12 = iconst.i64 1
+    v4 = icmp eq v3, v12
+    brif v4, block1, block2
+block1:
+    v5 = load.i64 notrap v1
+    v6 = load.i64 notrap v1+16
+    v7 = bxor v5, v6
+    return v7
+block2:
+    v13 = iconst.i64 3
+    v8 = icmp eq v3, v13
+    v9 = iconst.i64 0
+    v10 = select v8, v1, v9
+    return v10
+}

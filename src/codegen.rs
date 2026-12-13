@@ -2499,6 +2499,9 @@ fn build_user_function_at(
             module.packs_statements(),
         );
         let mut addressed = addressed_locals(body, &locals);
+        let mut moves = inline::Moves::find(body);
+        let entry_plan =
+            moves.prepare_entry(body, &locals[..decl.sig.inputs.len()], &mut addressed);
         for (index, addressed) in addressed.iter_mut().enumerate() {
             if portable_simd.promoted(index as u8) {
                 *addressed = false;
@@ -2541,11 +2544,11 @@ fn build_user_function_at(
             counters: Default::default(),
             position: sites::Position::in_file(decl.source.clone(), decl.standard_library),
             trap_blocks: HashMap::default(),
-            moves: inline::Moves::find(body),
+            moves,
             joins: Default::default(),
         };
         lower.note_stable_inputs(decl.sig.inputs.len());
-        lower.snapshot_inputs(body, decl.sig.inputs.len());
+        let body = lower.lower_entry(body, decl.sig.inputs.len(), entry_plan)?;
         // A view access keeps its scalar body, which reports an invalid index.
         let simd = portable_simd::operation(name, decl, lower.module.optimizes())
             .filter(|simd| !simd.indexed());
