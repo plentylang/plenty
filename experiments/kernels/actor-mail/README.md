@@ -90,7 +90,7 @@ non-PIE x86-64 executables with absolute Callgrind addresses.
 
 ## Whole server
 
-For the [archived HTTPS profiles](../../../book/src/design/stdlib/actor-https-instructions.md),
+For the [archived HTTPS profiles](../../../book/src/development/http/actor-https-instructions.md),
 `costs.py` ranks symbols by their own instructions per GET. It also shows
 incoming calls and their inclusive costs. The latter overlap, and crossing
 actor stacks can confuse the profiler's caller attribution. Use the own

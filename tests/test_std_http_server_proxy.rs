@@ -4,7 +4,7 @@
 //! `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`, TLS terminated at the
 //! proxy, slow clients and upstreams, refusals with a lingering close, and a
 //! drain on `SIGTERM`. See "Reverse proxies" in
-//! `book/src/design/stdlib/http-qualification.md`.
+//! `book/src/development/http/http-qualification.md`.
 //!
 //! The tests need Docker and curl and run only with `PLENTY_DOCKER_TESTS=1`;
 //! otherwise each prints that it is skipped. With the variable set, a missing

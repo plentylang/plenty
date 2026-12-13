@@ -2,7 +2,7 @@
 
 [`std.actor.http.server`](../../design/stdlib/actor-http-server.md) gives each
 connection its own handler and heap. A contained trap loses that connection;
-other connections can continue. Its [qualification record](../../design/stdlib/actor-http-qualification.md)
+other connections can continue. Its [qualification record](../../development/http/actor-http-qualification.md)
 states which deployment checks have passed.
 
 Start with a complete, bounded request handler. This endpoint counts requests

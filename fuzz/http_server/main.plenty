@@ -1,6 +1,6 @@
 # libFuzzer target for std.http.server: serves each input as the bytes of one
 # client connection and checks every response the server writes. Build and
-# run it as book/src/design/stdlib/http-qualification.md#fuzzing describes.
+# run it as book/src/development/http/http-qualification.md#fuzzing describes.
 #
 # The first input byte selects the read size, 1 to 64 bytes (its low six
 # bits plus one), so a request head also arrives split at every point; bit 6

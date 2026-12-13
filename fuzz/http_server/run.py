@@ -6,7 +6,7 @@ Builds the server target (or http_decoder with --target decoder) using
 tests/fixtures/http_server/corpus.txt as seeds, and runs the target. Inputs
 that crash it are saved in WORK/findings; only those of this run are reported
 and set the exit status. See
-book/src/design/stdlib/http-qualification.md#fuzzing.
+book/src/development/http/http-qualification.md#fuzzing.
 
     python3 fuzz/http_server/run.py --plenty target/release/plenty --time 600 --jobs 2
 """

@@ -1,6 +1,6 @@
 # HTTP server qualification
 
-This page records what was checked before [`std.http.server`](http-server.md)
+This page records what was checked before [`std.http.server`](../../design/stdlib/http-server.md)
 was labelled production-ready, what that showed, and how to deploy it.
 **The server is production-ready:** every gate passes; see [Gates](#gates). HTTP/2 and HTTP/3 need
 separate adoption decisions and are not part of these gates.
@@ -27,7 +27,7 @@ baselines on this page remain historical measurements of their recorded revision
 | Slow clients | Pass | Idle and silent clients, partial request heads, partial TLS handshakes, slow readers and slow body senders are cut off at their deadlines without holding the server; heads and handshakes wait parked, not on a worker. See [Slow request heads](#slow-request-heads) |
 | Refusals without a reset | Pass | Refusals of requests not read to the end (`431`, `413`, `400`, a failed body read), each followed by more input, end with the whole answer and a clean end, over plain TCP (parked and on a worker) and TLS (`close_notify`). See [Refusals and resets](#refusals-and-resets) |
 | Shutdown under sustained load | Pass | Six clients sending keep-alive requests while shutdown begins, each reusing its connection, with responses still arriving after the stop signal: every response received is whole, the server's count matches, and `serve` returns within the drain deadline |
-| Supervisor stop | Pass | With [`std.signal.cancel_on`](signal.md#stopping-a-server), `SIGTERM` during a streamed response begins shutdown: the response ends whole, `serve` returns its `Report` and the program exits 0. A second signal ends the program at once (`test_std_signal.rs`) |
+| Supervisor stop | Pass | With [`std.signal.cancel_on`](../../design/stdlib/signal.md#stopping-a-server), `SIGTERM` during a streamed response begins shutdown: the response ends whole, `serve` returns its `Report` and the program exits 0. A second signal ends the program at once (`test_std_signal.rs`) |
 | Allocation failure | Pass | Every allocation on the accepting thread fails in turn; request handling fails in turn through `serve_connection` (`test_std_http_server.rs`). No trap, no leak, and the request is served once allocation succeeds |
 | Resource leaks | Pass | No descriptor survives a load round or a fault round (bad heads, truncated heads, silent and rejected clients), and the allocation-checks runtime finds no live heap after either |
 | Measured baselines | Published | [Baselines](#baselines), over plain HTTP and HTTPS |
@@ -38,7 +38,7 @@ baselines on this page remain historical measurements of their recorded revision
 ## Supported platforms
 
 x86-64 Linux with the GNU C library, the only target of
-[`std.net`](net.md) and [`std.ready`](ready.md) (epoll). Results here were
+[`std.net`](../../design/stdlib/net.md) and [`std.ready`](../../design/stdlib/ready.md) (epoll). Results here were
 taken on Linux 7.2 (Fedora 44). No other target is supported.
 
 ## Application error composition
@@ -65,7 +65,7 @@ and connection recovery; HTTPS checks cover verified and tunnelled requests.
 ## Handler errors and traps
 
 A handler reports a problem by returning `Err`; the server answers it, counts
-it and goes on serving (see [When a handler fails](http-server.md#when-a-handler-fails)).
+it and goes on serving (see [When a handler fails](../../design/stdlib/http-server.md#when-a-handler-fails)).
 A fatal runtime error is different. An index out of range, integer overflow,
 division by zero, `unwrap` of an `Err`, or worker stack exhaustion terminates
 the whole process at once, without unwinding, with a message such as
@@ -165,7 +165,7 @@ baseline method above).
 Until issue #132 was fixed, a worker read each request head as it arrived,
 so a client that sent part of a head held a worker until `head_timeout`.
 Now a partial head, like a partial TLS handshake, waits on the accepting
-thread (see [Idle connections](http-server.md#idle-connections)).
+thread (see [Idle connections](../../design/stdlib/http-server.md#idle-connections)).
 Measured on 2026-10-17 with the scenario of `slow_heads_do_not_hold_workers`
 below, also run with the defaults: clients that each send
 `GET / HTTP/1.1\r\nHost: x` and stall, then one complete request.
@@ -180,7 +180,7 @@ The slow clients still count against `idle_connections` (default 256):
 with that many parked, new plaintext connections get `503` until slots become
 available (new HTTPS connections close). Already-admitted partial heads and
 handshakes returned by workers can park beyond that admission cap; see the
-[bounded overflow and parking-disabled behavior](http-server.md#idle-connections).
+[bounded overflow and parking-disabled behavior](../../design/stdlib/http-server.md#idle-connections).
 With 1000 parked partial heads the server's resident memory grew
 from 4548 KiB to 6396 KiB, about 1.9 KiB per connection. Size
 `idle_connections` and the descriptor limit for the slow clients an exposed
@@ -211,13 +211,13 @@ the fix a client reading to the end saw `ECONNRESET`, sometimes after
 reading the answer. Now the
 server ends its output, discards up to 16 MiB (64 KiB until the proxy tests
 below) for up to 2 s, then closes
-(see [Lingering close](http-server.md#lingering-close)).
+(see [Lingering close](../../design/stdlib/http-server.md#lingering-close)).
 `refusals_end_cleanly_instead_of_resetting` and
 `tls_refusals_end_with_close_notify` in the qualification suite check this.
 
 ## Fuzzing
 
-`fuzz/http_server/main.plenty` is a [libFuzzer target](../toolchain/01-building/fuzzing.md):
+`fuzz/http_server/main.plenty` is a [libFuzzer target](../../design/toolchain/01-building/fuzzing.md):
 `plenty --fuzz` counts every block the compiled program runs, including the
 standard library's, and libFuzzer keeps the inputs that reach new ones. Each
 input is one client connection served by `serve_connection` over an
@@ -287,7 +287,7 @@ Port reservation and readiness checks isolate concurrent proxy fixtures:
 
 | Test | Checks |
 |---|---|
-| `*_forwarding_keep_alive_and_tls` | `exchange.authority` and `Host` keep the client's `Host`; `X-Forwarded-Proto` is `http` or `https`; [`client_of`](http-proxy.md#clients), trusting only `127.0.0.1`, finds the client and ignores a spoofed `X-Forwarded-For`; curl reuses its connection to the proxy; twelve requests reach the server over at most three connections; TLS terminated at the proxy, with a 700 KB upload |
+| `*_forwarding_keep_alive_and_tls` | `exchange.authority` and `Host` keep the client's `Host`; `X-Forwarded-Proto` is `http` or `https`; [`client_of`](../../design/stdlib/http-proxy.md#clients), trusting only `127.0.0.1`, finds the client and ignores a spoofed `X-Forwarded-For`; curl reuses its connection to the proxy; twelve requests reach the server over at most three connections; TLS terminated at the proxy, with a 700 KB upload |
 | `*_bodies_and_continue` | Sized, chunked and `Expect: 100-continue` uploads of 700 KB and a 1 MiB chunked download, through a buffering and a streaming location; a client that waits for `100 Continue` before sending; a streamed response reaches the client before the handler ends it |
 | `*_slow_clients_timeouts_and_refusals` | A partial request head is closed by the proxy at its 2 s header timeout and never reaches the server; a handler slower than the proxy's 2 s upstream timeout gets `504` and the next request is served; five rounds of `413` refusals of 2 MiB bodies and early answers to 1000 KiB bodies the handler does not read, sized and chunked, buffered and streamed, all reach the client |
 | `*_shutdown_drains` | `SIGTERM` while a response streams through the proxy: it ends whole, the server exits 0 with its report, and the proxy then answers `502` |
@@ -336,7 +336,7 @@ With 200 KiB bodies neither proxy saw a `502` under either budget.
 ## Deployment
 
 For a public service, put a reverse proxy in front of the server (see
-[deploying behind a reverse proxy](http-proxy.md#deploying-behind-a-reverse-proxy)).
+[deploying behind a reverse proxy](../../design/stdlib/http-proxy.md#deploying-behind-a-reverse-proxy)).
 The proxy also absorbs slow clients beyond what `idle_connections` bounds:
 
 - Buffer whole request heads, and preferably bodies, before forwarding
@@ -350,16 +350,16 @@ The proxy also absorbs slow clients beyond what `idle_connections` bounds:
 The server itself:
 
 - Listen on loopback or a private address. Serve
-  [HTTPS directly](http-proxy.md#serving-https-directly) only when no proxy
+  [HTTPS directly](../../design/stdlib/http-proxy.md#serving-https-directly) only when no proxy
   is possible, and then keep `head_timeout` and `handshake_timeout` short
   and `idle_connections` above the number of slow clients expected.
 - Raise the descriptor limit (`LimitNOFILE` in systemd) above
   `idle_connections + queue + workers` plus the program's own files; when it
   runs out, `accept` fails, is counted in `accept_errors` and retried every
   10 ms.
-- Set `events` to a [`std.log`](log.md) channel sink and export the
+- Set `events` to a [`std.log`](../../design/stdlib/log.md) channel sink and export the
   `Report` counts; `rejected`, `timeouts` and `accept_errors` show overload.
-- Drain on `SIGTERM` with [`std.signal`](signal.md#stopping-a-server), and
+- Drain on `SIGTERM` with [`std.signal`](../../design/stdlib/signal.md#stopping-a-server), and
   set the supervisor's stop timeout (`TimeoutStopSec` in systemd) above
   `drain_timeout`.
 
@@ -379,7 +379,7 @@ For a defect in parsing, framing or limits:
 
 TLS uses vendored rustls and ring, pinned in `Cargo.lock`. Follow rustls and
 ring advisories and update them as described under
-[TLS supply](tls.md#supply), then run `test_std_tls.rs`,
+[TLS supply](../../design/stdlib/tls.md#supply), then run `test_std_tls.rs`,
 `test_std_http_https.rs` and the TLS tests here. No other native backend is
 linked into a program that only serves HTTP.
 
@@ -396,7 +396,7 @@ python3 fuzz/http_server/run.py --time 1800 --jobs 2
 
 The curl tests are skipped when curl is not installed. The proxy tests
 need Docker and curl and are skipped, with a message, unless
-`PLENTY_DOCKER_TESTS=1` (see [reverse-proxy tests](../../development/proxy-tests.md));
+`PLENTY_DOCKER_TESTS=1` (see [reverse-proxy tests](../proxy-tests.md));
 the `proxy_tests` job in `.github/workflows/ci.yml` runs them on every push
 and pull request. The benchmark needs ApacheBench (`ab`) and `taskset`, and
 with `--tls` also curl. Fuzzing needs clang's libFuzzer; without it the

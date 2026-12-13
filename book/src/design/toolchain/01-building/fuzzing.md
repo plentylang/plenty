@@ -66,7 +66,7 @@ Each input runs the whole program, as the runtime's `main` would, in the same
 process, so state outside the program, such as files it writes, persists
 between inputs. A target that serves a network protocol should feed the input
 through an in-memory stream rather than a socket; `fuzz/http_server/main.plenty`
-does this for [`std.http.server`](../../stdlib/http-qualification.md#fuzzing).
+does this for [`std.http.server`](../../../development/http/http-qualification.md#fuzzing).
 
 ## Instrumentation
 

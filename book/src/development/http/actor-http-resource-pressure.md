@@ -210,7 +210,7 @@ short rows in `blocking.jsonl`.
 ### Numeric HTTP GET under mixed traffic
 
 Pass `--numeric` to replace the file lane with a
-[numeric HTTP GET](http-client.md#numeric-get-for-blocking-workers) to a
+[numeric HTTP GET](../../design/stdlib/http-client.md#numeric-get-for-blocking-workers) to a
 controlled loopback origin. The driver starts this origin on its own CPU mask.
 Each healthy fetch opens a fresh TCP connection and verifies the returned
 body. Fast requests and four CPU-heavy clients continue running while the

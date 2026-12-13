@@ -195,7 +195,7 @@ in these three routines. That figure covers only these sampled leaves.
 It excludes other costs of delivery, scheduling and synchronization.
 
 The server now publishes from the connection before decoder reuse or retirement.
-The [report contract](actor-http-server.md#errors-reports-and-shutdown) defines
+The [report contract](../../design/stdlib/actor-http-server.md#errors-reports-and-shutdown) defines
 the cutoff when drain expires. These timings describe the three experimental
 builds based on `e2d09cacb`. The [run data and instruction profiles](../../assets/actor-http-completion.json)
 include thread placement, per-worker CPU time and binary hashes.

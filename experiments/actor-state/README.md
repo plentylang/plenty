@@ -29,7 +29,7 @@ python3 -B tests/fixtures/actor_http/fixed_routes.py /tmp/actor-server \
     --workers 1 2 4 --lanes 16 --cpu-requests 48000 --fetches 0
 ```
 
-[Measured kernels and HTTPS runs](../../book/src/design/stdlib/actor-http-fixed-routes.md#resident-actor-state)
+[Measured kernels and HTTPS runs](../../book/src/development/http/actor-http-fixed-routes.md#resident-actor-state)
 
 ## Checkpoint frequency in the checksum handler
 

@@ -650,7 +650,7 @@ assignments. Extensions retain their original B IDs in the
 | B63 / #100 | [HTTP client](../design/stdlib/http-client.md): pooling, bounded deadlines/redirects, cross-origin credential stripping, proxies and idempotent replay; verified HTTPS, CONNECT, streamed uploads/Expect (local PRs #146/#154). Shared-client locking/atomics (issue #326, local PR #369) and pool accounting/cancellation fixes (issue #333, local PR #378) landed. `ws`/`wss` clients shipped (issue #467, local PR #593). Cookie jar/content decoding were declined; callers retain their own policies. |
 | B64 / #101 | [HTTP server](../design/stdlib/http-server.md): typed customizable fallback/method handlers and opt-in method-preserving slash redirects (issue #784), ordered typed routing, bounded admission/fixed workers, deadlines/logging, transport abstraction, graceful shutdown, parked idle keep-alives and accept-timed HTTPS handshakes (local PRs #143/#148). WebSocket upgrades/shutdown (issue #466, local PR #593) and detached close-delimited [SSE](../design/stdlib/sse.md) shipped (issue #468, local PR #597). |
 | B65 / #102 | Bounded forms/JSON/multipart temporary uploads, validated signed cookies/rotation, reverse-proxy/direct-TLS guidance and root-confined conditional static files (local PRs #144/#152). See [body](../design/stdlib/http-body.md), [cookie](../design/stdlib/http-cookie.md), [proxy](../design/stdlib/http-proxy.md) and [files](../design/stdlib/http-files.md). |
-| B66 / #103 | [HTTP production qualification](../design/stdlib/http-qualification.md): framing mutations, curl/TLS interop, slow clients/load/shutdown, allocation/descriptor/heap failures, relocated tools and backend linkage (local PR #157). Host/absolute-form validation, parked heads/handshakes, signal drain, lingering close and TLS Finished acknowledgement fixes landed (issues #131–#133/#138/#142/#148). Nginx/Caddy reverse-proxy Docker checks, installed CLI/data and JSON-service workflows, HTTPS baselines and libFuzzer integration shipped (local PRs #171/#180/#183/#186). Production-ready label: 2026-10-18. Typed application routes shipped (issue #159, local PR #199). Proxy fixture port leases prevent cooperating same-process HTTP/TLS reuse across socket handoff and through cleanup (issue #719); deterministic non-Docker ownership tests cover concurrency and unwind. Separate parallel native qualification passes all ten worker/actor nginx/Caddy cases with authenticated removals and unchanged foreign containers (local PR #918), not a whole-workspace gate. External bind races remain; see [reverse proxies](../design/stdlib/http-qualification.md#reverse-proxies). |
+| B66 / #103 | [HTTP production qualification](../development/http/http-qualification.md): framing mutations, curl/TLS interop, slow clients/load/shutdown, allocation/descriptor/heap failures, relocated tools and backend linkage (local PR #157). Host/absolute-form validation, parked heads/handshakes, signal drain, lingering close and TLS Finished acknowledgement fixes landed (issues #131–#133/#138/#142/#148). Nginx/Caddy reverse-proxy Docker checks, installed CLI/data and JSON-service workflows, HTTPS baselines and libFuzzer integration shipped (local PRs #171/#180/#183/#186). Production-ready label: 2026-10-18. Typed application routes shipped (issue #159, local PR #199). Proxy fixture port leases prevent cooperating same-process HTTP/TLS reuse across socket handoff and through cleanup (issue #719); deterministic non-Docker ownership tests cover concurrency and unwind. Separate parallel native qualification passes all ten worker/actor nginx/Caddy cases with authenticated removals and unchanged foreign containers (local PR #918), not a whole-workspace gate. External bind races remain; see [reverse proxies](../development/http/http-qualification.md#reverse-proxies). |
 | B67 / #104 | [Crypto](../design/stdlib/crypto.md): SHA-1 protocol use, SHA-256/512, HMAC and constant-time comparison via RustCrypto; BLAKE3 incremental/keyed/derivation (issues #473/#483). AEAD, Ed25519, ephemeral X25519 and HKDF use ring (issue #464). RSA/P-256, SPKI/PKCS#8/JWK import, strict PEM and Wycheproof checks shipped (issue #561); [JWT](../design/stdlib/jwt.md) builds on them (issue #488, local PR #697). RSA arenas make allocation failure explicit (issue #567); Ed25519 small-order rejection uses `SmallOrderKey`, while mixed-order keys remain accepted (issue #569). |
 | B68 / #105 | [Compression](../design/stdlib/compress.md): bounded gzip/zlib/DEFLATE buffers/streams over zlib-rs, member/trailing-data/checksum policies and fixed per-stream memory. [Brotli](../design/stdlib/compress-brotli.md) qualities 0–11 support bounded streams and fallible native allocation (issue #491). |
 | B69 / #106 | [Archives](../design/stdlib/archive.md): TAR ustar/pax/GNU and ZIP/ZIP64 stored/DEFLATE streaming with root-confined staging extraction under explicit policy. |
@@ -813,8 +813,8 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   and live-stage cleanup (#638–#639), fair child-exit delivery and slot reuse
   (#640, #642), scalar-wrapper reference widths (#643), per-session private TLS
   configuration graphs (#641) and keep-alive completion acknowledgements (#644).
-  The [qualification record](../design/stdlib/actor-http-qualification.md) and
-  [refreshed TLS comparison](../design/stdlib/actor-http-tls-comparison.md)
+  The [qualification record](../development/http/actor-http-qualification.md) and
+  [refreshed TLS comparison](../development/http/actor-http-tls-comparison.md)
   verify 540,000 matched HTTP/TLS requests, 270,000 post-fix TLS requests
   (9,000 handshakes) and 400 contained traps with stable resources.
 
@@ -840,7 +840,7 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   cached local tickets without per-checkpoint registry locking (issue #1075),
   cutting four-core idle-attachment overhead from +4.45% to +0.15% on x86-64
   and reaching 3.71× four-worker speedup on native AArch64
-  ([results](../design/stdlib/actor-http-resource-pressure.md#native-arm-fixed-work-results)).
+  ([results](../development/http/actor-http-resource-pressure.md#native-arm-fixed-work-results)).
 
 ### Multicore pinned stages and parallel HTTP/HTTPS
 
@@ -859,7 +859,7 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   [qualification](../proposals/multicore-actors/qualification.md)). Two-hour
   x86-64 pressure runs reconciled 204.3M whole-request HTTP/HTTPS responses and
   41.3M mixed blocking-file event responses with clean descriptor/thread drain
-  (issue #1074; [pressure matrix](../design/stdlib/actor-http-resource-pressure.md)).
+  (issue #1074; [pressure matrix](../development/http/actor-http-resource-pressure.md)).
   4 KiB native AArch64 qualification passed all twelve pressure stages (3.07× on
   four workers sharing a core with the client) plus pinned stack-guard and host
   signal regressions.
@@ -867,9 +867,9 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 ### Actor HTTPS throughput and instruction work
 
 - **Resident state, checkpointing and output queues:**
-  [resident parallel actor state](../design/stdlib/actor-http-fixed-routes.md#resident-actor-state)
+  [resident parallel actor state](../development/http/actor-http-fixed-routes.md#resident-actor-state)
   keeps admitted nodes in stable activation slots; direct stage-counter
-  publication removes per-response credit exchange; [inline checkpoint charging](../design/stdlib/actor-http-fixed-routes.md#inline-checkpoint-charging)
+  publication removes per-response credit exchange; [inline checkpoint charging](../development/http/actor-http-fixed-routes.md#inline-checkpoint-charging)
   reduces short-loop overhead (#1076); demand-sized output buffers start at
   4 KiB and grow to a 16 KiB TLS record (#1077–#1078); and handlers can
   [produce fixed-length bodies directly in the response queue](../design/stdlib/actor-http-server.md#produce-a-fixed-length-body-in-the-queue)
@@ -884,8 +884,8 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   fixed-size callback context witnesses, borrowed byte/TLS buffers, direct
   worker-selector polling and eight-event readiness batching, decoded-request
   delivery into caller storage and line-ending reuse in `std.http.decoder`
-  ([TLS comparison](../design/stdlib/actor-http-tls-comparison.md),
-  [warmed request profiles](../design/stdlib/actor-https-instructions.md)).
+  ([TLS comparison](../development/http/actor-http-tls-comparison.md),
+  [warmed request profiles](../development/http/actor-https-instructions.md)).
 
 ## Typed time and cancellable waits
 

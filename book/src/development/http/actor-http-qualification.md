@@ -1,10 +1,10 @@
 # Actor HTTP qualification
 
-This record covers [`std.actor.http.server`](actor-http-server.md).
+This record covers [`std.actor.http.server`](../../design/stdlib/actor-http-server.md).
 Its core HTTP/TLS implementation has passed the checks recorded below.
 **It is not yet labelled production-ready:** the platform/sanitizer scope
 below is deliberately limited. TLS configuration retention after traps (issue #641)
-is addressed by [heap-local reconstruction](actor-tls.md#memory). The [worker server's qualification](http-qualification.md)
+is addressed by [heap-local reconstruction](../../design/stdlib/actor-tls.md#memory). The [worker server's qualification](http-qualification.md)
 is separate evidence and remains in force for that implementation.
 
 ## Gates
@@ -172,7 +172,7 @@ configurations alternated for three rounds. Adapt CPU affinity to the machine.
 
 ## Completion retry comparison
 
-Before [direct publication](actor-http-server.md#errors-reports-and-shutdown),
+Before [direct publication](../../design/stdlib/actor-http-server.md#errors-reports-and-shutdown),
 issue #644 replaced repeated runnable completion retries with one outstanding
 completion per connection, an admission acknowledgement, and a private 1 ms
 retry after a full admission mailbox. Connection capacity bounded retries of full child acknowledgements. Application

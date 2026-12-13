@@ -96,7 +96,7 @@ behind a reverse proxy that terminates TLS:
 
 nginx and Caddy configurations tested in front of the server are in
 `tests/fixtures/proxy/`; the results are under
-[reverse proxies](http-qualification.md#reverse-proxies).
+[reverse proxies](../../development/http/http-qualification.md#reverse-proxies).
 
 ## Serving HTTPS directly
 

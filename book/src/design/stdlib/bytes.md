@@ -368,7 +368,7 @@ examine eight bytes per step. `find_in` with a larger set and `find_not_in`
 build a 256-entry table for a dynamic set, then examine one byte per step.
 When standard-library code passes a literal set and mode directly to the
 byte-set intrinsic, the compiler can store that table in the executable
-instead. This includes [HTTP field validation](actor-https-instructions.md#six-header-requests).
+instead. This includes [HTTP field validation](../../development/http/actor-https-instructions.md#six-header-requests).
 A set passed through a parameter can still require the dynamic path. `count`,
 `ascii_run`, `utf8_run`, `matches`, and `matches_text` are linear in the bytes
 examined. `find_bytes` searches for the needle's first byte and compares at

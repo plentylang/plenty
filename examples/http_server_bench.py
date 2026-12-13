@@ -31,7 +31,7 @@ cores on the reference machine); override them for your machine. Each workload
 runs `--runs` times against a fresh server; the summary reports the median
 and range. Results, with the compiler hash and machine
 details, go to OUTPUT/results.json. A measured failure makes the driver exit 1.
-The published baseline is in book/src/design/stdlib/http-qualification.md.
+The published baseline is in book/src/development/http/http-qualification.md.
 """
 
 import argparse

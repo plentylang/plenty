@@ -62,7 +62,7 @@ The private dispatcher can hand a constructed node and its heap to a different h
 
 The parent worker calls the ordinary spawn hook with the child heap current. A declined hook, a returned error or a trap releases the provisional child on that worker. The scheduler copies a returned error out before discarding the heap. On success it publishes the node in a preallocated stage slot, transfers the physical heap and its retirement wake descriptor, and queues the first turn under the publication locks. The home enters the fresh stack in `started` and then receives earlier mail. It also owns cleanup if it exits before the first turn. If the home withdraws before publication, the constructor drops the successfully built child and reports its stopped exit to the live parent.
 
-After the first live turn the home keeps the child in its actor dictionary. The preallocated stage slot remains available if dictionary growth fails. The [home-residency experiment](../../design/stdlib/actor-http-home-residency.md) measures that change and exercises pause and retry with a live child in the fallback slot.
+After the first live turn the home keeps the child in its actor dictionary. The preallocated stage slot remains available if dictionary growth fails. The [home-residency experiment](../../development/http/actor-http-home-residency.md) measures that change and exercises pause and retry with a live child in the fallback slot.
 
 The generated `stage_control/child_handoff.plenty` fixture forces early mail into a one-entry ring on two OS threads. A successful hook calls `Context.stop`; the child still starts and processes its queued mail, as the [spawn hook contract](../../design/stdlib/actor.md#the-spawn-hook) requires. The fixture also covers a parked parent, `Nothing`, a heap-backed error, a contained trap and worker exit on either side of publication. The home observes an empty queue before either a successful handoff or a declined hook. In both cases its wake survives the interval before entering the kernel wait. A destructor checks its thread and the test counts its calls. The native last-pin regression keeps a delivery pin across the transfer, exits the constructor thread, then releases the pin while the home is waiting to reclaim the heap.
 
@@ -161,7 +161,7 @@ preserved a buffered second request and served it once its credit arrived.
 Coverage included timer exhaustion, issue #1067's replacement Resume and
 progress on the second worker. Both runs reported three verified responses.
 
-The [fixed-route experiment](../../design/stdlib/actor-http-fixed-routes.md#isolating-completion-accounting)
+The [fixed-route experiment](../../development/http/actor-http-fixed-routes.md#isolating-completion-accounting)
 isolated the cost of those two additional actor turns per response. Connections
 now publish directly. The [completion model](qualification.md#http-completion-and-drain-model)
 covers the resulting cutoff under forced shutdown. The
