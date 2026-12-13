@@ -240,31 +240,19 @@ a pipeline whose binding a consumer already moved is a use of a moved binding.
 
 Costs and limits:
 
-- The borrower receives one pointer per owned state slot (source cursor,
-  owned captures, counters, `chain` phase, `flat_map` inner source, `zip` and
-  `take_while` flags) and the value of each reference the pipeline holds, as
-  hidden arguments. It copies owned state into its own locals on entry and
-  writes it back on every exit, including `?`, `return` and an early loop
-  exit. No pipeline state is heap-allocated, and a pipeline that is never lent
-  pays nothing. `next(p)` in the borrower expands one step inline.
-- References the pipeline holds, such as a borrowed source or a borrowed
-  capture of a closure literal, are read-only in the borrower; the lender's
-  loans cover them.
-- A pipeline of references, such as `iter(&names)`, can be lent as
-  `&mut Iter[&T]`. Each item borrows the lender's source, which stays borrowed
-  for the whole call, so the borrower can use items in loops, adapters and
-  local closures, and lend the pipeline on. An item cannot leave the call:
-  returning it or a reference derived from it is an error, including the
-  `Option[&T]` from `next(p)`, which the borrower can still match on and use. A generic borrower
-  cannot take one, since type arguments cannot be references; write
-  `&mut Iter[&T]` with a concrete `T`.
-- A pipeline cannot be lent when it holds a reference inside other state, such
-  as a closure with borrowed captures stored in a variable and then passed to
-  an adapter, or a reference into its own state. The diagnostic points at the
-  adapter argument; write the closure literal inside the adapter call instead,
-  as in `.filter(def [&limit](x: &i64) -> bool: *x > limit)`. Its captures
-  then become references the lender's loans cover.
-- A lent pipeline may need at most 64 state slots.
+- Lent pipeline state is passed by stack pointer with no heap allocation, and
+  `next(p)` expands inline (a pipeline that is never lent pays nothing; see
+  [call-site lowering](../../toolchain/02-architecture/emission.md#lent-pipelines)).
+  A lent pipeline may need at most 64 state slots.
+- References held by the pipeline (borrowed source or closure-literal captures)
+  are read-only in the borrower; the lender's loans cover them.
+- A pipeline of references (`&mut Iter[&T]`) keeps the lender's source borrowed
+  for the whole call. Items cannot leave the call (including `Option[&T]` from
+  `next(p)`), and generic borrowers require a concrete `T` because type
+  arguments cannot be references.
+- A pipeline holding a reference inside stored state (such as a closure with
+  borrowed captures bound to a local first) cannot be lent; write the closure
+  literal directly inside the adapter call instead.
 
 ## Returning a resumable stream
 
@@ -348,34 +336,23 @@ stream does not need to cross a function boundary.
 | `chain(other)` | Emit every item of this pipeline, then every item of `other` |
 | `flat_map(f)` | Call `(Item) -> source` once per item; emit each item of the returned source |
 
-Predicates receive `&T` for owned `T`, borrowed `&T`, and mutable `&mut T`
-items. Mapping receives the item itself. Callback parameters and results require
-explicit types. In serial pipelines, every reusable callable is accepted by
-value: a named function, an anonymous function, a capturing closure with owned
-or borrowed captures, a stored `Callable` value or parameter, a `BoxedCallable` or `BoxedMutCallable`
-(a `BoxedOnceCallable` is rejected, since the pipeline calls it per item), or a
-[class or payload-variant constructor](../06-functions/02-function-values.md).
-Generic constructors need explicit instances here, for example
-`map(Option[i64].Some)`, because a pipeline does not supply an expected callback
-result type. [Parallel pipelines](#parallel-pipelines) accept a narrower set of
-callback forms.
-One-shot closures are rejected because the pipeline calls the callback once per
-item, and a reference such as `&f` is rejected: pass the function or closure
-itself. `map` cannot currently return borrowed values: references, builtin views,
-view classes, or `Option`/`Result` carrying one. Map to owned values instead.
+**Callback rules.** Predicates receive `&T` (even for owned `T` or `&mut T`
+items); mapping receives the item itself. Parameters and results require
+explicit types. Serial pipelines accept any reusable callable by value: named
+functions, anonymous functions, closures with owned or borrowed captures,
+`Callable` values, `BoxedCallable`/`BoxedMutCallable`, and class or
+payload-variant constructors (generic constructors need explicit type
+arguments, such as `map(Option[i64].Some)`). One-shot callables (`def once`,
+`BoxedOnceCallable`) and function references (`&f`) are rejected. `map` cannot
+return borrowed values (or `Option`/`Result` carrying one); map to owned values
+instead.
 
-A closure literal written directly as a callback is lowered into the consumer's
-loop instead of being called. It behaves as the call would: captures are
-evaluated once, when the chain is built; borrowed captures stay borrowed until
-the pipeline is consumed or dropped; owned captures are dropped with the
-pipeline; and a `mut` capture keeps its state across items. A closure stored in
-a local, and a literal whose body is more than one expression or contains `?`,
-`match`, or another closure literal, is called as before. This optimization
-preserves each callback's [declared arithmetic contract](../03-types/numbers.md#function-arithmetic-contracts).
-Callbacks never inherit the consumer's checked or unchecked mode. Arithmetic
-callbacks keep their function boundary; use `try_fold` for a callback returning
-`Result[A, E]`. An infallible callback must handle arithmetic locally or
-contain an explicit, justified `unchecked:` suite.
+Each callback keeps its own
+[declared arithmetic contract](../03-types/numbers.md#function-arithmetic-contracts)
+and never inherits the consumer's `checked:` or `unchecked:` mode (use
+`try_fold` for a callback returning `Result[A, E]`). Closure literals written
+directly in an adapter are lowered into the loop with the same capture
+evaluation and lifetime semantics as a call.
 
 `filter_value(value)` evaluates `value` once, at construction, and compares
 each item with `item == value` in the loop; the item passes through unchanged.
@@ -460,8 +437,7 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `count()` | Checked `i64` item count |
 | `sum()`, `sum(start)` | Sum from zero or the supplied start. Integer addition returns a `Result`; float addition returns a value. Eligible newtypes preserve the wrapper. |
 | `min()` / `max()` | Least / greatest numeric or `str` item in `Option[Item]`; empty is `Nothing`; ties keep the first |
-| `any(f)` / `all(f)` | Short-circuit shared-reference predicates; empty is false / true |
-| `any()` / `all()` | Short-circuit over `bool` or `&bool` items; empty is false / true |
+| `any([f])` / `all([f])` | Short-circuit predicate (shared-reference `f`), or omit `f` for `bool`/`&bool` items; empty is false / true |
 | `find(f)` | First matching item in `Option[Item]`, then release the rest |
 | `for_each(f)` | Call `(Item) -> ()` for each item |
 | `try_fold(initial, f)` | Left fold with `(A, Item) -> Result[A, E]`, stopping at the callback's first error |
@@ -470,14 +446,9 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `try_collect()` | Collect `Result[T, E]` items, returning `Result[Collection, E | AllocError]` |
 | `generator()` | Transfer an eligible owned plan into a lazy `Generator[Item]` |
 
-`any()` and `all()` test each item itself, as `filter_value()` does; other
-item types need a predicate. There are no free `any` and `all` functions.
-
-`find` and `reduce` copy a borrowed `&T` or `&mut T` item when `T` is
-copyable, such as a number or `str`, as `sum`, `min`, and `max` do:
-`iter(&values).find(f)` returns `Option[i64]` for a `list[i64]`, and a `reduce`
-callback takes `(i64, i64) -> i64`. Other borrowed items cannot be stored in an
-`Option`; map them to an owned value first.
+There are no free `any` or `all` functions. `find` and `reduce` copy a borrowed
+`&T`/`&mut T` item when `T` is copyable (as `sum`, `min`, and `max` do); map
+non-copyable borrowed items to owned values first.
 
 `sum`, `min`, and `max` read borrowed `&T` or `&mut T` items by value
 (`*item`) and add no allocation; pairs, tuples, and unsupported types are
@@ -563,11 +534,9 @@ guarantee or would run in no fixed order. Mutable, one-shot, and borrowing
 closures are rejected; callbacks also pass the
 [worker eligibility checks](../../facilities/03-concurrency/parallel-map.md).
 Thin `Callable` values are certified against every matching address in the
-closed program, including constructors; see
-[thin callable targets](../../facilities/03-concurrency/effects.md#thin-callable-targets).
-A matching unsafe target can reject a safe callback of the same signature.
-`reduce` retains its named-function contract; this callback expansion does not
-change [`pool.reduce_tree`](../../facilities/03-concurrency/parallel-reduce.md).
+closed program, including constructors (see
+[thin callable targets](../../facilities/03-concurrency/effects.md#thin-callable-targets)).
+`reduce` accepts only named functions (including generic ones).
 
 **Borrowed sources.** As in a serial pipeline, `iter(&xs).par(&pool)` yields
 `&T` items, and the list stays usable afterward. Every chunk reads its rows of
@@ -609,12 +578,10 @@ input length and the count, never on scheduling.
 | `min()`, `max()` | `Result[Option[T], PoolMapError]` |
 | `reduce(f)` | `Result[Option[T], PoolMapError]` for `(T, T) -> T`; `Result[Option[T], PoolMapError \| E]` for `(T, T) -> Result[T, E]` |
 
-`try_collect` reports the error at the lowest input index, across chunks, as
-[`map_result`](../../facilities/03-concurrency/parallel-map.md) does. Chunk
-allocation failure inside a worker is reported as
-`ParallelError.Worker(AllocError)`. As in the serial form, `any()` and `all()`
-without a predicate test `bool` items. `any` and `all` evaluate every chunk;
-there is no early stop across chunks.
+`try_collect` reports the lowest-index error across chunks, as
+[`map_result`](../../facilities/03-concurrency/parallel-map.md) does; worker
+chunk allocation failure is `ParallelError.Worker(AllocError)`. `any` and `all`
+evaluate every chunk with no cross-chunk short-circuiting.
 
 Integer `sum` retains each chunk's mapped numeric values, waits for the jobs
 to finish, then adds the values serially in input order. It returns the first
@@ -652,32 +619,19 @@ and use [`pool.reduce_tree`](../../facilities/03-concurrency/parallel-reduce.md)
 whose fixed adjacent-pair tree does not depend on the worker count. Neither
 reduction uses integer `sum`'s serial-prefix grouping.
 
-For a fallible reducer, each chunk stops at its first callback error. All
-accepted chunk jobs drain before inspecting their Results. The first failed
-chunk in input order wins, before any cross-chunk combining calls. If every
-chunk succeeds, chunk results combine in input order until the first error.
-Infrastructure failure from the mapping pass returns its existing PoolMapError
-before inspecting chunk Results. Sources, captures, unused values and errors
-are released exactly once, and borrowed sources can be reused after return.
-Empty input and singleton chunks invoke no local combining callback; a single
-surviving item invokes no callback at all. Inline closures and indirect
-Callable reducers remain unsupported; a named generic function is accepted.
+For a fallible reducer, each chunk stops at its first callback error, and all
+accepted chunk jobs drain before results are inspected. Infrastructure failure
+returns `PoolMapError` first; otherwise the earliest failed chunk (or earliest
+cross-chunk combine error) wins. Empty input and singleton chunks invoke no
+combining callback. Inline closures and indirect `Callable` reducers are
+unsupported; named generic functions are accepted.
 
-**Errors and order.** A failed job submission on a closed pool returns
-`ParallelError.Shutdown` from `try_collect` and `PoolMapError.Shutdown` from
-the other terminals. Allocation failures when splitting the source, submitting
-jobs, or assembling the final output use the corresponding `Allocation` variant.
-An allocation failure while collecting a `try_collect` worker's own output
-travels as `ParallelError.Worker` with the allocation error. Callbacks may run in any order and on any worker. Every
-submitted chunk finishes before the terminal returns, on success, on a callback
-error and after a failed submission; this is what lets chunks read the source's
-rows without owning them. Integer sum overflow is checked only after that
-mapping pass has drained. Partial outputs and captures are dropped once.
-
-Enumeration index overflow remains a deliberate `integer overflow` process
-trap, as in serial `enumerate`, even in a `checked:` caller. It is not a
-recoverable integer-sum overflow: an arbitrary enumeration start can overflow
-while splitting chunks or advancing their indices.
+**Errors and order.** A closed pool returns `ParallelError.Shutdown` from
+`try_collect` and `PoolMapError.Shutdown` from other terminals; allocation
+failures use the corresponding `Allocation` variant. Callbacks may run in any
+order on any worker, and every submitted chunk drains before the terminal
+returns (releasing partial outputs and captures once). Enumeration index
+overflow traps as in serial `enumerate`, even inside `checked:`.
 
 Arguments are evaluated in written order, as in a serial pipeline: the source,
 the `enumerate` start, the pool and `chunks` arguments of `par`, then each later
@@ -740,18 +694,18 @@ nothing and submits no jobs.
 ## Cost
 
 A local (non-parallel) pipeline adds no heap allocation or per-adapter
-generator frame; sources, callbacks, and destructors keep their own costs (a
-generator source keeps its normal resume cost):
+generator frame; sources, callbacks, and destructors keep their own costs:
 
-- **Collection reservation:** `collect()` reserves once for a known-length range or list pipeline using only `map`, `take`, `skip`, `enumerate`, or `chain` of two known-length sides. Pipelines with `filter`, `filter_value`, `zip`, `zip_longest`, `flat_map`, or unknown-length sources grow as they go.
-- **Adapter loops:** A terminal over `chain` runs one loop per side with no per-item flag (when `zip`/`flat_map` follows `chain`, or in `for` loops, `collect`, comprehensions, and `.generator()`, one loop tests a flag per item). `flat_map` pays the callback and inner-source setup per outer item (a list allocates; a range does not). `filter_value` adds one `==` comparison and no call, matching a hand-written scalar `if *item == value` loop.
-- **Callback inlining:** Closure literals lower directly into the loop. Optimized builds also inline small straight-line scalar leaf functions and stored closures (`<= 24` meaningful ops), keeping immutable scalar captures in registers while preserving arithmetic checks and source positions. Larger callbacks keep direct calls; see the [serial pipeline callback benchmark](../../../development/profiling-pipeline-results.md#serial-pipeline-callbacks).
+- **Reservation:** `collect()` reserves once for known-length range or list
+  pipelines using only `map`, `take`, `skip`, `enumerate`, or `chain` of two
+  known-length sides; `filter`, `filter_value`, `zip`, `zip_longest`,
+  `flat_map`, and unknown-length sources grow as needed.
+- **Callbacks:** Closure literals lower directly into the loop; small leaf
+  callbacks inline in optimized builds (see
+  [call-site inlining](../../toolchain/02-architecture/emission.md#call-site-inlining)
+  and the [serial pipeline benchmark](../../../development/profiling-pipeline-results.md#serial-pipeline-callbacks)).
+- **Explicit `.generator()`:** Adds one suspension frame for the whole
+  pipeline rather than one per adapter.
 
-Explicit `.generator()` conversion adds one suspension boundary for the whole
-pipeline rather than one frame per adapter (an inner generator source keeps its
-own boundary). Local fluent consumption stays a fused loop without relying on
-generator-frame fusion.
-
-The [proposal](https://github.com/plentylang/completed-proposals/blob/main/fluent-iterators.md) describes the broader
-design; [B75](../../../backlog.md) tracks follow-up work. Pipelines
-replace the removed `std.iter` generator functions.
+See the [fluent iterators design proposal](https://github.com/plentylang/completed-proposals/blob/main/fluent-iterators.md)
+for design rationale.

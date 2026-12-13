@@ -72,13 +72,11 @@ are replaced, not a location for application-owned files.
 
 ## Check timing reports
 
-`just test` runs the full all-features workspace suite, including doctests,
-with compilation timed separately from test execution. It saves Markdown and
-JSON reports under a unique `target/check-timings/suite-*/` directory, and
-retains Cargo's compilation HTML under `target/cargo-timings/`. Output stays
-on the terminal and the command returns failure if compilation or tests fail.
-The execution phase includes Cargo's short freshness check and doctest builds;
-this is command-level attribution, not a compiler or per-test profiler.
+`just test` runs the full all-features workspace suite (including doctests) with
+separate compile and test timings, writing Markdown and JSON reports under
+`target/check-timings/suite-*/` and retaining Cargo's compilation HTML under
+`target/cargo-timings/`. The execution phase includes Cargo's freshness check
+and doctest builds (command-level attribution, not a per-test profiler).
 
 ```sh
 just test --filter test_std_url::
@@ -86,64 +84,40 @@ just test --profile ci
 python3 -B scripts/check_timings.py report target/check-timings/suite-CURRENT/timings.json --baseline target/check-timings/suite-EARLIER/timings.json
 ```
 
-`--filter` selects only matching integration tests, labels the report as a
-filtered run, and keeps the full suite's workspace/features so artifacts can be
-reused. Without a filter, the full suite still runs, including doctests.
-The default remains Cargo with the development build profile.
-`--build-jobs 3 --test-threads 3` limits build and execution concurrency on a
-shared machine. Reports retain the actual commands and
-failure status for each phase.
-
-On Linux, both check commands automatically use an installed ccache for native
-compilation, while preserving explicit compiler selections. Its objects live in
-`target/native-ccache/`; `PLENTY_NATIVE_CACHE=off` disables automatic setup.
-The [native and runtime cache guidance](ci-workflow.md#native-and-runtime-archive-reuse)
-explains invalidation, other settings and the separate runtime archive cache.
-
-`just ci` also saves each invocation's step logs, `steps.tsv`, `timings.json`
-and `timings.md` under `target/local-ci/run-*/`, including failed steps. It
-continues to later checks after a failure. These timings use Bash's integer
-seconds; the suite wrapper uses a monotonic clock. Both add negligible work
-at command boundaries and retain separate runs for comparison.
-
-Direct `cargo test` remains available but does not save this report. Reports
-record the revision and host; note profile, cache warmth, competing builds,
-Cargo lock waits and environment overrides when comparing runs. JSON command
-rows record the suite's actual Cargo arguments. Measurements observe ordinary
-work; they do not reserve the host or claim controlled benchmark results.
-
-For CI job/step reports and historical comparisons, see
-[CI timings](ci-workflow.md#timings).
+- `--filter` selects matching integration tests while keeping the full suite's
+  workspace/features for artifact reuse; `--build-jobs 3 --test-threads 3` caps
+  concurrency on a shared host.
+- On Linux, `just test` and `just ci` automatically enable `ccache` under
+  `target/native-ccache/` (`PLENTY_NATIVE_CACHE=off` disables it); see
+  [native and runtime cache reuse](ci-workflow.md#native-and-runtime-archive-reuse).
+- `just ci` saves per-step logs, `steps.tsv`, `timings.json`, and `timings.md`
+  under `target/local-ci/run-*/` and continues past failures (integer-second
+  resolution; `just test` uses a monotonic clock).
+- Direct `cargo test` saves no timing reports. Note profile, cache warmth, and
+  host load when comparing runs; for CI job reports see
+  [CI timings](ci-workflow.md#timings).
 
 ## Dependency versions
 
-The compiler executable and runtime share a tracked workspace `Cargo.lock`.
-Fresh checkouts and worktrees use its dependency versions; CI builds and tests
-with `--locked` so a stale or missing lockfile fails instead of resolving a new
-dependency graph. Use `--locked` for local validation too.
-
-Update dependencies deliberately with `cargo update`, and review the resulting
-lockfile changes with the code that needs them. Changes to Cranelift or regalloc2
-require rerunning object-identity checks and affected compiler performance
-comparisons. Record the dependency versions with benchmark results so results
-from different dependency graphs are not compared as if only Plenty changed.
+The compiler and runtime share a tracked workspace `Cargo.lock`. Validate
+locally with `--locked` and update deliberately via `cargo update`. Cranelift or
+regalloc2 updates require rerunning object-identity checks and affected
+performance comparisons, recording dependency versions with the results.
 
 ### Cranelift and regalloc2 forks
 
-Plenty builds Cranelift and regalloc2 from its own forks, so a code generation
-defect whose cause is in either can be fixed there:
+Plenty builds Cranelift and regalloc2 from its own forks so backend defects can
+be fixed directly:
 
 | Crate | Repository | Branch | Base |
 |---|---|---|---|
-| `cranelift-*` | <https://github.com/plentylang/wasmtime> (Cranelift is in `cranelift/`) | `fork` | Wasmtime 50.0.0, Cranelift 0.137.0, with invariant division numerators reused in AVX scalar conversions (issue #1015), SSE2 scalar loop recurrences coalesced (issue #978), scalar loads folded through register-only uses (issue #980), integer backedge arguments elaborated before their condition (issue #977), upstream #14717 (issue #934), loads merged into a block's branch and into the left operand of an x86-64 integer compare (issue #935), and optional spill-reload folding and forwarding after register allocation (settings `regalloc_fold_reloads` and `regalloc_forward_spills`, issue #930) |
-| `regalloc2` | <https://github.com/plentylang/regalloc2> | `fork` | 0.15.2 and later upstream commits, with the loop-exit block fix (`docs/cold-exit-block-splits.md` in the fork), split bundles moved into their spill bundle's register (`docs/spill-bundle-registers.md`, issue #939), and a spilled value's register extended over its loop when one is free (`docs/loop-extension.md`, issue #939) |
+| `cranelift-*` | <https://github.com/plentylang/wasmtime> (`cranelift/`) | `fork` | Pinned in `Cargo.lock`, plus Plenty x86-64/regalloc patches (see fork `git log`) |
+| `regalloc2` | <https://github.com/plentylang/regalloc2> | `fork` | Pinned in `Cargo.lock`, plus loop-exit, spill-bundle, and loop-extension patches (see fork `docs/`) |
 
-`Cargo.toml` names the `cranelift-*` crates as Git dependencies. Cranelift
-itself names the crates.io `regalloc2`, so `[patch.crates-io]` replaces it; the
-fork's version must satisfy Cranelift's requirement. `Cargo.lock` records the
-exact revision of each fork, and `--locked` builds use it. Both projects are
-licensed Apache-2.0 WITH LLVM-exception; keep their license files and headers,
-and state changes in commit messages.
+`Cargo.toml` pulls `cranelift-*` from Git and overrides Cranelift's crates.io
+`regalloc2` via `[patch.crates-io]`. Both forks are licensed Apache-2.0 WITH
+LLVM-exception; keep license headers intact and document changes in commit
+messages.
 
 To change a fork:
 
@@ -205,124 +179,57 @@ cargo nextest run --locked --workspace --all-features --cargo-profile ci
 
 ## Running tests
 
-`cargo test --locked --workspace --all-features` runs the full suite: the
-tests CI runs in shards under nextest, plus the doctests. When several workers
-share a machine, add `-j 3 -- --test-threads=3`.
+`AGENTS.md` lists the standard `cargo test`, `clippy`, `fmt`, and `just`
+validation commands. On a shared host, add `-j 3 -- --test-threads=3` (or
+`--build-jobs 3 --test-threads 3` for `just test` / `cargo nextest`).
 
-CI's `lint` job also gates `cargo fmt --all -- --check`,
-`cargo clippy --locked --workspace --all-targets -- -D warnings`, and
-`python3 -B scripts/check_links.py book/src` on stable Rust. Run them before
-committing.
-
-The integration tests in `tests/test_*.rs` are modules of one test binary,
-`tests/integration.rs`, so all of them share one pool of test threads and the
-binary is linked once. Select one file's tests by module, or one test by path:
-
-```sh
-just test --filter test_std_url::
-cargo test --locked --workspace --all-features --test integration -- --exact test_std_url::rfc_3986_examples_split_into_components
-```
-
-Cargo builds separately for each set of `--workspace` and feature flags, so
-add the full suite's flags to reuse its build. List a new test file in
-`tests/integration.rs`; `every_test_file_is_listed` fails until it is. Editing
-any test file recompiles the whole binary.
-Shared fixture helpers are compiled once in `tests/support/shared.rs`;
-`tests/support/mod.rs` reexports them for each test module. Keep per-test
-state local to the individual fixture rather than adding global shared state.
-
-Most tests compile a Plenty program and link it with `cc`. The workspace's
-`.cargo/config.toml` sets `COMPILER_PATH` for the processes Cargo starts, so
-where mold is installed as `/usr/libexec/mold/ld`, `cc` links these programs
-with mold, several times faster than GNU ld. Elsewhere `cc` uses its default
-linker. CI installs mold for this. The setting does not change the compiler's default `cc` driver or the
-Rust linker; `COMPILER_PATH= cargo test ...` links with the system default.
-Tests must not depend on one linker's output, such as the exact symbol table.
-The file also sets `PLENTY_LINKER_THREADS=1`, so each test's link runs mold
-on one thread
-([Native linking](../design/toolchain/01-building/linking.md)): many links
-run at once, and mold's default thread per core made them compete for the
-cores. `PLENTY_LINKER_THREADS= cargo test ...` restores mold's default.
-
-The same file points `PLENTY_CACHE_DIR` at `target/plenty-cache`, so every
-test run of a worktree reuses the
-[compiled-function cache](../design/toolchain/02-architecture/cache.md) from
-the runs before it and never writes to `~/.cache`. A fresh cache must not
-change any result: `PLENTY_CACHE=off cargo test ...` runs without it, and a
-test that exercises the cache uses a directory of its own.
-
-[cargo-nextest](https://nexte.st) is optional locally; CI uses it.
-`cargo nextest run --locked --workspace --all-features` runs each test in its
-own process and does not run doctests (`cargo test --locked --workspace
---all-features --doc` does). Its `-j` sets test threads, not build jobs: when
-sharing a machine, use `--build-jobs 3 --test-threads 3`. Because each test is
-its own process, a `static` lock in a test file no longer keeps two tests
-apart: tests that must not overlap belong to a test group in
-`.config/nextest.toml`, as the timing tests of
-`tests/test_compile_scaling.rs` do. `--profile ci` is CI's profile: it runs
-every test after a failure and writes `target/nextest/ci/junit.xml`.
+- **Single integration binary:** `tests/test_*.rs` modules compile into
+  `tests/integration.rs` (list every new file there; `every_test_file_is_listed`
+  enforces it). Filter by module (`just test --filter test_std_url::`) or exact
+  test (`cargo test --locked --workspace --all-features --test integration -- --exact MODULE::TEST`).
+  Keep `--workspace --all-features` to reuse Cargo's build, and keep fixture
+  state local (`tests/support/shared.rs` holds shared helpers).
+- **Fast linking (`mold`) and function cache:** `.cargo/config.toml` sets
+  `COMPILER_PATH` (selecting `/usr/libexec/mold/ld` when present),
+  `PLENTY_LINKER_THREADS=1` (avoiding thread oversubscription across concurrent
+  test links), and `PLENTY_CACHE_DIR=target/plenty-cache` (worktree-local
+  [compiled-function cache](../design/toolchain/02-architecture/cache.md)).
+  Override with `COMPILER_PATH=`, `PLENTY_LINKER_THREADS=`, or
+  `PLENTY_CACHE=off`. Tests must not depend on one linker's output.
+- **`cargo-nextest`:** Optional locally, used by CI
+  (`cargo nextest run --locked --workspace --all-features`). Runs each test in
+  its own process and skips doctests (`cargo test --doc` runs them). Tests that
+  must not overlap use a test group in `.config/nextest.toml` rather than a
+  `static` lock. `--profile ci` runs all tests after a failure and writes
+  `target/nextest/ci/junit.xml`.
 
 ## Runnable documentation
 
-`tests/test_tutorial.rs` reads tutorial and `design/` pages in `SUMMARY.md`
-order. A `plenty` fence has an `output` fence and runs both through
-compile-and-run and an explicitly compiled binary. A `plenty fragment` fence is
-an explanatory excerpt, such as a signature shape, and is not run. The rendered
-book labels it **Fragment · not executed**, outside the copyable source, while
-retaining normal Plenty syntax colours. A `plenty-error` fence has an
-`error` substring and must fail without executing effects. A `plenty-file`
-companion module remains on the same page as its example. Every book page must
-appear in `SUMMARY.md`. The examples run as 16 tests in parallel, each taking
-every 16th example in reading order; a failure names the example's page and
-line.
+`tests/test_tutorial.rs` executes tutorial and `design/` fences in `SUMMARY.md`
+order across 16 parallel shards (every book page must appear in `SUMMARY.md`):
 
-A `plenty build` fence is a complete executable with no expected-output fence.
-The **Link build-only book examples** CI job compiles and links it without
-running it. Inline source gets a temporary package. A fence containing only
-an mdBook file include names either an executable entry in a real package,
-whose binaries all build together, or a standalone program outside every
-package, such as `examples/actor_http_fetch.plenty`, which builds like inline
-source. On a [GUI build host](../design/stdlib/gui-build.md),
-run `python3 -B scripts/build_book_examples.py --plenty target/debug/plenty`
-with a matching normal compiler (not `runtime-checks`) and cached dependencies.
+- `plenty` + `output`: run both directly and as a compiled binary.
+- `plenty fragment`: syntax-highlighted excerpt, not executed (labeled
+  **Fragment · not executed**).
+- `plenty-error` + `error`: must fail with the expected substring and no
+  effects.
+- `plenty-file`: companion module on the same page as its example.
+- `plenty build`: compiled and linked by CI's **Link build-only book examples**
+  job without running (handles inline snippets, package entries, and standalone
+  files). On a [GUI build host](../design/stdlib/gui-build.md), run
+  `python3 -B scripts/build_book_examples.py --plenty target/debug/plenty` with
+  a normal (non-`runtime-checks`) compiler.
+- Proposal fences are not executed; use `text` for proposed syntax.
 
-`book/theme/plenty-highlight.js` registers the highlight.js grammars for these
-fences: Plenty source for `plenty`, `plenty fragment`, `plenty-error` and `plenty-file`, compiler
-diagnostics with highlighted `` `code` `` for `error`, and plain text for
-`output`. `book/theme/plenty-highlight.css` colours the classes the bundled
-themes leave unstyled. Its keyword, literal, type and built-in lists follow the
-compiler; `tests/test_book_highlighting.rs` fails when a reserved word or
-lower-case prelude name is missing from them, or when they name one the compiler
-no longer defines.
+`book/theme/plenty-highlight.js` and `book/theme/plenty-highlight.css` style
+these fences; `tests/test_book_highlighting.rs` verifies their keyword and
+prelude lists match the compiler.
 
-Proposal fences are illustrative and are not executed by the tutorial suite.
-Use `text` fences for proposed syntax; check implemented behavior with a complete
-program or an executable lesson.
-
-Before handing off changes to book content, navigation, assets, configuration,
-or docs build/check scripts, run the same checks as documentation CI:
-
-```sh
-python3 -B scripts/check_links.py book/src
-python3 -B -m unittest discover -s scripts -p 'test_*.py'
-python3 -B scripts/build_docs_site.py
-```
-
-Use the mdBook version pinned in `book/releases.json`; see [Documentation site](#documentation-site) for installation. Record the complete-site result in the PR.
-If a check is blocked, state
-which one and why rather than reporting documentation validation as complete.
-The assembled-site check includes generated chapter and print links and version
-navigation; a plain `mdbook build` is only a preview, not a substitute.
-
-For moved or changed executable lessons, also run
-`cargo test --locked --test integration test_tutorial::`. Prose-only changes
-need the listed docs checks, not a compiler rebuild.
-
-The link checker uses Python's standard library. It checks local file targets in
-inline links, images, and reference definitions, ignoring code and comments.
-It does not check remote URLs, HTML links, or heading anchors. To check only a
-changed area, pass a directory or Markdown file relative to `book/src`, for
-example `python3 -B scripts/check_links.py book/src proposals`.
+For the required docs CI check commands (`check_links.py`, `scripts/test_*.py`,
+`build_docs_site.py`, and `test_tutorial::` for changed examples), see
+`AGENTS.md`. `scripts/check_links.py` checks local file targets (not remote
+URLs, HTML links, or heading anchors) and accepts an optional subtree filter
+such as `python3 -B scripts/check_links.py book/src proposals`.
 
 <span id="first-publication-and-recovery"></span>
 
@@ -359,25 +266,14 @@ container cleanup and CI image maintenance.
 
 ## Quick reproductions
 
-The compiler expects a complete program with a `main` entry point. Put probe
-statements inside it; for allocation or printing, propagate failures:
+The compiler expects a complete program with a `main` entry point (see the
+minimal template in `AGENTS.md`; `tests/support/mod.rs` wraps fragments only for
+test fixtures). For repeated probes, build once with `cargo build --release` and
+run `target/release/plenty FILE` from that worktree, rebuilding after compiler
+or runtime edits.
 
-```text
-def main() -> Result[(), AllocError | IoError]:
-    xs = [1, 2, 3]?
-    print(xs)?
-    Ok(())
-```
-
-An infallible body can use `def main() -> ():`. The fragment wrapper in
-`tests/support/mod.rs` is test fixture construction. For repeated probes, build
-once with `cargo build --release`, then use `target/release/plenty FILE` from
-that worktree; rebuild when compiler or runtime sources change.
-
-Measure compilation cost when changing checking or
-lowering; the [architecture guide](../design/toolchain/02-architecture/emission.md)
-describes reproducible performance evidence. The opt-in
-[compiler profiler](profiling.md) subdivides lowering, ownership checks and
-native compilation. Use `compile_bench --workload check|scale|aot` to isolate a
-workload, and `--no-warmup` when the report should contain only the requested
-repetitions. Normal tests never start a profiling session automatically.
+When changing checking or lowering, measure compilation cost with the opt-in
+[compiler profiler](profiling.md) (`compile_bench --workload check|scale|aot`,
+using `--no-warmup` to exclude warm-up from the profile). See
+[measuring compilation](../design/toolchain/02-architecture/emission.md#measuring-compilation)
+for reporting conventions. Normal tests never enable profiling automatically.

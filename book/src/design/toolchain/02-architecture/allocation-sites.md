@@ -188,19 +188,20 @@ formatter's buffers grow through the construction allocator; a later
 `finish_in` independently selects the final text. Neither choice changes
 how the compiler spells a field on the ordinary `format` path.
 
-| Field written to an existing formatter | What happens before the writer receives it |
-| --- | --- |
-| Plain signed integer, `f"{n}"` | Lowering calls `Formatter.integer`. It computes the sign and magnitude, then `unsigned` emits one inline digit at a time through `text`. There is no separate decimal string or digit buffer. The formatter can still need scratch and writer capacity. This is not the path for every numeric spec. |
-| Nested list of strings, no hooks, `f"{rows}"` | `std.fmt.represent` first calls `str.repr`. Runtime opcode 110 recursively writes the brackets, separators and quoted string elements into **one system render buffer**, not a string per row. It finishes that buffer and copies the spelling to inline or system text. Only then does `output.text` write it using the outer formatter. Even the short spelling `[[]]` needs rendering scratch. A render refusal occurs before any bytes of this field are sent; it does not undo earlier fields. With `output.format_in(&scratch, f"{rows}")`, opcode 682 uses the same recursive render walk without hooks, but grows its byte block and finishes non-inline field text through `scratch`, not the system. |
-| User-defined `display`, `f"{item}"` versus `f"{item:>12}"` | With no spec, the generated caller passes the existing formatter to the hook. Writes use that formatter; allocations explicitly made inside the hook follow the hook's own code. With a width, the compiler instead invokes the hook **once** into a private ordinary string formatter, finishes its text, then pads it through the outer formatter. The inner scratch, cursor and non-inline text are system-backed even if the outer formatter is selected. With `out.format_in(&scratch, f"{item:>12}")` the same helper instead uses `string_formatter_in` and `finish_in` with the field allocator. Padded `!a` also selects the escaped spelling. The destination still applies layout and writes with its own resources. |
+| Field written to an existing formatter | Ordinary `format` | Selected `format_in(&scratch, ...)` |
+| --- | --- | --- |
+| Plain signed integer (`f"{n}"`) | `Formatter.integer` emits inline digits directly via `text` (no digit string; only formatter scratch/writer capacity). | Same. |
+| Nested list, no hooks (`f"{rows}"`) | `std.fmt.represent` → opcode 110 renders into one system buffer, copies to inline/system text, then writes to outer formatter (even `[[]]` needs render scratch; refusal happens before sending bytes). | Opcode 682 grows its render buffer and finishes non-inline text through `scratch`. |
+| User `display` without spec (`f"{item}"`) | Calls the hook directly on the outer formatter (hook's own allocations follow its code). | Same. |
+| User `display` with width/spec (`f"{item:>12}"`) | Calls the hook once into a private ordinary `string_formatter`, finishes its text, then pads through the outer formatter. | Uses `string_formatter_in` and `finish_in` on `scratch` (same for padded `!a`). |
 
-Nested hooks differ from a top-level streaming hook: a list element's
-`debug` adapter returns a spelling to the runtime renderer, which appends
-it to the aggregate's buffer. With `format_in`, both the walk and each nested
-adapter use field scratch (including a large inline receiver slot if needed,
-the private formatter and its non-inline text). Refusal or hook error releases
-staged storage without exposing a prefix. Layout does not replay the hook.
-Allocations requested by the callback itself are independent. Padded quoted **plain text** needs no private collector: `debug_text_spec` measures the escaped spelling using inline pieces. For a complete body the collected formatter reuses its own scratch and submits one write; streaming or precision-cut output writes visible scalars. Fill and cursor growth use the existing formatter. Without a spec, `debug_text` writes directly.
+Nested hooks differ from top-level streaming hooks: a list element's `debug`
+adapter returns a spelling to the runtime renderer, which appends it to the
+aggregate's buffer (under `format_in`, using field `scratch` for the walk,
+private formatter, and non-inline text). Refusal or hook error releases staged
+storage without exposing a prefix or replaying the hook. Padded quoted plain
+text (`debug_text_spec`) measures escaped inline pieces without a private
+collector; unpadded `debug_text` writes directly.
 
 Trace: `src/frontend/fstrings.rs` (template and field lowering, method
 adapters), `stdlib/std/fmt.plenty` (integer, representation and collector
@@ -251,25 +252,11 @@ payloads cost nothing. `CopyDestination::{collection, boxed, copy_shared}` in
   including a copied key if its value fails. Refusal by a selected provider
   returns its error without fallback. The source remains usable.
 
-Evidence distinguishes three boundaries:
-
-1. `tests/test_fallible_copy.rs`: `failed_dictionary_value_copy_releases_the_pending_key_and_prior_entries`
-   and `immutable_values_and_inactive_owned_variants_copy_without_allocating`
-   exercise the ordinary path.
-2. `plenty-runtime/src/aggregates/allocator_owners/tests/recursive_copy.rs`:
-   `recursive_copy_routes_allocations_retains_leaves_and_unwinds_each_failure`
-   calls the selected walker **directly**. With the source provider closed to
-   new requests, it rejects each of 21 result allocations, checks releases,
-   lookups and shared reference counts, then checks independence on success.
-   `selected_copy_entry_relocates_inline_variant_before_copying_its_box`
-   separately calls the native opcode.
-3. `tests/test_std_alloc_copy.rs`: `selected_copy_reads_typed_references_and_returns_inline_results`
-   uses the public wrapper with a zero-budget provider;
-   `inline_copy_requires_no_heap_scratch` also forbids ordinary allocation.
-   `selected_copy_on_worker_unwinds_nested_failure_and_retains_only_shared_content`
-   checks the provider's `CapacityOverflow`, partial releases, a later successful
-   copy, and the shared atomic after source destruction. These are compiled calls,
-   not direct walker tests.
+Tests: `tests/test_fallible_copy.rs` (ordinary copy and rollback),
+`plenty-runtime/src/aggregates/allocator_owners/tests/recursive_copy.rs`
+(direct selected-walker routing, 21-point failure injection, and inline-variant
+relocation), and `tests/test_std_alloc_copy.rs` (compiled public wrapper,
+zero-budget inline copy, worker unwinding, and shared-leaf retention).
 
 ## Dictionary key views and independent results
 
@@ -289,24 +276,12 @@ table** temporarily indexes source slots and unused result value slots hold
 known hashes; there is no separate scratch collection. The temporary index is
 cleared before building the final index or rolling back.
 
-Evidence: `tests/test_dictionary_views.rs` (`observations_never_allocate_and_algebra_failure_preserves_source`,
-`tuple_key_views_compare_and_materialise_keys_with_independent_value_types`,
-`each_algebra_allocation_can_fail_without_changing_either_source`,
-`into_keys_allocation_failure_consumes_and_drops_affine_values_once`);
-`tests/test_dictionary_snapshots.rs` (`each_snapshot_allocation_can_fail_and_retry`).
-
-For selected algebra, `plenty-runtime/src/aggregates/allocator_owners/tests/set_algebra.rs`
-checks result descriptors, provider routing and rollback, and that mixed calls
-read keys without reading dictionary values. `tests/test_std_alloc_set_algebra.rs`
-covers the public calls, including operand order, matching key types, local
-loans, refusal and result lifetime.
-
-For selected conversion, `plenty-runtime/src/aggregates/allocator_owners/tests/key_view_to_set.rs`
-refuses each hash-result allocation, checks source lookups and value cleanup,
-and exercises the native opcode with a finite-set descriptor.
-`tests/test_std_alloc_key_view.rs` exercises the **public method** with a named
-view and a direct `keys()` projection, including a scoped worker, provider
-failure and growth after the source and allocator handle are dropped.
+Tests: `tests/test_dictionary_views.rs` and `tests/test_dictionary_snapshots.rs`
+(ordinary views, algebra rollback, and snapshot retries);
+`plenty-runtime/src/aggregates/allocator_owners/tests/{set_algebra,key_view_to_set}.rs`
+(selected descriptor routing, rollback, and finite-set paths);
+`tests/test_std_alloc_{set_algebra,key_view}.rs` (public wrappers, mixed
+operand order, workers, and post-drop growth).
 
 **Consuming into selected storage.** For keys, reserve `len(d)` slots with `out.list_with_capacity[K]` and append each key from `for key in d` (owned dictionary, not a view). No ordinary key snapshot is needed. Values drop with the source; if reservation fails in a function taking the dictionary by value, all its keys and values drop.
 
@@ -373,39 +348,11 @@ instead reads a contiguous range whose bounds are already part of the view.
 | Adjacent borrowed ranges | `&xs[a:b]`, allowed exclusive ranges and subviews lend existing storage; `&s[a:b]` lends UTF-8 by scalar bounds. No new owner, nested duplication or allocation-error result for the loan. |
 | Tuple brackets | `tuple_slice` computes literal positions in the frontend and projects non-affine components to an inline tuple (or unit). No runtime position buffer, allocator or `Result`. |
 
-Evidence by path:
+Tests:
 
-- `tests/test_slice_syntax.rs`: `list_slices_copy_owned_elements_and_share_handles`,
-  `every_slice_allocation_failure_returns_err_and_keeps_the_source`,
-  `clist_slice_allocation_failure_returns_err_and_keeps_the_source`,
-  `tuple_slices_select_components_at_compile_time`.
-- `tests/test_slicing.rs`: `temporary_slice_transfers_selected_owners_and_cleans_every_failure`
-  and `string_slices_allocate_only_the_final_string_and_recover_on_failure`.
-- `tests/test_slice_views.rs`: `views_add_no_allocations` versus
-  `view_copies_recover_from_failure_mid_copy`;
-  `tests/test_str_views.rs`: `as_bytes_allocates_nothing_and_direct_view_copy_reports_failure`.
-- `tests/test_std_alloc_copy_view.rs`: public method on empty and nonempty ranges,
-  packed bytes and list-backed bytes; partial nested-copy refusal on a worker,
-  retained growth after source and handle drop, and compile-time rejections.
-- `tests/test_std_alloc_slice_text.rs`: scalar bounds, release order, no ordinary
-  scratch and refusal at the inline boundary. `selected_text_slices_keep_one_block_until_last_worker_release`
-  checks cached text remains usable after source/handle drop and that final
-  release on another thread returns the selected block exactly once.
-- `tests/test_std_alloc_split_bytes.rs`: explicit and ASCII whitespace semantics,
-  refusal during construction, independent inputs, retained empty list and
-  field growth, empty-separator validation and no ordinary allocation.
-- `tests/test_std_alloc_slice_clist.rs`: mixed widths, caller privacy, selected empty growth on a worker, refusal and direct strided gathering under ordinary allocation failure.
-- `tests/test_std_alloc_slice_bytes.rs`: view-relative bounds on packed and
-  list-backed inputs, loan end, provider refusal, and no ordinary scratch.
-  `plenty-runtime/src/aggregates/byte_storage/tests/selected.rs` checks retained
-  growth, rollback and ordinary `BYTES_SLICE` dispatch: the selected source's
-  provider receives no request and is destroyed before the ordinary result grows.
-- `tests/test_std_bytes.rs`: `ranges_follow_one_rule_without_clamping_or_negative_offsets`
-  and `second_allocation_failure_releases_the_first`.
-
-For **selected** list slices, `plenty-runtime/src/aggregates/allocator_owners/tests/list_slice.rs`
-checks growth through the retained provider, each refusal in a nested copy,
-shared leaves and source independence. It also checks that ordinary brackets do
-not inherit a selected source provider. `tests/test_std_alloc_slice.rs` covers
-the public method: default and explicit bounds, step refinement, worker loans,
-provider refusal and result lifetime.
+- **Ordinary slices and views:** `tests/test_slice_syntax.rs`,
+  `tests/test_slicing.rs`, `tests/test_slice_views.rs`, `tests/test_str_views.rs`,
+  and `tests/test_std_bytes.rs`.
+- **Selected slices and splits:** `tests/test_std_alloc_{slice,copy_view,slice_text,slice_bytes,split_bytes,slice_clist}.rs`,
+  `plenty-runtime/src/aggregates/allocator_owners/tests/list_slice.rs`, and
+  `plenty-runtime/src/aggregates/byte_storage/tests/selected.rs`.
