@@ -128,7 +128,7 @@ clist's binding, and sibling inner loops share them (issue #943). A row count
 that is the inner loop's `range(len(rows))` stop stays before that loop.
 Whole-row workloads can still cost more than ordinary lists: gathering separated
 fields and moving the reconstructed object have costs of their own. The
-[access measurements](../../../proposals/columnar-list/indexed-access.md)
+[access measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/indexed-access.md)
 compare these paths with the initial implementation.
 
 ## Automatic SIMD counts
@@ -166,7 +166,7 @@ SIMD masks cannot introduce effects or traps from a skipped `and` operand.
 Side effects, traps and
 floating-point order are unchanged. This is a bounded optimization, not general
 auto-vectorization; parallel scans remain unimplemented. See the
-[validation and measurements](../../../proposals/columnar-list/simd-counts.md).
+[validation and measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md).
 
 See the [tutorial](../../../tutorial/special-purpose/columnar-lists/index.md) and the
 [design rationale and measurements](../../../proposals/columnar-list.md).

@@ -25,4 +25,4 @@ the host load average and running `rustc` count before and after; the retained
 run was taken under a load average of 14–37 from concurrent builds, so its
 times are slower than in the report. `first-run.jsonl` holds the raw lines of
 the earlier run (load average 8–11) whose times the report quotes. See the
-[report](../../book/src/proposals/columnar-list/bitpacking.md).
+[report](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/bitpacking.md).

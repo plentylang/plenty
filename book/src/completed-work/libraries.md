@@ -740,7 +740,7 @@ Primitive-field [clist](../design/facilities/01-builtins/clists.md) provides
 native-width packed columns, allocation-free empty owners, transactional
 reserve/append, scalar indexed fields, explicit row copies and borrowed
 scalar-valued pipelines. Ordered removal/clear retain capacity without allocating.
-[Direct indexed access](../proposals/columnar-list/indexed-access.md) avoids
+[Direct indexed access](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/indexed-access.md) avoids
 per-field runtime dispatch (issue #432); bounded optimized integer count/filter
 SIMD is recorded under [B23](performance.md#b23-simd). It remains distinct from
 Polars-backed dataframes. [Columnar evidence](../proposals/columnar-list.md)
@@ -822,8 +822,8 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
 
 - **Budget checkpoints:** ordinary handlers yield inside nested calls and loops
   on guarded stacks with a configurable positive checkpoint budget (default
-  1,024; issues #1057–#1060; [design](../proposals/actor-budget-scheduling.md),
-  [native probe](../proposals/actor-budget-scheduling/evidence.md)).
+  1,024; issues #1057–#1060; [design](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling.md),
+  [native probe](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling/evidence.md)).
 - **Blocking-effect checks and socket waits:** the compiler rejects synchronous
   waits reached from [actor callbacks](../design/stdlib/actor.md#blocking-effects),
   including `@may_block` foreign calls. [Socket waits](../design/stdlib/actor.md#waiting-for-socket-io)

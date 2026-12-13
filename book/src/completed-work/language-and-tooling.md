@@ -204,7 +204,7 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   zeroed `ByteBlock` with allocation-free disjoint splitting.
 - **Stage-1 experimental prototypes:** retained system/bounded-arena handles
   ([`experimental-alloc`](../design/stdlib/experimental-alloc.md),
-  [evidence](../proposals/allocator-experiments.md)) and the generic
+  [evidence](https://github.com/plentylang/completed-proposals/blob/main/allocator-experiments.md)) and the generic
   [`OwnedList[T, P]`](../design/stdlib/experimental-owned-list.md) proving safe
   external block providers, typed relocation, failed-growth input preservation
   and exact-once cleanup.
@@ -1912,7 +1912,7 @@ signal dispositions and descriptor flags. Relative executable paths and setup
 that would alter the calling process before execution are rejected. See
 [process replacement](../design/stdlib/process.md#replacing-the-current-process).
 
-The separately maintained [Plenty toolchain manager](../proposals/plenty-manager.md) uses this boundary
+The separately maintained [Plenty toolchain manager](https://github.com/plentylang/completed-proposals/blob/main/plenty-manager.md) uses this boundary
 for offline compiler selection and installation leases.
 
 ## Plenty manager installation

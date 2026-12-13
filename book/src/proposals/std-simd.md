@@ -7,10 +7,10 @@
 > representation limits. This proposal for B23 was researched against Plenty
 > `7654ecca` on 2026-10-23. The [current pipeline contract](../design/language/09-iteration/06-pipelines.md)
 > implements serial fusion and bounded scalar callback substitution. The first implemented automatic SIMD
-> slice is [integer-column filter/count](columnar-list/simd-counts.md); the broader
+> slice is [integer-column filter/count](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md); the broader
 > API extensions and recognition patterns below remain proposals.
 > This refines the SIMD portion of the earlier
-> [memory and parallelism proposal](memory-parallelism-and-simd.md).
+> [memory and parallelism proposal](https://github.com/plentylang/completed-proposals/blob/main/memory-parallelism-and-simd.md).
 
 ## Recommendation
 

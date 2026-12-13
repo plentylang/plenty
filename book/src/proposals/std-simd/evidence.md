@@ -6,7 +6,7 @@ proposed module. They separate current-language semantics, explicit backend
 lowering, and another optimizer's recognition of equivalent scalar loops.
 
 This page retains the original 0.131.1 experiment. The implemented clist slice
-has separate [Cranelift 0.137 validation](../columnar-list/simd-backend-upgrade.md)
+has separate [Cranelift 0.137 validation](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-backend-upgrade.md)
 and current measurements; use those for the production backend's present limits.
 
 ## Reproduce

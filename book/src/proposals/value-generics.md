@@ -34,7 +34,7 @@ pub def lane(self, index: i64) -> Option[i32]:
             ...
 ```
 
-The [memory proposal](memory-parallelism-and-simd.md#fixed-capacity-and-inline-storage)
+The [memory proposal](https://github.com/plentylang/completed-proposals/blob/main/memory-parallelism-and-simd.md#fixed-capacity-and-inline-storage)
 names `Array[T, N]`, `BoundedList[T, N]` and `SmallList[T, N]` as later types and
 defers them "until inline aggregates and basic constant parameters exist".
 Inline aggregates now exist. This page designs the constant parameters and
@@ -262,7 +262,7 @@ parameters need; its complete API needs its own review.
 | Size | Element size times `N`; large frames are bounded by the existing frame-size diagnostic (issue #441) |
 
 A `std.simd` rewrite is library code over this type. `BoundedList[T, N]`,
-now [`StaticList[T, N]`](fixed-capacity.md#the-static-collections), needs
+now [`StaticList[T, N]`](https://github.com/plentylang/completed-proposals/blob/main/fixed-capacity.md#the-static-collections), needs
 uninitialized slots that this type cannot hold; it is delivered over a
 separate std-only slot store.
 
@@ -437,7 +437,7 @@ main.plenty:18:9: `sum_all` expects `array[T, N]` for `xs`, found `list[i64]`
    indexing, borrowed iteration, equality, printing, drop of affine elements.
    Reference page, tutorial lesson in the generics chapter, cheat sheet entry.
 4. **Library use.** `BoundedList[T, N]` under B13, delivered as
-   [`StaticList[T, N]`](fixed-capacity.md#the-static-collections). Measure an internal
+   [`StaticList[T, N]`](https://github.com/plentylang/completed-proposals/blob/main/fixed-capacity.md#the-static-collections). Measure an internal
    `std.simd` rewrite against the current code: native lowering must still
    recognize the shapes, and object code must not regress.
 5. **Deferred: derived sizes.** Only if stage 4 code shows a need: expressions

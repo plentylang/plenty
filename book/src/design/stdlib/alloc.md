@@ -948,7 +948,7 @@ iterate a borrow. A `FixedDict` has no two-argument `get(key, default)`.
 Static collections do not provide set algebra, `keys_snapshot`,
 `values_snapshot`, a `StaticDict.update`, or the `StaticBytes` methods
 `write_float`, `write_float_spec`, `read_file` and `read_stdin`; see the
-[fixed-capacity collections proposal](../../proposals/fixed-capacity.md).
+[fixed-capacity collections proposal](https://github.com/plentylang/completed-proposals/blob/main/fixed-capacity.md).
 
 The [growth protocols](#growth-protocols) leave out `reserve`, so a generic
 function cannot ask for room before appending, and there is no protocol for

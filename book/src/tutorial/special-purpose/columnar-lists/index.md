@@ -192,7 +192,7 @@ uncontended measurement window. In particular, these counts do not quantify
 the expected memory-traffic advantage on wide records. Measure representative
 inputs before choosing a layout for a performance-critical application.
 
-The [idiom measurements](../../../proposals/columnar-list/idiom-measurements.md) describe the
+The [idiom measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/idiom-measurements.md) describe the
 scalar C comparison, independent checksum checks, the delivered shared-cursor
 and immutable-capture optimizations (issues #888 and #891), and commands for
 repeating timing runs on an idle machine.

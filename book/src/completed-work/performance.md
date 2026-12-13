@@ -1140,7 +1140,7 @@ compile_bench workloads supported investigations #301–#305 (local PR #343).
 | #321 | Mimalloc and skipped command-line teardown were retained; arenas/bump allocation were measured and not adopted (local PR #388). |
 | #317 | Stored syntax trees/separately compiled module artifacts did not pay; the investigation identified imported-interface lowering as a prerequisite for a useful lowered-module cache (local PR #392). See [module-cache investigation](../development/module-cache-investigation.md) and [module-edit baselines](../development/module-edits.md). |
 | #436 | Substitution-environment lowering offered at most 2.6% and was set aside. Instance registration/header tokens explain the remaining generic gap. Closed. |
-| #437 | Code placement affects SIMD measurements; retained [placement research](../proposals/columnar-list/placement-research.md), no compiler fix. Closed as investigated/deferred. |
+| #437 | Code placement affects SIMD measurements; retained [placement research](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/placement-research.md), no compiler fix. Closed as investigated/deferred. |
 | #440 | Cranelift alias regions gave no gain and no sound general partition; reference targets can span frames/rows/fields/payloads. `test_memory_order` guards against unsound regions (local PR #529). |
 | #441 | Cranelift 0.137 dead-store elimination was qualified against call/atomic cross-thread handoffs; release concurrency/coverage tests and >1 GiB frame diagnostics guard the contract (local PR #530). |
 
@@ -1259,7 +1259,7 @@ for the scalar source (means of three sets of ten runs). The transfer
 variants are unchanged, the benchmark source stays scalar and every benchmark
 binary is unchanged.
 
-[Automatic integer-column filter/count](../proposals/columnar-list/simd-counts.md)
+[Automatic integer-column filter/count](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md)
 uses baseline SSE2 SIMD with scalar tails in optimized builds: 16 lanes for
 8-bit, 8 for 16-bit and 4 for 32-bit integer columns (issue #904).
 One/two total comparisons joined by `and`, inclusive/exclusive ranges, reversed
@@ -1272,7 +1272,7 @@ avoid repeated materialization in supported kernels. Direct integer wrapping
 reductions avoid the spill reproduced in issue #444. These are delivered
 subsets, not automatic packed generic arrays or a backend switch. Remaining
 extensions stay **B23/B76** in the [backlog](../backlog.md). This delivers the
-initial SIMD stage of the [memory and parallelism assessment](../proposals/memory-parallelism-and-simd.md),
+initial SIMD stage of the [memory and parallelism assessment](https://github.com/plentylang/completed-proposals/blob/main/memory-parallelism-and-simd.md),
 which remains partly implemented for its public allocator design.
 
 ## B74: Collection hashing

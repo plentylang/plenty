@@ -8,8 +8,8 @@ A node owns its state. Sending a message already copies into the destination hea
 
 Three recent changes determine the design:
 
-- [Budget checkpoints and retained stacks](actor-budget-scheduling.md) let ordinary code yield in the middle of a nested call. A suspended handler owns live borrows, a guarded stack, its context and its recovery state. Pin the activation to its original OS thread for its whole lifetime.
-- The [blocking-effect check](actor-blocking-effects.md) follows synchronous operations through helpers, callbacks and cleanup. Retain it on every worker. Running more handlers concurrently also requires checking foreign thread safety and values crossing threads.
+- [Budget checkpoints and retained stacks](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling.md) let ordinary code yield in the middle of a nested call. A suspended handler owns live borrows, a guarded stack, its context and its recovery state. Pin the activation to its original OS thread for its whole lifetime.
+- The [blocking-effect check](https://github.com/plentylang/completed-proposals/blob/main/actor-blocking-effects.md) follows synchronous operations through helpers, callbacks and cleanup. Retain it on every worker. Running more handlers concurrently also requires checking foreign thread safety and values crossing threads.
 - [Socket suspension and parked watches](../design/stdlib/actor.md#waiting-for-socket-io) support private wakes for TCP, UDP, DNS and readiness waits. Preserve the existing deadline, cancellation, watch muting and mailbox ordering on the actor's own worker.
 
 Copies address data ownership at the message boundary. Other boundaries need explicit rules. A spawn hook **borrows the parent while allocating in the child's heap**. Stage observation currently lends a reference to an idle node. A timer, reply, watch and actor exit can all race on different CPUs. The [runtime design](multicore-actors/runtime.md) specifies how these operations take effect.
