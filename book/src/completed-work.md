@@ -5,6 +5,7 @@ Delivery history and retired backlog entries live here, separate from the
 
 The [completed proposals archive](https://github.com/plentylang/completed-proposals/blob/main/index.md) holds the design rationale for shipped features and the outcomes of concluded investigations.
 
+- [Windows trap diagnostics](completed-work/language-and-tooling.md#windows-trap-diagnostics).
 - [Destructor-only cleanup](completed-work/language-and-tooling.md#destructor-only-cleanup).
 - [Reusable pool links](completed-work/language-and-tooling.md#reusable-pool-links).
 - [Inline block moves](completed-work/language-and-tooling.md#inline-block-moves).

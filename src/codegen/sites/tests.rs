@@ -39,7 +39,10 @@ fn fixture(source: &str) -> String {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stderr).unwrap()
+    // On Windows the allocator callback note can end in CRLF after LF-only trap lines.
+    String::from_utf8(output.stderr)
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 #[test]

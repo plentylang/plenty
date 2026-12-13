@@ -5,6 +5,13 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Windows trap diagnostics
+
+The compiler test fixture accepts LF and CRLF in the same diagnostic (issue #1089).
+On Windows the fatal allocator callback note can end in CRLF even when the trap
+and caller lines end in LF. The test still checks the full message, both source
+locations and the exit status. Runtime output is unchanged.
+
 ## Destructor-only cleanup
 
 A [budget](../design/stdlib/alloc.md#budgets-and-pools) returns storage by
