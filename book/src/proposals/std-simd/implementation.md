@@ -2,7 +2,7 @@
 
 This implements the first [`std.simd` module](../../design/stdlib/simd.md),
 following the [API proposal](api.md) with deliberate limits. It is separate from
-the compiler's packed-column [automatic SIMD](../columnar-list/simd-runtime-bounds.md).
+the compiler's packed-column [automatic SIMD](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-runtime-bounds.md).
 
 ## API and representation decision
 

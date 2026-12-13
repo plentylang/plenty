@@ -63,7 +63,7 @@ resume an abandoned native call or return a fabricated success to it.
 
 ## Relationship to other actor designs
 
-The [actor budget proposal](../actor-budget-scheduling.md) also requires safe
+The [actor budget proposal](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling.md) also requires safe
 suspension regions and correct restoration of shared execution context. A
 region safe to suspend is not automatically safe to abandon permanently.
 Track those properties separately, while sharing effect provenance and

@@ -5,7 +5,7 @@ allocator selection, retained ownership, bounded arena storage and safe external
 byte-storage policies. It also supplies a [generic owned collection](experimental-owned-list.md)
 with retained providers and exactly-once element destruction. Builtin `list`, strings, boxes and other std modules
 still use their existing allocation paths. See the
-[allocator design and evidence](../../proposals/allocator-experiments.md).
+[allocator design and evidence](https://github.com/plentylang/completed-proposals/blob/main/allocator-experiments.md).
 
 ## Small example
 

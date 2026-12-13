@@ -16,7 +16,7 @@ explicit checkpoints as a model of compiler-inserted checks. It tests retained
 nested calls and actor-local borrows, interleaving and allocator identity,
 contained traps after resumption, cooperative cancellation and reclamation.
 
-See the [design assessment](../../book/src/proposals/actor-budget-scheduling.md)
-and [evidence and limitations](../../book/src/proposals/actor-budget-scheduling/evidence.md).
+See the [design assessment](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling.md)
+and [evidence and limitations](https://github.com/plentylang/completed-proposals/blob/main/actor-budget-scheduling/evidence.md).
 Compiler insertion, `std.actor.Stage` integration, shared-context ownership,
 production stack switching, overflow handling, and performance are unvalidated.

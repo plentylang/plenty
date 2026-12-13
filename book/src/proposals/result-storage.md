@@ -60,7 +60,7 @@ reusable byte buffer. Clear it between photos to retain its capacity.
 Use configured setup for repeated fresh reads, not a connection-wide setter
 or an allocator argument on every read. The ordinary setup must remain an
 ordinary path, not construct a retained system allocator handle: retained
-providers have [actor and arena restrictions](allocator-experiments.md#temporary-program-wide-allocatoractor-exclusion) that ordinary operations must not acquire. A driver must document the allocations it can route. It must not
+providers have [actor and arena restrictions](https://github.com/plentylang/completed-proposals/blob/main/allocator-experiments.md#temporary-program-wide-allocatoractor-exclusion) that ordinary operations must not acquire. A driver must document the allocations it can route. It must not
 silently substitute ordinary storage on refusal. A custom row decoder would
 need an explicit way to receive the policy; arbitrary user code does not
 inherit it. Column-to-field matching, custom decoder signatures and the

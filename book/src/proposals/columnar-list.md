@@ -3,7 +3,7 @@
 > **Status: Initial primitive-field implementation.** See the
 > [current reference](../design/facilities/01-builtins/clists.md) for the supported
 > interface. It uses packed native columns and borrowed, scalar-valued local
-> pipelines. The original [generated Plenty spike](columnar-list/implementation-spike.md)
+> pipelines. The original [generated Plenty spike](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/implementation-spike.md)
 > remains historical evidence. Extensions in this proposal are not implied by
 > the initial implementation; [B76](../backlog.md) tracks remaining candidates.
 
@@ -31,12 +31,12 @@ This is a storage decision at the collection declaration, not a change to
 is fallible. Append errors retain the submitted row; see the
 [ownership and API rationale](columnar-list/contract.md).
 
-The [original layout evidence](columnar-list/evidence.md) and
-[Plenty implementation spike](columnar-list/implementation-spike.md) support the
+The [original layout evidence](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/evidence.md) and
+[Plenty implementation spike](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/implementation-spike.md) support the
 narrow-field use case and expose tradeoffs. The Plenty experiment establishes
 bounded scalar scan benefits with ordinary list-backed columns, not packed
 primitive storage, a final chunk size, or safe general row references.
-The [native implementation follow-up](columnar-list/native-implementation.md)
+The [native implementation follow-up](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/native-implementation.md)
 records the packed representation and its comparison with that baseline.
 
 ## What changes in memory

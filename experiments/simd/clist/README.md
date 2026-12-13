@@ -58,10 +58,10 @@ This is a compile-only load/compare/store probe with the verifier enabled.
 unsupported widths return a compilation error. It does not change Plenty's
 target policy or claim execution support for a rejected width.
 
-See [the report](../../../book/src/proposals/columnar-list/simd-counts.md)
+See [the report](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-counts.md)
 for results and interpretation.
 
-The [runtime-bound extension report](../../../book/src/proposals/columnar-list/simd-runtime-bounds.md)
+The [runtime-bound extension report](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/simd-runtime-bounds.md)
 describes the new scenarios. Their retained reports are
 `measurements-runtime-threshold.json` and `measurements-runtime-range.json`;
 they use the explicit-loop reference and must not be mixed with the earlier

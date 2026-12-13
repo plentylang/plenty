@@ -10,7 +10,7 @@ The later compiler-supported implementation can be measured with
 `bench.py --native-clist --skip-generated`. `count_access.py BEFORE AFTER --out DIR`
 compares user-mode hardware instruction counts for its indexed and row-copy
 paths, with a construction-only control. See the
-[direct-access report](../../../book/src/proposals/columnar-list/indexed-access.md)
+[direct-access report](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/indexed-access.md)
 for commands, evidence and measurement limits.
 
 `probe_scan_layout.py COMPILER --out DIR` is the bounded issue #437 follow-up:
@@ -19,7 +19,7 @@ times and hardware counters. It changes no compiler policy.
 Use `--alignments 1 16 32 64` to compare function-section alignment (`1` keeps
 the original), and `--kernel two` or `--kernel scalar` for controls. The probe
 checks function bytes, checksums and addresses, and records linked text size.
-See the [alignment evaluation](../../../book/src/proposals/columnar-list/alignment-policy.md)
+See the [alignment evaluation](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/alignment-policy.md)
 and `alignment-policy-measurements.json` for the follow-up's results and limits.
 
 Accepted schema: exactly one public nongeneric class, with public `bool`,

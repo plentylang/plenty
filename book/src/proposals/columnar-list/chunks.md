@@ -69,7 +69,7 @@ explains why per-group bounds help clustered data much more than shuffled data.
 similarly separate bounds metadata from payload reads to skip irrelevant pages.
 For clist, start with optional conservative integer bounds for explicit
 field comparisons, only after chunking itself is justified.
-The [bitpacking investigation](bitpacking.md#block-skipping) measured this on
+The [bitpacking investigation](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/bitpacking.md#block-skipping) measured this on
 native columns with 128-row bounds: sorted data skipped almost every block,
 while shuffled data on 64M rows scanned about three times slower than plain
 SIMD despite executing fewer instructions; branch misses explained little of it.
