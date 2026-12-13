@@ -532,13 +532,10 @@ impl Lowerer<'_, '_> {
     /// into it at any depth, so the caller's later exits stage their values.
     fn lower_body(&mut self, body: &[Op], inputs: usize) -> Result<bool> {
         self.note_stable_inputs(inputs);
-        // Argument addresses belong to the caller: snapshot inline values.
-        for (i, (_, ty)) in self.locals.iter().enumerate().take(inputs) {
-            if ty.has_inline_storage() {
-                let value = self.read_local(i as u8);
-                self.write_local(i as u8, value);
-            }
+        if self.locals.iter().any(|(_, ty)| matches!(ty, Ty::Enum(_))) {
+            self.moves = inline::Moves::find(body, true);
         }
+        self.snapshot_inputs(body, inputs);
         for op in body {
             if self.terminated {
                 break;

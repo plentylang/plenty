@@ -19,7 +19,7 @@ for bin in /tmp/mail /tmp/mail-c; do
     perf stat -e instructions:u,cycles:u taskset -c 0 "$bin"
     valgrind --tool=callgrind --dump-instr=yes --compress-pos=no \
         --callgrind-out-file="$bin.cg" "$bin"
-    objdump -d --no-show-raw-insn "$bin" >"$bin.asm"
+    python3 -B "$k/instructions.py" "$bin" "$bin.cg"
 done
 ```
 
@@ -55,6 +55,34 @@ calls the helper. The tagged version takes 12 on the scalar path or 15
 for the pair using two vector loads before two stores. The compiler uses
 its existing overlap-safe small-copy lowering, which emits four scalar
 loads and four stores for 32 bytes on this build.
+
+## Immediate consumers
+
+Issue #1093 compares `0b7e1ce65` with the same kernel after eliminating
+temporary payload snapshots. The local transfer stage also avoids
+snapshotting a parameter immediately moved into a fresh slot. The final
+stage reads scalar fields directly through the enclosing option.
+The ordinary store still copies bytes into the destination, and managed
+values keep their ownership operations. The isolated `read_tag` variant
+takes seven instructions including five for the frame and return. It
+needs only a register move and mask for the tag.
+
+| Instructions per pass | Baseline | Local transfer | Scalar extraction as well | C |
+|---|---:|---:|---:|---:|
+| Loads and stores | 51 | 34 | 29.5 | 9 |
+| Tag and loop tests, masks | 26 | 17 | 14 | 5.5 |
+| Branches | 19.5 | 13.5 | 11.5 | 2 |
+| Moves and address formation | 11.5 | 8 | 7.5 | 5.5 |
+| Calls and returns | 0 | 0 | 0 | 4 |
+| Arithmetic, shifts and conditional moves | 6.5 | 6.5 | 6.5 | 7 |
+| Total | 114.5 | 79 | 69 | 33 |
+
+All four 32-byte scratch slots disappear from `value`. The 96-byte frame
+remains. Its machine code shrinks from 730 to 322 bytes and the inlined
+`main` from 1,314 to 841 bytes. The loop now has 122 static instructions.
+Construction still uses stack storage, and the packed representation
+requires tag tests and address repair. Run the counting script on
+non-PIE x86-64 executables with absolute Callgrind addresses.
 
 ## Whole server
 

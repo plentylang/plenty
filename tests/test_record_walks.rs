@@ -298,3 +298,53 @@ def main() -> ():
     native(source, "nothing\nempty\n-1\n0\n4 5\n8 6 7");
     assert!(!section(&assembly(source), "relay ").contains(COPY_PAYLOAD));
 }
+
+#[test]
+fn matching_an_optional_pair_needs_no_payload_scratch_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
+    std::fs::write(dir.path().join("p.plenty"), source).unwrap();
+    let output = plenty(
+        dir.path(),
+        &[
+            "--release",
+            "--dump",
+            "clif-opt",
+            "--dump-filter",
+            "value",
+            "p.plenty",
+            "-o",
+            "-",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let dump = String::from_utf8(output.stdout).unwrap();
+    let function = section(&dump, "value ");
+    assert!(!function.contains("explicit_slot 32,"), "{function}");
+}
+
+#[test]
+fn enum_payload_outlives_reassignment_after_a_transfer() {
+    native(
+        r#"enum Packet:
+    Pair(i64, i64)
+    Empty
+
+def show(item: Option[Packet]) -> ():
+    match item:
+        case Some(Packet.Pair(x, y)):
+            print(x, y).unwrap()
+        case _:
+            print("empty").unwrap()
+
+def main() -> ():
+    mut item: Option[Packet] = Some(Packet.Pair(3, 5))
+    saved = item
+    item = Some(Packet.Pair(7, 11))
+    show(saved)
+    show(item)
+    show(Nothing)
+"#,
+        "3 5\n7 11\nempty",
+    );
+}

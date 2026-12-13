@@ -4,6 +4,29 @@ use super::*;
 use cranelift_codegen::ir::{MemFlagsData, Value as NativeValue};
 
 impl Lowerer<'_, '_> {
+    /// Argument addresses belong to the caller. Snapshot inline values before
+    /// any mutation or nested call, except a parameter moved immediately into
+    /// a fresh local. Its store already copies and repairs the payload.
+    pub(super) fn snapshot_inputs(&mut self, body: &[Op], inputs: usize) {
+        let first = body.iter().position(|op| !matches!(op, Op::Site(_)));
+        let forwarded = match first.map(|i| &body[i..]) {
+            Some([op @ Op::MoveLocal(src), Op::StoreLocal(dst), ..])
+                if (*src as usize) < inputs
+                    && (*dst as usize) >= inputs
+                    && self.moves.immediate(op, &self.locals[*src as usize].1) =>
+            {
+                Some(*src as usize)
+            }
+            _ => None,
+        };
+        for (i, (_, ty)) in self.locals.iter().enumerate().take(inputs) {
+            if ty.has_inline_storage() && Some(i) != forwarded {
+                let value = self.read_local(i as u8);
+                self.write_local(i as u8, value);
+            }
+        }
+    }
+
     /// Copy `bytes` from `source` to `destination`, which
     /// may overlap. Cranelift inlines copies of up to 32 bytes and calls
     /// `memmove` above that; a nested record is usually larger, and the call
@@ -687,6 +710,9 @@ pub(super) struct Moves {
     /// Such `Op::MoveLocal`s, identified by address: the body outlives its
     /// lowering.
     candidates: crate::hash::HashSet<*const Op>,
+    /// Adjacent local transfers and tag reads. No intervening operation
+    /// can mutate the source or keep a reference to it.
+    immediate: crate::hash::HashSet<*const Op>,
     /// The values of such moves, until their consumer is lowered. A call
     /// that might keep an argument's address copies them there instead, and
     /// [`Lowerer::settle_moves`] does for any other operation.
@@ -694,13 +720,25 @@ pub(super) struct Moves {
 }
 
 impl Moves {
-    pub(super) fn find(body: &[Op]) -> Self {
+    pub(super) fn find(body: &[Op], inlined: bool) -> Self {
+        let mut immediate = crate::hash::HashSet::default();
         let mut candidates = crate::hash::HashSet::default();
         let mut sequences = vec![body];
         while let Some(ops) = sequences.pop() {
             for (index, op) in ops.iter().enumerate() {
                 match op {
-                    Op::MoveLocal(_) => {
+                    Op::LoadLocal(_)
+                        if matches!(
+                            ops.get(index + 1),
+                            Some(Op::Enum(crate::sum::EnumOp::Tag(_)))
+                        ) =>
+                    {
+                        immediate.insert(op as *const Op);
+                    }
+                    Op::MoveLocal(src) if Self::consumed_here(*src, &ops[index + 1..]) => {
+                        immediate.insert(op as *const Op);
+                    }
+                    Op::MoveLocal(_) if !inlined => {
                         let consumer = ops[index + 1..].iter().find(|op| !Self::passes(op));
                         if matches!(consumer, Some(Op::Call(_) | Op::Return)) {
                             candidates.insert(op as *const Op);
@@ -729,6 +767,7 @@ impl Moves {
         }
         Self {
             candidates,
+            immediate,
             pending: Vec::new(),
         }
     }
@@ -749,6 +788,46 @@ impl Moves {
                 | Op::PushStr(_)
                 | Op::PushBool(_)
         )
+    }
+
+    /// A store in another slot copies the payload. A chain of projections
+    /// through single-field variants only shifts the packed tags. Stop at
+    /// the first operation that could keep a pointer into the moved slot.
+    fn consumed_here(src: u8, mut rest: &[Op]) -> bool {
+        use crate::sum::EnumOp;
+        if let [Op::StoreLocal(dst), ..] = rest {
+            return src != *dst;
+        }
+        while let [Op::Enum(EnumOp::Take(t, tag, _)), tail @ ..] = rest {
+            let definition = t.get();
+            let [field] = definition.variants[*tag].fields.as_slice() else {
+                return false;
+            };
+            if !field.has_inline_storage() {
+                return true;
+            }
+            rest = tail;
+        }
+        match rest {
+            [Op::Split(t, tag), ..] => t.get().variants[*tag]
+                .fields
+                .iter()
+                .all(|ty| !ty.has_inline_storage()),
+            [Op::Enum(EnumOp::Field(t, tag, index)), ..] => {
+                !t.get().variants[*tag].fields[*index].has_inline_storage()
+            }
+            _ => false,
+        }
+    }
+
+    /// Clearing an ordinary enum writes a zero header and leaves its inline
+    /// bytes intact until the immediate consumer. Managed values keep their
+    /// snapshots because they may run cleanup.
+    pub(super) fn immediate(&self, op: &Op, ty: &Ty) -> bool {
+        matches!(ty, Ty::Enum(_))
+            && self.immediate.contains(&(op as *const Op))
+            && ty.has_inline_storage()
+            && !ty.managed()
     }
 
     /// Whether the move `op` of a value of type `ty` skips its copy.

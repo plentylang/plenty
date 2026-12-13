@@ -58,6 +58,13 @@ recursive data types.
 Standard [Option and Result](../08-errors/index.md) add prelude constructors and
 contextual inference. Generic enums follow [generic data](../07-generics/data.md).
 
+For an enum with an inline payload and no managed fields, the native
+compiler can read a tag or extract scalar fields directly from a local.
+Moving the value straight to another local also avoids an intermediate
+copy. The destination still owns its payload, so reassigning the source
+cannot change the result. These optimizations do not make a moved value
+available again.
+
 ## Copy enums
 
 `@copy` on the line before `enum` declares a copy enum. Every payload of every

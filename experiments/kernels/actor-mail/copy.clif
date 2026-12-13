@@ -32,3 +32,11 @@ block2(v7: i64):
     v8 = iconcat v7, v1
     return v8
 }
+
+; A match only inspects the high tag. No temporary or payload access.
+function %read_tag(i64, i64, i64) -> i64 tail {
+block0(v0: i64, v1: i64, v2: i64):
+    v4 = iconst.i64 1
+    v3 = band v1, v4
+    return v3
+}
