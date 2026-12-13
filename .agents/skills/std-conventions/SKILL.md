@@ -64,6 +64,6 @@ its listed exceptions.
 List deviations as `signature: rule broken, suggested signature`. Separate
 deviations the change introduces from existing ones it only touches. An
 existing deviation without a tracking issue (the page's table says "Not yet
-tracked") may be worth an issue; search `issues.db` first as `CLAUDE.md`
+tracked") may be worth an issue; search `issues.db` first as `AGENTS.md`
 describes. If a convention itself looks wrong, say so; changing it is an edit
 to the page, reviewed like any reference change.

@@ -22,7 +22,7 @@ Before launching anything, write a rubric with these parts:
   - text that explains, contrasts or rejects the old form, such as a "Python
     habits" table or a reference page saying the old form is a compile error;
   - tests that deliberately use a rejected form to check its diagnostic, and
-    phase-guard tests (see `CLAUDE.md`);
+    phase-guard tests (see `AGENTS.md`);
   - lookalikes: the same syntax on another type (list versus dictionary
     indexing), Rust code in Rust sources, unrelated identifiers.
 - **Search hints**: Python regexes for the old forms (they pre-screen areas;
@@ -174,7 +174,7 @@ snippet and the suggested replacement. Then list:
 
 Do not edit files or file issues during the check. Offer, in one line each:
 filing one local issue for the verified violations (search `issues.db` for
-duplicates first, as `CLAUDE.md` describes), or fixing them in a new worktree
+duplicates first, as `AGENTS.md` describes), or fixing them in a new worktree
 and local PR.
 
 ## Example rubric

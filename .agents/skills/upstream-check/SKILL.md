@@ -177,5 +177,5 @@ for example "update ring in `plenty-runtime/vendor` and `Cargo.lock`, then rerun
 with the groups checked, the groups skipped, and anything unverified.
 
 Offer, in one line each, to file a local issue for an urgent or recommended
-item (search `issues.db` first, as `CLAUDE.md` describes) or to start the
+item (search `issues.db` first, as `AGENTS.md` describes) or to start the
 update in a new worktree and local PR. Do neither unless asked.

@@ -60,7 +60,7 @@ STD_THEMES = {
 STD_THEME = {key: theme for theme, keys in STD_THEMES.items() for key in keys.split()}
 
 AREA_DESCRIPTIONS = {
-    "top-level": "README, AGENTS.md, CLAUDE.md, book front matter and development guide",
+    "top-level": "README, AGENTS.md, book front matter and development guide",
     "editors": "Editor syntax highlighting and LSP configuration",
     "skill": "The plenty agent skill and its published-repository files",
     "design-language": "Language reference",

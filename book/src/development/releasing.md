@@ -61,7 +61,7 @@ rehearse it, Docker is enough (see [checking locally](#checking-locally)).
 
 cargo-release refuses a dirty tree and commits with `git commit -a`. The
 primary checkout often has a modified `issues.db`, the shared issue register
-described in `CLAUDE.md`, which must not be reset, stashed, or committed to
+described in `AGENTS.md`, which must not be reset, stashed, or committed to
 make a release. Release from a separate clone of `main` instead, whose
 `origin` is the primary checkout's `origin`:
 
