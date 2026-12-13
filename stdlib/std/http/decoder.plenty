@@ -142,6 +142,9 @@ pub class Decoder:
                             *event = Some(parsed)
                             return Ok(extent)
                         case Err(HttpError.Allocation(cause)):
+                            # Allocation can only follow nonblank request input.
+                            # Keep is_started consistent with the gathered path.
+                            self._started = True
                             return Err(HttpError.Allocation(cause))
                         case Err(_):
                             pass

@@ -1549,7 +1549,7 @@ mut e{n}: Option[{event}] = Nothing
 print("__test_fail_allocations_after_{n}__")?
 r{n} = d{n}.{feed}(&raw, &mut e{n})
 print("__test_restore_allocations__")?
-print(tag(&r{n}), e{n}.is_some())?
+print(tag(&r{n}), e{n}.is_some(), d{n}.is_started(), d{n}.has_head())?
 if tag(&r{n}) == "alloc":
     match d{n}.feed(b""):
         case Err(HttpError.Broken):
@@ -1562,10 +1562,16 @@ if tag(&r{n}) == "alloc":
         let source = format!("import std.http.decoder\n{}", program(&body));
         let result = output(&source);
         let tags: Vec<_> = result.lines().collect();
-        let failures = tags.iter().take_while(|t| **t == "alloc False").count();
+        let failures = tags
+            .iter()
+            .take_while(|t| **t == "alloc False True False")
+            .count();
         assert_eq!(tags.len(), 32, "{tags:?}");
         assert!((1..32).contains(&failures), "{tags:?}");
-        assert!(tags[failures..].iter().all(|t| *t == "ok True"), "{tags:?}");
+        assert!(
+            tags[failures..].iter().all(|t| *t == "ok True True True"),
+            "{tags:?}"
+        );
         failures
     }
     let compact = allocations("std.http.CompactHead", "feed_compact_head");
