@@ -1,9 +1,7 @@
 name: Native OS port qualification
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -195,7 +193,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # Unified CI already prepares and smoke-tests pinned native archives.
+  # Keep standalone qualification available for manual investigations.
   release-compiler:
+    if: github.event_name == 'workflow_dispatch'
     name: Pinned release compiler (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -259,6 +260,7 @@ jobs:
           if-no-files-found: warn
 
   dataframe:
+    if: github.event_name == 'workflow_dispatch'
     name: Native dataframe engine (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -348,7 +350,7 @@ jobs:
 
   timings:
     name: Check timing report
-    if: always()
+    if: always() && github.event_name == 'workflow_dispatch'
     needs: [compiler, release-compiler, dataframe, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 30

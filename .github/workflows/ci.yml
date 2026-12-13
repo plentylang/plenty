@@ -1,24 +1,48 @@
-name: Cargo Build & Test
+name: CI
 
 on:
     push:
         branches: [main]
-    pull_request:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 # Nightly runs weekly in nightly.yml. See book/src/development/workflow.md
 # ("CI build caches and timings") for the shards and caches below.
+# cargo-release pushes the version commit and its tag together. A global
+# [skip ci] would also suppress the tag workflow.
 jobs:
+  docs:
+    if: &check-main "!contains(github.event.head_commit.message, ' [plenty-release]')"
+    uses: ./.github/workflows/docs.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+  portability:
+    if: *check-main
+    uses: ./.github/workflows/portability.yml
+    permissions:
+      contents: read
+      actions: read
+
+  archives:
+    if: *check-main
+    uses: ./.github/workflows/archives.yml
+    permissions:
+      contents: read
+      actions: read
+
   book-example-builds:
+    if: *check-main
     name: Link build-only book examples
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -36,6 +60,7 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
   native-engines:
+    if: *check-main
     name: Optional ${{ matrix.engine }} engine (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -74,6 +99,7 @@ jobs:
   # `cargo nextest archive` would add a dependent job's setup to the critical
   # path and save no wall time. SHARDS must match the matrix.
   test:
+    if: *check-main
     name: Tests (${{ matrix.runner }}, shard ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -260,6 +286,7 @@ jobs:
   # here; the shards build with all features. This job and proxy_tests run
   # few tests, so they keep the faster-building dev profile.
   doctests:
+    if: *check-main
     name: Doctests and default-feature build (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -293,6 +320,7 @@ jobs:
 
   # Stable only: new nightly lints would fail unrelated changes.
   lint:
+    if: *check-main
     name: Format, clippy, and book links (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -320,6 +348,7 @@ jobs:
   # The images are pulled in their own step so pulls are not timed with the
   # tests; keep the tags in step with NGINX_IMAGE and CADDY_IMAGE there.
   proxy_tests:
+    if: *check-main
     name: Reverse-proxy tests (Docker, ${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -357,8 +386,8 @@ jobs:
 
   timings:
     name: Check timing report
-    if: always()
-    needs: [native-engines, test, doctests, lint, proxy_tests]
+    if: always() && !contains(github.event.head_commit.message, ' [plenty-release]')
+    needs: [docs, portability, archives, book-example-builds, native-engines, test, doctests, lint, proxy_tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

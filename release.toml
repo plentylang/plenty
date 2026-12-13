@@ -1,13 +1,8 @@
 # cargo-release configuration (tested with cargo-release 1.1.6). See
 # book/src/development/releasing.md.
 #
-#   cargo release patch            # dry run: shows what would happen
-#   cargo release patch --execute  # bump, commit, tag vX.Y.Z, push
-#
-# The pushed tag starts .github/workflows/release.yml, which builds, tests,
-# and publishes the GitHub Release. Only the `plenty` package is released:
-# plenty-runtime is embedded in the compiler, keeps its own version, and is
-# excluded in plenty-runtime/release.toml.
+# Use just release patch [--execute] to check GitHub main and CI first.
+# ci.yml recognizes the release commit marker to skip the version-only push.
 
 # Plenty ships through GitHub Releases only, never crates.io.
 publish = false
@@ -20,7 +15,7 @@ allow-branch = ["main"]
 shared-version = true
 tag-name = "v{{version}}"
 tag-message = "Plenty {{version}}"
-pre-release-commit-message = "Release Plenty {{version}}"
+pre-release-commit-message = "Release Plenty {{version}} [plenty-release]"
 
 # Push the release commit and its tag together.
 push = true

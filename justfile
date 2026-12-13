@@ -56,6 +56,10 @@ arm-lint:
 ci *steps:
     scripts/local_ci.sh "$@"
 
+# Check GitHub main and CI before forwarding arguments to cargo-release.
+release *args:
+    python3 -B scripts/release/release.py "$@"
+
 # macOS and Windows release jobs still run only in CI.
 # Before tagging: `just ci` plus the Docker release build, tests, and smoke tests.
 release-check:

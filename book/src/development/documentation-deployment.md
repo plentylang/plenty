@@ -9,8 +9,8 @@ are preserved when switching versions; missing chapters fall back to that
 version's homepage. The links work without JavaScript; JavaScript also preserves
 the current query and heading fragment when the chapter exists.
 
-`.github/workflows/docs.yml` builds every push to `main`, PR targeting `main`
-(including forks), and manual dispatch. Only a main push or main dispatch can
+`.github/workflows/docs.yml` runs as part of unified CI on pushes to `main`
+and supports manual dispatch. Only a main push or main dispatch can
 deploy. It does not publish packages or push branches. Release admission and
 retention are described in [versioned documentation](documentation-versions.md).
 
@@ -127,8 +127,7 @@ After review, merge and authorization to publish, an administrator must:
 3. Run **Documentation** from current `main`, approve its environment if
    required, and inspect the deployed URL and source commit in the run summary.
 
-Build jobs have only `contents: read`; PRs do not configure/upload Pages or use
-the deployment environment. The deploy job has `pages: write`, `id-token: write`
+Build jobs have only `contents: read`. The deploy job has `pages: write`, `id-token: write`
 and `contents: read` for a main-tip API check. It uses the built-in token, with
 no PAT. Actions are pinned by SHA; the upload action also pins its nested action.
 

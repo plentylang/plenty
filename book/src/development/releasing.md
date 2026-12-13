@@ -1,14 +1,15 @@
 # Releasing Plenty
 
-A release is one `vX.Y.Z` tag on `main`. The maintainer creates and pushes it
-with [cargo-release](https://github.com/crate-ci/cargo-release); the tag push
-starts `.github/workflows/release.yml`, which builds, tests, and publishes the
-GitHub Release. Users install it as described in
+A release is one `vX.Y.Z` tag on `main`. The maintainer uses
+`just release` with [cargo-release](https://github.com/crate-ci/cargo-release).
+Unified CI checks the source on `main`. The version tag starts
+`.github/workflows/release.yml` to build and publish versioned assets.
+Users install it as described in
 [installing a release](../design/toolchain/01-building/installing.md).
 
 Only the maintainer releases, after the changes to ship have been reviewed and
 merged under the [local PR policy](workflow.md). Agents and PR branches never
-run `cargo release --execute`, create release tags, or push.
+run `just release patch --execute`, create release tags, or push.
 
 ## Versions
 
@@ -51,6 +52,8 @@ source revision automatically; archived labels come from the selected release.
 cargo install cargo-release --version 1.1.6 --locked
 ```
 
+Install the GitHub CLI and authenticate with `gh auth login` for read access to
+Actions and repository contents. Git needs permission to push to `origin`.
 The release build itself needs no local tools: it runs on GitHub Actions. To
 rehearse it, Docker is enough (see [checking locally](#checking-locally)).
 
@@ -92,8 +95,8 @@ architecture, still run only in CI.
 Preview, then execute:
 
 ```sh
-cargo release patch                # dry run: prints the bump, commit, tag, push
-cargo release patch --execute      # bump, commit "Release Plenty X.Y.Z", tag vX.Y.Z, push
+just release patch             # preview the bump and commit
+just release patch --execute   # bump, commit, tag and push together
 ```
 
 | Level | Example from 0.3.0 |
@@ -105,9 +108,19 @@ cargo release patch --execute      # bump, commit "Release Plenty X.Y.Z", tag vX
 | `release` | Drop the pre-release: 0.3.1-rc.2 becomes 0.3.1 |
 | `X.Y.Z` | Exactly that version |
 
-The dry run changes nothing.
-The configuration rejects branches other than `main`, never publishes to
-crates.io, and pushes the commit and tag together (`git push --atomic`).
+Before invoking cargo-release, the recipe compares local `HEAD` on clean
+`main` with the live GitHub `main` at the push destination of `origin`.
+The latest unified CI push run on that exact commit must have completed
+successfully. A mismatch, missing run, pending checks, skipped run or failure
+stops the command. Rerun the recipe when the commit is ready.
+
+Arguments pass through to `cargo release`, including `--execute`. Options
+overriding the remote, configuration or manifest are rejected. A dry run
+changes nothing. Execution bumps the version, commits and tags it, then
+pushes both refs atomically. The version commit carries `[plenty-release]`
+so the main workflow skips its checks. Reserve that marker for cargo-release.
+The gate applies to the starting commit only. Invoking cargo-release directly
+bypasses the gate. Publishing to crates.io is disabled.
 
 Afterwards, bring the release commit into the primary checkout without touching
 `issues.db`:
@@ -138,6 +151,13 @@ symbol audits and glibc 2.28 execution evidence for both Linux architectures.
 
 ## What the workflow does
 
+Unified CI calls `archives.yml` to exercise the full build, test and smoke
+matrix. The release workflow calls it in packaging mode on the tag so the
+executables, engine metadata and archives all carry the new version. That mode
+skips host tests, compiler tests, engine validation suites and smoke jobs.
+It retains binary audits, license generation and archive checks. The table
+covers both modes. Timing reports and test jobs run only during qualification.
+
 Release jobs restore isolated dependency caches. Native compiler and engine
 caches share keys with default-branch qualification jobs, including the pinned
 toolchain, target flags and manifest hashes. Every release still compiles its
@@ -156,11 +176,8 @@ and assemble same-run validated tar artifacts before unchanged fresh-distributio
 smoke gates.
 
 Linux release caches are separate from ordinary Ubuntu CI because the build
-images and flags differ. GitHub cache scope lets tag runs restore default-branch
-caches, but a cache saved for one tag is unavailable to another tag. A manual
-Linux dry run on `main` can seed the Linux caches for subsequent tags; new
-keys otherwise start cold. Native caches are populated by normal qualification
-on `main`. Hosted cold/warm timings must be compared after these changes run; the
+images and flags differ. Main pushes populate these caches for later runs.
+Hosted cold/warm timings must be compared after these changes run; the
 cache configuration alone is not a measured speedup.
 
 For Linux CI setup, `build.sh --out-dir DIR --test --phase setup` installs and
@@ -175,7 +192,7 @@ preserves the local output layout.
 
 | Job | Work |
 |---|---|
-| Verify tag | Requires the tagged commit to be on `main` and the tag to equal `v` plus the `Cargo.toml` version (`scripts/release/check-version.sh`) |
+| Plan archives | Read the package version and pinned target matrices on the CI commit |
 | Test | The full test suite and release-script tests on native Ubuntu x86-64 and ARM64 runners, with the pinned Rust |
 | Prepare compiler and tests | For each architecture in its pinned glibc 2.28 image: installs the pinned Rust, builds both executables with `--locked`, runs the full test suite with the `ci` profile, and audits the compiler (`build.sh --out-dir dist --test --phase prepare`) |
 | Prepare engine | For each engine (dataframe, linalg) and architecture in the same pinned glibc 2.28 image: builds and validates the engine with the pinned baseline (`build.sh --out-dir dist --test --phase engine --engine NAME --engine-workspace-targets`) |
@@ -186,9 +203,9 @@ preserves the local output layout.
 | Package (experimental) | Requires both preparations, audits the supplied executables and engine, and packages the archive (`build-native.sh --phase package`) |
 | Smoke test (experimental) | On a fresh runner of the same kind, with Rust, Cargo and `PLENTY*` variables removed from the environment: checks the archive, then type-checks, compiles and runs a program from paths with spaces, before and after moving the installation (`smoke-native.py`) |
 | Publish | Tag pushes only. Creates a draft release with every target's archives and checksums, then publishes it (`publish.sh`) |
-| Check timing report | Runs after every job, including publish, even when predecessors fail; retains summary and raw job/step data for 30 days when produced. Cancellation can prevent reporting. |
+| Check timing report | Runs after the CI jobs, even when predecessors fail; retains summary and raw job/step data for 30 days when produced. Cancellation can prevent reporting. |
 
-The separate [native OS qualification workflow](ci-workflow.md#native-os-qualification)
+A manual [native OS qualification run](ci-workflow.md#native-os-qualification)
 prepares the compiler and dataframe engine concurrently, then packages their
 artifacts on a fresh runner. `build-native.sh --out-dir DIR --test --phase prepare`
 only builds/tests the pinned compiler. `--phase package --engine-dir DIR`
@@ -211,8 +228,10 @@ GNU ld outputs, which can retain additional unused runtime code and panic string
 The clean distribution smoke tests also exercise system linkers; mold is not a
 release-installation dependency.
 
-Builds use the tagged source, not moving `main`, a host build, or a cache from
-another environment. Publication waits for every job to pass. Pre-release tags
+The tag workflow checks that the tagged revision is on `main` and that the
+tag matches `Cargo.toml`. Publication requires the packaged archives for
+every target and verifies the asset set and checksums.
+Pre-release tags
 (`vX.Y.Z-PRE`) publish GitHub pre-releases that are not marked latest. Runs for the same tag
 are serialized. Only the publish job can write repository contents, through
 the workflow token; no crates.io or other credential is used.
@@ -298,17 +317,15 @@ release.
 
 ## Dry runs
 
-Run the workflow manually to test it before tagging. A manual run builds and
-smoke-tests the selected targets from the chosen branch and never publishes;
-the publish job runs only for tag pushes. It skips the tag checks and reads the
-version from `Cargo.toml`.
+Run the archive workflow manually to build and smoke-test selected targets
+from a branch. Manual runs never publish or satisfy the release gate.
 
 ```sh
-gh workflow run release.yml --ref BRANCH -f targets=all    # or linux, native
+gh workflow run archives.yml --ref BRANCH -f targets=all    # or linux, native
 gh run watch
 ```
 
-Or use **Actions → Release → Run workflow** in the GitHub interface. The
+Or use **Actions → Release archives → Run workflow** in the GitHub interface. The
 built archives remain downloadable from the run's artifacts for 30 days.
 
 ## Checking locally

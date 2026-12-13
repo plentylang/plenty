@@ -555,11 +555,14 @@ class ReleaseMatrices(unittest.TestCase):
 
     def test_workflow_publishes_only_from_tag_pushes(self):
         workflow = (REPO / ".github" / "workflows" / "release.yml").read_text()
-        publish = workflow[workflow.index("\n  publish:"):]
-        self.assertIn("github.event_name == 'push'", publish)
-        self.assertIn("needs.plan.outputs.targets", publish)
-        self.assertIn("workflow_dispatch:", workflow)
-        for uses in re.findall(r"uses: (\S+)", workflow):
+        archives = (REPO / ".github/workflows/archives.yml").read_text()
+        self.assertIn("tags:", workflow)
+        self.assertNotIn("workflow_dispatch:", workflow)
+        self.assertIn("package_only: true", workflow)
+        self.assertIn("needs: [plan, archives]", workflow)
+        self.assertIn("needs.plan.outputs.targets", workflow)
+        self.assertIn("workflow_dispatch:", archives)
+        for uses in re.findall(r"uses: (?![.]/)(\S+)", workflow + archives):
             self.assertRegex(uses, r"@[0-9a-f]{40}$", uses)
 
 
@@ -607,19 +610,20 @@ class ReleasePreparation(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
     def test_native_packaging_and_publication_require_both_preparations(self):
-        workflow = (REPO / ".github/workflows/release.yml").read_text()
+        workflow = (REPO / ".github/workflows/archives.yml").read_text()
         def job(name):
             return re.search(rf"^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:|\Z)",
                              workflow, re.M | re.S).group(1)
         self.assertIn("needs: plan", job("native-build"))
         self.assertIn("needs: plan", job("native-engine"))
         self.assertNotIn("needs: [", job("native-engine"))
-        self.assertIn("--test --phase prepare", job("native-build"))
-        self.assertIn("--validate", job("native-engine"))
+        self.assertIn("!inputs.package_only && '--test'", job("native-build"))
+        self.assertIn("!inputs.package_only && '--validate'", job("native-engine"))
         self.assertIn("needs: [plan, native-build, native-engine]", job("native-package"))
         self.assertIn("--phase package --engine-dir", job("native-package"))
         self.assertIn("needs: [plan, native-package]", job("native-smoke"))
-        self.assertIn("native-engine, native-package, native-smoke]", job("publish"))
+        for name in ("test", "smoke", "native-smoke"):
+            self.assertIn("inputs.package_only != true", job(name))
         # New tags can restore the compatible default-branch qualification cache:
         # the cache action's default job-id suffix otherwise prevents that.
         qualification = (REPO / ".github/workflows/portability.yml").read_text()

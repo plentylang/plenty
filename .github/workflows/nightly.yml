@@ -1,7 +1,7 @@
 name: Nightly Rust
 
 # The full all-features suite on nightly Rust, weekly and on demand (issue
-# #405). Pushes and pull requests test stable only, in ci.yml. Nightly updates
+# #405). Main pushes test stable only, in ci.yml. Nightly updates
 # invalidate compiled dependencies, so this job keeps no build cache.
 on:
   schedule:

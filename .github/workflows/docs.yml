@@ -1,18 +1,14 @@
 name: Documentation
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
 
-# Cancel obsolete PR builds without interrupting a Pages deployment on main.
 concurrency:
   group: docs-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   RUST_VERSION: 1.99.0

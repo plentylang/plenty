@@ -14,7 +14,7 @@ def job(workflow, name):
 class NativeCiWorkflow(unittest.TestCase):
     def setUp(self):
         self.native = (ROOT / ".github/workflows/portability.yml").read_text()
-        self.release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.release = (ROOT / ".github/workflows/archives.yml").read_text()
 
     def test_stable_release_and_engine_preparation_are_independent(self):
         for name in ("compiler", "release-compiler", "dataframe"):

@@ -17,8 +17,10 @@ so they take precedence over user-wide Cargo profile settings.
 
 ## CI build caches and timings
 
-The Cargo workflow (`.github/workflows/ci.yml`) runs on stable Rust for every
-push to `main` and every PR. It runs the all-feature suite, doctests and a
+The Cargo workflow (`.github/workflows/ci.yml`) runs on stable Rust on pushes
+to `main` except the marked cargo-release version bump. It calls the documentation, native qualification and
+[release archive](releasing.md#what-the-workflow-does) workflows in the same
+run. Tags build and publish versioned assets. The Cargo jobs run the all-feature suite, doctests and a
 default-feature build on both `ubuntu-24.04` and `ubuntu-24.04-arm`; function
 and build cache keys include runner architecture. Optional engines are built
 and exercised independently. Its jobs run in parallel:
@@ -67,7 +69,9 @@ links with `/usr/libexec/mold/ld` (`scripts/ci_check_mold.sh`); see
 ### Native OS qualification
 
 The experimental macOS ARM64 and Windows x86-64 checks in
-`.github/workflows/portability.yml` run three independent preparation jobs,
+`.github/workflows/portability.yml` run stable qualification in unified CI.
+The archive workflow handles pinned preparation, packaging and smoke tests
+once for that commit. Manual portability runs include all three preparation jobs,
 then a dependent packaging job. The structure keeps qualification and release
 pipelines isolated and enables parallelism across stable qualification,
 pinned-release compiler and engine preparation.
@@ -115,8 +119,7 @@ changed workflow has not been run on hosted runners. Cache reuse is documented i
 No new OS is admitted by these checks. Separate cache actions prevent cleanup
 from removing another workspace's dependencies. Cache keys distinguish each
 role, target and Rust/compiler environment; release target policy and engine
-build policy participate. Only successful `main` jobs save caches; PRs restore
-base-branch entries. Workspace code still rebuilds. The release CPU/runtime
+build policy participate. Only successful `main` jobs save caches. Workspace code still rebuilds. The release CPU/runtime
 flags and macOS deployment minimum remain unchanged, and custom
 `PLENTY_RUNTIME_RUSTFLAGS` still bypass embedded-runtime vendor/archive reuse.
 
@@ -125,8 +128,7 @@ flags and macOS deployment minimum remain unchanged, and custom
 Third-party Rust dependencies are cached separately for each job. The key
 includes the compiler, lockfile, manifests, Cargo configuration and compiler
 environment. Only successful `main` runs save caches, and only the first shard
-saves the shards' shared dependency cache; PRs restore the base branch's caches
-without filling storage with per-PR copies. Workspace artifacts and incremental
+saves the shards' shared dependency cache. Workspace artifacts and incremental
 state are not retained. The [workspace profiles](#rust-build-profiles) also keep compilation outputs small. The
 nightly workflow keeps no cache: each nightly update invalidates compiled
 dependencies.
@@ -286,8 +288,7 @@ shard, `cargo-timings-build` from the default-feature build,
 Documentation caches only the pinned mdBook executable, keyed by its version,
 Rust version, runner OS, architecture and Ubuntu image. Every run checks its
 version before building. Cache hits skip both Rust setup and `cargo install`.
-Superseded PR runs are cancelled; main documentation deployments are not
-interrupted. Release packaging keeps its isolated, pinned build environment.
+Main documentation deployments run to completion. Release packaging keeps its isolated, pinned build environment.
 
 The first run for a compiler or cache key remains cold. Compare the restore,
 compile, test and cache-save step durations on hosted runs before attributing a
