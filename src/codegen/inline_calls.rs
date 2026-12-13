@@ -439,7 +439,7 @@ impl Lowerer<'_, '_> {
         let packs = self.module.packs_statements();
         let pairs = packed::Pairs::new(body, &locals, inputs, self.bcx, packs);
         let mut addressed = addressed_locals(body, &locals);
-        let mut moves = inline::Moves::default();
+        let mut moves = inline::Moves::find(body, true);
         let entry_plan = moves.prepare_entry(body, &locals[..inputs], &mut addressed);
         for (index, addressed) in addressed.iter_mut().enumerate() {
             if portable_simd.promoted(index as u8) {

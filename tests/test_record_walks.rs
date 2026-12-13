@@ -507,3 +507,25 @@ def main() -> ():
     let asm = section(&assembly(&large), "relay ");
     assert!(asm.contains(COPY_PAYLOAD), "{asm}");
 }
+
+#[test]
+fn tuple_takes_last_field_directly_from_addressed_local() {
+    let source = include_str!("../experiments/kernels/tuple-result/head.plenty");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("head.plenty"), source).unwrap();
+    let dump = plenty(
+        dir.path(),
+        &["--release", "--dump", "clif-opt", "head.plenty", "-o", "-"],
+    );
+    assert!(dump.status.success(), "{dump:?}");
+    let text = String::from_utf8(dump.stdout).unwrap();
+    let decode = section(&text, "decode ");
+    // The local includes a 16-byte header. Only a separate snapshot
+    // would need a slot the size of the bare CompactHead payload.
+    assert!(decode.contains("explicit_slot 240,"), "{decode}");
+    assert!(!decode.contains("explicit_slot 224,"), "{decode}");
+    // In main, destructuring and unwrapping may each need a slot.
+    // Inlining decode must not add another one.
+    let main = section(&text, "main ");
+    assert!(main.matches("explicit_slot 224,").count() <= 2, "{main}");
+}
