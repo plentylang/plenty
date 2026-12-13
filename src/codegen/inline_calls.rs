@@ -439,6 +439,8 @@ impl Lowerer<'_, '_> {
         let packs = self.module.packs_statements();
         let pairs = packed::Pairs::new(body, &locals, inputs, self.bcx, packs);
         let mut addressed = addressed_locals(body, &locals);
+        let mut moves = inline::Moves::default();
+        let entry_plan = moves.prepare_entry(body, &locals[..inputs], &mut addressed);
         for (index, addressed) in addressed.iter_mut().enumerate() {
             if portable_simd.promoted(index as u8) {
                 *addressed = false;
@@ -500,10 +502,10 @@ impl Lowerer<'_, '_> {
                 None => sites::Position::in_file(decl.source.clone(), decl.standard_library),
             },
             trap_blocks: HashMap::default(),
-            moves: Default::default(),
+            moves,
             joins: std::mem::take(&mut self.joins),
         };
-        let lowered = callee.lower_body(body, inputs);
+        let lowered = callee.lower_body(body, inputs, entry_plan);
         self.joins = std::mem::take(&mut callee.joins);
         self.collection_scratch = callee.collection_scratch;
         self.counters.nonnegative = std::mem::take(&mut callee.counters.nonnegative);
@@ -530,9 +532,9 @@ impl Lowerer<'_, '_> {
     /// Lower an inlined body as [`build_user_function`] lowers a function's.
     /// Returns whether it has a loop, counting loops of callees inlined
     /// into it at any depth, so the caller's later exits stage their values.
-    fn lower_body(&mut self, body: &[Op], inputs: usize) -> Result<bool> {
+    fn lower_body(&mut self, body: &[Op], inputs: usize, entry: inline::Entry) -> Result<bool> {
         self.note_stable_inputs(inputs);
-        self.snapshot_inputs(body, inputs);
+        let body = self.lower_entry(body, inputs, entry)?;
         for op in body {
             if self.terminated {
                 break;

@@ -4,16 +4,30 @@ use super::*;
 use cranelift_codegen::ir::{MemFlagsData, Value as NativeValue};
 
 impl Lowerer<'_, '_> {
-    /// Argument addresses belong to the caller. A leading match immediately
-    /// makes its own copy, before any nested call or mutation is possible.
-    pub(super) fn snapshot_inputs(&mut self, body: &[Op], inputs: usize) {
-        let forwarded = self.moves.forward_match(body, &self.locals[..inputs]);
+    pub(super) fn lower_entry<'a>(
+        &mut self,
+        body: &'a [Op],
+        inputs: usize,
+        entry: Entry,
+    ) -> Result<&'a [Op]> {
         for (i, (_, ty)) in self.locals.iter().enumerate().take(inputs) {
-            if ty.has_inline_storage() && Some(i) != forwarded {
+            if ty.has_inline_storage() && Some(i) != entry.forwarded {
                 let value = self.read_local(i as u8);
                 self.write_local(i as u8, value);
             }
         }
+        let Some(plan) = entry.packed else {
+            return Ok(body);
+        };
+        for op in &body[..plan.load] {
+            self.lower(op)?;
+        }
+        let value = self.read_local(plan.slot);
+        let tags = self.high_word(value);
+        let tag = self.bcx.ins().band_imm_s(tags, plan.mask);
+        self.stack.push((tag, Ty::I64));
+        self.lower_match(&plan.arms)?;
+        Ok(&body[plan.load + 4..])
     }
 
     /// Copy `bytes` from `source` to `destination`, which
@@ -485,7 +499,17 @@ impl Lowerer<'_, '_> {
                     .expect("caller-owned inline return storage");
                 let destination = self.bcx.ins().iadd_imm_s(base, offset);
                 offset += ty.inline_bytes() as i64;
-                self.copy_inline_to(value, &ty, destination)
+                // Only an inline call shares the lifetime of the caller's
+                // frame. ABI returns must relocate even fresh payloads.
+                if self.tags.fresh == Some(value)
+                    && self.exits.as_ref().is_some_and(|e| e.returns_to.is_some())
+                    && matches!(&ty, Ty::Enum(t) if t.is_option())
+                    && !ty.managed()
+                {
+                    value
+                } else {
+                    self.copy_inline_to(value, &ty, destination)
+                }
             } else {
                 value
             };
@@ -766,12 +790,39 @@ impl Moves {
         )
     }
 
+    pub(super) fn prepare_entry(
+        &mut self,
+        body: &[Op],
+        inputs: &[(Variable, Ty)],
+        addressed: &mut [bool],
+    ) -> Entry {
+        let Some((src, packed)) = self.forward_match(body, inputs) else {
+            return Entry::default();
+        };
+        if let Some(plan) = &packed {
+            addressed[src] = false;
+            addressed[plan.slot as usize] = false;
+        }
+        Entry {
+            forwarded: Some(src),
+            packed,
+        }
+    }
+
     /// Forward only a parameter matched on entry. This removes the caller
     /// snapshot and the move snapshot together, without scanning other
     /// statements or changing the code for unrelated transfers (issue #1093).
-    fn forward_match(&mut self, body: &[Op], inputs: &[(Variable, Ty)]) -> Option<usize> {
+    fn forward_match(
+        &mut self,
+        body: &[Op],
+        inputs: &[(Variable, Ty)],
+    ) -> Option<(usize, Option<PackedMatch>)> {
         use crate::sum::EnumOp;
-        let first = body.iter().position(|op| !matches!(op, Op::Site(_)))?;
+        // Reference parameters introduce loan metadata before the first
+        // statement. It emits no instructions and cannot change the slot.
+        let first = body
+            .iter()
+            .position(|op| !matches!(op, Op::Site(_) | Op::Loan(_)))?;
         let [
             transfer @ Op::MoveLocal(src),
             Op::StoreLocal(dst),
@@ -829,7 +880,8 @@ impl Moves {
                 }
             }
         }
-        Some(src)
+        let packed = PackedMatch::new(body, first, src as u8, *dst, inner.tag_bits());
+        Some((src, packed))
     }
 
     pub(super) fn immediate(&self, op: &Op) -> bool {
@@ -840,4 +892,116 @@ impl Moves {
     pub(super) fn in_place(&self, op: &Op, ty: &Ty) -> bool {
         ty.has_inline_storage() && self.candidates.contains(&(op as *const Op))
     }
+}
+
+#[derive(Default)]
+pub(super) struct Entry {
+    forwarded: Option<usize>,
+    packed: Option<PackedMatch>,
+}
+
+/// A leading nested match can dispatch on the packed bits directly when
+/// its selector does nothing but translate tags to arm numbers (issue #1099).
+struct PackedMatch {
+    load: usize,
+    slot: u8,
+    mask: i64,
+    arms: Vec<MatchArm>,
+}
+
+impl PackedMatch {
+    fn new(body: &[Op], first: usize, src: u8, dst: u8, bits: u32) -> Option<Self> {
+        use crate::sum::EnumOp;
+        let [Op::Match(selector), Op::Match(actions), ..] = &body[first + 4..] else {
+            return None;
+        };
+        let [some, none] = selector.as_ref() else {
+            return None;
+        };
+        let [
+            Op::BorrowLocal(slot, false),
+            Op::Enum(EnumOp::FieldRef(_, 1, 0, false)),
+            Op::Enum(EnumOp::TagRef(_, false)),
+            Op::Match(cases),
+        ] = some.body.as_ref()
+        else {
+            return None;
+        };
+        let number = |n| Pattern::Int {
+            value: Value::I64(n),
+            explicit_ty: true,
+        };
+        let (fallback, tests) = cases.split_last()?;
+        let (default, targets) = actions.split_last()?;
+        let otherwise = [Op::PushInt(Value::I64(tests.len() as i64))];
+        if *slot != dst
+            || some.pattern != number(1)
+            || none.pattern != Pattern::Wildcard
+            || fallback.pattern != Pattern::Wildcard
+            || default.pattern != Pattern::Wildcard
+            || none.body.as_ref() != otherwise
+            || fallback.body.as_ref() != otherwise
+            || tests.len() != targets.len()
+        {
+            return None;
+        }
+        let mut arms = Vec::with_capacity(actions.len());
+        for (index, (case, target)) in tests.iter().zip(targets).enumerate() {
+            let Pattern::Int {
+                value: Value::I64(tag),
+                ..
+            } = case.pattern
+            else {
+                return None;
+            };
+            if case.body.as_ref() != [Op::PushInt(Value::I64(index as i64))]
+                || target.pattern != number(index as i64)
+            {
+                return None;
+            }
+            arms.push(MatchArm {
+                pattern: number((tag << 1) | 1),
+                body: target.body.clone(),
+            });
+        }
+        arms.push(default.clone());
+
+        // The only allowed use of the caller's bytes is a projection at
+        // arm entry, before an arm can mutate anything. Later stores or
+        // borrows of either local require ordinary addressable storage.
+        for arm in &arms {
+            let rest = match arm.body.as_ref() {
+                [
+                    Op::MoveLocal(i),
+                    Op::Enum(EnumOp::Take(_, 1, 0)),
+                    Op::Split(..) | Op::Enum(EnumOp::Field(..)),
+                    rest @ ..,
+                ] if *i == dst => rest,
+                ops => ops,
+            };
+            if uses_slot(rest, src, dst) {
+                return None;
+            }
+        }
+        if uses_slot(&body[first + 6..], src, dst) {
+            return None;
+        }
+        Some(Self {
+            load: first + 2,
+            slot: dst,
+            mask: (1 << (bits + 1)) - 1,
+            arms,
+        })
+    }
+}
+
+fn uses_slot(body: &[Op], src: u8, dst: u8) -> bool {
+    let mut used = false;
+    crate::threading::walk(body, &mut |op| {
+        if let Op::LoadLocal(i) | Op::MoveLocal(i) | Op::StoreLocal(i) | Op::BorrowLocal(i, _) = op
+        {
+            used |= *i == src || *i == dst;
+        }
+    });
+    used
 }

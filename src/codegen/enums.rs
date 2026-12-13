@@ -97,6 +97,10 @@ pub(super) fn split(
 /// with the enclosing arms and their field reads, not with function size.
 #[derive(Default)]
 pub(super) struct TagFacts {
+    /// A constructor with scalar fields either has no inline bytes or
+    /// allocated its own slot. An enclosing Some can return that slot
+    /// directly within the same native frame.
+    pub(super) fresh: Option<cranelift_codegen::ir::Value>,
     /// The copy the op just lowered with a `LoadLocal`, and that local.
     pub(super) loaded: Option<(cranelift_codegen::ir::Value, u8)>,
     /// The tag an `Enum(Tag)` just read from a load of a local, and that
@@ -509,6 +513,7 @@ impl Lowerer<'_, '_> {
                 }
             }
             EnumOp::New(_, tag) => {
+                let mut fresh = false;
                 let payload = match inputs.as_slice() {
                     [] => {
                         let zero = self.bcx.ins().iconst(types::I64, 0);
@@ -516,6 +521,7 @@ impl Lowerer<'_, '_> {
                     }
                     [ty] => {
                         let (v, _) = self.pop_typed(ty.clone())?;
+                        fresh = t.is_option() && self.tags.fresh == Some(v);
                         if let Some(source) = self.tags.retag(v, *tag, t.tag_bits())
                             && full_width(ty)
                             && clif_type(output.clone()) == types::I128
@@ -547,7 +553,15 @@ impl Lowerer<'_, '_> {
                         self.bcx.ins().uextend(types::I128, storage)
                     }
                 };
-                self.wrap_tagged(payload, *tag, t.tag_bits())
+                let result = self.wrap_tagged(payload, *tag, t.tag_bits());
+                // Track only flat enum constructors and Some of such a
+                // constructor. An unrelated option (including Nothing)
+                // keeps its ordinary return path.
+                if !t.is_option() && output.has_inline_storage() {
+                    fresh = !inputs.iter().any(Ty::has_inline_storage);
+                }
+                self.tags.fresh = fresh.then_some(result);
+                result
             }
             EnumOp::Tag(_) => {
                 let (value, _) = self.pop_typed(inputs[0].clone())?;

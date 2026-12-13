@@ -300,34 +300,36 @@ def main() -> ():
 }
 
 #[test]
-fn matching_an_optional_pair_needs_no_payload_scratch_slots() {
+fn matching_an_optional_pair_dispatches_without_a_local_frame() {
     let dir = tempfile::tempdir().unwrap();
     let source = include_str!("../experiments/kernels/actor-mail/mail.plenty");
     let lowered = |program: &str| {
         std::fs::write(dir.path().join("p.plenty"), program).unwrap();
         let output = plenty(
             dir.path(),
-            &[
-                "--release",
-                "--dump",
-                "clif-opt",
-                "--dump-filter",
-                "value",
-                "p.plenty",
-                "-o",
-                "-",
-            ],
+            &["--release", "--dump", "clif-opt", "p.plenty", "-o", "-"],
         );
         assert!(output.status.success(), "{output:?}");
-        section(&String::from_utf8(output.stdout).unwrap(), "value ")
+        String::from_utf8(output.stdout).unwrap()
     };
-    let direct = lowered(source);
-    assert!(!direct.contains("explicit_slot 32,"), "{direct}");
+    let dump = lowered(source);
+    let direct = section(&dump, "value ");
+    assert!(!direct.contains("explicit_slot"), "{direct}");
+    assert_eq!(direct.matches("brif").count(), 2, "{direct}");
+
+    // Inlining make needs only the parity branch, two packed tag
+    // comparisons and the loop backedge. Copying its result retests
+    // each constructor for a non-null word and an inline payload.
+    let main = section(&dump, "main ");
+    assert_eq!(main.matches("brif").count(), 4, "{main}");
 
     // An intervening call ends the proof that the caller's slot is untouched.
     let later =
         lowered(&source.replace("    match item:", "    print(0).unwrap()\n    match item:"));
-    assert!(later.contains("explicit_slot 32,"), "{later}");
+    assert!(
+        section(&later, "value ").contains("explicit_slot 32,"),
+        "{later}"
+    );
 }
 
 #[test]
@@ -353,5 +355,50 @@ def main() -> ():
     show(Nothing)
 "#,
         "3 5\n7 11\nempty",
+    );
+}
+
+#[test]
+fn packed_match_preserves_arm_order_mutation_and_trap_site() {
+    let source = r#"enum Packet:
+    Empty
+    Number(i64)
+    Pair(i64, i64)
+
+def value(item: Option[Packet], count: &mut i64) -> i64:
+    match item:
+        case Some(Packet.Pair(x, y)):
+            *count = (*count).wrapping_add(1)
+            x.wrapping_sub(y)
+        case Some(Packet.Number(n)):
+            n
+        case _:
+            -7
+
+def main() -> ():
+    mut count = 0
+    print(value(Some(Packet.Pair(9, 2)), &mut count)).unwrap()
+    print(value(Some(Packet.Number(0)), &mut count)).unwrap()
+    print(value(Some(Packet.Number(-1)), &mut count)).unwrap()
+    print(value(Some(Packet.Empty), &mut count)).unwrap()
+    print(value(Nothing, &mut count), count).unwrap()
+"#;
+    native(source, "7\n0\n-1\n-7\n-7 1");
+    let dir = tempfile::tempdir().unwrap();
+    let trap = source.replace("x.wrapping_sub(y)", "Option[i64].Nothing.unwrap()");
+    std::fs::write(dir.path().join("trap.plenty"), trap).unwrap();
+    let dump = plenty(
+        dir.path(),
+        &["--release", "--dump", "clif-opt", "trap.plenty", "-o", "-"],
+    );
+    assert!(dump.status.success(), "{dump:?}");
+    let value = section(&String::from_utf8(dump.stdout).unwrap(), "value ");
+    assert!(!value.contains("explicit_slot 96,"), "{value}");
+    let output = plenty(dir.path(), &["--release", "trap.plenty"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("trap.plenty:10:13: unwrap on Nothing"),
+        "{error}"
     );
 }
