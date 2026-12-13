@@ -319,7 +319,7 @@ or owned expression directly, including dictionaries with affine payloads.
 They preserve insertion order and transfer the selected elements without copying.
 The dictionary is consumed on success and failure. Output reservation happens
 before any transfer; allocation failure drops the remaining source exactly once.
-Both consuming methods build ordinary system-backed lists, regardless of the dictionary's allocator. To select the result list for **keys**, [reserve and iterate the owned dictionary](../../../tutorial/04-collections/allocation.md#move-dictionary-keys-into-selected-storage).
+Both consuming methods build ordinary system-backed lists, regardless of the dictionary's allocator. To select the result list for **keys**, reserve a list with [`out.list_with_capacity`](../../stdlib/alloc.md#allocator-handles-and-lists) and iterate the owned dictionary (`for key in dictionary:`).
 
 For **values**, use [`out.into_values(dictionary)`](../../stdlib/alloc.md#consume-dictionary-values). It transfers the same values in the same order without an intermediate list.
 

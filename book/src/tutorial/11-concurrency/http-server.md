@@ -1,17 +1,15 @@
 # Serve HTTP requests
 
 [`std.http.server`](../../design/stdlib/http-server.md) runs an HTTP/1.1
-server on a [`std.net`](tcp-sockets.md) listener. You give it a table of
-routes and one handler; it accepts connections, frames requests with
+worker server on a [`std.net`](tcp-sockets.md) listener. Give it a route table
+and one handler; it accepts connections, frames requests with
 [`std.http`](../08-resources/30-http-messages.md), and stops when a
 cancellation token is cancelled.
 
-Each route maps a method and a path pattern to a value of your own route
-type, normally an enum. The handler receives that value and matches on it.
-
-For supervised connection heaps and event-driven handlers, see
-[Isolate HTTP connections with actors](actor-http-server.md). The worker server
-taught here keeps its sequential `Exchange` interface.
+Each route maps a method and path pattern to a value of your route type
+(usually an enum), which the handler matches on. For supervised per-connection
+heaps and event-driven handlers, see
+[Isolate HTTP connections with actors](actor-http-server.md).
 
 ```plenty
 import std.http
@@ -109,25 +107,19 @@ HTTP/1.1 404 Not Found | that page is missing
 4
 ```
 
-The client cancels `stop` when it is done, which stops the server. Its body
-is in `with stop.cancel_on_exit():`, so a failed request stops the server too,
-and `task.join()?` after `serve` reports that failure; see
-[cancel on every exit](cooperative-cancellation.md#cancel-on-every-exit). The
-later HTTP lessons use the same shape.
+`client` runs inside `with stop.cancel_on_exit():` so either completion or an
+early error stops the server, and `task.join()?` reports any client failure
+(see [cancel on every exit](cooperative-cancellation.md#cancel-on-every-exit)).
+`ServerSetupError` includes `NetError` alongside `ServerError` because `main`
+opens the listener directly.
 
-`FetchError` names the client's errors, shared by `get` and `client`.
-`ServerSetupError` names this example's server and listener errors. `serve`
-already wraps its network failures in `ServerError`; the separate `NetError`
-member is needed because `main` opens and inspects the listener directly.
-The alias composes with allocation, printing and thread-start errors without
-mapping their values.
+## Routing and error pages
 
-`router[Route]()` makes an empty table for the route type `Route`. It
-matches the request path against each pattern in the order the routes were
-added. `{name}` captures one path segment, and the handler finds it,
-percent-decoded, in `exchange.params`. The value given to `add` comes back
-to `handle` as `route`, borrowed from the table, so the handler chooses
-what to do with a `match`. A route the handler forgets is a compile error:
+`router[Route]()` matches patterns in registration order. `{name}` captures one
+path segment and stores its percent-decoded text in `exchange.params`. Multiple
+patterns can share a variant (`/` and `/index.html` both map to `Route.Home`),
+and a variant can carry its own sub-handler (`Greeting`). Forgetting a variant
+in `handle` is a compile error:
 
 ```plenty-error
 import std.http
@@ -155,74 +147,45 @@ def main() -> Result[(), AllocError | IoError]:
 non-exhaustive match; missing Route.Hello
 ```
 
-A variant can carry the route's own handler and its state, as `Hello`
-carries a `Greeting` here; `App` only forwards to it. Several patterns may
-share a variant, such as `/` and `/index.html` both adding `Route.Home`.
+- **Fallbacks:** `set_fallback` and `set_method_not_allowed` route unknown
+  paths (`404`) and wrong methods (`405`, with `exchange.allowed_methods` for
+  `Allow` and optional `OPTIONS` handling) through the same `match`. Pass
+  `Nothing` to restore the built-in responses.
+- **Trailing slashes:** `TrailingSlash.Redirect` redirects `/hello/Ada/` to
+  `/hello/Ada` with `308` (preserving query text and method); the default
+  `TrailingSlash.Exact` does not redirect. See
+  [trailing-slash redirects](../../design/stdlib/http-server.md#trailing-slash-redirects).
+- **Protocol checks and headers:** missing/malformed `Host` headers and invalid
+  percent-escapes or UTF-8 in captures get `400` before routing (register a
+  [bounded refusal renderer](../../design/stdlib/http-refusals.md) to customize
+  those pages). The server reads the validated host into `exchange.authority`
+  and adds a `Date` header unless your response supplies one (see
+  [response dates](../../design/stdlib/http-server.md#response-dates)).
 
-`set_fallback(Some(Route.NotFound))` sends an unknown path to the same typed
-handler. `set_method_not_allowed(Some(Route.MethodNotAllowed))` does the same
-for a known path with another method; `exchange.allowed_methods` supplies the
-`Allow` field. Both variants are checked exhaustively like the ordinary
-routes. Passing `Nothing` to either setter restores the built-in `404`, or
-`405` with `Allow`, without calling the handler. A custom method handler can
-also answer `OPTIONS`; the server does not invent an OPTIONS response.
+## Handler visibility and errors
 
-A matched capture with a malformed percent escape or invalid decoded UTF-8
-gets `400` before this handler runs. To give it an application error page,
-register the separate [bounded refusal renderer](../../design/stdlib/http-refusals.md).
-It receives a validated reason and an output buffer, keeping malformed captures
-outside the typed route and fallback handlers.
+`App`, `App.handle`, and `Route` are `pub` because `std.http.server.serve`
+calls `handle` from another module. Worker threads share `&App` and `&routes`,
+so `handle` borrows `self` and `route` immutably. Returning any `Err` from
+`handle` sends `500` and increments `report.handler_errors`; see
+[When a handler fails](../../design/stdlib/http-server.md#when-a-handler-fails).
 
-The explicit `TrailingSlash.Redirect` policy redirects `/hello/Ada/` to the
-registered `/hello/Ada` spelling with `308`; query text is preserved and the
-method stays the same. An exact route or exact path's wrong-method response
-wins before any redirect, and redirects win before the unknown-path fallback.
-The default `TrailingSlash.Exact` performs no alternate lookup. See
-[redirect limits and precedence](../../design/stdlib/http-server.md#trailing-slash-redirects).
+## Shutdown, queues, and idle connections
 
-The server adds a `Date` header automatically when the wall reading can be
-represented as an HTTP date. Supplying your own `Date` on a response head
-preserves that value. The example prints only the status and body, so its
-output does not depend on the clock. See [response dates](../../design/stdlib/http-server.md#response-dates).
+`serve` runs on the calling thread until `stop` is cancelled, then stops
+accepting, drains active connections within the drain timeout, joins workers,
+and returns a `Report`. `config()` defaults to four workers, a queue of 16
+waiting connections (overflow returns `503`), and per-phase deadlines.
 
-The client sends a `Host` field because HTTP/1.1 requires exactly one: a
-request without it, with two, or with a malformed value gets `400` before
-routing. The handler finds the host the request names in
-`exchange.authority`.
-
-The handler is a `pub class` with a `pub def handle`, because `serve`, in
-another module, calls it, and `Route` is a `pub enum`, because `handle`'s
-signature names it. Every worker thread borrows the same handler and the
-same table, so `handle` takes `self` and `route` by shared borrow and
-cannot change them.
-
-`handle` returns its own error type, here `AllocError | std.http.HttpError`
-from the f-string and `send_text`. The server answers an `Err` of any type with
-`500` and counts it in `report.handler_errors`;
-[When a handler fails](../../design/stdlib/http-server.md#when-a-handler-fails)
-lists the other cases.
-
-`serve` runs on the calling thread until `stop` is cancelled. Here the client
-thread cancels it after its last request. `serve` then stops accepting, lets
-the connections it has finish within the drain timeout, joins its workers
-and returns a `Report` of what it counted. `config()` gives the defaults:
-four workers, a queue of sixteen waiting connections, and a deadline for
-each phase of a request. A connection that arrives when the queue is full is
-answered `503` at once instead of waiting.
-
-A worker serves one request at a time, but it does not wait for a client to
-send one. Between requests, and while a request head is still arriving, the
-connection waits on the server's own thread, on a
-[selector](tcp-sockets.md#wait-on-many-connections), and goes back to the
-queue once the client has sent a whole head. A few workers can therefore
-keep many idle clients open, and clients that send slowly cannot hold them
-all. `config.idle_connections` caps how many connections may wait.
+Idle keep-alive connections and slow request heads wait on the server thread's
+[selector](tcp-sockets.md#wait-on-many-connections) (capped by
+`config.idle_connections`) instead of tying up worker threads; a connection
+enters the worker queue once a complete request head arrives.
 
 ## HTTPS
 
-`std.http.tls.serve` is `serve` over [TLS](tls-streams.md). It takes the
-`ServerConfig` from the TLS lesson, and the handler's exchanges carry a
-`TlsTransport` instead of a `TcpStream`:
+`std.http.tls.serve` serves the same routes over [TLS](tls-streams.md) using a
+`ServerConfig` and `Exchange[TlsTransport]`:
 
 ```text
 import std.http.tls
@@ -236,8 +199,5 @@ server = std.tls.server_config(&leaf_pem(), &leaf_key())?
 report = std.http.tls.serve(listener, server, &routes, &App(), &config, &stop)?
 ```
 
-Each connection must finish its handshake within
-`config.handshake_timeout` of being accepted, so a client that connects and
-says nothing is closed then. Between the client's handshake messages the
-connection waits on the server's thread too. Routing, deadlines and shutdown work as for
-plain HTTP.
+Handshakes wait on the server's selector and must complete within
+`config.handshake_timeout`. Routing, deadlines, and shutdown match plain HTTP.

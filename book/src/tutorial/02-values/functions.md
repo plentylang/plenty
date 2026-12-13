@@ -16,13 +16,10 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 42
 ```
 
-`value: i64` declares the parameter type. The return type
-`Result[i64, OverflowError[i64]]` describes either a doubled integer or overflow.
-`Ok(value * 2)` supplies success; the multiplication returns an error from
-`double` if it cannot fit. You can also write `return Ok(value * 2)`.
-The caller uses `double(21)?` to obtain the successful integer or pass the error
-onward. Parameters are immutable. See [recoverable errors](../03-absence/result.md)
-for handling either outcome explicitly.
+Parameters are immutable (`value: i64`). `Ok(value * 2)` returns the final
+expression (or write `return Ok(value * 2)`), while multiplication overflow
+returns `Err` from `double`. Callers use `?` to unwrap the value or propagate
+the error; see [recoverable errors](../03-absence/result.md).
 
 Indent statements in the same block equally, using spaces. Tabs are rejected.
 
@@ -30,9 +27,8 @@ A string at the beginning of a function is its documentation. Triple quotes
 allow a docstring to span lines. When a function should immediately return a
 string, write `return "text"` so it cannot be mistaken for documentation.
 
-Functions are known throughout the file, so one function may call a function
-declared later. The next example shows that `main()` can call a function defined
-later in the file. Name arguments when that makes their meaning clearer:
+Functions are visible throughout the file, regardless of declaration order.
+Name arguments when that makes a call clearer:
 
 ```plenty
 def main() -> Result[(), IoError | OverflowError[i64]]:

@@ -32,18 +32,12 @@ chmod +x hello.plenty
 ./hello.plenty
 ```
 
-Execution begins at the `main` function. Indentation controls block scope.
+Execution begins at `main`; indentation controls block scope. Most code
+examples in this book are complete runnable programs — copy, run, and modify
+them to explore.
 
-The example at the top of the page with `def main` was a complete runnable
-program as you saw. Most of the code examples in this documentation are like
-that. I recommend copying and running them yourself, and modifying them to
-explore the language in more depth.
+## Printing and errors
 
-## The `print` statement
-
-You’ll use `print` often. It’s a quick way to see what values your program is
-working with while you debug it.
-
-Printing can fail. If Plenty can’t write the output, `print` returns an
-`IoError`. The `?` after each call returns that error from `main` if printing
-fails. See [Absence and failure](../03-absence/index.md) for how to handle errors.
+`print` writes values to standard output and returns `Result[(), IoError]`.
+The `?` after each call returns any I/O error from `main`; see
+[Absence and failure](../03-absence/index.md) for handling errors.

@@ -774,8 +774,37 @@ Returned `AllocError` values remain recoverable without fallback. Traps in
 allocation, release, transitive cleanup or final provider destruction are
 **process-fatal**. Same-thread callback recursion traps rather than deadlocking;
 cyclic dependencies between providers have no deadlock-freedom guarantee.
-See the [custom-provider lesson](../../tutorial/04-collections/allocation.md#register-a-custom-provider)
-for a minimal forwarding policy.
+
+A minimal forwarding provider delegates backing blocks to another allocator
+handle (use the system handle directly unless adding a real policy):
+
+```plenty
+import std.alloc as alloc
+
+pub class Forwarding:
+    backing: alloc.Allocator
+
+    pub def allocate(self: &mut Forwarding, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.backing.block(request)
+
+    pub def release(self: &mut Forwarding, storage: alloc.ByteBlock) -> ():
+        drop(storage)
+
+def main() -> Result[(), alloc.RegistrationError[Forwarding] | AllocError | IoError]:
+    bootstrap = alloc.system()
+    backing = alloc.system()
+    owner = alloc.allocator(&bootstrap, Forwarding(backing))?
+    mut values = owner.list_with_capacity[i64](2)?
+    drop(bootstrap)
+    drop(owner)
+    values.append(21)?
+    values.append(42)?
+    print(values)?
+    Ok(())
+```
+```output
+[21, 42]
+```
 
 ### Budgets and pools
 

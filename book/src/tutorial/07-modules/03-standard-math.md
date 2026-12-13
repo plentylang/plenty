@@ -98,7 +98,7 @@ constants.
 
 An integer constant used as a divisor or shift count proves what its value
 proves, exactly as the same literal would in
-[integer arithmetic](../02-values/numeric-operations.md). A nonzero constant
+[proved ranges](../02-values/infallible-arithmetic.md). A nonzero constant
 divisor adds no `ZeroDivisionError`, and a constant count below the width adds
 no `ShiftCountError[T]`:
 

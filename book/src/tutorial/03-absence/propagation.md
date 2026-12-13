@@ -71,7 +71,7 @@ Option[i64].Nothing
 
 This example passes the positive value through unchanged to isolate optional
 propagation. Arithmetic that might overflow needs a `Result` contract or local
-[checked recovery](../02-values/numeric-operations.md#recover-from-overflow);
+[checked recovery](../02-values/arithmetic-errors.md#local-recovery-with-checked);
 `Option` does not silently convert arithmetic failure to absence.
 
 The enclosing function must return the same family: `Result` for a `Result`

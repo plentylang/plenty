@@ -59,36 +59,28 @@ parse limit: ParseError.Invalid
 True
 ```
 
-`context(result, label)` and `path_context(result, label, &path)` pass an `Ok`
-through and wrap an `Err`, including operations whose success is `()`, as
-`flush_output` shows. `main` uses the direct form,
-`Context(label, Subject.Absent, cause)`. Nothing is wrapped implicitly: `?`
-needs a compatible declared error, so `read_limit` returns `Context[IoError]`
-and callers can include that context in an error sum.
+`context(result, label)` and `path_context(result, label, &path)` pass `Ok`
+through and wrap `Err` (including `()` results such as `flush_output`), while
+`Context(label, Subject.Absent, cause)` constructs one directly. Nothing wraps
+implicitly, so functions declare `Context[E]` in their return types or error
+sums.
 
-`describe()` builds one line: the label, the quoted path if there is one, and
-the cause. It allocates, so it returns a Result. `error.cause` is the untouched
-typed error; match it, compare it, or ask `native_code` for the OS number.
-`native_message` turns that number into fixed English text without
-allocating; it returns `Nothing` for a number it does not know, so the
-program picks the fallback. `describe_with(&text)` builds the same line with
-that text in place of the cause, which is how `limit` reports a missing file.
-See [describing a native code](../../design/stdlib/error.md#describing-a-native-code).
+- **`describe()` / `describe_with(&text)`:** format one line (`label [path]: cause`)
+  and return `Result[str, AllocError]`. `error.cause` keeps the original typed
+  error; `native_code` and `native_message` translate an OS error number into
+  English without allocating (see
+  [describing a native code](../../design/stdlib/error.md#describing-a-native-code)).
+- **`report()`:** flushes stdout and writes `error: ...` to stderr for program
+  entrypoints (`main -> i32`). If memory runs out while formatting, `report`
+  writes the label with a fixed fallback, and `path_context` preserves the
+  label and cause if copying the path fails.
 
-`report()` is for the edge of the program. It flushes standard output and
-writes `error: ` plus the description to standard error. It returns nothing and
-does not choose an exit status, so `main` returns `i32` and decides. If memory
-runs out while describing, `report` still writes the label with a fixed
-message, and a failed path copy in `path_context` keeps the label and cause.
+See the [`std.error` reference](../../design/stdlib/error.md) for nesting rules
+and standard-library conventions.
 
-Here `run` preserves its allocation, I/O, and contextual errors in a sum.
-The outer context adds the operation label without discarding the cause.
-Return a `Context` or your own enum when a failure needs more explanation. See
-[the module reference](../../design/stdlib/error.md) for nesting contexts and
-the rules standard modules follow.
-
-For a human-readable cause, give its type the public `std.report` formatting
-method. Contexts then format their operation labels and delegate to that cause:
+To customize how a cause formats in reports, implement `std.report`'s public
+`format` method on the error type; wrapping `Context` values then print their
+labels and delegate to it:
 
 ```plenty
 from std.error import Context, Subject
@@ -115,16 +107,11 @@ load settings: parse: invalid setting
 load settings: parse: invalid setting
 ```
 
-Formatting borrows both contexts and includes the cause once. Returning an
-`Err` with this context type from `main` selects the same wording automatically,
-with the entrypoint's prefix and newline. A context whose cause has no formatting
-method still uses structural entrypoint reporting. The existing `describe`,
-`describe_with`, `report` and `report_with` methods keep their behavior.
-
-Without a path, context formatting adds no allocation. A present path still
-uses fallible `Path.display`; failure leaves the typed cause intact and may
-leave part of the report already written. See
-[bounded reports](report-formatting.md) for limits and failure handling.
+Formatting borrows the context without consuming it; returning such an `Err`
+from `main` uses the same wording automatically (causes without `format` fall
+back to structural output). Contexts without a path format without allocating;
+a present path uses fallible `Path.display`. See
+[bounded reports](report-formatting.md).
 
 ## One error type with labels at every layer
 
@@ -236,23 +223,14 @@ load settings: parse limit: ParseError.Invalid
 using the default limit 10
 ```
 
-`Error` is `Base | Trace`, so plain `?` still forwards a `ParseError` or
-`IoError`, and `context` keeps the type at every layer. `context[T]` takes a
-type parameter so one helper serves every success type, `i64` here and `()`
-for a write; [generic functions](../09-generics/generic-functions.md) explains
-the syntax. In the helper,
-`case rest: Base:` binds whichever plain member remains, with the smaller type
-`Base`: see [recovering from one error](../03-absence/anonymous-sums.md#recover-from-one-error-and-forward-the-rest).
+`Error` (`Base | Trace`) stays the same across every layer, so `?` forwards
+plain errors and `context[T]` wraps or appends labels uniformly (see
+[generic functions](../09-generics/generic-functions.md) and
+[recovering from one error](../03-absence/anonymous-sums.md#recover-from-one-error-and-forward-the-rest)).
 
-The cause keeps its type: `main` matches `ParseError.Invalid` to recover and
-forwards anything else unchanged. Do not turn the cause into a message string
-to fit one error type; that loses what the caller could match, as `Failure`
-does.
-
-Wrapping a cause allocates nothing. Storing a later label may allocate; if it
-cannot, or `FRAMES` labels are already kept, the label is counted in `omitted`
-and the cause stays. `FRAMES` caps the number of labels, so a retry loop cannot
-grow the error; it does not cap a label's length, which is why labels are
-usually string literals. The
-[module reference](../../design/stdlib/error.md#one-application-error-with-context)
-shows the same pattern keeping the progress of a partial write.
+Keep the typed `cause` instead of turning it into a string so callers can still
+match specific errors (`ParseError.Invalid` above). Wrapping a cause allocates
+nothing; later labels allocate lazily up to `FRAMES` and count overflow or
+out-of-memory drops in `omitted`. See
+[one application error with context](../../design/stdlib/error.md#one-application-error-with-context)
+for keeping partial-write progress too.

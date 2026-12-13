@@ -17,8 +17,7 @@ def main() -> Result[(), IoError]:
 60
 ```
 
-Bindings are immutable by default. In the example below we assign a value to
-`score`, but then if we try to assign a new value it complains:
+Bindings are immutable by default; reassigning one is a compile error:
 
 ```plenty-error
 def main() -> ():
@@ -44,14 +43,12 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 15
 ```
 
-A mutable binding keeps its original type. `score: i64` states the type
-explicitly; without the annotation, this integer literal also infers `i64`.
-`score += 5` adds to the current score.
+A mutable binding keeps its original type (the `: i64` annotation is optional
+here because unsuffixed integer literals default to `i64`).
 
-`score += 5` can overflow if the result is too large to fit in an `i64`.
-Because `score` is mutable, the compiler treats the addition as potentially
-fallible even here. `main` declares `OverflowError[i64]` so it can return that
-error. If you leave it out, the compiler points to the addition.
+Because `score` is mutable, the compiler treats `score += 5` as potentially
+overflowing, so `main` must declare `OverflowError[i64]`. Leaving it out is a
+compile error:
 
 ```plenty-error
 def main() -> Result[(), IoError]:

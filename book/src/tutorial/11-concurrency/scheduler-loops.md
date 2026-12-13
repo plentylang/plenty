@@ -1,13 +1,10 @@
 # Submit and receive in a helper loop
 
-A scheduler may need its completion receiver throughout a pool's lifetime.
-Start with ordinary helpers: neither submission nor the scheduling loop must
-always be inline. This finite example keeps **one accepted job outstanding**,
-receives its result, then prepares another. That deliberately simple protocol
-avoids a scheduler filling the work queue while workers fill the completion
-queue. To keep several jobs in flight, collect their results with
-`std.sync.Completions`, as in [keeping several jobs in flight](scheduler-window.md);
-a channel capacity equal to the worker count is not enough.
+A scheduler can submit work and receive completions in ordinary helper
+functions while the owning pool stays open. This example keeps **one accepted
+job outstanding** at a time, avoiding deadlock between the work queue and
+completion channel. To keep several jobs in flight, use `std.sync.Completions`
+as in [keeping several jobs in flight](scheduler-window.md).
 
 ```plenty
 @copy
@@ -81,80 +78,50 @@ worker error preserved
 cancelled
 ```
 
-The completion carries the worker's typed error. `recv()??` first checks
-reception, then the computation. Setup and allocation failures propagate too;
-printing an error and returning success would not preserve that contract.
-The handled failures in `main` intentionally exercise setup, worker overflow
-and cancellation.
-
-`submit_run` drops only the **future handle** on success: that neither joins nor
-cancels the accepted job. On failure, `.drop_job()` releases the **unstarted
-job's captures** and keeps the original `SubmitError[()]` variant. Use the
-[owned-job form](owned-worker-jobs.md) instead if rejected work needs retry or
-resource-specific recovery. Never silently treat a rejected submission as a
-job from which a completion will arrive.
+`inbox.recv()??` propagates a channel error first and the worker's `WorkError`
+second. `submit_run` drops the future handle on success (which neither joins
+nor cancels the accepted job) and uses `.drop_job()?` to discard an unstarted
+job's captures on failure. If rejected work needs retry or resource cleanup,
+use the [owned-job form](owned-worker-jobs.md) instead of `.drop_job()`.
 
 ## Cleanup at exit is not cleanup during a call
 
-The receiver is the last manager. On normal return or any propagated error,
-it drops first, the cancellation guard requests stop, then the pool drains
-accepted jobs and joins workers. The outer cancellation guard also covers
-channel/pool construction failure; cancelling twice is harmless. There are no
-other receiver aliases here;
-with aliases, dropping one endpoint need not disconnect the queue. The worker
-explicitly tolerates send disconnection because the scheduler is abandoning
-reception. A successful run receives every computation result.
+`receiver` is the last `with` manager so it drops first on any exit,
+disconnecting blocked senders before `stop` cancels and `pool` joins accepted
+jobs. The outer `stop.cancel_on_exit()` also covers channel or pool setup
+failure. Keep in mind:
 
-Cancellation is cooperative. Checking a token before computing does not
-interrupt an ordinary blocking `send`, a child wait, or a foreign call.
-This example releases a blocked send by dropping the last receiver. For waits
-that must observe cancellation while the receiver remains alive, use an
-appropriate [cancellable deadline operation](deadlines.md), such as
-`std.sync.send_before`, and handle its unsent message and error. Release held
-locks before joining too.
-
-A receiver guard remains **live during `dispatch`**. If that helper actually
-shuts down a pool while a producer is blocked sending, neither a later drain
-nor the eventual guard exit can unblock that mid-call shutdown. Similarly,
-end the receiver guard before [waiting on a future](future-cancellation-and-waits.md#jobs-that-send).
+- **No extra receiver aliases:** dropping `receiver` disconnects the channel
+  only when no other receiver handle exists.
+- **Cooperative cancellation:** checking `stop` does not interrupt a blocking
+  `send`, child wait, or foreign call. Use a
+  [cancellable deadline operation](deadlines.md) such as `std.sync.send_before`
+  when a wait must observe cancellation while the receiver stays alive, and
+  release held locks before joining.
+- **Live during helpers:** `receiver` stays open throughout `dispatch`, so a
+  helper must not shut down the pool mid-call while a producer may be blocked
+  sending. Likewise, drop `receiver` before
+  [waiting on a future](future-cancellation-and-waits.md#jobs-that-send).
 
 ## When the current checker rejects a larger helper
 
-The example's helper loop is accepted. Capture-free `Callable` calls with
-recognized data-only input and result types also do not imply shutdown.
-Other unknown effects, including capability-bearing or erased calls and missing
-bodies, and unrelated owned pools can still combine with transitive submissions
-to reject a larger helper. This remaining limitation does not require all
-scheduler loops to be inline. The checker matches endpoint types rather than
-queue/pool identities; it does not prove capacity bounds or that a drained
-running set means jobs have finished. See [helper-call limitations](../../design/facilities/03-concurrency/executors.md#helper-based-schedulers).
+The deadlock checker accepts ordinary helpers like `dispatch` above, but may
+conservatively reject a helper that calls erased/capability-bearing callbacks
+or owns another pool while submitting transitively. Read the diagnostic's call
+chain first; see
+[helper-based schedulers](../../design/facilities/03-concurrency/executors.md#helper-based-schedulers)
+for the exact static rules (`discovered` versus `assumed` shutdowns and
+`Submitter` limits).
 
-Before changing the loop, read the diagnostic notes. A **discovered** shutdown
-comes from an explicit operation or owned-pool cleanup; an **assumed** shutdown
-comes from an unresolved call, not proof that it shuts down. Follow the bounded
-call chain and available source positions. Even a discovered shutdown may involve
-an unrelated pool: the explanation does not prove pool identity or call order.
+When a rejected call graph requires restructuring:
 
-A narrow fallback is to keep `submit_run`, move the dispatch loop into the
-pool-owning block, and separate preparation and completion bookkeeping from
-the pool-handed helper. The loop body can still call `prepare`, `submit_run`,
-`hand_off`, and `await_one`; only the small submission helper needs the pool.
-Do this only where a rejected call graph requires it, not as a universal
-architecture. The data-only `Callable` case is also accepted for a `Submitter`
-helper. `Submitter` is still not a universal workaround for other unknown
-effects or unrelated owned-pool cleanup.
-
-When preparation creates resources for several runs, a later error must not
-lose earlier cleanup obligations. Return or accumulate already-prepared runs
-in caller-owned state even on failure; hand them off or explicitly clean them
-up before propagating the original error. This example prepares one value at
-a time and receives its completion before parsing another, so the failing
-second parse leaves no earlier run outstanding. For batching, see
-[partial preparation](scheduler-preparation.md).
-
-Do not wrap the pool in a class to evade the check. Do not replace blocking
-submission or completion delivery with ignored `Full` errors or endless
-`nowait` retries: these lose work or can still hang, and change backpressure
-semantics. Retrying a `Full` job after receiving a completion is different: it
-waits on progress, as in [keeping several jobs in flight](scheduler-window.md).
-See [recovering rejected submissions](submission-backpressure.md).
+- Move only the dispatch loop into the pool-owning `with` block, keeping
+  `prepare`, `submit_run`, and completion bookkeeping in small helpers so only
+  `submit_run` receives the pool.
+- When batching preparation, keep already-prepared resources in caller-owned
+  state so a later error cleans them up cleanly (see
+  [partial preparation](scheduler-preparation.md)).
+- Never wrap the pool in a class to evade the check, and never ignore
+  `SubmitError.Full` or spin on `submit_nowait` without receiving progress (see
+  [keeping several jobs in flight](scheduler-window.md) and
+  [recovering rejected submissions](submission-backpressure.md)).

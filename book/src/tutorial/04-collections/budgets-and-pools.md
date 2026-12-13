@@ -1,6 +1,6 @@
 # Cap memory with a budget or a pool
 
-A [custom provider](allocation.md#register-a-custom-provider) decides where
+A [custom provider](../../design/stdlib/alloc.md#custom-providers) decides where
 storage comes from. `std.alloc` supplies two providers written in Plenty:
 
 - `alloc.budget(parent, max_bytes)` caps the bytes a task holds at once.
