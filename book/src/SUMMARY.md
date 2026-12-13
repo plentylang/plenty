@@ -13,6 +13,8 @@
         - [Name values](tutorial/02-values/name-values.md)
         - [Choose the width of an integer](tutorial/02-values/numeric-types.md)
         - [Calculate with numbers](tutorial/02-values/numeric-operations.md)
+        - [Recover from arithmetic errors](tutorial/02-values/arithmetic-errors.md)
+        - [Proved ranges and nonzero divisors](tutorial/02-values/infallible-arithmetic.md)
         - [Work with floating-point numbers](tutorial/02-values/floating-point.md)
         - [Write text](tutorial/02-values/text.md)
         - [Build text with f-strings](tutorial/02-values/format-strings.md)

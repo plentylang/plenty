@@ -233,7 +233,7 @@ Non-affine elements are retained into an independent list. Affine elements
 require an owned temporary receiver: selected owners transfer, and the remainder
 drops in source order. Failure drops the whole temporary; observed sources remain
 unchanged. `copy(items)?.slice(start, stop)` explicitly preserves an affine source.
-The method uses system storage for its new list, even if the source is selected. To choose the outer storage without copying affine rows, [reserve a selected list and consume the input](../../../tutorial/04-collections/allocation.md#move-rows-into-selected-storage). This is a transfer, unlike the borrowing `out.slice(&items, …)`.
+The method uses system storage for its new list, even if the source is selected. To choose the outer storage without copying affine rows, reserve a list with [`out.list_with_capacity`](../../stdlib/alloc.md#allocator-handles-and-lists) and move elements in a `for` loop. This is a transfer, unlike the borrowing `out.slice(&items, …)`.
 All output storage is reserved before transfer: two allocations for a nonempty
 slice, one for an empty owner.
 

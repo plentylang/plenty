@@ -36,7 +36,7 @@ def main() -> Result[(), IoError]:
 division by zero
 ```
 
-The [local `checked:` block](../02-values/numeric-operations.md#recover-from-overflow)
+The [local `checked:` block](../02-values/arithmetic-errors.md#local-recovery-with-checked)
 collects division failures. Matching the error distinguishes division by zero
 from signed overflow (`i64.MIN // -1`), then gives each a message. This small
 example deliberately uses strings as its error API; applications can preserve

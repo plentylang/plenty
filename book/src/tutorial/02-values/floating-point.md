@@ -86,7 +86,7 @@ True
 When a zero divisor is an error rather than a source of infinity,
 `x.div_checked(y)` returns an `Err` holding a `ZeroDivisionError` for a zero `y` and
 `Ok(x / y)` otherwise; see
-[recover from overflow](numeric-operations.md#recover-from-overflow).
+[Recover from arithmetic errors](arithmetic-errors.md).
 
 Floats support `+`, `-`, `*`, `/`, unary signs, and comparisons.
 

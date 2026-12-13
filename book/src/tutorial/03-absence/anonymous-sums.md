@@ -51,7 +51,7 @@ wrap a lower-level error in its own enum; that does not require adding the
 lower-level type separately. A new wrapper enum is useful when an API wants
 to hide or reorganize its causes, but naming a group needs only an alias.
 
-A [`checked:` block](../02-values/numeric-operations.md#recover-from-overflow)
+A [`checked:` block](../02-values/arithmetic-errors.md#local-recovery-with-checked)
 returns one of these sums. Its errors are classes, values with named fields,
 and a class pattern matches one and binds its fields in order:
 
@@ -168,13 +168,11 @@ invalid setting: RangeError.OutOfRange
 ```
 
 A missing setting becomes the default `8`; parse and range errors keep their
-original values. `show` prints a forwarded error and continues only so the
-demonstration can try all three inputs; an application would usually
-propagate it with `?` or return a failure status. `rest` has type `ParseError | RangeError`, so `Err(rest)`
-matches the smaller declared error. The compiler checks the written members
-against what the earlier cases leave and names the correct set when they
-differ. A member counts as handled only when every one of its variants is, so
-after `case ParseError.Invalid:` alone the residual still includes
-`ParseError`. When one member remains, write the ordinary `case rest: RangeError:`.
-The [anonymous-sum reference](../../design/language/03-types/anonymous-sums.md#residual-members)
-gives the full rules, including why a borrowed match cannot narrow its sum.
+original values. (`show` prints the error only so the example can run all three
+inputs; an application would normally propagate it with `?`.)
+
+`rest` has type `ParseError | RangeError`, so `Err(rest)` matches the smaller
+declared error. The compiler checks the written members against what earlier
+cases leave (a member counts as handled only when all its variants are handled;
+when one member remains, write `case rest: RangeError:`). See
+[residual members](../../design/language/03-types/anonymous-sums.md#residual-members).

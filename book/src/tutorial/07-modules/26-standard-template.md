@@ -1,8 +1,11 @@
 # Rendering text templates
 
-Use `std.template` when the layout of a page or message is clearer as text than
-as a sequence of string concatenations. Register a layout once and pass values
-for each render. Templates cannot call your program's functions or read files.
+Use `std.template` when a page or message layout is clearer as a template than
+as string concatenation. Register templates once in an engine and render them
+repeatedly with [JSON values](10-standard-json.md). Templates cannot call your
+functions or read files.
+
+For HTML layouts, prefer `render_html`:
 
 ```plenty
 import std.template
@@ -25,29 +28,17 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <h1>Team &amp; friends</h1><ul><li>Ada</li><li>Grace</li></ul>
 ```
 
-The context uses the [JSON value model](10-standard-json.md) explicitly; no
-class-to-template conversion happens automatically. Fields such as
-`{{ person.name }}` look up object members. A missing field returns an error
-rather than silently producing an empty string. An empty array takes the loop's
-`else` branch, which is useful for empty reports.
+`{{ person.name }}` looks up an object member and fails on a missing field
+rather than producing an empty string. An empty array runs the loop's `else`
+branch. Adjust `bounds` (such as `max_output`) before creating the engine.
 
-`render_html` checks a bounded HTML structure before looking up values. It
-chooses escaping from text or the surrounding ordinary attribute quotes, checks
-both control-flow branches and requires includes/blocks/loops to preserve their
-element stack. Keep URLs literal in the trusted template. Dynamic URLs,
-scripts/styles, HTML comments and `safe` are rejected; see
-[checked HTML templates](../../design/stdlib/template-html.md) for the supported
-names and composition limits. The existing `render` API accepts more trusted
-source without that structural check.
+## Checked HTML versus `render`
 
-Interpolated text is HTML-escaped by default. Keep user text in HTML text or
-quoted ordinary attributes. HTML escaping does not validate links or JavaScript;
-do not place user values in scripts, styles or tag names. For a plain-text
-message, call `pages.render("report", &values, html=False)` with a plain-text
-template. With the existing `render` API, `safe` deliberately disables escaping
-for trusted markup; checked rendering rejects it.
-
-For checked rendering, no context filter is needed:
+`render_html` validates HTML structure before looking up values: it infers text
+versus quoted-attribute escaping from the surrounding markup, checks both
+branches of `if`, and requires includes, blocks, and loops to keep elements
+balanced. Call `validate_html` at startup to check templates without sample
+values (`render_html` repeats this preflight within the render budget):
 
 ```plenty
 import std.template
@@ -67,13 +58,14 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <button title="Say &quot;hello&quot; &amp; smile">Say "hello" &amp; smile</button>
 ```
 
-`validate_html` is useful at setup time without any JSON values. `render_html`
-always repeats that preflight, then shares its spent work with the render budget.
+Keep URLs literal in templates: `render_html` rejects dynamic URLs, scripts,
+styles, HTML comments, and `safe` (see
+[checked HTML templates](../../design/stdlib/template-html.md)).
 
-When using the existing `render` API, choose `escape_text` on that
-placeholder. For an ordinary attribute, use the filter matching its quote
-delimiter. Keep the original value in `Json.Text`; these selections escape once
-at final output and need no `safe` assertion:
+Use `render` instead for plain text (`html=False`) or trusted HTML outside the
+checked subset (such as branching inside a tag or using `safe` for trusted
+markup). With `render`, select exact escaping per placeholder using
+`escape_text`, `escape_double_quoted`, or `escape_single_quoted`:
 
 ```plenty
 import std.template
@@ -92,34 +84,24 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <button title="Say &quot;hello&quot; &amp; smile">Say "hello" &amp; smile</button>
 ```
 
-Use `escape_single_quoted` for an attribute surrounded by single quotes. Put
-the selected context after `upper` or `lower`, which reset escaping to the
-render's default; `trim` preserves it. Multiple context filters select the last
-one over the raw value. A context filter requests escaping even with
-`html=False`. These filters cannot validate URLs or protect script/style content.
-
-Set limits for your application before constructing the engine: for example,
-lower `max_output` for a short notification. Registration and rendering are
-fallible, and the example propagates those failures to the caller. Keep the
-engine and render it again with different values to reuse its parsed templates.
+Keep raw unescaped strings in `Json.Text` so values are escaped once on output.
+Put context filters after `upper`/`lower` (which reset escaping to the render
+default; `trim` preserves it). Escaping never validates URLs or protects
+scripts, styles, or tag names — do not interpolate untrusted values there.
 
 ## Checking a declared context
 
 For reusable layouts, declare a `Shape` and call `validate` after registration
-to catch misspelled fields in every reachable branch and loop body, even with
-no sample values. Use `render_checked` to verify each dynamic JSON request too.
-Required nullable fields can render null as empty text; optional absent fields
-cannot be read safely by a template. The [declared-shape example](../../design/stdlib/template-schema.md)
-shows the fallible list/box construction, exact guarantees and limits. This is
-runtime preflight for declared data, not compile-time checking of template strings.
+to catch misspelled fields across every branch and loop without sample data, or
+`render_checked` to verify dynamic JSON as well. Required nullable fields
+render `null` as empty text; optional absent fields cannot be read safely. See
+[declared context shapes](../../design/stdlib/template-schema.md).
 
 ## Comparing raw values
 
-Keep IDs and labels in the context and compare them in the template. There is
-no need to build a separate active flag for every navigation item or selected
-option. These trusted templates branch inside tag/attribute syntax, so they use
-the existing `render` API. Checked rendering instead requires each branch to
-contain balanced elements at ordinary-text boundaries:
+Keep raw IDs and labels in the context and compare them in the template instead
+of precomputing active flags. Because these templates branch inside opening
+tags, they use `render`:
 
 ```plenty
 import std.template
@@ -149,19 +131,16 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <option>Home &amp; news</option><option selected>Profile</option>
 ```
 
-Equality is strict: text IDs compare with text IDs, and `1 == 1.0` is false.
-Only scalars can be compared. `not`, `and` and `or` use truthiness and produce
-booleans; `and` and `or` skip an unnecessary right operand. For example,
-`false and absent` does not look up `absent`. Missing fields still fail when
-evaluated. Use parentheses to clarify combined conditions. Filters bind before
-comparisons, followed by `not`, `and` and `or`; `not name | trim == 'Ada'`
-negates the comparison. See [expressions and branches](../../design/stdlib/template.md#expressions-and-conditional-branches)
-for precedence, strict scalar kinds and bounded expression trees.
+Scalar equality is strict (`1 == 1.0` is false). `and` and `or` short-circuit
+(so `false and absent` skips looking up `absent`). Precedence from tightest to
+loosest is filters, `==`/`!=`, `not`, `and`, `or`; see
+[expressions and branches](../../design/stdlib/template.md#expressions-and-conditional-branches).
 
 ## Controlling literal spacing
 
-For adjacent inline navigation links, trim the source indentation around the
-loop while keeping its layout readable:
+Add `-` inside tag, expression, or comment delimiters (`{%-`, `-%}`, `{{-`,
+`-#}`) to trim adjacent literal ASCII whitespace without disturbing Unicode
+whitespace or rendered values:
 
 ```plenty
 import std.template
@@ -186,22 +165,14 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <nav><a>Ada</a><a>Grace</a></nav>
 ```
 
-The hyphen after `{%` removes the preceding literal whitespace; the one before
-`%}` removes the following literal whitespace. Expressions and comments support
-the same markers (`{{- value -}}` and `{#- comment -#}`). They trim ASCII
-space, tab and line/control whitespace only, leaving Unicode whitespace and
-rendered values unchanged. Use ordinary delimiters to preserve spacing, such
-as the newlines inside a `pre` element. A marker in an overriding block cannot
-trim the surrounding base layout. See [whitespace control](../../design/stdlib/template.md#whitespace-control)
-for exact boundaries, negative-literal spelling and resource limits.
+Omit `-` to preserve literal spacing (such as inside `<pre>`). A marker in an
+overriding block cannot trim its base layout; see
+[whitespace control](../../design/stdlib/template.md#whitespace-control).
 
 ## Escaping individual fragments
 
-For a small fragment assembled in your program, use `std.template.escape`
-rather than a chain of string replacements. Choose `HtmlContext.Text` for text
-children or the quote-specific attribute mode for each attribute value. For
-example, quotes should stay literal in text but must be escaped inside a
-double-quoted attribute:
+When assembling a small HTML fragment directly in Plenty, use
+`std.template.escape` with an explicit `HtmlContext` and output byte cap:
 
 ```plenty
 from std.template import escape, HtmlContext, TemplateError
@@ -217,17 +188,13 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <button title="Say &quot;hello&quot; &amp; smile">Say "hello" &amp; smile</button>
 ```
 
-`max_bytes` includes the expanded entities. The helper returns ordinary text:
-passing its output into a template would escape it again. Keep raw values in
-`Json.Text` when using `Engine.render` or `render_html`, and use these helpers
-once per original value when assembling HTML directly. The helper context is
-your choice; these functions do not detect HTML positions or validate URLs,
-scripts, styles or names.
+`escape` returns ordinary `str` (escape each original value once, and do not
+pass escaped text back into `render` or `render_html`).
 
 ## Reusable fragments
 
-Use registered fragments for repeated markup. An include with an explicit object
-context works inside a loop without rendering strings in your application:
+Register repeated markup as its own template and include it with an explicit
+object context:
 
 ```plenty
 import std.template
@@ -252,10 +219,7 @@ def main() -> Result[(), TemplateError | AllocError | IoError]:
 <table><tr><td><form><button>Save &amp; continue</button></form></td></tr><tr><td><form><button>Cancel</button></form></td></tr></table>
 ```
 
-The fragment receives raw values and escapes them normally. It has its own loop
-scope; `loop` metadata belongs to its own loops. Omit `with action` when a fragment
-should receive the current root object instead. Includes share the caller's
-render limits and cannot load files or call your program's functions.
-
-See the [`std.template` reference](../../design/stdlib/template.md) for the
-supported syntax, filters, inheritance rules and precise limits.
+Each include has its own `loop` scope and shares the caller's render limits.
+Omit `with action` to pass the current root object. See the
+[`std.template` reference](../../design/stdlib/template.md) for all syntax,
+filters, inheritance rules, and limits.

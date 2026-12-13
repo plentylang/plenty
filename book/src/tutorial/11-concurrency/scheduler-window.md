@@ -1,10 +1,9 @@
 # Keep several jobs in flight
 
 The [helper-loop scheduler](scheduler-loops.md) keeps one job outstanding.
-To keep several running, collect their results with
-[`std.sync.Completions`](../../design/stdlib/sync.md#completionst). It holds up
-to a fixed number of accepted jobs and hands back their results in completion
-order:
+To keep several running at once, collect their results with
+[`std.sync.Completions`](../../design/stdlib/sync.md#completionst), which holds
+a bounded number of accepted jobs and returns outcomes in completion order:
 
 ```plenty
 from std.sync import Completions
@@ -57,26 +56,21 @@ def main() -> Result[(), AllocError | IoError | PoolError | ScheduleError]:
 worker error preserved
 ```
 
-Each job returns its result instead of sending it. `submit` accepts the job
-while `done` has a free slot and returns `Nothing`. When every slot is occupied
-it first waits for a finished job, submits the new one, and returns the
-finished result as `Some(outcome)`. `next` has the same result type: a finished
-job's result, or `Nothing` when no job is outstanding. So `add` handles both,
-and the loop after the inputs drains the rest. Typed failures stay typed:
-`outcome??` propagates first a `FutureError`, then the job's own
-`OverflowError`.
+Each job returns its result directly instead of sending on a channel. `submit`
+returns `Nothing` while a slot is free; when `done` is full, it waits for one
+finished job, submits the new job, and returns `Some(outcome)`. `next` returns
+the same `Option` while draining, and `outcome??` propagates `FutureError` and
+then the job's `OverflowError`.
 
-`.drop_job()?` handles the other submission results. If the pool rejects the
-job, with `Shutdown`, `OutOfMemory` or `CapacityOverflow`, the error holds the
-job you passed, and no finished result is consumed; it stays in `done` for
-`next`. To recover the job, match the variants as in
-[recovering rejected submissions](submission-backpressure.md).
+If the pool rejects a job (`Shutdown`, `OutOfMemory`, or `CapacityOverflow`),
+the error carries the unstarted job and leaves finished results untouched in
+`done`. Match the error instead of calling `.drop_job()?` when you need to
+recover the job (see [recovering rejected submissions](submission-backpressure.md)).
 
 ## Make room before preparing
 
-`submit` waits for a slot after the job is built. When building it is
-expensive, or obtains something that must be released, such as a file lock,
-make room first:
+When building a job is expensive or acquires a resource, free a slot before
+preparing it:
 
 ```plenty fragment
 if done.is_full():
@@ -85,56 +79,39 @@ job = prepare(text)?   # may fail; nothing was reserved
 add(&mut total, done.submit(pool, job).drop_job()?)?
 ```
 
-With a slot free, `submit` returns `Nothing` without waiting for a result. Only
-the scheduler that owns `done` submits through it, so the slot stays free while
-the job is prepared, and a failed preparation leaves nothing to release. The
-pool queue may still be full; `submit` then waits for a worker to take a job,
-which every running job eventually does.
-
-`done` does not own locks, partial state, or cleanup obligations. Keep those in
-your own values, as in [partial preparation](scheduler-preparation.md): an
-external lock is acquired and released by the application.
+Because only this scheduler submits through `done`, the freed slot stays open
+during `prepare`, and a failed preparation leaves nothing to release. Keep
+locks and partial state in your own variables (see
+[partial preparation](scheduler-preparation.md)).
 
 ## Wait with a deadline or a stop request
 
-`next` waits without limit. To stop on a deadline or a token, use
-`done.next_before(&deadline, &cancel)`, which wraps the result of `next` in
-`Result[_, WaitError]`. To wait for a result or a message on another channel,
-such as a stop request, use
-`done.next_or_recv_before(&receiver, &deadline, &cancel)`; it returns
-`Selected.First(result)` or `Selected.Second(message)`, like
-[deadline-aware selection](channel-selection.md#wait-until-a-deadline-or-a-stop-request).
-A waiting message wins over finished jobs, so a stop is not delayed while
-results keep arriving.
-Waits poll in slices of at most 10 ms, so a result can be handed back up to
-10 ms after it finished.
+- `done.next_before(&deadline, &cancel)` bounds a wait with `Result[_, WaitError]`.
+- `done.next_or_recv_before(&receiver, &deadline, &cancel)` waits for a
+  finished job or a channel message, returning `Selected.First(result)` or
+  `Selected.Second(message)` (waiting messages win over finished jobs so stop
+  requests are not starved).
+- `done.cancel_queued()` cancels unstarted jobs, which report
+  `Some(Err(FutureError.Cancelled))`.
 
-`done.cancel_queued()` cancels jobs that have not started; `next` then returns
-`Some(Err(FutureError.Cancelled))` for each. On an early return, as with the
-overflowing input above, the remaining results are dropped with `done`, and the
-pool still finishes and joins every accepted job.
+Waits poll in slices of at most 10 ms. On an early return, dropping `done`
+discards unread results while the pool finishes and joins accepted jobs.
 
 ## Why it cannot hang
 
-Several blocking submissions to a pool whose jobs **send** results to a
-bounded channel can hang. With one worker, a queue of one and a completion
-channel of one, the first result fills the channel, the second job blocks
-sending, the third fills the queue, and a fourth `submit` waits for queue space
-while the only receiver is the scheduler itself.
-
-`Completions` breaks that cycle: a job stores its result in its own future and
-never waits for the scheduler. Each blocking submission waits only for a worker
-to take a queued job, so the capacities can be chosen independently. Memory is
-bounded by the slot count, fixed when `done` is created: `submit` does not
-accept another job until a result has been handed back.
+Blocking submissions to jobs that **send** to a bounded channel can deadlock
+when the channel, workers, and pool queue fill up simultaneously while only
+the scheduler receives. `Completions` avoids that cycle: each job writes its
+result into its own future and never waits on the scheduler, so blocking
+`submit` waits only for a worker to take a queued job. Memory stays bounded by
+the slot count fixed at construction.
 
 ## Without `Completions`: a completion channel
 
-Use a channel when jobs must send more than one message, or when results are
-received by a different thread. Then the scheduler must not wait in a blocking
-`submit` while it owes the channel a receive. Submit with `submit_nowait`; when
-the queue is full, receive one completion, which lets a blocked worker continue,
-and retry the **same** job:
+Use a channel when jobs send multiple messages or another thread receives them.
+Never block in `submit` while owing the channel a receive: call `submit_nowait`,
+and on `Full(job)`, receive one completion to unblock a worker and retry the
+**same** job:
 
 ```plenty
 type Completion = Result[i64, OverflowError[i64]]
@@ -205,41 +182,22 @@ def main() -> Result[(), AllocError | IoError | PoolError | ScheduleError]:
 worker error preserved
 ```
 
-Eight jobs complete on pools whose worker, queue and channel capacities add up
-to only three and five.
+`outstanding` tracks accepted jobs whose completion has not been received
+(bounded by `workers + queue + completions`). When `submit_nowait` returns
+`Full(job)` and `outstanding > 0`, `receive_one` blocks on real progress rather
+than busy-spinning, and `Full(job)` returns the unstarted job for retry without
+re-preparing it.
 
-`outstanding` counts jobs the pool **accepted** and whose completion has not
-been received; `Completions` keeps the same count as its occupied slots. Each
-one is queued, running, blocked sending, or waiting in the channel. When
-`submit_nowait` reports `Full` with `outstanding` above zero, one of those jobs
-will deliver a completion, so `receive_one` makes progress and frees space for
-a blocked worker. The scheduler waits on completions, not on the queue, so this
-is not a busy retry. Unreceived work never exceeds the worker count plus the
-queue capacity plus the channel capacity.
+This channel protocol requires:
 
-`Full(job)` returns the complete unstarted job, so `admit` retries it without
-preparing it again. A rejected job is never counted and no completion is
-awaited for it.
+- Each accepted job sends exactly one completion, received only by this
+  scheduler (subtract cancelled jobs yourself if you call `pool.cancel_pending()`).
+- Other submitters to the same pool do not wait on this scheduler.
+- Rejected jobs are retried, never run inline (running a sending job inline can
+  block the sole receiver).
 
-### Assumptions of the channel scheduler
-
-The argument holds when:
-
-- each accepted job sends exactly one completion on this channel, and the
-  scheduler alone receives it;
-- the scheduler is the pool's only submitter, or other submitters' jobs also
-  finish without waiting on this scheduler;
-- workers eventually reach their send, and nothing cancels queued jobs. A job
-  removed by `pool.cancel_pending()` sends nothing, so subtract it from
-  `outstanding` yourself.
-
-Running a rejected job inline is not a substitute here: a job that sends to the
-scheduler's own channel can block the only receiver.
-
-On an early error, such as the overflowing input above, `dispatch` returns
-with jobs still outstanding. The receiver guard is the last manager, so it
-drops first, the blocked senders see disconnection, and the pool drains and
-joins. A scheduler that also waits for wake-ups or shutdown should replace the
-unconditional `recv` with a [deadline-aware selection](channel-selection.md#wait-until-a-deadline-or-a-stop-request)
-and keep the retained job and its cleanup obligations owned on every path; see
+On early error, the last-entered `receiver` guard drops first, disconnecting
+blocked senders so the pool drains and joins. For stop signals or deadlines,
+use [deadline-aware selection](channel-selection.md#wait-until-a-deadline-or-a-stop-request)
+and preserve partially prepared state as in
 [partial preparation](scheduler-preparation.md).

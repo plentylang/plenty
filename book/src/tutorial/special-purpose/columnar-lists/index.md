@@ -1,18 +1,14 @@
 # Columnar lists
 
-`clist[T]` lets you declare ordinary classes while storing each field in its own
-contiguous column. This layout is called **structure of arrays (SoA)**, in
-contrast to **array of structures (AoS)**, which groups fields by record. See
-[Wikipedia's AoS and SoA explanation](https://en.wikipedia.org/wiki/AoS_and_SoA).
-The storage choice belongs to this collection; it does not change how `T` is
-stored everywhere else.
+`clist[T]` stores each field of an ordinary class in its own contiguous column
+(**structure of arrays / SoA**) instead of grouping fields by record (**array
+of structures / AoS**; see
+[Wikipedia's AoS and SoA explanation](https://en.wikipedia.org/wiki/AoS_and_SoA)).
+The layout belongs to the `clist`; `T` keeps its usual layout everywhere else.
 
-Choose it when most passes visit many records but use only a few fields.
-For example, a simulation updates positions from velocities without reading
-mass or temperature; a wide dataset can have dozens of fields while each
-calculation needs only one or two. Contiguous columns bring more useful values
-into the CPU cache with each memory access. Ordinary scalar scans benefit from
-this layout too; SIMD is an additional optimization for supported calculations.
+Use `clist[T]` when hot loops visit many wide records but touch only a few
+fields — contiguous columns pack more active fields into CPU cache lines for
+both scalar loops and SIMD-accelerated counts.
 
 ## Choose an idiom
 
@@ -22,15 +18,14 @@ this layout too; SIMD is an additional optimization for supported calculations.
 | [Filter and aggregate two fields](#filter-and-aggregate-two-fields) | Test and sum fields of borrowed rows | Zip the selected columns and scan their scalar values | 9 / 8 |
 | [Update positions](#update-positions-from-velocities) | Mutably borrow each row | Loop over indices and update selected fields | 15 / 14 |
 
-The counts summarize optimized standalone loops for the eight-field record
-below, on x86-64. They measure generated work, **not elapsed-time speedup** or
-cache misses. See [measurement conditions](#measurement-conditions).
+The counts compare x86-64 instructions per loop pass for the eight-field
+`Particle` below and measure generated work, **not elapsed-time speedup** or
+cache behavior; measure representative inputs before choosing a layout. See the
+archived [idiom measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/idiom-measurements.md)
+for the benchmark harness, 64-field schema, and C comparison.
 
-The examples share `particles.plenty`, shown below, and define one module per
-scenario. [Run them together](#run-the-examples) after saving the four files.
-The eight-field record deliberately contains fields that each pass leaves
-untouched. The two constructors supply identical small inputs for the examples; use
-[reserved construction](01-scanning.md) when preparing a larger collection.
+The examples below share `particles.plenty` and define one module per task (use
+[reserved construction](01-scanning.md) for large collections):
 
 ```plenty-file particles.plenty
 pub class Particle:
@@ -56,9 +51,8 @@ pub def example_clist() -> Result[clist[Particle], AppendError[Particle]]:
 
 ## Aggregate one field
 
-For a list, borrow each object and read its mass. For a clist, select the mass
-column and fold its scalar values. Neither version copies whole objects or
-allocates during the calculation. The clist scan reads no other field.
+Borrow each row of a `list`, or fold one column of a `clist` directly without
+reading other fields or allocating:
 
 ```plenty-file aggregate.plenty
 from particles import Particle
@@ -78,11 +72,8 @@ pub def clist_mass(particles: &clist[Particle]) -> f64:
 
 ## Filter and aggregate two fields
 
-To sum the mass of particles at or above a temperature threshold, the list
-version inspects both fields of each borrowed row. The clist version selects
-the temperature and mass columns, then zips their scalar values in row order.
-The compiler prepares both column addresses before the loop and scans them
-with one shared cursor.
+Select the needed columns and `zip` them in row order; the compiler scans both
+columns with one cursor:
 
 ```plenty-file conditional.plenty
 from particles import Particle
@@ -104,22 +95,15 @@ pub def clist_hot_mass(particles: &clist[Particle], threshold: f64) -> f64:
     total
 ```
 
-These floating-point calculations preserve row order and ordinary arithmetic.
-They use scalar execution, independently of the specialized
-[integer filter/count SIMD](02-counting.md). Finish a column pipeline before
-mutating its owner: it borrows the entire collection, even if it selects only
-one field. Columns from the same collection have equal lengths and matching
-row order, so `zip` pairs fields from the same record. Use this form for a
-read-only multi-field pass; use indexed field writes when updating records.
-A conditional `fold` over the same zipped columns is also supported; its
-callback takes the accumulator followed by the two scalar values.
+A column pipeline borrows the whole `clist`, so finish it before mutating the
+collection. These loops run scalar floating-point arithmetic in row order
+(separate from [SIMD integer filter/count](02-counting.md)). `zip` also
+supports `fold(init, fn)` where `fn` takes `(acc, a, b)`.
 
 ## Update positions from velocities
 
-Borrow list rows mutably to change their fields. For a clist, use an indexed
-loop: it reads and writes packed scalar fields directly. There is no need to
-copy a row, edit the copy, and write it back. In particular, `copy_row` produces
-an independent object whose changes do not update the collection.
+Update `clist` fields in place with an indexed loop rather than copying rows
+with `copy_row` (which returns an independent copy):
 
 ```plenty-file advance.plenty
 from particles import Particle
@@ -135,23 +119,15 @@ pub def clist_advance(particles: &mut clist[Particle], dt: f64) -> ():
         particles[i].y += dt * particles[i].vy
 ```
 
-The compiler caches the row count and accessed column addresses before this
-loop. Keeping structural changes outside the pass permits this optimization;
-loops that can resize or replace the owner use per-access metadata loads.
-Field writes themselves do not resize it. This pass touches four columns,
-regardless of how many other fields the class has.
-
-This is useful for a simulation with a fixed record schema, and can provide
-storage for an entity component system (ECS). A clist alone does not provide
-stable entity handles, queries over changing component sets, or a scheduler.
-[Ordered removal](03-removing.md) shifts later row indices; an index is not a
-persistent entity identity.
+Because the loop does not resize `particles`, the compiler hoists the length
+and accessed column pointers and touches only those four columns. Note that
+[ordered removal](03-removing.md) shifts later indices, so an index is not a
+stable entity ID.
 
 ## Run the examples
 
 Save this program beside `particles.plenty`, `aggregate.plenty`,
-`conditional.plenty`, and `advance.plenty`. Both collections start with the same
-two records; each pair of functions produces the same result.
+`conditional.plenty`, and `advance.plenty`:
 
 ```plenty
 from particles import Particle, example_list, example_clist
@@ -175,36 +151,12 @@ def main() -> Result[(), AllocError | AppendError[Particle] | IoError]:
 2.0 4.0 2.0 4.0
 ```
 
-## Measurement conditions
+## Limits and lessons
 
-The table counts instructions on one loop pass using Plenty 0.8.19, compiler
-source commit `c63d0884`, on x86-64. Conditional aggregation counts the path
-that includes the mass. None of the recommended clist loops reconstructs rows
-or calls a generic field-access helper; column scans and indexed update loops
-prepare their column addresses before scanning. The benchmark runner extracts the exact function
-bodies shown here and also checks a 64-field schema with 56 additional unused
-fields. Those fields are not read by these passes.
-
-Instruction counts cannot establish a runtime speedup: cache locality, row
-width, working-set size, setup costs and code placement also matter. No elapsed
-time comparison is claimed here because concurrent builds prevented an
-uncontended measurement window. In particular, these counts do not quantify
-the expected memory-traffic advantage on wide records. Measure representative
-inputs before choosing a layout for a performance-critical application.
-
-The [idiom measurements](https://github.com/plentylang/completed-proposals/blob/main/columnar-list/idiom-measurements.md) describe the
-scalar C comparison, independent checksum checks, the delivered shared-cursor
-and immutable-capture optimizations (issues #888 and #891), and commands for
-repeating timing runs on an idle machine.
-
-## Construction, counting, and removal
-
-The current implementation accepts only primitive numeric and boolean fields.
-Use an ordinary list for strings, nested objects, borrowed row references, or
-workloads better served by whole-object access. Column iteration yields scalar
-values; general row iteration and mutable column views are not supported.
-For analytical expression plans, grouping and Parquet datasets, consider
-[dataframes](../dataframes.md).
+`clist[T]` currently accepts only primitive numeric and boolean fields (no
+strings, nested objects, borrowed row references, or mutable column views). Use
+`list[T]` for general objects, or [dataframes](../dataframes.md) for analytical
+queries and Parquet I/O.
 
 - [Build and scan columnar records](01-scanning.md): reserve capacity, append
   records, scan a column, and update or copy a row.
