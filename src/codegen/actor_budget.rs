@@ -77,6 +77,8 @@ pub(super) fn instrument(
                             runtime.bytes_len,
                             runtime.bytes_item,
                             runtime.byte_view,
+                            // Only reads the loan and an immortal byte table.
+                            runtime.bytes_find_table,
                         ]
                         .contains(&id)
                         {

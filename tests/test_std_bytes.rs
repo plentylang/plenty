@@ -1389,3 +1389,59 @@ fn user_intrinsic_calls_do_not_take_buffers_for_storage() {
         );
     }
 }
+
+#[test]
+fn literal_predicates_cover_all_bytes_and_keep_dynamic_scans() {
+    let source = r#"
+def scan(data: &[u8], set: &[u8]) -> Result[(), IoError]:
+    print(__bytes_find_in(data, b"\xff\x00aba", 1u8), __bytes_find_in(data, b"\xff\x00aba", 0u8), __bytes_find_in(data, b"", 0u8))?
+    print(__bytes_find_in(data, set, 1u8), __bytes_find_in(data, b"ab", 1u8))?
+    Ok(())
+
+def main() -> Result[(), IoError]:
+    scan(b"\xffa\x00b\x80", b"\xff\x00aba")?
+    scan(b"\x80\xff", b"\xff\x00aba")?
+    scan(b"", b"\xff\x00aba")
+"#;
+    assert_eq!(output(source), "0 4 0\n0 1\n1 0 0\n1 -1\n-1 -1 -1\n-1 -1");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.plenty"), source).unwrap();
+    let dump = std::process::Command::new(env!("CARGO_BIN_EXE_plenty"))
+        .current_dir(dir.path())
+        .env("PLENTY_CACHE", "off")
+        .args([
+            "--dump",
+            "clif-opt",
+            "--dump-filter",
+            "scan",
+            "main.plenty",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(dump.status.success(), "{dump:?}");
+    let clif = String::from_utf8(dump.stdout).unwrap();
+    assert_eq!(clif.matches("plenty_bytes_find_table").count(), 3, "{clif}");
+    assert_eq!(clif.matches("plenty_op_231").count(), 2, "{clif}");
+}
+
+#[test]
+fn literal_predicates_respect_subview_bounds_for_every_byte() {
+    native(
+        r#"
+mut data = std.bytes.with_capacity(256)?
+for value in range(256):
+    data.push(u8(value))?
+for value in range(256):
+    span = &data[value:value + 1]
+    member = value == 0 or value == 127 or value == 128 or value == 255
+    if __bytes_find_in(span, b"\x00\x7f\x80\xff\x00", 1u8) != (0 if member else -1):
+        print("member", value)?
+    if __bytes_find_in(span, b"\x00\x7f\x80\xff\x00", 0u8) != (-1 if member else 0):
+        print("non-member", value)?
+print(__bytes_find_in(&data[250:256], b"\x00\x7f\x80\xff\x00", 1u8))?
+"#,
+        "5",
+    );
+}

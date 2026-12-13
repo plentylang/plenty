@@ -1,0 +1,10 @@
+# The set of bytes disallowed in a field value, excluding horizontal tab.
+def scan(data: &[u8]) -> i64:
+    __bytes_find_in(data, b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f", 1u8)
+
+def main() -> Result[(), IoError]:
+    mut sum = 0
+    unchecked:
+        for i in range(1000000):
+            sum += scan(b"Test/1.0 (Linux x86_64)\r")
+    print(sum)

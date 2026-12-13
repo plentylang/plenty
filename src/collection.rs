@@ -1443,6 +1443,7 @@ impl CollectionOp {
                     | BytesOp::Set
                     | BytesOp::Find
                     | BytesOp::FindIn
+                    | BytesOp::FindTable
                     | BytesOp::FindBytes
                     | BytesOp::RFindBytes
                     | BytesOp::Count

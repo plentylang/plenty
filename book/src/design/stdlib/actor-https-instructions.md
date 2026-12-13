@@ -1,5 +1,39 @@
 # Actor HTTPS instruction attribution
 
+## Six-header requests
+
+The six-field GET uses a lowercase host, user agent, accept, encoding,
+connection and request ID. With 64 warm connections on x86-64 GNU/Linux,
+the [burst procedure](#warm-connections-after-local-readiness-delivery)
+gave these Callgrind costs per GET. The baseline is `992922d67`. A repeat
+can vary with actor scheduling. Inclusive rows overlap.
+
+| Work | Baseline | Compiled byte tables and byte iteration |
+|---|---:|---:|
+| Server | 59,045 | 50,665 |
+| HTTP decoder, inclusive | 26,257 | 21,795 |
+| Six field parses, inclusive | 12,778 | 8,362 |
+| Thirteen validation runs, inclusive | 6,361 | 1,899 |
+| Connection token search, inclusive | 5,530 | 1,797 |
+| Checkpoint calls | 342 | 207 |
+
+Axum took 20,517 instructions. The single-field GET already recognized
+`Host:` directly and had little change (30,226 to 30,183). The compiler
+now builds [literal byte tables](bytes.md) once. All lengths use the same
+native validation loop. Connection matching reads borrowed UTF-8 bytes,
+folds only ASCII letters and rejects a non-ASCII element without losing a
+later match. A close token still takes precedence.
+
+The six fields still require 13 text conversions including the request
+target (4,145 inclusive instructions), six list appends (5,179) and two
+collection destructions (3,115 across the request). The decoder reuses
+its line buffer. A span into it would expire before the next field, and a
+streaming handler can keep its owned head. A scoped path would need to
+retain a bounded head buffer, store offsets, validate UTF-8 immediately
+and materialize an owned head when it escapes. That would change memory
+accounting and where allocation can fail. The measured implementation
+retains the existing ownership and error behavior.
+
 ## Warm connections after local readiness delivery
 
 A small GET took **29,689 user instructions in Plenty and 16,282 in Axum**
@@ -20,8 +54,8 @@ ran separately.
   as for a bare enum. Unsupported layouts and inner enums with more than
   eight inline payload variants keep the generic fallback when the
   existing fixed-width optimization cannot handle them.
-- HTTP used to build four byte membership tables per GET. Scans of up to
-  32 bytes now check the bytes directly. Exact common methods and header
+- HTTP used to build four byte membership tables per GET. At this revision, scans of up to
+  32 bytes checked the bytes directly. Exact common methods and header
   names reuse literal strings after checking the delimiter. Other names
   retain their spelling. Length checks eliminate impossible header matches
   before converting the operands to text views.

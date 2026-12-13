@@ -1,0 +1,45 @@
+function %dynamic(i128) -> i64 tail {
+    ss0 = explicit_slot 16, align = 16
+    ss1 = explicit_slot 96, align = 16
+    gv0 = symbol colocated u1:0 ; plenty_str_0 "\0\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{7f}"
+    gv1 = symbol colocated u1:1 ; .Ldata3 (metadata i64)
+    sig0 = (i64) -> i64, i64 system_v
+    sig1 = (i64, i64, i64) system_v
+    fn0 = colocated u0:35 sig0 ; plenty_byte_view
+    fn1 = colocated u2:1 sig1 ; plenty_op_231
+
+block0(v0: i128):
+    ; line 3
+    v7 = symbol_value.i64 gv0
+    v10 = uextend.i128 v7
+    v3 = stack_addr.i64 ss0
+    store notrap aligned v10, v3
+    v17 = load.i64 notrap aligned v3
+    v18, v19 = call fn0(v17)
+    v30 = stack_addr.i64 ss1
+    store notrap aligned v0, v30
+    v24 = iconcat v18, v19
+    store notrap aligned v24, v30+16
+    v34 = iconst.i64 1
+    v27 = uextend.i128 v34  ; v34 = 1
+    store notrap aligned v27, v30+32
+    v29 = symbol_value.i64 gv1
+    v1 = iconst.i64 0
+    call fn1(v30, v29, v1)  ; v1 = 0
+    v31 = load.i128 notrap aligned v30+48
+    v32 = ireduce.i64 v31
+    return v32
+}
+
+
+function %table(i128) -> i64 tail {
+    gv0 = symbol colocated u1:0
+    sig0 = (i64, i64, i64) -> i64 system_v
+    fn0 = colocated u0:1 sig0
+
+block0(v0: i128):
+    v1, v2 = isplit v0
+    v3 = symbol_value.i64 gv0
+    v4 = call fn0(v1, v2, v3)
+    return v4
+}

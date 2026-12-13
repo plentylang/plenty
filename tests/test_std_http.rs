@@ -1491,3 +1491,21 @@ def main() -> Result[(), AllocError | IoError | std.http.cookie.CookieError | st
         "0 True\nTrue True\nTrue\nTrue"
     );
 }
+
+#[test]
+fn connection_tokens_ignore_case_and_only_outer_whitespace() {
+    native(
+        r#"
+requests("GET / HTTP/1.1\r\nConnection: ,é,\tCloSE \t,\r\n\r\nGET / HTTP/1.1\r\nConnection: clo se, closeé, xclose, closed\r\n\r\n")?
+requests("GET / HTTP/1.0\r\nConnection: é, ,\tKeep-ALIVE\t\r\n\r\nGET / HTTP/1.0\r\nConnection: keep-alive\r\nconnection: CLOSE\r\n\r\n")?
+"#,
+        r#"
+req GET / 1 1 Empty False ""
+req GET / 1 1 Empty True ""
+eof
+req GET / 0 1 Empty True ""
+req GET / 0 2 Empty False ""
+eof
+"#,
+    );
+}

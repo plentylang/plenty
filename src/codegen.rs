@@ -1458,6 +1458,7 @@ struct Runtime {
     text_ascii_equal_folded: FuncId,
     text_find_in: FuncId,
     text_view_find_in: FuncId,
+    bytes_find_table: FuncId,
     /// Generated key-sort comparators, by adapter name.
     sort_adapters: HashMap<String, FuncId>,
     /// Formatting adapters, by type and whether they call `display` rather
@@ -1918,6 +1919,12 @@ fn declare_runtime(module: &mut ObjectModule, test_hooks: bool) -> Result<Runtim
             module,
             "plenty_text_find_in",
             &[PTR_TY, PTR_TY, types::I64, types::I64],
+            Some(types::I64),
+        )?,
+        bytes_find_table: helper(
+            module,
+            "plenty_bytes_find_table",
+            &[PTR_TY, types::I64, PTR_TY],
             Some(types::I64),
         )?,
         text_view_find_in: helper(

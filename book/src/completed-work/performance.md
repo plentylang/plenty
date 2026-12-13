@@ -2084,6 +2084,15 @@ the mean one-worker interval between small GETs fell from 2.80 to 2.51 µs.
 The larger batch may delay a newly ready socket. The throughput gap to
 Axum remains on all three routes.
 
+## HTTP field scans (issue #1096)
+
+Repeated ASCII validation and scalar iteration dominated
+[six-header requests](../design/stdlib/actor-https-instructions.md#six-header-requests).
+The compiler precomputes literal byte predicates and HTTP compares connection
+tokens over borrowed bytes. Warmed Callgrind instructions fell 14% on x86-64
+GNU/Linux. Tests cover binary sets, dynamic fallback, malformed fields,
+mixed case, whitespace and close precedence. Header storage remains owned.
+
 ## Actor HTTPS instructions (issue #1092)
 
 Moving optional enum values with different payload layouts repeatedly

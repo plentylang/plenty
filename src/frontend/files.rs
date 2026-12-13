@@ -138,6 +138,28 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        use crate::bytes::BytesOp;
+        // Only fold literal arguments. The source still takes its ordinary
+        // view loan and evaluates exactly once. Keep the word-at-a-time
+        // member scan for sets of at most four bytes.
+        if operation == BytesOp::FindIn
+            && let [source, set, mode] = args
+            && let Expression::Bytes(bytes) = &ungroup(set).kind
+            && let Expression::Number(mode) = &ungroup(mode).kind
+            && matches!(mode.as_str(), "0u8" | "1u8")
+            && (mode == "0u8" || bytes.len() > 4)
+        {
+            let member = mode == "1u8";
+            let mut table = Box::new([u8::from(!member); 256]);
+            for &byte in bytes {
+                table[byte as usize] = u8::from(member);
+            }
+            let reads = self.operand(source, crate::bytes::byte_view(), ops)?;
+            ops.push(Op::PushBytes(self.heap.add_bytes(table)));
+            ops.push(Op::Collection(CollectionOp::Bytes(BytesOp::FindTable)));
+            Self::end_reads(reads, ops);
+            return Ok(Some(Ty::I64));
+        }
         if !operation.mutable() {
             return self.exclusive_call(CollectionOp::Bytes(operation), &|_| false, args, at, ops);
         }
