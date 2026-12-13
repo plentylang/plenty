@@ -191,8 +191,16 @@ impl Lowerer<'_, '_> {
         let value = if ty.flat_field() {
             self.bcx.ins().uextend(types::I128, place)
         } else {
+            // On little-endian targets the scalar's native bits start at the
+            // slot address. Loading i128 before unpacking keeps both word
+            // loads on x86-64 even when the high word is unused.
+            let width = if ty.is_numeric() || *ty == Ty::Bool {
+                clif_type(ty.clone())
+            } else {
+                types::I128
+            };
             self.bcx.ins().load(
-                types::I128,
+                width,
                 cranelift_codegen::ir::MemFlagsData::trusted(),
                 place,
                 0,
