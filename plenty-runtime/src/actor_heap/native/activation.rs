@@ -55,7 +55,6 @@ struct Activation {
     wake_delivered: bool,
     wait: Option<super::socket_wait::SocketWait>,
     budget: i64,
-    remaining: i64,
     parked: bool,
     heap: i64,
     status: i64,
@@ -74,6 +73,9 @@ struct Dispatch {
 
 thread_local! {
     static LAST_FINISHED: Cell<i64> = const { Cell::new(-1) };
+    // A dispatch always starts with a fresh positive budget, even on resume.
+    // Zero disables charging on the scheduler and outside actor execution.
+    static REMAINING: Cell<i64> = const { Cell::new(0) };
     static ACTIVE: Cell<*mut Activation> = const { Cell::new(ptr::null_mut()) };
 }
 
@@ -398,10 +400,12 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
             }
             (*actor).state.assume_init_read().restore();
         }
-        (*actor).remaining = (*actor).budget;
+        REMAINING.set((*actor).budget);
         (*actor).scheduler = &raw mut scheduler;
         ACTIVE.with(|active| active.set(actor));
-        if !switch(actor, scheduler.context.as_mut_ptr()) {
+        let switched = switch(actor, scheduler.context.as_mut_ptr());
+        REMAINING.set(0);
+        if !switched {
             ACTIVE.with(|active| active.set(ptr::null_mut()));
             (*actor).scheduler = ptr::null_mut();
             LAST_TRAP.with(|trap| trap.set(TrapKind::Other as i64));
@@ -422,28 +426,26 @@ unsafe fn step(heap: i64, entry: Entry) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_checkpoint_slot() -> *mut i64 {
     plenty_actor_checkpoint();
-    let actor = ACTIVE.with(Cell::get);
-    if actor.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: the activation mapping stays pinned until its stack is retired.
-    // Only its running frame accesses the slot, including after a resume.
-    unsafe { &raw mut (*actor).remaining }
+    // A parked frame resumes on its home thread. Peers may use the same
+    // cell while it sleeps, but step refills it before the frame runs again.
+    REMAINING.with(|slot| {
+        if slot.get() == 0 {
+            ptr::null_mut()
+        } else {
+            slot.as_ptr()
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn plenty_actor_checkpoint() {
-    let actor = ACTIVE.with(Cell::get);
-    if actor.is_null() {
-        return;
-    }
-    // SAFETY: only the currently running stack charges its quantum.
-    unsafe {
-        if (*actor).remaining > 1 {
-            (*actor).remaining -= 1;
-            return;
-        }
-        yield_at_checkpoint(actor);
+    let remaining = REMAINING.get();
+    if remaining > 1 {
+        REMAINING.set(remaining - 1);
+    } else if remaining == 1 {
+        // Leave the charge pending if a native callback prevents parking.
+        // SAFETY: only a running activation has a positive budget.
+        unsafe { yield_at_checkpoint(ACTIVE.get()) };
     }
 }
 
@@ -528,6 +530,58 @@ mod tests {
             );
             libc::sigismember(old.as_ptr(), signal) == 1
         }
+    }
+
+    #[test]
+    fn loop_slot_follows_dispatch_across_nested_callbacks_and_peer_turns() {
+        if !in_probe_process() {
+            return;
+        }
+
+        unsafe extern "C" fn charge(frame: *mut u8) -> *mut u8 {
+            let slot = plenty_actor_checkpoint_slot();
+            assert_eq!(slot, REMAINING.with(Cell::as_ptr));
+            // SAFETY: this running frame owns the slot until it yields, and
+            // regains it on resume. Simulate an inlined loop header.
+            unsafe {
+                assert_eq!(slot.read(), 3);
+                slot.write(2);
+                plenty_actor_native_enter();
+                plenty_actor_native_enter();
+                plenty_actor_checkpoint();
+                assert_eq!(slot.read(), 1);
+                plenty_actor_native_leave();
+                plenty_actor_checkpoint();
+                assert_eq!(slot.read(), 1);
+                plenty_actor_native_leave();
+                plenty_actor_checkpoint();
+                assert_eq!(slot.read(), 4);
+            }
+            frame
+        }
+
+        unsafe extern "C" fn trap(_: *mut u8) -> *mut u8 {
+            let slot = plenty_actor_checkpoint_slot();
+            assert_eq!(slot, REMAINING.with(Cell::as_ptr));
+            assert_eq!(REMAINING.get(), 63);
+            plenty_actor_native_enter();
+            crate::fail("checkpoint cleanup probe");
+        }
+
+        let first = create(8192);
+        let peer = create(8192);
+        assert!(admit(first, 16, 4, -1, 0, 0));
+        assert!(admit(peer, 16, 64, -1, 0, 0));
+        assert!(plenty_actor_checkpoint_slot().is_null());
+        assert_eq!(unsafe { step(first, charge) }, YIELDED);
+        assert!(plenty_actor_checkpoint_slot().is_null());
+        assert_eq!(unsafe { step(peer, trap) }, TrapKind::Other as i64);
+        assert!(plenty_actor_checkpoint_slot().is_null());
+        assert_eq!(NATIVE_DEPTH.get(), 0);
+        assert_eq!(unsafe { step(first, charge) }, 0);
+        assert!(plenty_actor_checkpoint_slot().is_null());
+        assert_eq!(discard(first), 0);
+        assert_eq!(discard(peer), 0);
     }
 
     #[test]
