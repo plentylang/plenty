@@ -10,6 +10,48 @@ The [qualification record](../../development/http/actor-http-qualification.md) s
 behavior from outstanding production-readiness gates. Qualification currently
 targets x86-64 GNU/Linux. HTTP/2 and HTTP/3 are outside this implementation.
 
+## A simple server
+
+This server returns `home` for `GET /`. It only needs the path and method,
+so `serve_scoped` lends the handler a request for the duration of each call.
+The server calls `make_app` once per connection and reuses that `App` for
+every request on it.
+
+```plenty build
+import std.http
+import std.net
+from std.actor.http.server import Response, ScopedRequest, ServerError, config, serve_scoped
+from std.sync import CancellationToken
+
+type HandlerError = AllocError | std.http.HttpError | ServerError
+
+pub class App:
+    pub def handle(self: &mut App, request: &ScopedRequest, response: &mut Response) -> Result[(), HandlerError]:
+        if request.head.destination.path != "/":
+            response.send_text(404, "Not Found\n")?
+        elif request.head.method == "GET" or request.head.method == "HEAD":
+            response.send_text(200, "home\n")?
+        else:
+            mut head = std.http.response(405, "Method Not Allowed")?
+            head.add("Allow", "GET, HEAD")?
+            response.respond(head, b"")?
+        Ok(())
+
+def make_app() -> Result[App, ServerError]:
+    Ok(App())
+
+def main() -> Result[(), AllocError | std.net.NetError | ServerError]:
+    listener = std.net.listen(&std.net.loopback_v4(8787u16), 16)?
+    stop = CancellationToken()?
+    serve_scoped(listener, make_app, &config(), &stop)?
+    Ok(())
+```
+
+Run the program and try `curl http://127.0.0.1:8787/` in another terminal.
+Use `curl -i http://127.0.0.1:8787/missing` to see the 404 response.
+Press Ctrl+C to stop the server. The [actor HTTP lesson](../../tutorial/11-concurrency/actor-http-server.md)
+shows how to count requests per connection and shut down with the cancellation token.
+
 ## Choosing a server
 
 Both HTTP servers remain supported, with different execution contracts.
@@ -34,7 +76,6 @@ their dependencies.
 string handle in the response header. The body and `send_text` text remain
 borrowed views. A selected Content-Type range needs an explicit owned copy.
 
-Start with the runnable [actor HTTP lesson](../../tutorial/11-concurrency/actor-http-server.md).
 The simple entry points are:
 
 | Entry point | Contract |
