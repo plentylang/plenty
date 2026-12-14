@@ -313,7 +313,6 @@ impl Lower<'_> {
         let named = args
             .iter()
             .any(|arg| matches!(arg.kind, Expression::NamedArgument(..)));
-        let template = self.generics.templates.get(name).cloned();
         let defaults = self
             .generics
             .defaults
@@ -323,7 +322,8 @@ impl Lower<'_> {
         if !named && defaults.is_empty() {
             return Ok(None);
         }
-        let (inputs, output, type_params) = if let Some(template) = &template {
+        let template = self.generics.templates.get(name);
+        let (inputs, output, type_params) = if let Some(template) = template {
             (
                 template.inputs.clone(),
                 template.output.clone(),

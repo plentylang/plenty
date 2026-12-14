@@ -1661,7 +1661,7 @@ impl Lower<'_> {
             self.generics
                 .specialization_depths
                 .insert(symbol_id, new.depth);
-            let instance: Arc<str> = crate::record::method_display(&new.display).into();
+            let instance = Arc::clone(&new.display);
             let parameters = Arc::clone(&new.parameters);
             let required = Arc::new(match self.generics.required.get(&self.symbol) {
                 Some(outer) => Instantiation {
@@ -2690,6 +2690,18 @@ impl Engine {
             let item = types[0].resolve(aliases).ok()??;
             return pipelines::sum_output(&item, aliases, at).ok();
         }
+        // For a bare return parameter, a concrete argument already carries
+        // the substituted type. Keep resolve's dimension and layout checks.
+        let output = &template.output;
+        if output.concrete.is_none()
+            && output.args.is_empty()
+            && !output.projection()
+            && let Some(name) = &output.name
+            && let Some(index) = template.type_params.iter().rposition(|(n, _)| n == name)
+            && types[index].concrete.is_some()
+        {
+            return types[index].resolve(aliases).ok().flatten();
+        }
         let mut replacements = template
             .type_params
             .iter()
@@ -3019,14 +3031,14 @@ impl Engine {
         if let Some(guard) = serial_stack::identify(template, &f, actual, &replacements, aliases)? {
             self.serial_stack.insert(symbol.clone(), guard);
         }
-        let mut display = instance_name(name, actual);
-        self.display_names.insert(
-            symbol.clone(),
-            crate::record::method_display(&display).into(),
-        );
-        if let Some(field) = aliases.data.serial_field(at) {
-            display = format!("field `{field}` in {display}");
-        }
+        let display = instance_name(name, actual);
+        let short: Arc<str> = crate::record::method_display(&display).into();
+        self.display_names
+            .insert(symbol.clone(), Arc::clone(&short));
+        let display = match aliases.data.serial_field(at) {
+            Some(field) => format!("field `{field}` in {display}").into(),
+            None => short,
+        };
         key.0 = match id {
             Some(id) => id,
             None => {
@@ -3062,7 +3074,7 @@ impl Engine {
             // A body error is attributed to the bounded instance, as if the
             // instance had called the method.
             let outer = self.required.get(&parent).cloned().unwrap_or_else(|| {
-                let requested: Arc<str> = crate::record::method_display(&instance.display).into();
+                let requested = Arc::clone(&instance.display);
                 Arc::new(Instantiation {
                     at: at.position(),
                     instance: Arc::clone(&requested),
@@ -3149,7 +3161,7 @@ pub(super) struct Instance {
     template: Arc<Function>,
     replacements: Substitution,
     /// The instance name in diagnostics, such as `f[i64]`.
-    pub(super) display: String,
+    pub(super) display: Arc<str>,
     /// The template's type parameters and their arguments, for diagnostics.
     pub(super) parameters: Arc<[(Arc<str>, Ty)]>,
     /// Its dependency depth, which the caller records under its symbol.

@@ -621,6 +621,31 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn reordered_generic_frame_keeps_the_declared_borrow_origin() {
+    let source = r#"
+def items[T](xs: &list[T]) -> Generator[&T]:
+    for x in xs:
+        yield x
+
+def first[T](g: Generator[&T], other: &list[T]) -> Option[&T]:
+    mut h = g
+    next(h)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut xs = [1, 2]?
+    mut ys = [3]?
+    r = first(other=&ys, g=items(&xs))
+    ys.clear()
+    print(r)?
+    xs.clear()
+    Ok(())
+"#;
+    assert_stdout(source, "Option[&i64].Some(1)\n");
+    let error = check_error(&source.replace("ys.clear()", "xs.clear()"));
+    assert!(error.contains("borrowed"), "{error}");
+}
+
+#[test]
 fn a_generator_yields_an_item_returned_through_its_generator_parameter() {
     // The returned item is rooted at the parameter's hidden referent, as
     // `next`'s are (issue #926).
