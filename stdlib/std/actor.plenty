@@ -410,6 +410,12 @@ pub class Context[M, E]:
             return Err(offload.BlockingSubmitError(offload.BlockingError.InvalidJob, input))
         offload.actor_submit[T](pool, self._identity._key, u64(inc), home, fd, worker, input, deadline)
 
+    pub def submit_native_blocking[T](self: &mut Context[M, E], pool: offload.PoolKey, worker: Callable[[Bytes, &offload.NativeContext], Result[Bytes, T]], input: Bytes, deadline: &Deadline) -> Result[offload.Job[T], offload.BlockingSubmitError]:
+        inc, home, fd = self.blocking_route(pool)
+        if inc < 0:
+            return Err(offload.BlockingSubmitError(offload.BlockingError.InvalidJob, input))
+        offload.actor_submit_native[T](pool, self._identity._key, u64(inc), home, fd, worker, input, deadline)
+
     pub def take_blocking[T](self: &mut Context[M, E], job: &mut offload.Job[T]) -> Result[Option[Result[Bytes, T]], offload.BlockingError]:
         inc, _, _ = self.blocking_route(offload.actor_job_pool(job))
         if inc < 0:

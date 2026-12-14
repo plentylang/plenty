@@ -70,8 +70,8 @@ pub(crate) fn blocks(op: &Op) -> bool {
             | ThreadOp::Forget(_)
             | ThreadOp::Rows(..)
             | ThreadOp::AllocatorProvider(_)
-            | ThreadOp::BlockingEntry(_)
-            | ThreadOp::BlockingCode(_)
+            | ThreadOp::BlockingEntry(..)
+            | ThreadOp::BlockingCode(..)
             | ThreadOp::BlockingDecode(_)
             | ThreadOp::BlockingToken
             | ThreadOp::BlockingFormat(_)

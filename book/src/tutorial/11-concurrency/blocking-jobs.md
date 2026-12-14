@@ -104,3 +104,13 @@ allocations and the bytes copied back to the actor. A filesystem read that
 ignores cancellation can continue on a worker until the OS returns.
 The [blocking pool reference](../../design/stdlib/actor-blocking.md) covers
 shutdown, error transfer and the HTTP event-server entry points.
+
+
+Use a [native pool](../../design/stdlib/actor-blocking.md#native-pools) when a
+trusted job needs an ordinary blocking library, such as launching a compiler
+with `std.process`. Open the pool with `open_native_pool(&NativeLimits(...))`
+and submit with `ctx.submit_native_blocking`. The worker gets owned input bytes
+and a borrowed `NativeContext` with its deadline and cancellation token. The
+actor handles completion the same way. The native worker uses the normal
+allocator, so size captured output and account for subprocess memory in your
+application.

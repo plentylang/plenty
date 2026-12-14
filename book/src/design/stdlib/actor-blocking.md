@@ -30,9 +30,31 @@ without inspecting idle pools. A new completion wakes the owning worker
 and prompts it to inspect the attached pools. A full batch keeps that scan
 pending for a later checkpoint so another runnable actor can take its turn.
 
+## Native pools
+
+Use `open_native_pool(&NativeLimits(max_workers, max_jobs, max_input_bytes,
+max_output_bytes)) -> Result[Pool, BlockingError]` for trusted work that needs
+ordinary worker-thread operations such as `std.process.Command.spawn()`.
+Each pool owns its threads and job registry. The four limits follow the same
+validation rules as their budgeted counterparts. A native job uses the normal allocator
+and its working allocations share the host process's memory.
+
+Submit with `ctx.submit_native_blocking(key, worker, bytes, &deadline)`. The
+capture-free worker takes `(Bytes, &NativeContext) -> Result[Bytes, E]`,
+where `E` is a fieldless enum. `NativeContext.deadline` is the supplied
+deadline and `NativeContext.cancel` is the job's cancellation token. Native
+workers follow the ordinary worker-thread checks. Job input is owned by the
+worker and results cross back as bytes or a fieldless enum.
+
+Both submission methods return `Result[Job[E], BlockingSubmitError]`. A key
+for the other kind of pool returns the original input with
+`reason = BlockingError.InvalidJob`. Native jobs use
+the same completion, admission, transfer, and cancellation rules as budgeted
+jobs.
+
 ## Submitting and receiving
 
-A worker must be a named function with the signature
+A budgeted worker must be a named function with the signature
 `(Bytes, &Deadline, &CancellationToken) -> Result[Bytes, E]`.
 The compiler checks the concrete worker, its calls and destructors.
 The initial transfer format supports fieldless error enums. Blocking
@@ -81,7 +103,7 @@ signals pending and running jobs. After closure use
 owning pool joins its OS threads. A worker executing an uncooperative foreign
 call can outlive its deadline and delay that join.
 
-The worker budget charges cumulative Plenty allocation requests, including reallocations. A budget refusal produces outer `BlockingError.Allocation(AllocError.OutOfMemory)` even if the worker handles the refused allocation and returns normally. Native
+In a budgeted pool, each job pays for cumulative Plenty allocation requests, including reallocations. A budget refusal produces outer `BlockingError.Allocation(AllocError.OutOfMemory)` even if the worker handles the refused allocation and returns normally. Native
 thread stacks and foreign-library allocations lie outside it. A worker trap,
 stack overflow or native crash can terminate the process. Use a separate
 process for work that requires crash containment. See the [native pool

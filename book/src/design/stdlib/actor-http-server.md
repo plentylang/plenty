@@ -318,8 +318,9 @@ traps reclaim it without retaining retired configurations. Configuration rotatio
 and repeated fresh server lifecycles can therefore release old TLS configurations.
 Size connection heaps for the local certificate, key, trust-anchor and CRL graph;
 see [TLS memory ownership](actor-tls.md#memory).
-[Event handlers](actor-http-streaming.md) can also use an explicit worker count. WebSocket upgrades, dedicated
-actor SSE helpers and blocking-work offload remain outside this module.
+[Event handlers](actor-http-streaming.md) can also use an explicit worker count
+and [offload blocking work](actor-blocking.md#http-event-handlers).
+WebSocket upgrades and dedicated actor SSE helpers remain outside this module.
 
 ## Scheduler adapter
 

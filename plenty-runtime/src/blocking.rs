@@ -18,7 +18,7 @@ pub(crate) struct Limits {
     pub jobs: usize,
     pub input: usize,
     pub output: usize,
-    pub scratch: usize,
+    pub scratch: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,9 +106,13 @@ impl Call {
             outcome: None,
         };
         crate::plenty_caller_leave(std::ptr::null());
-        let (_, refused) = budget::with(limits.scratch, || unsafe {
-            (self.entry)((&raw mut frame).cast(), self.worker)
-        });
+        let mut invoke = || unsafe { (self.entry)((&raw mut frame).cast(), self.worker) };
+        let refused = if let Some(scratch) = limits.scratch {
+            budget::with(scratch, invoke).1
+        } else {
+            invoke();
+            false
+        };
         crate::plenty_caller_leave(std::ptr::null());
         if refused {
             return Err(Error::Allocation(AllocError::OutOfMemory));

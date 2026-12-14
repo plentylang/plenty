@@ -831,7 +831,9 @@ BFS/DFS, topological sort, SCC/components, Dijkstra, A*, Bellman–Ford and Krus
   cancellation or deadline while preserving explicit write watches (issue #1063).
 - **Blocking offload (`std.actor.blocking`):** bounded native job registry
   connecting serial actors, pinned homes and event HTTP/HTTPS servers to native
-  file/blocking workers and a bounded [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
+  file/blocking workers, a bounded [numeric HTTP GET adapter](../design/stdlib/http-client.md#numeric-get-for-blocking-workers)
+  and an opt-in [native pool](../design/stdlib/actor-blocking.md#native-pools)
+  for ordinary worker-thread operations with the normal allocator
   ([reference](../design/stdlib/actor-blocking.md),
   [runtime/model checks](../proposals/actor-blocking-work/runtime.md#native-pool),
   [ownership](../proposals/actor-blocking-work/ownership.md#eligibility-and-api-capability),
