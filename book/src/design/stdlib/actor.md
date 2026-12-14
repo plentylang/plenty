@@ -7,7 +7,9 @@ running. Messages are copied into the receiver's heap, mailboxes are bounded
 and allocated when the actor starts, and a send that cannot be delivered
 returns the message.
 
-Attach a [blocking pool](actor-blocking.md) when a handler needs a bounded native worker to run an audited blocking operation.
+Attach a [blocking pool](actor-blocking.md) to run work outside the stage.
+Choose a budgeted pool for audited operations or a [native pool](actor-blocking.md#native-pools)
+for trusted work such as launching a subprocess.
 
 Implemented targets: x86-64 and AArch64 GNU/Linux. Elsewhere `supported()` is
 `False` and starting an actor returns `StartError.Unsupported`. The ARM heap
@@ -298,7 +300,8 @@ continue to follow the configured restart policy.
 | `Stage.add_timers(count)` | `Result[(), AllocError]`: allocates `count` more records for timers and pending requests; a stage starts with none |
 | `Context.address()` | The running actor's `Address` |
 | `Stage.attach_blocking(&pool)`, `ParallelStage.attach_blocking(&pool)` | Attaches the pool and returns its stage-scoped key. See [blocking pools](actor-blocking.md). |
-| `Context.submit_blocking(key, worker, bytes, &deadline)` | Submits an owned input and returns a typed job handle. A refusal returns the original input. |
+| `Context.submit_blocking(key, worker, bytes, &deadline)` | Submits a budgeted job and returns a typed handle. A refusal returns the original input. |
+| `Context.submit_native_blocking(key, worker, bytes, &deadline)` | Submits a [native job](actor-blocking.md#native-pools) with the same handle and input ownership rules. |
 | `Context.take_blocking(&mut job)`, `Context.abandon_blocking(&mut job)` | Takes the result if ready or abandons a job owned by this actor. |
 | `Context.send(to, message)` | `Result[(), Undelivered[M]]` |
 | `Context.stop()` | Stops the running actor after this handler returns |

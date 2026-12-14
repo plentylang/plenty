@@ -320,6 +320,7 @@ Size connection heaps for the local certificate, key, trust-anchor and CRL graph
 see [TLS memory ownership](actor-tls.md#memory).
 [Event handlers](actor-http-streaming.md) can also use an explicit worker count
 and [offload blocking work](actor-blocking.md#http-event-handlers).
+WebSocket upgrades and dedicated actor SSE helpers remain outside this module.
 
 ## Scheduler adapter
 

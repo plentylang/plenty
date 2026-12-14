@@ -1530,6 +1530,28 @@ fn actor_http_serves_other_connections_during_a_blocking_file_read() {
     }
 }
 
+#[test]
+fn actor_http_pool_workers_keep_their_distinct_effect_checks() {
+    let source = include_str!("fixtures/actor_http/native_blocking.plenty")
+        .replace("USE_NATIVE_POOL", "True");
+    let forbidden = source.replace(
+        "    mut child = command.spawn()?",
+        "    drop(command.exec())\n    mut child = command.spawn()?",
+    );
+    let error = support::check_file_error(&forbidden);
+    assert!(error.contains("std.process.Command.exec"), "{error}");
+
+    let budgeted = source.replace(
+        "    Ok(input)\n\npub class Handler",
+        "    drop(std.process.command(\"/bin/true\").unwrap().spawn())\n    Ok(input)\n\npub class Handler",
+    );
+    let error = support::check_file_error(&budgeted);
+    assert!(
+        error.contains("blocking-job allocation contract"),
+        "{error}"
+    );
+}
+
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
@@ -1538,15 +1560,18 @@ fn actor_http_serves_other_connections_during_a_blocking_file_read() {
 #[test]
 fn actor_http_native_pool_runs_and_reaps_a_subprocess() {
     let source = include_str!("fixtures/actor_http/native_blocking.plenty");
-    let server = Server::start_program(source);
-    let mismatch = server.ask("/mismatch");
-    assert_eq!(mismatch.status, 200);
-    assert_eq!(mismatch.body, b"original");
-    let run = server.ask("/compile");
-    assert_eq!(run.status, 200);
-    assert_eq!(run.body, b"child reaped");
-    assert_eq!(server.ask("/stop").body, b"stopping");
-    assert_eq!(counter(&server.finish(), "errors"), 0);
+    for native in ["True", "False"] {
+        let server = Server::start_program(&source.replace("USE_NATIVE_POOL", native));
+        let mismatch = server.ask("/mismatch");
+        assert_eq!(mismatch.status, 409);
+        assert_eq!(mismatch.body, b"original");
+        // A refusal must leave the single job slot available.
+        let run = server.ask("/run");
+        assert_eq!(run.status, 200);
+        assert_eq!(run.body, b"completed");
+        assert_eq!(server.ask("/stop").body, b"stopping");
+        assert_eq!(counter(&server.finish(), "errors"), 0);
+    }
 }
 
 #[cfg(all(

@@ -35,8 +35,8 @@ pending for a later checkpoint so another runnable actor can take its turn.
 Use `open_native_pool(&NativeLimits(max_workers, max_jobs, max_input_bytes,
 max_output_bytes)) -> Result[Pool, BlockingError]` for trusted work that needs
 ordinary worker-thread operations such as `std.process.Command.spawn()`.
-It owns the same native threads and registry as a budgeted pool. The four limits
-have the same types and validation rules. A native job uses the normal allocator
+Each pool owns its threads and job registry. The four limits follow the same
+validation rules as their budgeted counterparts. A native job uses the normal allocator
 and its working allocations share the host process's memory.
 
 Submit with `ctx.submit_native_blocking(key, worker, bytes, &deadline)`. The
@@ -46,8 +46,9 @@ deadline and `NativeContext.cancel` is the job's cancellation token. Native
 workers follow the ordinary worker-thread checks. Job input is owned by the
 worker and results cross back as bytes or a fieldless enum.
 
-Both submission methods return `BlockingError.InvalidJob` with the
-original input if the key belongs to the other kind of pool. Native jobs use
+Both submission methods return `Result[Job[E], BlockingSubmitError]`. A key
+for the other kind of pool returns the original input with
+`reason = BlockingError.InvalidJob`. Native jobs use
 the same completion, admission, transfer, and cancellation rules as budgeted
 jobs.
 
@@ -102,7 +103,7 @@ signals pending and running jobs. After closure use
 owning pool joins its OS threads. A worker executing an uncooperative foreign
 call can outlive its deadline and delay that join.
 
-The worker budget charges cumulative Plenty allocation requests, including reallocations. A budget refusal produces outer `BlockingError.Allocation(AllocError.OutOfMemory)` even if the worker handles the refused allocation and returns normally. Native
+In a budgeted pool, each job pays for cumulative Plenty allocation requests, including reallocations. A budget refusal produces outer `BlockingError.Allocation(AllocError.OutOfMemory)` even if the worker handles the refused allocation and returns normally. Native
 thread stacks and foreign-library allocations lie outside it. A worker trap,
 stack overflow or native crash can terminate the process. Use a separate
 process for work that requires crash containment. See the [native pool
