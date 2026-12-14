@@ -375,7 +375,7 @@ fn bound_view_prevents_mutation_or_move(#[case] mutation: &str) {
 )]
 #[case(
     "data = {1: 2}.unwrap()\nview = data.keys()\ng = (len(view) for n in range(1))",
-    "references"
+    "generator expressions require shared borrows or owned inputs"
 )]
 #[case(
     "data = {1: 2}.unwrap()\nview = data.keys()\nwith spawn(def [view]() -> i64: len(view)).unwrap() as task:\n    print(task.join()).unwrap()",

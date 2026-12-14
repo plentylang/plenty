@@ -462,10 +462,12 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 team team
 ```
 
-- **Copy vs. move:** Numbers, `bool`, `str`, `bytes`, ranges, named function
-  values, `@copy` classes/enums, and tuples/`Option`/`Result`/unions of
-  copyable parts copy on assignment; everything else moves (making the previous
-  binding unusable).
+- **Copy vs. move:** Numbers, `bool`, `str`, `bytes`, ranges, and named function
+  values copy. A tuple, `Option`, `Result`, or anonymous sum (`A | B`) copies
+  when all of its parts copy. A class or enum copies only when it is declared
+  `@copy`, and a generic one only when its payloads or fields also copy. Every
+  other value moves: collections, boxes, closures that capture, generators, and
+  other class or enum instances.
 - **Explicit duplication:** `copy(x)?` duplicates eligible mutable values
   (retaining nested [`Shared`](../facilities/01-builtins/shared.md) handles);
   custom `__del__`, recursive data, generators, and captured closures cannot be
