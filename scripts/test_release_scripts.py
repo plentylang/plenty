@@ -364,12 +364,19 @@ class Publish(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
 
-    def test_notes_give_the_checksum_and_bundled_engines(self):
-        result = run([RELEASE / "release-notes.sh", self.dist])
+    def notes(self, targets, version="0.4.0", prerelease="false"):
+        env = {**os.environ, "PLENTY_RELEASE_TARGETS": targets}
+        result = run([RELEASE / "release-notes.sh", version, prerelease], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.checksum.read_text().strip(), result.stdout)
-        self.assertIn("includes the native\nengines", result.stdout)
-        self.assertNotIn("plenty-dataframe-", result.stdout)
+        return result.stdout
+
+    def test_notes_for_manual_only_releases(self):
+        for out in (self.notes("aarch64-unknown-linux-gnu"),
+                    self.notes("x86_64-unknown-linux-gnu", "0.4.0-rc.1", "true")):
+            self.assertNotIn("plenty-manager install", out)
+            self.assertIn("README.md", out)
+            self.assertIn(".sha256", out)
+            self.assertNotIn("Experimental", out)
 
     def native_archives(self, version="0.4.0"):
         import io
@@ -408,20 +415,17 @@ class Publish(unittest.TestCase):
         self.assertIn("unexpected archive/checksum set", result.stderr)
         self.assertEqual(calls, [])
 
-    def test_notes_cover_each_target_in_order(self):
-        self.native_archives()
-        env = {**os.environ, "PLENTY_RELEASE_TARGETS":
-               "x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc"}
-        result = run([RELEASE / "release-notes.sh", self.dist], env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        out = result.stdout
-        positions = [out.index(f"Download `plenty-0.4.0-{t}") for t in
-                     ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc")]
-        self.assertEqual(positions, sorted(positions))
-        self.assertIn("## Plenty for x86_64-pc-windows-msvc (experimental)", out)
-        self.assertIn("**Experimental:** macOS 11 or later", out)
-        self.assertIn((self.dist / "plenty-0.4.0-x86_64-pc-windows-msvc.zip.sha256").read_text().strip(), out)
-        self.assertEqual(out.count("Experimental:**"), 2)
+    def test_notes_summarize_all_targets_once(self):
+        out = self.notes("x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu "
+                         "aarch64-apple-darwin x86_64-pc-windows-msvc")
+        self.assertEqual(out.count("plenty-manager install 0.4.0"), 1)
+        self.assertIn("plenty-manager default 0.4.0", out)
+        self.assertIn("ARM64 Linux", out)
+        self.assertIn("Experimental", out)
+        self.assertIn("\n- macOS", out)
+        self.assertIn("\n- Windows", out)
+        self.assertEqual(out.count(".sha256"), 1)
+        self.assertLess(len(out), 800)
 
     def test_unknown_lookup_failure_creates_nothing(self):
         result, calls = self.publish("broken")
