@@ -809,6 +809,7 @@
     - [Search the repository](development/semantic-search-corpus.md)
 - [Analyzing emitted code](development/emitted-code.md)
   - [Benchmarks Game suite](development/benchmarks-game.md)
+  - [Compiler performance](development/compiler-performance.md)
     - [fannkuch-redux](development/benchmarks-game/fannkuch-redux.md)
     - [n-body](development/benchmarks-game/n-body.md)
     - [spectral-norm](development/benchmarks-game/spectral-norm.md)

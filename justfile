@@ -17,6 +17,13 @@ engine name:
 test *args:
     python3 -B scripts/check_timings.py suite "$@"
 
+# Compare six compilers on 10,000 ordinary and generic functions.
+compiler-benchmark harness="../compiler-benchmark":
+    cd "$1" && taskset -c 0 uv run --no-project --with psutil --with prettytable \
+        python ./cbench \
+        --languages Plenty,Rust:rustc,Zig:zig,Go:go,C++ \
+        --fc 100 --fd 100 --rc 3 --progress none --ops build,run
+
 # All published-site checks (requires the mdBook version in book/releases.json).
 docs:
     python3 -B scripts/check_links.py book/src
