@@ -510,3 +510,29 @@ fn rejects_invalid_text_building(#[case] source: &str, #[case] expected: &str) {
     let error = support::check_source(source).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn borrowed_generator_join_keeps_heap_strings_on_failure_and_success() {
+    for budget in [0, 1, 2] {
+        let expected = if budget < 2 {
+            "Err(AllocError.OutOfMemory)"
+        } else {
+            "Ok(\"longer than inline text\")"
+        };
+        native(
+            &format!(
+                r#"
+xs = [("longer than " + "inline text").unwrap()].unwrap()
+g = (x for x in &xs)
+print("__test_fail_allocations_after_{budget}__").unwrap()
+result = ", ".join(g)
+print("__test_restore_allocations__").unwrap()
+print(str.repr(result).unwrap()).unwrap()
+print(xs).unwrap()
+"#
+            ),
+            &format!("Result[str, AllocError].{expected}\n[\"longer than inline text\"]"),
+        );
+    }
+}

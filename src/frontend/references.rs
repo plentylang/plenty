@@ -926,6 +926,10 @@ impl Lower<'_> {
             || matches!(
                 &ungroup(e).kind,
                 Expression::Call(..)
+                    | Expression::Collection {
+                        kind: "generator",
+                        ..
+                    }
                     | Expression::Block(..)
                     | Expression::Match(..)
                     | Expression::Conditional { .. }

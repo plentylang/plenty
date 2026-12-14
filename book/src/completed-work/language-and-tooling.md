@@ -916,6 +916,11 @@ generator can wrap or relay one and keep its loans, and lets `.generator()`
 convert a pipeline over a borrowed local, a `&mut` source or a reference
 binding; the frame keeps the source borrowed as the pipeline does.
 
+[Generator expressions](../design/language/09-iteration/03-generators.md#generator-expressions)
+can borrow shared sources and captures and yield shared references.
+Text `join` consumes generators of owned or borrowed strings. Comprehensions
+can read borrowed items to produce owned elements.
+
 Generators yield shared references (issue #912). `Generator[&T]` lends: each
 item borrows the frame's sources, not the frame, so it outlives advancing or
 dropping the generator and conflicts with changes to the source. A yielded

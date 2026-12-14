@@ -92,7 +92,8 @@ impl Lower<'_> {
         // Evaluate the outer source now; filters, inner sources, and the yielded
         // expression execute only when the concrete frame is advanced.
         let mut inputs = Vec::new();
-        let source = self.generator_source(iterable, &mut inputs, ops)?;
+        let mut loans = Vec::new();
+        let source = self.generator_source(iterable, &mut inputs, &mut loans, ops)?;
         let mut bound: HashSet<String> = names.iter().cloned().collect();
         let mut free = Vec::new();
         for clause in &clauses[1..] {
@@ -114,10 +115,7 @@ impl Lower<'_> {
                 at: at.clone(),
                 kind: Expression::Name(name.clone()),
             };
-            let ty = self.value(&value, ops)?;
-            if ty.contains_reference() {
-                return Err(at.error("generator expressions capture values by ownership; references cannot be suspended"));
-            }
+            let ty = self.generator_input(&value, &mut loans, ops)?;
             inputs.push((name, generics::type_ref(&ty, at)));
         }
         let mut clauses = clauses.to_vec();
@@ -204,15 +202,43 @@ impl Lower<'_> {
             )?;
         }
         let signature = self.sigs[&name].clone();
-        self.record_direct_call(&name, at, &[], ops);
-        self.push_call(Op::Call(name), &signature.inputs, &[], at, ops)?;
+        self.record_direct_call(&name, at, &loans, ops);
+        self.push_call(Op::Call(name), &signature.inputs, &loans, at, ops)?;
+        self.lending_frame_result(&loans, ops);
+        Self::end_reads(loans, ops);
         Ok(signature.outputs[0].clone())
+    }
+
+    // The synthesized function keeps its arguments just like a named
+    // generator. Record each origin while its value is on top of the stack.
+    fn generator_input(
+        &mut self,
+        value: &Expr,
+        loans: &mut Vec<usize>,
+        ops: &mut Vec<Op>,
+    ) -> Result<Ty> {
+        let ty = self.value(value, ops)?;
+        if matches!(ty, Ty::Ref(_, false) | Ty::View(_, false)) {
+            loans.push(self.reference_origin(value, ops)?);
+        } else if ty.carried_reference().is_some() {
+            loans.push(self.carried_argument(value, &ty, ops)?);
+        } else if references::item_lender(&ty) {
+            loans.extend(self.item_lender_argument(value, &ty, ops)?);
+        } else if ty.lends_frame() {
+            loans.extend(self.frame_argument(value, ops));
+        } else if ty.contains_reference() {
+            return Err(value
+                .at
+                .error("generator expressions require shared borrows or owned inputs"));
+        }
+        Ok(ty)
     }
 
     fn generator_source(
         &mut self,
         source: &Expr,
         inputs: &mut Vec<(String, TypeRef)>,
+        loans: &mut Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Expr> {
         if let Expression::Call(function, args) = &ungroup(source).kind
@@ -231,19 +257,14 @@ impl Lower<'_> {
             }
             let args = args
                 .iter()
-                .map(|arg| self.generator_source(arg, inputs, ops))
+                .map(|arg| self.generator_source(arg, inputs, loans, ops))
                 .collect::<Result<_>>()?;
             return Ok(Expr {
                 at: source.at.clone(),
                 kind: Expression::Call(function.clone(), args),
             });
         }
-        let ty = self.value(source, ops)?;
-        if ty.contains_reference() {
-            return Err(source.at.error(
-                "generator expressions require owned inputs; references cannot be suspended",
-            ));
-        }
+        let ty = self.generator_input(source, loans, ops)?;
         let name = format!("<generator source {}>", inputs.len());
         inputs.push((name.clone(), generics::type_ref(&ty, &source.at)));
         Ok(Expr {

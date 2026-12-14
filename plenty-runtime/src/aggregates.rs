@@ -5098,7 +5098,11 @@ pub(crate) unsafe fn collection_at(
                     let separator = a as *const Text;
                     match (*descriptor).kind {
                         b's' => strings::try_join_scalars(separator, b as *const Text),
-                        b'G' => strings::try_join_generator(separator, b as *mut Generator),
+                        b'G' => strings::try_join_generator(
+                            separator,
+                            b as *mut Generator,
+                            (*descriptor).key.is_some_and(|item| item.kind == b'r'),
+                        ),
                         _ => {
                             let source = &*(b as *const Collection);
                             strings::try_join(

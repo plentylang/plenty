@@ -319,8 +319,8 @@ fn invalid_conveniences_have_compile_time_diagnostics() {
             "conflicting borrow",
         ),
         (
-            "xs = [1].unwrap()\ng = (x for x in &xs)",
-            "references cannot be suspended",
+            "xs = [1].unwrap()\nmut g = (x for x in &xs)\ndrop(xs)\nprint(next(g)).unwrap()",
+            "conflicting borrow",
         ),
         (
             "def f(xs: Generator[i64], n: i64) -> ():\n    pass\nf(x for x in range(3), 1)",
@@ -341,7 +341,7 @@ fn invalid_conveniences_have_compile_time_diagnostics() {
         ),
         (
             "values = (&n for n in range(2))",
-            "generator expression elements cannot",
+            "a yielded reference must borrow",
         ),
     ] {
         let error = support::check_source(source).unwrap_err().to_string();

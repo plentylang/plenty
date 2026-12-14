@@ -26,7 +26,7 @@ Empty input to `repeat` produces empty output for any count.
 ## Joining
 
 `join` accepts every iterable whose [`for` element](../../language/09-iteration/01-iterables.md)
-is `str`, and joins exactly the pieces that loop would yield:
+is `str` and generators yielding `&str`. Each item contributes one piece.
 
 | Argument | Pieces | Allocations |
 | --- | --- | --- |
@@ -34,18 +34,20 @@ is `str`, and joins exactly the pieces that loop would yield:
 | `set[str]` | Elements, in no promised order | One, for the result |
 | `dict[str, V]` | Keys in insertion order | One, for the result |
 | `str` | Unicode scalars, so `"-".join("abc")` is `"a-b-c"` | One, for the result |
-| `Generator[str]`, including a generator expression | Yielded values | Scratch growth plus one for the result |
+| `Generator[str]` or `Generator[&str]`, including generator expressions | Owned or borrowed strings | Scratch growth plus one for the result |
 
 An empty iterable produces empty text; a single piece adds no separator. Empty
 pieces are retained. Other element types are rejected: write an f-string or
 convert with `str.from` to join numbers.
 
-Collections and strings are observed, with or without `&`. `join` measures
-them before allocating, then copies once.
+Collections and strings are observed, with or without `&`. To join part of a
+list, pass a slice view such as `",".join(&words[1:])?`. The call measures
+the pieces before allocating, then copies once.
 
 A generator is one-shot, so `join` consumes it as a `for` loop does: a named
-generator moves (`sep.join(g)`), and a reference to one is rejected. Its total
-size is unknown in advance. Pieces are appended to a scratch buffer whose
+generator moves (`sep.join(g)`), and a reference to one is rejected.
+Borrowed pieces stay owned by their source. The total output size is unknown
+in advance. Pieces are appended to a scratch buffer whose
 capacity starts at the first piece's size (at least 8 bytes) and at least
 doubles each time it fills. The result is then copied into exact-size text and
 the scratch is freed before `join` returns. Producing `n > 8` bytes takes at
