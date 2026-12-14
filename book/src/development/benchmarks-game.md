@@ -53,7 +53,8 @@ the [benchmark tests](#tests) check the actual programs.
 
 The runner, `benchmarks/game/bench.py`, uses only the Python standard
 library. It needs the release compiler (`cargo build --locked --release`),
-`clang`, `rustc` and `cargo` for the references, and optionally `perf`,
+`clang`, `rustc` and `cargo` for the references, and GMP development headers
+and libraries for the pidigits C reference. Optional tools include `perf`,
 `taskset` and GNU `time`. regex-redux's reference is a Cargo package that
 uses the `regex` version pinned in the workspace lockfile; it builds offline
 from the local registry.
@@ -102,66 +103,52 @@ skipped.
 site's except reverse-complement, which uses the 25,000,000 fasta input shared
 with k-nucleotide (about 250 MB) instead of the site's 100,000,000 (about
 1 GB). `benchmarks/game/baseline.json` holds the full run measured on
-2026-11-11 at Plenty 0.8.25, commit `1ade579c`, on the reference laptop
+2026-12-14 at Plenty 0.9.18, commit `5f319b84a`, on the reference laptop
 (AMD Ryzen 7 7840HS, performance governor). References were rebuilt and rerun
 in the same session with the manifest's native-target flags. Each timing is
 the median of three runs pinned to cores `0,2,4,6,8,10,12,14`.
 
 | Benchmark | Size | Reference | Plenty | Ratio |
 |---|---:|---:|---:|---:|
-| [binary-trees](benchmarks-game/binary-trees.md) | 21 | 10.96 s | 20.10 s | 1.83 |
-| [fannkuch-redux](benchmarks-game/fannkuch-redux.md) | 12 | 25.40 s | 24.25 s | 0.95 |
-| [fannkuch-redux (parallel, 8 threads)](benchmarks-game/fannkuch-redux.md) | 12 | 25.40 s | 2.77 s | 0.11 |
-| [fasta](benchmarks-game/fasta.md) | 25,000,000 | 1.33 s | 1.63 s | 1.22 |
-| [k-nucleotide](benchmarks-game/k-nucleotide.md) | 25,000,000 | 11.42 s (7 threads) | 13.87 s | 1.21 |
-| [k-nucleotide (parallel, 7 threads)](benchmarks-game/k-nucleotide.md) | 25,000,000 | 11.42 s (7 threads) | 6.74 s | 0.59 |
-| [mandelbrot](benchmarks-game/mandelbrot.md) | 16,000 | 11.80 s | 11.92 s | 1.01 |
-| [n-body](benchmarks-game/n-body.md) | 50,000,000 | 1.30 s | 2.60 s | 2.01 |
-| [n-body (clist)](benchmarks-game/n-body.md) | 50,000,000 | 1.30 s | 4.07 s | 3.14 |
-| [pidigits](benchmarks-game/pidigits.md) | 10,000 | not recorded | not recorded | |
-| [regex-redux](benchmarks-game/regex-redux.md) | 5,000,000 | 0.74 s (9 threads) | 3.40 s | 4.60 |
-| [reverse-complement](benchmarks-game/reverse-complement.md) | 25,000,000 | 0.39 s | 0.41 s | 1.06 |
-| [spectral-norm](benchmarks-game/spectral-norm.md) | 5,500 | 1.18 s | 1.20 s | 1.01 |
+| [binary-trees](benchmarks-game/binary-trees.md) | 21 | 10.51 s | 22.11 s | 2.10 |
+| [fannkuch-redux](benchmarks-game/fannkuch-redux.md) | 12 | 25.87 s | 24.34 s | 0.94 |
+| [fannkuch-redux (parallel, 8 threads)](benchmarks-game/fannkuch-redux.md) | 12 | 25.87 s | 2.74 s | 0.11 |
+| [fasta](benchmarks-game/fasta.md) | 25,000,000 | 1.34 s | 1.67 s | 1.25 |
+| [k-nucleotide](benchmarks-game/k-nucleotide.md) | 25,000,000 | 13.31 s (7 threads) | 14.70 s | 1.10 |
+| [k-nucleotide (parallel, 7 threads)](benchmarks-game/k-nucleotide.md) | 25,000,000 | 13.31 s (7 threads) | 5.70 s | 0.43 |
+| [mandelbrot](benchmarks-game/mandelbrot.md) | 16,000 | 11.98 s | 12.12 s | 1.01 |
+| [n-body](benchmarks-game/n-body.md) | 50,000,000 | 1.30 s | 1.93 s | 1.49 |
+| [n-body (clist)](benchmarks-game/n-body.md) | 50,000,000 | 1.30 s | 1.98 s | 1.53 |
+| [pidigits](benchmarks-game/pidigits.md) | 10,000 | 0.39 s | 30.87 s | 79.55 |
+| [regex-redux](benchmarks-game/regex-redux.md) | 5,000,000 | 0.74 s (9 threads) | 1.29 s | 1.74 |
+| [regex-redux (parallel, 9 threads)](benchmarks-game/regex-redux.md) | 5,000,000 | 0.74 s (9 threads) | 1.03 s | 1.39 |
+| [reverse-complement](benchmarks-game/reverse-complement.md) | 25,000,000 | 0.37 s | 1.31 s | 3.52 |
+| [spectral-norm](benchmarks-game/spectral-norm.md) | 5,500 | 1.16 s | 1.20 s | 1.03 |
 
-Times are median wall-clock seconds; ratios use the unrounded medians. The
-JSON retains all three samples, CPU time, peak RSS, instruction/cycle counts,
-build commands, tool versions and machine details. Every measured Plenty
-variant passed both the small expected-output check and comparison with its
-reference at the full size. This timing snapshot predates the pidigits Plenty
-implementation; no timing is recorded for it.
+The ratio divides Plenty’s median wall time by the reference median before
+rounding for display. All 14 Plenty variants passed the small expected-output
+check and matched their references at full size. The JSON includes all three
+wall times, median user CPU time, peak RSS, build commands, tool versions and
+machine details. Separate `perf stat` runs record instructions and cycles.
 
-Instruction counts are recorded separately from the three timing repetitions;
-use them to compare generated code across sessions.
+The k-nucleotide and regex-redux references use multiple threads. Compare
+them with the parallel Plenty variants for the same work split. The idiomatic
+Plenty variants run on one thread.
+
+- k-nucleotide assigns one frame length to each of seven workers. Each job
+  owns a `Shared` handle to the sequence and returns its dictionary through
+  a future. The main thread releases the dictionaries, including heap-string
+  keys for the 12- and 18-byte frames (issue #751).
+- regex-redux assigns one pattern to each of nine workers while the main
+  thread performs substitutions. Workers share the immutable sequence and
+  results appear in pattern order.
 
 The [guarded numerical-state optimization](../completed-work/performance.md#guarded-numerical-state-issue-930)
-applies to the unchanged original n-body source. At the table's 50 million
-steps it now runs 32.1 billion instructions against native Rust's 11.5 billion,
-with a 2.01x wall-time ratio. The earlier one-million-step investigation remains
-a separate measurement with its own C/Rust comparisons and instruction ledger.
-
-The k-nucleotide and regex-redux references are multithreaded while the
-idiomatic Plenty programs run one thread; `user_s` in the JSON gives CPU time
-(37.05 s for the k-nucleotide reference, 0.63 s for regex-redux).
-
-regex-redux's parallel variant counts the nine patterns on nine pool workers
-while the main thread performs substitutions, matching the reference's work
-split. It shares immutable sequence storage and preserves pattern output order.
-The recorded baseline above predates this variant.
-
-k-nucleotide's parallel variant counts the seven frame lengths on seven pool
-workers, as the reference does, and is the suite's threaded workload for
-reference-count changes (issue #751): each job owns a `Shared` handle to the
-sequence, and its dictionary, with heap-string keys for the 12- and 18-byte
-frames, returns through a future and is released on the main thread. It uses
-19.88 s of CPU time against the reference's 37.05 s. Its three wall-time
-samples were 6.74 s, 6.74 s and 4.82 s; the table retains their median.
-Use instruction counts for comparisons across sessions on a shared machine.
-
-n-body's clist variant stores the bodies in a `clist[Body]`, one column per
-field, instead of a `list[Body]`, and tracks the cost of indexed clist field
-access in loops (issue #759). It runs 78.9 billion instructions against
-32.1 billion for the `list[Body]` program and 11.5 billion for the reference.
-These variants do not currently receive equivalent compiler optimizations.
+applies to the original n-body program using `list[Body]`. The `clist[Body]`
+variant stores each field in a separate column and tracks the cost of indexed
+field access in loops (issue #759). At 50 million steps the list variant
+executed 23.6 billion instructions, the clist variant 24.0 billion and
+the Rust reference 11.5 billion.
 
 ## Blocked benchmarks
 

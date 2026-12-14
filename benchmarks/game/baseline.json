@@ -1,23 +1,23 @@
 {
   "schema": 1,
-  "date": "2026-11-11T20:37:45+00:00",
+  "date": "2026-12-14T01:00:42+00:00",
   "mode": "full",
   "repeats": 3,
-  "commit": "1ade579c5682673980641b0fec3e986d9b673b36",
+  "commit": "5f319b84aa039109718ea2d970f21a7f059be6d5",
   "dirty": false,
   "versions": {
-    "plenty": "plenty 0.8.25 (x86_64-unknown-linux-gnu)",
-    "clang": "clang version 22.1.8 (Fedora 22.1.8-4.fc44)",
-    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
-    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
-    "python": "3.14.10"
+    "plenty": "plenty 0.9.18 (x86_64-unknown-linux-gnu)",
+    "clang": "clang version 23.1.6 (Fedora 23.1.6-1.fc45)",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "python": "3.15.2"
   },
   "flags": {
     "plenty": "plenty --compile FILE -o OUT"
   },
   "machine": {
     "system": "Linux",
-    "release": "7.2.11-200.fc44.x86_64",
+    "release": "7.3.8-300.fc45.x86_64",
     "machine": "x86_64",
     "pinned_cores": "0,2,4,6,8,10,12,14",
     "cpu": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
@@ -32,34 +32,34 @@
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output} -lm",
       "programs": {
         "reference": {
-          "median_s": 10.9605,
-          "min_s": 10.912,
-          "user_s": 10.7825,
-          "max_rss_kb": 264348,
+          "median_s": 10.5064,
+          "min_s": 10.4666,
+          "user_s": 10.3337,
+          "max_rss_kb": 264412,
           "runs": [
-            10.912,
-            10.9605,
-            11.5274
+            10.4666,
+            11.1348,
+            10.5064
           ],
           "threads": 1,
-          "instructions": 230904270925,
-          "cycles": 55875908199
+          "instructions": 216809114441,
+          "cycles": 47654761736
         },
         "plenty-idiomatic": {
-          "median_s": 20.1046,
-          "min_s": 20.0668,
-          "user_s": 19.767,
-          "max_rss_kb": 395716,
+          "median_s": 22.11,
+          "min_s": 21.8435,
+          "user_s": 21.7323,
+          "max_rss_kb": 395840,
           "runs": [
-            20.0668,
-            20.1046,
-            20.4174
+            21.8435,
+            22.4308,
+            22.11
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 296694060952,
-          "cycles": 93031537139,
-          "ratio_to_reference": 1.834
+          "instructions": 308301685335,
+          "cycles": 100043085529,
+          "ratio_to_reference": 2.104
         }
       }
     },
@@ -70,50 +70,50 @@
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 25.3987,
-          "min_s": 25.394,
-          "user_s": 25.2743,
-          "max_rss_kb": 2024,
+          "median_s": 25.866,
+          "min_s": 25.714,
+          "user_s": 25.7296,
+          "max_rss_kb": 2152,
           "runs": [
-            25.3987,
-            25.394,
-            25.4387
+            25.714,
+            25.9268,
+            25.866
           ],
           "threads": 1,
-          "instructions": 234458644125,
-          "cycles": 118940068721
+          "instructions": 231780375613,
+          "cycles": 119584779754
         },
         "plenty-idiomatic": {
-          "median_s": 24.2534,
-          "min_s": 24.1499,
-          "user_s": 24.1322,
-          "max_rss_kb": 2248,
+          "median_s": 24.3424,
+          "min_s": 24.3189,
+          "user_s": 24.2118,
+          "max_rss_kb": 2508,
           "runs": [
-            24.2534,
-            24.2979,
-            24.1499
+            24.3424,
+            24.3655,
+            24.3189
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 264481092576,
-          "cycles": 113740900783,
-          "ratio_to_reference": 0.955
+          "instructions": 263044120468,
+          "cycles": 112656125817,
+          "ratio_to_reference": 0.941
         },
         "plenty-parallel": {
-          "median_s": 2.7736,
-          "min_s": 2.7573,
-          "user_s": 21.3816,
-          "max_rss_kb": 2760,
+          "median_s": 2.7393,
+          "min_s": 2.7337,
+          "user_s": 21.2218,
+          "max_rss_kb": 3104,
           "runs": [
-            2.8007,
-            2.7736,
-            2.7573
+            2.7805,
+            2.7337,
+            2.7393
           ],
           "threads": 8,
           "matches_reference": true,
-          "instructions": 241595664368,
-          "cycles": 95508201511,
-          "ratio_to_reference": 0.109
+          "instructions": 237600099792,
+          "cycles": 93193084604,
+          "ratio_to_reference": 0.106
         }
       }
     },
@@ -124,34 +124,34 @@
       "reference_build": "rustc -C opt-level=3 -C target-cpu=native -C codegen-units=1 {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 1.3347,
-          "min_s": 1.333,
-          "user_s": 1.2252,
-          "max_rss_kb": 2212,
+          "median_s": 1.3369,
+          "min_s": 1.3296,
+          "user_s": 1.2272,
+          "max_rss_kb": 2396,
           "runs": [
-            1.3383,
-            1.3347,
-            1.333
+            1.3603,
+            1.3296,
+            1.3369
           ],
           "threads": 1,
-          "instructions": 5263974851,
-          "cycles": 5740106962
+          "instructions": 5263600964,
+          "cycles": 5732831826
         },
         "plenty-idiomatic": {
-          "median_s": 1.6349,
-          "min_s": 1.6228,
-          "user_s": 1.5309,
-          "max_rss_kb": 2572,
+          "median_s": 1.6732,
+          "min_s": 1.6622,
+          "user_s": 1.5723,
+          "max_rss_kb": 2788,
           "runs": [
-            1.6419,
-            1.6349,
-            1.6228
+            1.6622,
+            1.678,
+            1.6732
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 10634921285,
-          "cycles": 7224067546,
-          "ratio_to_reference": 1.225
+          "instructions": 9886386240,
+          "cycles": 7374973103,
+          "ratio_to_reference": 1.252
         }
       }
     },
@@ -162,50 +162,50 @@
       "reference_build": "rustc -C opt-level=3 -C target-cpu=native -C codegen-units=1 {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 11.4219,
-          "min_s": 11.1847,
-          "user_s": 37.0469,
-          "max_rss_kb": 156960,
+          "median_s": 13.3074,
+          "min_s": 12.984,
+          "user_s": 39.3339,
+          "max_rss_kb": 156232,
           "runs": [
-            11.4647,
-            11.1847,
-            11.4219
+            13.659,
+            13.3074,
+            12.984
           ],
           "threads": 7,
-          "instructions": 329469844746,
-          "cycles": 200663001707
+          "instructions": 329451404816,
+          "cycles": 179906952442
         },
         "plenty-idiomatic": {
-          "median_s": 13.8724,
-          "min_s": 13.5429,
-          "user_s": 13.5874,
-          "max_rss_kb": 373120,
+          "median_s": 14.7024,
+          "min_s": 14.3972,
+          "user_s": 14.4167,
+          "max_rss_kb": 373204,
           "runs": [
-            13.8724,
-            13.5429,
-            13.9956
+            14.7024,
+            14.3972,
+            15.6894
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 203575371262,
-          "cycles": 64016171882,
-          "ratio_to_reference": 1.215
+          "instructions": 202254192216,
+          "cycles": 67763643637,
+          "ratio_to_reference": 1.105
         },
         "plenty-parallel": {
-          "median_s": 6.7358,
-          "min_s": 4.819,
-          "user_s": 19.875,
-          "max_rss_kb": 373040,
+          "median_s": 5.7041,
+          "min_s": 5.514,
+          "user_s": 17.3423,
+          "max_rss_kb": 373252,
           "runs": [
-            6.7358,
-            6.7422,
-            4.819
+            5.7041,
+            5.7888,
+            5.514
           ],
           "threads": 7,
           "matches_reference": true,
-          "instructions": 205925437518,
-          "cycles": 78225754497,
-          "ratio_to_reference": 0.59
+          "instructions": 202533949229,
+          "cycles": 82777604328,
+          "ratio_to_reference": 0.429
         }
       }
     },
@@ -216,34 +216,34 @@
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 11.8028,
-          "min_s": 11.7754,
-          "user_s": 11.7206,
-          "max_rss_kb": 2024,
+          "median_s": 11.9784,
+          "min_s": 11.9774,
+          "user_s": 11.889,
+          "max_rss_kb": 2212,
           "runs": [
-            11.8671,
-            11.7754,
-            11.8028
+            11.9935,
+            11.9784,
+            11.9774
           ],
           "threads": 1,
-          "instructions": 87290422367,
-          "cycles": 55993375268
+          "instructions": 87290316247,
+          "cycles": 56000453323
         },
         "plenty-idiomatic": {
-          "median_s": 11.9171,
-          "min_s": 11.8848,
-          "user_s": 11.8273,
-          "max_rss_kb": 2312,
+          "median_s": 12.1219,
+          "min_s": 12.1198,
+          "user_s": 12.0126,
+          "max_rss_kb": 2504,
           "runs": [
-            12.0813,
-            11.8848,
-            11.9171
+            12.1277,
+            12.1219,
+            12.1198
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 132533298143,
-          "cycles": 56398225705,
-          "ratio_to_reference": 1.01
+          "instructions": 108668167139,
+          "cycles": 56509583927,
+          "ratio_to_reference": 1.012
         }
       }
     },
@@ -254,60 +254,90 @@
       "reference_build": "rustc -C opt-level=3 -C target-cpu=native -C codegen-units=1 {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 1.2966,
-          "min_s": 1.2901,
-          "user_s": 1.2886,
-          "max_rss_kb": 2208,
+          "median_s": 1.2976,
+          "min_s": 1.2948,
+          "user_s": 1.2893,
+          "max_rss_kb": 2556,
           "runs": [
-            1.2901,
-            1.2982,
-            1.2966
+            1.2976,
+            1.2948,
+            1.3139
           ],
           "threads": 1,
-          "instructions": 11450641606,
-          "cycles": 6120774822
+          "instructions": 11450672385,
+          "cycles": 6143895190
         },
         "plenty-idiomatic": {
-          "median_s": 2.6014,
-          "min_s": 2.5915,
-          "user_s": 2.5873,
-          "max_rss_kb": 2452,
+          "median_s": 1.9327,
+          "min_s": 1.9261,
+          "user_s": 1.9198,
+          "max_rss_kb": 2704,
           "runs": [
-            2.6156,
-            2.5915,
-            2.6014
+            1.9441,
+            1.9261,
+            1.9327
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 32100715842,
-          "cycles": 12235565055,
-          "ratio_to_reference": 2.006
+          "instructions": 23550761780,
+          "cycles": 8989770028,
+          "ratio_to_reference": 1.489
         },
         "plenty-clist": {
-          "median_s": 4.0697,
-          "min_s": 4.0558,
-          "user_s": 4.0484,
-          "max_rss_kb": 2628,
+          "median_s": 1.9833,
+          "min_s": 1.9806,
+          "user_s": 1.9725,
+          "max_rss_kb": 2656,
           "runs": [
-            4.0697,
-            4.0558,
-            4.1154
+            1.9878,
+            1.9806,
+            1.9833
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 78900699749,
-          "cycles": 18876410403,
-          "ratio_to_reference": 3.139
+          "instructions": 24000730022,
+          "cycles": 9222973044,
+          "ratio_to_reference": 1.528
         }
       }
     },
     "pidigits": {
-      "status": "blocked",
+      "status": "ready",
       "size": 10000,
       "site_size": 10000,
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output} -lgmp",
-      "programs": {},
-      "blocked_reason": "Plenty's standard library has no arbitrary-precision integer type; the benchmark needs bignum multiply, add and divide. The reference needs GMP (gmp.h and -lgmp)."
+      "programs": {
+        "reference": {
+          "median_s": 0.3881,
+          "min_s": 0.3849,
+          "user_s": 0.3845,
+          "max_rss_kb": 2944,
+          "runs": [
+            0.3933,
+            0.3849,
+            0.3881
+          ],
+          "threads": 1,
+          "instructions": 3648903898,
+          "cycles": 1784976269
+        },
+        "plenty-idiomatic": {
+          "median_s": 30.8721,
+          "min_s": 30.7251,
+          "user_s": 29.7412,
+          "max_rss_kb": 4144,
+          "runs": [
+            30.7251,
+            30.8721,
+            31.0404
+          ],
+          "threads": 1,
+          "matches_reference": true,
+          "instructions": 688866629150,
+          "cycles": 138676527341,
+          "ratio_to_reference": 79.547
+        }
+      }
     },
     "regex-redux": {
       "status": "ready",
@@ -316,34 +346,50 @@
       "reference_build": "cargo build --offline --locked --release --manifest-path reference/Cargo.toml (RUSTFLAGS='-C target-cpu=native')",
       "programs": {
         "reference": {
-          "median_s": 0.7382,
-          "min_s": 0.7362,
-          "user_s": 0.6276,
-          "max_rss_kb": 154080,
+          "median_s": 0.7404,
+          "min_s": 0.738,
+          "user_s": 0.6458,
+          "max_rss_kb": 154184,
           "runs": [
-            0.7362,
-            0.7451,
-            0.7382
+            0.7404,
+            0.738,
+            0.7444
           ],
           "threads": 9,
-          "instructions": 8411347362,
-          "cycles": 2964764129
+          "instructions": 8411548418,
+          "cycles": 2974726166
         },
         "plenty-idiomatic": {
-          "median_s": 3.3994,
-          "min_s": 3.3402,
-          "user_s": 3.0404,
-          "max_rss_kb": 344084,
+          "median_s": 1.2891,
+          "min_s": 1.2733,
+          "user_s": 1.0246,
+          "max_rss_kb": 155908,
           "runs": [
-            3.3402,
-            3.3994,
-            3.4544
+            1.2733,
+            1.2891,
+            1.2995
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 47918462098,
-          "cycles": 13851604109,
-          "ratio_to_reference": 4.605
+          "instructions": 15661909844,
+          "cycles": 4874254557,
+          "ratio_to_reference": 1.741
+        },
+        "plenty-parallel": {
+          "median_s": 1.0282,
+          "min_s": 1.028,
+          "user_s": 1.0649,
+          "max_rss_kb": 156784,
+          "runs": [
+            1.0282,
+            1.0321,
+            1.028
+          ],
+          "threads": 9,
+          "matches_reference": true,
+          "instructions": 15658512239,
+          "cycles": 4873097991,
+          "ratio_to_reference": 1.389
         }
       }
     },
@@ -354,34 +400,34 @@
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output}",
       "programs": {
         "reference": {
-          "median_s": 0.3895,
-          "min_s": 0.3832,
+          "median_s": 0.3714,
+          "min_s": 0.3711,
           "user_s": 0.1551,
-          "max_rss_kb": 249744,
+          "max_rss_kb": 249804,
           "runs": [
-            0.3988,
-            0.3895,
-            0.3832
+            0.3714,
+            0.377,
+            0.3711
           ],
           "threads": 1,
-          "instructions": 3617194686,
-          "cycles": 722154408
+          "instructions": 3617216468,
+          "cycles": 731581188
         },
         "plenty-idiomatic": {
-          "median_s": 0.411,
-          "min_s": 0.4099,
-          "user_s": 0.1949,
-          "max_rss_kb": 251120,
+          "median_s": 1.3073,
+          "min_s": 1.3042,
+          "user_s": 1.0959,
+          "max_rss_kb": 251176,
           "runs": [
-            0.4161,
-            0.411,
-            0.4099
+            1.31,
+            1.3073,
+            1.3042
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 4884709428,
-          "cycles": 879379594,
-          "ratio_to_reference": 1.055
+          "instructions": 16908069488,
+          "cycles": 5057539350,
+          "ratio_to_reference": 3.52
         }
       }
     },
@@ -392,34 +438,34 @@
       "reference_build": "clang -pipe -Wall -O3 -fomit-frame-pointer -march=native {source} -o {output} -lm",
       "programs": {
         "reference": {
-          "median_s": 1.1812,
-          "min_s": 1.1784,
-          "user_s": 1.1736,
-          "max_rss_kb": 2316,
+          "median_s": 1.1644,
+          "min_s": 1.1627,
+          "user_s": 1.1575,
+          "max_rss_kb": 2624,
           "runs": [
-            1.1812,
-            1.1849,
-            1.1784
+            1.1708,
+            1.1627,
+            1.1644
           ],
           "threads": 1,
-          "instructions": 10906909125,
-          "cycles": 5546863615
+          "instructions": 11208778150,
+          "cycles": 5455971870
         },
         "plenty-idiomatic": {
-          "median_s": 1.1985,
-          "min_s": 1.1925,
-          "user_s": 1.1912,
+          "median_s": 1.1996,
+          "min_s": 1.1943,
+          "user_s": 1.1914,
           "max_rss_kb": 2652,
           "runs": [
-            1.2004,
-            1.1985,
-            1.1925
+            1.1943,
+            1.1996,
+            1.2019
           ],
           "threads": 1,
           "matches_reference": true,
-          "instructions": 20581251023,
-          "cycles": 5640992512,
-          "ratio_to_reference": 1.015
+          "instructions": 16951387514,
+          "cycles": 5600893156,
+          "ratio_to_reference": 1.03
         }
       }
     }
