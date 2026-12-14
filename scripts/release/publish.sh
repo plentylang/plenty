@@ -48,7 +48,7 @@ shopt -u nullglob
 notes="$(mktemp)"
 published=""
 trap 'rm -f "$notes" "$notes.err"; if [ -n "$published" ]; then rm -rf "$published"; fi' EXIT
-"$here/release-notes.sh" "$dist" > "$notes"
+"$here/release-notes.sh" "${tag#v}" "$prerelease" > "$notes"
 
 flags=()
 latest=true
