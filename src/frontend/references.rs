@@ -926,6 +926,10 @@ impl Lower<'_> {
             || matches!(
                 &ungroup(e).kind,
                 Expression::Call(..)
+                    | Expression::Collection {
+                        kind: "generator",
+                        ..
+                    }
                     | Expression::Block(..)
                     | Expression::Match(..)
                     | Expression::Conditional { .. }
@@ -1180,7 +1184,13 @@ impl Lower<'_> {
     /// generator owns its state, or a binding of one. It holds no loan to
     /// check (issue #899).
     pub(super) fn owned_frame_value(&self, e: &Expr) -> bool {
-        match &ungroup(e).kind {
+        let e = ungroup(e);
+        match &e.kind {
+            // The joined type may borrow even when this particular
+            // expression's synthesized producer owns all its inputs.
+            Expression::Collection {
+                kind: "generator", ..
+            } => self.joins.owned_expressions.contains(&e.at.position()),
             // A function taking a generator specializes per argument, and
             // wrapping a borrowing generator makes its frame borrow too.
             Expression::Call(name, _) => self.sigs.get(name).is_some_and(|sig| {

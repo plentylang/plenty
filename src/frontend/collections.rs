@@ -3059,8 +3059,10 @@ impl Lower<'_> {
             };
             self.observe_expected(argument, hint, ops)?
         };
+        let borrowed_text = matches!(&ty, Ty::Generator(g) if matches!(&g.element, Ty::Ref(t, false) if **t == Ty::Str));
         if matches!(ty, Ty::Array(..))
             || ty.element() != Some(Ty::Str)
+                && !borrowed_text
                 && !(range
                     && (ty == text_view()
                         || matches!(&ty, Ty::View(element, _) if **element == Ty::Str)))

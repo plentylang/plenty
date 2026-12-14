@@ -37,10 +37,7 @@ impl Lower<'_> {
         }
         let needs_range = receiver_view
             || args.iter().any(|arg| self.is_text_view(arg))
-            || name == "join"
-                && args.first().is_some_and(|arg| {
-                    matches!(self.expression_type_hint(arg), Some(Ty::View(_, _)))
-                });
+            || name == "join" && args.first().is_some_and(|arg| self.is_view(arg));
         if !needs_range {
             return None;
         }

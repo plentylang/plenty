@@ -55,6 +55,7 @@ pub(super) unsafe fn call(
                     b'G' => strings::try_join_generator_range(
                         source,
                         b as *mut crate::generators::Generator,
+                        (*descriptor).key.is_some_and(|item| item.kind == b'r'),
                     ),
                     b'V' => join_view(source, b, (*descriptor).key(), None),
                     _ => {

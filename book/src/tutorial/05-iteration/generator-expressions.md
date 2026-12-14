@@ -14,12 +14,14 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
         values.append(outcome?)?
     print(values)?
     words = ["tea", "", "café"]?
-    print(", ".join(w for w in words if w != "")?)?
+    print(", ".join(w for w in &words if w != "")?)?
+    print(len(words))?
     Ok(())
 ```
 ```output
 [0, 1, 9]
 tea, café
+3
 ```
 
 The square helper returns a `Result` because arbitrary `i64` squares can
@@ -27,19 +29,18 @@ overflow. The generator yields those results without unwrapping them; the loop
 uses `?` in `main` before appending each value. A caller's arithmetic mode never
 changes a producer's declared contract.
 
-`separator.join` accepts any iterable of `str`, so the selected words are
-joined without first collecting them into a list. A generator cannot be
-measured in advance, so `join` grows a scratch buffer as pieces arrive; a list,
-set, or dictionary is measured first and needs only the result's allocation.
+The generator borrows `words` and yields each nonempty word as a shared
+`&str`. The call to `join` consumes the generator, so you can reuse the list.
+To join every word, use `", ".join(&words)?` directly. That lets `join` measure
+the list first and avoid the scratch buffer it needs for a generator.
 A consumer that stops early, such as the [pipeline](pipelines.md) method
 `any`, leaves the remaining elements unevaluated.
 
 The outer source evaluates when the generator is created. Filters, elements,
-and inner `for` sources evaluate on demand. The generator owns its sources
-and copies or moves any enclosing local values it uses; copied captures are
-snapshots. Borrowed inputs are unsupported because a suspended frame cannot
-retain a reference into its caller. Use `copy(values)?` to preserve an owned list,
-or consume a borrowing [pipeline](../10-functions/pipelines.md) locally instead.
+and inner `for` sources evaluate on demand. Owned inputs and enclosing values
+move or copy into the generator. A shared borrow stays live while the generator or
+a reference it yielded can use the data. If you store the generator in a
+variable, finish using it and its borrowed items before changing the list.
 
 Parentheses can be omitted for a sole argument. With additional arguments,
 write `consume((n for n in source), other)`. Generator expressions follow the

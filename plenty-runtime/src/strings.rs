@@ -780,25 +780,35 @@ fn join_scalars_range(
 pub(crate) unsafe fn try_join_generator(
     separator: *const Text,
     generator: *mut crate::generators::Generator,
+    borrowed: bool,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the caller lends the separator and owns the generator frame.
-    unsafe { join_generator_range(utf8(&separator), scalar_len(separator), generator) }
+    unsafe { join_generator_range(utf8(&separator), scalar_len(separator), generator, borrowed) }
 }
 
 pub(crate) unsafe fn try_join_generator_range(
     separator: &str,
     generator: *mut crate::generators::Generator,
+    borrowed: bool,
 ) -> Result<*mut Text, AllocError> {
     // SAFETY: the caller lends the separator and owns the generator frame.
-    unsafe { join_generator_range(separator, separator.chars().count() as u64, generator) }
+    unsafe {
+        join_generator_range(
+            separator,
+            separator.chars().count() as u64,
+            generator,
+            borrowed,
+        )
+    }
 }
 
 unsafe fn join_generator_range(
     separator: &str,
     separator_scalars: u64,
     generator: *mut crate::generators::Generator,
+    borrowed: bool,
 ) -> Result<*mut Text, AllocError> {
-    // SAFETY: the compiler supplies a live owned generator of str values;
+    // SAFETY: the compiler supplies a live generator of str or &str;
     // each yielded owner is released after its bytes enter the scratch buffer.
     unsafe {
         let mut buffer = Vec::<u8>::new();
@@ -816,14 +826,20 @@ unsafe fn join_generator_range(
             if crate::generators::plenty_generator_resume(generator, &mut item) == 0 {
                 break;
             }
-            let piece = item as *const Text;
+            let piece = if borrowed {
+                *(item as *const *const Text)
+            } else {
+                item as *const Text
+            };
             let appended = if first {
                 append(bytes(&piece), scalar_len(piece))
             } else {
                 append(separator.as_bytes(), separator_scalars)
                     .and_then(|()| append(bytes(&piece), scalar_len(piece)))
             };
-            memory::plenty_release(piece as *mut Header);
+            if !borrowed {
+                memory::plenty_release(piece as *mut Header);
+            }
             appended?;
             first = false;
         }

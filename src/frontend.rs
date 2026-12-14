@@ -4018,7 +4018,7 @@ impl Lower<'_> {
                 // a context exit, which can reborrow that same parameter.
                 Some(self.check_return_reference(e.unwrap(), &returned)?)
                     .filter(|loan| !self.contexts.is_empty() || !self.absent_loan(*loan))
-            } else if lends_frame {
+            } else if lends_frame && !self.owned_frame_value(e.unwrap()) {
                 Some(self.check_returned_frame(e.unwrap(), &returned)?)
             } else {
                 None
@@ -4358,8 +4358,10 @@ impl Lower<'_> {
                         && expected == Ty::Unit
                     {
                         let actual = self.value(e, ops)?;
-                        if actual.restricted_storage() {
-                            return Err(e.at.error("generator expression elements cannot be references, generators, closures, or scoped tasks"));
+                        if matches!(actual, Ty::Ref(_, false)) {
+                            self.check_yielded_reference(e, ops)?;
+                        } else if actual.restricted_storage() {
+                            return Err(e.at.error("generator expression elements cannot be mutable references, generators, closures, or scoped tasks"));
                         }
                         self.yield_type = Some(actual.clone());
                         actual
@@ -6043,11 +6045,12 @@ fn lower_body(
             yield_type = lower.yield_type.clone();
             sig = Arc::new(FnSig {
                 inputs: sig.inputs.clone(),
-                outputs: vec![crate::generator::ty(
+                outputs: vec![crate::generator::producer(
                     yield_type
                         .clone()
                         .expect("generator expression yields a value"),
                     Some(f.name.clone()),
+                    sig.outputs[0].lends_frame(),
                 )],
             });
             lower.sigs.insert(f.name.clone(), sig.clone());

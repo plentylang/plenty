@@ -431,6 +431,8 @@ print(guards.peek_ref().is_some())?
 fn generator_pipelines_compose_lazily_and_keep_callback_state() {
     native(
         r#"
+values = [1, 2]?
+print((*n for n in &values).try_fold(0, add)?, values)?
 print(naturals().take(10).filter(even).map(square).try_fold(0, add_result)?)?
 offset = 100
 shifted = (n for n in [1, 2, 3]?).map(def [offset](n: i64) -> Result[i64, OverflowError[i64]]: Ok(n + offset))
@@ -449,6 +451,7 @@ for n in [6, 1, 4, 3]?:
 print(drain(heap).filter(even).try_fold(0, add)?)?
 "#,
         r#"
+3 [1, 2]
 120
 [101, 102, 103]
 (1, 0)
@@ -583,11 +586,6 @@ fn unsupported_orders_sources_and_escaping_borrows_are_rejected() {
     assert!(
         stored.contains("closures with borrowed captures cannot be stored in generic data"),
         "{stored}"
-    );
-    let view = rejected("values = [1, 2]?\nprint((n for n in &values).fold(0, add))?");
-    assert!(
-        view.contains("generator expressions require owned inputs"),
-        "{view}"
     );
 }
 

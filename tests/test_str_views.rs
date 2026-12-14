@@ -757,11 +757,12 @@ def main() -> Result[(), AllocError | IoError]:
     keys = {"b": 2, "a": 1}?
     print(sep.join("ab")?, sep.join(source())?, "-".join(text)?, sep.join(text)?)?
     print(sep.join(pieces)?, sep.join(&pieces[:])?, sep.join(keys)?)?
+    print("-".join(&pieces[1:])?, "-".join(&pieces[:0])?, pieces)?
     generator = (word for word in ["a", "b"]?)
     print(sep.join(generator)?, sep.join([]?)?, sep.join("")?)?
     Ok(())
 "#,
-        "source\na-b h-é-🙂 h-é-🙂 h-é-🙂\nhé-🙂 hé-🙂 b-a\na-b  \n",
+        "source\na-b h-é-🙂 h-é-🙂 h-é-🙂\nhé-🙂 hé-🙂 b-a\n🙂  [\"hé\", \"🙂\"]\na-b  \n",
     );
 }
 

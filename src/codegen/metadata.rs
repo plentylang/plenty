@@ -239,6 +239,11 @@ fn define_type(
             word(&mut layout, 16, 1);
             links.push((136, blob(module, layout, &[])?));
         }
+        // The streaming join runtime must distinguish a yielded text
+        // handle from a reference to the caller's handle.
+        Ty::Generator(g) if matches!(&g.element, Ty::Ref(t, false) if **t == Ty::Str) => {
+            links.push((8, reserve(module, runtime, &g.element, pending)?));
+        }
         Ty::View(t, _) if **t == Ty::Text => {}
         Ty::List(t)
         | Ty::Clist(t)

@@ -756,3 +756,68 @@ fn items_of_a_moved_generator_parameter_keep_the_callers_source_borrowed() {
         );
     }
 }
+
+#[test]
+fn generator_expressions_borrow_until_consumed() {
+    assert_stdout(
+        &main_body(
+            r#"mut xs = ["tea", "", "café"]?
+print(",".join(a for a in &xs)?)?
+g = (*a for a in &xs if a != "")
+print("+".join(g)?)?
+print("/".join(names(&xs))?)?
+xs.append("end")?
+print(xs)?"#,
+        ),
+        "tea,,café\ntea+café\ntea//café\n[\"tea\", \"\", \"café\", \"end\"]\n",
+    );
+}
+
+#[test]
+fn expressions_keep_sources_and_captures_borrowed() {
+    for body in [
+        "g = (a for a in &xs)\nxs.clear()\nprint(\",\".join(g)?)?",
+        "g = (*a for a in &xs)\nxs.clear()\nprint(\",\".join(g)?)?",
+        "mut g = (a for a in &xs)\na = next(g)\ndrop(g)\nxs.clear()\nprint(a)?",
+        "ys = [\"y\"]?\ng = (a for a, b in zip(&ys, &xs) if a != b)\nxs.clear()\nprint(\",\".join(g)?)?",
+        "ys = [\"y\"]?\nr = &xs\ng = (a for a in &ys if len(r) > 0)\nxs.clear()\nprint(\",\".join(g)?)?",
+    ] {
+        let error = check_error(&main_body(&format!("mut xs = [\"x\"]?\n{body}")));
+        assert!(error.contains("conflicting borrow"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn expressions_relay_parameter_borrows_and_comprehensions_read_items() {
+    assert_stdout(
+        &with_names(
+            r#"
+def filtered(xs: &list[str]) -> Generator[&str]:
+    (a for a in xs if a != "")
+
+def main() -> Result[(), AllocError | IoError]:
+    xs = ["tea", "", "café"]?
+    sep = "a::b"
+    print((&sep[1:3]).join(a for a in filtered(&xs))?)?
+    print([*a for a in names(&xs)]?)?
+    print(",".join(a for a in &xs[:])?)?
+    Ok(())
+"#,
+        ),
+        "tea::café\n[\"tea\", \"\", \"café\"]\ntea,,café\n",
+    );
+    let error = check_error(
+        r#"
+def dangling() -> Generator[&str]:
+    xs = ["hi"].unwrap()
+    (s for s in &xs)
+
+def main() -> ():
+    pass
+"#,
+    );
+    assert!(
+        error.contains("a returned generator may borrow only"),
+        "{error}"
+    );
+}

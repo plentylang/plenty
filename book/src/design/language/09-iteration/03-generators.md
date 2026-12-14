@@ -447,8 +447,9 @@ Limits:
   longer used.
 - An item returned by `next` through a `&mut Generator[&T]` parameter keeps
   the generator borrowed, not only its source.
-- `.generator()`, comprehensions, `sorted`, `join` and `extend` reject
-  reference items.
+- `.generator()`, `sorted` and `extend` reject reference items.
+  A comprehension can read them to produce owned elements, as in
+  `[*x for x in names(&xs)]?`. Text `join` accepts `Generator[&str]`.
 - A generator cannot be assigned through a `&mut Generator[T]` reference when
   it borrows; advance it with `next`, or assign a new generator to the owning
   binding.
@@ -532,8 +533,13 @@ Inputs and referenced enclosing local values copy or move into the frame at
 creation. Copyable captures are snapshots; later assignments do not change them.
 Affine captures become unavailable to the caller. Captures are taken in order
 of first use in the remaining clauses, then the yielded expression, after the
-outer source. References cannot be captured, including a borrowed outer source;
-use an owned source or `copy(source)?`. Adapter sources `enumerate`, `zip`, and
+outer source.
+
+A shared reference or view in the outer source or a capture keeps its owner
+borrowed through the last use of the generator and any yielded
+references. For example, `(w for w in &words)` yields `&str` for a `list[str]`,
+while `(*w for w in &words)` yields `str`. A reference into the frame's own
+state cannot be yielded. Adapter sources `enumerate`, `zip`, and
 `reversed` evaluate their inputs at creation without allocating an adapter.
 
 Construction and advancement add no heap allocation beyond the expressions
