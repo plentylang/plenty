@@ -2,7 +2,7 @@
 //! the predicted type (including a negative control) and run both forms on
 //! the same inputs against a small Rust evaluator.
 
-use super::{Expected::*, check_steps, shrink};
+use super::{Expected::*, check_steps, primary, shrink, with_source};
 use std::fmt::Write;
 use std::process::Command;
 
@@ -108,7 +108,11 @@ fn nested_and_extracted_types() {
                     let probe = function("probe", steps, bindings, wrong);
                     Some((
                         format!("{HELPERS}{probe}"),
-                        if wrong { TypeMismatch } else { Accept },
+                        if wrong {
+                            TypeMismatch("i64".into(), "bool".into())
+                        } else {
+                            Accept
+                        },
                     ))
                 })
                 .expect("every expression sequence has a type");
@@ -144,8 +148,8 @@ fn program(batch: &[Vec<Op>]) -> (String, String) {
 
 #[derive(PartialEq)]
 enum Failure {
-    Compile,
-    Exit,
+    Compile(String),
+    Exit(std::process::ExitStatus),
     Output,
 }
 
@@ -153,12 +157,20 @@ fn run(batch: &[Vec<Op>]) -> Option<(Failure, String)> {
     let (source, expected) = program(batch);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("probe");
-    if let Err(error) = plenty::compile_source_to_executable(&source, &path) {
-        return Some((Failure::Compile, format!("{error}\n{source}")));
+    if let Err(error) = with_source(&source, || {
+        plenty::compile_source_to_executable(&source, &path)
+    }) {
+        return Some((
+            Failure::Compile(primary(&error.to_string()).to_owned()),
+            format!("{error}\n{source}"),
+        ));
     }
     let output = Command::new(path).output().unwrap();
     if !output.status.success() {
-        return Some((Failure::Exit, format!("{output:?}\n{source}")));
+        return Some((
+            Failure::Exit(output.status),
+            format!("{output:?}\n{source}"),
+        ));
     }
     if output.stdout != expected.as_bytes() {
         return Some((

@@ -12,30 +12,72 @@ mod expressions;
 #[path = "type_laws/ownership.rs"]
 mod ownership;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Expected {
     Accept,
-    TypeMismatch,
+    TypeMismatch(String, String),
     Reject(&'static str),
 }
 
 use Expected::*;
 
-fn mismatch(mut definitions: String, expected: Expected) -> Option<(Option<String>, String)> {
-    definitions.push_str("\n\ndef main() -> ():\n    ()\n");
-    let diagnostic = plenty::check_source(&definitions)
-        .err()
-        .map(|error| error.to_string());
-    match (expected, diagnostic.as_deref()) {
-        (Accept, None) => None,
-        (TypeMismatch, Some(msg)) if msg.contains("expected ") && msg.contains(", got ") => None,
-        (Reject(reason), Some(msg)) if msg.contains(reason) => None,
-        _ => Some((diagnostic, definitions)),
+// In-memory diagnostics start with line:column. Notes and positions can
+// change when shrinking, but the primary error must stay the same.
+fn primary(diagnostic: &str) -> &str {
+    let line = diagnostic.lines().next().unwrap_or_default();
+    if let Some((position, message)) = line.split_once(": ")
+        && let Some((row, column)) = position.split_once(':')
+        && row.parse::<u32>().is_ok()
+        && column.parse::<u32>().is_ok()
+    {
+        return message;
+    }
+    line
+}
+
+impl Expected {
+    fn matches(&self, diagnostic: Option<&str>) -> bool {
+        match (self, diagnostic.map(primary)) {
+            (Accept, None) => true,
+            // A conditional can compare its arms in either order. Check
+            // both types so an arity error cannot satisfy this expectation.
+            (TypeMismatch(a, b), Some(msg)) => {
+                msg == format!("expected {a}, got {b}") || msg == format!("expected {b}, got {a}")
+            }
+            (Reject(reason), Some(msg)) => msg.contains(reason),
+            _ => false,
+        }
     }
 }
 
+#[test]
+fn rejection_requires_the_intended_primary_error() {
+    let want = TypeMismatch("i64".into(), "bool".into());
+    assert!(want.matches(Some("2:5: expected bool, got i64")));
+    assert!(!want.matches(Some("2:5: expected 1 argument, got 2")));
+    assert!(!want.matches(Some("2:5: expected str, got i64")));
+    assert!(!want.matches(Some("2:5: syntax error\n  note: expected bool, got i64")));
+}
+
+// A compiler panic bypasses ordinary diagnostics. Print the input before
+// resuming the original panic so the failing case can be replayed.
+fn with_source<T>(source: &str, run: impl FnOnce() -> T + std::panic::UnwindSafe) -> T {
+    std::panic::catch_unwind(run).unwrap_or_else(|panic| {
+        eprintln!("compiler panicked on:\n{source}");
+        std::panic::resume_unwind(panic)
+    })
+}
+
+fn mismatch(mut definitions: String, expected: &Expected) -> Option<(Option<String>, String)> {
+    definitions.push_str("\n\ndef main() -> ():\n    ()\n");
+    let diagnostic = with_source(&definitions, || plenty::check_source(&definitions))
+        .err()
+        .map(|error| error.to_string());
+    (!expected.matches(diagnostic.as_deref())).then_some((diagnostic, definitions))
+}
+
 fn check(definitions: String, expected: Expected) {
-    if let Some((got, source)) = mismatch(definitions, expected) {
+    if let Some((got, source)) = mismatch(definitions, &expected) {
         panic!(
             "expected {expected:?}, got {}\n\n{source}",
             got.as_deref().unwrap_or("acceptance")
@@ -68,12 +110,12 @@ fn check_steps<T: Clone>(
     build: impl Fn(&[T]) -> Option<(String, Expected)>,
 ) -> Option<Expected> {
     let (definitions, expected) = build(steps)?;
-    if let Some((mut got, mut source)) = mismatch(definitions, expected) {
+    if let Some((mut got, mut source)) = mismatch(definitions, &expected) {
         let reduced = shrink(steps, |candidate| {
             if let Some((text, want)) = build(candidate)
                 && want == expected
-                && let Some((error, program)) = mismatch(text, want)
-                && error.is_some() == got.is_some()
+                && let Some((error, program)) = mismatch(text, &want)
+                && error.as_deref().map(primary) == got.as_deref().map(primary)
             {
                 got = error;
                 source = program;
@@ -89,6 +131,34 @@ fn check_steps<T: Clone>(
         );
     }
     Some(expected)
+}
+
+#[test]
+#[should_panic(expected = "3 steps reduced to 2")]
+fn shrinking_preserves_the_original_diagnostic() {
+    // Deliberately predict acceptance. Removing the prefix moves the error,
+    // but removing either of the last two steps changes it to a name error.
+    check_steps(&[0, 1, 2], |steps| {
+        let prefix = if steps.contains(&0) {
+            "    y = 0\n"
+        } else {
+            ""
+        };
+        let value = if steps.ends_with(&[1, 2]) {
+            "True"
+        } else {
+            "unknown"
+        };
+        Some((format!("def probe() -> i64:\n{prefix}    {value}"), Accept))
+    });
+}
+
+// Only the diagnostic spelling is sorted. Send the original source order
+// to the checker, including reversed destinations.
+fn sum_name(sum: &str) -> String {
+    let mut names = sum.split(" | ").collect::<Vec<_>>();
+    names.sort_unstable();
+    names.join(" | ")
 }
 
 // Anonymous sums denote nonempty sets. Reverse the destination spelling
@@ -117,7 +187,11 @@ fn value_flow_agrees_across_contexts() {
     sums(
         ["i64", "u8", "Left", "Right"],
         |input, output, subset, _| {
-            let expected = if subset { Accept } else { TypeMismatch };
+            let expected = if subset {
+                Accept
+            } else {
+                TypeMismatch(sum_name(input), sum_name(output))
+            };
             for body in [
                 "x".to_owned(),
                 format!("y: {output} = x\n    y"),
@@ -147,7 +221,7 @@ def take(value: {output}) -> {output}:
 def probe(x: {input}, other: {output}, flag: bool) -> {output}:
     {body}"
                     ),
-                    expected,
+                    expected.clone(),
                 );
             }
         },
@@ -160,7 +234,13 @@ fn result_widening_agrees_with_propagation() {
         ["IoError", "ParseError", "AllocError", "ZeroDivisionError"],
         |input, output, subset, _| {
             for (body, reason) in [
-                ("x", TypeMismatch),
+                (
+                    "x",
+                    TypeMismatch(
+                        format!("Result[i64, {}]", sum_name(input)),
+                        format!("Result[i64, {}]", sum_name(output)),
+                    ),
+                ),
                 ("Ok(x?)", Reject("cannot propagate as")),
             ] {
                 check(
@@ -188,7 +268,19 @@ fn widening_does_not_lift_through_containers_or_result_success() {
             let to = wrapper.replace('T', output);
             check(
                 format!("def probe(x: {from}) -> {to}:\n    x"),
-                if equal { Accept } else { TypeMismatch },
+                if equal {
+                    Accept
+                } else {
+                    let display = if wrapper == "(bool, T)" {
+                        "tuple[bool, T]"
+                    } else {
+                        wrapper
+                    };
+                    TypeMismatch(
+                        display.replace('T', &sum_name(input)),
+                        display.replace('T', &sum_name(output)),
+                    )
+                },
             );
         }
     });
@@ -309,7 +401,7 @@ fn integer_literals_respect_context_at_both_limits() {
                         format!(
                             "def take(x: {ty}) -> {ty}:\n    x\n\ndef probe() -> {ty}:\n    {body}"
                         ),
-                        expected,
+                        expected.clone(),
                     );
                 }
             }
