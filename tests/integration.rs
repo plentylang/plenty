@@ -800,6 +800,8 @@ mod test_tuples;
 mod test_tutorial;
 #[path = "test_type_cycles.rs"]
 mod test_type_cycles;
+#[path = "test_type_laws.rs"]
+mod test_type_laws;
 #[path = "test_typed_ranges.rs"]
 mod test_typed_ranges;
 #[path = "test_typed_stream_prototype.rs"]
