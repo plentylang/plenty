@@ -111,3 +111,51 @@ fn shrinking_isolates_a_move_and_its_later_use() {
     });
     assert!(matches!(reduced.as_slice(), [Move, Read]));
 }
+
+#[test]
+fn generator_sources_stay_shared_until_the_last_dependent_use() {
+    // Every frame reads xs. After dropping the frame, only a borrowed
+    // item can keep xs live. Joining returns an independent string.
+    for (setup, binding) in [
+        ("", "a in &xs"),
+        ("", "a in &xs[:]"),
+        ("", "a in reversed(&xs)"),
+        ("", "a in (s for s in &xs)"),
+        ("ys = [1].unwrap()", "i, a in zip(&ys, &xs)"),
+        ("a = &xs[0]", "i in range(1)"),
+    ] {
+        for (item, borrowed) in [("a", true), ("*a", false)] {
+            let prefix = format!(
+                r#"def probe() -> ():
+    mut xs = ["tea"].unwrap()
+    {setup}
+    mut g = ({item} for {binding})
+"#
+            );
+            let join = r#"joined = ",".join(g).unwrap()"#;
+            let take = "held = next(g)\n    drop(g)";
+            for (before, after, live) in [
+                ("", join, true),
+                (join, "print(joined).unwrap()", false),
+                (take, "print(held).unwrap()", borrowed),
+                (
+                    "held = next(g)\n    drop(g)\n    print(held).unwrap()",
+                    "",
+                    false,
+                ),
+            ] {
+                for (operation, writes) in [("len(xs)", false), ("xs.clear()", true)] {
+                    let expected = if live && writes {
+                        Reject("conflicting borrow")
+                    } else {
+                        Accept
+                    };
+                    super::check(
+                        format!("{prefix}    {before}\n    {operation}\n    {after}\n    ()"),
+                        expected,
+                    );
+                }
+            }
+        }
+    }
+}
