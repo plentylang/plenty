@@ -205,6 +205,7 @@ pub(super) fn prepare(
         ceilings: HashMap::default(),
         constants: HashMap::default(),
         call_wrappers: HashMap::default(),
+        wrapper_sources: HashMap::default(),
         serial_stack: HashMap::default(),
         deferred_reporting: HashMap::default(),
         unused_methods: HashMap::default(),
@@ -284,6 +285,12 @@ pub(super) fn prepare(
     Ok((engine, signatures))
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct WrapperSource {
+    pub(super) callee: String,
+    pub(super) positions: Vec<usize>,
+}
+
 #[derive(Clone)]
 pub(super) struct Engine {
     /// Entry reporting formats with the application's access, like print in main.
@@ -295,7 +302,10 @@ pub(super) struct Engine {
     pub(super) defaults: HashMap<String, Vec<Option<Expr>>>,
     pub(super) ceilings: HashMap<String, Vec<(String, Option<StaticCheck>)>>,
     pub(super) constants: HashMap<String, Arc<Function>>,
-    pub(super) call_wrappers: HashMap<(String, Vec<usize>), String>,
+    pub(super) call_wrappers: HashMap<Arc<WrapperSource>, String>,
+    /// Only wrappers and their specializations need source argument order.
+    /// Scanning the instance cache for each ordinary call makes lowering quadratic.
+    pub(super) wrapper_sources: HashMap<String, Arc<WrapperSource>>,
     pub(super) serial_stack: HashMap<String, serial_stack::Guard>,
     /// Conditional Context methods retain their declarations without lowering
     /// an unsupported cause's formatting body merely by constructing Context.
@@ -2326,34 +2336,25 @@ impl Engine {
         if !symbol.starts_with("__plenty_call_wrapper_") {
             return None;
         }
-        self.call_wrappers
-            .iter()
-            .find_map(|((callee, _), wrapper)| (wrapper == symbol).then_some(callee.as_str()))
+        self.wrapper_sources
+            .get(symbol)
+            .map(|source| source.callee.as_str())
+    }
+
+    pub(super) fn inherit_wrapper(&mut self, name: &str, symbol: &str) {
+        if let Some(source) = self.wrapper_sources.get(name) {
+            self.wrapper_sources
+                .insert(symbol.to_owned(), Arc::clone(source));
+        }
     }
 
     /// Source parameter order for a wrapper, including its concrete generic
     /// and frame specializations. Runtime arguments remain in written order;
     /// appended hidden lent-state parameters follow all source parameters.
     pub(super) fn wrapper_positions(&self, symbol: &str) -> Option<&[usize]> {
-        if let Some(positions) = self
-            .call_wrappers
-            .iter()
-            .find_map(|((_, positions), wrapper)| (wrapper == symbol).then_some(positions))
-        {
-            return Some(positions);
-        }
-        if let Some(name) = self
-            .frames
-            .iter()
-            .find_map(|((name, _), instance)| (instance == symbol).then_some(name))
-        {
-            return self.wrapper_positions(name);
-        }
-        self.cache.iter().find_map(|((id, _), instance)| {
-            (instance == symbol)
-                .then(|| self.wrapper_positions(&self.instantiated[*id as usize].0))
-                .flatten()
-        })
+        self.wrapper_sources
+            .get(symbol)
+            .map(|source| source.positions.as_slice())
     }
 
     /// Returned borrows use the first declared lending parameter, even when
@@ -2380,14 +2381,7 @@ impl Engine {
     /// Whether `symbol` is a named-argument wrapper or a specialization of
     /// one, whose body is synthesized at its first call site.
     pub(super) fn is_wrapper(&self, symbol: &str) -> bool {
-        self.wrapped(symbol).is_some()
-            || self
-                .frames
-                .iter()
-                .any(|((name, _), instance)| instance == symbol && self.is_wrapper(name))
-            || self.cache.iter().any(|((id, _), instance)| {
-                instance == symbol && self.wrapped(&self.instantiated[*id as usize].0).is_some()
-            })
+        self.wrapper_sources.contains_key(symbol)
     }
 
     /// A frame specializes its consumer for the argument types at one call,
@@ -3063,6 +3057,7 @@ impl Engine {
             display,
             depth,
         };
+        self.inherit_wrapper(name, &symbol);
         if !demanded.is_empty() {
             // A body error is attributed to the bounded instance, as if the
             // instance had called the method.

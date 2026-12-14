@@ -836,6 +836,7 @@ impl Lower<'_> {
                 ..Default::default()
             },
         )?;
+        self.generics.inherit_wrapper(name, &symbol);
         self.generics.frames.insert(key, symbol.clone());
         // A frame is named by its consumer, which may itself be an instance.
         let display = match self.generics.display_names.get(name) {
