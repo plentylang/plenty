@@ -1,0 +1,113 @@
+//! Enumerate legal prefixes and their first illegal transition. A final use
+//! of a pending loan keeps it live across the intervening owner operations.
+
+use super::{Expected, Expected::*, check_steps};
+
+#[derive(Clone, Copy)]
+enum Action {
+    Read,
+    Edit,
+    Move,
+    Reset,
+    Share,
+    Lend,
+    Finish,
+}
+use Action::*;
+
+#[derive(Clone, Copy)]
+enum State {
+    Owned,
+    Moved,
+    Shared,
+    Exclusive,
+}
+use State::*;
+
+fn model(trace: &[Action]) -> Option<(String, Expected)> {
+    let mut source = String::from(
+        "class Item:
+    n: i64
+
+def take(a: Item) -> ():
+    ()
+
+def read(a: &Item) -> ():
+    ()
+
+def edit(a: &mut Item) -> ():
+    a.n = 1
+
+def probe() -> ():
+    mut x = Item(0)
+",
+    );
+    let mut state = Owned;
+    let mut loan = 0;
+    let mut expected = Accept;
+    for action in trace {
+        if expected != Accept {
+            return None;
+        }
+        // Model one persistent loan. Read and Edit use transient loans.
+        match (state, action) {
+            (Shared | Exclusive, Share | Lend) | (Owned | Moved, Finish) => return None,
+            (Shared, Read) => (),
+            (Shared | Exclusive, Finish) => state = Owned,
+            (Shared | Exclusive, _) => expected = Reject("conflicting borrow"),
+            (_, Reset) => state = Owned,
+            (Moved, _) => expected = Reject("use of moved binding"),
+            (Owned, Move) => state = Moved,
+            (Owned, Share) => state = Shared,
+            (Owned, Lend) => state = Exclusive,
+            (Owned, Read | Edit) => (),
+        }
+        let line = match action {
+            Read => "read(&x)".into(),
+            Edit => "edit(&mut x)".into(),
+            Move => "take(x)".into(),
+            Reset => "x = Item(2)".into(),
+            Share | Lend => {
+                loan += 1;
+                let borrow = if matches!(action, Share) {
+                    "&"
+                } else {
+                    "&mut "
+                };
+                format!("loan{loan} = {borrow}x")
+            }
+            Finish => format!("read(loan{loan})"),
+        };
+        source.push_str(&format!("    {line}\n"));
+    }
+    if matches!(state, Shared | Exclusive) {
+        source.push_str(&format!("    read(loan{loan})\n"));
+    }
+    source.push_str("    ()");
+    Some((source, expected))
+}
+
+#[test]
+fn owner_operations_through_four_steps() {
+    fn visit(trace: &mut Vec<Action>) {
+        for action in [Read, Edit, Move, Reset, Share, Lend, Finish] {
+            trace.push(action);
+            if check_steps(trace, model) == Some(Accept) && trace.len() < 4 {
+                visit(trace);
+            }
+            trace.pop();
+        }
+    }
+    visit(&mut vec![]);
+}
+
+#[test]
+fn shrinking_isolates_a_move_and_its_later_use() {
+    // Simulate a checker that accepts every use after move. The model
+    // must keep both causal operations, even when removing a loan pair.
+    let trace = [Share, Finish, Edit, Move, Read];
+    let reduced = super::shrink(&trace, |ops| {
+        matches!(model(ops), Some((_, Reject("use of moved binding"))))
+    });
+    assert!(matches!(reduced.as_slice(), [Move, Read]));
+}
