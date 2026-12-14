@@ -26,7 +26,7 @@ extern def raw_clear_fd(p: u64) -> i64 = "plenty_blocking_clear_fd"
 @may_block
 extern def raw_wait_poll(p: u64, deadline: u64, duration: u64) -> i64 = "plenty_blocking_wait_poll"
 @thread_safe
-extern def raw_submit(p: u64, a: u64, actor: u64, inc: u64, home: i64, wake_fd: i64, adapter: u64, worker: u64, fmt: u64, deadline: u64, source: &[u8] as strided) -> i64 = "plenty_blocking_submit"
+extern def raw_submit(p: u64, a: u64, actor: u64, inc: u64, home: i64, wake_fd: i64, adapter: u64, worker: u64, fmt: u64, native: i64, deadline: u64, source: &[u8] as strided) -> i64 = "plenty_blocking_submit"
 @thread_safe
 extern def actor_home_epoch(wake_fd: i64) -> u64 = "plenty_blocking_home_epoch"
 @thread_safe
@@ -67,6 +67,17 @@ pub class Limits:
     pub max_input_bytes: i64
     pub max_output_bytes: i64
     pub max_worker_bytes: i64
+
+@copy
+pub class NativeLimits:
+    pub max_workers: i64
+    pub max_jobs: i64
+    pub max_input_bytes: i64
+    pub max_output_bytes: i64
+
+pub class NativeContext:
+    pub deadline: Deadline
+    pub cancel: CancellationToken
 
 @copy
 pub enum BlockingError:
@@ -141,7 +152,14 @@ pub class Pool:
                 return status(result)
 
 pub def open_pool(limits: &Limits) -> Result[Pool, BlockingError]:
-    id = raw_open(limits.max_workers, limits.max_jobs, limits.max_input_bytes, limits.max_output_bytes, limits.max_worker_bytes)
+    if limits.max_worker_bytes <= 0:
+        return Err(BlockingError.InvalidLimits)
+    pool_result(raw_open(limits.max_workers, limits.max_jobs, limits.max_input_bytes, limits.max_output_bytes, limits.max_worker_bytes))
+
+pub def open_native_pool(limits: &NativeLimits) -> Result[Pool, BlockingError]:
+    pool_result(raw_open(limits.max_workers, limits.max_jobs, limits.max_input_bytes, limits.max_output_bytes, -1))
+
+def pool_result(id: i64) -> Result[Pool, BlockingError]:
     if id < 0:
         return Err(reason(id))
     Ok(Pool(u64(id)))
@@ -212,29 +230,47 @@ def sized(size: i64) -> Result[Bytes, AllocError]:
     buffer.resize(size, 0u8)?
     Ok(buffer)
 
-def invoke[E](frame: u64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]]) -> ():
-    mut input = match sized(raw_input_len(frame)):
-        case Ok(buffer):
-            buffer
-        case Err(_):
-            raw_publish_storage(frame, 2, b"")
-            return
+def worker_input(frame: u64) -> Result[Bytes, AllocError]:
+    mut input = sized(raw_input_len(frame))?
     if raw_input_copy(frame, &mut input[:]) != 0:
-        raw_publish_storage(frame, 2, b"")
-        return
-    deadline = deadline_at(&instant_at(raw_deadline(frame)))
-    token = __actor_blocking_token(frame)
-    match worker(input, &deadline, &token):
+        return Err(AllocError.OutOfMemory)
+    Ok(input)
+
+def publish[E](frame: u64, outcome: Result[Bytes, E]) -> ():
+    match outcome:
         case Ok(output):
             raw_publish_storage(frame, 0, &output[:])
         case Err(error):
             raw_publish_error(frame, __actor_blocking_pack(error))
 
+def invoke[E](frame: u64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]]) -> ():
+    match worker_input(frame):
+        case Ok(input):
+            deadline = deadline_at(&instant_at(raw_deadline(frame)))
+            token = __actor_blocking_token(frame)
+            publish(frame, worker(input, &deadline, &token))
+        case Err(_):
+            raw_publish_storage(frame, 2, b"")
+
+def invoke_native[E](frame: u64, worker: Callable[[Bytes, &NativeContext], Result[Bytes, E]]) -> ():
+    match worker_input(frame):
+        case Ok(input):
+            context = NativeContext(deadline_at(&instant_at(raw_deadline(frame))), __actor_blocking_token(frame))
+            publish(frame, worker(input, &context))
+        case Err(_):
+            raw_publish_storage(frame, 2, b"")
+
 def actor_submit[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, worker: Callable[[Bytes, &Deadline, &CancellationToken], Result[Bytes, E]], input: Bytes, deadline: &Deadline) -> Result[Job[E], BlockingSubmitError]:
+    submit[E](key, actor, inc, home, wake_fd, __actor_blocking_entry(invoke[E]), __actor_blocking_code(worker), 0, input, deadline)
+
+def actor_submit_native[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, worker: Callable[[Bytes, &NativeContext], Result[Bytes, E]], input: Bytes, deadline: &Deadline) -> Result[Job[E], BlockingSubmitError]:
+    submit[E](key, actor, inc, home, wake_fd, __actor_blocking_entry(invoke_native[E]), __actor_blocking_code(worker), 1, input, deadline)
+
+def submit[E](key: PoolKey, actor: u64, inc: u64, home: i64, wake_fd: i64, entry: u64, code: u64, native: i64, input: Bytes, deadline: &Deadline) -> Result[Job[E], BlockingSubmitError]:
     hint: Option[E] = Nothing
     fmt = __actor_blocking_format(hint)
     due = deadline.remaining(&instant_at(0u64)).as_nanoseconds()
-    id = raw_submit(key._pool, key._attachment, actor, inc, home, wake_fd, __actor_blocking_entry(invoke[E]), __actor_blocking_code(worker), fmt, due, &input[:])
+    id = raw_submit(key._pool, key._attachment, actor, inc, home, wake_fd, entry, code, fmt, native, due, &input[:])
     if id < 0:
         return Err(BlockingSubmitError(reason(id), input))
     Ok(Job[E](JobId(key, u64(id)), actor, inc, fmt, True))

@@ -1533,6 +1533,25 @@ fn actor_http_serves_other_connections_during_a_blocking_file_read() {
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn actor_http_native_pool_runs_and_reaps_a_subprocess() {
+    let source = include_str!("fixtures/actor_http/native_blocking.plenty");
+    let server = Server::start_program(source);
+    let mismatch = server.ask("/mismatch");
+    assert_eq!(mismatch.status, 200);
+    assert_eq!(mismatch.body, b"original");
+    let run = server.ask("/compile");
+    assert_eq!(run.status, 200);
+    assert_eq!(run.body, b"child reaped");
+    assert_eq!(server.ask("/stop").body, b"stopping");
+    assert_eq!(counter(&server.finish(), "errors"), 0);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[test]

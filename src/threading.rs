@@ -95,11 +95,11 @@ pub enum ThreadOp {
     ParallelActor(Arc<ParallelActor>),
     /// Code words are private to the blocking pool. The entry adapts the native
     /// ABI and the thin callable carries no actor-owned environment.
-    BlockingEntry(String),
+    BlockingEntry(String, bool),
     BlockingDecode(crate::nominal::Nominal<crate::sum::EnumType>),
     BlockingToken,
     BlockingFormat(Ty),
-    BlockingCode(Arc<crate::op::CallableSig>),
+    BlockingCode(Arc<crate::op::CallableSig>, bool),
     EndStageAccess,
     /// Borrow the typed slot in the pinned activation for a synchronous callback.
     Resident(Ty, bool),
@@ -255,15 +255,21 @@ fn check_with_exports(
                 moved(vec![actor.node.clone()]),
             ));
         }
-        if let Op::Thread(ThreadOp::BlockingEntry(entry)) = op {
-            roots.push(("actor blocking worker", vec![entry.clone()], vec![]));
+        if let Op::Thread(ThreadOp::BlockingEntry(entry, native)) = op {
+            let kind = if *native {
+                "worker"
+            } else {
+                "actor blocking worker"
+            };
+            roots.push((kind, vec![entry.clone()], vec![]));
         }
-        if let Op::Thread(ThreadOp::BlockingCode(sig)) = op {
-            roots.push((
-                "actor blocking worker",
-                vec![],
-                moved(vec![Ty::Callable(sig.clone())]),
-            ));
+        if let Op::Thread(ThreadOp::BlockingCode(sig, native)) = op {
+            let kind = if *native {
+                "worker"
+            } else {
+                "actor blocking worker"
+            };
+            roots.push((kind, vec![], moved(vec![Ty::Callable(sig.clone())])));
         }
         if let Op::DefineFn(name, function) = op {
             definitions.push((name.as_str(), function.as_ref()));
@@ -1090,7 +1096,7 @@ pub fn function_references(op: &Op, require: &mut impl FnMut(&str)) {
                 require(&closure.name);
             }
         }
-        Op::Thread(ThreadOp::BlockingEntry(name)) => require(name),
+        Op::Thread(ThreadOp::BlockingEntry(name, _)) => require(name),
         Op::Thread(ThreadOp::ParallelActor(actor)) => {
             for callback in &actor.callbacks {
                 require(callback);

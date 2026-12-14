@@ -87,23 +87,38 @@ impl Lower<'_> {
             if sig.output.is_some() {
                 return Err(at.error("blocking entry must return ()"));
             }
-            ops.push(Op::Thread(ThreadOp::BlockingEntry(name.clone())));
+            ops.push(Op::Thread(ThreadOp::BlockingEntry(
+                name.clone(),
+                native_worker(worker),
+            )));
             worker
         } else {
             ops.extend(selected);
-            ops.push(Op::Thread(ThreadOp::BlockingCode(sig.clone())));
+            ops.push(Op::Thread(ThreadOp::BlockingCode(
+                sig.clone(),
+                native_worker(&sig),
+            )));
             &sig
         };
         let matches_arguments = matches!(&worker.inputs[..],
             [Ty::Class(bytes), Ty::Ref(deadline,false), Ty::Ref(token,false)]
                 if bytes.name.as_ref() == BYTES_CLASS &&
                 matches!(deadline.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.time.Deadline") &&
-                **token == Ty::CancellationToken);
+                **token == Ty::CancellationToken)
+            || native_worker(worker);
         let error = worker.output.as_ref().and_then(crate::exports::result_payloads)
             .and_then(|(ok, error)| matches!(ok, Ty::Class(bytes) if bytes.name.as_ref()==BYTES_CLASS).then_some(error))
             .filter(|_| matches_arguments)
-            .ok_or_else(|| at.error("expected a blocking worker taking Bytes, &Deadline and &CancellationToken and returning Result[Bytes, E]"))?;
+            .ok_or_else(|| at.error("expected a blocking worker taking Bytes and either &Deadline and &CancellationToken or &NativeContext, and returning Result[Bytes, E]"))?;
         crate::threading::blocking_error(error).map_err(|why| at.error(why))?;
         Ok(Some(Ty::U64))
     }
+}
+
+// The separate signature keeps callable target checking precise when the
+// same program submits to both kinds of pool with the same error enum.
+fn native_worker(sig: &crate::op::CallableSig) -> bool {
+    matches!(&sig.inputs[..], [Ty::Class(bytes), Ty::Ref(context, false)]
+        if bytes.name.as_ref() == BYTES_CLASS &&
+        matches!(context.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.actor.blocking.NativeContext"))
 }

@@ -286,8 +286,8 @@ impl<'a> Graph<'a> {
                 | Op::Thread(
                     super::ThreadOp::BlockingDecode(_)
                     | super::ThreadOp::BlockingFormat(_)
-                    | super::ThreadOp::BlockingEntry(_)
-                    | super::ThreadOp::BlockingCode(_)
+                    | super::ThreadOp::BlockingEntry(..)
+                    | super::ThreadOp::BlockingCode(..)
                     | super::ThreadOp::Start(..),
                 )
                 | Op::Class(crate::record::ClassOp::ArmDrop(_)) => {}

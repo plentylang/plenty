@@ -29,7 +29,7 @@ pub(super) fn declare_adapters(
             Op::Thread(ThreadOp::Dispatch(task, _, retained)) => {
                 Some((task.adapter.clone(), Entry::Scoped(task.clone(), *retained)))
             }
-            Op::Thread(ThreadOp::BlockingEntry(name)) => {
+            Op::Thread(ThreadOp::BlockingEntry(name, _)) => {
                 Some((blocking_symbol(name), Entry::Blocking(name.clone())))
             }
             _ => None,
@@ -379,13 +379,13 @@ impl Lowerer<'_, '_> {
                 let token = self.actor_native("plenty_blocking_token_owned", &[frame])?;
                 self.stack.push((token, Ty::CancellationToken));
             }
-            ThreadOp::BlockingEntry(name) => {
+            ThreadOp::BlockingEntry(name, _) => {
                 let id = self.runtime.thread_adapters[&blocking_symbol(name)];
                 let reference = self.module.declare_func_in_func(id, self.bcx.func);
                 let word = self.bcx.ins().func_addr(PTR_TY, reference);
                 self.stack.push((word, Ty::U64));
             }
-            ThreadOp::BlockingCode(sig) => {
+            ThreadOp::BlockingCode(sig, _) => {
                 let (word, _) = self.pop_typed(Ty::Callable(sig.clone()))?;
                 self.stack.push((word, Ty::U64));
             }

@@ -403,7 +403,7 @@ fn check_thread(
                 return Err("invalid forgotten value".into());
             }
         }
-        ThreadOp::BlockingCode(sig) => {
+        ThreadOp::BlockingCode(sig, _) => {
             if stack.pop() != Some(Ty::Callable(sig.clone())) {
                 return Err("invalid blocking worker function".into());
             }
@@ -421,7 +421,7 @@ fn check_thread(
             }
             stack.push(Ty::CancellationToken);
         }
-        ThreadOp::BlockingEntry(_) | ThreadOp::BlockingFormat(_) => stack.push(Ty::U64),
+        ThreadOp::BlockingEntry(..) | ThreadOp::BlockingFormat(_) => stack.push(Ty::U64),
         ThreadOp::EndStageAccess
         | ThreadOp::Rows(..)
         | ThreadOp::AllocatorProvider(_)

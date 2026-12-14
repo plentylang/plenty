@@ -41,7 +41,7 @@ stubs! { i64, -12;
     plenty_blocking_drop(u64);
     plenty_blocking_fd(u64);
     plenty_blocking_clear_fd(u64);
-    plenty_blocking_submit(u64, u64, u64, u64, i64, i64, Entry, usize, usize, u64, *const u8, usize, usize);
+    plenty_blocking_submit(u64, u64, u64, u64, i64, i64, Entry, usize, usize, i64, u64, *const u8, usize, usize);
     plenty_blocking_notice(u64, u64, i64);
     plenty_blocking_peek(u64, u64, u64, u64, u64, usize);
     plenty_blocking_size(u64, u64, u64, u64, u64, usize);

@@ -46,6 +46,7 @@ fn submit(p: u64, a: u64, work: Entry, arg: usize, storage: &[u8]) -> i64 {
             work,
             arg,
             1,
+            0,
             u64::MAX,
             storage.as_ptr(),
             storage.len(),
@@ -138,7 +139,7 @@ fn one_slot_registry() -> (Registry, Owner) {
         jobs: 1,
         input: 8,
         output: 8,
-        scratch: 128,
+        scratch: Some(128),
     };
     let registry = Registry::new(limits).unwrap();
     let owner = Owner {
@@ -345,6 +346,7 @@ fn detached_selector_and_busy_home_receive_durable_independent_wakes() {
                 echo,
                 0,
                 1,
+                0,
                 u64::MAX,
                 std::ptr::null(),
                 0,
@@ -500,6 +502,7 @@ fn monitor_times_out_a_running_job_without_releasing_its_slot() {
             blocked,
             (&raw const gate) as usize,
             1,
+            0,
             u64::MAX,
             std::ptr::null(),
             0,

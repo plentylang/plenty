@@ -1,0 +1,100 @@
+import std.actor.http.server as server
+import std.bytes
+import std.net
+import std.process
+from std.actor import Context, Mail, heaps_live, heap_bytes_used
+from std.actor.blocking import BlockingError, CloseMode, Job, NativeContext, NativeLimits, PoolKey, open_native_pool
+from std.actor.http.server import Event, Notice, Response, ServerError
+from std.bytes import Bytes
+from std.http import HttpError
+from std.sync import CancellationToken
+from std.time import Deadline, deadline_after, monotonic_now, seconds
+
+type AppError = ServerError | HttpError | AllocError
+
+enum ProcessFault:
+    Failed
+
+def compile_probe(input: Bytes, native: &NativeContext) -> Result[Bytes, ProcessFault]:
+    match run_child(native):
+        case Ok(True):
+            Ok(input)
+        case _:
+            Err(ProcessFault.Failed)
+
+def run_child(native: &NativeContext) -> Result[bool, IoError | std.process.WaitError]:
+    command = std.process.command("/bin/true")?
+    mut child = command.spawn()?
+    match child.wait_before(&native.deadline, &native.cancel):
+        case Ok(Some(status)):
+            Ok(status.success())
+        case _:
+            child.kill()?
+            drop(child.wait()?)
+            Ok(False)
+
+def budgeted_probe(input: Bytes, deadline: &Deadline, cancel: &CancellationToken) -> Result[Bytes, ProcessFault]:
+    Ok(input)
+
+pub class Handler:
+    pool: PoolKey
+    path: i64
+    job: Option[Job[ProcessFault]]
+
+    pub def receive(self: &mut Handler, event: Event[i64], response: &mut Response, ctx: &mut Context[Notice[i64], ServerError]) -> Result[(), AppError]:
+        match event:
+            case Event.Head(_, target):
+                self.path = 1 if target.path == "/stop" else 2 if target.path == "/mismatch" else 0
+            case Event.End:
+                if self.path == 1:
+                    response.shutdown_server()
+                    response.send_text(200, "stopping")?
+                else:
+                    due = deadline_after(&monotonic_now(), &seconds(4u32)).unwrap()
+                    if self.path == 2:
+                        match ctx.submit_blocking(self.pool, budgeted_probe, std.bytes.from_text("original")?, &due):
+                            case Err(failure):
+                                match failure.reason:
+                                    case BlockingError.InvalidJob:
+                                        response.send(200, "text/plain", &failure.input[:])?
+                                    case _:
+                                        response.send_text(500, "unexpected submission failure")?
+                            case _:
+                                response.send_text(500, "mismatched job accepted")?
+                    else:
+                        match ctx.submit_native_blocking(self.pool, compile_probe, std.bytes.from_text("child reaped")?, &due):
+                            case Ok(job):
+                                self.job = Some(job)
+                            case Err(_):
+                                response.send_text(500, "submission failed")?
+            case Event.Actor(Mail.Blocking(id)):
+                mut job = replace(self.job, Nothing).unwrap()
+                if id != job.id():
+                    return Err(HttpError.Broken)
+                match ctx.take_blocking(&mut job):
+                    case Ok(Some(Ok(bytes))):
+                        response.send(200, "text/plain", &bytes[:])?
+                    case _:
+                        response.send_text(500, "subprocess failed")?
+            case _:
+                pass
+        Ok(())
+
+def handler(key: PoolKey) -> Result[Handler, AppError]:
+    Ok(Handler(key, 0, Nothing))
+
+def run() -> ():
+    listener = std.net.listen(&std.net.loopback_v4(0u16), 16).unwrap()
+    print(listener.local_address().unwrap().port).unwrap()
+    stop = CancellationToken().unwrap()
+    pool = open_native_pool(&NativeLimits(1, 2, 128, 128)).unwrap()
+    report = server.serve_events_with_pool(listener, handler, &server.config(), &stop, &pool).unwrap()
+    pool.close(CloseMode.Drain).unwrap()
+    pool.wait(&deadline_after(&monotonic_now(), &seconds(2u32)).unwrap(), &stop).unwrap()
+    print("errors", report.protocol_errors).unwrap()
+
+
+def main() -> ():
+    run()
+    print("heaps", heaps_live()).unwrap()
+    print("heap_bytes", heap_bytes_used()).unwrap()

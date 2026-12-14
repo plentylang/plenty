@@ -164,7 +164,7 @@ pub(super) fn drop_owner(id: u64) -> Result<(), Error> {
 }
 
 pub(super) fn open(limits: Limits) -> Result<u64, Error> {
-    if limits.workers == 0 || limits.jobs == 0 || limits.scratch == 0 {
+    if limits.workers == 0 || limits.jobs == 0 || limits.scratch == Some(0) {
         return Err(Error::InvalidLimits);
     }
     let count = limits

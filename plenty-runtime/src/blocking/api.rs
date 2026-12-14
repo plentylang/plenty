@@ -47,10 +47,7 @@ extern "C" fn plenty_blocking_open(
     scratch: i64,
 ) -> i64 {
     status((|| {
-        if [workers, jobs, input, output, scratch]
-            .iter()
-            .any(|&v| v < 0)
-        {
+        if [workers, jobs, input, output].iter().any(|&v| v < 0) || scratch < -1 {
             return Err(Error::InvalidLimits);
         }
         pool::open(Limits {
@@ -58,7 +55,7 @@ extern "C" fn plenty_blocking_open(
             jobs: jobs as usize,
             input: input as usize,
             output: output as usize,
-            scratch: scratch as usize,
+            scratch: usize::try_from(scratch).ok(),
         })
         .map(|p| p as i64)
     })())
@@ -124,6 +121,7 @@ unsafe extern "C" fn plenty_blocking_submit(
     adapter: Entry,
     worker: usize,
     fmt: usize,
+    native: i64,
     deadline: u64,
     data: *const u8,
     len: usize,
@@ -131,6 +129,9 @@ unsafe extern "C" fn plenty_blocking_submit(
 ) -> i64 {
     status((|| {
         let pool = pool::get(p)?;
+        if (native != 0) != pool.limits.scratch.is_none() {
+            return Err(Error::InvalidJob);
+        }
         let input = unsafe { bytes(data, len, stride)? };
         if input.len() > pool.limits.input {
             return Err(Error::LimitExceeded);

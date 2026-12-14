@@ -3518,6 +3518,7 @@ fn resolve(
                         "actor_has_mail",
                         "actor_retire",
                         "actor_submit",
+                        "actor_submit_native",
                         "actor_take",
                         "actor_abandon",
                         "actor_job_pool",
