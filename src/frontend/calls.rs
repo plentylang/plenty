@@ -313,7 +313,6 @@ impl Lower<'_> {
         let named = args
             .iter()
             .any(|arg| matches!(arg.kind, Expression::NamedArgument(..)));
-        let template = self.generics.templates.get(name).cloned();
         let defaults = self
             .generics
             .defaults
@@ -323,7 +322,8 @@ impl Lower<'_> {
         if !named && defaults.is_empty() {
             return Ok(None);
         }
-        let (inputs, output, type_params) = if let Some(template) = &template {
+        let template = self.generics.templates.get(name);
+        let (inputs, output, type_params) = if let Some(template) = template {
             (
                 template.inputs.clone(),
                 template.output.clone(),
@@ -376,7 +376,10 @@ impl Lower<'_> {
         if positions.iter().copied().eq(0..inputs.len()) {
             return Ok(Some((name.to_owned(), values)));
         }
-        let key = (name.to_owned(), positions.clone());
+        let key = generics::WrapperSource {
+            callee: name.to_owned(),
+            positions,
+        };
         if let Some(wrapper) = self.generics.call_wrappers.get(&key) {
             return Ok(Some((wrapper.clone(), values)));
         }
@@ -487,7 +490,8 @@ impl Lower<'_> {
             name: symbol.clone(),
             type_params,
             at: at.clone(),
-            inputs: positions
+            inputs: key
+                .positions
                 .iter()
                 .map(|&index| inputs[index].clone())
                 .collect(),
@@ -511,7 +515,7 @@ impl Lower<'_> {
                 self.aliases,
                 self.sigs,
                 SignatureContext {
-                    parameter_order: Some(&positions),
+                    parameter_order: Some(&key.positions),
                     ..Default::default()
                 },
             )?;
@@ -539,6 +543,10 @@ impl Lower<'_> {
         }
         self.generics
             .inherit_requirement(self.sigs, &self.function_name, &symbol);
+        let key = Arc::new(key);
+        self.generics
+            .wrapper_sources
+            .insert(symbol.clone(), Arc::clone(&key));
         self.generics.call_wrappers.insert(key, symbol.clone());
         Ok(Some((symbol, values)))
     }

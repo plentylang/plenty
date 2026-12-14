@@ -129,6 +129,10 @@ pub(super) fn resolve_arguments(
             args.len()
         )));
     }
+    // Only a later const parameter's bound can use an earlier argument.
+    let last_const = params
+        .iter()
+        .rposition(|(_, bound)| bound.as_ref().is_some_and(TypeRef::value_parameter));
     let mut replacements = generics::Substitution::default();
     let mut actual = Vec::with_capacity(args.len());
     for ((name, bound), arg) in params.iter().zip(args) {
@@ -189,7 +193,9 @@ pub(super) fn resolve_arguments(
                 ty
             })
         };
-        replacements.insert(name.clone(), value.reference(&arg.at));
+        if last_const.is_some_and(|index| actual.len() < index) {
+            replacements.insert(name.clone(), value.reference(&arg.at));
+        }
         actual.push(value);
     }
     Ok(actual)

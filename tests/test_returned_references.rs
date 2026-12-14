@@ -722,11 +722,12 @@ def apply(f: Callable[[&list[i64], &list[i64]], &list[i64]], x: &list[i64], y: &
 xs = [1, 2, 3].unwrap()
 mut ys = [4].unwrap()
 chosen = first_of(&xs, &ys)
+reordered = first_of(b=&ys, a=&xs)
 ys = [5, 6].unwrap()
-print(len(chosen)).unwrap()
+print(len(chosen), len(reordered)).unwrap()
 print(apply(first_of, &xs, &ys)).unwrap()
 "#,
-        "3\n3\n",
+        "3 3\n3\n",
     );
 }
 

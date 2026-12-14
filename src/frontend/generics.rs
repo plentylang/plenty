@@ -205,6 +205,7 @@ pub(super) fn prepare(
         ceilings: HashMap::default(),
         constants: HashMap::default(),
         call_wrappers: HashMap::default(),
+        wrapper_sources: HashMap::default(),
         serial_stack: HashMap::default(),
         deferred_reporting: HashMap::default(),
         unused_methods: HashMap::default(),
@@ -284,6 +285,12 @@ pub(super) fn prepare(
     Ok((engine, signatures))
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct WrapperSource {
+    pub(super) callee: String,
+    pub(super) positions: Vec<usize>,
+}
+
 #[derive(Clone)]
 pub(super) struct Engine {
     /// Entry reporting formats with the application's access, like print in main.
@@ -295,7 +302,10 @@ pub(super) struct Engine {
     pub(super) defaults: HashMap<String, Vec<Option<Expr>>>,
     pub(super) ceilings: HashMap<String, Vec<(String, Option<StaticCheck>)>>,
     pub(super) constants: HashMap<String, Arc<Function>>,
-    pub(super) call_wrappers: HashMap<(String, Vec<usize>), String>,
+    pub(super) call_wrappers: HashMap<Arc<WrapperSource>, String>,
+    /// Only wrappers and their specializations need source argument order.
+    /// Scanning the instance cache for each ordinary call makes lowering quadratic.
+    pub(super) wrapper_sources: HashMap<String, Arc<WrapperSource>>,
     pub(super) serial_stack: HashMap<String, serial_stack::Guard>,
     /// Conditional Context methods retain their declarations without lowering
     /// an unsupported cause's formatting body merely by constructing Context.
@@ -1651,7 +1661,7 @@ impl Lower<'_> {
             self.generics
                 .specialization_depths
                 .insert(symbol_id, new.depth);
-            let instance: Arc<str> = crate::record::method_display(&new.display).into();
+            let instance = Arc::clone(&new.display);
             let parameters = Arc::clone(&new.parameters);
             let required = Arc::new(match self.generics.required.get(&self.symbol) {
                 Some(outer) => Instantiation {
@@ -2326,34 +2336,25 @@ impl Engine {
         if !symbol.starts_with("__plenty_call_wrapper_") {
             return None;
         }
-        self.call_wrappers
-            .iter()
-            .find_map(|((callee, _), wrapper)| (wrapper == symbol).then_some(callee.as_str()))
+        self.wrapper_sources
+            .get(symbol)
+            .map(|source| source.callee.as_str())
+    }
+
+    pub(super) fn inherit_wrapper(&mut self, name: &str, symbol: &str) {
+        if let Some(source) = self.wrapper_sources.get(name) {
+            self.wrapper_sources
+                .insert(symbol.to_owned(), Arc::clone(source));
+        }
     }
 
     /// Source parameter order for a wrapper, including its concrete generic
     /// and frame specializations. Runtime arguments remain in written order;
     /// appended hidden lent-state parameters follow all source parameters.
     pub(super) fn wrapper_positions(&self, symbol: &str) -> Option<&[usize]> {
-        if let Some(positions) = self
-            .call_wrappers
-            .iter()
-            .find_map(|((_, positions), wrapper)| (wrapper == symbol).then_some(positions))
-        {
-            return Some(positions);
-        }
-        if let Some(name) = self
-            .frames
-            .iter()
-            .find_map(|((name, _), instance)| (instance == symbol).then_some(name))
-        {
-            return self.wrapper_positions(name);
-        }
-        self.cache.iter().find_map(|((id, _), instance)| {
-            (instance == symbol)
-                .then(|| self.wrapper_positions(&self.instantiated[*id as usize].0))
-                .flatten()
-        })
+        self.wrapper_sources
+            .get(symbol)
+            .map(|source| source.positions.as_slice())
     }
 
     /// Returned borrows use the first declared lending parameter, even when
@@ -2380,14 +2381,7 @@ impl Engine {
     /// Whether `symbol` is a named-argument wrapper or a specialization of
     /// one, whose body is synthesized at its first call site.
     pub(super) fn is_wrapper(&self, symbol: &str) -> bool {
-        self.wrapped(symbol).is_some()
-            || self
-                .frames
-                .iter()
-                .any(|((name, _), instance)| instance == symbol && self.is_wrapper(name))
-            || self.cache.iter().any(|((id, _), instance)| {
-                instance == symbol && self.wrapped(&self.instantiated[*id as usize].0).is_some()
-            })
+        self.wrapper_sources.contains_key(symbol)
     }
 
     /// A frame specializes its consumer for the argument types at one call,
@@ -2695,6 +2689,18 @@ impl Engine {
         if name == pipelines::MATH_SUM {
             let item = types[0].resolve(aliases).ok()??;
             return pipelines::sum_output(&item, aliases, at).ok();
+        }
+        // For a bare return parameter, a concrete argument already carries
+        // the substituted type. Keep resolve's dimension and layout checks.
+        let output = &template.output;
+        if output.concrete.is_none()
+            && output.args.is_empty()
+            && !output.projection()
+            && let Some(name) = &output.name
+            && let Some(index) = template.type_params.iter().rposition(|(n, _)| n == name)
+            && types[index].concrete.is_some()
+        {
+            return types[index].resolve(aliases).ok().flatten();
         }
         let mut replacements = template
             .type_params
@@ -3025,14 +3031,14 @@ impl Engine {
         if let Some(guard) = serial_stack::identify(template, &f, actual, &replacements, aliases)? {
             self.serial_stack.insert(symbol.clone(), guard);
         }
-        let mut display = instance_name(name, actual);
-        self.display_names.insert(
-            symbol.clone(),
-            crate::record::method_display(&display).into(),
-        );
-        if let Some(field) = aliases.data.serial_field(at) {
-            display = format!("field `{field}` in {display}");
-        }
+        let display = instance_name(name, actual);
+        let short: Arc<str> = crate::record::method_display(&display).into();
+        self.display_names
+            .insert(symbol.clone(), Arc::clone(&short));
+        let display = match aliases.data.serial_field(at) {
+            Some(field) => format!("field `{field}` in {display}").into(),
+            None => short,
+        };
         key.0 = match id {
             Some(id) => id,
             None => {
@@ -3063,11 +3069,12 @@ impl Engine {
             display,
             depth,
         };
+        self.inherit_wrapper(name, &symbol);
         if !demanded.is_empty() {
             // A body error is attributed to the bounded instance, as if the
             // instance had called the method.
             let outer = self.required.get(&parent).cloned().unwrap_or_else(|| {
-                let requested: Arc<str> = crate::record::method_display(&instance.display).into();
+                let requested = Arc::clone(&instance.display);
                 Arc::new(Instantiation {
                     at: at.position(),
                     instance: Arc::clone(&requested),
@@ -3154,7 +3161,7 @@ pub(super) struct Instance {
     template: Arc<Function>,
     replacements: Substitution,
     /// The instance name in diagnostics, such as `f[i64]`.
-    pub(super) display: String,
+    pub(super) display: Arc<str>,
     /// The template's type parameters and their arguments, for diagnostics.
     pub(super) parameters: Arc<[(Arc<str>, Ty)]>,
     /// Its dependency depth, which the caller records under its symbol.
