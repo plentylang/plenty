@@ -1,11 +1,18 @@
 //! Bounded, exhaustive checks of typing rules across different source forms.
 //! Run with `cargo test --locked --test integration test_type_laws::`.
-//! Each failure prints a standalone reproducer for `plenty --check`.
+//! Failures show standalone programs. Run runtime reproducers with `plenty`
+//! and checker reproducers with `plenty --check`. Sequence tests shrink by
+//! deleting steps and rebuilding both the source and its expected outcome.
 //!
-//! Value-flow cases use typed parameters to exclude contextual literal inference. Expectations
-//! come from the language rules, never from another call to the checker.
+//! Value-flow cases use typed parameters to exclude contextual literal inference.
+//! Expectations come from language rules, never from another checker call.
 
-#[derive(Clone, Copy, Debug)]
+#[path = "type_laws/expressions.rs"]
+mod expressions;
+#[path = "type_laws/ownership.rs"]
+mod ownership;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expected {
     Accept,
     TypeMismatch,
@@ -14,24 +21,74 @@ enum Expected {
 
 use Expected::*;
 
-fn check(definitions: String, expected: Expected) {
-    let source = format!("{definitions}\n\ndef main() -> ():\n    ()\n");
-    let diagnostic = plenty::check_source(&source)
+fn mismatch(mut definitions: String, expected: Expected) -> Option<(Option<String>, String)> {
+    definitions.push_str("\n\ndef main() -> ():\n    ()\n");
+    let diagnostic = plenty::check_source(&definitions)
         .err()
         .map(|error| error.to_string());
-    let matches = match (expected, diagnostic.as_deref()) {
-        (Accept, None) => true,
-        (TypeMismatch, Some(message)) => {
-            message.contains("expected ") && message.contains(", got ")
+    match (expected, diagnostic.as_deref()) {
+        (Accept, None) => None,
+        (TypeMismatch, Some(msg)) if msg.contains("expected ") && msg.contains(", got ") => None,
+        (Reject(reason), Some(msg)) if msg.contains(reason) => None,
+        _ => Some((diagnostic, definitions)),
+    }
+}
+
+fn check(definitions: String, expected: Expected) {
+    if let Some((got, source)) = mismatch(definitions, expected) {
+        panic!(
+            "expected {expected:?}, got {}\n\n{source}",
+            got.as_deref().unwrap_or("acceptance")
+        );
+    }
+}
+
+// Delete whole generated operations, never arbitrary source lines. Restart
+// after each reduction and finish when no single deletion preserves failure.
+fn shrink<T: Clone>(steps: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {
+    let mut best = steps.to_vec();
+    let mut width = best.len();
+    'reduce: while width > 0 {
+        for start in 0..=best.len() - width {
+            let mut candidate = best.clone();
+            candidate.drain(start..start + width);
+            if fails(&candidate) {
+                best = candidate;
+                width = best.len();
+                continue 'reduce;
+            }
         }
-        (Reject(reason), Some(message)) => message.contains(reason),
-        _ => false,
-    };
-    assert!(
-        matches,
-        "expected {expected:?}, got {}\n\n{source}",
-        diagnostic.as_deref().unwrap_or("acceptance")
-    );
+        width /= 2;
+    }
+    best
+}
+
+fn check_steps<T: Clone>(
+    steps: &[T],
+    build: impl Fn(&[T]) -> Option<(String, Expected)>,
+) -> Option<Expected> {
+    let (definitions, expected) = build(steps)?;
+    if let Some((mut got, mut source)) = mismatch(definitions, expected) {
+        let reduced = shrink(steps, |candidate| {
+            if let Some((text, want)) = build(candidate)
+                && want == expected
+                && let Some((error, program)) = mismatch(text, want)
+                && error.is_some() == got.is_some()
+            {
+                got = error;
+                source = program;
+                return true;
+            }
+            false
+        });
+        panic!(
+            "expected {expected:?}, got {} ({} steps reduced to {})\n\n{source}",
+            got.as_deref().unwrap_or("acceptance"),
+            steps.len(),
+            reduced.len()
+        );
+    }
+    Some(expected)
 }
 
 // Anonymous sums denote nonempty sets. Reverse the destination spelling
