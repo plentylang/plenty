@@ -799,3 +799,57 @@ def main() -> Result[(), AllocError | IoError]:
         "{error}"
     );
 }
+
+#[test]
+fn owned_expression_arms_need_no_loan_in_a_borrowing_factory() {
+    for choice in [
+        "if flag:\n        return OWN\n    BORROW",
+        "if flag:\n        OWN\n    else:\n        BORROW",
+        "OWN if flag else BORROW",
+        "match flag:\n        case True:\n            OWN\n        case False:\n            BORROW",
+    ] {
+        let choice = choice.replace("OWN", "(i for i in range(2))");
+        let program = format!(
+            r#"
+def choose(xs: &list[i64], flag: bool) -> Generator[i64]:
+    local = [3].unwrap()
+    {choice}
+
+def main() -> Result[(), AllocError | IoError]:
+    xs = [4, 5]?
+    print(list(choose(&xs, True))?, list(choose(&xs, False))?)?
+    Ok(())
+"#
+        );
+        assert_stdout(
+            &program.replace("BORROW", "(*i for i in xs)"),
+            "[0, 1] [4, 5]\n",
+        );
+        let error = check_error(&program.replace("BORROW", "(*i for i in &local)"));
+        assert!(
+            error.contains("a returned generator may borrow only"),
+            "{choice}: {error}"
+        );
+    }
+}
+
+#[test]
+fn wrapping_an_input_whose_frame_widens_on_reassignment() {
+    for item in ["a", "*a"] {
+        assert_stdout(
+            &format!(
+                r#"
+def main() -> Result[(), AllocError | IoError]:
+    mut xs = ["a", "b"]?
+    mut g = ({item} for a in &xs)
+    first = (s for s in g)
+    g = ({item} for a in &xs if a != "b")
+    print(",".join(first)?, ",".join(g)?)?
+    xs.clear()
+    Ok(())
+"#
+            ),
+            "a,b a\n",
+        );
+    }
+}

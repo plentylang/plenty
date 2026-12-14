@@ -16,6 +16,9 @@ const MAX_FRAMES: usize = 65_536;
 pub(super) struct Rejoin {
     /// Joined types from earlier passes, by the position of the value.
     hints: HashMap<Position, Ty>,
+    /// Expressions whose own producer needs no loan, even when widened
+    /// to a joined type with borrowing members during this pass.
+    pub(super) owned_expressions: HashSet<Position>,
     /// The position of each generator-holding binding's declared value.
     declared: HashMap<u8, Position>,
     /// The producers of the last generator mismatch: expected, then got.
@@ -162,10 +165,25 @@ impl Lower<'_> {
             };
             body = vec![Stmt { at, kind }];
         }
-        let name = format!(
+        // A later pass may widen a generator input to hold several
+        // producers after a reassignment. The previous wrapper's concrete
+        // parameter layout is then too small for the new argument.
+        let base = format!(
             "__plenty_genexpr_{}_{}_{}",
             self.function_name, at.line, at.column
         );
+        let mut name = base.clone();
+        let mut variant = 0;
+        while let Some(sig) = self.sigs.get(&name) {
+            if sig.inputs.iter().map(|(_, ty)| ty).eq(inputs
+                .iter()
+                .map(|(_, ty)| ty.concrete.as_deref().unwrap_or(&Ty::Unit)))
+            {
+                break;
+            }
+            variant += 1;
+            name = format!("{base}_{variant}");
+        }
         if !self.sigs.contains_key(&name) {
             let function = Function {
                 once: false,
@@ -202,6 +220,9 @@ impl Lower<'_> {
             )?;
         }
         let signature = self.sigs[&name].clone();
+        if !signature.outputs[0].lends_frame() {
+            self.joins.owned_expressions.insert(at.position());
+        }
         self.record_direct_call(&name, at, &loans, ops);
         self.push_call(Op::Call(name), &signature.inputs, &loans, at, ops)?;
         self.lending_frame_result(&loans, ops);

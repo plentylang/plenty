@@ -4018,7 +4018,7 @@ impl Lower<'_> {
                 // a context exit, which can reborrow that same parameter.
                 Some(self.check_return_reference(e.unwrap(), &returned)?)
                     .filter(|loan| !self.contexts.is_empty() || !self.absent_loan(*loan))
-            } else if lends_frame {
+            } else if lends_frame && !self.owned_frame_value(e.unwrap()) {
                 Some(self.check_returned_frame(e.unwrap(), &returned)?)
             } else {
                 None
