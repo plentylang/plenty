@@ -7,6 +7,13 @@ an optimization queue. Workloads, methods and current measurements belong to
 [profiling](../development/profiling.md); remaining B19/B23/B74 scope belongs
 only to the [backlog](../backlog.md).
 
+## B19 — Borrowed dictionary probes
+
+[Dictionary lookup](../design/facilities/01-builtins/dictionaries.md#lookup-and-removal)
+hashes borrowed text and byte ranges in place for membership, copied values
+and shared or exclusive value loans. Probes compare the original bytes with
+stored keys and never construct a temporary key.
+
 ## Type-checking arithmetic operator overloads (issue #1056)
 
 Checking a candidate used to copy the whole function table, even to borrow an

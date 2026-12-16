@@ -1295,6 +1295,23 @@ impl Collection {
                 strings::equal(text(self.entries.key_word(entry)), text(key))
             })
     }
+    /// Both str and bytes store Text words and use the same byte hash.
+    /// The key word must stay local while reading inline bytes from it.
+    unsafe fn probe_bytes(&self, bytes: &[u8], hash: u64) -> Option<usize> {
+        (!self.table.is_empty()).then(|| {
+            self.table.probe(hash, |entry| {
+                let key = self.entries.key_word(entry) as usize as *const Text;
+                unsafe { strings::bytes(&key) == bytes }
+            })
+        })
+    }
+
+    unsafe fn find_view(&self, view: u128) -> Option<usize> {
+        let bytes = unsafe { byte_storage::view_bytes(view) };
+        let bucket = unsafe { self.probe_bytes(bytes, hashing::hash_text_bytes(bytes)) }?;
+        self.table.entry(bucket)
+    }
+
     unsafe fn find(&self, key: u128) -> Option<usize> {
         if let Some(found) = unsafe { self.entries.find_bitset(key) } {
             return found;
@@ -2178,12 +2195,7 @@ unsafe extern "C" fn get_or_insert_bytes_probed(
         let c = &mut *(*reference as *mut Collection);
         let bytes = byte_storage::view_bytes(address as usize as u128 | u128::from(count) << 64);
         let value = u128::from(value_high) << 64 | u128::from(value_low);
-        let bucket = (!c.table.is_empty()).then(|| {
-            c.table.probe(hash, |entry| {
-                let key = c.entries.key_word(entry) as usize as *const Text;
-                strings::bytes(&key) == bytes
-            })
-        });
+        let bucket = c.probe_bytes(bytes, hash);
         if let Some(position) = bucket.and_then(|bucket| c.table.entry(bucket)) {
             wrap(c.entries.slot(position, true) as u128, 0) | (GET_OR_INSERT_HIT as u128) << 64
         } else {
@@ -3888,7 +3900,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
-    689 690 691 692 693
+    689 690 691 692 693 694 695 696
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -4611,10 +4623,14 @@ pub(crate) unsafe fn collection_at(
             }
             // `dict.get_ref` and `dict.get_mut`: the value slot's address, or
             // Nothing; never traps.
-            113 => {
+            113 | DICT_VIEW_BORROW => {
                 let owner = *(a as *const u128);
                 let c = &*(owner as *const Collection);
-                match c.find(b) {
+                match if op == DICT_VIEW_BORROW {
+                    c.find_view(b)
+                } else {
+                    c.find(b)
+                } {
                     Some(position) => wrap(c.entries.slot_address(position, true) as u128, 1),
                     None => wrap(0, 0),
                 }
@@ -5201,9 +5217,14 @@ pub(crate) unsafe fn collection_at(
                 Some(value) => wrap(value, 1),
                 None => wrap(0, 0),
             },
-            38 => {
+            DICT_VIEW_CONTAINS => (&*(b as *const Collection)).find_view(a).is_some() as u128,
+            38 | DICT_VIEW_GET => {
                 let c = &*(a as *const Collection);
-                match c.find(b) {
+                match if op == DICT_VIEW_GET {
+                    c.find_view(b)
+                } else {
+                    c.find(b)
+                } {
                     Some(i) => {
                         let value = c.entries.get(i).value;
                         retain(value, c.ty().value());

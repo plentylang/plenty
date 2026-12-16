@@ -236,6 +236,7 @@ impl CollectionOp {
             | ListCount(_)
             | ListFind(_)
             | ListRFind(_)
+            | DictViewProbe(..)
             | DictGet(_)
             | DictPop(_)
             | DictGetRef(..)

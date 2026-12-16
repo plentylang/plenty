@@ -83,6 +83,9 @@ pub const LIST_PUSH_WITHIN: i64 = 692;
 /// insert into reserved rows and buckets without reservation -> whether the
 /// key was new; a full table traps rather than growing.
 pub const HASH_INSERT_WITHIN: i64 = 693;
+pub const DICT_VIEW_GET: i64 = 694;
+pub const DICT_VIEW_BORROW: i64 = 695;
+pub const DICT_VIEW_CONTAINS: i64 = 696;
 pub const SET_IS_SUBSET: i64 = 62;
 pub const SET_IS_SUPERSET: i64 = 63;
 pub const SET_IS_DISJOINT: i64 = 64;

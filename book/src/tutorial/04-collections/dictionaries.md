@@ -108,6 +108,12 @@ use `get_or_insert_with(key, factory)` to construct a default only when the
 key is missing. It also accepts fallible factories; see
 [lazy dictionary defaults](../../design/facilities/01-builtins/dictionaries.md#lookup-and-removal).
 
+When a name occupies part of a larger string, use a
+[borrowed slice](../../design/language/04-expressions/slices.md) to avoid
+copying it. For example, if `line` starts with `"Ada,"`, then
+`scores.get(&line[:3], 0)` looks up `"Ada"` directly. A borrowed byte
+range also works for both string and byte keys.
+
 `get_or_insert` takes an owned key. When a `str` key is still a range of a
 [byte buffer](../08-resources/24-byte-buffers.md), building it for every lookup
 allocates and copies even when the key is present.
