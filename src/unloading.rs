@@ -358,6 +358,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | HashIterFirst(_)
         | HashIterNext(_)
         | HashIterGet(_)
+        | DictIterValue(_)
         | HashIterKeyRef(_)
         | IterTake(_)
         | Contains(_)

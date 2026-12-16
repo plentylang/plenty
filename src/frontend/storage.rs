@@ -129,6 +129,24 @@ pub(super) fn keyed_storage(ty: &Ty) -> bool {
     })
 }
 
+/// Extract the backing table of a fixed set or dictionary already on
+/// the stack, without evaluating its owner a second time.
+pub(super) fn project_keyed_table(ty: Ty, ops: &mut Vec<Op>) -> Ty {
+    let Ty::Class(class) = ty else { unreachable!() };
+    let table = class.get().fields[0].1.clone();
+    ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
+    table
+}
+
+/// FixedDict declares the one-key form returning Option[V]. The eager
+/// default overload returns V and uses the builtin lookup.
+pub(super) fn fixed_default_get(ty: &Ty, name: &str, arity: usize) -> bool {
+    name == "get"
+        && arity == 2
+        && storage_class(ty)
+            .is_some_and(|class| matches!(class.get().fields.first(), Some((_, Ty::Dict(..)))))
+}
+
 /// Whether `ty` holds a projected `@storage` value, which a structural copy
 /// cannot reproduce; used only to explain a rejected copy.
 pub(super) fn holds_projected_storage(ty: &Ty, depth: usize) -> bool {
@@ -736,18 +754,24 @@ impl Lower<'_> {
 
     /// The fixed set or dictionary class of `e`, or of what it borrows, when
     /// the class leaves method `name` to its storage: `name` is forwarded
-    /// and the class declares no method of that name itself.
-    fn forwards_to_storage(&self, e: &Expr, name: &str) -> bool {
-        if !FORWARDED.contains(&name) {
+    /// and the class declares no method of that name and arity itself.
+    fn forwards_to_storage(&self, e: &Expr, name: &str, arity: usize) -> bool {
+        if name != "get" && !FORWARDED.contains(&name) {
             return false;
         }
         let place = unborrowed(e);
-        self.place_type(place)
+        let Some(ty) = self
+            .place_type(place)
             .or_else(|| self.expression_type_hint(place))
             .map(|ty| classes::unbox(ty).referent_or_self())
-            .filter(keyed_storage)
-            .and_then(|ty| storage_class(&ty))
-            .is_some_and(|class| {
+        else {
+            return false;
+        };
+        if name == "get" {
+            return fixed_default_get(&ty, name, arity);
+        }
+        keyed_storage(&ty)
+            && storage_class(&ty).is_some_and(|class| {
                 !self
                     .sigs
                     .contains_key(&crate::record::method(&class.name, name))
@@ -762,7 +786,7 @@ impl Lower<'_> {
         if let Expression::Method(dictionary, name, args, _) = &ungroup(place).kind
             && name == "keys"
             && args.is_empty()
-            && self.forwards_to_storage(dictionary, name)
+            && self.forwards_to_storage(dictionary, name, args.len())
         {
             return true;
         }
@@ -794,7 +818,7 @@ impl Lower<'_> {
         name: &str,
         args: &[Expr],
     ) -> Option<(Expr, Vec<Expr>)> {
-        let receiver = if self.forwards_to_storage(base, name) {
+        let receiver = if self.forwards_to_storage(base, name, args.len()) {
             self.storage_operand(base)
         } else {
             None
@@ -827,8 +851,8 @@ impl Lower<'_> {
 
     /// A loop source over a fixed set or dictionary, read as its storage:
     /// `for x in &s`, `for k in &d` and `for k, v in d.items()` loop as over
-    /// the builtin collection. An owned source is left as written, since its
-    /// storage cannot move out of the class.
+    /// the builtin collection. Owned sources move as a whole before the
+    /// loop extracts their storage in `iteration_source`.
     pub(super) fn keyed_iterable(&self, iterable: &Expr) -> Option<Expr> {
         let e = ungroup(iterable);
         let (inner, op) = match &e.kind {

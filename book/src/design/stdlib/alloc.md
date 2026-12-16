@@ -198,6 +198,7 @@ capacity returns the rejected input instead of growing.
 | Set `discard(&value) -> bool`, `pop() -> Option[T]`; dictionary `pop(&key) -> Option[V]`, `get(&key) -> Option[V]`, `get_ref`, `get_mut`; `clear()` | As for `set` and `dict`. Removing an entry frees its slot in place. |
 | `keys()`, `values()`, `items()`, `keys_snapshot()`, `values_snapshot()`; set algebra such as `union`, `issubset` and `intersection_update` | As for the builtin collection, which receives the call. A `FixedSet` is also accepted as the other operand. Results such as `s.union(&t)?` are ordinary `set`s. |
 | `value in s`, `key in d`, `d[key]`, `s == t` | As for `set` and `dict`; equality ignores capacities. |
+| Dictionary `get(key, default: V) -> V` | Copies the stored value on a hit and returns the eagerly evaluated default on a miss. Requires a copyable value and never inserts. |
 | Dictionary `into_keys(self) -> Result[list[K], AllocError]`, `into_values(self) -> Result[list[V], AllocError]` | As for `dict`: consumes the dictionary and returns a system-backed list. |
 | `copy(s)?` | A new fixed collection of the same capacity from the system allocator, with copied entries. |
 
@@ -208,6 +209,9 @@ with `Error = CapacityError[(K, V)]`.
 `for x in &s`, `for k in &d` and `for k, v in d.items()` iterate in insertion
 order, and `print` shows the entries as a `set` or `dict` does; so do
 `for k in r` and `for x in r` through a `&` or `&mut` reference binding `r`.
+`for x in s` consumes a fixed set and yields owned members. `for k in d`
+consumes a fixed dictionary and yields owned keys. Leaving the loop drops
+unvisited entries and any remaining dictionary values.
 Builtin methods that grow without a capacity check, such as
 `get_or_insert_with` and `symmetric_difference_update`, are not provided; use
 `insert`, `get_or_insert` and `update`. As for every dictionary, there is no
@@ -342,7 +346,8 @@ index inline. Keys hash and compare as in the builtin `set` and `dict`.
 | --- | --- |
 | `StaticSet[T, N]()`, `StaticDict[K, V, N]()`, `StaticBytes[N]()` | Empty. `N` must be a nonnegative constant. The 65,536-byte inline limit applies to the whole value, index included: a `StaticSet[i64, 4094]` fits and a `StaticSet[i64, 4095]` is a compile error that points to `FixedSet`. Over-large `StaticDict` and `StaticBytes` errors point to `FixedDict` and `FixedBytes`. |
 | Set `add`, `insert`, `update(set[T])`, `discard`, `pop`, `clear` | As for `FixedSet`, with the same `CapacityError` values. `pop()` removes the last row. |
-| Dictionary `insert`, `get_or_insert`, `get`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
+| Dictionary `update(self: &mut, other: dict[K, V]) -> Result[(), CapacityError[dict[K, V]]]` | Replaces existing values in place and appends new keys in source order without allocating. If the new keys do not fit, returns the complete input in `Full` and leaves the destination untouched. |
+| Dictionary `insert`, `get_or_insert`, `get(&key)`, `get_ref`, `get_mut`, `pop(&key)`, `clear`, `into_keys`, `into_values` | As for `FixedDict`. `into_keys` and `into_values` return system-backed lists, so they report `AllocError`. |
 | `StaticBytes` `push`, `extend` | As for `FixedBytes`. |
 | `StaticBytes` `resize(self: &mut, count: i64, fill: u8) -> Result[(), CapacityError[()]]` | As for `FixedBytes`, except that a negative `count`, like one beyond `N`, is `Full(())`: capacity operations on a static collection never report `AllocError`. Shrinking only lowers the length. |
 | `StaticBytes` `get`, `set`, `pop`, `truncate`, `clear`, `fill`, `overwrite`, `copy_within`, `slice`, `find`, `find_in`, `find_not_in`, `find_bytes`, `count`, `matches`, `matches_text`, `ascii_run`, `utf8_run`, `to_list`, `to_text`, `to_text_range`, `to_text_lossy`, `to_text_lossy_range` | As for `FixedBytes`. A `StaticBytes` is accepted wherever a `&[u8]` view is, and `b[i]` reads a byte. |
@@ -446,10 +451,10 @@ the generic function, and a call through the bound compiles to the same
 operation as a direct call, with no dispatch. These are static bounds only;
 protocols with associated types cannot be [boxed](../language/07-generics/boxed-protocols.md).
 
-The protocols carry only growth and size. `reserve` is left out because its
-failure differs by family (`AllocError` for builtins, `CapacityError[()] |
-AllocError` for the fixed collections, `CapacityError[()]` for the static
-ones), and one associated `Error` would have to merge them. A generic function
+The protocols carry only growth and size. A concrete collection's
+`reserve` can have a different error type from its insertion operation.
+For example, a fixed list can reject an element with `CapacityError[T]`,
+while reservation reports `CapacityError[()] | AllocError`. A generic function
 that needs all-or-nothing growth appends and handles the error at the first
 failure; the elements appended before it stay.
 
@@ -978,10 +983,9 @@ storage from the system allocator, even for a list built with
 or a class with a `FixedList` field, cannot be copied with `copy`: a
 structural copy would size the new storage to the length. Copy its parts
 explicitly. The same applies to `FixedSet`, `FixedDict` and `FixedBytes`.
-Owned iteration, `for x in s`, is not available for a fixed set or dictionary;
-iterate a borrow. A `FixedDict` has no two-argument `get(key, default)`.
-Static collections do not provide set algebra, `keys_snapshot`,
-`values_snapshot`, a `StaticDict.update`, or the `StaticBytes` methods
+Static sets and dictionaries require a borrow for iteration. Static
+collections do not provide set algebra, `keys_snapshot`, `values_snapshot`,
+two-argument `StaticDict.get`, or the `StaticBytes` methods
 `write_float`, `write_float_spec`, `read_file` and `read_stdin`; see the
 [fixed-capacity collections proposal](https://github.com/plentylang/completed-proposals/blob/main/fixed-capacity.md).
 

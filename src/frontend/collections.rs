@@ -2564,6 +2564,72 @@ impl Lower<'_> {
         })
     }
 
+    /// A consumed table's bucket index becomes invalid as keys move out.
+    /// Walk its insertion-order links and transfer both fields by row index.
+    /// The hidden source owns all unvisited entries even on early exit.
+    fn owned_dictionary_items(
+        &mut self,
+        names: &[String],
+        base: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Iteration> {
+        let ty = self.value(base, ops)?;
+        let Ty::Dict(k, v) = &ty else {
+            return Err(base.at.error("expected a dictionary"));
+        };
+        let [key, value] = names else {
+            return Err(base.at.error("expected two bindings"));
+        };
+        let source = self.slot(ty.clone(), &base.at)?;
+        let index = self.slot(Ty::I64, &base.at)?;
+        ops.extend([
+            Op::StoreLocal(source),
+            Op::LoadLocal(source),
+            Op::Collection(CollectionOp::HashIterFirst(ty.clone())),
+            Op::StoreLocal(index),
+        ]);
+        let mut body = vec![];
+        let mut step = vec![
+            Op::LoadLocal(source),
+            Op::LoadLocal(index),
+            Op::Collection(CollectionOp::HashIterNext(ty.clone())),
+            Op::StoreLocal(index),
+        ];
+        let mut target = source;
+        for (name, field, operation) in [
+            (key, k, CollectionOp::HashIterGet(ty.clone())),
+            (value, v, CollectionOp::DictIterValue(ty.clone())),
+        ] {
+            let field = (**field).clone();
+            target = self.slot(field.clone(), &base.at)?;
+            body.extend([
+                Op::LoadLocal(source),
+                Op::LoadLocal(index),
+                Op::Collection(operation),
+                Op::StoreLocal(target),
+            ]);
+            self.bind(
+                name.clone(),
+                Local {
+                    slot: target,
+                    ty: field,
+                    mutable: false,
+                },
+            );
+            step.push(Op::DropLocal(target));
+        }
+        Ok(Iteration {
+            counter: None,
+            exact_len: None,
+            cleanup: vec![],
+            condition: vec![Op::LoadLocal(index), Op::PushInt(Value::I64(0)), Op::Ne],
+            absent: vec![],
+            body,
+            step,
+            target,
+        })
+    }
+
     pub(super) fn iteration(
         &mut self,
         names: &[String],
@@ -2571,6 +2637,19 @@ impl Lower<'_> {
         hint: Option<Ty>,
         ops: &mut Vec<Op>,
     ) -> Result<Iteration> {
+        // StaticDict.update preflights capacity before moving either field.
+        // Only std can request this consuming form of dictionary iteration.
+        if let Expression::Method(base, method, args, _) = &ungroup(iterable).kind
+            && method == "__owned_items"
+            && args.is_empty()
+            && iterable
+                .at
+                .source()
+                .as_ref()
+                .is_some_and(|source| self.generics.source_facts(source).1)
+        {
+            return self.owned_dictionary_items(names, base, ops);
+        }
         if let Some(plan) = self.window_iteration(names, iterable, ops)? {
             return Ok(plan);
         }
@@ -2820,6 +2899,13 @@ impl Lower<'_> {
             } else {
                 (ty, loan.into_iter().collect())
             }
+        };
+        // Consume the wrapper, including a temporary, before projecting its
+        // table. This leaves no partially moved owner that could be reused.
+        let ty = if !borrowed && storage::keyed_storage(&ty) {
+            storage::project_keyed_table(ty, ops)
+        } else {
+            ty
         };
         if let Some(plan) = self.user_iteration(
             names, iterable, &ty, borrowed, mutable, &loans, reverse, ops,
@@ -5283,6 +5369,13 @@ impl Lower<'_> {
         loans: Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        // A temporary (e.g. with_capacity(...).unwrap()) may have no type
+        // hint. Project its table only after evaluating the receiver once.
+        let ty = if storage::fixed_default_get(&ty, name, args.len()) {
+            storage::project_keyed_table(ty, ops)
+        } else {
+            ty
+        };
         if matches!(ty, Ty::DictView(..)) {
             return Err(base.at.error(format!(
                 "dictionary views do not support `{name}`; use iter(view) for pipeline methods"

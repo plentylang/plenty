@@ -121,6 +121,14 @@ and the [allocation-site inventory](../design/toolchain/02-architecture/allocati
 remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
+### Fixed table operations
+
+[Fixed tables](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)
+support consuming loops over set members and dictionary keys. A fixed
+dictionary can return an eager default for a missing key. Static dictionaries
+accept all-or-nothing updates from an owned dictionary, transferring entries
+without an intermediate allocation.
+
 ### Public compiled custom providers
 
 [`std.alloc`](../design/stdlib/alloc.md#custom-providers) registers ordinary

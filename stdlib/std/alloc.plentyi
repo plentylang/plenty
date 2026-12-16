@@ -1549,6 +1549,25 @@ pub class StaticDict[K: KeyType, V, const N: i64]:
             case Nothing:
                 __trap("StaticDict.get_or_insert: a found row is outside the store")
 
+    # Probe every key before taking any rows, so Full returns the complete
+    # source and the destination has not even replaced an existing value.
+    pub def update(self: &mut StaticDict[K, V, N], other: dict[K, V]) -> Result[(), CapacityError[dict[K, V]]]:
+        mut absent = 0
+        for key in other.keys():
+            if not self._contains(key):
+                # At most len(other) distinct keys can be absent.
+                unchecked:
+                    absent += 1
+        if absent > self.remaining():
+            return Err(CapacityError[dict[K, V]].Full(other))
+        for key, value in other.__owned_items():
+            match self.insert(key, value):
+                case Ok(_):
+                    pass
+                case Err(_):
+                    __trap("StaticDict.update: preflight missed a new key")
+        Ok(())
+
     # As for `StaticList.reserve`, a negative count is `Full(())`.
     pub def reserve(self: &mut StaticDict[K, V, N], additional: i64) -> Result[(), CapacityError[()]]:
         if additional < 0 or additional > self.remaining():

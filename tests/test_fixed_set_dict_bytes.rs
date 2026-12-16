@@ -555,3 +555,165 @@ def main() -> Result[(), AllocError | IoError]:
         "[\"a\", \"b\"] [3]\n5 1.250\n-42 32 40\nTrue 32",
     );
 }
+
+#[test]
+fn eager_get_and_owned_iteration() {
+    native(
+        r#"from std.alloc import FixedDict, FixedSet
+
+def fallback() -> i64:
+    print("default").unwrap()
+    8
+
+def lookup(d: &FixedDict[str, i64]) -> i64:
+    d.get(&"a", fallback())
+
+def empty() -> FixedDict[str, i64]:
+    FixedDict[str, i64].with_capacity(0).unwrap()
+
+def make() -> FixedSet[i64]:
+    mut s = FixedSet[i64].with_capacity(2).unwrap()
+    s.add(3).unwrap()
+    s.add(2).unwrap()
+    s
+
+def main() -> ():
+    mut d = FixedDict[str, i64].with_capacity(2).unwrap()
+    d.insert("a", 0).unwrap()
+    d.insert("b", 1).unwrap()
+    print(lookup(&d), d.get("missing", 9), len(d), empty().get("a", 7)).unwrap()
+    for key in d:
+        print(key).unwrap()
+    for member in make():
+        print(member).unwrap()
+"#,
+        "default\n0 9 2 7\na\nb\n3\n2",
+    );
+}
+
+#[test]
+fn owned_iteration_consumes_fixed_table_and_cleans_up_early_exit() {
+    native(
+        r#"from std.alloc import FixedDict
+
+class Token:
+    id: i64
+    def __del__(self) -> ():
+        match print("drop", self.id):
+            case _:
+                pass
+
+def main() -> ():
+    mut d = FixedDict[str, Token].with_capacity(2).unwrap()
+    d.insert("a", Token(1)).unwrap()
+    d.insert("b", Token(2)).unwrap()
+    for key in d:
+        print(key).unwrap()
+        break
+    print("done").unwrap()
+"#,
+        "a\ndrop 1\ndrop 2\ndone",
+    );
+    for ty in ["FixedSet[i64]", "FixedDict[i64, i64]"] {
+        check_error(
+            &format!(
+                "from std.alloc import FixedSet, FixedDict\ndef main() -> ():\n    data = {ty}.with_capacity(1).unwrap()\n    for key in data:\n        pass\n    print(len(data)).unwrap()\n"
+            ),
+            "moved",
+        );
+    }
+}
+
+#[test]
+fn eager_lookup_requires_copyable_values() {
+    check_error(
+        r#"from std.alloc import FixedDict
+def main() -> ():
+    d = FixedDict[str, list[i64]].with_capacity(2).unwrap()
+    print(d.get("a", [1].unwrap())).unwrap()
+"#,
+        "get cannot return owned dictionary values",
+    );
+}
+
+#[test]
+fn moving_affine_keys_between_tables_drops_each_owner_once() {
+    native(
+        r#"from std.alloc import StaticDict, FixedDict, FixedSet
+
+class Key:
+    n: i64
+    def __del__(self) -> ():
+        print("key", self.n).unwrap()
+
+def main() -> ():
+    mut d = StaticDict[Key, Key, 2]()
+    d.update({Key(1): Key(2)}.unwrap()).unwrap()
+    d.update({Key(1): Key(3), Key(4): Key(5)}.unwrap()).unwrap()
+    print("dropping").unwrap()
+    drop(d)
+    mut other = FixedDict[Key, i64].with_capacity(2).unwrap()
+    other.insert(Key(6), 0).unwrap()
+    other.insert(Key(7), 1).unwrap()
+    mut s = FixedSet[Key].with_capacity(2).unwrap()
+    for key in other:
+        s.add(key).unwrap()
+    for item in s:
+        print("member", item.n).unwrap()
+        break
+    print("done").unwrap()
+"#,
+        "key 2\nkey 1\ndropping\nkey 1\nkey 4\nkey 3\nkey 5\nmember 6\nkey 6\nkey 7\ndone",
+    );
+}
+
+#[test]
+fn default_get_handles_unwrapped_factories_once_and_preserves_receiver_loans() {
+    native(
+        r#"from std.alloc import FixedDict
+
+def make() -> Result[FixedDict[str, i64], AllocError]:
+    print("made").unwrap()
+    mut d = FixedDict[str, i64].with_capacity(1)?
+    d.insert("a", 9).unwrap()
+    Ok(d)
+
+def main() -> Result[(), AllocError]:
+    print(FixedDict[str, i64].with_capacity(0).unwrap().get("a", 7)).unwrap()
+    print(make().unwrap().get("a", 4), make()?.get("b", 6)).unwrap()
+    mut d = make()?
+    packet = b"abc"
+    print((&mut d).get("a", 3), d.get(&packet[:1], 6), d.get(&packet[:2], 6)).unwrap()
+    Ok(())
+"#,
+        "7\nmade\nmade\n9 6\nmade\n9 9 6",
+    );
+    check_error(
+        r#"from std.alloc import FixedDict
+
+def modify(d: &mut FixedDict[str, i64]) -> i64:
+    d.insert("b", 7).unwrap()
+    8
+
+def main() -> ():
+    mut d = FixedDict[str, i64].with_capacity(2).unwrap()
+    print(d.get("a", modify(&mut d))).unwrap()
+"#,
+        "conflicting borrow",
+    );
+}
+
+#[test]
+fn owned_iteration_requires_exclusive_ownership_of_fixed_tables() {
+    check_error(
+        r#"from std.alloc import FixedDict
+
+def main() -> ():
+    d = FixedDict[str, i64].with_capacity(2).unwrap()
+    keys = d.keys()
+    for key in d:
+        print(key, len(keys)).unwrap()
+"#,
+        "conflicting borrow",
+    );
+}
