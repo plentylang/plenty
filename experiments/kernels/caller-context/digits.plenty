@@ -1,0 +1,14 @@
+import std.bytes
+
+def count(data: &[u8]) -> i64:
+    mut total = 0
+    for i in range(10000000):
+        # The four offsets end by byte six. The count fits in i64.
+        unchecked:
+            start = i & 3
+            if std.bytes.is_digit(&data[start:start + 3]):
+                total += 1
+    total
+
+def main() -> ():
+    print(count(b"1234x6")).unwrap()

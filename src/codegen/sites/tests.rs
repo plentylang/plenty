@@ -6,6 +6,10 @@ use super::*;
 /// Each division-by-zero suite deliberately opts out of recoverable arithmetic:
 /// these tests require the guarded trap itself and its exact caller provenance.
 fn fixture(source: &str) -> String {
+    fixture_with_optimization(source, true)
+}
+
+fn fixture_with_optimization(source: &str, optimize: bool) -> String {
     let mut heap = Heap::default();
     let mut program = crate::frontend::compile(source, &mut heap).unwrap();
     for op in &mut program.ops {
@@ -27,7 +31,10 @@ fn fixture(source: &str) -> String {
         &heap,
         &executable,
         program.returns_status,
-        &crate::CompileOptions::default(),
+        &crate::CompileOptions {
+            optimize,
+            ..Default::default()
+        },
         false,
     )
     .unwrap();
@@ -475,4 +482,83 @@ fn an_allocator_tail_call_does_not_leak_past_an_elided_insert() {
         error,
         "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:27:11\n"
     );
+}
+
+#[test]
+fn view_iteration_checks_the_entire_loop_before_eliding_the_context() {
+    let source = r#"
+def standard_scan(data: &[u8]) -> bool:
+    for byte in data:
+        if byte == 0u8:
+            return False
+    True
+def user_entry(data: &[u8]) -> bool:
+    standard_scan(data)
+def main() -> ():
+    found = user_entry(b"abc")
+"#;
+    let indexed = source.replace("byte == 0u8", "data[10] == *byte");
+    for optimize in [false, true] {
+        assert_eq!(fixture_context_calls_with_optimization(source, optimize), 0);
+        // A checked access inside the loop requires a caller when not inlined.
+        if !optimize {
+            assert!(fixture_context_calls_with_optimization(&indexed, optimize) > 0);
+        }
+    }
+}
+
+#[test]
+fn a_trap_in_a_standard_loop_names_the_call_that_reached_it() {
+    let source = r#"def standard_scan(data: &[u8], divisor: i64) -> i64:
+    for byte in data:
+        if byte == 97u8:
+            unchecked: # Exercise the trap and its caller note.
+                return 1 // divisor
+    0
+def main() -> Result[(), IoError]:
+    print(standard_scan(b"a", 1))?
+    print(standard_scan(b"ba", 0))?
+    Ok(())
+"#;
+    for optimize in [false, true] {
+        assert_eq!(
+            fixture_with_optimization(source, optimize),
+            "error: std/fixture.plenty:5:24: division by zero\nnote: called from user.plenty:9:11\n"
+        );
+    }
+}
+
+#[test]
+fn loop_conditions_and_residual_cleanup_participate_in_both_caller_proofs() {
+    // Test the dependency walk independently of frontend simplifications.
+    let Ty::Enum(option) = crate::sum::option(Ty::I64) else {
+        unreachable!()
+    };
+    let body = [Op::Loop {
+        condition: Arc::from([Op::Call("condition".into())]),
+        body: Arc::from([Op::Try {
+            source: Box::new(option.clone()),
+            target: Box::new(option),
+            cleanup: Arc::from([Op::Call("cleanup".into())]),
+        }]),
+    }];
+    let sig = FnSig {
+        inputs: vec![],
+        outputs: vec![],
+    };
+    for allow_traps in [false, true] {
+        for reader in [None, Some("condition"), Some("cleanup")] {
+            assert_eq!(
+                safe_caller_body(
+                    &body,
+                    &sig,
+                    &[],
+                    allow_traps,
+                    ProviderEffects::default(),
+                    &mut |name| Some(name) != reader,
+                ),
+                reader.is_none()
+            );
+        }
+    }
 }

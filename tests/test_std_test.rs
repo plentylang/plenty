@@ -1048,3 +1048,23 @@ fn ordinary_failure_injection_under_playpen_memory_limit() {
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
 }
+
+#[test]
+fn assertion_after_a_view_loop_names_the_assertion_call() {
+    let output = run_program(
+        r#"import std.bytes
+import std.test
+
+def main() -> Result[(), std.test.TestError]:
+    ok = std.bytes.is_digit(b"12a")
+    std.test.check(ok, "digits")?
+    Ok(())
+"#,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report = stderr(&output);
+    assert!(
+        report.starts_with("main.plenty:6:5: assertion failed: digits"),
+        "{report}"
+    );
+}

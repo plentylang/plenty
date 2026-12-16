@@ -1,0 +1,8 @@
+import std.bytes
+
+def pair(data: &std.bytes.Bytes) -> (u8, u8):
+    (data.get(0), data.get(1))
+
+def main() -> ():
+    data = std.bytes.from_text("xy").unwrap()
+    print(pair(&data)).unwrap()
