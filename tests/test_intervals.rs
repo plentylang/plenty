@@ -1985,3 +1985,83 @@ fn enumeration_does_not_prove_external_bounds_or_change_overflow() {
         "this value is in 1..9223372036854775807",
     );
 }
+
+#[test]
+fn operator_dispatch_keeps_integer_extrema_proofs_on_the_correct_expression() {
+    let source = r#"import std.math as math
+from std.math import min as small
+type Shifted = Bounded[i64, 1, 5]
+type Negative = Bounded[i64, -4, 0]
+
+def shift(x: i64) -> Shifted:
+    Shifted.from(small(b=4, a=math.max(x, 0)) + 1)
+
+def negate(x: i64) -> Negative:
+    Negative.from(-small(math.max(0, x), 4))
+
+def sum_pair(x: i64, y: i64) -> i64:
+    small(math.max(0, x), 4) + small(math.max(0, y), 5)
+
+def main() -> Result[(), IoError]:
+    print(shift(i64.MIN).get(), shift(i64.MAX).get(), negate(i64.MAX).get())?
+    print(sum_pair(i64.MAX, i64.MAX), 1 + small(i64.MAX, 4), small(i64.MAX, 4) + 1 + 1)?
+    Ok(())
+"#;
+    runs(source, "1 5 -4\n9 5 6\n");
+    rejected(&source.replace("1, 5]", "1, 4]"), "this value is in 1..5");
+
+    // An ordinary callable with the imported name can return either argument.
+    rejected(
+        r#"from std.math import min as small
+def override(a: i64, b: i64) -> i64:
+    a
+def f(x: i64, small: Callable[[i64, i64], i64]) -> i64:
+    small(x, 0) + 1
+def main() -> ():
+    drop(f(i64.MAX, override))
+"#,
+        "OverflowError[i64]",
+    );
+    for expression in [
+        "math.max(x, 0) + 1",
+        "math.min(x, 1) + math.min(x, 1)",
+        "math.min[i64](a=x, b=math.max[i64](0, x)) + 1",
+        "pick(math.min(x, 0), x) + 1",
+    ] {
+        rejected(
+            &format!(
+                "import std.math as math\ndef pick(a: i64, b: i64) -> i64:\n    b\ndef f(x: i64) -> i64:\n    {expression}\ndef main() -> ():\n    pass\n"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}
+
+#[test]
+fn literal_progressions_prove_positions_even_without_a_row_cursor() {
+    let source = r#"import std.math as math
+
+def main() -> Result[(), AllocError | IoError]:
+    for i, x in enumerate([8]?):
+        print(i + 1, x)?
+    for i, x in iter([9, 6, 3]?).enumerate(start=math.min(0, 1)):
+        print(i + 1, x)?
+    for i, x in enumerate([9, 6, 2]?):
+        print(i + 1, x)?
+    Ok(())
+"#;
+    runs(source, "1 8\n1 9\n2 6\n3 3\n1 9\n2 6\n3 2\n");
+    for iterable in [
+        "enumerate([1]?, start=i64.MAX)",
+        "iter([1, 2]?).enumerate(start=1)",
+        "iter([1, 2]?).take(1).enumerate()",
+        "enumerate(reversed([1, 2]?))",
+    ] {
+        rejected(
+            &format!(
+                "def main() -> Result[(), AllocError]:\n    for i, x in {iterable}:\n        drop(i + 1)\n    Ok(())"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}

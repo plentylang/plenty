@@ -61,12 +61,14 @@ so `advance` declares no error, and the remainder fits `Seed`.
 elements, other calls and loop variables, a `NonZero[T]` of a signed `T` and
 a parameter where no comparison narrows it.
 
-For `enumerate(xs)` and `iter(xs).enumerate()`, the start must be omitted
-or proved zero. Every reached position is below a length that fits `i64`,
-so `index + 1` fits too. An empty source never reaches the body. The proof
-does not establish that the index is valid in a different collection.
-A generator, an adapted or previously bound pipeline, a mutable index or
-another start keeps the full `i64` range.
+For `enumerate(xs)` and `iter(xs).enumerate()` on a fresh forward list,
+array or slice view, omitting the start or proving it zero bounds the
+immutable index. Every reached position is below a length that fits
+`i64`, so `index + 1` fits too. An empty source never reaches the body.
+The proof does not establish that the index is valid in a different
+collection. Enumerating a generator or an adapted or previously bound
+pipeline keeps the full `i64` range, as does a mutable index or any
+other start.
 
 A source is decided by the resolved type or callee, never by spelling.
 `len(x)` on a class, enum or protocol value calls its own `len` method and
@@ -153,8 +155,8 @@ arithmetic guarantee for that local.
 
 An empty interval means the loop body never runs. A name bound in the body
 that shadows the variable is a new local with its own interval. A `range`
-value stored in a variable and iterated later proves nothing, nor does
-`enumerate`.
+value stored in a variable and iterated later proves nothing about its
+elements. The enumeration rule above concerns the position only.
 
 ```plenty
 const STEPS: i64 = 4

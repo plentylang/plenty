@@ -892,7 +892,7 @@ impl Lower<'_> {
             Op::StoreLocal(target),
         ]);
         Ok(collections::Iteration {
-            counter: (!reverse).then_some(index),
+            counter: (!reverse).then_some(collections::Enumeration::Cursor(index)),
             exact_len: Some(vec![Op::LoadLocal(length)]),
             cleanup: vec![],
             condition,
