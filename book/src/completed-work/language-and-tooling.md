@@ -1386,6 +1386,9 @@ cached tuple field offsets (issue #331).
 `floor(n/2)`-row workspace is reserved before any move, returning
 `AllocError` with the list unchanged; ordered input allocates nothing
 (issue #806).
+`sort_by_cached_key` reserves a key/index list, calls the key once per row
+in source order and permutes rows only on success. Both lists and exclusive
+views support system or caller-selected workspace.
 Tuple operators compare components with their own operators, as Rust's tuple
 `PartialOrd` does: signed zeros are equal and a NaN component makes every ordered
 relation false. Sorting keeps its separate total order (issue #616, superseding

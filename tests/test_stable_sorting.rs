@@ -76,12 +76,14 @@ def main() -> Result[(), AllocError | IoError]:
     );
 }
 
-#[test]
-fn equal_keys_keep_input_order_in_both_directions() {
+#[rstest::rstest]
+#[case("sort_stable_by_key")]
+#[case("sort_by_cached_key")]
+fn equal_keys_keep_input_order_in_both_directions(#[case] method: &str) {
     // Each size crosses the 16-row insertion runs and several merge levels;
     // the reference is an unstable sort with an explicit position tie breaker.
     let output = native(
-        r#"
+        &r#"
 class Row:
     group: i64
     position: i64
@@ -126,7 +128,8 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64] | ZeroDivisio
                         same = False
             print(size, descending, same)?
     Ok(())
-"#,
+"#
+        .replace("sort_stable_by_key", method),
     );
     assert_eq!(
         output,
@@ -345,7 +348,99 @@ def main() -> Result[(), AllocError | IoError]:
     "def key(x: &i64) -> i64:\n    *x\nmut items = {1}.unwrap()\nitems.sort_stable_by_key(key).unwrap()",
     "sort_stable_by_key"
 )]
+#[case(
+    "mut rows = [1].unwrap()\ncb = def [&rows](x: &i64) -> i64:\n    len(rows)\nrows.sort_by_cached_key(cb).unwrap()",
+    "conflicting borrow"
+)]
+#[case(
+    "mut rows = [1].unwrap()\nrows.sort_by_cached_key(def(x: &i64) -> bool: True).unwrap()",
+    "sort_by_cached_key callback must return"
+)]
 fn invalid_stable_key_sorting(#[case] source: &str, #[case] expected: &str) {
     let error = support::check_source(source).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+fn cached_sort_calls_once_in_source_order_and_keeps_equal_keys_stable() {
+    assert_eq!(
+        native(
+            r#"
+class Row:
+    group: str
+    id: i64
+    def __del__(self) -> ():
+        print(self.id).unwrap()
+
+def key(row: &Row) -> (str, i64):
+    print("key", row.id).unwrap()
+    (row.group, 0)
+
+def main() -> Result[(), AllocError | IoError]:
+    mut rows = [Row("b", 1), Row("c", 2), Row("a", 3), Row("b", 4), Row("a", 5)]?
+    rows.sort_by_cached_key(key)?
+    for row in &rows:
+        print(row.id)?
+    (&mut rows[1:]).sort_by_cached_key(def(r: &Row) -> str: r.group, True)?
+    for row in &rows:
+        print(row.id)?
+    print("drop")?
+    Ok(())
+"#
+        ),
+        "key 1\nkey 2\nkey 3\nkey 4\nkey 5\n3\n5\n1\n4\n2\n3\n2\n1\n4\n5\ndrop\n3\n2\n1\n4\n5"
+    );
+}
+
+#[test]
+fn cached_key_error_stops_before_permutation_and_releases_keys() {
+    assert_eq!(
+        native(
+            r#"
+def key(x: &i64) -> Result[str, str]:
+    print(*x).unwrap()
+    if *x == 1:
+        return Err("stop")
+    Ok("long key".repeat(*x).unwrap())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut rows = [9, 3, 1, 5]?
+    match rows.sort_by_cached_key(key):
+        case Err(e):
+            print(e, rows)?
+        case Ok(_):
+            print("unexpected")?
+    Ok(())
+"#
+        ),
+        "9\n3\n1\n\"stop\" [9, 3, 1, 5]"
+    );
+}
+
+#[test]
+fn cached_sort_reserves_selected_workspace_before_calling_key() {
+    super::test_std_alloc::assert_stdout(
+        &format!(
+            r#"{}
+def key(value: &i64) -> i64:
+    print(*value).unwrap()
+    *value
+
+def main() -> Result[(), AllocError | IoError]:
+    denied = budget("no", 2, AllocError.CapacityOverflow)
+    mut rows = [8, 2, 1, 3]?
+    match denied.sort_by_cached_key(&mut rows, key):
+        case Err(error):
+            print(error, rows)?
+        case Ok(_):
+            print("unexpected")?
+    enough = budget("yes", 3)
+    enough.sort_by_cached_key(&mut rows[1:], key, True)?
+    print(rows)?
+    Ok(())
+"#,
+            super::test_std_alloc_set_algebra::POLICY
+        ),
+        "refused no\nAllocError.CapacityOverflow [8, 2, 1, 3]\n2\n1\n3\n[8, 3, 2, 1]\nyes 0 3\nno 0 2\n",
+    );
 }

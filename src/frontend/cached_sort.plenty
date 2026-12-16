@@ -1,0 +1,22 @@
+def cached_sort[T, K, E, O, F: Callable[[&T], O]{provider}](rows: &mut [T], key: &F, descending: bool{workspace}) -> Result[(), E]:
+    if len(rows) == 0:
+        return Ok(())
+    mut order: list[(K, i64)] = {empty}?
+    order.reserve(len(rows))?
+    # Reverse the index order too, so tied keys stay stable in either direction.
+    mask = -1 if descending else 0
+    for i in range(len(rows)):
+        value = key(&rows[i]){propagate}
+        order.append((value, i ^ mask))?
+    order.sort(descending)
+    # Each cycle maps destinations to sources. Keep its next edge at start,
+    # swapping each consumed edge into its final (identity) slot.
+    for start in range(len(rows)):
+        mut dest = start
+        mut source = order[start][1] ^ mask
+        while source != start:
+            rows.swap(dest, source)
+            order.swap(start, source)
+            dest = source
+            source = order[start][1] ^ mask
+    Ok(())

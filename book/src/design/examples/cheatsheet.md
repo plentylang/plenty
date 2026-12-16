@@ -572,6 +572,7 @@ def main() -> Result[(), IoError | OverflowError[i64]]:
 | `"-" * 3` | `"-".repeat(3)?` |
 | `del xs[i]` | `xs.pop(i)`, which returns an `Option` |
 | `assert x` in a function | Return an error: `if not x: return Err(...)` |
+| `xs.sort(key=key)` | `xs.sort_by_cached_key(key)?` for one key per element and stable ties |
 | `xs.sort(reverse=True)` | `xs.sort(True)` |
 | `open(path, "rb")` | `std.io.open_file(path, "r")?` for bytes; [modes](../facilities/02-io/files.md) take no `b` or `t` letter |
 

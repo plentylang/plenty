@@ -188,12 +188,12 @@ impl Lower<'_> {
                 "a shared slice view is read-only, so it has no `get_mut`; use `get_ref`, or take an exclusive view with `&mut xs[a:b]`",
             )),
             "get_ref" | "get_mut" => self.view_get_ref(base, name == "get_mut", args, ops),
-            "sort" | "sort_by_key" | "sort_stable_by_key" if !exclusive => Err(base.at.error(format!(
+            "sort" | "sort_by_key" | "sort_stable_by_key" | "sort_by_cached_key" if !exclusive => Err(base.at.error(format!(
                 "a shared slice view is read-only, so it has no `{name}`; take an exclusive view with `&mut xs[a:b]`"
             ))),
             "sort" => self.view_sort(base, &element, args, ops),
-            "sort_by_key" | "sort_stable_by_key" => {
-                self.key_sort_call(base, args, &base.at, name == "sort_stable_by_key", ops)
+            "sort_by_key" | "sort_stable_by_key" | "sort_by_cached_key" => {
+                self.key_sort_call(base, args, &base.at, name, None, ops)
             }
             _ if LENGTH_CHANGING.contains(&name) => Err(base.at.error(format!(
                 "`{name}` changes a list's length, and a slice view's length is fixed; call it on the list after the view's last use"

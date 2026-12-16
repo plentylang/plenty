@@ -168,7 +168,7 @@ A `FixedList` is also a viewed value: `&xs` and `&mut xs` give `&[T]` and
 and `&xs[a:b]` a narrower one. So `len(xs)`, `xs[i]`, `xs[i] = v`,
 `for x in &xs`, `for x in &mut xs`, `rng.shuffle(&mut xs)` and any function
 taking a view work as they do for a list. `print(xs)` shows the elements as a
-list, `[1, 2]`. `FixedList` has no `sort_by_key` or `sort_stable_by_key`
+list, `[1, 2]`. `FixedList` has no `sort_by_key`, `sort_stable_by_key` or `sort_by_cached_key`
 methods; sort through a view instead, as
 `(&mut xs[:]).sort_by_key(def(x: &i64) -> i64: *x)` or
 `(&mut xs[:]).sort_stable_by_key(key)?`.
@@ -559,6 +559,12 @@ temporary merge block is requested from `workspace` before moving rows and
 released before return. A fallible `key` returning `Result[K, E]` adds `E` to
 the error type and may fail after some rows have moved. Neither the row owner
 nor allocations inside `key` change policy.
+
+`workspace.sort_by_cached_key(&mut rows, key, descending=False)` reserves
+one key/index pair per element in `workspace` before calling the key, even
+for ordered input. Keys run in input order, once per row until the first
+error. Any failure leaves rows in their original positions. The cache drops
+before return. Allocations inside the key follow its own policy.
 
 #### Copy a list slice with an output allocator
 

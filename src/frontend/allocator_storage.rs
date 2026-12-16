@@ -106,6 +106,7 @@ pub(super) fn named(name: &str) -> bool {
             | "__allocator_block"
             | "__allocator_block_release"
             | "__allocator_stable_sort"
+            | "__allocator_cached_sort"
             | "__allocator_block_len"
             | "__allocator_block_alignment"
             | "__allocator_block_get"
@@ -155,18 +156,22 @@ impl Lower<'_> {
         ) {
             return self.allocator_provider(name, types, args, at, ops);
         }
-        if name == "__allocator_stable_sort" {
+        if matches!(name, "__allocator_stable_sort" | "__allocator_cached_sort") {
             let [handle, rows, key, descending] = args else {
                 return Err(at.error("invalid allocator stable sort arguments"));
             };
             if !types.is_empty() || !matches!(self.list_view_type(rows), Some(Ty::View(_, true))) {
                 return Err(at.error("allocator stable sort requires an exclusive view"));
             }
-            return self.key_sort_with_workspace(
+            return self.key_sort_call(
                 rows,
                 &[key.clone(), descending.clone()],
                 at,
-                true,
+                if name == "__allocator_cached_sort" {
+                    "sort_by_cached_key"
+                } else {
+                    "sort_stable_by_key"
+                },
                 Some(handle),
                 ops,
             );

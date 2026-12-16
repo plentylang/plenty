@@ -67,26 +67,11 @@ impl Lower<'_> {
         base: &Expr,
         args: &[Expr],
         at: &Token,
-        stable: bool,
-        ops: &mut Vec<Op>,
-    ) -> Result<Type> {
-        self.key_sort_with_workspace(base, args, at, stable, None, ops)
-    }
-
-    pub(super) fn key_sort_with_workspace(
-        &mut self,
-        base: &Expr,
-        args: &[Expr],
-        at: &Token,
-        stable: bool,
+        method: &str,
         workspace: Option<&Expr>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        let method = if stable {
-            "sort_stable_by_key"
-        } else {
-            "sort_by_key"
-        };
+        let stable = method != "sort_by_key";
         if !(1..=2).contains(&args.len()) {
             return Err(at.error(format!(
                 "{method} takes a key callback and an optional descending bool"
@@ -173,6 +158,57 @@ impl Lower<'_> {
         if !key.is_orderable() {
             return Err(args[0].at.error(format!("{method} callback must return an integer, float, str, or tuple of those, optionally in Result[key, E]")));
         }
+        let descending = Self::reverse_argument(&args[1..], at);
+        // A view is already the exclusive reference the sort takes.
+        let receiver = if view.is_some() {
+            base.clone()
+        } else {
+            Expr {
+                at: base.at.clone(),
+                kind: Expression::Unary("&mut".into(), Box::new(base.clone())),
+            }
+        };
+        let mut operands = vec![receiver, args[0].clone(), descending];
+        operands.extend(workspace.cloned());
+        if method == "sort_by_cached_key" {
+            // Decorate once and use ordinary total tuple sorting. The key call
+            // and storage choice specialize independently, before type checking.
+            let name = format!(
+                "__plenty_cached_sort_{}_{}",
+                error.is_some(),
+                workspace.is_some()
+            );
+            let mut types = vec![
+                Argument::Type((*element).clone()),
+                Argument::Type(key),
+                Argument::Type(match &error {
+                    Some(e) => crate::sum::anonymous(vec![crate::sum::alloc_error(), e.clone()]),
+                    None => crate::sum::alloc_error(),
+                }),
+                Argument::Type(output),
+                Argument::Type(callback),
+            ];
+            let (provider, workspace, empty) = if let Some(owner) = workspace {
+                let mut ty = self.place_type(owner).expect("allocator receiver");
+                if let Ty::Ref(inner, _) = ty {
+                    ty = (*inner).clone();
+                }
+                types.push(Argument::Type(ty));
+                (", W", ", workspace: &W", "workspace.empty_list[(K, i64)]()")
+            } else {
+                ("", "", "[]")
+            };
+            let source = format!(
+                include_str!("cached_sort.plenty"),
+                provider = provider,
+                workspace = workspace,
+                empty = empty,
+                propagate = if error.is_some() { "?" } else { "" }
+            );
+            self.plenty_helper(&name, &source)?;
+            let sort_name = self.specialize(&name, types, at)?;
+            return self.call_named(&sort_name, &operands, at, ops);
+        }
         self.plenty_helper("__plenty_key_of", KEY_OF)?;
         let key_of = self.specialize(
             "__plenty_key_of",
@@ -253,37 +289,7 @@ impl Lower<'_> {
                 }),
             ));
         }
-        let descending = Self::reverse_argument(&args[1..], at);
-        // A view is already the exclusive reference the sort takes.
-        let receiver = if view.is_some() {
-            base.clone()
-        } else {
-            Expr {
-                at: base.at.clone(),
-                kind: Expression::Unary("&mut".into(), Box::new(base.clone())),
-            }
-        };
-        let mut operands = vec![receiver, args[0].clone(), descending];
-        operands.extend(workspace.cloned());
         self.call_named(&sort_name, &operands, at, ops)
-    }
-
-    pub(super) fn list_sort_by_key(
-        &mut self,
-        base: &Expr,
-        args: &[Expr],
-        ops: &mut Vec<Op>,
-    ) -> Result<Type> {
-        self.key_sort_call(base, args, &base.at, false, ops)
-    }
-
-    pub(super) fn list_sort_stable_by_key(
-        &mut self,
-        base: &Expr,
-        args: &[Expr],
-        ops: &mut Vec<Op>,
-    ) -> Result<Type> {
-        self.key_sort_call(base, args, &base.at, true, ops)
     }
 
     /// `sorted` copies a list; a view has no owned copy to return, so the

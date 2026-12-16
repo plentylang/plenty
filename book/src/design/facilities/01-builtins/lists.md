@@ -163,8 +163,7 @@ a compile-time error. `items.sort(True)` orders descending; an omitted or
 comparisons and O(log n) stack space with no heap workspace, without copying,
 retaining, or dropping elements.
 
-`items.sort_by_key(key, descending=False)` and
-`items.sort_stable_by_key(key, descending=False)` accept any element type and
+The following key sorts accept any element type and
 sort in place using the same total order (including signed zero and NaN
 placement; for `Timestamp`, use `(t.seconds, t.nanoseconds)`):
 
@@ -172,25 +171,30 @@ placement; for `Timestamp`, use `(t.seconds, t.nanoseconds)`):
 | --- | --- | --- |
 | `items.sort_by_key(key, descending=False)` | `()` (or `Result[(), E]`) | Unstable; no heap workspace; O(n log n) comparisons and O(log n) stack |
 | `items.sort_stable_by_key(key, descending=False)` | `Result[(), AllocError]` (or `Result[(), AllocError \| E]`) | Stable; checks for already-ordered input in `n - 1` comparisons (no allocation), otherwise reserves one `floor(n / 2)`-row scratch block from system storage before moving rows |
+| `items.sort_by_cached_key(key, descending=False)` | `Result[(), AllocError]` (or `Result[(), AllocError \| E]`) | Stable in either direction. Reserves system storage for n key/index pairs, then calls the key once per element in input order |
 
 - **Callback:** A named function, reusable shared-call closure, or anonymous
   function taking `&T` and returning an integer, float, `str`, or tuple of
   those. One-shot closures, mutable-call closures, reference-valued keys, and
-  captures borrowing the sorted list are rejected. Keys are recomputed during
-  comparisons; an inconsistent key yields an unspecified order while keeping
+  captures borrowing the sorted list are rejected. The two uncached methods recompute keys
+  during comparisons; an inconsistent key yields an unspecified order while keeping
   every element owned once.
 - **Fallible keys:** A key returning `Result[K, E]` propagates `E` (even inside
-  `unchecked:`). The first key error stops further calls, finishes safe row
-  moves (leaving the list partly reordered with every element owned once), and
-  returns that error. For `sort_stable_by_key`, workspace allocation runs only
+  `unchecked:`). The first key error stops further calls. For
+  `sort_by_cached_key`, either a workspace or key error leaves all rows in
+  their original positions. The other methods finish safe row
+  moves (leaving the list partly reordered with every element owned once) and
+  return that error. For `sort_stable_by_key`, workspace allocation runs only
   after an out-of-order pair is found, so `AllocError` leaves the list
   unchanged and never collides with a key error.
 - **Selected workspace:** `workspace.sort_stable_by_key(&mut items, key, descending=False)`
   from [`std.alloc`](../../stdlib/alloc.md#select-stable-sort-workspace) places
-  the merge scratch in `workspace` with the same contracts.
+  the merge scratch in `workspace`. Use `workspace.sort_by_cached_key(&mut items, key, descending=False)`
+  to select storage for the key/index pairs. Neither choice affects storage
+  used inside the callback.
 
 An exclusive [slice view](../../language/04-expressions/slices.md#operations-on-views),
-`&mut [T]`, has `sort`, `sort_by_key` and `sort_stable_by_key` with these
+`&mut [T]`, has `sort`, `sort_by_key`, `sort_stable_by_key` and `sort_by_cached_key` with these
 contracts, reordering only the view's elements. Its owner stays exclusively
 borrowed, so a key cannot capture the owner either. `sorted` takes a list, not a view;
 copy a view with `list(v)?` and sort the copy.
