@@ -2,18 +2,20 @@
 
 Put an `f` before a string to fill in values. Each `{field}` is replaced by
 its value. An f-string builds a new `str`, which can fail to allocate, so it
-returns `Result[str, AllocError]` like a list literal does: write `?` after it.
+returns `Result[str, AllocError]`. Use `text = f"{name}"?` to keep the string.
+When printing an f-string directly, one `?` after `print(...)` handles both
+building the text and writing it.
 
 ```plenty
 def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
     name = "Ada"
     year = 1843
     scores = [90, 85]?
-    print(f"{name} published in {year}."?)?
-    print(f"first score: {scores[0]}, count: {len(scores)}"?)?
-    print(f"all scores: {scores}, {{braces}}"?)?
-    print(f"total: {scores[0] + scores[1]}, passed: {scores[1] > 80}"?)?
-    print(f"{name} was {'young' if 1843 - 1815 < 30 else 'older'}"?)?
+    print(f"{name} published in {year}.")?
+    print(f"first score: {scores[0]}, count: {len(scores)}")?
+    print(f"all scores: {scores}, {{braces}}")?
+    print(f"total: {scores[0] + scores[1]}, passed: {scores[1] > 80}")?
+    print(f"{name} was {'young' if 1843 - 1815 < 30 else 'older'}")?
     Ok(())
 ```
 
@@ -27,8 +29,7 @@ Ada was young
 
 A field shows its value as `print` would. Double the braces for literal ones.
 A field can be any expression. A `?` inside a field returns from your
-function, as `?` does anywhere else; the `?` after the f-string handles only
-failure to build the text.
+function, as `?` does anywhere else.
 
 After a colon, a format spec chooses width, alignment, fill, sign, digit
 grouping, precision, and a type, as in Python:
@@ -38,9 +39,9 @@ def main() -> Result[(), AllocError | IoError]:
     item = "tea"
     price = 3.14159
     count = 1234567
-    print(f"[{item:<6}] [{item:>6}] [{item:*^7}]"?)?
-    print(f"{price:.2f} {price:8.3f} {price:+.1e} {0.25:.0%}"?)?
-    print(f"{count:,} {count:_} {255:#x} {255:08b} {-42:05}"?)?
+    print(f"[{item:<6}] [{item:>6}] [{item:*^7}]")?
+    print(f"{price:.2f} {price:8.3f} {price:+.1e} {0.25:.0%}")?
+    print(f"{count:,} {count:_} {255:#x} {255:08b} {-42:05}")?
     Ok(())
 ```
 
@@ -60,7 +61,7 @@ def main() -> Result[(), AllocError | IoError | FormatError]:
     width = 8
     digits = 2
     align = "^"
-    print(f"[{3.14159:{width}.{digits}f}] [{'tea':*{align}{width}}]"?)?
+    print(f"[{3.14159:{width}.{digits}f}] [{'tea':*{align}{width}}]")?
     Ok(())
 ```
 
@@ -75,7 +76,7 @@ the field's source before its value, which helps when debugging:
 def main() -> Result[(), AllocError | IoError]:
     name = "Ada"
     year = 1843
-    print(f"{name!r} {name=} {year=}"?)?
+    print(f"{name!r} {name=} {year=}")?
     Ok(())
 ```
 
@@ -93,7 +94,7 @@ apply to an integer:
 ```plenty-error
 def main() -> Result[(), AllocError | IoError]:
     count = 3
-    print(f"{count:.2f}"?)?
+    print(f"{count:.2f}")?
     Ok(())
 ```
 

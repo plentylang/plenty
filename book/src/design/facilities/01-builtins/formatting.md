@@ -17,6 +17,12 @@ later arguments cannot mutate an earlier observed owner. Printing keeps every
 owner intact and does not build an intermediate tuple or list. Multiple values
 use a checked formatting buffer, even when all arguments are strings.
 
+In `print(...)?`, a direct f-string argument such as `print(f"{x}")?` means
+`print(f"{x}"?)?`. Each literal builds its string in argument order. The
+enclosing error target must accept allocation, any formatting errors, and
+output errors. A failure building a string skips later arguments and output.
+Without the outer `?`, handle each f-string explicitly.
+
 Print rejects a direct or borrowed Result in any argument: handle it first, or intentionally
 format the wrapper with `str.repr(result)` and handle that formatting Result.
 Option and printable aggregates containing Results are allowed. Their Results
