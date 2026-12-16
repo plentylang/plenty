@@ -622,3 +622,39 @@ impl Lower<'_> {
         Ok(sig.output.clone())
     }
 }
+
+/// Only shorten the diagnostic when adding the indicated borrows accounts
+/// for every difference. Other mismatches need both complete signatures.
+pub(super) fn missing_borrows(expected: &Ty, actual: &Ty, aliases: &TypeAliases) -> Option<String> {
+    let (Ty::Callable(want), Ty::Callable(have)) = (expected, actual) else {
+        return None;
+    };
+    if want.output != have.output || want.inputs.len() != have.inputs.len() {
+        return None;
+    }
+    let mut changes = Vec::new();
+    for (index, (parameter, given)) in want.inputs.iter().zip(&have.inputs).enumerate() {
+        if parameter == given {
+            continue;
+        }
+        let Ty::Ref(inner, mutable) = parameter else {
+            return None;
+        };
+        if inner.as_ref() != given {
+            return None;
+        }
+        let prefix = if *mutable { "&mut " } else { "&" };
+        let mut names = aliases.iter().filter(|(name, ty)| {
+            ty.as_ref() == Some(given) && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        });
+        let change = match (names.next(), names.next()) {
+            (Some((name, _)), None) => format!("use `{prefix}{name}` instead of `{name}`"),
+            _ => format!("add `{}` to the parameter type", prefix.trim()),
+        };
+        changes.push(format!(
+            "parameter {} must borrow its argument, {change}",
+            index + 1
+        ));
+    }
+    (!changes.is_empty()).then(|| format!("callback signature mismatch: {}", changes.join("; ")))
+}

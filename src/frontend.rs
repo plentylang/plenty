@@ -1723,6 +1723,11 @@ impl Lower<'_> {
                     .and_then(|(expected, got)| callables::mismatch_hint(expected, got))
                     .unwrap_or_default()
             };
+            if let (Some(want), Some(have)) = (&expected, &got)
+                && let Some(message) = callables::missing_borrows(want, have, self.aliases)
+            {
+                return Err(at.error(message));
+            }
             let message = format!(
                 "expected {}, got {}{hint}",
                 type_name(expected.clone()),

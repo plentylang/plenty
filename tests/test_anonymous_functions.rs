@@ -456,3 +456,27 @@ fn brackets_in_string_literals_do_not_select_the_inline_form() {
         "4\n(\n"
     );
 }
+
+#[test]
+fn comparator_diagnostic_identifies_missing_references() {
+    let error = support::check_file_error(
+        r#"
+from std.collections import HeapBy
+type Entry = (i64, list[tuple[i64, i64]], i64)
+def main() -> Result[(), AllocError]:
+    comparator = def(a: Entry, b: Entry) -> bool:
+        a[0] < b[0]
+    q: HeapBy[Entry, Callable[[&Entry, &Entry], bool]] = HeapBy(comparator)?
+    Ok(())
+"#,
+    );
+    for position in [1, 2] {
+        assert!(
+            error.contains(&format!(
+                "parameter {position} must borrow its argument, use `&Entry`"
+            )),
+            "{error}"
+        );
+    }
+    assert!(!error.contains("tuple["), "{error}");
+}

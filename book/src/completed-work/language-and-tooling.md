@@ -5,6 +5,11 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Callback parameter diagnostics
+
+Missing callback borrows are reported by parameter position with the required
+reference spelling when the parameter type has an unambiguous alias.
+
 ## Windows trap diagnostics
 
 The compiler test fixture accepts LF and CRLF in the same diagnostic (issue #1089).
