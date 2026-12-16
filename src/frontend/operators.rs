@@ -187,8 +187,11 @@ pub(super) fn reject_unsupported_hook(f: &Function) -> Result<()> {
         "__iter__" | "__next__" => {
             "`for` never calls user methods; write a generator method that yields the elements and iterate over its result"
         }
-        "__len__" | "__contains__" => {
-            "`len()` calls an ordinary shared `len` method returning i64; define `len` instead of `__len__`. `in` does not call user methods; call a named search method directly"
+        "__len__" => {
+            "`len()` calls an ordinary shared `len` method returning i64; define `len` instead of `__len__`"
+        }
+        "__contains__" => {
+            "`in` calls a shared `contains` method returning bool; define `contains` instead of `__contains__`"
         }
         "__bool__" => {
             "conditions require a `bool`; define a predicate method such as `is_empty` and call it"

@@ -802,8 +802,10 @@ classes and enums, including standard `Deque`, `Bytes`, and heap containers
 borrowing and cleanup. Unsupported length and membership diagnostics name the
 actual operand type rather than claiming every iterable supports the operation.
 See the [collection contracts](../design/facilities/01-builtins/collections.md).
-User-container membership remains **B49** in the
-[backlog](../backlog.md); Python `__len__` and `__contains__` names remain reserved.
+Membership on classes and enums calls an accessible shared `contains`
+method with one shared or copyable argument and a boolean result. Both
+operators evaluate the item before the container. Python `__len__` and
+`__contains__` names remain reserved.
 
 ## B12: I/O and iteration
 

@@ -460,9 +460,11 @@ fn unsupported_special_methods_are_rejected() {
 // reserved (issue #645).
 #[test]
 fn length_and_membership_hooks_are_rejected() {
-    for hook in ["__len__", "__contains__"] {
-        assert_special_method_rejected(hook, "define `len` instead of `__len__`");
-    }
+    assert_special_method_rejected("__len__", "define `len` instead of `__len__`");
+    assert_special_method_rejected(
+        "__contains__",
+        "define `contains` instead of `__contains__`",
+    );
 }
 
 fn assert_special_method_rejected(hook: &str, advice: &str) {

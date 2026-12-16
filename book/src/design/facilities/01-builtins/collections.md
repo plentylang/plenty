@@ -70,9 +70,12 @@ their intrinsic length operations. Shared arguments follow the ordinary
 `len(&"ada")`, `len(&b"abc")`, and `len(&make_collection())` are valid.
 Borrowing itself does not allocate; producing the argument may allocate.
 
-`in` and `not in` do not dispatch to methods on classes or enums, even if they
-have an ordinary `contains` method. Use the container's explicit API; for
-example, [`Bytes.find`](../../stdlib/bytes.md#scanning) searches a byte range.
+For classes and enums, `item in container` calls an accessible ordinary
+`def contains(self, item: T) -> bool` method. The method takes a shared
+receiver and one copyable value, shared reference or shared view. Methods
+with their own type parameters do not qualify. The item evaluates first,
+then the container, each once. `not in` negates the result. Built-in
+membership operations take precedence.
 A type being iterable or indexable does not imply that it supports membership.
 
 Collections move on assignment, owned calls, and returns. Independent duplication

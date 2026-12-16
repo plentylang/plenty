@@ -33,6 +33,10 @@ items to visit. See [looping while a pattern matches](../../design/language/04-e
 queue remains available for removal. The same spelling works for built-in
 collections and standard containers with a shared `len(self) -> i64` method.
 
+Membership needs a separate operation. For example, a cache with a shared
+`contains` method supports `key in cache`. A deque has no such method.
+See the [collection rules](../../design/facilities/01-builtins/collections.md).
+
 Construction and appending return Result with `AllocError`. End removals
 return Option and transfer ownership. Appending takes ownership even on
 failure, while the existing queue remains intact. Growth is occasional;
