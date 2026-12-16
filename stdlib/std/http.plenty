@@ -94,7 +94,7 @@ pub def response(status: i64, reason: str) -> Result[ResponseHead, HttpError]:
     Ok(ResponseHead(1, status, reason, listed(list[Header].new())?))
 
 # The index of the first field named `name`, ignoring ASCII case.
-pub def find(headers: &list[Header], name: &strview) -> Option[i64]:
+pub def find(headers: &[Header], name: &strview) -> Option[i64]:
     for index in range(len(headers)):
         if same_name(headers[index].name, name):
             return Some(index)
@@ -1207,7 +1207,7 @@ def put_version(out: &mut Bytes, minor: i64) -> Result[(), HttpError]:
 
 # Field lines with the same rules `read_*` applies, plus no surrounding
 # blanks, so that what is written parses back to equal fields.
-def put_fields(out: &mut Bytes, headers: &list[Header]) -> Result[(), HttpError]:
+def put_fields(out: &mut Bytes, headers: &[Header]) -> Result[(), HttpError]:
     # The final-byte index is evaluated only for a nonempty successfully appended field value.
     unchecked:
         for index in range(len(headers)):
@@ -1304,11 +1304,11 @@ def chunk_size_line(length: i64) -> Result[Bytes, HttpError]:
 
 # Ends a chunked body with the zero-size chunk and `trailers`, which follow
 # the field-line rules of `write_request`.
-pub def write_last_chunk[W: Writer](writer: &mut W, trailers: &list[Header]) -> Result[(), HttpError]:
+pub def write_last_chunk[W: Writer](writer: &mut W, trailers: &[Header]) -> Result[(), HttpError]:
     out = encode_last_chunk(trailers)?
     deliver(writer, &out)
 
-pub def encode_last_chunk(trailers: &list[Header]) -> Result[Bytes, HttpError]:
+pub def encode_last_chunk(trailers: &[Header]) -> Result[Bytes, HttpError]:
     mut out = listed(std.bytes.with_capacity(64))?
     emit(&mut out, 48u8)?
     put_line_end(&mut out)?

@@ -113,6 +113,12 @@ and generators that borrow through a scope.
 
 ## B13 — explicit allocator experiments
 
+Read-only sequence inputs across 25 standard modules accept `&[T]`, including
+[`Allocator.slice`](../design/stdlib/alloc.md), statistics and dataframe
+constructors. This lets callers borrow subranges and fixed-capacity storage.
+Direct `math.sum` calls accept iterables, including views. Its seeded function
+value keeps its `&list[T]` parameter for callable compatibility.
+
 Public [`std.alloc`](../design/stdlib/alloc.md) delivers explicit allocator
 handles, compiled custom providers, safe byte blocks and selected builtin
 owners, slices, copies, text/byte operations, formatting scratch and audited

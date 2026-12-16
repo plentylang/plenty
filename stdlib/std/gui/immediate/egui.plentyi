@@ -122,7 +122,7 @@ pub class Ui:
         status = native_edit(self.token, id, text, &mut count)
         self.finish_edit(text, status, count)
 
-    pub def completion(self, id: u64, text: &mut str, suggestions: &list[str]) -> Result[bool, EguiError]:
+    pub def completion(self, id: u64, text: &mut str, suggestions: &[str]) -> Result[bool, EguiError]:
         for item in suggestions:
             checked(candidate(self.token, item))?
         mut count = -1

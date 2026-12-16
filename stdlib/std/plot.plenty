@@ -156,7 +156,7 @@ pub def text[T, F: Callable[[&T], str]](name: str, read: F) -> Result[Field[T], 
 pub def flag[T, F: Callable[[&T], bool]](name: str, read: F) -> Result[Field[T], PlotError]:
     Ok(Field[T].Bool(name, allocated(BoxedCallable(read))?))
 
-pub def rows[T](values: &list[T], fields: list[Field[T]]) -> Result[Table, PlotError]:
+pub def rows[T](values: &[T], fields: list[Field[T]]) -> Result[Table, PlotError]:
     mut result = allocated(list[(str, Column)]())?
     for field in &fields:
         match field:

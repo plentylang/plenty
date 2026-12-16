@@ -42,7 +42,7 @@ True hello from a child
 | Function | Result | Contract |
 |---|---|---|
 | `command(program: &strview)` | `Result[Command, IoError]` | A command with no arguments |
-| `command_bytes(program: &list[u8])` | `Result[Command, IoError]` | The same for a name that is not UTF-8 |
+| `command_bytes(program: &[u8])` | `Result[Command, IoError]` | The same for a name that is not UTF-8 |
 | `shell(script: &strview)` | `Result[Command, IoError]` | `/bin/sh -c script` |
 
 A program name containing `/` is a path. Any other name is looked up in the
@@ -57,11 +57,11 @@ input. Pass such data as an argument or a variable instead.
 | Method | Result | Effect |
 |---|---|---|
 | `arg(value: &strview)` | `Result[(), IoError]` | Append one argument |
-| `arg_bytes(value: &list[u8])` | `Result[(), IoError]` | Append one argument of any bytes |
+| `arg_bytes(value: &[u8])` | `Result[(), IoError]` | Append one argument of any bytes |
 | `arg_path(value: &Path)` | `Result[(), IoError]` | Append a [path](path.md) losslessly |
 | `env(name: &strview, value: &strview)` | `Result[(), IoError]` | Set a variable for the child |
-| `env_bytes(name: &list[u8], value: &list[u8])` | `Result[(), IoError]` | The same for any bytes |
-| `env_remove(name: &strview)`, `env_remove_bytes(name: &list[u8])` | `Result[(), IoError]` | The child does not inherit it |
+| `env_bytes(name: &[u8], value: &[u8])` | `Result[(), IoError]` | The same for any bytes |
+| `env_remove(name: &strview)`, `env_remove_bytes(name: &[u8])` | `Result[(), IoError]` | The child does not inherit it |
 | `env_clear()` | `()` | The child inherits nothing; earlier edits are dropped |
 | `current_dir(path: &Path)` | `Result[(), IoError]` | The child's working directory |
 | `inherit_file(file: &File)` | `Result[i32, IoError]` | Own a copy selected for child inheritance; return its descriptor |

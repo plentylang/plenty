@@ -2,7 +2,7 @@
 //! buffer acquisition fallible. `std.bytes` validates ranges and reports them as
 //! values; a violated precondition here is a library bug and stops the process.
 //! A view borrows the packed rows; growth may relocate only after that loan ends.
-use super::{Collection, OwnedValue, Type, byte_scan, wrap};
+use super::{OwnedValue, Type, byte_scan, wrap};
 use crate::memory::{self, AllocError, Header};
 use crate::strings;
 use crate::text_io;
@@ -328,13 +328,7 @@ pub(super) unsafe fn call(
                 }
                 0
             }
-            180 => {
-                let list = &*(a as *const Collection);
-                result(create(list.entries.len()).map(|owner| {
-                    (*owner).gather_reserved(list.entries.iter().map(|entry| entry.key as u8));
-                    owner as u128
-                }))
-            }
+            180 => result(from_slice(view_bytes(a))),
             181 => {
                 let ty = (*descriptor).variants[0].fields[0];
                 let bytes = view(a);

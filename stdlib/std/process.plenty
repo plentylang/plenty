@@ -62,7 +62,7 @@ def extent(first: i64, second: i64) -> Result[i64, IoError]:
         case Err(_):
             Err(IoError.Data(DataError.Allocation(AllocError.CapacityOverflow)))
 
-def has_nul(piece: &list[u8]) -> bool:
+def has_nul(piece: &[u8]) -> bool:
     for byte in piece:
         if byte == 0u8:
             return True
@@ -70,7 +70,7 @@ def has_nul(piece: &list[u8]) -> bool:
 
 # Appends `piece` and its NUL terminator, or changes nothing. No argument,
 # variable or path can hold a NUL.
-def terminated(target: &mut list[u8], piece: &list[u8]) -> Result[(), IoError]:
+def terminated(target: &mut list[u8], piece: &[u8]) -> Result[(), IoError]:
     if has_nul(piece):
         return Err(IoError.InvalidInput)
     # reserve takes additional elements; held bytes must not be counted twice.
@@ -122,7 +122,7 @@ pub class Command:
     _process_group: ProcessGroup
     _inherited: list[File]
 
-    pub def arg_bytes(self: &mut Command, value: &list[u8]) -> Result[(), IoError]:
+    pub def arg_bytes(self: &mut Command, value: &[u8]) -> Result[(), IoError]:
         terminated(&mut self._spec, value)?
         # Each counted argument has a NUL byte in the successfully grown spec.
         self._argc = unchecked:
@@ -136,7 +136,7 @@ pub class Command:
     pub def arg_path(self: &mut Command, value: &Path) -> Result[(), IoError]:
         self.arg_bytes(value.as_bytes())
 
-    pub def env_bytes(self: &mut Command, name: &list[u8], value: &list[u8]) -> Result[(), IoError]:
+    pub def env_bytes(self: &mut Command, name: &[u8], value: &[u8]) -> Result[(), IoError]:
         if not valid_name(name):
             return Err(IoError.InvalidInput)
         mut edit = allocated(list[u8].with_capacity(extent(extent(len(name), len(value))?, 1)?))?
@@ -152,7 +152,7 @@ pub class Command:
         encoded_value = encode_utf8(value)?
         self.env_bytes(&encoded_name, &encoded_value)
 
-    pub def env_remove_bytes(self: &mut Command, name: &list[u8]) -> Result[(), IoError]:
+    pub def env_remove_bytes(self: &mut Command, name: &[u8]) -> Result[(), IoError]:
         if not valid_name(name):
             return Err(IoError.InvalidInput)
         terminated(&mut self._env, name)
@@ -336,7 +336,7 @@ def pipe_end(handle: i64, which: u8, isolated: bool) -> Result[File, IoError]:
 
 # The program is looked up in PATH unless it contains a slash. It becomes the
 # child's argv[0]; arguments are passed exactly as given.
-pub def command_bytes(program: &list[u8]) -> Result[Command, IoError]:
+pub def command_bytes(program: &[u8]) -> Result[Command, IoError]:
     if len(program) == 0:
         return Err(IoError.InvalidInput)
     mut spec = allocated(list[u8].new())?

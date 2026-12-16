@@ -332,7 +332,7 @@ def decoded_part(source: &[u8], start: i64, stop: i64) -> Result[Bytes, UrlError
                 other
 
 # `key=value` joined with `&`, each side encoded as `Component.QueryPart`.
-pub def query_text(pairs: &list[Pair]) -> Result[str, UrlError]:
+pub def query_text(pairs: &[Pair]) -> Result[str, UrlError]:
     mut out = allocated(std.bytes.empty())?
     for index in range(len(pairs)):
         if index > 0:

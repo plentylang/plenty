@@ -30,7 +30,7 @@ diagnostic; bind that view first or write a shared borrow for a read operation.
 | `split(separator)` | `split(source, separator)` | `Result[list[Bytes], AllocError]`, independently owned fields, preserving empty fields |
 | `split()` | `split_whitespace(source)` | `Result[list[Bytes], AllocError]`, runs of ASCII whitespace, no empty fields |
 | `replace(old, replacement)` | `replace(source, old, replacement)` | `Result[Bytes, AllocError]`, independent copy with nonoverlapping matches replaced |
-| `join(parts)` | `join[T](separator, parts: &list[T])` | `Result[Bytes, AllocError]`, joins byte-readable parts using the receiver as separator |
+| `join(parts)` | `join[T](separator, parts: &[T])` | `Result[Bytes, AllocError]`, joins byte-readable parts using the receiver as separator |
 
 Needles, prefixes, suffixes, replacements and strip sets take byte views, so
 pass literals or borrow an owner/range without converting it. Membership accepts

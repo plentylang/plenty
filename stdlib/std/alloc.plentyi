@@ -725,7 +725,7 @@ pub class Allocator:
     pub def sort_stable_by_key[T, F](self, rows: &mut [T], key: &F, descending: bool = False) -> Result[(), AllocError]:
         __allocator_stable_sort(self._handle, rows, key, descending)
 
-    pub def slice[T](self, source: &list[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]:
+    pub def slice[T](self, source: &[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]:
         __allocator_list_slice[T](self._handle, source, _slice_bound(start), _slice_bound(stop), step.get())
 
     pub def slice_clist[T](self, source: &clist[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[clist[T], AllocError]:
@@ -846,7 +846,7 @@ pub class Allocator:
             fields.append(self.slice_bytes(&source[start:])?)?
         Ok(fields)
 
-    pub def join_bytes[T](self, separator: &[u8], parts: &list[T]) -> Result[Bytes, AllocError]:
+    pub def join_bytes[T](self, separator: &[u8], parts: &[T]) -> Result[Bytes, AllocError]:
         mut size = 0
         mut first = True
         # Preflight every addition before allocating the result. The same checked

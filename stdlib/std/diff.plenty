@@ -337,7 +337,7 @@ def run(old: &list[i64], new: &list[i64], distinct: i64, algorithm: Algorithm, m
     out.gap(len(old), len(new))?
     Ok(replace(out.ops, list[Op]()?))
 
-def intern[T](ids: &mut dict[T, i64], items: &list[T]) -> Result[list[i64], AllocError]:
+def intern[T](ids: &mut dict[T, i64], items: &[T]) -> Result[list[i64], AllocError]:
     mut out = list[i64]()?
     out.reserve(len(items))?
     for item in items:
@@ -354,7 +354,7 @@ def intern[T](ids: &mut dict[T, i64], items: &list[T]) -> Result[list[i64], Allo
 # equality and hashing, as dictionary keys do. With `max_cost`, the search
 # for each split stops after about that many deletions and insertions and
 # the script may be longer than necessary; see the std.diff reference.
-pub def diff[T](old: &list[T], new: &list[T], algorithm: Algorithm = Algorithm.Myers, max_cost: Option[i64] = Nothing) -> Result[list[Op], AllocError]:
+pub def diff[T](old: &[T], new: &[T], algorithm: Algorithm = Algorithm.Myers, max_cost: Option[i64] = Nothing) -> Result[list[Op], AllocError]:
     mut ids: dict[T, i64] = {}?
     old_ids = intern(&mut ids, old)?
     new_ids = intern(&mut ids, new)?

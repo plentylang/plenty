@@ -557,6 +557,7 @@ impl Lower<'_> {
         &mut self,
         arg: &Expr,
         coerce_str: bool,
+        element: Option<&Arc<Ty>>,
         ops: &mut Vec<Op>,
     ) -> Result<Option<Expr>> {
         let Expression::Unary(op, inner) = &ungroup(arg).kind else {
@@ -572,8 +573,22 @@ impl Lower<'_> {
         if !held_kind(&owner.kind) || self.place_type(owner).is_some() {
             return Ok(None);
         }
+        // A temporary list display needs the same context as a borrowed
+        // list argument (e.g. &[]? or [Nothing]?). Other owners can have
+        // their own storage type, so don't assume every producer is a list.
+        let expected = match &owner.kind {
+            Expression::Try(inner)
+                if matches!(
+                    &ungroup(inner).kind,
+                    Expression::Collection { kind: "list", .. }
+                ) =>
+            {
+                element.cloned().map(Ty::List)
+            }
+            _ => None,
+        };
         let ty = self
-            .expr(owner, ops)?
+            .expr_expected(owner, expected, ops)?
             .ok_or_else(|| owner.at.error("expected a value, got ()"))?;
         // A reference result the type hints missed, such as `bag.maybe()?`,
         // keeps its loan as a reference binding, like a view result.
@@ -773,7 +788,7 @@ impl Lower<'_> {
         text: bool,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
-        self.view_call_argument(arg, mutable, text, false, ops)
+        self.view_call_argument(arg, mutable, text, false, None, ops)
     }
 
     pub(super) fn view_call_argument(
@@ -782,6 +797,7 @@ impl Lower<'_> {
         mutable: bool,
         text: bool,
         coerce_str: bool,
+        element: Option<&Arc<Ty>>,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
         if self.text_bytes_receiver(arg).is_some() {
@@ -853,7 +869,7 @@ impl Lower<'_> {
         let held = if mutable {
             None
         } else {
-            self.held_temporary(arg, coerce_str, ops)?
+            self.held_temporary(arg, coerce_str, element, ops)?
         };
         let arg = held.as_ref().unwrap_or(arg);
         let converted = self.owner_view(arg, mutable, text, ops)?;

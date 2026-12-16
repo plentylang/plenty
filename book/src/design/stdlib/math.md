@@ -102,10 +102,10 @@ individually. Numeric types retain `f64.PI`, `f64.E`, `f64.TAU`, `f64.INF`, and
 | `abs[T: IntType](x: T) -> Result[T, OverflowError[T]]` | Integer magnitude; a signed minimum returns its wrapped overflow payload |
 | `abs_float[T: FloatType](x: T) -> T` | Floating magnitude; clears the sign of zero |
 | `min[T](a: T, b: T) -> T`, `max[T](a: T, b: T) -> T` | Compare two owned comparable values; equal values retain the first |
-| `min_all[T](items: &list[T]) -> Option[T]`, `max_all[T](items: &list[T]) -> Option[T]` | Copy the first extremum; `Nothing` for an empty list; elements must be copyable and comparable |
+| `min_all[T](items: &[T]) -> Option[T]`, `max_all[T](items: &[T]) -> Option[T]` | Copy the first extremum; `Nothing` for an empty view; elements must be copyable and comparable |
 | [`sum(items)`, `sum(items, start)`](#summing-an-iterable) | Add items in order, preserving their numeric or newtype width and type |
-| `prod[T: IntType](items: &list[T], start: T) -> Result[T, OverflowError[T]]` | Sequential integer product, with the first overflow's wrapped payload or `Ok(start)` for an empty list |
-| `prod_float[T: FloatType](items: &list[T], start: T) -> T` | Sequential IEEE floating product, returning the explicit start for an empty list |
+| `prod[T: IntType](items: &[T], start: T) -> Result[T, OverflowError[T]]` | Sequential integer product, with the first overflow's wrapped payload or `Ok(start)` for an empty view |
+| `prod_float[T: FloatType](items: &[T], start: T) -> T` | Sequential IEEE floating product, returning the explicit start for an empty view |
 | `prod_iter[I, T: IntType](items: &I, start: T) -> Result[T, OverflowError[T]]` | Borrowed list, set, range, or dictionary-key integer product |
 | `prod_iter_float[I, T: FloatType](items: &I, start: T) -> T` | Borrowed floating product with elements matching the start type |
 | `divmod[T: IntType](a: T, b: T) -> Result[(T, T), MathError]` | Same-type integer floor quotient and remainder; zero divisor is `Domain`, signed minimum divided by `-1` is `Overflow` |
@@ -120,11 +120,11 @@ do not change a callee's contract.
 
 Combinatorics and `divmod` report overflow through `MathError`.
 
-The list extrema borrow their inputs and preserve them. For `f32` and `f64`,
+The sequence extrema borrow their inputs and preserve them. For `f32` and `f64`,
 `min`, `max`, `min_all`, and `max_all` follow IEEE 754-2019 `minimum` and
 `maximum`: `-0.0` orders below `0.0`, so `min(0.0, -0.0)` is `-0.0` and
 `max(-0.0, 0.0)` is `0.0`, and any NaN input makes the result NaN (`Some(NaN)`
-for the list helpers), regardless of its position. The NaN returned is the
+for the sequence helpers), regardless of its position. The NaN returned is the
 first NaN input. The pipeline [`min()` and `max()`
 terminals](../language/09-iteration/06-pipelines.md#terminals) share this rule.
 Other types use ordinary comparisons and retain the first of equal values.

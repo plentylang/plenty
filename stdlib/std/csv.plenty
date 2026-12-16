@@ -668,7 +668,7 @@ pub class Writer[W]:
             self.field(&record._data[record.start(index):record.stop(index)])?
         self.end_record()
 
-    def encode_texts(self: &mut Writer[W], fields: &list[str]) -> Result[(), CsvError]:
+    def encode_texts(self: &mut Writer[W], fields: &[str]) -> Result[(), CsvError]:
         for index in range(len(fields)):
             self.text(&fields[index])?
         self.end_record()
@@ -683,7 +683,7 @@ pub class Writer[W]:
                 self.discard()
                 Err(cause)
 
-    pub def texts(self: &mut Writer[W], fields: &list[str]) -> Result[(), CsvError]:
+    pub def texts(self: &mut Writer[W], fields: &[str]) -> Result[(), CsvError]:
         match self.encode_texts(fields):
             case Ok(_):
                 Ok(())

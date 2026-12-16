@@ -318,16 +318,14 @@ impl Lower<'_> {
                     self.check_slice_element(&list, &element, at)?;
                     (code::ALLOCATOR_LIST_SLICE, list)
                 };
+                let source = match &list {
+                    Ty::List(element) => Ty::View(element.clone(), false),
+                    _ => Ty::Ref(Arc::new(list.clone()), false),
+                };
                 let bound = crate::sum::option(Ty::I64);
                 (
                     opcode,
-                    vec![
-                        handle,
-                        Ty::Ref(Arc::new(list.clone()), false),
-                        bound.clone(),
-                        bound,
-                        Ty::I64,
-                    ],
+                    vec![handle, source, bound.clone(), bound, Ty::I64],
                     Some(crate::sum::result(list.clone(), crate::sum::alloc_error())),
                     Some(list),
                 )

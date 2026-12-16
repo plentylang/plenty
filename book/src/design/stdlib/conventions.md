@@ -218,7 +218,9 @@ its generator on every return so borrowed frames end their loans before return.
 
 ### Ownership
 
-Borrow (`&T`) what the call only reads. Text readers use `&strview` to accept
+Borrow (`&T`) what the call only reads. Sequence readers use `&[T]` to
+accept whole lists, subranges and fixed-capacity lists without copying.
+Text readers use `&strview` to accept
 whole strings and selected substring ranges without an input copy. Ordinary
 `&str` remains appropriate for generic references, protocol callbacks, getters
 returning a reference to an owned string field, and parameters whose whole

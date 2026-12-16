@@ -43,7 +43,7 @@ Logical [Date and Datetime columns](dataframe-datetime.md) have separate checked
 constructors/getters with explicit epoch-day or timestamp-unit interchange.
 
 Constructors borrow `list[T]`; extraction returns an owned `list[T]`.
-All scalar types also have `column_TYPE_nullable(name, &list[Option[T]])` and
+All scalar types also have `column_TYPE_nullable(name, &[Option[T]])` and
 `frame.values_TYPE_nullable(name) -> Result[list[Option[T]], DataFrameError]`.
 Use these when nulls are meaningful. Non-nullable extraction fails with
 `DataFrameError.Null` if any cell is null, even if the column was originally

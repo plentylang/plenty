@@ -56,7 +56,7 @@ POST /notes hello
 | `ResponseHead(minor, status: i64, reason: str, headers)` | |
 | `request(method, target)`, `response(status, reason)` | `Result` with a head using HTTP/1.1 and no fields; fails only when allocating the field list fails |
 | `head.add(name, value)` | `Result[(), HttpError]`: append a field |
-| `find(headers: &list[Header], name: &strview)` | `Option[i64]`: index of the first field named `name`, ignoring ASCII case |
+| `find(headers: &[Header], name: &strview)` | `Option[i64]`: index of the first field named `name`, ignoring ASCII case |
 | `same_name(left: &strview, right: &strview)` | `bool`: whether two names are equal ignoring ASCII case; never allocates, and non-ASCII text never matches |
 
 Parsed names keep the case they arrived in. Values have surrounding spaces
@@ -298,7 +298,7 @@ connection position unchanged for that iteration. Earlier appended bytes remain.
 | `write_request(writer: &mut W, head)` | `Result[(), HttpError]` |
 | `write_response(writer, head)` | `Result[(), HttpError]` |
 | `write_chunk(writer, source: &[u8])` | One chunk; an empty view writes nothing |
-| `write_last_chunk(writer, trailers: &list[Header])` | The zero-size chunk and trailer section |
+| `write_last_chunk(writer, trailers: &[Header])` | The zero-size chunk and trailer section |
 | `write_body(writer, framing, source: &[u8])` | A whole body under `framing`; `Length` and `Empty` must match `len(source)` |
 
 Writers validate before writing and write nothing when validation fails:

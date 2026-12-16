@@ -12,17 +12,20 @@ def main() -> Result[(), AllocError | IoError | stat.StatError]:
     measurements = [4.0, 1.0, 3.0, 2.0]?
     print(stat.mean(&measurements)?, stat.median(&measurements)?)?
     print(stat.quantiles(&measurements)?)?
+    print(stat.mean(&measurements[1:])?)?
     print(measurements)?
     Ok(())
 ```
 ```output
 2.5 2.5
 [1.75, 2.5, 3.25]
+2.0
 [4.0, 1.0, 3.0, 2.0]
 ```
 
-Median and quantiles copy and sort the input; mean and standard deviation
-do not allocate. Quantiles interpolate between observed values with the
+Pass `&measurements` to include every reading or `&measurements[1:]` to
+skip the first reading without copying the rest. Mean and standard deviation
+allocate nothing. Median and quantiles sort a copy of the selected readings. Quantiles interpolate between observed values with the
 smallest and largest at probabilities zero and one. Inputs must be finite,
 and sample variance needs at least two observations.
 

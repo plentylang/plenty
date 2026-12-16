@@ -437,6 +437,14 @@ fn integer_literals_respect_context_at_both_limits() {
                 } else {
                     Reject("integer literal out of range")
                 };
+                for borrow in ["", "&"] {
+                    check(
+                        format!(
+                            "def take(xs: &[{ty}]) -> ():\n    pass\n\ndef probe() -> Result[(), AllocError]:\n    take({borrow}[{n}]?)\n    Ok(())"
+                        ),
+                        expected.clone(),
+                    );
+                }
                 for body in [
                     n.to_string(),
                     format!("x: {ty} = {n}\n    x"),

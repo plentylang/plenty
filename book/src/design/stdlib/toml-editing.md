@@ -9,10 +9,10 @@ implemented in checked Plenty with fallible allocation, alongside the
 document(source: &[u8], bounds: &Limits) -> Result[Document, TomlError]
 document_text(text: &strview, bounds: &Limits) -> Result[Document, TomlError]
 Document.text() -> Result[str, TomlError]
-Document.get(path: &list[str]) -> Result[Option[Toml], TomlError]
-Document.set(path: &list[str], value: &Toml) -> Result[(), TomlError]
-Document.insert(path: &list[str], value: &Toml) -> Result[(), TomlError]
-Document.remove(path: &list[str]) -> Result[bool, TomlError]
+Document.get(path: &[str]) -> Result[Option[Toml], TomlError]
+Document.set(path: &[str], value: &Toml) -> Result[(), TomlError]
+Document.insert(path: &[str], value: &Toml) -> Result[(), TomlError]
+Document.remove(path: &[str]) -> Result[bool, TomlError]
 ```
 
 Mutation methods take `&mut Document`. Paths contain decoded key components:

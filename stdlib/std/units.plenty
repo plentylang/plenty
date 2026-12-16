@@ -281,7 +281,7 @@ pub def clamp[Num, D: Dimension](x: Quantity[Num, D], low: Quantity[Num, D], hig
 
 # Neumaier's compensated sum, so large and small terms of one dimension
 # combine without losing the small ones.
-pub def sum[D: Dimension](items: &list[Quantity[f64, D]]) -> Quantity[f64, D]:
+pub def sum[D: Dimension](items: &[Quantity[f64, D]]) -> Quantity[f64, D]:
     mut total = 0.0
     mut correction = 0.0
     for item in items:
@@ -294,7 +294,7 @@ pub def sum[D: Dimension](items: &list[Quantity[f64, D]]) -> Quantity[f64, D]:
         total = next
     Quantity[f64, D](total + correction)
 
-pub def mean[D: Dimension](items: &list[Quantity[f64, D]]) -> Option[Quantity[f64, D]]:
+pub def mean[D: Dimension](items: &[Quantity[f64, D]]) -> Option[Quantity[f64, D]]:
     if len(items) == 0:
         return Nothing
     Some(sum(items) / f64(len(items)))

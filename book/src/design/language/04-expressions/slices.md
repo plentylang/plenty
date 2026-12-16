@@ -180,7 +180,10 @@ so one `&[u8]` parameter reads any of them. The viewed value must be a named
 place, such as `xs`, `self.items`, or `rows[0]`, or a `bytes` or `str`
 literal, as in `&b"GET /"[:3]`. A shared view argument may also view a call
 result, as in `w.write(&encode(x)?[2:])`: the result lives until the end of the
-statement. Bind a call result to a name before binding a view of it to a name,
+statement. A concrete element type supplies the context for a temporary
+list literal. For example, a parameter of type `&[u8]` accepts `[]?`,
+`&[]?` and `[0, 255]?` as byte lists.
+Bind a call result to a name before binding a view of it to a name,
 and before passing an exclusive view of it.
 
 ```plenty

@@ -37,13 +37,13 @@ def main() -> Result[(), df.DataFrameError | AllocError | IoError]:
 
 ## Construction and extraction
 
-`column_i64(name: &str, values: &list[i64])` and
-`column_f64(name: &str, values: &list[f64])` return
+`column_i64(name: &str, values: &[i64])` and
+`column_f64(name: &str, values: &[f64])` return
 `Result[Column, DataFrameError]`. Each makes one native call and copies the
 borrowed numeric values into a native contiguous column. Names are copied;
 inputs remain usable. No input pointer survives the call.
 
-`frame(columns: &list[Column]) -> Result[DataFrame, DataFrameError]`
+`frame(columns: &[Column]) -> Result[DataFrame, DataFrameError]`
 shares the columns' native buffers. Duplicate names and unequal lengths fail.
 An empty column list creates a zero-row, zero-column frame. Zero-length
 typed columns retain their types. This engine supports at most
@@ -129,7 +129,7 @@ for duplicate/null matching, key retention, suffix collisions and validation.
 
 `SortKey(expression: Expr, descending: bool = False, nulls_last: bool = True)`
 owns its expression; constructing the wrapper itself is infallible.
-`query.sort(keys: &list[SortKey])` orders lexicographically, with the first
+`query.sort(keys: &[SortKey])` orders lexicographically, with the first
 key most significant. Every key has independent direction and null placement.
 Null placement is independent of direction: `nulls_last=True` puts nulls last
 even in descending order. NaN follows Polars value ordering. Equal keys retain

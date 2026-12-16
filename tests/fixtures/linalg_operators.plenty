@@ -14,7 +14,8 @@ def expect_error(result: Result[la.Matrix, AllocError | la.LinalgError], expecte
     Ok(())
 
 def main() -> Result[(), Failure]:
-    a = la.matrix(2, 2, &[1.0, 2.0, 3.0, 4.0]?)?
+    padded = [0.0, 1.0, 2.0, 3.0, 4.0, 0.0]?
+    a = la.matrix(2, 2, &padded[1:5])?
     b = la.matrix(2, 2, &[5.0, 6.0, 7.0, 8.0]?)?
     test.equal((a + b)?.to_list()?, a.add(&b)?.to_list()?)?
     test.equal((a + b)?.to_list()?, [6.0, 8.0, 10.0, 12.0]?)?

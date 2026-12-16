@@ -150,7 +150,7 @@ impl BytesOp {
                 return (vec![storage_ref(true), Ty::U8, Ty::I64], Ty::Bool);
             }
             Self::Append => (vec![storage_ref(true), view()], Ty::Unit),
-            Self::FromList => (vec![list()], storage()),
+            Self::FromList => (vec![view()], storage()),
             Self::ToList => (vec![storage()], list()),
             Self::FromText => (vec![Ty::Str], storage()),
             Self::ToText => (vec![view()], sum::option(Ty::Str)),

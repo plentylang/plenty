@@ -28,7 +28,7 @@ def main() -> Result[(), AllocError | IoError | la.LinalgError]:
 
 ## Matrices and vectors
 
-`matrix(rows, cols, values)` copies a flat **row-major** list. Both dimensions
+`matrix(rows, cols, values: &[f64])` copies a flat **row-major** view. Both dimensions
 must be positive and the list must have exactly `rows * cols` entries.
 `vector(values)` creates an `n × 1` matrix. `zeros(rows, cols)`, `identity(n)`
 and `diagonal(values)` create common matrices. Inputs must be finite.

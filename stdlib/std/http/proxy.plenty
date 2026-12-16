@@ -223,7 +223,7 @@ def node_ip(node: &[u8]) -> Result[IpAddress, ProxyError]:
                 Err(ProxyError.InvalidForwarded)
 
 # Comma-separated items of every field named `name`, in order, trimmed.
-def items(headers: &list[Header], name: &strview, limit: i64) -> Result[list[Bytes], ProxyError]:
+def items(headers: &[Header], name: &strview, limit: i64) -> Result[list[Bytes], ProxyError]:
     # Positions stay in 0..count. Trimming increments only below stop
     # or decrements only above first>=0. stop+1 requires stop<count.
     unchecked:
@@ -265,7 +265,7 @@ def scheme_of(value: &[u8]) -> Result[str, ProxyError]:
         case Err(cause):
             Err(ProxyError.Allocation(cause))
 
-def x_forwarded(headers: &list[Header], limit: i64) -> Result[list[Hop], ProxyError]:
+def x_forwarded(headers: &[Header], limit: i64) -> Result[list[Hop], ProxyError]:
     # Both list lengths are positive before subtracting one.
     unchecked:
         nodes = items(headers, "x-forwarded-for", limit)?
@@ -343,7 +343,7 @@ def escaped_end(at: i64, count: i64) -> Result[i64, ProxyError]:
         Ok(at + 2)
 
 # Forwarded elements, split on commas outside quoted strings.
-def forwarded(headers: &list[Header], limit: i64) -> Result[list[Hop], ProxyError]:
+def forwarded(headers: &[Header], limit: i64) -> Result[list[Hop], ProxyError]:
     # at/start stay in 0..count. Escapes use escaped_end; terminal
     # at==count exits before either at+1 or start=at+1.
     unchecked:
@@ -385,7 +385,7 @@ def forwarded(headers: &list[Header], limit: i64) -> Result[list[Hop], ProxyErro
 # forwarding entries are read from the right, skipping trusted proxies; the
 # first untrusted address is the client. When every entry is trusted, the
 # leftmost is used.
-pub def client(peer: &SocketAddress, headers: &list[Header], proxies: &Proxies) -> Result[Client, ProxyError]:
+pub def client(peer: &SocketAddress, headers: &[Header], proxies: &Proxies) -> Result[Client, ProxyError]:
     # The hop list is nonempty before len-1; index decrements only
     # while index>0. source remains a valid hop index.
     unchecked:

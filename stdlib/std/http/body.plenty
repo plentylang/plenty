@@ -422,7 +422,7 @@ pub def parse_form_text(text: &strview, limits: &FormLimits) -> Result[list[Pair
     parse_form(source, limits)
 
 # The index of the first pair named `key`.
-pub def find(pairs: &list[Pair], key: &strview) -> Option[i64]:
+pub def find(pairs: &[Pair], key: &strview) -> Option[i64]:
     for index in range(len(pairs)):
         if pairs[index].key == key:
             return Some(index)

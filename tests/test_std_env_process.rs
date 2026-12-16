@@ -250,8 +250,8 @@ print(std.env.get("PLENTY_TEST_PLAIN")?)?
 print(std.env.get("PLENTY_TEST_EMPTY")?)?
 print(std.env.get("PLENTY_TEST_ABSENT")?)?
 print(str.repr(std.env.get("PLENTY_TEST_RAW"))?)?
-name = encode_utf8("PLENTY_TEST_RAW")?
-print(std.env.get_bytes(&name)?)?
+name = encode_utf8("=PLENTY_TEST_RAW=")?
+print(std.env.get_bytes(&name[1:-1])?)?
 "#,
         r#"
 Option[str].Some("plain value")

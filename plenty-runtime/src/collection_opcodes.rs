@@ -23,7 +23,7 @@ pub const ALLOCATOR_SET_SYMMETRIC_DIFFERENCE: i64 = 663;
 pub const ALLOCATOR_COPY: i64 = 664;
 /// Inputs: output allocator handle, borrowed dictionary handle. Descriptor: set[K].
 pub const ALLOCATOR_KEY_VIEW_TO_SET: i64 = 665;
-/// Inputs: allocator, borrowed list handle, two packed Option[i64] bounds, nonzero step.
+/// Inputs: allocator, packed list view, two packed Option[i64] bounds, nonzero step.
 /// Descriptor: list[T].
 pub const ALLOCATOR_LIST_SLICE: i64 = 666;
 /// Same bounds as ALLOCATOR_LIST_SLICE, but source is a packed byte view

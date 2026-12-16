@@ -352,10 +352,10 @@ checks the actor/arena guard before reading the operands. It derives bound
 presence flags from the option tags, so every integer, including `-1` and
 `i64.MIN`, remains an explicit bound.
 
-`try_list_slice_stepped` normalizes the range once and builds the result
-through `CopyDestination::Selected`. Ordinary brackets use the same row walk
-with `Ordinary`. Neither path stages a list of indices or copies unselected
-rows. See the [slice allocation inventory](allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
+`try_view_slice_stepped` normalizes the range against the packed view length
+and builds the result through `CopyDestination::Selected`. Ordinary brackets
+use the same row walk with `Ordinary`. Neither path stages a list of indices
+or copies unselected rows. See the [slice allocation inventory](allocation-sites.md#owning-slices-and-their-non-owning-lookalikes)
 for nested copies, rollback and the separate temporary-transfer path.
 
 ## Native builtin owner paths

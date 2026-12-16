@@ -212,7 +212,7 @@ survives any number of reads.
 | `decimal(value: Decimal)` | `Result[(), CsvError]` | Add the exact decimal spelling at its stored scale |
 | `end_record()` | `Result[(), CsvError]` | Finish the record in progress and deliver it |
 | `record(record: &Record)` | `Result[(), CsvError]` | Add every field of `record`, then end the record |
-| `texts(fields: &list[str])` | `Result[(), CsvError]` | Add every text, then end the record |
+| `texts(fields: &[str])` | `Result[(), CsvError]` | Add every text, then end the record |
 | `discard()` | `()` | Drop the record in progress |
 | `flush()` | `Result[(), CsvError]` | Deliver held bytes, then flush the inner stream |
 | `records()` | `i64` | Records finished so far |
