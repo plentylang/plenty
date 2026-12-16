@@ -1626,21 +1626,23 @@ impl Lower<'_> {
         // error to the result. Named/default forwarding wrappers must expose
         // the same specialized result as the std method they forward to.
         const SORT: &str = "__plenty_class_std.alloc.Allocator.sort_stable_by_key";
-        let sort_output = (name == SORT || self.generics.wrapped(name) == Some(SORT))
-            .then(|| {
-                let [_, Argument::Type(key)] = actual.as_slice() else {
-                    return None;
-                };
-                let sig = callables::signature(key)?;
-                let Some(Ty::Enum(sum)) = &sig.output else {
-                    return None;
-                };
-                if !sum.is_result() {
-                    return None;
-                }
-                crate::collection::key_sort_output(true, Some(&sum.get().variants[1].fields[0]))
-            })
-            .flatten();
+        const CACHED: &str = "__plenty_class_std.alloc.Allocator.sort_by_cached_key";
+        let sort_output = (matches!(name, SORT | CACHED)
+            || matches!(self.generics.wrapped(name), Some(SORT | CACHED)))
+        .then(|| {
+            let [_, Argument::Type(key)] = actual.as_slice() else {
+                return None;
+            };
+            let sig = callables::signature(key)?;
+            let Some(Ty::Enum(sum)) = &sig.output else {
+                return None;
+            };
+            if !sum.is_result() {
+                return None;
+            }
+            crate::collection::key_sort_output(true, Some(&sum.get().variants[1].fields[0]))
+        })
+        .flatten();
         let output = if name == pipelines::MATH_SUM {
             Some(pipelines::sum_output(
                 actual[0].as_type().expect("item type"),

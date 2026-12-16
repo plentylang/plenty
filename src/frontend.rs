@@ -2336,19 +2336,22 @@ impl Lower<'_> {
         {
             return ty;
         }
-        if matches!(name.as_str(), "sort" | "sort_by_key" | "sort_stable_by_key")
-            && let Some(named) = args.iter().find(
-                |arg| matches!(&arg.kind, Expression::NamedArgument(label, _) if label == "reverse"),
-            )
-            && (self.place_type(base).is_some_and(|ty| match ty {
-                Ty::Ref(inner, _) => matches!(&*inner, Ty::List(_)),
-                other => matches!(other, Ty::List(_)),
-            }) || self.list_view_type(base).is_some())
+        if matches!(
+            name.as_str(),
+            "sort" | "sort_by_key" | "sort_stable_by_key" | "sort_by_cached_key"
+        ) && let Some(named) = args.iter().find(
+            |arg| matches!(&arg.kind, Expression::NamedArgument(label, _) if label == "reverse"),
+        ) && (self.place_type(base).is_some_and(|ty| match ty {
+            Ty::Ref(inner, _) => matches!(&*inner, Ty::List(_)),
+            other => matches!(other, Ty::List(_)),
+        }) || self.list_view_type(base).is_some())
         {
             return Err(named.at.error(if name == "sort" {
                 "`sort` takes the descending flag positionally: `items.sort(True)`".to_owned()
             } else {
-                format!("`{name}` takes the descending flag positionally: `items.{name}(key, True)`")
+                format!(
+                    "`{name}` takes the descending flag positionally: `items.{name}(key, True)`"
+                )
             }));
         }
         // `items.len()` on a built-in collection place is `len(items)`, with

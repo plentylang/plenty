@@ -243,7 +243,7 @@ start of the view. Length-changing operations belong to the owner:
 | `v.get`, `v.get_ref` | yes | yes | yes | Same contracts as [`list.get` / `get_ref`](../../facilities/01-builtins/lists.md#lookup-and-removal) |
 | `v.get_mut`, `&mut v[i]`, `&mut v[a:b]`, `v[i] = x` | yes | read-only | yes | `v[i] = x` requires a `mut` binding; `get_mut` borrows the whole view |
 | `in`, `not in`, `count`, `find`, `rfind` | yes | yes | yes | Same element types and IEEE float rules as [lists](../../facilities/01-builtins/lists.md#lookup-and-removal) |
-| `swap`, `reverse`, `sort`, `sort_by_key`, `sort_stable_by_key` | yes | read-only | yes | Same contracts as [list reordering](../../facilities/01-builtins/lists.md#reordering-and-extending); affects only elements in the view |
+| `swap`, `reverse`, `sort`, `sort_by_key`, `sort_stable_by_key`, `sort_by_cached_key` | yes | read-only | yes | Same contracts as [list reordering](../../facilities/01-builtins/lists.md#reordering-and-extending); affects only elements in the view |
 | `list(v)?`, `v[a:b]?` | yes | yes | yes | Copy into owned `list[T]` via `copy()`/`share()` (no step; use `xs[a:b:k]?` on owner). On `&[u8]`, `v[a:b]?` is rejected; write `list(&v[a:b])?` |
 | `sorted(v)?` | yes | copy first | copy first | Copy with `list(v)?`, then sort |
 | `append`, `extend`, `insert`, `pop`, `clear`, `reserve` | yes | fixed length | fixed length | Call on the owning list after the view's last use |

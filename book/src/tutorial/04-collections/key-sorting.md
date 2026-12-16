@@ -75,6 +75,29 @@ A `Timestamp` is not a sort key itself; the tuple of its seconds and
 nanoseconds orders the same way. If the buffer cannot be allocated, the list is
 unchanged. A list already in key order needs no buffer.
 
+When computing a key is expensive, `sort_by_cached_key` stores each key
+alongside its original position. For example, lowercasing each name once
+avoids creating new strings at every comparison. Equal keys keep their
+input order, so `"Bea"` stays before `"BEA"`.
+
+```plenty
+def lowercase(name: &str) -> Result[str, AllocError]:
+    name.lower()
+
+def main() -> Result[(), AllocError | IoError]:
+    mut names = ["Bea", "amy", "BEA"]?
+    names.sort_by_cached_key(lowercase)?
+    print(names)?
+    Ok(())
+```
+
+```output
+["amy", "Bea", "BEA"]
+```
+
+The cache needs space for every key and index. Allocation or key failure
+leaves the list in its original order.
+
 `sorted` creates a copy in natural order, leaving its source available. Copying
 is fallible and therefore needs `?`:
 
@@ -94,6 +117,7 @@ def main() -> Result[(), AllocError | IoError]:
 ```
 
 For a copy ordered by a key, explicitly copy into a `mut` binding, then call
-`sort_by_key` or `sort_stable_by_key`. Keys may return `Result`; handle the sorting call with `?` and include its error
-in the enclosing signature. On failure, elements may already be reordered.
+one of the three key sorts. Keys may return `Result`. Handle the sorting call
+with `?` and include its error in the enclosing signature. With either
+uncached sort, elements may already be reordered when a key fails.
 One-shot or mutable-call closures are not supported.

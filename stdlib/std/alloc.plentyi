@@ -719,6 +719,9 @@ pub class Allocator:
             output.append(value)?
         Ok(output)
 
+    pub def sort_by_cached_key[T, F](self, rows: &mut [T], key: &F, descending: bool = False) -> Result[(), AllocError]:
+        __allocator_cached_sort(self, rows, key, descending)
+
     pub def sort_stable_by_key[T, F](self, rows: &mut [T], key: &F, descending: bool = False) -> Result[(), AllocError]:
         __allocator_stable_sort(self._handle, rows, key, descending)
 
