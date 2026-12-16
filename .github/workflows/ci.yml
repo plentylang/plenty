@@ -200,6 +200,7 @@ jobs:
       - name: Run tests
         env:
           PLENTY_SIZE_ARTIFACT_DIR: target/executable-size
+          PLENTY_TYPE_LAWS: deep
         run: >-
           cargo nextest run --locked --workspace --all-features
           --cargo-profile ci --profile ci
