@@ -2182,6 +2182,7 @@ covers a different workload.
 | Eligible nested matches dispatch directly on packed tags. Fresh flat optional payloads can use their inlined constructor storage (issue #1099). | The alternating message loop fell from 69 to 18 instructions per message. |
 | The compiler repairs eligible tuple payloads inside sums using the known field layout (issue #1100). | Returning a populated decoded head avoided one runtime walk. Median time for 200,000 requests in the decoder benchmark fell from 181.46 to 174.56 ms. |
 
-The [six-case throughput comparison](../development/http/actor-http-tls-comparison.md#instruction-counts-under-load)
-predates these measurements. The alternating message optimization produced
-a byte-identical actor HTTPS server binary.
+The alternating message optimization produced a byte-identical actor
+HTTPS server binary. In the [repeat 64-connection comparison](../development/http/actor-http-tls-comparison.md#warm-tls-throughput-after-checkpoint-changes)
+on `a55a2af32`, five of six cases met the 80% Axum throughput target.
+The one-worker small GET reached 79.45%.
