@@ -1711,6 +1711,92 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn fullmatch_agrees_with_anchored_regex_on_all_capture_spans() {
+    let patterns = PATTERNS
+        .iter()
+        .map(|(p, _)| quoted(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let texts = HAYSTACKS
+        .iter()
+        .map(|s| quoted(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let actual = output(&program(&format!(
+        r#"
+texts = [{texts}]?
+for pattern in [{patterns}]?:
+    regex = std.regex.compile(pattern)?
+    mut scratch = regex.capture_cursor()?
+    for text in &texts:
+        if Some(g) = regex.fullmatch_with(text, &mut scratch)?:
+            mut groups = list[str].new()?
+            for i in range(g.len()):
+                if Some(m) = g.span_at(i):
+                    groups.append(span(m.start, m.end)?)?
+                else:
+                    groups.append("_")?
+            print(" ".join(groups)?)?
+        else:
+            print("none")?
+"#
+    )));
+    let mut lines = actual.lines();
+    for (pattern, rust) in PATTERNS {
+        let rust = if rust.is_empty() { pattern } else { rust };
+        let oracle = regex::Regex::new(&format!(r"\A(?:{rust})\z")).unwrap();
+        for text in HAYSTACKS {
+            let expected = oracle.captures(text).map_or_else(
+                || "none".to_owned(),
+                |groups| {
+                    groups
+                        .iter()
+                        .map(|m| {
+                            m.map_or_else(
+                                || "_".to_owned(),
+                                |m| format!("{}-{}", m.start(), m.end()),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+            );
+            assert_eq!(
+                lines.next(),
+                Some(expected.as_str()),
+                "{pattern:?} on {text:?}"
+            );
+        }
+    }
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn temporary_capture_indexes_borrow_for_one_expression() {
+    native(
+        r#"
+pattern = std.regex.compile(r"(?P<s>\w+)")?
+print(std.regex.compile(".")?.fullmatch("x")?.unwrap()[0])?
+print(pattern.captures("123")?.unwrap()["s"].to_str()?)?
+for result in pattern.captures_iter("one two"):
+    print(result?[0])?
+"#,
+        "x\n123\none\ntwo",
+    );
+    let error = support::check_file_error(&program(
+        r#"
+pattern = std.regex.compile("(?P<s>.+)")?
+v = pattern.fullmatch("abc")?.unwrap()["s"]
+print(v)?
+"#,
+    ));
+    assert!(
+        error.contains("a reference to a temporary cannot be stored"),
+        "{error}"
+    );
+}
+
+#[test]
 fn full_matches_borrow_text_and_keep_named_and_numbered_spans() {
     native(
         r#"

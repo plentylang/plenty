@@ -421,8 +421,26 @@ impl Lower<'_> {
                 if let Some(output) = self.text_method_output_hint(base, name) {
                     return Some(output);
                 }
-                match self.place_type(base) {
-                    Some(Ty::Class(class)) if class.name.as_ref() == "std.regex.TextCaptures" => {
+                // A regex can be compiled and matched in the same expression.
+                // Follow temporary receivers only for capture-producing calls.
+                let receiver = self.place_type(base).or_else(|| {
+                    if matches!(
+                        name.as_str(),
+                        "fullmatch" | "fullmatch_with" | "captures" | "captures_at"
+                    ) && let Some(Ty::Class(class)) = self.expression_type_hint(base)
+                        && class.name.as_ref() == "std.regex.Regex"
+                    {
+                        return Some(Ty::Class(class));
+                    }
+                    None
+                });
+                match receiver {
+                    Some(Ty::Class(class))
+                        if matches!(
+                            class.name.as_ref(),
+                            "std.regex.TextCaptures" | "std.regex.Regex"
+                        ) =>
+                    {
                         return self.direct_output_hint(&crate::record::method(&class.name, name));
                     }
                     Some(Ty::Atomic(element)) => {
@@ -516,7 +534,7 @@ impl Lower<'_> {
             {
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
             }
-            Expression::Index(..) if self.capture_read(e).is_some() => Some(text_view()),
+            Expression::Index(..) if self.capture_index(e) => Some(text_view()),
             Expression::Index(base, _)
                 if self.slice_view_type(base, false) == Some(text_view()) =>
             {

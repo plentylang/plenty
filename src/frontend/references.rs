@@ -925,7 +925,7 @@ impl Lower<'_> {
         {
             return Ok(*id);
         }
-        if (self.capture_read(e).is_some()
+        if (self.capture_index(e)
             || matches!(&ungroup(e).kind, Expression::Unary(op, _) if op == "&" || op == "&mut")
             || matches!(
                 &ungroup(e).kind,

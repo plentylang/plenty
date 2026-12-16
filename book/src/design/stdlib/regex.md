@@ -12,21 +12,10 @@ handle; compiling a selected range requires an explicit owned copy first. Byte
 offsets are relative to the supplied `&strview`, and replacements return
 owned strings. Text captures share the original string handle.
 
-The parser, compiler and matching engines are Plenty code in the module:
-a Pike VM, bounded ASCII prefix filters, direct byte searches, a lazy DFA and
-a one-pass matcher.
-The runtime supplies only primitives: Unicode properties and single-scalar
-case mappings from the Rust toolchain's Unicode tables, and reads of borrowed
-UTF-8 by byte offset. They do not allocate, except the one that copies a byte
-range into a new `str`, which can fail with an allocation error.
+## Find and replace dates
 
-`Alphabetic`, `Lowercase`, `Uppercase`, `White_Space`, `Numeric`, `Control`,
-and case mappings use the Unicode version in the Rust compiler that builds
-Plenty (`char::UNICODE_VERSION`). Their results may change when that toolchain
-is upgraded. `Mark` uses the independently pinned Unicode 17.0.0 tables in
-[`std.unicode`](unicode.md), as does that module's normalization. The two
-data versions need not match; ASCII classes and byte-offset rules are unchanged
-by Unicode table upgrades.
+Use `captures` to search anywhere in the text. A replacement template can
+refer to each group by name.
 
 ```plenty
 import std.regex
@@ -49,6 +38,109 @@ True
 year 2024
 2
 Released 15/03/2024, patched 02/04/2024.
+```
+
+## Parse a line in one of several formats
+
+Compile each pattern once, before the loop. Use `fullmatch` when extra text
+should make a line invalid. The first successful branch handles the line.
+The raw string prefix keeps the backslash in `\d`.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | ParseError | std.regex.RegexError]:
+    at = std.regex.compile(r"(?P<loc>[A-Z]+) is at (?P<x>\d+),(?P<y>\d+)")?
+    between = std.regex.compile(r"(?P<loc>[A-Z]+) is between (?P<a>[A-Z]+) and (?P<b>[A-Z]+)")?
+    for line in ["A is at 123,456", "C is between A and B", "B is at 1,2 extra"]?:
+        if Some(g) = at.fullmatch(line)?:
+            x = i64.parse(g["x"])?
+            y = i64.parse(g["y"])?
+            print(g["loc"], x, y)?
+        elif Some(g) = between.fullmatch(line)?:
+            print(g["loc"], "midpoint of", g["a"], "and", g["b"])?
+        else:
+            print("invalid line", line)?
+    Ok(())
+```
+```output
+A 123 456
+C midpoint of A and B
+invalid line B is at 1,2 extra
+```
+
+The numbers are parsed directly from borrowed text. To keep just the location
+name, use `g.text("loc")?`. For a long input, reuse the matcher storage as
+in the following example.
+
+## Read an optional group
+
+Index a group when the pattern guarantees it participated. Use `name` or
+`get` when the group can be absent. Here the last line has a colon followed
+by an empty value, which is different from omitting the colon.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
+    label = std.regex.compile(r"(?P<key>\w+)(?::(?P<value>.*))?")?
+    mut scratch = label.capture_cursor()?
+    for line in ["debug", "color:blue", "note:"]?:
+        if Some(g) = label.fullmatch_with(line, &mut scratch)?:
+            if Some(value) = g.name("value"):
+                print(g["key"], "value length", len(value))?
+            else:
+                print(g["key"], "no value")?
+    Ok(())
+```
+```output
+debug no value
+color value length 4
+note value length 0
+```
+
+## Keep named fields as a dictionary
+
+`to_dict` copies the participating named groups. The dictionary owns its
+values, so you can return it without keeping the input or the captures alive.
+The byte limit counts the captured values together.
+
+```plenty
+import std.regex
+
+def fields(line: &str) -> Result[dict[str, str], std.regex.RegexError | ParseError]:
+    record = std.regex.compile(r"(?P<city>.+), (?P<country>[A-Z]{2})")?
+    if Some(g) = record.fullmatch(line)?:
+        return Ok(g.to_dict(max_bytes=100)?)
+    Err(ParseError.Invalid)
+
+def main() -> Result[(), std.regex.RegexError | ParseError | IoError]:
+    row = fields("Montréal, CA")?
+    print(row["city"], row["country"])
+```
+```output
+Montréal CA
+```
+
+## Read every match in a string
+
+Use `captures_iter` to process one match at a time. Each step can fail, so
+apply `?` to the yielded result. Group zero is the entire match. Numbered
+groups start at one, counting named groups too.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
+    pair = std.regex.compile(r"(?P<key>\w+)=(\d+)")?
+    for result in pair.captures_iter("x=12 y=34"):
+        g = result?
+        print(g[0], g["key"], g[2])?
+    Ok(())
+```
+```output
+x=12 x 12
+y=34 y 34
 ```
 
 ## Functions and types
@@ -291,6 +383,24 @@ tables would enlarge every program that imports `std.regex`. Native byte search
 uses `memchr::memmem::find`, which allocates nothing and uses constant space.
 Pattern syntax is the subset of the Rust crate's syntax with the same meaning,
 except that Perl classes and `\b` are ASCII-only.
+
+## Implementation and Unicode data
+
+The parser, compiler and matching engines are Plenty code in the module:
+a Pike VM, bounded ASCII prefix filters, direct byte searches, a lazy DFA and
+a one-pass matcher.
+The runtime supplies only primitives: Unicode properties and single-scalar
+case mappings from the Rust toolchain's Unicode tables, and reads of borrowed
+UTF-8 by byte offset. They do not allocate, except the one that copies a byte
+range into a new `str`, which can fail with an allocation error.
+
+`Alphabetic`, `Lowercase`, `Uppercase`, `White_Space`, `Numeric`, `Control`,
+and case mappings use the Unicode version in the Rust compiler that builds
+Plenty (`char::UNICODE_VERSION`). Their results may change when that toolchain
+is upgraded. `Mark` uses the independently pinned Unicode 17.0.0 tables in
+[`std.unicode`](unicode.md), as does that module's normalization. The two
+data versions need not match; ASCII classes and byte-offset rules are unchanged
+by Unicode table upgrades.
 
 ## Acknowledgements
 

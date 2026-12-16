@@ -86,16 +86,30 @@ impl Lower<'_> {
         ))
     }
 
+    /// Classify the receiver separately from the key. Type and loan queries
+    /// need only the view type, and must not probe nested key expressions.
+    pub(super) fn capture_receiver(&self, base: &Expr) -> bool {
+        let owner = self.place_type(base).or_else(|| {
+            if references::reference_call(base) {
+                self.expression_type_hint(base)
+            } else {
+                None
+            }
+        });
+        matches!(owner.map(Ty::referent_or_self), Some(Ty::Class(class)) if class.name.as_ref() == "std.regex.TextCaptures")
+    }
+
+    pub(super) fn capture_index(&self, e: &Expr) -> bool {
+        matches!(&ungroup(e).kind, Expression::Index(base, _) if self.capture_receiver(base))
+    }
+
     /// Desugar a capture read to the corresponding borrowing method so
     /// indexing cannot bypass the receiver loan or turn a view into a place.
     pub(super) fn capture_read(&self, e: &Expr) -> Option<Expr> {
         let Expression::Index(base, key) = &ungroup(e).kind else {
             return None;
         };
-        let Ty::Class(class) = self.place_type(base)?.referent_or_self() else {
-            return None;
-        };
-        if class.name.as_ref() != "std.regex.TextCaptures" {
+        if !self.capture_receiver(base) {
             return None;
         }
         let key_type = self
