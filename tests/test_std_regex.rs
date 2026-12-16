@@ -1773,8 +1773,9 @@ regex = std.regex.compile("(?P<x>é)")?
 groups = regex.captures_at(text, 1)?.unwrap()
 i = 0
 print(groups[i + 1], groups["x"] == v, groups[0].to_str()?, groups[0 + 1])?
+print(groups["x"] in &text[:], groups[0] not in &text[2:])?
 "#,
-        "é True True\né True é é",
+        "é True True\né True é é\nTrue True",
     );
     let private = support::check_file_error(
         "def read(s: &strview) -> ():\n    pass\ndef main() -> ():\n    read(__regex_text_view(\"é\", 0, 1))\n",

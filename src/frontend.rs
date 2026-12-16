@@ -2844,6 +2844,11 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<bool> {
+        // A substring borrow is already a builtin text container. Stripping
+        // its & would probe the copying slice's Result for a contains method.
+        if self.is_text_view(right) {
+            return Ok(false);
+        }
         let receiver = match &ungroup(right).kind {
             Expression::Unary(op, inner) if op == "&" => inner.as_ref(),
             _ => right,
