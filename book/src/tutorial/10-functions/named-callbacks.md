@@ -5,6 +5,10 @@ annotation specifies its parameter types and return type. The value stores
 only a code address. To accept a callback with captured state too, use a
 [generic callback parameter](generic-callback-apis.md).
 
+A comparator with type `Callable[[&Entry, &Entry], bool]` borrows both entries.
+If the compiler flags parameters 1 and 2, put `&` on both parameter types
+in the comparator definition.
+
 ```plenty
 def double(value: i64) -> Result[i64, OverflowError[i64]]:
     Ok(value * 2)

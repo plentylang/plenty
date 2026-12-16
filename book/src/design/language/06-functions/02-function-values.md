@@ -10,6 +10,10 @@ Parameter names do not affect a signature. `Callable[[], T]` takes no
 arguments, and `Callable[[T], ()]` returns unit. Aliases may name these
 signatures.
 
+A callback that takes `T` by value cannot replace one that takes `&T` or
+`&mut T`. When only these borrows are missing, the diagnostic identifies
+the affected parameters, counting from one.
+
 `Callable[[parameter types], result]` is also a value type: a code address with
 no environment, the type of a named function or capture-free anonymous
 function. A capturing closure also needs an inline environment, so a concrete

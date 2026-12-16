@@ -1070,6 +1070,9 @@ fn check_expected(
     if crate::generator::refine(expected, actual).is_none()
         && !(coercible && crate::sum::accepts(expected, actual))
     {
+        if let Some(message) = callables::missing_borrows(expected, actual, aliases) {
+            return Err(at.error(message));
+        }
         let hint = callables::mismatch_hint(expected, actual).unwrap_or_default();
         return Err(aliases.dimension_error(
             at,
