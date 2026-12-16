@@ -1,15 +1,38 @@
 # Match text with regular expressions
 
-`std.regex` compiles a pattern once into a `Regex`, then searches text with
-it. Matching takes time proportional to the length of the text, whatever the
-pattern: there is no backtracking, so no pattern can make a search run for
-hours. `compile` takes `Limits`, which also bound the pattern itself, so a
-pattern from an untrusted source is safe to compile.
+`std.regex` compiles a pattern once and searches many inputs with it. For
+example, read a location and two coordinates from each line. A raw string
+keeps the backslash in `\d`. Use `+` to require at least one digit.
 
-Keep the compiled `Regex` when searching repeatedly. The library selects
-[prefix filters and faster matching engines](../../design/stdlib/regex.md#costs)
-where the pattern permits them; captures, match ordering and resource limits
-keep the same meaning.
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | ParseError | std.regex.RegexError]:
+    at = std.regex.compile(r"(?P<loc>[A-Z]+) is at (?P<x>\d+),(?P<y>\d+)")?
+    for line in ["A is at 123,456", "B is at 1,2 extra"]?:
+        if Some(g) = at.fullmatch(line)?:
+            x = i64.parse(g["x"])?
+            y = i64.parse(g["y"])?
+            print(g["loc"], x, y)?
+        else:
+            print("invalid line", line)?
+    Ok(())
+```
+```output
+A 123 456
+invalid line B is at 1,2 extra
+```
+
+`fullmatch` requires the entire line. Indexing borrows the matched text, so
+parsing the numbers needs no temporary strings. For an optional group use
+`if Some(value) = g.name("suffix"):`. To keep a name after dropping the
+captures, copy it with `g.text("loc")?`. Use `g.to_dict()?` to keep every
+participating named group.
+
+For many lines, allocate the matcher scratch once with
+`mut scratch = at.capture_cursor()?` before the loop. Use
+`at.fullmatch_with(line, &mut scratch)?` inside it. Each search starts at
+the beginning of its line with a fresh work budget.
 
 ## Find matches
 
@@ -21,8 +44,7 @@ its limit:
 import std.regex
 
 def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
-    limits = std.regex.limits()
-    year = std.regex.compile("\\b(19|20)\\d\\d\\b", &limits)?
+    year = std.regex.compile(r"\b(19|20)\d\d\b")?
     text = "Released 1999, revised 2024, not 12345."
     match year.find(text)?:
         case Some(found):
@@ -41,7 +63,7 @@ False
 Result[list[std.regex.Match], std.regex.RegexError].Err(std.regex.RegexError.LimitExceeded(std.regex.Limit.Matches))
 ```
 
-A Plenty string needs `\\` for each backslash in the pattern. `\d`, `\w`,
+An ordinary quoted string needs `\\` for each backslash in the pattern. `\d`, `\w`,
 `\s` and `\b` are ASCII-only; for other scripts, use properties such as
 `\p{Alphabetic}`.
 
@@ -56,25 +78,13 @@ dollar sign:
 import std.regex
 
 def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
-    limits = std.regex.limits()
-    date = std.regex.compile("(?P<year>\\d{4})-(?P<month>\\d{2})", &limits)?
+    date = std.regex.compile(r"(?P<year>\d{4})-(?P<month>\d{2})")?
     text = "from 2024-05 to 1999-12"
-    match date.captures(text)?:
-        case Some(groups):
-            match groups.name("year"):
-                case Some(group):
-                    print(group.text(text)?)?
-                case Nothing:
-                    print("group did not match")?
-            match groups.get(2):
-                case Some(group):
-                    print(group.text(text)?)?
-                case Nothing:
-                    print("group did not match")?
-        case Nothing:
-            pass
+    if Some(groups) = date.captures(text)?:
+        print(groups["year"])?
+        print(groups[2])?
     print(date.replace_all(text, "${month}/$1", 100)?)?
-    words = std.regex.compile("\\s*,\\s*", &limits)?
+    words = std.regex.compile(r"\s*,\s*")?
     print(" | ".join(words.split("red , green,blue", 10)?)?)?
     Ok(())
 ```
@@ -99,18 +109,19 @@ import std.regex
 from std.regex import Limits
 
 def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
-    limits = std.regex.limits()
-    print(str.repr(std.regex.compile("total: (\\d+", &limits))?)?
-    print(str.repr(std.regex.compile("(a{1000}){1000}", &limits))?)?
+    for pattern in [r"total: (\d+", "(a{1000}){1000}"]?:
+        if Err(error) = std.regex.compile(pattern):
+            print(error)?
     tight = Limits(1000, 16, 100, 1000, 1000000, 100)
-    word = std.regex.compile("\\w+!", &tight)?
-    print(str.repr(word.find("no exclamation mark in this sentence"))?)?
+    word = std.regex.compile(r"\w+!", &tight)?
+    if Err(error) = word.find("no exclamation mark in this sentence"):
+        print(error)?
     Ok(())
 ```
 ```output
-Result[std.regex.Regex, std.regex.RegexError].Err(std.regex.RegexError.Syntax(std.regex.SyntaxError(offset=7, message="unclosed group")))
-Result[std.regex.Regex, std.regex.RegexError].Err(std.regex.RegexError.LimitExceeded(std.regex.Limit.Instructions))
-Result[Option[std.regex.Match], std.regex.RegexError].Err(std.regex.RegexError.LimitExceeded(std.regex.Limit.Work))
+std.regex.RegexError.Syntax(std.regex.SyntaxError(offset=7, message="unclosed group"))
+std.regex.RegexError.LimitExceeded(std.regex.Limit.Instructions)
+std.regex.RegexError.LimitExceeded(std.regex.Limit.Work)
 ```
 
 The default limits suit patterns written into a program. For patterns from

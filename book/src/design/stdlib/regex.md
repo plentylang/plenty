@@ -9,42 +9,26 @@ separate contract described below.
 
 `compile` takes its retained pattern as ordinary `&str` and shares its owning
 handle; compiling a selected range requires an explicit owned copy first. Byte
-offsets are relative to the supplied `&strview`, and match extraction and
-replacements return independent owned results.
+offsets are relative to the supplied `&strview`, and replacements return
+owned strings. Text captures share the original string handle.
 
-The parser, compiler and matching engines are Plenty code in the module:
-a Pike VM, bounded ASCII prefix filters, direct byte searches, a lazy DFA and
-a one-pass matcher.
-The runtime supplies only primitives: Unicode properties and single-scalar
-case mappings from the Rust toolchain's Unicode tables, and reads of borrowed
-UTF-8 by byte offset. They do not allocate, except the one that copies a byte
-range into a new `str`, which can fail with an allocation error.
+## Find and replace dates
 
-`Alphabetic`, `Lowercase`, `Uppercase`, `White_Space`, `Numeric`, `Control`,
-and case mappings use the Unicode version in the Rust compiler that builds
-Plenty (`char::UNICODE_VERSION`). Their results may change when that toolchain
-is upgraded. `Mark` uses the independently pinned Unicode 17.0.0 tables in
-[`std.unicode`](unicode.md), as does that module's normalization. The two
-data versions need not match; ASCII classes and byte-offset rules are unchanged
-by Unicode table upgrades.
+Use `captures` to search anywhere in the text. A replacement template can
+refer to each group by name.
 
 ```plenty
 import std.regex
 from std.regex import RegexError
 
 def main() -> Result[(), AllocError | IoError | RegexError]:
-    date = std.regex.compile("(?P<year>\\d{4})-(?P<month>\\d{2})-(?P<day>\\d{2})", &std.regex.limits())?
+    date = std.regex.compile(r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})")?
     text = "Released 2024-03-15, patched 2024-04-02."
     print(date.is_match(text)?)?
-    match date.captures(text)?:
-        case Some(groups):
-            match groups.name("year"):
-                case Some(year):
-                    print("year", year.text(text)?)?
-                case Nothing:
-                    print("no year")?
-        case Nothing:
-            print("no date")?
+    if Some(groups) = date.captures(text)?:
+        print("year", groups["year"])?
+    else:
+        print("no date")?
     print(len(date.find_all(text, 10)?))?
     print(date.replace_all(text, "${day}/${month}/${year}", 1000)?)?
     Ok(())
@@ -56,12 +40,116 @@ year 2024
 Released 15/03/2024, patched 02/04/2024.
 ```
 
+## Parse a line in one of several formats
+
+Compile each pattern once, before the loop. Use `fullmatch` when extra text
+should make a line invalid. The first successful branch handles the line.
+The raw string prefix keeps the backslash in `\d`.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | ParseError | std.regex.RegexError]:
+    at = std.regex.compile(r"(?P<loc>[A-Z]+) is at (?P<x>\d+),(?P<y>\d+)")?
+    between = std.regex.compile(r"(?P<loc>[A-Z]+) is between (?P<a>[A-Z]+) and (?P<b>[A-Z]+)")?
+    for line in ["A is at 123,456", "C is between A and B", "B is at 1,2 extra"]?:
+        if Some(g) = at.fullmatch(line)?:
+            x = i64.parse(g["x"])?
+            y = i64.parse(g["y"])?
+            print(g["loc"], x, y)?
+        elif Some(g) = between.fullmatch(line)?:
+            print(g["loc"], "midpoint of", g["a"], "and", g["b"])?
+        else:
+            print("invalid line", line)?
+    Ok(())
+```
+```output
+A 123 456
+C midpoint of A and B
+invalid line B is at 1,2 extra
+```
+
+The numbers are parsed directly from borrowed text. To keep just the location
+name, use `g.text("loc")?`. For a long input, reuse the matcher storage as
+in the following example.
+
+## Read an optional group
+
+Index a group when the pattern guarantees it participated. Use `name` or
+`get` when the group can be absent. Here the last line has a colon followed
+by an empty value, which is different from omitting the colon.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
+    label = std.regex.compile(r"(?P<key>\w+)(?::(?P<value>.*))?")?
+    mut scratch = label.capture_cursor()?
+    for line in ["debug", "color:blue", "note:"]?:
+        if Some(g) = label.fullmatch_with(line, &mut scratch)?:
+            if Some(value) = g.name("value"):
+                print(g["key"], "value length", len(value))?
+            else:
+                print(g["key"], "no value")?
+    Ok(())
+```
+```output
+debug no value
+color value length 4
+note value length 0
+```
+
+## Keep named fields as a dictionary
+
+`to_dict` copies the participating named groups. The dictionary owns its
+values, so you can return it without keeping the input or the captures alive.
+The byte limit counts the captured values together.
+
+```plenty
+import std.regex
+
+def fields(line: &str) -> Result[dict[str, str], std.regex.RegexError | ParseError]:
+    record = std.regex.compile(r"(?P<city>.+), (?P<country>[A-Z]{2})")?
+    if Some(g) = record.fullmatch(line)?:
+        return Ok(g.to_dict(max_bytes=100)?)
+    Err(ParseError.Invalid)
+
+def main() -> Result[(), std.regex.RegexError | ParseError | IoError]:
+    row = fields("Montréal, CA")?
+    print(row["city"], row["country"])
+```
+```output
+Montréal CA
+```
+
+## Read every match in a string
+
+Use `captures_iter` to process one match at a time. Each step can fail, so
+apply `?` to the yielded result. Group zero is the entire match. Numbered
+groups start at one, counting named groups too.
+
+```plenty
+import std.regex
+
+def main() -> Result[(), AllocError | IoError | std.regex.RegexError]:
+    pair = std.regex.compile(r"(?P<key>\w+)=(\d+)")?
+    for result in pair.captures_iter("x=12 y=34"):
+        g = result?
+        print(g[0], g["key"], g[2])?
+    Ok(())
+```
+```output
+x=12 x 12
+y=34 y 34
+```
+
 ## Functions and types
 
 | Item | Result | Contract |
 |---|---|---|
 | `limits()` | `Limits` | The default limits, listed below |
-| `compile(pattern: &str, bounds: &Limits)` | `Result[Regex, RegexError]` | The compiled pattern, or its first error |
+| `compile(pattern: &str, bounds: &Limits = limits())` | `Result[Regex, RegexError]` | The compiled pattern, or its first error |
+| `escape(text: &strview, max_bytes: NonNegative[i64] = 1048576)` | `Result[str, RegexError]` | Escape metacharacters for literal matching outside a character class. The owned result is bounded by `max_bytes` (`Limit.Output`). |
 
 `Limits(max_pattern_bytes, max_nesting, max_repeat, max_instructions,
 max_memory, max_work)` has public `NonNegative[i64]` fields in that order. A
@@ -117,8 +205,15 @@ the matches that start earliest, the one the pattern prefers wins
 | `is_match(text: &strview)` | `Result[bool, RegexError]` | Whether any match exists; stops at the first |
 | `find(text: &strview)` | `Result[Option[Match], RegexError]` | The first match |
 | `find_at(text: &strview, start: i64)` | `Result[Option[Match], RegexError]` | The first match at or after `start` |
-| `captures(text: &strview)` | `Result[Option[Captures], RegexError]` | The groups of the first match |
-| `captures_at(text: &strview, start: i64)` | `Result[Option[Captures], RegexError]` | As `captures`, from `start` |
+| `group_names()` | `Result[list[str], RegexError]` | Named groups in declaration order, sharing their string handles |
+| `captures(text: &str)` | `Result[Option[TextCaptures], RegexError]` | First match with borrowed group access |
+| `captures_at(text: &str, start: i64)` | `Result[Option[TextCaptures], RegexError]` | As `captures`, from `start` |
+| `fullmatch(text: &str)` | `Result[Option[TextCaptures], RegexError]` | Require the whole input, even with multiline mode, alternatives or lazy repetitions |
+| `capture_spans(text: &strview)`, `capture_spans_at(text: &strview, start: i64)` | `Result[Option[Captures], RegexError]` | Offsets relative to the supplied range |
+| `capture_cursor()` | `Result[Cursor, RegexError]` | Allocate scratch for all groups once |
+| `fullmatch_with(text: &str, cursor: &mut Cursor)` | `Result[Option[TextCaptures], RegexError]` | Reuse that scratch for independent whole inputs |
+| `find_iter(text: &strview)` | `Generator[Result[Match, RegexError]]` | Stream matching spans |
+| `captures_iter(text: str)` | `Generator[Result[TextCaptures, RegexError]]` | Stream capture sets, sharing the input handle |
 | `cursor()` | `Result[Cursor, RegexError]` | Iteration state for `next_match` |
 | `next_match(text: &strview, cursor: &mut Cursor)` | `Result[Option[Match], RegexError]` | The next match, or `Nothing` after the last |
 | `find_all(text: &strview, max_matches: i64)` | `Result[list[Match], RegexError]` | Every match in order |
@@ -159,6 +254,31 @@ an encoded surrogate) is one position that nothing matches, not even
 any offset from 0 to `data.len()`; a start inside a sequence makes its
 remaining bytes invalid positions.
 
+### Text captures
+
+A `TextCaptures` owns its offsets and shares the input string and group names.
+Keeping one keeps the full input alive. Looking up group text borrows from the
+capture set without copying. Use `capture_spans` for a substring view or when
+only offsets should survive the search.
+
+| Operation | Result | Meaning |
+|---|---|---|
+| `g["year"]`, `g[1]`, `g[0]` | `&strview` | Required group by name or number, with zero for the whole match |
+| `g.name("year")`, `g.get(1)` | `Option[&strview]` | Absent or unmatched groups give `Nothing`. A participating empty group gives an empty view. |
+| `g.span("year")`, `g.span_at(1)` | `Option[Match]` | Byte offsets |
+| `g.len()` | `i64` | Slot count including group zero |
+| `g.text("year")` | `Result[str, RegexError]` | Copy one required group |
+| `g.to_dict(max_bytes=1048576)` | `Result[dict[str, str], RegexError]` | Copy participating named values, including empty ones |
+
+Indexing and `text` trap on a missing group. The equivalent methods for
+indexing are `require(name)` and `require_at(index)`. The dictionary limit
+counts UTF-8 bytes of values, including overlapping captures separately.
+Exceeding it returns `Limit.Output`. The pattern bounds the number of keys.
+Allocation failures return `RegexError.Allocation`.
+
+Both iterators reuse a cursor and reset the work budget per search. Creating
+a generator is fallible. Each iterator yields a search error once and stops.
+
 ### Match, Captures and Cursor
 
 `Match` has public fields `start` and `end` (byte offsets, end exclusive) and
@@ -166,7 +286,9 @@ methods `len() -> Result[i64, OverflowError[i64]]`, `is_empty()`,
 `text(haystack: &strview)` and `bytes(data: &[u8])`. `len()` checks `end - start`:
 public fields may contain arbitrary offsets, so representable negative lengths
 are retained and unrepresentable differences return an arithmetic error.
-The text and byte methods still copy the matched part and report `OutOfRange`
+`std.regex.view(text, span)?` borrows the matched range as a `&strview` and
+reports `RegexError.OutOfRange` for invalid offsets or split UTF-8 scalars.
+The text and byte methods copy the matched part and report `OutOfRange`
 for a haystack it does not fit. Matches returned by a successful search have
 ordered, nonnegative offsets and a representable length.
 
@@ -261,6 +383,24 @@ tables would enlarge every program that imports `std.regex`. Native byte search
 uses `memchr::memmem::find`, which allocates nothing and uses constant space.
 Pattern syntax is the subset of the Rust crate's syntax with the same meaning,
 except that Perl classes and `\b` are ASCII-only.
+
+## Implementation and Unicode data
+
+The parser, compiler and matching engines are Plenty code in the module:
+a Pike VM, bounded ASCII prefix filters, direct byte searches, a lazy DFA and
+a one-pass matcher.
+The runtime supplies only primitives: Unicode properties and single-scalar
+case mappings from the Rust toolchain's Unicode tables, and reads of borrowed
+UTF-8 by byte offset. They do not allocate, except the one that copies a byte
+range into a new `str`, which can fail with an allocation error.
+
+`Alphabetic`, `Lowercase`, `Uppercase`, `White_Space`, `Numeric`, `Control`,
+and case mappings use the Unicode version in the Rust compiler that builds
+Plenty (`char::UNICODE_VERSION`). Their results may change when that toolchain
+is upgraded. `Mark` uses the independently pinned Unicode 17.0.0 tables in
+[`std.unicode`](unicode.md), as does that module's normalization. The two
+data versions need not match; ASCII classes and byte-offset rules are unchanged
+by Unicode table upgrades.
 
 ## Acknowledgements
 

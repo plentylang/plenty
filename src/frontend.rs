@@ -733,6 +733,7 @@ fn builtin_call(function: &str) -> Option<&str> {
 /// std module that validates its operands and maps its results.
 fn std_only_intrinsic(name: &str) -> bool {
     allocator_storage::named(name)
+        || name == "__regex_text_view"
         || name == "__system_available_parallelism"
         || name == BYTES_ADOPT
         || name == TRAP
@@ -766,6 +767,7 @@ pub(crate) fn builtin(name: &str) -> bool {
         || crate::system::SystemOp::named(name).is_some()
         || crate::unicode::UnicodeOp::named(name).is_some()
         || crate::regex::RegexOp::named(name).is_some()
+        || name == "__regex_text_view"
         || crate::text::TextOp::named(name).is_some()
         || crate::sqlite::SqliteOp::named(name).is_some()
         || crate::tls::TlsOp::named(name).is_some()
@@ -2235,6 +2237,9 @@ impl Lower<'_> {
             Expression::Format(format) => self.format(format, &e.at, ops)?,
             Expression::Collection { .. } => Some(self.fallible_display(e, None, ops)?),
             Expression::Slice(..) => Some(self.slice(e, None, ops)?),
+            Expression::Index(..) if let Some(call) = self.capture_read(e) => {
+                self.expr(&call, ops)?
+            }
             Expression::Index(..) => {
                 let ty = self.index(e, ops)?;
                 if ty == Ty::Unit {
@@ -2839,6 +2844,11 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<bool> {
+        // A substring borrow is already a builtin text container. Stripping
+        // its & would probe the copying slice's Result for a contains method.
+        if self.is_text_view(right) {
+            return Ok(false);
+        }
         let receiver = match &ungroup(right).kind {
             Expression::Unary(op, inner) if op == "&" => inner.as_ref(),
             _ => right,

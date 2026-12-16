@@ -512,3 +512,27 @@ fn matching_every_subset_of_boolean_triples() {
         check(source, Accept);
     }
 }
+
+#[test]
+fn conditional_patterns_scope_payloads_to_the_selected_branch() {
+    for (ty, pattern) in [
+        ("Option[i64]", "Some(n)"),
+        ("Result[i64, bool]", "Ok(n)"),
+        ("Result[bool, i64]", "Err(n)"),
+        ("Option[(bool, i64)]", "Some((True, n))"),
+    ] {
+        for prefix in ["if", "if False:\n        pass\n    elif"] {
+            let header = format!(
+                "def probe(x: {ty}) -> ():\n    {prefix} {pattern} = x:\n        value: i64 = n"
+            );
+            check(header.clone(), Accept);
+            for tail in [
+                "\n    else:\n        _ = n",
+                "\n    elif n == 0:\n        pass",
+                "\n    _ = n",
+            ] {
+                check(format!("{header}{tail}"), Reject("unknown binding `n`"));
+            }
+        }
+    }
+}

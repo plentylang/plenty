@@ -384,6 +384,9 @@ impl Lower<'_> {
         expected: Type,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Option<usize>)> {
+        if let Some(call) = self.capture_read(value) {
+            return self.binding_value(&call, expected, ops);
+        }
         if self.text_bytes_receiver(value).is_some() {
             let (view, loan) = self.text_bytes_view(value, true, ops)?;
             return Ok((view, Some(loan)));
@@ -922,7 +925,8 @@ impl Lower<'_> {
         {
             return Ok(*id);
         }
-        if (matches!(&ungroup(e).kind, Expression::Unary(op, _) if op == "&" || op == "&mut")
+        if (self.capture_index(e)
+            || matches!(&ungroup(e).kind, Expression::Unary(op, _) if op == "&" || op == "&mut")
             || matches!(
                 &ungroup(e).kind,
                 Expression::Call(..)
@@ -1701,6 +1705,9 @@ impl Lower<'_> {
         indices: &mut Option<std::slice::Iter<'_, u8>>,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, usize)> {
+        if let Some(call) = self.capture_read(e) {
+            return self.borrow_with_indices(&call, mutable, indices, ops);
+        }
         if self.text_bytes_receiver(e).is_some() {
             if mutable {
                 return Err(e
@@ -2238,6 +2245,9 @@ impl Lower<'_> {
         method_receiver: bool,
         ops: &mut Vec<Op>,
     ) -> Result<(Ty, Vec<usize>)> {
+        if let Some(call) = self.capture_read(e) {
+            return self.observe_inner(&call, expected, method_receiver, ops);
+        }
         if self.text_bytes_receiver(e).is_some() {
             let (view, loan) = self.text_bytes_view(e, false, ops)?;
             return Ok((view, vec![loan]));

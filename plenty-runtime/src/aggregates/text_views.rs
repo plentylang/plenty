@@ -58,6 +58,11 @@ fn boundary(text: &str, bound: i64) -> usize {
 /// The scalars from `start` to `stop` of `text`, with the written-bound
 /// `flags`; empty rather than out of range.
 fn select(text: &str, start: i64, stop: i64, flags: i64) -> &str {
+    if flags == crate::collection_opcodes::SLICE_UTF8_BYTES {
+        return text
+            .get(start as usize..stop as usize)
+            .expect("invalid regex UTF-8 span");
+    }
     let first = if flags & SLICE_START != 0 {
         boundary(text, start)
     } else {

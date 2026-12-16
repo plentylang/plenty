@@ -280,7 +280,11 @@ contract: it can duplicate string bytes into the receiving actor's heap.
 
 ## Escapes
 
-String literals and f-string text accept the escapes `\0`, `\n`, `\r`, `\t`,
+Raw strings such as `r"\d+"` preserve backslashes. Both quote styles and
+triple quotes work. A backslash before a quote keeps both characters in the
+text, so a raw string cannot end with an odd number of backslashes.
+
+Ordinary string literals and f-string text accept the escapes `\0`, `\n`, `\r`, `\t`,
 `\\`, `\'`, `\"`, and `\u{H...}`. The last names one Unicode scalar by code
 point with 1 to 6 hexadecimal digits of either case, so invisible and combining
 scalars stay visible in source:

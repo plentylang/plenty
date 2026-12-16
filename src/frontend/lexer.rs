@@ -420,7 +420,15 @@ impl<'a> Lexer<'a> {
                     self.skip_columns(source[self.pos..end].chars().count());
                     self.pos = end;
                 }
-                b'\'' | b'"' => {
+                b'\'' | b'"' | b'r'
+                    if c != b'r' || matches!(bytes.get(self.pos + 1), Some(b'\'' | b'"')) =>
+                {
+                    let raw = c == b'r';
+                    if raw {
+                        self.pos += 1;
+                        self.column += 1;
+                    }
+                    let c = bytes[self.pos];
                     let quote = c as char;
                     let closes = |pos: usize| bytes.get(pos) == Some(&c);
                     let triple = closes(self.pos + 1) && closes(self.pos + 2);
@@ -458,6 +466,18 @@ impl<'a> Lexer<'a> {
                                 .ok_or_else(|| start.error("unterminated escape"))?;
                             self.pos += escaped.len_utf8();
                             self.column += 1;
+                            if raw {
+                                if escaped == '\n' {
+                                    if !triple {
+                                        return Err(start.error("newline in a quoted string"));
+                                    }
+                                    self.line += 1;
+                                    self.column = 1;
+                                }
+                                text.push('\\');
+                                text.push(escaped);
+                                continue;
+                            }
                             if escaped == 'u' {
                                 let (scalar, length) = unicode_escape(&source[self.pos..])
                                     .map_err(|e| here.error(e))?;
