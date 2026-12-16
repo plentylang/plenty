@@ -2938,12 +2938,9 @@ impl Lower<'_> {
             } else {
                 a
             };
-            self.same(
-                Some(a),
-                Some(if b == Ty::Str { Ty::Str } else { element }),
-                &e.at,
-            )?;
-            ops.push(Op::Collection(CollectionOp::Contains(b)));
+            let expected = if b == Ty::Str { Ty::Str } else { element };
+            let operation = self.lookup_operation(CollectionOp::Contains(b), a, expected, &e.at)?;
+            ops.push(Op::Collection(operation));
             Self::end_reads(loans, ops);
             if op == "not in" {
                 ops.push(Op::Not);

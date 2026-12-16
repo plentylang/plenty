@@ -158,8 +158,6 @@ code-size growth.
   loop-carried bounds for unsigned locals written by constant remainder, and
   `Bounded` intervals with negative lower bounds. Plain integer fields receive
   no inferred bound (whole-program inference was rejected).
-- **Dictionaries:** borrowed-key `get`, `get_ref`, `get_mut` and `in` for `str`
-  keys, a `&strview` form and a borrowed form for `dict[bytes, V]`.
 - **Layout and cleanup:** natural record-field packing beyond 16-byte slots,
   compact sum tags and niches (including `Option[Box[T]]`, which waits on record
   packing), relocation/release plans for records holding ranges, sums or managed

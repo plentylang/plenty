@@ -399,3 +399,92 @@ fn get_or_insert_bytes_requires_str_keys_a_byte_view_and_a_default() {
     let error = diagnostic(unhandled);
     assert!(error.contains("DataError"), "{error}");
 }
+
+#[test]
+fn dictionary_view_probes() {
+    assert_stdout(
+        r#"
+def main() -> Result[(), AllocError | IoError]:
+    mut counts = {"": 0, "é": 1, "longer than inline": 2}?
+    name = "!longer than inline!"
+    part = &name[1:-1]
+    packet = b"!\xc3\xa9\xff"
+    valid = &packet[1:3]
+    bad = &packet[3:]
+    print(part in counts, valid in counts, bad not in counts)?
+    print(counts.get(part, -1), counts.get(valid, -1), counts.get(bad, -1), counts.get(&name[:0], -1))?
+    match counts.get_mut(part):
+        case Some(value):
+            *value = 8
+        case Nothing:
+            pass
+    match counts.get_ref(&name[1:-1]):
+        case Some(value):
+            print(*value)?
+        case Nothing:
+            pass
+    mut binary = {b"\xff": 3}?
+    print(bad in binary, valid not in binary, binary.get(bad, -1))?
+    match binary.get_mut(bad):
+        case Some(value):
+            *value = 9
+        case Nothing:
+            pass
+    match binary.get_ref(bad):
+        case Some(value):
+            print(*value)?
+        case Nothing:
+            pass
+    Ok(())
+"#,
+        "True True True\n2 1 -1 0\n8\nTrue True 3\n9\n",
+    );
+}
+
+#[test]
+fn dictionary_view_probes_do_not_widen_other_key_contracts() {
+    for expr in [
+        "d.insert(v, 1).unwrap()",
+        "d.pop(v)",
+        "v in numbers",
+        "numbers.get(v)",
+        "text in binary",
+    ] {
+        let source = format!(
+            "mut d = {{\"a\": 0}}.unwrap()\nraw = b\"a\"\nv = &raw[:]\nname = \"a\"\ntext = &name[:]\nnumbers = {{1: 2}}.unwrap()\nbinary = {{raw: 3}}.unwrap()\n{expr}\n"
+        );
+        let error = diagnostic(&source);
+        assert!(error.contains("expected"), "{expr}: {error}");
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn dictionary_view_probes_allocate_nothing() {
+    support::assert_visible_stdout(
+        r#"
+mut counts = {"longer than inline": 2}.unwrap()
+line = " longer than inline!"
+packet = b" longer than inline!"
+print("__test_fail_allocations_after_0__").unwrap()
+print("__test_begin_no_allocations__").unwrap()
+present = &line[1:-1] in counts
+missing = counts.get(&packet[:3], -1)
+match counts.get_mut(&packet[1:-1]):
+    case Some(value):
+        *value = 7
+    case Nothing:
+        pass
+mut observed = 0
+match counts.get_ref(&line[1:-1]):
+    case Some(value):
+        observed = *value
+    case Nothing:
+        pass
+print("__test_restore_allocations__").unwrap()
+print("__test_end_no_allocations__").unwrap()
+print(observed, present, missing).unwrap()
+"#,
+        "7 True -1",
+    );
+}

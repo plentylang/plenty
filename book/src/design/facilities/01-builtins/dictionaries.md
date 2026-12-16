@@ -95,6 +95,13 @@ The loop holds an exclusive loan of the whole dictionary until it ends:
 | `d.get_or_insert_bytes(source, default)` | `Result[&mut V, DataError]` | On `dict[str, V]`, look up by `source: &[u8]`; validate UTF-8 and build `str` only if absent |
 | `d.pop(key)` | `Option[V]` | Remove entry, drop key, and move value out (any `V`), or `Nothing` |
 
+For `get` (with or without a default), `get_ref`, `get_mut`, `in` and
+`not in`, a `dict[str, V]` also accepts a `&strview` or `&[u8]` key.
+A `dict[bytes, V]` accepts a `&[u8]` key. Lookups compare the bytes in
+place without allocating. Invalid UTF-8 bytes always miss a `str` key.
+The view is needed only during lookup. A returned reference borrows
+the dictionary.
+
 Shared rules:
 
 - **Evaluation and borrowing:** Arguments evaluate once left to right before the

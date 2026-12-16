@@ -3,6 +3,13 @@ use crate::collection_opcodes as opcode;
 use crate::op::Ty;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DictProbe {
+    Get,
+    Borrow(bool),
+    Contains,
+}
+
 /// Keep two independently typed set-like owners out of the operation enum's
 /// inline payload so adding views does not enlarge every compiler operation.
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +358,8 @@ pub enum CollectionOp {
     ListFind(Ty),
     ListRFind(Ty),
     DictGet(Ty), // observed dictionary/key -> Option[non-affine value]
+    /// The view is text when true, bytes otherwise. Both carry an address and length.
+    DictViewProbe(Ty, DictProbe, bool),
     DictPop(Ty), // exclusive dictionary/key -> Option[owned value]
     /// Dictionary reference and key -> `Option[&value]`, or `Option[&mut
     /// value]` through an exclusive reference: `get_ref` and `get_mut`.
@@ -1102,6 +1111,22 @@ impl CollectionOp {
                 Ty::Dict(k, v) => (vec![t.clone(), (**k).clone()], (**v).clone()),
                 _ => (vec![t.clone(), Ty::I64], t.element().unwrap()),
             },
+            DictViewProbe(t, probe, text) => {
+                let Ty::Dict(_, v) = t else { unreachable!() };
+                let view = if *text {
+                    crate::frontend::text_view()
+                } else {
+                    crate::bytes::byte_view()
+                };
+                match probe {
+                    DictProbe::Contains => (vec![view, t.clone()], Ty::Bool),
+                    DictProbe::Get => (vec![t.clone(), view], crate::sum::option((**v).clone())),
+                    DictProbe::Borrow(mutable) => (
+                        vec![Ty::Ref(Arc::new(t.clone()), *mutable), view],
+                        crate::sum::option(Ty::Ref(v.clone(), *mutable)),
+                    ),
+                }
+            }
             DictGet(t) | DictPop(t) => {
                 let Ty::Dict(k, v) = t else { unreachable!() };
                 (
@@ -1423,6 +1448,7 @@ impl CollectionOp {
             | Self::ListCount(_)
             | Self::ListFind(_)
             | Self::ListRFind(_)
+            | Self::DictViewProbe(..)
             | Self::DictGet(_)
             | Self::DictGetRef(..)
             | Self::ListGetRef(..)
@@ -1585,6 +1611,11 @@ impl CollectionOp {
             Self::SetIntersectionUpdate(_) => 69,
             Self::SetDifferenceUpdate(_) => 70,
             Self::Get(_) => 4,
+            Self::DictViewProbe(_, probe, _) => match probe {
+                DictProbe::Get => opcode::DICT_VIEW_GET,
+                DictProbe::Borrow(_) => opcode::DICT_VIEW_BORROW,
+                DictProbe::Contains => opcode::DICT_VIEW_CONTAINS,
+            },
             Self::DictGet(_) => 38,
             Self::ListGet(_) => 42,
             Self::ListCount(_) => 73,

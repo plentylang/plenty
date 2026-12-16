@@ -5801,7 +5801,7 @@ impl Lower<'_> {
                 )));
             }
             let (key, key_loans) = self.observed_argument(&args[0], expected.clone(), ops)?;
-            self.same(Some(key), Some(expected), &args[0].at)?;
+            let operation = self.lookup_operation(operation, key, expected, &args[0].at)?;
             let default = if let Some(argument) = args.get(1) {
                 let actual = self.owned_argument(argument, Some(element.clone()), ops)?;
                 self.same(actual, Some(element.clone()), &argument.at)?;
@@ -5953,6 +5953,37 @@ impl Lower<'_> {
         Ok(Some(result))
     }
 
+    /// Views can probe a dictionary without constructing an owned key.
+    /// They cannot be stored, so insertion follows the ordinary key rules.
+    pub(super) fn lookup_operation(
+        &self,
+        op: CollectionOp,
+        actual: Ty,
+        expected: Ty,
+        at: &Token,
+    ) -> Result<CollectionOp> {
+        use crate::collection::DictProbe;
+        if let Ty::View(element, false) = &actual {
+            let text = **element == Ty::Text;
+            if (text && expected == Ty::Str)
+                || (**element == Ty::U8 && matches!(expected, Ty::Str | Ty::ByteStr))
+            {
+                let (dict, probe) = match op {
+                    CollectionOp::DictGet(t) => (t, DictProbe::Get),
+                    CollectionOp::DictGetRef(t, mutable) => (t, DictProbe::Borrow(mutable)),
+                    CollectionOp::Contains(t @ Ty::Dict(..)) => (t, DictProbe::Contains),
+                    _ => {
+                        self.same(Some(actual), Some(expected), at)?;
+                        return Ok(op);
+                    }
+                };
+                return Ok(CollectionOp::DictViewProbe(dict, probe, text));
+            }
+        }
+        self.same(Some(actual), Some(expected), at)?;
+        Ok(op)
+    }
+
     /// `get_ref` and `get_mut` on a dictionary or list: one lookup that lends
     /// the stored value, or `Nothing` for a missing key or an index outside
     /// the list (issue #869). The key or index is observed before the
@@ -5984,8 +6015,9 @@ impl Lower<'_> {
         // Observe the key before borrowing the receiver exclusively, as `pop`
         // does, and keep its loan through the lookup.
         let (actual, reads) = self.observed_argument(argument, key.clone(), ops)?;
-        self.same(Some(actual), Some(key.clone()), &argument.at)?;
-        let reads = if key.has_destructor() {
+        let view = matches!(actual, Ty::View(..));
+        let operation = self.lookup_operation(operation, actual, key.clone(), &argument.at)?;
+        let reads = if view || key.has_destructor() {
             reads
         } else {
             Self::end_reads(reads, ops);

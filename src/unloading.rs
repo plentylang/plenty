@@ -304,6 +304,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
         | ListCount(_)
         | ListFind(_)
         | ListRFind(_)
+        | DictViewProbe(..)
         | DictGet(_)
         | DictPop(_)
         | DictGetRef(..)
