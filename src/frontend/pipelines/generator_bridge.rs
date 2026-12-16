@@ -59,9 +59,28 @@ impl Lower<'_> {
         let saved = self.names.clone();
         let plan = self.pipeline_source(source, ops)?;
         self.names = saved;
-        if plan.item.ty.restricted_storage() {
+        let shared_item =
+            matches!(&plan.item.ty, Ty::Ref(inner, false) if !inner.restricted_storage());
+        if shared_item {
+            // A yielded item can outlive both another pull and the frame itself.
+            // Streaming iterators instead lend from their mutable cursor.
+            let Some(&origin) = self.reference_locals.get(&plan.item.slot) else {
+                return Err(source.at.error("cannot identify the source of this pipeline reference; map to an owned item before generator conversion"));
+            };
+            if self.strict_streaming_origin(origin) {
+                return Err(source.at.error("a generator cannot yield a streaming iterator's reference across advances; map to an owned item first"));
+            }
+            // Borrowed ranges and text yield a reference to a temporary
+            // overwritten on each pull. Check both sides of chained plans.
+            if self.any_item_origin(origin, |id| {
+                plan.resources.contains(&self.loans[id].root)
+                    || self.pipeline.lent_item_loans.contains(&id)
+            }) {
+                return Err(source.at.error("a generator cannot yield a reference to pipeline state; map to an owned item first"));
+            }
+        } else if plan.item.ty.restricted_storage() {
             return Err(source.at.error(
-                "generator elements cannot be references, generators, closures, or scoped tasks",
+                "generator elements cannot be mutable or nested references, generators, closures, or scoped tasks",
             ));
         }
         let mut loop_body = plan.iteration.body.clone();
@@ -164,7 +183,11 @@ impl Lower<'_> {
                 "generator conversion cannot suspend a callback that borrows; capture owned values with `def [name]`",
             ));
         }
-        let lends = !anchors.is_empty() || types[..captures.len()].iter().any(lends);
+        // A list cursor can capture just the row address and stride. Its
+        // source loan still has to follow every yielded reference.
+        let lends = !anchors.is_empty()
+            || types[..captures.len()].iter().any(lends)
+            || (shared_item && !plan.loans.is_empty());
         // Without a borrowed capture, unowned state such as a column plan's
         // raw rows has no loan the frame could carry.
         if !plan.owned && !lends {
@@ -188,6 +211,11 @@ impl Lower<'_> {
             }
         }
         self.outermost_loans(&mut held);
+        if shared_item && held.is_empty() {
+            return Err(source
+                .at
+                .error("a generator reference must borrow from outside its frame"));
+        }
         let name = format!(
             "__plenty_pipeline_{}_{}_{}_{}",
             self.function_name, source.at.line, source.at.column, self.pipeline.generators

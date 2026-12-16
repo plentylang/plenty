@@ -306,8 +306,16 @@ the caller keeps `xs` borrowed until the stream's last use, so changing `xs`
 while the stream may still resume is rejected.
 A local frame can borrow a local owner or a `&mut` source for its lifetime.
 A returned frame may carry source loans rooted in reference or view
-parameters. Callback captures must be owned. For `.generator()`, map
-borrowed items to owned values before conversion. The resulting frame
+parameters. Callback captures must be owned.
+
+A pipeline of shared references into external data converts directly to
+`Generator[&T]`. Each [reference item](03-generators.md#reference-items)
+keeps the sources borrowed through its last use, even after the generator
+advances or is dropped. Map mutable references and pairs containing
+references to owned values before conversion. Do the same for
+[streaming items](08-user-iterators.md#borrowed-items-are-streaming-items)
+and references to computed range or text items. Those references can expire
+on the next advance. The resulting frame
 follows the [producer and frame rules](03-generators.md#frame-ownership-and-identity).
 
 Dropping an unstarted or partly consumed frame releases all its owned state
@@ -444,7 +452,7 @@ the pipeline is dropped. Inner items are owned, so `flat_map` adds no loan.
 | `try_for_each(f)` | Call `(Item) -> Result[(), E]`, stopping at the callback's first error |
 | `collect()` | Build an expected `list[T]`, `set[T]`, or `dict[K, V]`; return `Result[Collection, AllocError]` |
 | `try_collect()` | Collect `Result[T, E]` items, returning `Result[Collection, E | AllocError]` |
-| `generator()` | Transfer an eligible owned plan into a lazy `Generator[Item]` |
+| `generator()` | Transfer an eligible plan into a lazy `Generator[Item]` |
 
 There are no free `any` or `all` functions. `find` and `reduce` copy a borrowed
 `&T`/`&mut T` item when `T` is copyable (as `sum`, `min`, and `max` do); map

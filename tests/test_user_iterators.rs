@@ -877,3 +877,13 @@ mut b = Parts(&ys, False)
         "borrow",
     );
 }
+
+#[test]
+fn generator_conversion_cannot_extend_a_streaming_item_past_an_advance() {
+    reject(
+        &format!(
+            "{CURSOR}\nvalues = [2, 4].unwrap()\nmut cursor = Cursor(&values, 0)\ng = iter(&mut cursor).generator()\ndrop(g)"
+        ),
+        "streaming iterator",
+    );
+}

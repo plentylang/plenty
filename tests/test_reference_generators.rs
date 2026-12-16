@@ -846,3 +846,77 @@ def main() -> ():
         "{error}"
     );
 }
+
+#[test]
+fn pipelines_yield_references_into_external_sources() {
+    assert_stdout(
+        &with_names(
+            r#"
+def selected(xs: &list[str]) -> Generator[&str]:
+    iter(xs).filter(def(x: &str) -> bool: len(x) > 0).generator()
+
+def main() -> Result[(), IoError | AllocError]:
+    mut xs = ["a", "", "b"]?
+    mut g = selected(&xs)
+    a = next(g)
+    b = next(g)
+    drop(g)
+    print(a, b)?
+    xs.append("c")?
+    p = iter(&xs).skip(2)
+    for x in p.generator():
+        print(x)?
+    for x in names(&xs).take(1).generator():
+        print(x)?
+    Ok(())
+"#,
+        ),
+        "Option[&str].Some(\"a\") Option[&str].Some(\"b\")\nb\nc\na\n",
+    );
+}
+
+#[test]
+fn converted_pipeline_items_retain_each_external_source() {
+    for source in ["xs", "ys"] {
+        let error = check_error(&main_body(&format!(
+            r#"mut xs = ["a"]?
+mut ys = ["b"]?
+mut g = iter(&xs).chain(&ys).generator()
+item = next(g)
+drop(g)
+{source}.append("c")?
+print(item)?"#
+        )));
+        assert!(error.contains("borrowed"), "{error}");
+    }
+}
+
+#[test]
+fn converted_pipelines_cannot_yield_mutable_references_or_escape_locals() {
+    let error = check_error(&main_body("mut xs = [1]?\ndrop(iter(&mut xs).generator())"));
+    assert!(error.contains("mutable"), "{error}");
+    let error = check_error(&with_names(
+        r#"
+def bad() -> Generator[&str]:
+    xs = ["a"].unwrap()
+    iter(&xs).generator()
+
+def main() -> ():
+    drop(bad())
+"#,
+    ));
+    assert!(
+        error.contains("borrow") || error.contains("reference"),
+        "{error}"
+    );
+}
+
+#[test]
+fn pipeline_generators_cannot_yield_reused_scratch_slots() {
+    for source in ["iter(&r)", "iter(&xs).chain(&r)", "iter(&r).chain(&xs)"] {
+        let error = check_error(&main_body(&format!(
+            "xs = [1]?\nr = range(2)\ndrop({source}.generator())"
+        )));
+        assert!(error.contains("pipeline state"), "{error}");
+    }
+}
