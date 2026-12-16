@@ -48,6 +48,9 @@ so `advance` declares no error, and the remainder fits `Seed`.
 | `n.get()` on a `NonNegative[T]` | `0..T.MAX` |
 | `n.get()` on a `Positive[T]`, or on a `NonZero[T]` with unsigned `T` | `1..T.MAX` |
 | `len(x)` of a built-in collection, string or view | `0..i64.MAX` |
+| Integer `std.math.min(a, b)` | `min(a.lo, b.lo)..min(a.hi, b.hi)` |
+| Integer `std.math.max(a, b)` | `max(a.lo, b.lo)..max(a.hi, b.hi)` |
+| Immutable zero-based index of a fresh forward list, array or view enumeration | `0..i64.MAX - 1` |
 | An immutable local bound by `name = e` or `name: T = e` | The interval of `e` |
 | The variable of `for name in range(...)` | Between the start and the stop: see [range loops](#range-loops) |
 | An immutable local, parameter or immutable loop variable where a comparison holds | Its interval met with the comparison's bound: see [comparisons](#comparisons) |
@@ -55,9 +58,17 @@ so `advance` declares no error, and the remainder fits `Seed`.
 | Every other expression | `T.MIN..T.MAX` |
 
 "Every other expression" includes `mut` locals, pattern bindings, fields,
-elements, calls, a `NonZero[T]` of a signed `T`, the variable of a loop over
-anything other than a `range(...)` call, and a parameter where no comparison
-narrows it.
+elements, other calls and loop variables, a `NonZero[T]` of a signed `T` and
+a parameter where no comparison narrows it.
+
+For `enumerate(xs)` and `iter(xs).enumerate()` on a fresh forward list,
+array or slice view, omitting the start or proving it zero bounds the
+immutable index. Every reached position is below a length that fits
+`i64`, so `index + 1` fits too. An empty source never reaches the body.
+The proof does not establish that the index is valid in a different
+collection. Enumerating a generator or an adapted or previously bound
+pipeline keeps the full `i64` range, as does a mutable index or any
+other start.
 
 A source is decided by the resolved type or callee, never by spelling.
 `len(x)` on a class, enum or protocol value calls its own `len` method and
@@ -144,8 +155,8 @@ arithmetic guarantee for that local.
 
 An empty interval means the loop body never runs. A name bound in the body
 that shadows the variable is a new local with its own interval. A `range`
-value stored in a variable and iterated later proves nothing, nor does
-`enumerate`.
+value stored in a variable and iterated later proves nothing about its
+elements. The enumeration rule above concerns the position only.
 
 ```plenty
 const STEPS: i64 = 4

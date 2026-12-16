@@ -12,6 +12,49 @@ use crate::interval::{Interval, Operator, Outcome};
 use crate::numeric::Divisor;
 use crate::op::IntegerDomain;
 
+/// Only the resolved standard functions have the endpoint rule. Named
+/// argument wrappers may reverse the operands, which preserves either bound.
+#[derive(Clone, Copy)]
+pub(super) enum Extremum {
+    Min,
+    Max,
+}
+
+impl Extremum {
+    pub(super) fn resolve(name: &str, engine: &generics::Engine) -> Option<Self> {
+        let name = engine.wrapped(name).unwrap_or(name);
+        let kind = match name {
+            "std.math.min" => Self::Min,
+            "std.math.max" => Self::Max,
+            _ => return None,
+        };
+        let source = engine.templates.get(name)?.at.source()?;
+        engine.standard_sources.contains(&source).then_some(kind)
+    }
+
+    pub(super) fn record(
+        self,
+        lower: &mut Lower<'_>,
+        at: &Token,
+        ty: &Ty,
+        a: Interval,
+        b: Interval,
+    ) {
+        let select = match self {
+            Self::Min => i128::min,
+            Self::Max => i128::max,
+        };
+        lower.note_interval(
+            node(at),
+            ty,
+            Interval {
+                lo: select(a.lo, b.lo),
+                hi: select(a.hi, b.hi),
+            },
+        );
+    }
+}
+
 /// The operand intervals of one binary operation, and its own token.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Operands {

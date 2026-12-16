@@ -1713,7 +1713,7 @@ impl Lower<'_> {
             let arguments: Vec<_> = std::iter::once(base.clone())
                 .chain(args.iter().cloned())
                 .collect();
-            return self.call_named_with_receiver(&callee, &arguments, &base.at, true, ops);
+            return self.call_named_with_receiver(&callee, &arguments, &base.at, true, None, ops);
         }
         let receiver = Expr {
             at: base.at.clone(),
@@ -1732,7 +1732,7 @@ impl Lower<'_> {
         if let Some((wrapper, arguments)) =
             self.prepare_named_call(&callee, &arguments, &base.at, true)?
         {
-            return self.call_named_with_receiver(&wrapper, &arguments, &base.at, true, ops);
+            return self.call_named_with_receiver(&wrapper, &arguments, &base.at, true, None, ops);
         }
         if sig.inputs.iter().any(|(_, t)| t.unresolved_generator()) {
             return self.frame_call_with_receiver(&callee, &arguments, &base.at, site, ops);

@@ -3608,7 +3608,7 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        self.call_named_with_receiver(name, args, at, false, ops)
+        self.call_named_with_receiver(name, args, at, false, None, ops)
     }
     fn call_named_with_receiver(
         &mut self,
@@ -3616,11 +3616,12 @@ impl Lower<'_> {
         args: &[Expr],
         at: &Token,
         method: bool,
+        extremum: Option<intervals::Extremum>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         self.sync_data()?;
         if let Some((callee, arguments)) = self.prepare_named_call(name, args, at, method)? {
-            return self.call_named_with_receiver(&callee, &arguments, at, method, ops);
+            return self.call_named_with_receiver(&callee, &arguments, at, method, extremum, ops);
         }
         if self.generics.templates.contains_key(name) {
             return self.generic_call(name, None, args, at, ops);
@@ -3668,6 +3669,21 @@ impl Lower<'_> {
             let actual = self.stored_value(&args[1], Some(expected.clone()), ops)?;
             self.same(Some(actual), Some(expected.clone()), &args[1].at)?;
             loans.push(self.allocator_key_view_loan(name, &args[1], ops)?);
+            loans
+        } else if let Some(kind) = extremum
+            && let [(_, ty), _] = sig.inputs.as_slice()
+            && ty.is_int()
+        {
+            // Explicit type arguments have already selected an integer
+            // specialization. Read each interval immediately after lowering.
+            self.interval = None;
+            let mut loans = self.call_arguments(&args[..1], &sig.inputs[..1], ops)?;
+            let first = self.operand_interval(&args[0], ty);
+            self.interval = None;
+            loans.extend(self.call_arguments(&args[1..], &sig.inputs[1..], ops)?);
+            if let (Some(a), Some(b)) = (first, self.operand_interval(&args[1], ty)) {
+                kind.record(self, at, ty, a, b);
+            }
             loans
         } else {
             self.call_arguments(args, &sig.inputs, ops)?

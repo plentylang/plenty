@@ -1098,6 +1098,16 @@ impl Lower<'_> {
         Ok(true)
     }
 
+    fn note_position(&mut self, slot: u8) {
+        self.slot_intervals.insert(
+            slot,
+            crate::interval::Interval {
+                lo: 0,
+                hi: i128::from(i64::MAX) - 1,
+            },
+        );
+    }
+
     fn pipeline_pair_adapter(
         &mut self,
         mut left: Pipeline,
@@ -1120,10 +1130,11 @@ impl Lower<'_> {
         self.pipeline_pack_pair(&mut left, at)?;
         let fields = if method == "enumerate"
             && args.is_empty()
-            && let Some(counter) = left.iteration.counter
+            && let Some(collections::Enumeration::Cursor(counter)) = left.iteration.counter
         {
-            // The cursor's row index is the count, and its step cannot
-            // overflow; see `Iteration::counter`.
+            // Only a reached item has an index. The cursor's length
+            // fits i64, so every such position is strictly below MAX.
+            self.note_position(counter);
             [
                 Local {
                     slot: counter,
@@ -1135,15 +1146,21 @@ impl Lower<'_> {
         } else if method == "enumerate" {
             let counter = self.slot(Ty::I64, at)?;
             let first = self.slot(Ty::Bool, at)?;
-            if let Some(start) = args.first() {
+            let zero_based = if let Some(start) = args.first() {
                 let start = match &start.kind {
                     Expression::NamedArgument(name, value) if name == "start" => value,
                     _ => start,
                 };
+                self.interval = None;
                 let actual = self.owned_argument(start, Some(Ty::I64), ops)?;
                 self.same(actual, Some(Ty::I64), &start.at)?;
+                self.operand_interval(start, &Ty::I64) == Some(crate::interval::Interval::point(0))
             } else {
                 ops.push(Op::PushInt(Value::I64(0)));
+                true
+            };
+            if zero_based && left.iteration.counter.is_some() {
+                self.note_position(counter);
             }
             ops.extend([
                 Op::StoreLocal(counter),

@@ -1871,3 +1871,197 @@ def main() -> Result[(), IoError]:
 ";
     support::assert_file_traps(source, "overflow");
 }
+
+#[test]
+fn integer_extrema_keep_both_endpoints_and_argument_order() {
+    let source = r#"import std.math as math
+from std.math import max as larger
+type ByteValue = Bounded[i64, 0, 255]
+
+def clamp(x: i64) -> ByteValue:
+    ByteValue.from(math.min(larger(x, 0), 255))
+
+def bump(x: i64) -> i64:
+    math.min[i64](b=255, a=math.max[i64](0, x)) + 1
+
+def show(x: i64) -> Result[i64, IoError]:
+    print(x)?
+    Ok(x)
+
+def checked_add(x: i64) -> Result[i64, OverflowError[i64]]:
+    r = checked:
+        math.min(x, 255) + 1
+    Ok(r?)
+
+def main() -> Result[(), IoError | OverflowError[i64]]:
+    print(clamp(i64.MIN).get(), clamp(i64.MAX).get(), bump(i64.MAX), checked_add(10)?)?
+    print(math.min(b=show(2)?, a=show(1)?))?
+    Ok(())
+"#;
+    runs(source, "0 255 256 11\n2\n1\n1\n");
+    assert_eq!(checks(&clif(source, "bump")).0, 0);
+    for (ty, _, _) in WIDTHS {
+        for (lo, hi, fits) in [(1, 10, true), (2, 10, false), (1, 9, false)] {
+            let code = format!(
+                "import std.math as m\ntype Domain = Bounded[{ty}, {lo}, {hi}]\ndef clamp(x: {ty}) -> Domain:\n    Domain.from(m.max[{ty}](1, m.min[{ty}](x, 10)))\ndef main() -> ():\n    drop(clamp({ty}.MAX))\n"
+            );
+            if fits {
+                accepted(&code);
+            } else {
+                rejected(&code, "this value is in 1..10");
+            }
+        }
+    }
+    rejected(
+        "def min(a: i64, b: i64) -> i64:\n    a\ndef bad(x: i64) -> i64:\n    min(x, 0) + 1\ndef main() -> ():\n    drop(bad(i64.MAX))",
+        "OverflowError[i64]",
+    );
+}
+
+#[test]
+fn enumerate_positions_follow_the_fresh_cursor() {
+    let source = r#"def positions(xs: &list[i64]) -> i64:
+    mut last = 0
+    for i, x in enumerate(xs):
+        if *x == 0:
+            continue
+        last = i + 1
+        for i, y in iter(xs).enumerate(0):
+            drop(i + 1)
+        drop(i + 1)
+    last
+
+def main() -> Result[(), AllocError | IoError]:
+    xs: list[i64] = []?
+    print(positions(&xs), positions(&[42]?), positions(&[0, 9]?))?
+    for i, x in iter(&xs[:]).enumerate():
+        drop(i + 1)
+    for i, x in enumerate([1]?, i64.MAX):
+        print(i)?
+    for i, x in enumerate([1]?, i64.MIN):
+        print(i)?
+    Ok(())
+"#;
+    runs(source, "0 1 2\n9223372036854775807\n-9223372036854775808\n");
+    for statement in [
+        "for mut i, x in enumerate(xs):\n        i = i64.MAX",
+        "for i, x in enumerate(xs, i64.MAX):",
+        "for i, x in enumerate(xs, i64.MIN):",
+        "for i, x in iter(xs).enumerate(1):",
+        "for i, x in enumerate(items()):",
+    ] {
+        rejected(
+            &format!(
+                "def items() -> Generator[i64]:\n    yield 1\ndef test(xs: &list[i64]) -> ():\n    {statement}\n        drop(i + 1)\ndef main() -> ():\n    pass\n"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}
+
+#[test]
+fn enumeration_does_not_prove_external_bounds_or_change_overflow() {
+    for (body, expected) in [
+        (
+            "other = [5].unwrap()\nfor i, x in enumerate([1, 2].unwrap()):\n    print(other[i]).unwrap()",
+            "index out of bounds",
+        ),
+        (
+            "for i, x in enumerate([1, 2].unwrap(), i64.MAX):\n    print(i).unwrap()",
+            "overflow",
+        ),
+    ] {
+        let output = support::run(body);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{error}"
+        );
+    }
+    let source = "type Position = Bounded[i64, 1, 9223372036854775807]\ndef f(xs: &list[i64]) -> ():\n    for i, x in enumerate(xs):\n        drop(Position.from(i + 1))\ndef main() -> ():\n    pass\n";
+    accepted(source);
+    rejected(
+        &source.replace("5807", "5806"),
+        "this value is in 1..9223372036854775807",
+    );
+}
+
+#[test]
+fn operator_dispatch_keeps_integer_extrema_proofs_on_the_correct_expression() {
+    let source = r#"import std.math as math
+from std.math import min as small
+type Shifted = Bounded[i64, 1, 5]
+type Negative = Bounded[i64, -4, 0]
+
+def shift(x: i64) -> Shifted:
+    Shifted.from(small(b=4, a=math.max(x, 0)) + 1)
+
+def negate(x: i64) -> Negative:
+    Negative.from(-small(math.max(0, x), 4))
+
+def sum_pair(x: i64, y: i64) -> i64:
+    small(math.max(0, x), 4) + small(math.max(0, y), 5)
+
+def main() -> Result[(), IoError]:
+    print(shift(i64.MIN).get(), shift(i64.MAX).get(), negate(i64.MAX).get())?
+    print(sum_pair(i64.MAX, i64.MAX), 1 + small(i64.MAX, 4), small(i64.MAX, 4) + 1 + 1)?
+    Ok(())
+"#;
+    runs(source, "1 5 -4\n9 5 6\n");
+    rejected(&source.replace("1, 5]", "1, 4]"), "this value is in 1..5");
+
+    // An ordinary callable with the imported name can return either argument.
+    rejected(
+        r#"from std.math import min as small
+def override(a: i64, b: i64) -> i64:
+    a
+def f(x: i64, small: Callable[[i64, i64], i64]) -> i64:
+    small(x, 0) + 1
+def main() -> ():
+    drop(f(i64.MAX, override))
+"#,
+        "OverflowError[i64]",
+    );
+    for expression in [
+        "math.max(x, 0) + 1",
+        "math.min(x, 1) + math.min(x, 1)",
+        "math.min[i64](a=x, b=math.max[i64](0, x)) + 1",
+        "pick(math.min(x, 0), x) + 1",
+    ] {
+        rejected(
+            &format!(
+                "import std.math as math\ndef pick(a: i64, b: i64) -> i64:\n    b\ndef f(x: i64) -> i64:\n    {expression}\ndef main() -> ():\n    pass\n"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}
+
+#[test]
+fn literal_progressions_prove_positions_even_without_a_row_cursor() {
+    let source = r#"import std.math as math
+
+def main() -> Result[(), AllocError | IoError]:
+    for i, x in enumerate([8]?):
+        print(i + 1, x)?
+    for i, x in iter([9, 6, 3]?).enumerate(start=math.min(0, 1)):
+        print(i + 1, x)?
+    for i, x in enumerate([9, 6, 2]?):
+        print(i + 1, x)?
+    Ok(())
+"#;
+    runs(source, "1 8\n1 9\n2 6\n3 3\n1 9\n2 6\n3 2\n");
+    for iterable in [
+        "enumerate([1]?, start=i64.MAX)",
+        "iter([1, 2]?).enumerate(start=1)",
+        "iter([1, 2]?).take(1).enumerate()",
+        "enumerate(reversed([1, 2]?))",
+    ] {
+        rejected(
+            &format!(
+                "def main() -> Result[(), AllocError]:\n    for i, x in {iterable}:\n        drop(i + 1)\n    Ok(())"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}

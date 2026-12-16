@@ -1186,6 +1186,7 @@ impl Lower<'_> {
         e: &Expr,
         ops: &mut Vec<Op>,
     ) -> Result<(Expr, Option<usize>)> {
+        self.interval = None;
         let (mut ty, mut loan) = if self.place_type(e).is_some_and(|ty| ty.affine()) {
             let (ty, loan) = self.shared_argument(e, None, ops)?;
             (ty, Some(loan))
@@ -1219,6 +1220,13 @@ impl Lower<'_> {
             ty = Ty::Ref(Arc::new(ty), false);
         }
         let slot = self.slot(ty.clone(), &e.at)?;
+        // An inferred generic result can be an integer. Retrying dispatch
+        // through a hidden immutable local must preserve its proved range.
+        if let Some(bound) = self.operand_interval(e, &ty)
+            && Some(bound) != crate::interval::Interval::of(&ty)
+        {
+            self.slot_intervals.insert(slot, bound);
+        }
         ops.push(Op::StoreLocal(slot));
         if let Some(loan) = loan {
             self.bind_reference(slot, loan, false, ops);
@@ -1449,7 +1457,7 @@ impl Lower<'_> {
                         Box::new(right.clone()),
                     ),
                 };
-                let result = self.expr(&expression, ops)?;
+                let result = self.retried_operator(&expression, at, ops)?;
                 self.release_operator_operand(&held, loan, ops);
                 return Ok(Some(result));
             }
@@ -1496,7 +1504,7 @@ impl Lower<'_> {
                     at: at.clone(),
                     kind: Expression::Binary(op.into(), Box::new(a), Box::new(b)),
                 };
-                let result = self.expr(&expression, ops)?;
+                let result = self.retried_operator(&expression, at, ops)?;
                 self.release_operator_operand(&held, loan, ops);
                 return Ok(Some(result));
             }
@@ -1521,9 +1529,27 @@ impl Lower<'_> {
             at: at.clone(),
             kind: Expression::Binary(op.into(), Box::new(left.clone()), Box::new(right.clone())),
         };
-        let result = self.expr(&expression, ops)?;
+        let result = self.retried_operator(&expression, at, ops)?;
         self.release_operator_operand(&right, r, ops);
         self.release_operator_operand(&left, l, ops);
+        Ok(result)
+    }
+
+    /// The retry evaluates the same operator with one or both values
+    /// already held. Publish its proof under the original expression token.
+    fn retried_operator(
+        &mut self,
+        expression: &Expr,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        self.interval = None;
+        let result = self.expr(expression, ops)?;
+        self.interval = self
+            .interval
+            .take()
+            .filter(|(node, _, _)| *node == intervals::node(&expression.at))
+            .map(|(_, ty, bound)| (intervals::node(at), ty, bound));
         Ok(result)
     }
 
@@ -1833,7 +1859,7 @@ impl Lower<'_> {
                 at: value.at.clone(),
                 kind: Expression::Unary(op.into(), Box::new(held.clone())),
             };
-            let result = self.expr(&expr, ops)?;
+            let result = self.retried_operator(&expr, at, ops)?;
             self.release_operator_operand(&held, loan, ops);
             return Ok(Some(result));
         };

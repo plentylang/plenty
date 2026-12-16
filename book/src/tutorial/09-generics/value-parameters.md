@@ -72,6 +72,25 @@ def main() -> Result[(), IoError]:
 16
 ```
 
+When a setting should stay within bounds even for out-of-range input,
+clamp it first. Here `max` raises the lower bound to zero and `min` caps the
+upper bound at eight. Use `try_from` when you need to report invalid input.
+
+```plenty
+import std.math as math
+type RetryCount = Bounded[i64, 0, 8]
+
+def clamp(x: i64) -> RetryCount:
+    RetryCount.from(math.min(math.max(x, 0), 8))
+
+def main() -> Result[(), IoError]:
+    print(clamp(-1).get(), clamp(4).get(), clamp(20).get())?
+    Ok(())
+```
+```output
+0 4 8
+```
+
 A plain parameter has the full range of its type, so `from` rejects it and
 names the range it found. There is no conversion that skips the check on
 trust:

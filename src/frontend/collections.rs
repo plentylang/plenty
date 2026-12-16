@@ -632,6 +632,14 @@ fn literal_progression(iterable: &Expr) -> Option<(i64, i64, i64)> {
     Some((first, stride, i64::try_from(entries.len()).ok()?))
 }
 
+/// A fresh forward list, array or view has at most i64.MAX items.
+/// Some cursors already track the position, so enumerate can reuse it.
+#[derive(Clone, Copy)]
+pub(super) enum Enumeration {
+    Cursor(u8),
+    CountedList,
+}
+
 #[derive(Clone)]
 pub(super) struct Iteration {
     pub(super) exact_len: Option<Vec<Op>>,
@@ -643,11 +651,9 @@ pub(super) struct Iteration {
     pub(super) body: Vec<Op>,
     pub(super) step: Vec<Op>,
     pub(super) target: u8,
-    /// A slot that holds the current item's zero-based position throughout
-    /// the body, and that only the step writes: the row index of a forward
-    /// list or view cursor. `enumerate` without a start reads it rather than
-    /// keeping its own counter (issue #727).
-    pub(super) counter: Option<u8>,
+    /// Only the step writes a reusable cursor, which holds the current
+    /// zero-based position throughout the body (issue #727).
+    pub(super) counter: Option<Enumeration>,
 }
 
 impl Parser {
@@ -2644,13 +2650,18 @@ impl Lower<'_> {
                 Op::PushInt(Value::I64(count)),
                 Op::StoreLocal(remaining),
             ]);
-            let plan = self.counted_iteration(
+            let mut plan = self.counted_iteration(
                 (target, step, remaining),
                 Ty::I64,
                 reverse,
                 &iterable.at,
                 ops,
             )?;
+            // Eliding the display preserves its bound, but the progression
+            // value is not a row index. Enumerate needs its own counter.
+            if !reverse {
+                plan.counter = Some(Enumeration::CountedList);
+            }
             self.bind(
                 names[0].clone(),
                 Local {
@@ -3154,7 +3165,7 @@ impl Lower<'_> {
             Op::StoreLocal(target),
         ]);
         Ok(Iteration {
-            counter: (!reverse).then_some(index),
+            counter: (!reverse).then_some(Enumeration::Cursor(index)),
             exact_len: Some(vec![Op::LoadLocal(length)]),
             cleanup: vec![],
             condition,
@@ -3650,7 +3661,7 @@ impl Lower<'_> {
             step.push(Op::DropLocal(target));
         }
         Ok(Iteration {
-            counter: (list && !reverse).then_some(index),
+            counter: (list && !reverse).then_some(Enumeration::Cursor(index)),
             exact_len,
             cleanup: vec![],
             condition,
@@ -3718,7 +3729,7 @@ impl Lower<'_> {
             step.push(Op::DropLocal(target));
         }
         Ok(Iteration {
-            counter: Some(index),
+            counter: Some(Enumeration::Cursor(index)),
             exact_len: Some(vec![Op::LoadLocal(length)]),
             cleanup: vec![],
             condition: vec![Op::LoadLocal(index), Op::LoadLocal(length), Op::Lt],
@@ -7923,7 +7934,7 @@ impl Lower<'_> {
             Op::StoreLocal(target),
         ]);
         Ok(Iteration {
-            counter: (!reverse).then_some(index),
+            counter: (!reverse).then_some(Enumeration::Cursor(index)),
             exact_len: Some(vec![Op::PushInt(Value::I64(*count as i64))]),
             cleanup: vec![],
             absent: vec![],
