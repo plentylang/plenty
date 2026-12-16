@@ -1,0 +1,20 @@
+# Fixed-width export: six-digit account, two-letter region and newline.
+# Two records in each four-record batch contain transcription errors.
+import std.bytes
+
+def valid_records(data: &[u8]) -> i64:
+    mut valid = 0
+    mut i = 0
+    unchecked:
+        # i advances by nine only while a complete record remains.
+        while len(data) - i >= 9:
+            if data[i + 8] == 10u8 and std.bytes.is_digit(&data[i:i + 6]) and std.bytes.is_alpha(&data[i + 6:i + 8]):
+                valid += 1
+            i += 9
+    valid
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    text = "123456AU\nOO1234US\n023456GB\n001234U5\n".repeat(250000)?
+    data = std.bytes.from_text(&text)?
+    print(valid_records(&data[:]))?
+    Ok(())

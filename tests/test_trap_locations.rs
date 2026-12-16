@@ -866,3 +866,20 @@ fn transitive_byte_conversion_helpers_need_no_caller_context() {
         .unwrap();
     assert_eq!(conversion.1, 0, "{calls:?}");
 }
+
+#[test]
+fn byte_predicates_inlined_into_user_code_need_no_caller_context() {
+    let calls = caller_context_calls(
+        r#"import std.bytes
+def classify(data: &[u8]) -> bool:
+    std.bytes.is_digit(data) or std.bytes.is_alpha(data)
+def main() -> ():
+    print(classify(b"abc")).unwrap()
+"#,
+    );
+    let entry = calls
+        .iter()
+        .find(|(header, _)| header.starts_with("classify "))
+        .unwrap();
+    assert_eq!(entry.1, 0, "{calls:?}");
+}

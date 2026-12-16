@@ -558,8 +558,8 @@ fn safe_caller_body(
         return false;
     }
     let mut eligible = true;
-    // Inspect every nested arm and cleanup. Loops and unknown control-flow
-    // operations remain conservative even when their children look safe.
+    // Inspect the whole loop, including its condition and every nested
+    // cleanup. The back edge itself neither traps nor reads the caller.
     walk_slices(body, &mut |ops| {
         for (index, op) in ops.iter().enumerate() {
             eligible &= match op {
@@ -589,6 +589,9 @@ fn safe_caller_body(
                 Op::Collection(C::Bytes(primitive)) if providers.bytes && primitive.may_grow() => {
                     false
                 }
+                // View iteration advances an in-bounds counter without
+                // trapping. Other integer operations may require a site.
+                Op::Integer(crate::op::IntegerOp::WrappingAdd) => true,
                 _ if allow_traps => primitive_reads_no_caller(op, providers),
                 Op::Collection(C::Trap)
                 | Op::Enum(
@@ -636,6 +639,7 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
         Op::Collection(
             C::ViewNew(..)
             | C::ViewLen(_)
+            | C::ViewItem(..)
             | C::ListPushWithin(_)
             | C::SlotsGrow(_)
             | C::SlotsShrink(_)
@@ -689,6 +693,7 @@ fn primitive_reads_no_caller(op: &Op, providers: ProviderEffects) -> bool {
         | Op::Gt
         | Op::Ge
         | Op::Not
+        | Op::Loop { .. }
         | Op::Match(_)
         | Op::If { .. }
         | Op::Unreachable

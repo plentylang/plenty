@@ -476,3 +476,26 @@ fn an_allocator_tail_call_does_not_leak_past_an_elided_insert() {
         "error: std/fixture.plenty:17:9: division by zero\nnote: called from user.plenty:27:11\n"
     );
 }
+
+#[test]
+fn view_iteration_checks_the_entire_loop_before_eliding_the_context() {
+    let source = r#"
+def standard_scan(data: &[u8]) -> bool:
+    for byte in data:
+        if byte == 0u8:
+            return False
+    True
+def user_entry(data: &[u8]) -> bool:
+    standard_scan(data)
+def main() -> ():
+    found = user_entry(b"abc")
+"#;
+    let indexed = source.replace("byte == 0u8", "data[10] == *byte");
+    for optimize in [false, true] {
+        assert_eq!(fixture_context_calls_with_optimization(source, optimize), 0);
+        // A checked access inside the loop requires a caller when not inlined.
+        if !optimize {
+            assert!(fixture_context_calls_with_optimization(&indexed, optimize) > 0);
+        }
+    }
+}

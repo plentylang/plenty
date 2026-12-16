@@ -282,6 +282,25 @@ k-nucleotide is unchanged within measurement spread. Exact trap diagnostics and
 cleanup exclusions remain regression-tested. Measurements, exclusions and
 reproduction commands are in `experiments/kernels/caller-context/README.md`.
 
+### B101 — Caller context in view loops (issue #1106)
+
+A surviving caller save and restore cost 21 helper instructions on x86-64,
+plus call setup and any spills. In 1,000 successful request-head decodes those
+helpers accounted for 0.58% of instructions. On 64 warm HTTPS GETs through the
+worker server they accounted for 0.04%. Many standard calls already omit them.
+
+Inlined byte classifiers had a larger cost and no callee return address to
+look up. The static proof now visits the loop condition and body, admitting
+in-bounds view iteration and wrapping counter increments. Checked indexing,
+unknown callbacks and cleanup retain their diagnostic requirements.
+
+The return-address proposal is retired. A map distinguished two ordinary
+calls on the same line, but cannot recover an inlined or discarded tail
+frame. Native callbacks and switched stacks also require explicit boundaries.
+The compiler and runtime keep the site records, context restores and live
+caller lookup. See `experiments/kernels/caller-context/return-sites.md` for
+the measurements, offline map and limitations.
+
 ### One-word reference reads (issue #844)
 
 A read through a reference of a one-word value, such as the `Bytes` owner the
