@@ -746,3 +746,44 @@ fn formatted_text_can_borrow_a_view() {
     assert_eq!(messages(source), [text_view_parameter("text", "str")]);
     assert!(messages(&source.replace("text: str", "text: &strview")).is_empty());
 }
+
+#[test]
+fn unused_results_distinguish_overwrites_and_last_writes() {
+    let warnings = messages(
+        r#"
+def main() -> ():
+    mut out: Result[(), OverflowError[i64]] = Ok(())
+    out = checked:
+        mut x = 1
+        x += 2
+    out = checked:
+        mut y = 2
+        y *= 3
+"#,
+    );
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings[..2]
+            .iter()
+            .all(|w| w.contains("overwritten before it is read"))
+    );
+    assert!(warnings[2].contains("never read;"));
+    assert!(warnings.iter().all(|w| w.ends_with("[unused-result]")));
+}
+
+#[test]
+fn result_reads_in_nested_suites_and_explicit_discards_count() {
+    let warnings = messages(
+        r#"
+def main() -> Result[(), IoError]:
+    mut r = print("a")
+    if True:
+        r?
+    r = print("b")
+    drop(r)
+    other = Some(1)
+    Ok(())
+"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

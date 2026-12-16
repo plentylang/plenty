@@ -4310,7 +4310,11 @@ impl Lower<'_> {
         tail: &Tail,
     ) -> Result<BlockResult> {
         let saved = self.narrowed.clone();
+        let first_local = self.locals.len();
         let result = self.block_statements(body, ops, tail);
+        if result.is_ok() {
+            self.unused_results(body, first_local);
+        }
         self.restore_observation_slots();
         self.narrowed = saved;
         result

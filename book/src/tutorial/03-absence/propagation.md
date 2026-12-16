@@ -46,8 +46,9 @@ cannot implicitly discard a Result
 ```
 
 Propagate with `?`, match to recover, or use `drop(result)` to intentionally
-ignore either outcome. The discard check does not cover unused bindings or
-`Option` values.
+ignore either outcome. Giving the result a name only postpones the decision.
+Run `plenty --check` to catch a local `Result` you never read or overwrite
+before reading. An unused `Option` does not trigger this warning.
 
 `?` works with `Option` too: it extracts `Some` or immediately returns `Nothing`.
 

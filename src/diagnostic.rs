@@ -93,6 +93,8 @@ impl Error for Diagnostic {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Lint {
+    /// A local Result is overwritten or leaves scope without a read.
+    UnusedResult,
     /// `copy(value)?` of a value whose type already copies on use.
     RedundantCopy,
     /// An explicit import binding has no resolved uses in its defining module.
@@ -106,6 +108,7 @@ impl Lint {
     pub fn name(self) -> &'static str {
         match self {
             Lint::RedundantCopy => "redundant-copy",
+            Lint::UnusedResult => "unused-result",
             Lint::UnusedImport => "unused-import",
             Lint::TextViewParameter => "text-view-parameter",
         }

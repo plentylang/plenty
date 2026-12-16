@@ -5,6 +5,12 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Unread Result assignments
+
+The [unused-result warning](../design/toolchain/01-building/warnings.md#unused-result)
+identifies a local Result that goes unread, including a value overwritten
+by another assignment in the same block.
+
 ## Windows trap diagnostics
 
 The compiler test fixture accepts LF and CRLF in the same diagnostic (issue #1089).
