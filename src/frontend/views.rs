@@ -573,20 +573,13 @@ impl Lower<'_> {
         if !held_kind(&owner.kind) || self.place_type(owner).is_some() {
             return Ok(None);
         }
-        // A temporary list display needs the same context as a borrowed
-        // list argument (e.g. &[]? or [Nothing]?). Other owners can have
-        // their own storage type, so don't assume every producer is a list.
-        let expected = match &owner.kind {
-            Expression::Try(inner)
-                if matches!(
-                    &ungroup(inner).kind,
-                    Expression::Collection { kind: "list", .. }
-                ) =>
-            {
-                element.cloned().map(Ty::List)
-            }
-            _ => None,
-        };
+        // A list literal needs the parameter's element type even through
+        // unwrap or a conditional. Other owners (e.g. Bytes) have their
+        // own storage types and must not inherit a list expectation.
+        let expected = element
+            .filter(|_| self.list_temporary(owner))
+            .cloned()
+            .map(Ty::List);
         let ty = self
             .expr_expected(owner, expected, ops)?
             .ok_or_else(|| owner.at.error("expected a value, got ()"))?;
@@ -649,6 +642,59 @@ impl Lower<'_> {
             at: arg.at.clone(),
             kind: Expression::Unary("&".into(), Box::new(viewed)),
         }))
+    }
+
+    /// A shared view accepts several owner types. Supply list context only
+    /// when the expression constructs a list or a generic call returns one.
+    /// In particular, an unconstrained identity call may also return Bytes.
+    fn list_temporary(&self, expr: &Expr) -> bool {
+        match &ungroup(expr).kind {
+            Expression::Collection { kind: "list", .. } => true,
+            Expression::Call(name, args) if !self.names.contains_key(name) => {
+                if name == "list" && args.is_empty() {
+                    return true;
+                }
+                let Some(function) = self.generics.templates.get(name) else {
+                    return false;
+                };
+                let result = match function.output.name.as_deref() {
+                    Some("Result" | "Option") => function.output.args.first(),
+                    _ => Some(&function.output),
+                };
+                let Some(result) = result.and_then(|ty| ty.name.as_deref()) else {
+                    return false;
+                };
+                if result == "list" {
+                    return true;
+                }
+                if !function
+                    .type_params
+                    .iter()
+                    .any(|(param, _)| param == result)
+                {
+                    return false;
+                }
+                args.iter().enumerate().any(|(index, arg)| {
+                    let (input, value) = match &arg.kind {
+                        Expression::NamedArgument(label, value) => (
+                            function.inputs.iter().find(|(param, _)| param == label),
+                            value.as_ref(),
+                        ),
+                        _ => (function.inputs.get(index), arg),
+                    };
+                    input.is_some_and(|(_, ty)| ty.name.as_deref() == Some(result))
+                        && self.list_temporary(value)
+                })
+            }
+            Expression::Try(inner) => self.list_temporary(inner),
+            Expression::Method(inner, name, args, _) if name == "unwrap" && args.is_empty() => {
+                self.list_temporary(inner)
+            }
+            Expression::Conditional { yes, no, .. } => {
+                self.list_temporary(yes) || self.list_temporary(no)
+            }
+            _ => false,
+        }
     }
 
     /// `&arg` for an owned list, buffer or `bytes` value passed bare to a
@@ -1310,8 +1356,7 @@ impl Lower<'_> {
     }
 }
 
-/// An owner that a `&` argument holds until the end of the full expression:
-/// the result of a call or of `?`.
+/// An owner that a shared argument holds until the end of the full expression.
 fn held_kind(kind: &Expression) -> bool {
     matches!(
         kind,
@@ -1321,5 +1366,6 @@ fn held_kind(kind: &Expression) -> bool {
             | Expression::GenericMethod(..)
             | Expression::Invoke(..)
             | Expression::Try(..)
+            | Expression::Conditional { .. }
     )
 }

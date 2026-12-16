@@ -264,6 +264,39 @@ Option[list[u8]].Some([114, 97, 119, 255])
 }
 
 #[test]
+fn byte_view_inputs_preserve_temporary_list_context() {
+    native(
+        r#"
+print(std.env.valid_name(&[].unwrap()), std.env.valid_name([65].unwrap()))?
+print(std.env.valid_name(list()?), std.env.valid_name(&list().unwrap()))?
+print(std.env.valid_name(&([65] if True else [0])?))?
+print(std.env.valid_name([]? if False else [65]?))?
+"#,
+        "False True\nFalse False\nTrue\nTrue\n",
+    );
+}
+
+#[test]
+fn shared_views_infer_generic_list_results_without_forcing_other_owners() {
+    let source = r#"import std.env
+import std.bytes
+
+def empty[T]() -> Result[list[T], AllocError]:
+    list[T].new()
+
+def identity[T](x: T) -> T:
+    x
+
+def main() -> Result[(), AllocError | IoError]:
+    print(std.env.valid_name(&empty()?), std.env.valid_name(empty().unwrap()))?
+    print(std.env.valid_name(identity([65]?)), std.env.valid_name(identity(x=[66].unwrap())))?
+    print(std.env.valid_name(identity(std.bytes.from_list(b"A")?)))?
+    Ok(())
+"#;
+    assert_eq!(run(source), "False False\nTrue True\nTrue");
+}
+
+#[test]
 fn env_rejects_names_no_variable_can_have() {
     native(
         r#"

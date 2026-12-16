@@ -375,6 +375,23 @@ impl Lower<'_> {
         Ok(())
     }
 
+    // A pipeline plan is large. Keep it off the recursive binding path
+    // used by every nested value suite, including ordinary view bindings.
+    #[inline(never)]
+    fn pipeline_binding(&mut self, value: &Expr, ops: &mut Vec<Op>) -> Result<(Ty, Option<usize>)> {
+        let origin = self.pipeline_origin(value);
+        let outer = std::mem::replace(&mut self.pipeline.binding, true);
+        let plan = self.pipeline(value, ops);
+        self.pipeline.binding = outer;
+        let plan = plan?;
+        let item = Arc::new(plan.item.ty.clone());
+        let id = self.pipeline.plans.len();
+        self.pipeline.plans.push(plan);
+        self.pipeline.origins.insert(id, origin);
+        ops.push(Op::PipelineToken(item.clone(), id));
+        Ok((Ty::Iter(item, id), None))
+    }
+
     /// Lowers the value of a binding, returning the loan it holds when it is a
     /// reference. A named reference is reborrowed, as a call argument is, so
     /// each reference binding has a loan of its own.
@@ -392,17 +409,7 @@ impl Lower<'_> {
             return Ok((view, Some(loan)));
         }
         if self.is_pipeline(value) && !self.is_dictionary_projection(value) {
-            let origin = self.pipeline_origin(value);
-            let outer = std::mem::replace(&mut self.pipeline.binding, true);
-            let plan = self.pipeline(value, ops);
-            self.pipeline.binding = outer;
-            let plan = plan?;
-            let item = Arc::new(plan.item.ty.clone());
-            let id = self.pipeline.plans.len();
-            self.pipeline.plans.push(plan);
-            self.pipeline.origins.insert(id, origin);
-            ops.push(Op::PipelineToken(item.clone(), id));
-            return Ok((Ty::Iter(item, id), None));
+            return self.pipeline_binding(value, ops);
         }
         let place = match &ungroup(value).kind {
             Expression::Unary(op, place) if op == "&" || op == "&mut" => {
