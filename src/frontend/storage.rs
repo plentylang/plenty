@@ -129,6 +129,24 @@ pub(super) fn keyed_storage(ty: &Ty) -> bool {
     })
 }
 
+/// Extract the backing table of a fixed set or dictionary already on
+/// the stack, without evaluating its owner a second time.
+pub(super) fn project_keyed_table(ty: Ty, ops: &mut Vec<Op>) -> Ty {
+    let Ty::Class(class) = ty else { unreachable!() };
+    let table = class.get().fields[0].1.clone();
+    ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
+    table
+}
+
+/// FixedDict declares the one-key form returning Option[V]. The eager
+/// default overload returns V and uses the builtin lookup.
+pub(super) fn fixed_default_get(ty: &Ty, name: &str, arity: usize) -> bool {
+    name == "get"
+        && arity == 2
+        && storage_class(ty)
+            .is_some_and(|class| matches!(class.get().fields.first(), Some((_, Ty::Dict(..)))))
+}
+
 /// Whether `ty` holds a projected `@storage` value, which a structural copy
 /// cannot reproduce; used only to explain a rejected copy.
 pub(super) fn holds_projected_storage(ty: &Ty, depth: usize) -> bool {
@@ -738,22 +756,22 @@ impl Lower<'_> {
     /// the class leaves method `name` to its storage: `name` is forwarded
     /// and the class declares no method of that name and arity itself.
     fn forwards_to_storage(&self, e: &Expr, name: &str, arity: usize) -> bool {
-        // FixedDict declares the one-key form returning Option[V]. The
-        // eager default overload returns V and uses the builtin lookup.
-        let default_get = name == "get" && arity == 2;
-        if !default_get && !FORWARDED.contains(&name) {
+        if name != "get" && !FORWARDED.contains(&name) {
             return false;
         }
         let place = unborrowed(e);
-        self.place_type(place)
+        let Some(ty) = self
+            .place_type(place)
             .or_else(|| self.expression_type_hint(place))
             .map(|ty| classes::unbox(ty).referent_or_self())
-            .filter(keyed_storage)
-            .and_then(|ty| storage_class(&ty))
-            .is_some_and(|class| {
-                if default_get {
-                    return matches!(class.get().fields[0].1, Ty::Dict(..));
-                }
+        else {
+            return false;
+        };
+        if name == "get" {
+            return fixed_default_get(&ty, name, arity);
+        }
+        keyed_storage(&ty)
+            && storage_class(&ty).is_some_and(|class| {
                 !self
                     .sigs
                     .contains_key(&crate::record::method(&class.name, name))

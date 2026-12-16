@@ -2892,10 +2892,7 @@ impl Lower<'_> {
         // Consume the wrapper, including a temporary, before projecting its
         // table. This leaves no partially moved owner that could be reused.
         let ty = if !borrowed && storage::keyed_storage(&ty) {
-            let Ty::Class(class) = ty else { unreachable!() };
-            let table = class.get().fields[0].1.clone();
-            ops.push(Op::Class(crate::record::ClassOp::Field(class, 0)));
-            table
+            storage::project_keyed_table(ty, ops)
         } else {
             ty
         };
@@ -5361,6 +5358,13 @@ impl Lower<'_> {
         loans: Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        // A temporary (e.g. with_capacity(...).unwrap()) may have no type
+        // hint. Project its table only after evaluating the receiver once.
+        let ty = if storage::fixed_default_get(&ty, name, args.len()) {
+            storage::project_keyed_table(ty, ops)
+        } else {
+            ty
+        };
         if matches!(ty, Ty::DictView(..)) {
             return Err(base.at.error(format!(
                 "dictionary views do not support `{name}`; use iter(view) for pipeline methods"

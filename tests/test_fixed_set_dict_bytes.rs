@@ -666,3 +666,54 @@ def main() -> ():
         "key 2\nkey 1\ndropping\nkey 1\nkey 4\nkey 3\nkey 5\nmember 6\nkey 6\nkey 7\ndone",
     );
 }
+
+#[test]
+fn default_get_handles_unwrapped_factories_once_and_preserves_receiver_loans() {
+    native(
+        r#"from std.alloc import FixedDict
+
+def make() -> Result[FixedDict[str, i64], AllocError]:
+    print("made").unwrap()
+    mut d = FixedDict[str, i64].with_capacity(1)?
+    d.insert("a", 9).unwrap()
+    Ok(d)
+
+def main() -> Result[(), AllocError]:
+    print(FixedDict[str, i64].with_capacity(0).unwrap().get("a", 7)).unwrap()
+    print(make().unwrap().get("a", 4), make()?.get("b", 6)).unwrap()
+    mut d = make()?
+    packet = b"abc"
+    print((&mut d).get("a", 3), d.get(&packet[:1], 6), d.get(&packet[:2], 6)).unwrap()
+    Ok(())
+"#,
+        "7\nmade\nmade\n9 6\nmade\n9 9 6",
+    );
+    check_error(
+        r#"from std.alloc import FixedDict
+
+def modify(d: &mut FixedDict[str, i64]) -> i64:
+    d.insert("b", 7).unwrap()
+    8
+
+def main() -> ():
+    mut d = FixedDict[str, i64].with_capacity(2).unwrap()
+    print(d.get("a", modify(&mut d))).unwrap()
+"#,
+        "conflicting borrow",
+    );
+}
+
+#[test]
+fn owned_iteration_requires_exclusive_ownership_of_fixed_tables() {
+    check_error(
+        r#"from std.alloc import FixedDict
+
+def main() -> ():
+    d = FixedDict[str, i64].with_capacity(2).unwrap()
+    keys = d.keys()
+    for key in d:
+        print(key, len(keys)).unwrap()
+"#,
+        "conflicting borrow",
+    );
+}

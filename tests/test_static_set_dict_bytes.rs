@@ -1052,3 +1052,26 @@ def main() -> ():
         "0 {1: 2}\n{1: 10, 4: 40, 3: 30}",
     );
 }
+
+#[test]
+fn static_update_transfers_inline_option_payloads_exactly_once() {
+    native(
+        r#"from std.alloc import StaticDict
+
+class Token:
+    id: i64
+    def __del__(self) -> ():
+        print("drop", self.id).unwrap()
+
+def main() -> ():
+    mut d = StaticDict[str, Option[Token], 4]()
+    rows: dict[str, Option[Token]] = {"a": Some(Token(1)), "b": Nothing, "c": Some(Token(2))}.unwrap()
+    d.update(rows).unwrap()
+    rows2: dict[str, Option[Token]] = {"b": Some(Token(3)), "a": Nothing}.unwrap()
+    d.update(rows2).unwrap()
+    print("ready").unwrap()
+    drop(d)
+"#,
+        "drop 1\nready\ndrop 3\ndrop 2",
+    );
+}
