@@ -1891,6 +1891,9 @@ bounded stderr and exit-status contract. This completes the earlier formatting
 and shared-formatter deliveries (issues #615 and #634). See
 [entrypoint reports](../design/toolchain/01-building/entry-report.md).
 
+A propagated builtin `print` accepts direct f-string arguments and propagates
+their construction errors before writing the line.
+
 ### B91: Iteration sources
 
 Only pipelines and generators expose adapter and terminal methods. Free

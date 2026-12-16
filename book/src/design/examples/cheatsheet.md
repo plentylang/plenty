@@ -110,7 +110,7 @@ def main() -> Result[(), AllocError | IoError]:
     name = "Ada"
     greeting = ("Hello, " + name)?
     print(greeting)?
-    print(f"{name} has {len(name)} letters; pi is {f64.PI:.2f}"?)?
+    print(f"{name} has {len(name)} letters; pi is {f64.PI:.2f}")?
     words = "a,b,,c".split(",")?
     print(words, "-".join(&words)?, "  x ".strip()?)?
     print("hello".find("l"), "hello".startswith("he"), "ll" in "hello")?
@@ -124,6 +124,8 @@ Ada has 3 letters; pi is 3.14
 Option[i64].Some(2) True True
 A a el 42
 ```
+
+In `print(f"{name}")?` the final `?` also handles building the f-string.
 
 `str` is immutable. Building text returns `Result[str, AllocError]` (or adds
 `FormatError` for f-strings with custom formatting hooks); `?` binds tighter

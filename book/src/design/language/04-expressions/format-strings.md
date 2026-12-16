@@ -11,7 +11,7 @@ field:
 ```
 
 The expression `f"..."` has type `Result[str, AllocError]`, like a collection
-literal: `s = f"x={x}"?` or `print(f"x={x}"?)?`. Its type is
+literal: `s = f"x={x}"?` or `print(f"x={x}")?`. Its type is
 `Result[str, AllocError | FormatError]` when formatting can fail other than by
 allocation: a field runs a user [`display` or `debug` method](#values-and-conversions),
 directly or for an element of an aggregate, a spec has

@@ -1857,7 +1857,36 @@ impl Lower<'_> {
             }
         });
         let outer = std::mem::replace(&mut self.propagated, open);
-        let operand = self.expr_expected(value, operand_context, ops);
+        // Only a propagated builtin print supplies the inner question marks.
+        // Leave stored Results, shadowed calls and explicit propagation alone.
+        let operand = if let Expression::Call(name, args) = &ungroup(value).kind
+            && name == "print"
+            && !self.names.contains_key(name)
+            && args
+                .iter()
+                .any(|arg| matches!(ungroup(arg).kind, Expression::Format(_)))
+        {
+            let arguments = args
+                .iter()
+                .map(|arg| {
+                    if matches!(ungroup(arg).kind, Expression::Format(_)) {
+                        Expr {
+                            at: arg.at.clone(),
+                            kind: Expression::Try(Box::new(arg.clone())),
+                        }
+                    } else {
+                        arg.clone()
+                    }
+                })
+                .collect();
+            let expanded = Expr {
+                at: ungroup(value).at.clone(),
+                kind: Expression::Call(name.clone(), arguments),
+            };
+            self.expr_expected(&expanded, operand_context, ops)
+        } else {
+            self.expr_expected(value, operand_context, ops)
+        };
         self.propagated = outer;
         let operand = operand?;
         if operand.as_ref().is_some_and(Ty::dictionary_view) {

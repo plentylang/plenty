@@ -294,8 +294,17 @@ fn source_only_compilation_imports_std_fmt_implicitly() {
 
 #[test]
 fn result_type_and_propagation() {
+    assert_eq!(
+        run(r#"
+def main() -> Result[(), AllocError | IoError]:
+    print(f"{1}")?
+    print("mixed", (f"{2}"), f"{3}"?, f"{4}")?
+    Ok(())
+"#),
+        "1\nmixed 2 3 4"
+    );
     let error = plenty::check_source(
-        "def main() -> Result[(), AllocError | IoError]:\n    print(f\"{1}\")?\n    Ok(())\n",
+        "def main() -> Result[(), AllocError | IoError]:\n    text = f\"{1}\"\n    print(text)?\n    Ok(())\n",
     )
     .unwrap_err()
     .to_string();
@@ -928,5 +937,30 @@ fn declared_or_imported_format_error_takes_precedence_over_the_prelude() {
             "from std.fmt import FormatError\n\ndef bad() -> Result[(), FormatError]:\n    Err(FormatError.InvalidSpec)\n\ndef main() -> Result[(), IoError]:\n    print(bad().is_err(), f\"{1}\".is_ok())?\n    Ok(())\n"
         ),
         "True True"
+    );
+}
+
+#[test]
+fn propagated_print_stops_at_the_first_format_error() {
+    assert_eq!(
+        run(r#"
+def late() -> Result[i64, IoError]:
+    print("unexpected later argument")?
+    Ok(1)
+
+def show(width: i64) -> Result[(), AllocError | IoError | FormatError]:
+    print("prefix", f"{1:{width}}", late()?)?
+    Ok(())
+
+def main() -> Result[(), IoError]:
+    print(show(-1).is_err())?
+    Ok(())
+"#),
+        "True"
+    );
+    let diagnostic = error(r#"drop(print(f"{x}"))"#);
+    assert!(
+        diagnostic.contains("print cannot print a Result directly"),
+        "{diagnostic}"
     );
 }
