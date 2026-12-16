@@ -108,8 +108,8 @@ the JSON encoder; `complete()` on the inflater; `cancelled()` in
 the batch), `std.simd` masks (set lanes) and `std.sketch` (values observed).
 New code uses `len()` for held elements and a descriptive noun for totals.
 `len(container)` calls its accessible shared `len(self) -> i64` method.
-`in` does not dispatch to container methods; use explicit search operations
-(issue #623; remaining protocol scope is B49).
+For membership, provide a shared `contains(self, item: T) -> bool` with
+a copyable or shared item so callers can use `in` and `not in`.
 
 ### Ending work
 
@@ -378,7 +378,6 @@ modern formatting hook is selected. See
 |---|---|---|
 | Invalid arguments | Builtin policies differ | Issue #629 |
 | Enums | Builtin `open`, `std.io.open_file` and `open_path` take `&strview` modes; literal and constant modes are checked at compile time | B40; issue #807 |
-| Containers | `in` does not dispatch to std container methods | B49; issue #623 records the length/diagnostic fix |
 | Bytes | `list[u8]` OS strings | B39 |
 | Streams | `TcpStream.close` returns `StreamError` | Issue #533 (intentional) |
 | Allocation failure | `std.alloc` `FixedList`, `FixedSet`, `FixedDict` and `FixedBytes` `reserve`, and `FixedBytes.resize`, return the union `CapacityError[()] \| AllocError`: a full collection is `Full(())` and a negative count `CapacityOverflow` | Adopted policy, not a defect: fixed collections allocate their storage once, and `reserve` mirrors `list.reserve`. Capacity operations on static collections never return `AllocError`; see [static sets, dictionaries and byte buffers](alloc.md#static-sets-dictionaries-and-byte-buffers) |

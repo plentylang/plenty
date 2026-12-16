@@ -492,46 +492,97 @@ fn len_rejects_methods_that_cannot_be_observed(#[case] method: &str) {
     );
 }
 
+#[test]
+fn membership_on_user_and_std_containers() {
+    support::assert_stdout(
+        r#"
+from std.cache.lru import LruCache
+
+class Container:
+    def contains(self, item: u8) -> bool:
+        item == 1u8
+
+@copy
+enum Everything:
+    Yes
+    def contains(self, item: &list[i64]) -> bool:
+        len(item) > 0
+
+def needle() -> u8:
+    print("needle").unwrap()
+    1u8
+
+def make() -> Container:
+    print("container").unwrap()
+    Container()
+
+def borrowed(value: &Container) -> bool:
+    2 not in value
+
+def main() -> ():
+    print(needle() in make()).unwrap()
+    value = Container()
+    print(1 in value, 2 not in &value, borrowed(&value)).unwrap()
+    numbers = [42].unwrap()
+    print(numbers in Everything.Yes, len(numbers)).unwrap()
+    mut cache = LruCache[str, i64](2).unwrap()
+    drop(cache.put("a", 1).unwrap())
+    print("a" in cache, "b" not in cache).unwrap()
+"#,
+        "needle\ncontainer\nTrue\nTrue True True\nTrue 1\nTrue True\n",
+    );
+}
+
 #[rstest]
-#[case(
-    "from std.deque import Deque\ndef main() -> ():\n    value = Deque[i64]().unwrap()",
-    "std.deque.Deque[i64]"
-)]
-#[case(
-    "class Container:\n    def contains(self, item: i64) -> bool:\n        True\ndef main() -> ():\n    value = Container()",
-    "Container"
-)]
-fn membership_on_std_and_user_containers_names_the_actual_limit(
-    #[case] setup: &str,
-    #[case] ty: &str,
-) {
+#[case("def contains(self, item: i64) -> i64:\n        1")]
+#[case("def contains(self, item: i64, extra: i64) -> bool:\n        True")]
+#[case("def contains(self: &mut Bad, item: i64) -> bool:\n        True")]
+#[case("def contains(self: Bad, item: i64) -> bool:\n        True")]
+#[case("def contains(self, item: list[i64]) -> bool:\n        True")]
+#[case("def contains(self, item: &mut i64) -> bool:\n        True")]
+#[case("def contains[T](self, item: T) -> bool:\n        True")]
+#[case("def size(self) -> i64:\n        1")]
+fn membership_rejects_non_observing_signatures(#[case] method: &str) {
     for op in ["in", "not in"] {
-        let source = format!("{setup}\n    print(1 {op} value).unwrap()");
-        let error = support::check_source(&source).unwrap_err().to_string();
+        let source = format!("class Bad:\n    {method}\nprint(1 {op} Bad()).unwrap()");
+        let error = support::check_diagnostic(&source);
         assert!(
-            error.contains(&format!("membership is not defined for `{ty}`")),
+            error.contains("membership is not defined for `Bad`"),
             "{error}"
         );
-        assert!(error.contains("do not call user methods"), "{error}");
-        assert!(!error.contains("requires an iterable"), "{error}");
+        assert!(error.contains("def contains(self"), "{error}");
     }
 }
 
-#[test]
-fn len_preserves_method_visibility() {
+#[rstest]
+#[case("len", "len(Container())", "len(self) -> i64", "3")]
+#[case(
+    "contains",
+    "1 in Container()",
+    "contains(self, item: i64) -> bool",
+    "True"
+)]
+fn collection_queries_preserve_method_visibility(
+    #[case] name: &str,
+    #[case] query: &str,
+    #[case] signature: &str,
+    #[case] result: &str,
+) {
     let dir = tempfile::tempdir().unwrap();
     let module = dir.path().join("container.plenty");
     let main = dir.path().join("main.plenty");
     std::fs::write(
         &main,
-        "from container import Container\ndef main() -> ():\n    print(len(Container())).unwrap()\n",
+        format!(
+            "from container import Container\ndef main() -> ():\n    print({query}).unwrap()\n"
+        ),
     )
     .unwrap();
     for public in [false, true] {
         let visibility = if public { "pub " } else { "" };
         std::fs::write(
             &module,
-            format!("pub class Container:\n    {visibility}def len(self) -> i64:\n        3\n"),
+            format!("pub class Container:\n    {visibility}def {signature}:\n        {result}\n"),
         )
         .unwrap();
         let result = plenty::check_file(&main, None);
@@ -539,9 +590,30 @@ fn len_preserves_method_visibility() {
             result.unwrap();
         } else {
             let error = result.unwrap_err().to_string();
-            assert!(error.contains("Container.len` is private"), "{error}");
+            assert!(
+                error.contains(&format!("Container.{name}` is private")),
+                "{error}"
+            );
         }
     }
+}
+
+#[test]
+fn membership_cannot_bypass_an_exclusive_loan() {
+    let error = support::check_source(
+        r#"
+class Container:
+    value: i64
+    def contains(self, item: i64) -> bool:
+        self.value == item
+mut value = Container(3)
+borrow = &mut value
+print(3 in value, borrow.value).unwrap()
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("conflicting borrow"), "{error}");
 }
 
 #[test]

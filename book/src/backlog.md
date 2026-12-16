@@ -242,7 +242,7 @@ follow-up, and all candidates require scope and acceptance checks.
 | B46 | Logs | JSON-lines sink, sampling/rate limits, per-module thresholds and span context. |
 | B47 | Text/Unicode | Grapheme-aware text wrapping and broader classification; keep the external `unicode_text` package's Unicode version aligned with `std.unicode`. |
 | B48 | Regex | Broader DFA/one-pass coverage (Unicode and assertions); full Unicode case folding, script and general-category properties. [Delivered acceleration](completed-work/libraries.md#b48-regex-acceleration). |
-| B49 | Collections/iterators | `in` on user and `std` containers; a separate container-to-iterator factory protocol and relaxed shared iterator-item lifetimes need concrete use cases. Further collections need use cases; Python `__len__`/`__contains__` names remain reserved (issue #645). [Delivered subset](completed-work/language-and-tooling.md#b49-length-method-dispatch). |
+| B49 | Collections/iterators | A separate container-to-iterator factory protocol and relaxed shared iterator-item lifetimes need concrete use cases. Further collections need use cases; Python `__len__`/`__contains__` names remain reserved (issue #645). [Delivered subset](completed-work/language-and-tooling.md#b49-length-method-dispatch). |
 | B50 | Random/secrets | Jump/split streams, distributions/float ranges, weighted choice/element sampling, scratch-free secret integers and a zero-on-drop buffer. |
 | B51 | JSON | Bulk scans outside string runs and JSON Lines. |
 | B52 | TOML | Independent conformance checks (`toml-test`/reference crate); evaluate TOML 1.1. |

@@ -2825,6 +2825,74 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    /// Method calls normally evaluate the receiver first. Save the needle
+    /// using the parameter's normal borrowing and literal rules before
+    /// evaluating the right operand, including a temporary receiver.
+    #[inline(never)]
+    fn container_membership(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<bool> {
+        let receiver = match &ungroup(right).kind {
+            Expression::Unary(op, inner) if op == "&" => inner.as_ref(),
+            _ => right,
+        };
+        let Some(ty) = self
+            .place_type(receiver)
+            .or_else(|| self.expression_type_hint(receiver))
+            .or_else(|| self.standalone_operand_type(receiver))
+        else {
+            return Ok(false);
+        };
+        let ty = match ty {
+            Ty::Ref(inner, _) => (*inner).clone(),
+            ty => ty,
+        };
+        let Some(owner) = classes::method_owner(&ty) else {
+            return Ok(false);
+        };
+        self.sync_data()?;
+        let callee = crate::record::method(owner, "contains");
+        let Some(sig) = self.sigs.get(&callee).filter(|sig| {
+            matches!(sig.inputs.as_slice(), [(name, Ty::Ref(_, false)), (_, item)] if name == "self"
+                && (matches!(item, Ty::Ref(_, false) | Ty::View(_, false))
+                    || (!item.affine() && !item.restricted_storage())))
+                && sig.outputs == [Ty::Bool]
+        }).cloned() else {
+            return Err(at.error(format!("membership is not defined for `{ty}`; expected an accessible `def contains(self, item: T) -> bool` with a copyable or shared argument")));
+        };
+        let item = sig.inputs[1].1.clone();
+        let loans = self.call_arguments(std::slice::from_ref(left), &sig.inputs[1..], ops)?;
+        let slot = self.slot(item.clone(), &left.at)?;
+        ops.push(Op::StoreLocal(slot));
+        if let Some(&loan) = loans.first() {
+            self.bind_reference(slot, loan, false, ops);
+        } else {
+            self.expression_temps.push(slot);
+        }
+        let name = format!("$membership_{slot}");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty: item,
+                mutable: false,
+            },
+        );
+        let argument = Expr {
+            at: left.at.clone(),
+            kind: Expression::Name(name.clone()),
+        };
+        let result = self.method(receiver, "contains", &[argument], ops);
+        self.names.remove(&name);
+        self.same(result?, Some(Ty::Bool), at)?;
+        Self::end_reads(loans, ops);
+        Ok(true)
+    }
+
     /// `in` and `not in`. Outlined so that its locals do not enlarge the frame
     /// of every recursive `expr` call (issue #841).
     #[inline(never)]
@@ -2874,6 +2942,12 @@ impl Lower<'_> {
             }
             return Ok(Some(Ty::Bool));
         }
+        if self.container_membership(left, right, &e.at, ops)? {
+            if op == "not in" {
+                ops.push(Op::Not);
+            }
+            return Ok(Some(Ty::Bool));
+        }
         Ok({
             let (a, mut loans) = self.observe(left, ops)?;
             let (b, other_loans) = self.observe(right, ops)?;
@@ -2917,7 +2991,7 @@ impl Lower<'_> {
                 .element()
                 .ok_or_else(|| {
                     e.at.error(format!(
-                        "membership is not defined for `{b}`; `in` and `not in` do not call user methods; search explicitly using the container's API"
+                        "membership is not defined for `{b}`; search explicitly using the container's API"
                     ))
                 })?;
             // Hash collections use the key type's identity. Sequence scans
