@@ -4,6 +4,7 @@
 
 use super::{Expected::*, check_steps, primary, shrink, with_source};
 use std::fmt::Write;
+use std::ops::RangeInclusive;
 use std::process::Command;
 
 #[derive(Clone, Copy)]
@@ -18,21 +19,39 @@ use Op::*;
 
 const HELPERS: &str = "def identity[T](value: T) -> T:\n    value\n\n";
 
-fn expressions() -> Vec<Vec<Op>> {
-    fn extend(path: &mut Vec<Op>, out: &mut Vec<Vec<Op>>) {
-        if path.len() == 3 {
+fn expressions(depths: RangeInclusive<usize>) -> Vec<Vec<Op>> {
+    fn extend(path: &mut Vec<Op>, out: &mut Vec<Vec<Op>>, depths: &RangeInclusive<usize>) {
+        if path.len() == *depths.end() {
             return;
         }
         for op in [Identity, Unwrap, Project, Branch, Convert] {
             path.push(op);
-            out.push(path.clone());
-            extend(path, out);
+            if depths.contains(&path.len()) {
+                out.push(path.clone());
+            }
+            extend(path, out, depths);
             path.pop();
         }
     }
     let mut out = vec![];
-    extend(&mut vec![], &mut out);
+    extend(&mut vec![], &mut out, &depths);
     out
+}
+
+// Keep the standard native batches intact, including the final partial batch.
+fn expression_groups(sweep: super::Sweep) -> impl Iterator<Item = Vec<Vec<Op>>> {
+    let deep = sweep == super::Sweep::Deep;
+    std::iter::once(expressions(1..=3)).chain(deep.then(|| expressions(4..=4)))
+}
+
+#[test]
+fn deep_appends_every_fourth_step_in_separate_batches() {
+    let mut groups = expression_groups(super::Sweep::Deep);
+    let standard = groups.next().unwrap();
+    let extra = groups.next().unwrap();
+    assert_eq!(standard.len(), 5 + 25 + 125);
+    assert_eq!(extra.len(), 625);
+    assert!(extra.iter().all(|ops| ops.len() == 4));
 }
 
 #[derive(Clone, Copy)]
@@ -101,7 +120,7 @@ fn function(name: &str, ops: &[Op], bindings: bool, wrong: bool) -> String {
 
 #[test]
 fn nested_and_extracted_types() {
-    for ops in expressions() {
+    for ops in expression_groups(super::sweep()).flatten() {
         for bindings in [false, true] {
             for wrong in [false, true] {
                 check_steps(&ops, |steps| {
@@ -186,7 +205,13 @@ fn run(batch: &[Vec<Op>]) -> Option<(Failure, String)> {
 
 #[test]
 fn native_rewrites_preserve_values() {
-    for batch in expressions().chunks(16) {
+    for group in expression_groups(super::sweep()) {
+        check_native_group(&group);
+    }
+}
+
+fn check_native_group(group: &[Vec<Op>]) {
+    for batch in group.chunks(16) {
         if let Some((kind, mut report)) = run(batch) {
             let mut reproduces = |cases: &[Vec<Op>]| {
                 if !cases.is_empty()

@@ -88,17 +88,21 @@ def probe() -> ():
 }
 
 #[test]
-fn owner_operations_through_four_steps() {
-    fn visit(trace: &mut Vec<Action>) {
+fn owner_operations() {
+    fn visit(trace: &mut Vec<Action>, limit: usize) {
         for action in [Read, Edit, Move, Reset, Share, Lend, Finish] {
             trace.push(action);
-            if check_steps(trace, model) == Some(Accept) && trace.len() < 4 {
-                visit(trace);
+            if check_steps(trace, model) == Some(Accept) && trace.len() < limit {
+                visit(trace, limit);
             }
             trace.pop();
         }
     }
-    visit(&mut vec![]);
+    let limit = match super::sweep() {
+        super::Sweep::Standard => 4,
+        super::Sweep::Deep => 5,
+    };
+    visit(&mut vec![], limit);
 }
 
 #[test]

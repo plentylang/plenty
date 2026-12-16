@@ -1,5 +1,6 @@
 //! Bounded, exhaustive checks of typing rules across different source forms.
 //! Run with `cargo test --locked --test integration test_type_laws::`.
+//! Set PLENTY_TYPE_LAWS=deep for larger bounds.
 //! Failures show standalone programs. Run runtime reproducers with `plenty`
 //! and checker reproducers with `plenty --check`. Sequence tests shrink by
 //! deleting steps and rebuilding both the source and its expected outcome.
@@ -11,6 +12,40 @@
 mod expressions;
 #[path = "type_laws/ownership.rs"]
 mod ownership;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sweep {
+    Standard,
+    Deep,
+}
+
+impl Sweep {
+    fn parse(value: Option<&std::ffi::OsStr>) -> Self {
+        match value {
+            None => Self::Standard,
+            Some(v) if v == "standard" => Self::Standard,
+            Some(v) if v == "deep" => Self::Deep,
+            Some(v) => panic!("invalid PLENTY_TYPE_LAWS={v:?}, expected standard or deep"),
+        }
+    }
+}
+
+fn sweep() -> Sweep {
+    Sweep::parse(std::env::var_os("PLENTY_TYPE_LAWS").as_deref())
+}
+
+#[test]
+fn sweep_defaults_to_standard() {
+    assert_eq!(Sweep::parse(None), Sweep::Standard);
+    assert_eq!(Sweep::parse(Some("standard".as_ref())), Sweep::Standard);
+    assert_eq!(Sweep::parse(Some("deep".as_ref())), Sweep::Deep);
+}
+
+#[test]
+#[should_panic(expected = "expected standard or deep")]
+fn sweep_rejects_typos() {
+    Sweep::parse(Some("depp".as_ref()));
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Expected {
@@ -163,7 +198,11 @@ fn sum_name(sum: &str) -> String {
 
 // Anonymous sums denote nonempty sets. Reverse the destination spelling
 // so even equal sets exercise order independence.
-fn sums<const N: usize>(atoms: [&str; N], mut test: impl FnMut(&str, &str, bool, bool)) {
+fn sums(atoms: [&str; 5], mut test: impl FnMut(&str, &str, bool, bool)) {
+    let atoms = match sweep() {
+        Sweep::Standard => &atoms[..4],
+        Sweep::Deep => &atoms[..],
+    };
     let members = |mask: usize| {
         atoms
             .iter()
@@ -185,7 +224,7 @@ fn sums<const N: usize>(atoms: [&str; N], mut test: impl FnMut(&str, &str, bool,
 #[test]
 fn value_flow_agrees_across_contexts() {
     sums(
-        ["i64", "u8", "Left", "Right"],
+        ["i64", "u8", "Left", "Right", "bool"],
         |input, output, subset, _| {
             let expected = if subset {
                 Accept
@@ -231,7 +270,13 @@ def probe(x: {input}, other: {output}, flag: bool) -> {output}:
 #[test]
 fn result_widening_agrees_with_propagation() {
     sums(
-        ["IoError", "ParseError", "AllocError", "ZeroDivisionError"],
+        [
+            "IoError",
+            "ParseError",
+            "AllocError",
+            "ZeroDivisionError",
+            "IndexError[i64]",
+        ],
         |input, output, subset, _| {
             for (body, reason) in [
                 (
@@ -256,7 +301,8 @@ fn result_widening_agrees_with_propagation() {
 
 #[test]
 fn widening_does_not_lift_through_containers_or_result_success() {
-    sums(["i64", "u8", "bool", "str"], |input, output, _, equal| {
+    let atoms = ["i64", "u8", "bool", "str", "i32"];
+    sums(atoms, |input, output, _, equal| {
         for wrapper in [
             "list[T]",
             "Option[T]",

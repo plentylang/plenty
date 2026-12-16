@@ -136,7 +136,8 @@ sqlite3 -cmd ".timeout 5000" "$PLENTY_ISSUES_DB" \
 | `just ci` | Local CI checks, saving step logs and timings in `target/local-ci/run-*/` |
 | `cargo test --locked --workspace` | Compiler and runtime tests without allocation-accounting features |
 | `cargo test --locked --workspace --all-features` | Full suite without timing reports |
-| `cargo test --locked --test integration test_type_laws::` | Run generated checks after changes to type inference, conversions, generics, matching, ownership, borrowing or expression lowering |
+| `cargo test --locked --test integration test_type_laws::` | Run the standard sweep after changes to type inference, conversions, generics, matching, ownership, borrowing or expression lowering |
+| `PLENTY_TYPE_LAWS=deep cargo test --locked --test integration test_type_laws::` | Run before releases or after broad compiler changes. Includes the standard cases and raises expression depth from 3 to 4, ownership traces from 4 to 5 actions and sum types from 4 to 5 candidate members |
 | `cargo test --locked --test integration test_tutorial::` | Run executable tutorial and reference examples |
 | `cargo test --locked --test integration test_std_url::` | Run one integration test module |
 | `PLENTY_CACHE=off cargo test ...` | Bypass compiled-function cache (`target/plenty-cache`) |
@@ -148,6 +149,7 @@ sqlite3 -cmd ".timeout 5000" "$PLENTY_ISSUES_DB" \
 | `mdbook serve book --open` | Preview docs locally |
 
 - **Rust checks**: Format (`cargo fmt --all -- --check`), lint (`clippy`), and run applicable tests before committing. Preserve original exit status when filtering output; a matching `grep` does not prove tests passed.
+- `PLENTY_TYPE_LAWS` accepts `standard` (default) or `deep`. Other values fail the sweep. Both modes generate cases deterministically.
 - When a typing rule spans several contexts, extend [the type laws](tests/test_type_laws.rs) or the [expression](tests/type_laws/expressions.rs) and [ownership](tests/type_laws/ownership.rs) generators. Derive expectations from the language rules independently of the compiler. Replay a reported program with `plenty --check FILE` for typing failures or `plenty FILE` for runtime failures. Keep a focused regression for a confirmed bug.
 - **Timing reports**: Direct Cargo commands save no reports; use `just test` for full-suite checks. Inspect CI or compare reports with `python3 -B scripts/check_timings.py ci --repo OWNER/REPO --run RUN_ID` and `report NEW.json --baseline OLD.json` ([local reports](book/src/development/workflow.md#check-timing-reports), [CI timings](book/src/development/ci-workflow.md#timings)).
 - **Dependencies**: Preserve `Cargo.lock` and validate with `--locked`; update dependencies deliberately via `cargo update` ([dependency versions](book/src/development/workflow.md#dependency-versions)).
