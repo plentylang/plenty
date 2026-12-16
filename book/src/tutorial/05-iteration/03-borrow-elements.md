@@ -1,6 +1,24 @@
 # Borrow elements while iterating
 
-An exclusive loop lends each element in turn for mutation:
+To clean up each line for the current iteration, put `mut` before its name.
+Each pass starts with a new line. The loop consumes the list.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    lines = [" tea ", " coffee "]?
+    for mut line in lines:
+        line = line.strip()?
+        print(line)?
+    Ok(())
+```
+```output
+tea
+coffee
+```
+
+To change the elements in the list itself, declare the list `mut` and loop
+over `&mut numbers`. Here `number` stays bound to the same element during
+each pass and `*number` writes to it.
 
 ```plenty
 def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
@@ -19,8 +37,8 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 [[1, 4], [2, 3, 4]]
 ```
 
-Use `&items` when inspection is enough. Copyable elements such as integers and
-strings are yielded as values; owned elements such as inner lists are shared
-references. Use `&mut items` for mutable references, including scalar elements.
-The outer list cannot grow, shrink, or move during either loop. Afterward, the
-owner is available again.
+Use `&items` when inspection is enough. It gives shared references
+even for integers and strings. See [mutable loop bindings](../../design/language/09-iteration/01-iterables.md#mutable-loop-bindings)
+for all six combinations.
+During a shared or exclusive borrow, the outer list cannot grow, shrink or
+move. After the loop, the owner is available again.

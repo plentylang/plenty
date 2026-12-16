@@ -2574,7 +2574,10 @@ impl Scope {
                 Statement::Match { value, cases } => {
                     self.match_block(value, cases, &stmt.at, locals)?
                 }
-                Statement::Pass | Statement::Break | Statement::Continue => {}
+                Statement::MutableTarget(_)
+                | Statement::Pass
+                | Statement::Break
+                | Statement::Continue => {}
             }
         }
         Ok(())

@@ -255,8 +255,9 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
         print("n", n)?
     parity = "even" if n % 2 == 0 else "odd"
     print(parity)?
-    for index, letter in enumerate("hi"):
-        print(index, letter)?
+    for index, mut word in enumerate([" tea ", " coffee "]?):
+        word = word.strip()?
+        print(index, word)?
     Ok(())
 ```
 ```output
@@ -266,9 +267,12 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 n 3
 n 1
 even
-0 h
-1 i
+0 tea
+1 coffee
 ```
+
+`for mut x in xs:` lets you reassign the local `x`. Use `for x in &mut xs:`
+to write through `*x` to an element of a mutable list.
 
 Block `if`, `match`, and `with` can supply the whole value of a binding, a
 single-place assignment, or a `return`. With `text = with open(path)? as file:`,

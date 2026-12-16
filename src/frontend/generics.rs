@@ -3334,7 +3334,10 @@ fn positional_protocol_methods(body: &[Stmt]) -> Result<()> {
                     positional_protocol_methods(&case.body)?;
                 }
             }
-            Statement::Pass | Statement::Break | Statement::Continue => {}
+            Statement::MutableTarget(_)
+            | Statement::Pass
+            | Statement::Break
+            | Statement::Continue => {}
         }
     }
     Ok(())
@@ -3390,7 +3393,10 @@ pub(super) fn substitute_block(body: &mut [Stmt], substitutions: &Substitution) 
                 substitute_block(body, substitutions)?;
             }
             Statement::Match { value, cases } => substitute_match(value, cases, substitutions)?,
-            Statement::Pass | Statement::Break | Statement::Continue => {}
+            Statement::MutableTarget(_)
+            | Statement::Pass
+            | Statement::Break
+            | Statement::Continue => {}
         }
     }
     Ok(())

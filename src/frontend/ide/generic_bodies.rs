@@ -322,7 +322,11 @@ impl Walk<'_> {
                 self.expr(target, scope);
                 self.expr(value, scope);
             }
-            Statement::Return(None) | Statement::Pass | Statement::Break | Statement::Continue => {}
+            Statement::Return(None)
+            | Statement::MutableTarget(_)
+            | Statement::Pass
+            | Statement::Break
+            | Statement::Continue => {}
         }
     }
 

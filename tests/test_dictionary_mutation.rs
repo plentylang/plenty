@@ -292,6 +292,8 @@ fn writes_through_shared_value_loops_name_the_exclusive_projection() {
     for body in [
         "    for v in lists.values():\n        v.append(2)?\n",
         "    for k, v in lists.items():\n        v.append(2)?\n",
+        "    for mut v in lists.values():\n        v.append(2)?\n",
+        "    for k, mut v in lists.items():\n        v.append(2)?\n",
         "    for p in points.values():\n        p.x = 2\n",
     ] {
         let error = diagnostic(&program(body));

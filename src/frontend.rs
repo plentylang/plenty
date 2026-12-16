@@ -4344,7 +4344,7 @@ impl Lower<'_> {
         tail: &Tail,
     ) -> Result<BlockResult> {
         let saved = self.narrowed.clone();
-        let first_local = self.locals.len();
+        let first_local = self.parameters + self.locals.len();
         let result = self.block_statements(body, ops, tail);
         if result.is_ok() {
             self.unused_results(body, first_local);
@@ -4551,6 +4551,10 @@ impl Lower<'_> {
                 Statement::Return(e) => {
                     self.return_statement(e.as_ref(), &stmt.at, temporary_start, ops)?;
                     return exited_block(body, i);
+                }
+                Statement::MutableTarget(name) => {
+                    self.mutable_target(name, &stmt.at, ops)?;
+                    None
                 }
                 Statement::Pass => None,
                 Statement::Break | Statement::Continue => {

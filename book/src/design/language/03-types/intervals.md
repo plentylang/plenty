@@ -50,7 +50,7 @@ so `advance` declares no error, and the remainder fits `Seed`.
 | `len(x)` of a built-in collection, string or view | `0..i64.MAX` |
 | An immutable local bound by `name = e` or `name: T = e` | The interval of `e` |
 | The variable of `for name in range(...)` | Between the start and the stop: see [range loops](#range-loops) |
-| An immutable local, parameter or loop variable where a comparison holds | Its interval met with the comparison's bound: see [comparisons](#comparisons) |
+| An immutable local, parameter or immutable loop variable where a comparison holds | Its interval met with the comparison's bound: see [comparisons](#comparisons) |
 | Parenthesized `(e)`; unary `+e` | The interval of `e` |
 | Every other expression | `T.MIN..T.MAX` |
 
@@ -129,10 +129,10 @@ arithmetic can fail with OverflowError[i64]
 
 ## Range loops
 
-The variable of a `for` loop written directly over a `range(...)` call has an
-interval from the intervals of the call's arguments. The arguments are
-evaluated once, before the first iteration, and the variable is immutable, so
-the interval holds for every iteration.
+An immutable target in `for i in range(...)` takes its interval from the
+arguments evaluated before the loop. In `for mut i in range(...)`, the body
+can assign any value of the element type to `i`, so the range gives no
+arithmetic guarantee for that local.
 
 | Loop | Variable interval |
 | --- | --- |
@@ -170,7 +170,7 @@ def main() -> Result[(), IoError]:
 
 ## Comparisons
 
-An integer comparison narrows an immutable local, a parameter or a loop
+An integer comparison narrows an immutable local, a parameter or an immutable loop
 variable of an integer type where the comparison is known to hold. A loop over
 a borrowed collection binds a borrow such as `&i64`, which is not narrowed. Such a binding cannot change
 after it is bound, so a comparison that held once still holds. The binding is

@@ -2,7 +2,13 @@
 
 `while condition:` repeats its suite while the Boolean condition is true.
 `for name in source:` evaluates its source and visits the supported sequence.
-Flat tuple unpacking is also accepted in the loop binding. Source kinds,
+A target is immutable by default. Write `for mut name in source:` to allow
+same-type reassignment for the rest of that iteration. The next iteration
+starts with the next item, even if the body changed a range variable.
+In a tuple, mark names individually, as in `for index, (mut x, y) in rows:`.
+The modifier applies to a name, never to a whole tuple or a discard.
+
+Source kinds,
 iteration loans, generators, and comprehensions are described under
 [iteration](../09-iteration/index.md).
 
