@@ -2144,4 +2144,18 @@ from 114.5 to 69 instructions per pass. The match function shrank from
 730 to 322 bytes. Broader forwarding slowed actor HTTPS. The entry
 restriction restored the baseline server binary byte for byte. Tests cover
 scratch slots, intervening calls, reassignment and nested payloads.
-Construction and repeated tag tests still cost work.
+
+## Actor checkpoints, message dispatch and decoded heads
+
+Three follow-ups reduced work on x86-64 GNU/Linux. Each measurement
+covers a different workload.
+
+| Change | Measurement |
+| --- | --- |
+| A worker keeps its active checkpoint budget in a thread-local counter and refills it on entry and resume (issue #1098). | In a warmed HTTPS burst with only a Host header, checkpoint helpers fell from 1,559 to 1,409 instructions per GET. |
+| Eligible nested matches dispatch directly on packed tags. Fresh flat optional payloads can use their inlined constructor storage (issue #1099). | The alternating message loop fell from 69 to 18 instructions per message. |
+| The compiler repairs eligible tuple payloads inside sums using the known field layout (issue #1100). | Returning a populated decoded head avoided one runtime walk. Median time for 200,000 requests in the decoder benchmark fell from 181.46 to 174.56 ms. |
+
+The [six-case throughput comparison](../development/http/actor-http-tls-comparison.md#instruction-counts-under-load)
+predates these measurements. The alternating message optimization produced
+a byte-identical actor HTTPS server binary.
