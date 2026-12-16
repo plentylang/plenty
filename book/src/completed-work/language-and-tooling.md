@@ -5,12 +5,6 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
-## Unread Result assignments
-
-The [unused-result warning](../design/toolchain/01-building/warnings.md#unused-result)
-identifies a local Result that goes unread, including a value overwritten
-by another assignment in the same block.
-
 ## Windows trap diagnostics
 
 The compiler test fixture accepts LF and CRLF in the same diagnostic (issue #1089).
@@ -1174,6 +1168,10 @@ bodies, independently of executable reachability. Package targets keep their
 own import scopes, and an unused binding still loads and checks its module.
 The [warning contract](../design/toolchain/01-building/warnings.md#unused-import)
 explains intentional validation imports and target-conditional scope.
+
+The [unused-result warning](../design/toolchain/01-building/warnings.md#unused-result)
+identifies a local Result that goes unread, including a value overwritten
+by another assignment in the same block.
 
 The local [semantic-search trial](../development/semantic-search.md) has
 repository extraction, incremental synchronization/deletion detection and hybrid
