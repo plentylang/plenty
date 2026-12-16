@@ -3744,7 +3744,7 @@ impl Lower<'_> {
         };
         let (ty, origin) = self.binding_value(&item, None, ops)?;
         let slot = self.slot(ty.clone(), at)?;
-        self.bind(
+        let original = self.bind(
             name.to_owned(),
             Local {
                 slot,
@@ -3752,6 +3752,9 @@ impl Lower<'_> {
                 mutable: true,
             },
         );
+        if original.is_some_and(|item| self.shared_dictionary_values.contains(&item.slot)) {
+            self.shared_dictionary_values.insert(slot);
+        }
         if let Some(loan) = origin {
             self.check_stored_reference(loan, at)?;
             self.bind_reference(slot, loan, true, ops);

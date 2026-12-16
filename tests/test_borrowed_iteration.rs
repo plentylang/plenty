@@ -375,3 +375,23 @@ def main() -> Result[(), IoError | AllocError | OverflowError[i64]]:
         "8\n8\n3 7\n4 8\n{\"a\": 2}"
     );
 }
+
+#[test]
+fn replacing_owned_loop_targets_drops_each_value_once_on_continue_and_break() {
+    let source = r#"
+class Guard:
+    n: i64
+    def __del__(self) -> ():
+        print(self.n).unwrap()
+
+def main() -> ():
+    for mut item in [Guard(1), Guard(2), Guard(3)].unwrap():
+        if item.n == 1:
+            item = Guard(4)
+            continue
+        item = Guard(5)
+        break
+    print("done").unwrap()
+"#;
+    assert_eq!(support::run_file_stdout(source), "1\n4\n2\n5\n3\ndone");
+}

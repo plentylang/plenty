@@ -4344,7 +4344,7 @@ impl Lower<'_> {
         tail: &Tail,
     ) -> Result<BlockResult> {
         let saved = self.narrowed.clone();
-        let first_local = self.locals.len();
+        let first_local = self.parameters + self.locals.len();
         let result = self.block_statements(body, ops, tail);
         if result.is_ok() {
             self.unused_results(body, first_local);

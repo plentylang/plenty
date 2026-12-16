@@ -787,3 +787,19 @@ def main() -> Result[(), IoError]:
     );
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+#[test]
+fn result_reassigned_in_a_branch_can_be_read_by_the_loop() {
+    let source = r#"
+def choose(flag: bool) -> Result[(), IoError]:
+    for mut r in [print("a")].unwrap():
+        if flag:
+            r = print("b")
+        r?
+    Ok(())
+
+def main() -> ():
+    pass
+"#;
+    assert!(messages(source).is_empty());
+}
