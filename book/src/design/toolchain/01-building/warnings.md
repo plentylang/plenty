@@ -34,9 +34,22 @@ one type argument can be needed for another.
 
 | Name | Reports |
 |---|---|
+| `unused-result` | A local Result leaves scope or is overwritten without a read |
 | `unused-import` | An explicit import binding has no resolved use in its module |
 | `redundant-copy` | `copy(x)?` or `copy(&x)?` when the type of `x` already copies |
 | `text-view-parameter` | A `str` or ordinary `&str` parameter only supplies recognized text reads |
+
+### `unused-result`
+
+For a local `Result` introduced by a simple assignment, the checker warns at
+each assignment whose value goes unread before the next assignment in the
+same block or the end of that block. This includes results of `checked`
+blocks. Propagate with `?`, handle both outcomes, return the value, or use
+`drop(value)` to ignore it deliberately.
+
+A possible read in a nested branch or loop counts as a use. The checker
+does not follow separate paths, track assignments to outer bindings inside
+nested blocks, or inspect destructuring, generic instances or generated code.
 
 ### `redundant-copy`
 

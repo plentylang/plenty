@@ -1174,6 +1174,10 @@ own import scopes, and an unused binding still loads and checks its module.
 The [warning contract](../design/toolchain/01-building/warnings.md#unused-import)
 explains intentional validation imports and target-conditional scope.
 
+The [unused-result warning](../design/toolchain/01-building/warnings.md#unused-result)
+identifies a local Result that goes unread, including a value overwritten
+by another assignment in the same block.
+
 The local [semantic-search trial](../development/semantic-search.md) has
 repository extraction, incremental synchronization/deletion detection and hybrid
 queries in Plenty. The [repository script](../development/semantic-search-corpus.md)

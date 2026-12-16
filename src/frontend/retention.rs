@@ -223,7 +223,7 @@ impl Retention {
 
 /// Calls `each` with every function name `body` can call or take as a value.
 /// Module name resolution has made these names canonical symbols.
-fn names_in_block(body: &[Stmt], each: &mut impl FnMut(&str)) {
+pub(super) fn names_in_block(body: &[Stmt], each: &mut impl FnMut(&str)) {
     for stmt in body {
         match &stmt.kind {
             Statement::Assign { value: e, .. }
@@ -285,6 +285,9 @@ fn names_in_expr(e: &Expr, each: &mut impl FnMut(&str)) {
         Expression::Checked(_, body) | Expression::Block(body) => names_in_block(body, each),
 
         Expression::Anonymous(function) => {
+            for capture in &function.captures {
+                each(&capture.name);
+            }
             names_in_block(&function.body, each);
             for default in function.defaults.iter().flatten() {
                 names_in_expr(default, each);

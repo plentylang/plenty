@@ -186,3 +186,45 @@ fn field_path(e: &Expr) -> Option<String> {
         _ => None,
     }
 }
+
+impl Lower<'_> {
+    /// Track only assignments to locals introduced in this suite. Nested
+    /// control flow may read the current value but cannot definitely kill
+    /// it. This also keeps loop-carried assignments out of the analysis.
+    pub(super) fn unused_results(&mut self, body: &[Stmt], first_local: usize) {
+        if self.generics.requirement(self.symbol).is_some() || !written_body(&self.function_name) {
+            return;
+        }
+        let mut pending: HashMap<&str, &Token> = HashMap::default();
+        for stmt in body {
+            if !pending.is_empty() {
+                retention::names_in_block(std::slice::from_ref(stmt), &mut |name| {
+                    pending.remove(name);
+                });
+            }
+            if let Statement::Assign { name, .. } = &stmt.kind
+                && name != "_"
+                && let Some(local) = self.names.get(name)
+                && usize::from(local.slot) >= first_local
+                && matches!(&local.ty, Ty::Enum(sum) if sum.is_result())
+                && !stmt
+                    .at
+                    .source()
+                    .is_some_and(|source| self.generics.source_facts(&source).1)
+                && let Some(previous) = pending.insert(name.as_str(), &stmt.at)
+            {
+                self.warn_unused_result(name, previous, "is overwritten before it is read");
+            }
+        }
+        for (name, at) in pending {
+            self.warn_unused_result(name, at, "is never read");
+        }
+    }
+
+    fn warn_unused_result(&mut self, name: &str, at: &Token, reason: &str) {
+        self.generics.warnings.push(Warning::new(
+            Lint::UnusedResult, at.position(),
+            format!("Result assigned to `{name}` {reason}; handle it, propagate with `?`, or explicitly discard with `drop`"),
+        ));
+    }
+}
