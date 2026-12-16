@@ -44,7 +44,7 @@ impl ProcessOp {
     pub fn signature(self) -> (Vec<Ty>, Ty) {
         let bytes = || Ty::List(Arc::new(Ty::U8));
         let (inputs, output) = match self {
-            Self::EnvGet => (vec![bytes()], sum::option(bytes())),
+            Self::EnvGet => (vec![crate::bytes::byte_view()], sum::option(bytes())),
             Self::EnvVars => (vec![], Ty::List(Arc::new(bytes()))),
             Self::CurrentDir => (vec![], bytes()),
             Self::ChangeDir => (vec![bytes()], Ty::Unit),

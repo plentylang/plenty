@@ -111,7 +111,7 @@ Unlike `count()`, it counts null as one distinct value. Empty input has
 zero distinct values; all-null nonempty input has one. It can be used in
 `select`, `group_by` aggregates or a window expression.
 
-`expr.over(partition_by: &list[Expr])` builds a native group-to-rows window.
+`expr.over(partition_by: &[Expr])` builds a native group-to-rows window.
 For example, `df.col("amount")?.sum()?.over([df.col("team")?]?)?`
 computes each team's total and broadcasts it back to that team's rows,
 without collapsing the frame or converting it into Plenty objects.

@@ -352,7 +352,7 @@ pub def with_capacity(capacity: i64) -> Result[Bytes, AllocError]:
         return Err(AllocError.CapacityOverflow)
     Ok(Bytes(__bytes_new(capacity)?))
 
-pub def from_list(values: &list[u8]) -> Result[Bytes, AllocError]:
+pub def from_list(values: &[u8]) -> Result[Bytes, AllocError]:
     Ok(Bytes(__bytes_from_list(values)?))
 
 pub def from_text(text: &strview) -> Result[Bytes, AllocError]:
@@ -572,7 +572,7 @@ pub def replace(source: &[u8], old: &[u8], replacement: &[u8]) -> Result[Bytes, 
                 break
     Ok(result)
 
-pub def join[T](separator: &[u8], parts: &list[T]) -> Result[Bytes, AllocError]:
+pub def join[T](separator: &[u8], parts: &[T]) -> Result[Bytes, AllocError]:
     mut size = 0
     mut first = True
     # Preflight every addition before allocating the result. The same checked

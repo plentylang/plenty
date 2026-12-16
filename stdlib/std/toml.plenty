@@ -1215,7 +1215,7 @@ pub def read_value[R: Reader](reader: &mut R, bounds: &Limits) -> Result[Toml, T
     run(data, bounds)
 
 # The index of the first entry named `key`.
-pub def find(entries: &list[Entry], key: &strview) -> Option[i64]:
+pub def find(entries: &[Entry], key: &strview) -> Option[i64]:
     for index in range(len(entries)):
         if entries[index].key == key:
             return Some(index)
@@ -1665,7 +1665,7 @@ pub class Document:
     pub def text(self) -> Result[str, TomlError]:
         unplaced(faulted(self.state.src.to_text()))
 
-    pub def get(self, path: &list[str]) -> Result[Option[Toml], TomlError]:
+    pub def get(self, path: &[str]) -> Result[Option[Toml], TomlError]:
         match unplaced(document_node(&self.state, path))?:
             case Nothing:
                 Ok(Nothing)
@@ -1675,13 +1675,13 @@ pub class Document:
 
     # Replace a value, or insert a missing one. Table values become sections;
     # replacing an assignment replaces only its value token (inline if a table).
-    pub def set(self: &mut Document, path: &list[str], value: &Toml) -> Result[(), TomlError]:
+    pub def set(self: &mut Document, path: &[str], value: &Toml) -> Result[(), TomlError]:
         self.change(path, value, False)
 
-    pub def insert(self: &mut Document, path: &list[str], value: &Toml) -> Result[(), TomlError]:
+    pub def insert(self: &mut Document, path: &[str], value: &Toml) -> Result[(), TomlError]:
         self.change(path, value, True)
 
-    pub def remove(self: &mut Document, path: &list[str]) -> Result[bool, TomlError]:
+    pub def remove(self: &mut Document, path: &[str]) -> Result[bool, TomlError]:
         if len(path) == 0:
             return Err(TomlError(TomlFault.KeyConflict, 0, 0, 0))
         match unplaced(document_node(&self.state, path))?:
@@ -1693,7 +1693,7 @@ pub class Document:
                 self.state = candidate
                 Ok(True)
 
-    def change(self: &mut Document, path: &list[str], value: &Toml, insert_only: bool) -> Result[(), TomlError]:
+    def change(self: &mut Document, path: &[str], value: &Toml, insert_only: bool) -> Result[(), TomlError]:
         if len(path) == 0:
             return Err(TomlError(TomlFault.KeyConflict, 0, 0, 0))
         # path is nonempty; subtracting one is representable.
@@ -1726,7 +1726,7 @@ pub class Document:
                         source = unplaced(document_without(&self.state, node, &self.bounds))?
                         mut target = unplaced(emitter(&self.bounds))?
                         unplaced(target.extend(&source, 0, source.len()))?
-                        target.path = unplaced(reserved(copy(path)))?
+                        target.path = unplaced(reserved(list(path)))?
                         unplaced(target.heading(False))?
                         unplaced(target.body(entries, len(path)))?
                         candidate = document_state(unplaced(target.take())?, &self.bounds)?
@@ -1740,13 +1740,13 @@ pub class Document:
         match value:
             case Toml.Table(entries):
                 unplaced(target.extend(&self.state.src, 0, self.state.src.len()))?
-                target.path = unplaced(reserved(copy(path)))?
+                target.path = unplaced(reserved(list(path)))?
                 unplaced(target.heading(False))?
                 unplaced(target.body(entries, len(path)))?
             case _:
-                parent_path = unplaced(reserved(path.slice(0, last)))?
+                parent_path = &path[:last]
                 mut parent = 0
-                match unplaced(document_node(&self.state, &parent_path))?:
+                match unplaced(document_node(&self.state, parent_path))?:
                     case Some(node):
                         parent = node
                     case Nothing:
@@ -1776,7 +1776,7 @@ pub class Document:
                 if not located:
                     # An implicit parent can be made explicit at EOF.
                     unplaced(target.extend(&self.state.src, 0, self.state.src.len()))?
-                    target.path = unplaced(reserved(copy(&parent_path)))?
+                    target.path = unplaced(reserved(list(parent_path)))?
                     unplaced(target.heading(False))?
                 else:
                     unplaced(target.extend(&self.state.src, 0, at))?
@@ -1806,7 +1806,7 @@ def document_newline(target: &mut Emitter) -> Result[(), TomlFault]:
 
 # Paths address decoded table keys. Arrays (including arrays of tables) are
 # atomic values: traversing one is ambiguous without an explicit row index.
-def document_node(state: &Parser, path: &list[str]) -> Result[Option[i64], TomlFault]:
+def document_node(state: &Parser, path: &[str]) -> Result[Option[i64], TomlFault]:
     mut node = 0
     for part in path:
         if state.nodes[node].kind != kind_table:

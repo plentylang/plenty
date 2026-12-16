@@ -1581,8 +1581,14 @@ impl Lower<'_> {
                         operation,
                         CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
                     );
-                let (ty, loan) =
-                    self.view_call_argument(arg, *mutable, **element == Ty::Text, text_arg, ops)?;
+                let (ty, loan) = self.view_call_argument(
+                    arg,
+                    *mutable,
+                    **element == Ty::Text,
+                    text_arg,
+                    None,
+                    ops,
+                )?;
                 self.same(Some(ty), Some(expected.clone()), &arg.at)?;
                 loans.push(loan);
                 continue;

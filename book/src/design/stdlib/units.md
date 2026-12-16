@@ -132,8 +132,8 @@ only programs importing it pay for its 768 constants.
 | `abs[T: IntType, D](x)` | `Result[Quantity[T, D], OverflowError[T]]` | `std.math.abs` of integer storage; a signed minimum returns its overflow |
 | `abs_float[T: FloatType, D](x)` | `Quantity[T, D]` | `std.math.abs_float` of floating storage |
 | `clamp[Num, D](x, low, high)` | `Quantity[Num, D]` | `math.min(math.max(x, low), high)`, so `low > high` gives `high`; any storage |
-| `sum[D](items: &list[Quantity[f64, D]])` | `Quantity[f64, D]` | Neumaier compensated sum; an empty list gives zero |
-| `mean[D](items: &list[Quantity[f64, D]])` | `Option[Quantity[f64, D]]` | `sum(items) / len(items)`; `Nothing` for an empty list |
+| `sum[D](items: &[Quantity[f64, D]])` | `Quantity[f64, D]` | Neumaier compensated sum; an empty list gives zero |
+| `mean[D](items: &[Quantity[f64, D]])` | `Option[Quantity[f64, D]]` | `sum(items) / len(items)`; `Nothing` for an empty list |
 | `sqrt[D](x: Quantity[f64, D])` | `Result[Quantity[f64, Root[D, 2]], MathError]` | `std.math.sqrt`, with its errors |
 | `cbrt[D](x: Quantity[f64, D])` | `Result[Quantity[f64, Root[D, 3]], MathError]` | `std.math.cbrt`, with its errors |
 | `hypot[D](a, b)` | `Quantity[f64, D]` | `sqrt(a*a + b*b)` scaled to avoid intermediate overflow; infinity if either side is infinite |

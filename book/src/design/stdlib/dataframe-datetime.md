@@ -32,8 +32,8 @@ def main() -> Result[(), df.DataFrameError | AllocError | IoError]:
 
 | Logical type | Construction | Extraction |
 |---|---|---|
-| Date | `column_date(name, days: &list[i32])` | `values_date_days(name)` / `get_date_days(name, row)` |
-| Datetime | `column_datetime(name, ticks: &list[i64], unit, utc=False)` | `values_datetime_ticks(name, unit, utc=False)` / `get_datetime_ticks(name, row, unit, utc=False)` |
+| Date | `column_date(name, days: &[i32])` | `values_date_days(name)` / `get_date_days(name, row)` |
+| Datetime | `column_datetime(name, ticks: &[i64], unit, utc=False)` | `values_datetime_ticks(name, unit, utc=False)` / `get_datetime_ticks(name, row, unit, utc=False)` |
 
 Dates count proleptic Gregorian calendar days since 1970-01-01. Datetimes count
 ticks from 1970-01-01 00:00:00. `TimeUnit.Milliseconds`, `Microseconds` and

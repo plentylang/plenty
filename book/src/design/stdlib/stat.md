@@ -1,6 +1,6 @@
 # std.stat
 
-`import std.stat` supplies descriptive statistics over `&list[f64]` and
+`import std.stat` supplies descriptive statistics over `&[f64]` and
 normal, uniform and exponential distributions, with no global random state.
 
 ```plenty
@@ -45,7 +45,7 @@ Quantiles use Hyndman–Fan type 7: interpolate at sorted index `p*(length-1)`.
 This corresponds to Python's `statistics.quantiles(method="inclusive")`,
 **not its default exclusive method**. A singleton yields its one value at
 every probability. `n=1` produces an empty list after validating the data.
-The original list is never mutated. Sorting takes O(n log n) time and O(n)
+The input view is read-only. Sorting takes O(n log n) time and O(n)
 additional space; the other functions take O(n) time and constant space.
 
 Mean uses scaled, compensated summation. Deviation uses a corrected two-pass
@@ -109,7 +109,7 @@ No sampling function reads the clock, OS entropy, or a global generator.
 and `Allocation(AllocError)`. Invalid distribution parameters and probabilities
 are `Domain`; failures to allocate sorted/output lists
 retain the original allocation cause, including `CapacityOverflow` for an
-unrepresentable quantile output allocation. Validated list lengths, positive
+unrepresentable quantile output allocation. Validated view lengths, positive
 quantile counts and fixed iteration budgets bound internal integer arithmetic;
 no primitive arithmetic errors are added to the public contracts. These
 operations have no hidden retry.

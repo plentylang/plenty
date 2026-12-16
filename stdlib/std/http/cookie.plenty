@@ -144,7 +144,7 @@ def split_pairs(field: &strview, cookies: &mut list[Cookie], limit: i64) -> Resu
 
 # Every valid cookie in the request's Cookie fields, in order. More than
 # `limit` valid cookies is TooManyCookies.
-pub def cookies(headers: &list[Header], limit: i64) -> Result[list[Cookie], CookieError]:
+pub def cookies(headers: &[Header], limit: i64) -> Result[list[Cookie], CookieError]:
     mut found = allocated(list[Cookie].new())?
     for index in range(len(headers)):
         if std.http.same_name(&headers[index].name, "cookie"):
@@ -152,7 +152,7 @@ pub def cookies(headers: &list[Header], limit: i64) -> Result[list[Cookie], Cook
     Ok(found)
 
 # The index of the first cookie named `name`.
-pub def find(cookies: &list[Cookie], name: &strview) -> Option[i64]:
+pub def find(cookies: &[Cookie], name: &strview) -> Option[i64]:
     for index in range(len(cookies)):
         if cookies[index].name == name:
             return Some(index)
@@ -266,7 +266,7 @@ def crypto[T](result: Result[T, CryptoError]) -> Result[T, CookieError]:
         case Err(other):
             Err(CookieError.Crypto(other))
 
-def checked_keys(keys: &list[Bytes]) -> Result[(), CookieError]:
+def checked_keys(keys: &[Bytes]) -> Result[(), CookieError]:
     if len(keys) == 0:
         return Err(CookieError.InvalidKey)
     for index in range(len(keys)):
@@ -287,7 +287,7 @@ def tag_state(key: &Bytes, name: &strview, value: &[u8], stop: i64) -> Result[st
 # `value` followed by `.` and the base64url HMAC-SHA-256 tag of `name=value`
 # under the first key. The others are only for verifying, so a new key goes
 # first and an old one stays after it until its cookies have expired.
-pub def sign(keys: &list[Bytes], name: &strview, value: &strview) -> Result[str, CookieError]:
+pub def sign(keys: &[Bytes], name: &strview, value: &strview) -> Result[str, CookieError]:
     checked_keys(keys)?
     if not valid_name(name):
         return Err(CookieError.InvalidName)
@@ -308,7 +308,7 @@ pub def sign(keys: &list[Bytes], name: &strview, value: &strview) -> Result[str,
 # The value inside `signed` when its tag verifies for `name` under one of the
 # keys, otherwise `Nothing`. Every key is tried, so the time taken does not
 # show which one matched; each comparison is constant-time.
-pub def verify(keys: &list[Bytes], name: &strview, signed: &strview) -> Result[Option[str], CookieError]:
+pub def verify(keys: &[Bytes], name: &strview, signed: &strview) -> Result[Option[str], CookieError]:
     # count is nonnegative; dot starts at count-1 and decrements only at dot>=0. After dot>=0, dot<count, so tag offsets fit.
     unchecked:
         checked_keys(keys)?
@@ -339,7 +339,7 @@ pub def verify(keys: &list[Bytes], name: &strview, signed: &strview) -> Result[O
         Ok(Some(lifted(std.bytes.to_text(&data[0:dot]))?))
 
 # The value of the first cookie named `name` whose signature verifies.
-pub def find_signed(cookies: &list[Cookie], keys: &list[Bytes], name: &strview) -> Result[Option[str], CookieError]:
+pub def find_signed(cookies: &[Cookie], keys: &[Bytes], name: &strview) -> Result[Option[str], CookieError]:
     checked_keys(keys)?
     for index in range(len(cookies)):
         if cookies[index].name == name:
@@ -352,7 +352,7 @@ pub def find_signed(cookies: &list[Cookie], keys: &list[Bytes], name: &strview) 
 
 # `set_cookie(name, sign(keys, name, value))`: a signed cookie with the safe
 # defaults.
-pub def signed_cookie(keys: &list[Bytes], name: &str, value: &strview) -> Result[SetCookie, CookieError]:
+pub def signed_cookie(keys: &[Bytes], name: &str, value: &strview) -> Result[SetCookie, CookieError]:
     signed = sign(keys, name, value)?
     set_cookie(name, &signed)
 

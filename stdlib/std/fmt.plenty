@@ -967,7 +967,7 @@ pub def ascii_string_in[A](scratch: &A, value: &strview) -> Result[str, FormatEr
     output.ascii_text(value)?
     finish_in(scratch, &output)
 
-def list_body[T, W, F: Callable[[&T, &mut Formatter[W]], Result[(), FormatError]]](values: &list[T], output: &mut Formatter[W], render: F) -> Result[(), FormatError]:
+def list_body[T, W, F: Callable[[&T, &mut Formatter[W]], Result[(), FormatError]]](values: &[T], output: &mut Formatter[W], render: F) -> Result[(), FormatError]:
     output.text("[")?
     mut first = True
     for value in values:
@@ -977,7 +977,7 @@ def list_body[T, W, F: Callable[[&T, &mut Formatter[W]], Result[(), FormatError]
         first = False
     output.text("]")
 
-pub def list_with[T, W, F: Callable[[&T, &mut Formatter[W]], Result[(), FormatError]]](values: &list[T], output: &mut Formatter[W], render: F) -> Result[(), FormatError]:
+pub def list_with[T, W, F: Callable[[&T, &mut Formatter[W]], Result[(), FormatError]]](values: &[T], output: &mut Formatter[W], render: F) -> Result[(), FormatError]:
     output.enter()?
     result = list_body(values, output, render)
     output.leave()

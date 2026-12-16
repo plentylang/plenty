@@ -9,7 +9,7 @@ as `AllocError`. Unrepresentable frontier storage sizes return
 
 | Operation | Result | Contract |
 |---|---|---|
-| `std.diff.diff(&old, &new, algorithm, max_cost)` | `Result[list[Op], AllocError]` | Edit operations between two `list[T]`; `T` must be usable as a dictionary key |
+| `std.diff.diff(&old, &new, algorithm, max_cost)` | `Result[list[Op], AllocError]` | Edit operations between two `&[T]` views; `T` must be usable as a dictionary key |
 | `std.diff.diff_bytes(&old, &new, algorithm, max_cost)` | `Result[list[Op], AllocError]` | Edit operations between the bytes of two `Bytes` values |
 | `std.diff.lines(old, new, algorithm, max_cost)` | `Result[TextDiff, AllocError]` | Compare `&strview` texts line by line |
 | `std.diff.words(old, new, algorithm, max_cost)` | `Result[TextDiff, AllocError]` | Compare runs of whitespace and runs of other scalars |

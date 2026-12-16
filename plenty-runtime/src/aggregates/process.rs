@@ -15,13 +15,15 @@ use crate::text_io::{self, Error, Kind};
 /// an infallible host OsString. Plenty never mutates the process environment;
 /// foreign callers must not mutate it concurrently with runtime calls.
 unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error> {
-    // SAFETY: the intrinsic receives a live list[u8].
-    let mut name = unsafe { contiguous(name)? };
-    if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
+    // SAFETY: the intrinsic borrows a byte view for the entire call.
+    let bytes = unsafe { super::byte_storage::view_bytes(name) };
+    if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'=') {
         return Err(Kind::InvalidInput.into());
     }
-    name.try_reserve(1)
+    let mut name = Vec::new();
+    name.try_reserve(bytes.len() + 1)
         .map_err(|_| crate::memory::AllocError::OutOfMemory)?;
+    name.extend_from_slice(bytes);
     name.push(0);
     // SAFETY: name is terminated; environment values stay live under the
     // no-concurrent-environment-mutation contract above.
@@ -48,9 +50,9 @@ unsafe fn environment_value(name: u128, ty: &'static Type) -> Result<u128, Error
         fn SetLastError(code: u32);
     }
 
-    // SAFETY: the intrinsic borrows a live list[u8] for the entire call.
-    let bytes = unsafe { contiguous(name)? };
-    let name = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidUtf8)?;
+    // SAFETY: the intrinsic borrows a byte view for the entire call.
+    let bytes = unsafe { super::byte_storage::view_bytes(name) };
+    let name = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
     if name.is_empty() || name.contains(['\0', '=']) {
         return Err(Kind::InvalidInput.into());
     }

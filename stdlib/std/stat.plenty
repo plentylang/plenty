@@ -17,7 +17,7 @@ def finite(value: f64) -> Result[f64, StatError]:
         return Err(StatError.Overflow)
     Ok(value)
 
-def scale_of(values: &list[f64]) -> Result[f64, StatError]:
+def scale_of(values: &[f64]) -> Result[f64, StatError]:
     if len(values) == 0:
         return Err(StatError.Empty)
     mut scale = 0.0
@@ -28,7 +28,7 @@ def scale_of(values: &list[f64]) -> Result[f64, StatError]:
     Ok(scale)
 
 # Neumaier compensation after scaling prevents overflow of the sum.
-def scaled_mean(values: &list[f64], scale: f64) -> f64:
+def scaled_mean(values: &[f64], scale: f64) -> f64:
     if scale == 0.0:
         return 0.0
     mut total = 0.0
@@ -43,13 +43,13 @@ def scaled_mean(values: &list[f64], scale: f64) -> f64:
         total = next
     (total + correction) / f64(len(values))
 
-pub def mean(values: &list[f64]) -> Result[f64, StatError]:
+pub def mean(values: &[f64]) -> Result[f64, StatError]:
     scale = scale_of(values)?
     Ok(math.max(-1.0, math.min(1.0, scaled_mean(values, scale))) * scale)
 
 # Two passes over normalized observations; no squared original values, and
 # stdev can succeed even when the corresponding variance is unrepresentable.
-def deviation(values: &list[f64], sample: bool) -> Result[f64, StatError]:
+def deviation(values: &[f64], sample: bool) -> Result[f64, StatError]:
     scale = scale_of(values)?
     # scale_of proved at least one observation; subtracting 0 or 1 fits.
     denominator = unchecked:
@@ -73,17 +73,17 @@ def deviation(values: &list[f64], sample: bool) -> Result[f64, StatError]:
     corrected = math.max(0.0, total - residual * residual / f64(len(values)))
     finite((corrected / f64(denominator)).sqrt() * scale)
 
-pub def pstdev(values: &list[f64]) -> Result[f64, StatError]:
+pub def pstdev(values: &[f64]) -> Result[f64, StatError]:
     deviation(values, False)
 
-pub def stdev(values: &list[f64]) -> Result[f64, StatError]:
+pub def stdev(values: &[f64]) -> Result[f64, StatError]:
     deviation(values, True)
 
-pub def pvariance(values: &list[f64]) -> Result[f64, StatError]:
+pub def pvariance(values: &[f64]) -> Result[f64, StatError]:
     value = pstdev(values)?
     finite(value * value)
 
-pub def variance(values: &list[f64]) -> Result[f64, StatError]:
+pub def variance(values: &[f64]) -> Result[f64, StatError]:
     value = stdev(values)?
     finite(value * value)
 
@@ -92,13 +92,15 @@ def probability(p: f64) -> Result[(), StatError]:
         return Err(StatError.Domain)
     Ok(())
 
-def ordered(values: &list[f64]) -> Result[list[f64], StatError]:
+def ordered(values: &[f64]) -> Result[list[f64], StatError]:
     drop(scale_of(values)?)
-    match sorted(values):
-        case Ok(result):
-            Ok(result)
+    mut result = match list(values):
+        case Ok(data):
+            data
         case Err(error):
-            Err(StatError.Allocation(error))
+            return Err(StatError.Allocation(error))
+    result.sort()
+    Ok(result)
 
 def interpolate(a: f64, b: f64, fraction: f64) -> f64:
     if fraction == 0.0 or a == b:
@@ -109,7 +111,7 @@ def interpolate(a: f64, b: f64, fraction: f64) -> f64:
         return a + (b - a) * fraction
     a * (1.0 - fraction) + b * fraction
 
-def sorted_quantile(values: &list[f64], p: f64) -> f64:
+def sorted_quantile(values: &[f64], p: f64) -> f64:
     # ordered() proves nonempty, and probability() bounds p to [0, 1].
     # The allocated f64 list keeps its length below MAX // 8, so converting
     # the rounded position fits i64. low+1 is used only below the last index.
@@ -121,15 +123,15 @@ def sorted_quantile(values: &list[f64], p: f64) -> f64:
         interpolate(values[low], values[low + 1], position - f64(low))
 
 # Inclusive linear interpolation (Hyndman-Fan type 7); p=0/1 are min/max.
-pub def quantile(values: &list[f64], p: f64) -> Result[f64, StatError]:
+pub def quantile(values: &[f64], p: f64) -> Result[f64, StatError]:
     probability(p)?
     data = ordered(values)?
     Ok(sorted_quantile(&data, p))
 
-pub def median(values: &list[f64]) -> Result[f64, StatError]:
+pub def median(values: &[f64]) -> Result[f64, StatError]:
     quantile(values, 0.5)
 
-pub def quantiles(values: &list[f64], n: Positive[i64] = 4) -> Result[list[f64], StatError]:
+pub def quantiles(values: &[f64], n: Positive[i64] = 4) -> Result[list[f64], StatError]:
     parts = n.get()
     data = ordered(values)?
     # Positive n proves 1 <= parts <= MAX, so the output count fits.

@@ -143,7 +143,7 @@ pub class Pair:
 | Function | Result | Contract |
 |---|---|---|
 | `query_pairs(query: &strview)` | `Result[list[Pair], UrlError]` | Split at `&`, split each piece at its first `=`, decode both sides |
-| `query_text(pairs: &list[Pair])` | `Result[str, UrlError]` | Join `key=value` with `&`, each side encoded as `QueryPart` |
+| `query_text(pairs: &[Pair])` | `Result[str, UrlError]` | Join `key=value` with `&`, each side encoded as `QueryPart` |
 
 Every `&`-separated piece is one pair, in order, including empty pieces and
 repeated keys. A piece without `=` has an empty value, so `a` and `a=` read the

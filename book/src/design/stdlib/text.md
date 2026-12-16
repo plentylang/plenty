@@ -15,7 +15,7 @@ paragraph tools. Import `std.text`; every allocating operation returns
 | `Builder.clear()` | Empty the builder, retaining its allocation |
 | `Builder.to_text()` | Independent UTF-8 string snapshot; builder remains reusable |
 | `Builder.finish()` | Final UTF-8 string; consumes the builder on success or failure |
-| `join(pieces: &list[str], separator: &strview, max_bytes: NonNegative[i64])` | Separator between pieces, including empty pieces; empty list yields empty text |
+| `join(pieces: &[str], separator: &strview, max_bytes: NonNegative[i64])` | Separator between pieces, including empty pieces; empty list yields empty text |
 | `hard_wrap(text: &strview, width: Positive[i64], max_bytes: NonNegative[i64])` | Hard wrap at `width` Unicode scalars, inserting LF |
 | `find_in(text: &strview, set: &[u8])` | `Option[i64]`: scalar position of the first ASCII scalar whose byte is in `set` |
 | `find_not_in(text: &strview, set: &[u8])` | `Option[i64]`: scalar position of the first scalar that is not such a member: the end of a run |

@@ -1029,7 +1029,7 @@ pub def read_value[R: Reader](reader: &mut R, bounds: &Limits) -> Result[Json, J
             Err(events.reject(fault))
 
 # The index of the first member named `key`.
-pub def find(members: &list[Member], key: &strview) -> Option[i64]:
+pub def find(members: &[Member], key: &strview) -> Option[i64]:
     for index in range(len(members)):
         if members[index].key == key:
             return Some(index)

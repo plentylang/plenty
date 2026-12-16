@@ -2822,12 +2822,22 @@ unsafe fn try_list_slice(
 /// The source is only read, whether it is borrowed or a temporary.
 unsafe fn try_list_slice_stepped(
     source: &Collection,
+    bounds: [i64; 4],
+    ty: &'static Type,
+    destination: CopyDestination<'_>,
+) -> Result<u128, AllocError> {
+    unsafe { try_view_slice_stepped(source.entries.dense_view(), bounds, ty, destination) }
+}
+
+unsafe fn try_view_slice_stepped(
+    source: u128,
     [start, stop, step, flags]: [i64; 4],
     ty: &'static Type,
     destination: CopyDestination<'_>,
 ) -> Result<u128, AllocError> {
     unsafe {
-        let (first, step, count) = slice_positions(source.len(), start, stop, step, flags);
+        let (first, step, count) =
+            slice_positions((source >> 64) as usize, start, stop, step, flags);
         let result = destination.collection(ty, count)?;
         let owner = OwnedValue {
             value: result as u128,
@@ -2835,14 +2845,29 @@ unsafe fn try_list_slice_stepped(
         };
         let element = ty.key();
         let entries = &mut (*result).entries;
+        // The borrowed rows and destination share the element layout.
+        let rows = source as u64 as *const u8;
+        let stride = entries.row_bytes();
+        let row = |k| Entry {
+            key: crate::entries::dense_element(
+                rows.add(slice_position(first, step, k) * stride),
+                element,
+            ),
+            value: 0,
+        };
         if element.owns_nothing() {
             // Even an ownerless range points into its row. Typed insertion
             // copies inline payloads and repairs their addresses in the result.
             if step == 1 && element.payload_bytes() == 0 {
-                entries.extend_rows(&source.entries, first, count);
+                if count > 0 {
+                    entries.extend_rows(std::slice::from_raw_parts(
+                        rows.add(first * stride),
+                        count * stride,
+                    ));
+                }
             } else {
                 for k in 0..count {
-                    entries.push(source.entries.get(slice_position(first, step, k)));
+                    entries.push(row(k));
                 }
             }
             return Ok(owner.into_value());
@@ -2850,7 +2875,7 @@ unsafe fn try_list_slice_stepped(
         for k in 0..count {
             // Push re-homes inline payloads in the final row. Its managed
             // children still name the source's owners until copied below.
-            entries.push(source.entries.get(slice_position(first, step, k)));
+            entries.push(row(k));
             let key = entries.slot(entries.len() - 1, false);
             let mut copy = key.read();
             if let Err(error) = try_copy_into(&mut copy, element, destination) {
@@ -4200,8 +4225,8 @@ pub(crate) unsafe fn operation(
                     Some(&allocator),
                 )
             } else {
-                try_list_slice_stepped(
-                    &*(source as *const Collection),
+                try_view_slice_stepped(
+                    source,
                     [start, stop, step, flags],
                     &*descriptor,
                     CopyDestination::Selected(&allocator),

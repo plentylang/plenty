@@ -101,7 +101,7 @@ pub def builder(max_bytes: NonNegative[i64]) -> Result[Builder, TextError]:
 def bounded(max_bytes: i64) -> Result[Builder, TextError]:
     Ok(Builder(text_result(std.bytes.empty())?, max_bytes))
 
-pub def join(pieces: &list[str], separator: &strview, max_bytes: NonNegative[i64]) -> Result[str, TextError]:
+pub def join(pieces: &[str], separator: &strview, max_bytes: NonNegative[i64]) -> Result[str, TextError]:
     mut output = bounded(max_bytes.get())?
     mut first = True
     for piece in pieces:

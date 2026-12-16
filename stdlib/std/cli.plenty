@@ -76,7 +76,7 @@ def encoded(text: &strview) -> Result[list[u8], CliError]:
 
 # Required positionals precede optional ones; only the final positional may
 # repeat. Options may appear anywhere in the schema and input.
-pub def validate(schema: &list[Spec]) -> Result[(), CliError]:
+pub def validate(schema: &[Spec]) -> Result[(), CliError]:
     mut optional = False
     mut repeated = False
     for index in range(len(schema)):
@@ -130,7 +130,7 @@ def converted(kind: Kind, bytes: &list[u8], argument: i64) -> Result[Value, CliE
 
 # Borrow the schema and raw input; returned values own their storage. `start`
 # permits passing args_bytes() directly with start=1, or fixture tokens with 0.
-pub def parse(schema: &list[Spec], arguments: &list[list[u8]], start: i64) -> Result[Parsed, CliError]:
+pub def parse(schema: &[Spec], arguments: &[list[u8]], start: i64) -> Result[Parsed, CliError]:
     validate(schema)?
     if start < 0 or start > len(arguments):
         return Err(CliError.UnexpectedArgument(start))
@@ -187,7 +187,7 @@ pub def parse(schema: &list[Spec], arguments: &list[list[u8]], start: i64) -> Re
             return Err(CliError.Missing(candidate))
     Ok(Parsed(False, entries))
 
-pub def help(schema: &list[Spec], program: &strview) -> Result[str, CliError]:
+pub def help(schema: &[Spec], program: &strview) -> Result[str, CliError]:
     validate(schema)?
     mut text = allocated("Usage: ".concat(program))?
     text = allocated(text.concat(" [--help]\n"))?
@@ -242,12 +242,12 @@ pub def describe(error: &CliError) -> Result[str, AllocError]:
         case CliError.Allocation(_):
             Ok("no memory to parse arguments")
 
-def named(prefix: &strview, index: i64, schema: &list[Spec]) -> Result[str, AllocError]:
+def named(prefix: &strview, index: i64, schema: &[Spec]) -> Result[str, AllocError]:
     if index >= 0 and index < len(schema):
         return prefix.concat(schema[index].name)
     prefix.concat(&str.repr(index)?)
 
-pub def describe_for(error: &CliError, schema: &list[Spec]) -> Result[str, AllocError]:
+pub def describe_for(error: &CliError, schema: &[Spec]) -> Result[str, AllocError]:
     match error:
         case CliError.Schema(index):
             named("invalid schema entry ", *index, schema)

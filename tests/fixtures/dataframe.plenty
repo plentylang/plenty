@@ -2,9 +2,10 @@ import std.dataframe as df
 import std.test as test
 
 def main() -> Result[(), df.DataFrameError | test.TestError | AllocError | IoError]:
+    padded = [99, 1, 2, 1, 2, 99]?
     groups = [1, 2, 1, 2]?
     values = [10.0, 60.0, 70.0, 80.0]?
-    columns = [df.column_i64("group", &groups)?, df.column_f64("value", &values)?]?
+    columns = [df.column_i64("group", &padded[1:5])?, df.column_f64("value", &values)?]?
     data = df.frame(&columns)?
     test.equal(data.height()?, 4)?
     test.equal(data.values_i64("group")?, groups)?

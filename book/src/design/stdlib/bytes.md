@@ -19,7 +19,7 @@ The module is embedded Plenty code over a private native storage owner.
 |---|---|---|
 | `std.bytes.empty()` | `Result[Bytes, AllocError]` | Empty buffer with no reserved capacity |
 | `std.bytes.with_capacity(capacity)` | `Result[Bytes, AllocError]` | Empty buffer with exactly `capacity` bytes reserved; negative is `CapacityOverflow` |
-| `std.bytes.from_list(values: &list[u8])` | `Result[Bytes, AllocError]` | Independent copy of the list's bytes |
+| `std.bytes.from_list(values: &[u8])` | `Result[Bytes, AllocError]` | Independent copy of the view's bytes |
 | `std.bytes.from_text(text: &strview)` | `Result[Bytes, AllocError]` | Independent copy of the exact UTF-8 bytes of a whole string or substring view |
 | `std.bytes.from_bytes(source: &[u8])` | `Result[Bytes, AllocError]` | Independent copy of a [byte view](#byte-views): a literal, `Bytes`, `list[u8]`, or part of one |
 

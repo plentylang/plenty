@@ -879,18 +879,19 @@ impl Entries {
             self.set(index, false, entry.key);
         }
     }
-    /// Append byte copies of `count` dense rows of `source`, starting at row
-    /// `first`, in one copy. Both sides are dense lists of one element type
-    /// whose elements own nothing and have no row-local payload to relocate;
-    /// the caller reserved the capacity. Use typed `push` for inline payloads.
-    pub fn extend_rows(&mut self, source: &Self, first: usize, count: usize) {
-        assert!(self.order.is_none() && source.order.is_none() && self.stride == source.stride);
-        assert!(self.key.payload_bytes() == 0 && source.key.payload_bytes() == 0);
-        assert!(first + count <= source.len() && self.len() + count <= self.capacity());
+    pub fn dense_view(&self) -> u128 {
+        debug_assert!(self.order.is_none());
+        self.data.base() as u128 | ((self.len() as u128) << 64)
+    }
+    /// Append dense rows of the same element type with no owned children
+    /// or row-local payload to relocate. The caller reserved the capacity.
+    pub fn extend_rows(&mut self, source: &[u8]) {
+        assert!(self.order.is_none() && self.key.payload_bytes() == 0);
+        assert!(source.len().is_multiple_of(self.stride));
+        assert!(self.len() + source.len() / self.stride <= self.capacity());
         self.data.truncate(self.len() * self.stride);
         self.removed = false;
-        self.data
-            .extend_from_slice(&source.data[first * self.stride..(first + count) * self.stride]);
+        self.data.extend_from_slice(source);
     }
     pub fn clear(&mut self) {
         match &mut self.order {

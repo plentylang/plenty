@@ -146,3 +146,28 @@ def main() -> ():
         "{error}"
     );
 }
+
+#[test]
+fn view_bounds_apply_to_the_borrowed_range_and_copy_owned_rows() {
+    assert_stdout(
+        r#"import std.alloc as alloc
+import std.math as math
+import std.bytes as buf
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    out = alloc.system()
+    mut xs = alloc.StaticList[i64, 4]()
+    xs.extend([10, 4, 3, 5]?).unwrap()
+    print(out.slice(&xs[1:], step=-1)?, math.prod(&xs[1:3], 1)?, math.sum(&xs[1:3])?)?
+    print(out.slice(&xs[2:2])?, math.min_all(&xs).unwrap())?
+    mut rows = [[0]?, [1]?, [2]?, [3]?]?
+    copied = out.slice(&rows[1:3])?
+    rows[1][0] = 9
+    print(copied, rows)?
+    data = [97u8, 98u8, 99u8]?
+    print(buf.from_list(&data[1:])?.to_list()?)?
+    Ok(())
+"#,
+        "[5, 3, 4] 12 7\n[] 3\n[[1], [2]] [[0], [9], [2], [3]]\n[98, 99]\n",
+    );
+}

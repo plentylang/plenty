@@ -80,7 +80,7 @@ def after_column(col: i64) -> i64:
     unchecked:
         col + 1
 
-def finite(values: &list[f64]) -> Result[(), LinalgError]:
+def finite(values: &[f64]) -> Result[(), LinalgError]:
     for value in values:
         if not math.isfinite(*value):
             return Err(LinalgError.NonFinite)
@@ -270,14 +270,14 @@ pub class Lu:
         checked(solve_raw(n, rhs._cols, &self._packed._values, &self._permutation, &mut result._values))?
         Ok(result)
 
-pub def matrix(rows: i64, cols: i64, values: &list[f64]) -> Result[Matrix, LinalgError]:
+pub def matrix(rows: i64, cols: i64, values: &[f64]) -> Result[Matrix, LinalgError]:
     count = size(rows, cols)?
     if len(values) != count:
         return Err(LinalgError.Shape)
     finite(values)?
     Ok(Matrix(rows, cols, ([values[offset(cols, col, row)] for col in range(cols) for row in range(rows)]).map_error(LinalgError.Allocation)?))
 
-pub def vector(values: &list[f64]) -> Result[Matrix, LinalgError]:
+pub def vector(values: &[f64]) -> Result[Matrix, LinalgError]:
     matrix(len(values), 1, values)
 
 pub def zeros(rows: i64, cols: i64) -> Result[Matrix, LinalgError]:
@@ -290,7 +290,7 @@ pub def identity(n: i64) -> Result[Matrix, LinalgError]:
         result._values[offset(n, index, index)] = 1.0
     Ok(result)
 
-pub def diagonal(values: &list[f64]) -> Result[Matrix, LinalgError]:
+pub def diagonal(values: &[f64]) -> Result[Matrix, LinalgError]:
     finite(values)?
     mut result = zeros(len(values), len(values))?
     for index in range(len(values)):

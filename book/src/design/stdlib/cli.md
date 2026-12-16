@@ -41,10 +41,10 @@ the reserved `--help`, positional flags, required positionals after optional one
 and positionals after a repeatable positional are invalid. Only the final
 positional can repeat. Options can appear between positionals in the schema.
 
-`validate(schema: &list[Spec]) -> Result[(), CliError]` checks these rules. Both
+`validate(schema: &[Spec]) -> Result[(), CliError]` checks these rules. Both
 parsing and help generation validate first, including when input requests help.
 
-`parse(schema: &list[Spec], arguments: &list[list[u8]], start: i64)
+`parse(schema: &[Spec], arguments: &[list[u8]], start: i64)
 -> Result[Parsed, CliError]` borrows both inputs. Pass the unmodified `args_bytes()`
 snapshot with `start=1` to skip the invocation name, or fixture tokens with
 `start=0`. A start outside `0..=len(arguments)` is `UnexpectedArgument(start)`.
@@ -84,7 +84,7 @@ and `args_bytes()` remains available.
 
 ## Help, errors, and exit codes
 
-`help(schema: &list[Spec], program: &strview) -> Result[str, CliError]` generates a
+`help(schema: &[Spec], program: &strview) -> Result[str, CliError]` generates a
 usage heading and schema-ordered descriptions, with types and required/repeatable
 markers plus `--help`. It borrows its inputs and returns owned text.
 
@@ -98,7 +98,7 @@ invalid UTF-8 is rejected without replacement decoding.
 `describe(error: &CliError) -> Result[str, AllocError]` provides a readable
 diagnostic with the relevant index. A UI may match the typed error to also show
 `schema[index].name` or an escaped path from `arguments[index]`.
-`describe_for(error: &CliError, schema: &list[Spec]) -> Result[str, AllocError]`
+`describe_for(error: &CliError, schema: &[Spec]) -> Result[str, AllocError]`
 uses schema names for schema-index errors, such as `missing required argument
 FILE`; it safely falls back to the numeric index when it is outside the schema.
 `exit_status(error: &CliError) -> i32` returns 2 for usage errors and 1 for schema

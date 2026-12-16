@@ -173,7 +173,7 @@ pub def write_response[E, W: Writer[E]](writer: &mut W, head: &ResponseHead) -> 
     data = head_step[E, Bytes](std.http.encode_response(head), 0)?
     deliver[E, W](writer, &data, 0)
 
-pub def write_last_chunk[E, W: Writer[E]](writer: &mut W, trailers: &list[Header]) -> Result[(), Partial[FramingError[E]]]:
+pub def write_last_chunk[E, W: Writer[E]](writer: &mut W, trailers: &[Header]) -> Result[(), Partial[FramingError[E]]]:
     data = head_step[E, Bytes](std.http.encode_last_chunk(trailers), 0)?
     deliver[E, W](writer, &data, 0)
 

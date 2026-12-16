@@ -34,9 +34,9 @@ On 64-bit Windows, single-variable lookup accepts UTF-8 names and returns UTF-8 
 | Function | Result | Contract |
 |---|---|---|
 | `get(name: &strview)` | `Result[Option[str], IoError]` | The value as text; `Nothing` when unset |
-| `get_bytes(name: &list[u8])` | `Result[Option[list[u8]], IoError]` | The value unchanged |
+| `get_bytes(name: &[u8])` | `Result[Option[list[u8]], IoError]` | The value unchanged |
 | `vars()` | `Result[list[Variable], IoError]` | A snapshot of every variable |
-| `valid_name(name: &list[u8])` | `bool` | Nonempty, with no `=` and no NUL |
+| `valid_name(name: &[u8])` | `bool` | Nonempty, with no `=` and no NUL |
 
 `Variable` has two public `list[u8]` fields, `name` and `value`.
 

@@ -3773,9 +3773,10 @@ impl Lower<'_> {
                     "{expected} is local-only; dictionary views cannot be passed to this call"
                 )));
             }
-            if let Ty::View(_, mutable) = expected {
+            if let Ty::View(element, mutable) = expected {
                 let text = *expected == text_view();
-                let (ty, loan) = self.view_argument(arg, *mutable, text, ops)?;
+                let hint = (!text).then_some(element);
+                let (ty, loan) = self.view_call_argument(arg, *mutable, text, false, hint, ops)?;
                 self.same(Some(ty), Some(expected.clone()), &arg.at)?;
                 argument_loans.push(loan);
                 continue;

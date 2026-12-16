@@ -573,8 +573,10 @@ before return. Allocations inside the key follow its own policy.
 
 #### Copy a list slice with an output allocator
 
-`Allocator.slice[T](self, source: &list[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]`
-copies the same elements as `xs[a:b:k]?` into a list backed by `out`. `T` must
+`Allocator.slice[T](self, source: &[T], start: i64 | Unset = Unset.Unset, stop: i64 | Unset = Unset.Unset, step: NonZero[i64] = 1) -> Result[list[T], AllocError]`
+copies the selected elements into a list backed by `out`. Bounds are relative
+to the source view. For example, `out.slice(&xs[2:5], 1)?` copies the last two
+elements of that three-element view. `T` must
 be loan-free and support explicit copying (no recursive owned types or custom
 destructors; `@copy` is not required). Newly copied boxes and collections use
 `out`; immutable text and `Shared` handles keep their existing backing. Use
