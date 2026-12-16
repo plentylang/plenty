@@ -125,6 +125,7 @@ fn generator_sources_stay_shared_until_the_last_dependent_use() {
         ("", "a in &xs[:]"),
         ("", "a in reversed(&xs)"),
         ("", "a in (s for s in &xs)"),
+        ("", "a in iter(&xs).generator()"),
         ("ys = [1].unwrap()", "i, a in zip(&ys, &xs)"),
         ("a = &xs[0]", "i in range(1)"),
     ] {

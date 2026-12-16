@@ -6,13 +6,17 @@ use collections::Iteration;
 
 impl Lower<'_> {
     pub(super) fn strict_streaming_origin(&self, origin: usize) -> bool {
+        self.any_item_origin(origin, |id| self.pipeline.streaming_items.contains(&id))
+    }
+
+    pub(super) fn any_item_origin(&self, origin: usize, matches: impl Fn(usize) -> bool) -> bool {
         let mut pending = vec![origin];
         let mut seen = HashSet::default();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            if self.pipeline.streaming_items.contains(&id) {
+            if matches(id) {
                 return true;
             }
             let loan = &self.loans[id];

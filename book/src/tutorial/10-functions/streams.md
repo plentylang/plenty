@@ -94,8 +94,8 @@ A stream over a list the caller keeps takes the list as a reference parameter.
 The generator borrows the list through that parameter, so it copies nothing:
 
 ```plenty
-def evens(values: &list[i64]) -> Generator[i64]:
-    iter(values).filter(def(n: &i64) -> bool: *n % 2 == 0).map(def(n: &i64) -> i64: *n).generator()
+def evens(values: &list[i64]) -> Generator[&i64]:
+    iter(values).filter(def(n: &i64) -> bool: *n % 2 == 0).generator()
 
 def main() -> Result[(), AllocError | IoError]:
     mut values = [1, 2, 3, 4]?
@@ -111,11 +111,14 @@ def main() -> Result[(), AllocError | IoError]:
 5
 ```
 
-The caller's `values` stays borrowed until the stream's last use, here the end
-of the loop; appending while the stream could still resume is a borrow error.
-The items must be owned, so the `map` copies each `&i64` out. A stream cannot
-borrow a list local to the function that returns it, and a callback that
-borrows cannot be converted; return an owned collection instead.
+Each `n` points into `values`. You can append after the loop because the
+stream and its items have had their last use. Keeping an item to read later
+would keep the list borrowed, even after dropping the stream. To yield
+independent integers, add `.map(def(n: &i64) -> i64: *n)` before
+`.generator()` and return `Generator[i64]`.
+
+A returned stream cannot borrow a list local to the function that returns
+it. Callbacks in the converted pipeline must own their captures.
 
 Each `next` resumes the generator, which costs more than a fused local loop.
 Consume a pipeline where it is built unless a resumable stream must cross a

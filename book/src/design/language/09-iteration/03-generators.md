@@ -447,7 +447,7 @@ Limits:
   longer used.
 - An item returned by `next` through a `&mut Generator[&T]` parameter keeps
   the generator borrowed, not only its source.
-- `.generator()`, `sorted` and `extend` reject reference items.
+- `sorted` and `extend` reject reference items.
   A comprehension can read them to produce owned elements, as in
   `[*x for x in names(&xs)]?`. Text `join` accepts `Generator[&str]`.
 - A generator cannot be assigned through a `&mut Generator[T]` reference when
