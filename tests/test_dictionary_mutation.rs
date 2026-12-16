@@ -473,15 +473,16 @@ match counts.get_mut(&packet[1:-1]):
         *value = 7
     case Nothing:
         pass
+mut observed = 0
 match counts.get_ref(&line[1:-1]):
     case Some(value):
-        print(*value).unwrap()
+        observed = *value
     case Nothing:
         pass
 print("__test_restore_allocations__").unwrap()
 print("__test_end_no_allocations__").unwrap()
-print(present, missing).unwrap()
+print(observed, present, missing).unwrap()
 "#,
-        "7\nTrue -1",
+        "7 True -1",
     );
 }
