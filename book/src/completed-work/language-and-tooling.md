@@ -604,7 +604,9 @@ locals, fields, elements and calls never narrow. The k-nucleotide benchmarks
 dropped their `unchecked:` suite. See [range loops](../design/language/03-types/intervals.md#range-loops)
 and [comparisons](../design/language/03-types/intervals.md#comparisons).
 
-This slice uses `Bounded` as the first consumer rather than requiring arrays.
+Issue #1105 adds [integer interval sources](../design/language/03-types/intervals.md#sources)
+for standard integer minima and maxima and immutable zero-based enumeration
+indexes on fresh forward list, array and view cursors.
 [Remaining B83/B96 scope](../backlog.md) stays in the backlog.
 
 ## B97 compile-time dimensions

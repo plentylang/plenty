@@ -150,7 +150,7 @@ code-size growth.
   `x86-64`). Revisit match density/size policies, additional spill-reload
   folding, statement packing or keeping a third field in a vector only when
   source-level measurements show a repeatable gain.
-- **Intervals and arithmetic lowering:** checker intervals for `min`/`max`, call
+- **Intervals and arithmetic lowering:** checker intervals for general call
   results, broader loop counters and narrowing by dominating `if`/`while`
   comparisons (each only as one exception-free rule; also tracked in B96). In
   codegen: signed dividends that may be negative, an x86-64 address-folded add
@@ -202,7 +202,7 @@ code-size growth.
 | B80 | Plotting | Finish the [accepted core milestone](proposals/std-plot.md): remaining scales, smoothing, broader facet controls and font-measured layout. Then broader geoms/PNG, dates, reflected records and a separate dataframe bridge. [Delivered subset](completed-work/libraries.md#b80-plotting). |
 | B83 | Inline arrays and value-generic extensions | Remaining accepted [design](proposals/value-generics.md): per-instance assertions, then measured internal SIMD rewrite (B23). Derived sizes in signatures remain deferred. Index types tied to a view binding are a [proposal](proposals/value-dependent-types.md) gated on a measured whole-program gain. [Delivered value parameters and inline arrays](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
 | B87 | Std conventions | Align the deviations listed in [Standard library conventions](design/stdlib/conventions.md) as scheduled (booleans with B36, byte inputs with B39); file issues for untracked ones (`bounds:` vs `limits:`, `AllocError` unions, predicate names, `count()` sizes and `watch` shapes). |
-| B96 | Bounded integer adoption | Further interval sources only when each is one exception-free rule (`min`/`max`, `enumerate` indexes, narrowing after `while` loops and in `match` arms); adopt `Bounded` for `std.http.Limits.max_line`/`max_head` (`>= 2`) and fixed `std` ceilings (dynamic values currently still trap under ceiling metadata, issue #686). [Delivered subset](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
+| B96 | Bounded integer adoption | Further interval sources only when each is one exception-free rule (broader enumeration sources, narrowing after `while` loops and in `match` arms); adopt `Bounded` for `std.http.Limits.max_line`/`max_head` (`>= 2`) and fixed `std` ceilings (dynamic values currently still trap under ceiling metadata, issue #686). [Delivered subset](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
 
 ### Safety boundaries
 

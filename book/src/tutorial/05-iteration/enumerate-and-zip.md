@@ -42,6 +42,22 @@ def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
 [10, 21]
 ```
 
+To print one-based line numbers while keeping zero-based indexes, add one
+inside the loop. Each index is below the list length, so the addition fits
+`i64` even for the longest list.
+
+```plenty
+def main() -> Result[(), AllocError | IoError]:
+    lines = ["red", "green"]?
+    for index, line in enumerate(&lines):
+        print(index + 1, line)?
+    Ok(())
+```
+```output
+1 red
+2 green
+```
+
 Both helpers work directly in loop and comprehension sources. They add no
 allocation and evaluate their input expressions once, from left to right.
 They do not yet produce a value you can store or pass to `next`. Borrowed

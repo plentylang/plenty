@@ -1098,6 +1098,16 @@ impl Lower<'_> {
         Ok(true)
     }
 
+    fn note_position(&mut self, slot: u8) {
+        self.slot_intervals.insert(
+            slot,
+            crate::interval::Interval {
+                lo: 0,
+                hi: i128::from(i64::MAX) - 1,
+            },
+        );
+    }
+
     fn pipeline_pair_adapter(
         &mut self,
         mut left: Pipeline,
@@ -1122,8 +1132,9 @@ impl Lower<'_> {
             && args.is_empty()
             && let Some(counter) = left.iteration.counter
         {
-            // The cursor's row index is the count, and its step cannot
-            // overflow; see `Iteration::counter`.
+            // Only a reached item has an index. The cursor's length
+            // fits i64, so every such position is strictly below MAX.
+            self.note_position(counter);
             [
                 Local {
                     slot: counter,
@@ -1140,8 +1151,15 @@ impl Lower<'_> {
                     Expression::NamedArgument(name, value) if name == "start" => value,
                     _ => start,
                 };
+                self.interval = None;
                 let actual = self.owned_argument(start, Some(Ty::I64), ops)?;
                 self.same(actual, Some(Ty::I64), &start.at)?;
+                if left.iteration.counter.is_some()
+                    && self.operand_interval(start, &Ty::I64)
+                        == Some(crate::interval::Interval::point(0))
+                {
+                    self.note_position(counter);
+                }
             } else {
                 ops.push(Op::PushInt(Value::I64(0)));
             }

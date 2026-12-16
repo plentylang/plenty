@@ -1871,3 +1871,117 @@ def main() -> Result[(), IoError]:
 ";
     support::assert_file_traps(source, "overflow");
 }
+
+#[test]
+fn integer_extrema_keep_both_endpoints_and_argument_order() {
+    let source = r#"import std.math as math
+from std.math import max as larger
+type ByteValue = Bounded[i64, 0, 255]
+
+def clamp(x: i64) -> ByteValue:
+    ByteValue.from(math.min(larger(x, 0), 255))
+
+def bump(x: i64) -> i64:
+    math.min[i64](b=255, a=math.max[i64](0, x)) + 1
+
+def show(x: i64) -> Result[i64, IoError]:
+    print(x)?
+    Ok(x)
+
+def checked_add(x: i64) -> Result[i64, OverflowError[i64]]:
+    r = checked:
+        math.min(x, 255) + 1
+    Ok(r?)
+
+def main() -> Result[(), IoError | OverflowError[i64]]:
+    print(clamp(i64.MIN).get(), clamp(i64.MAX).get(), bump(i64.MAX), checked_add(10)?)?
+    print(math.min(b=show(2)?, a=show(1)?))?
+    Ok(())
+"#;
+    runs(source, "0 255 256 11\n2\n1\n1\n");
+    assert_eq!(checks(&clif(source, "bump")).0, 0);
+    for (ty, _, _) in WIDTHS {
+        for (lo, hi, fits) in [(1, 10, true), (2, 10, false), (1, 9, false)] {
+            let code = format!(
+                "import std.math as m\ntype Domain = Bounded[{ty}, {lo}, {hi}]\ndef clamp(x: {ty}) -> Domain:\n    Domain.from(m.max[{ty}](1, m.min[{ty}](x, 10)))\ndef main() -> ():\n    drop(clamp({ty}.MAX))\n"
+            );
+            if fits {
+                accepted(&code);
+            } else {
+                rejected(&code, "this value is in 1..10");
+            }
+        }
+    }
+    rejected(
+        "def min(a: i64, b: i64) -> i64:\n    a\ndef bad(x: i64) -> i64:\n    min(x, 0) + 1\ndef main() -> ():\n    drop(bad(i64.MAX))",
+        "OverflowError[i64]",
+    );
+}
+
+#[test]
+fn enumerate_positions_follow_the_fresh_cursor() {
+    let source = r#"def positions(xs: &list[i64]) -> i64:
+    mut last = 0
+    for i, x in enumerate(xs):
+        if *x == 0:
+            continue
+        last = i + 1
+        for i, y in iter(xs).enumerate(0):
+            drop(i + 1)
+        drop(i + 1)
+    last
+
+def main() -> Result[(), AllocError | IoError]:
+    xs: list[i64] = []?
+    print(positions(&xs), positions(&[42]?), positions(&[0, 9]?))?
+    for i, x in iter(&xs[:]).enumerate():
+        drop(i + 1)
+    for i, x in enumerate([1]?, i64.MAX):
+        print(i)?
+    for i, x in enumerate([1]?, i64.MIN):
+        print(i)?
+    Ok(())
+"#;
+    runs(source, "0 1 2\n9223372036854775807\n-9223372036854775808\n");
+    for statement in [
+        "for mut i, x in enumerate(xs):\n        i = i64.MAX",
+        "for i, x in enumerate(xs, i64.MAX):",
+        "for i, x in enumerate(xs, i64.MIN):",
+        "for i, x in iter(xs).enumerate(1):",
+        "for i, x in enumerate(items()):",
+    ] {
+        rejected(
+            &format!(
+                "def items() -> Generator[i64]:\n    yield 1\ndef test(xs: &list[i64]) -> ():\n    {statement}\n        drop(i + 1)\ndef main() -> ():\n    pass\n"
+            ),
+            "OverflowError[i64]",
+        );
+    }
+}
+
+#[test]
+fn enumeration_does_not_prove_external_bounds_or_change_overflow() {
+    for (body, expected) in [
+        (
+            "other = [5].unwrap()\nfor i, x in enumerate([1, 2].unwrap()):\n    print(other[i]).unwrap()",
+            "index out of bounds",
+        ),
+        (
+            "for i, x in enumerate([1, 2].unwrap(), i64.MAX):\n    print(i).unwrap()",
+            "overflow",
+        ),
+    ] {
+        let output = support::run(body);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{error}"
+        );
+    }
+    let source = "type Position = Bounded[i64, 1, 9223372036854775807]\ndef f(xs: &list[i64]) -> ():\n    for i, x in enumerate(xs):\n        drop(Position.from(i + 1))\ndef main() -> ():\n    pass\n";
+    accepted(source);
+    rejected(
+        &source.replace("5807", "5806"),
+        "this value is in 1..9223372036854775807",
+    );
+}

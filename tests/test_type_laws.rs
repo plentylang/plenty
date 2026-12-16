@@ -492,6 +492,47 @@ def probe(x: {left}, y: {right}) -> {left}:
 }
 
 #[test]
+fn integer_extrema_and_zero_based_positions_fit_exactly_the_proved_domain() {
+    // Enumerate concrete results independently of the endpoint formulas.
+    for (op, select) in [("min", i64::min as fn(i64, i64) -> i64), ("max", i64::max)] {
+        let values: Vec<_> = (-3..=4)
+            .flat_map(|x| (2..=6).map(move |y| select(x, y)))
+            .collect();
+        let lo = *values.iter().min().unwrap();
+        let hi = *values.iter().max().unwrap();
+        for (lower, upper) in [(lo, hi), (lo + 1, hi), (lo, hi - 1)] {
+            let expected = if values.iter().all(|v| (lower..=upper).contains(v)) {
+                Accept
+            } else {
+                Reject("this value is in")
+            };
+            check(
+                format!(
+                    "from std.math import {op} as choose\ntype Out = Bounded[i64, {lower}, {upper}]\ndef f(x: Bounded[i64, -3, 4], y: Bounded[i64, 2, 6]) -> Out:\n    Out.from(choose(b=y.get(), a=x.get()))"
+                ),
+                expected,
+            );
+        }
+    }
+
+    for source in ["enumerate(xs)", "iter(xs).enumerate()", "enumerate(xs, 0)"] {
+        for delta in [1, 2] {
+            let expected = if (i64::MAX - 1).checked_add(delta).is_some() {
+                Accept
+            } else {
+                Reject("OverflowError[i64]")
+            };
+            check(
+                format!(
+                    "def f(xs: &list[i64]) -> ():\n    for i, x in {source}:\n        drop(i + {delta})"
+                ),
+                expected,
+            );
+        }
+    }
+}
+
+#[test]
 fn matching_every_subset_of_boolean_triples() {
     // Each pattern covers exactly one point of the eight-value product.
     let values = ["False", "True"];

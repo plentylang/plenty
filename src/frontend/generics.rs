@@ -1883,6 +1883,7 @@ impl Lower<'_> {
         if name == pipelines::MATH_SUM {
             return self.math_sum(types, args, at, ops).map(Some);
         }
+        let extremum = intervals::Extremum::resolve(name, self.generics);
         if let Some(types) = types {
             let template = self
                 .generics
@@ -1892,7 +1893,7 @@ impl Lower<'_> {
             let actual =
                 value_generics::resolve_arguments(&template.type_params, types, self.aliases, at)?;
             let symbol = self.specialize(name, actual, at)?;
-            return self.call_named_with_receiver(&symbol, args, at, method, ops);
+            return self.call_named_with_receiver(&symbol, args, at, method, extremum, ops);
         }
         if let Some((callee, arguments)) = self.prepare_named_call(name, args, at, method)? {
             return self.generic_call_inner(&callee, None, &arguments, at, method, expected, ops);
@@ -1955,7 +1956,11 @@ impl Lower<'_> {
         let mut lent_loans = Vec::new();
         let mut frames = Vec::new();
         let mut lent = false;
+        let mut first_bound = None;
         for (index, (arg, (_, pattern))) in args.iter().zip(&template.inputs).enumerate() {
+            if extremum.is_some() {
+                self.interval = None;
+            }
             if let Some(declared) = lent_pattern(pattern)
                 .then(|| self.lendable_type(arg))
                 .flatten()
@@ -2096,6 +2101,15 @@ impl Lower<'_> {
                 }
                 ty
             };
+            if let Some(kind) = extremum
+                && let Some(bound) = self.operand_interval(arg, &ty)
+            {
+                if let Some(first) = first_bound {
+                    kind.record(self, at, &ty, first, bound);
+                } else {
+                    first_bound = Some(bound);
+                }
+            }
             // Infer only K, and only at the authenticated method's view parameter.
             // In particular, recursive inference through a Callable never unwraps KeyView.
             let (pattern, actual) = if let Ty::KeyView(key) = &ty {
