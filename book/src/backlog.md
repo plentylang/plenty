@@ -13,13 +13,57 @@ record rationale and alternatives, not another work queue.
 
 ## Current position
 
-Issue severity takes precedence over the batches below. Defects, reproductions,
-claims and review state belong in the shared `issues.db`. Nothing on this page
-assigns ownership or approves an API without scoped agreement and acceptance
-checks. Preserve existing installed-toolchain, CLI/data, JSON-service,
-mutual-TLS and HTTP qualification checks during further work.
+The highest priorities are to make allocation predictable, let more APIs
+return borrows safely and reduce the memory cost of common values. Recent
+[deliveries](completed-work.md) make these easier to tackle. Read-only APIs
+now accept slices across the standard library, fixed-capacity tables support
+consuming iteration, and generators can yield shared references into external
+data. Borrowed dictionary lookups, cached sort keys and user-defined membership
+also remove common workarounds.
+
+Issue severity takes precedence over this ranking. Defects, reproductions,
+claims and review state belong in the shared `issues.db`. These recommendations
+leave ownership and API approval open. Preserve the installed-toolchain,
+CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 
 ### Next batches
+
+| Priority | Work | First step |
+| ---: | --- | --- |
+| 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Audit formatting temporaries and collection scratch space, then JSON, URL and SQLite paths. Verify that a provider refusal never silently falls back to system allocation. |
+| 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live. |
+| 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
+| 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
+| 5 | B96 — integer intervals | Build on `min`, `max` and enumeration bounds. Extend [comparison narrowing](design/language/03-types/intervals.md#limits) to `if` expressions, then consider `match` arms separately. |
+| 6 | B76 — analytical workloads | Use large or rejection-heavy sales reports to decide where streaming multiple outputs pays off. |
+| 7 | [B18 — macOS and Windows](#b18--macos-and-windows-implementation-sequence) | Establish native CI and test object formats, linking and calling conventions before broadening runtime support. |
+| 8 | B22 — completion notification | Replace 10 ms polling in `std.sync.Completions` with wait-for-any notification. Test wakeup latency and races between registration and completion. |
+
+**Suggested parallel work.** Start separate investigations for B13, B11 and
+B19. Alongside them, scope independent changes for B96 and B22, stable
+`sorted` copies (B37), early termination for parallel `any` and `all` (B75)
+and JSON Lines (B51). Keep actor measurements separate from builds and tests.
+
+### Performance evidence
+
+[B101](completed-work/performance.md#b101--caller-context-in-view-loops-issue-1106)
+reduced median elapsed time on x86-64 by 19.8% for mixed records and 48.6%
+for digit classification. A static proof let the compiler skip caller-context
+work in those loops. The HTTP decoder showed no clear timing gain. Apply the
+same workload checks to shared slices created inside loops and redundant
+text retain/release operations.
+
+In the [x86-64 Linux actor comparison](development/http/actor-http-tls-comparison.md#warm-tls-throughput-after-checkpoint-changes),
+five of six cases reached 80% of Axum throughput on 64 warm TLS connections.
+Both one-worker GETs cleared the target in only five of eight rounds. Aim for
+a repeatable margin across all six cases.
+
+| Share of Axum throughput | Small GET | 16 KiB GET | Echo |
+| --- | ---: | ---: | ---: |
+| 1 worker | 79.45% | 80.40% | 83.00% |
+| 4 workers | 85.23% | 85.67% | 82.42% |
+
+### Workload and API decisions
 
 - **B76 — analytical workloads:** fixed-size arrays, dictionary semantics,
   nested casts and broader list operations need separate scope. Use the
@@ -54,10 +98,10 @@ case and an agreed contract.
   callback-effect inference remain deferred. Existing
   [channel](design/facilities/03-concurrency/channels.md#what-the-rule-does-not-decide)
   and [executor](design/facilities/03-concurrency/executors.md#shutdown-and-live-receivers)
-  checks do not establish deadlock freedom. [`std.sync.Completions`](design/stdlib/sync.md#completionst)
-  currently polls futures in 10 ms slices; replacing that with wait-for-any
-  (pool-level completion condition variable with a generation count, or
-  per-collector wakers registered on each future) remains open.
+  checks do not establish deadlock freedom. Replacing polling in
+  [`std.sync.Completions`](design/stdlib/sync.md#completionst)
+  can proceed independently. Compare a pool-level completion condition variable
+  and generation count with per-collector wakers registered on each future.
   [Delivered subset](completed-work/language-and-tooling.md#b22-native-concurrency).
 - Automatic parallelization (B24), optional backends (B20), stored-reference
   relationships (B11), broader callback erasure (B32) and automatic deep
@@ -150,8 +194,9 @@ code-size growth.
   folding, statement packing or keeping a third field in a vector only when
   source-level measurements show a repeatable gain.
 - **Intervals and arithmetic lowering:** checker intervals for general call
-  results, broader loop counters and narrowing by dominating `if`/`while`
-  comparisons (each only as one exception-free rule; also tracked in B96). In
+  results, broader loop counters and narrowing in `if` expressions,
+  `match` arms and after `while` loops. Each B96 extension needs one
+  exception-free rule. In
   codegen: signed dividends that may be negative, an x86-64 address-folded add
   of precomputed dividends in Cranelift (replacing subtract + two copies),
   loop-carried bounds for unsigned locals written by constant remainder, and
@@ -201,7 +246,7 @@ code-size growth.
 | B80 | Plotting | Finish the [accepted core milestone](proposals/std-plot.md): remaining scales, smoothing, broader facet controls and font-measured layout. Then broader geoms/PNG, dates, reflected records and a separate dataframe bridge. [Delivered subset](completed-work/libraries.md#b80-plotting). |
 | B83 | Inline arrays and value-generic extensions | Remaining accepted [design](proposals/value-generics.md): per-instance assertions, then measured internal SIMD rewrite (B23). Derived sizes in signatures remain deferred. Index types tied to a view binding are a [proposal](proposals/value-dependent-types.md) gated on a measured whole-program gain. [Delivered value parameters and inline arrays](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
 | B87 | Std conventions | Align the deviations listed in [Standard library conventions](design/stdlib/conventions.md) as scheduled (booleans with B36, byte inputs with B39); file issues for untracked ones (`bounds:` vs `limits:`, `AllocError` unions, predicate names, `count()` sizes and `watch` shapes). |
-| B96 | Bounded integer adoption | Further interval sources only when each is one exception-free rule (broader enumeration sources, narrowing after `while` loops and in `match` arms); adopt `Bounded` for `std.http.Limits.max_line`/`max_head` (`>= 2`) and fixed `std` ceilings (dynamic values currently still trap under ceiling metadata, issue #686). [Delivered subset](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
+| B96 | Bounded integer adoption | Further interval sources only when each is one exception-free rule (broader enumeration sources, narrowing in `if` expressions, after `while` loops and in `match` arms); adopt `Bounded` for `std.http.Limits.max_line`/`max_head` (`>= 2`) and fixed `std` ceilings (dynamic values currently still trap under ceiling metadata, issue #686). [Delivered subset](completed-work/language-and-tooling.md#b83-value-parameters-and-b96-bounded-integers). |
 
 ### Safety boundaries
 
