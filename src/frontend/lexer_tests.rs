@@ -121,6 +121,10 @@ fn a_dot_before_a_digit_starts_a_number() {
 #[test]
 fn string_prefixes_apply_only_to_their_exact_spelling() {
     assert_eq!(
+        lex(r#"r"\d+""#).unwrap(),
+        [text(r"\d+"), Kind::Newline, Kind::Eof]
+    );
+    assert_eq!(
         lex("b'ab'").unwrap(),
         [
             Kind::Bytes(b"ab".as_slice().into()),
@@ -148,7 +152,7 @@ fn string_prefixes_apply_only_to_their_exact_spelling() {
         ("ff\"x\"", &["ff"]),
         ("fbx'x'", &["fbx"]),
         ("u'x'", &["u"]),
-        ("r'x'", &["r"]),
+        ("r 'x'", &["r"]),
         ("b 'x'", &["b"]),
         ("f 'x'", &["f"]),
     ] {

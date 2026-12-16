@@ -422,6 +422,9 @@ impl Lower<'_> {
                     return Some(output);
                 }
                 match self.place_type(base) {
+                    Some(Ty::Class(class)) if class.name.as_ref() == "std.regex.TextCaptures" => {
+                        return self.direct_output_hint(&crate::record::method(&class.name, name));
+                    }
                     Some(Ty::Atomic(element)) => {
                         return super::atomic::method_output(&element, name);
                     }
@@ -513,6 +516,7 @@ impl Lower<'_> {
             {
                 Some(crate::sum::result(Ty::Str, crate::sum::alloc_error()))
             }
+            Expression::Index(..) if self.capture_read(e).is_some() => Some(text_view()),
             Expression::Index(base, _)
                 if self.slice_view_type(base, false) == Some(text_view()) =>
             {

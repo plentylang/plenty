@@ -440,6 +440,7 @@ Text brackets never select the source's provider.
 | Operation | Meaning |
 | --- | --- |
 | `len(v)` | Number of scalars; scans the view's text, as positions do |
+| `v.to_str()` | Copy this view into an owned `Result[str, AllocError]` |
 | `v.byte_len()` | Number of UTF-8 bytes; constant time |
 | `v.as_bytes()` | Shared `&[u8]` over the selected UTF-8 bytes, without copying, allocating or scanning |
 | `v[i]` | Scalar `i` as a one-scalar `str`; a negative index counts from the end, and an index outside the view traps |

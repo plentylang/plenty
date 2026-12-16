@@ -116,6 +116,8 @@ pub const CLIST_SLICE: i64 = 532;
 /// for it.
 pub const SLICE_START: i64 = 1;
 pub const SLICE_STOP: i64 = 2;
+/// Both bounds present, in bytes of a UTF-8 text view.
+pub const SLICE_UTF8_BYTES: i64 = 4;
 /// `&substr` views of text (issue #595). A view is the address of its first
 /// byte and its byte count.
 pub const TEXT_VIEW_SUBVIEW: i64 = 592;

@@ -910,11 +910,12 @@ pub class Match:
     pub def is_empty(self) -> bool:
         self.end == self.start
 
+    def valid(self, text: &strview) -> bool:
+        self.start >= 0 and self.start <= self.end and self.end <= text.byte_len() and __regex_text_at(text, self.start) != -2 and __regex_text_at(text, self.end) != -2
+
     # A copy of the matched text. `haystack` must be the searched text.
     pub def text(self, haystack: &strview) -> Result[str, RegexError]:
-        if self.start < 0 or self.start > self.end or self.end > haystack.byte_len():
-            return Err(RegexError.OutOfRange)
-        if __regex_text_at(haystack, self.start) == -2 or __regex_text_at(haystack, self.end) == -2:
+        if not self.valid(haystack):
             return Err(RegexError.OutOfRange)
         held(__regex_text_slice(haystack, self.start, self.end))
 
@@ -924,10 +925,74 @@ pub class Match:
             return Err(RegexError.OutOfRange)
         held(std.bytes.from_bytes(&data[self.start:self.end]))
 
+class GroupNames:
+    names: list[str]
+
+# Forward the loan of the checked byte range to the caller.
+def borrowed(text: &strview) -> &strview:
+    text
+
+# The input comes first because the result borrows from it.
+pub def view(text: &strview, span: Match) -> Result[&strview, RegexError]:
+    if not span.valid(text):
+        return Err(RegexError.OutOfRange)
+    Ok(borrowed(__regex_text_view(text, span.start, span.end)))
+
+pub class TextCaptures:
+    _source: str
+    _spans: Captures
+
+    pub def len(self) -> i64:
+        self._spans.len()
+
+    pub def span(self, name: &strview) -> Option[Match]:
+        self._spans.name(name)
+
+    pub def span_at(self, index: i64) -> Option[Match]:
+        self._spans.get(index)
+
+    def view(self, item: Option[Match]) -> Option[&strview]:
+        match item:
+            case Some(m):
+                Some(borrowed(__regex_text_view(self._source, m.start, m.end)))
+            case Nothing:
+                Nothing
+
+    pub def name(self, name: &strview) -> Option[&strview]:
+        self.view(self.span(name))
+
+    pub def get(self, index: i64) -> Option[&strview]:
+        self.view(self.span_at(index))
+
+    pub def require(self, name: &strview) -> &strview:
+        m = self.span(name).expect("missing named capture")
+        borrowed(__regex_text_view(self._source, m.start, m.end))
+
+    pub def require_at(self, index: i64) -> &strview:
+        m = self.span_at(index).expect("missing numbered capture")
+        borrowed(__regex_text_view(self._source, m.start, m.end))
+
+    pub def text(self, name: &strview) -> Result[str, RegexError]:
+        self.span(name).expect("missing named capture").text(self._source)
+
+    pub def to_dict(self, max_bytes: NonNegative[i64] = 1048576) -> Result[dict[str, str], RegexError]:
+        mut result: dict[str, str] = held(dict[str, str].new())?
+        mut size = 0
+        for index in range(1, self.len()):
+            name = self._spans._groups.names[index]
+            if name != "":
+                if Some(m) = self.span_at(index):
+                    # Only participating spans occur here, with end >= start.
+                    count = unchecked:
+                        m.end - m.start
+                    size = output_extent(size, count, max_bytes.get())?
+                    held(result.insert(name, m.text(self._source)?))?
+        Ok(result)
+
 # Group matches; group 0 is the whole match.
 pub class Captures:
     _slots: list[i64]
-    _names: list[str]
+    _groups: Shared[GroupNames]
 
     pub def len(self) -> i64:
         # The slot array has even nonnegative length; divisor 2 is positive.
@@ -949,8 +1014,8 @@ pub class Captures:
             Some(Match(start, end))
 
     pub def name(self, name: &strview) -> Option[Match]:
-        for index in range(1, len(self._names)):
-            if self._names[index] == name:
+        for index in range(1, len(self._groups.names)):
+            if name != "" and self._groups.names[index] == name:
                 return self.get(index)
         Nothing
 
@@ -1314,6 +1379,11 @@ class Vm:
                 return Ok(True)
             if end == -1:
                 return Ok(False)
+        self.pike(program, text, data, textual, start, early, False)
+
+    # Full matches seed only position zero. Ignore early accepts without
+    # pruning lower-priority paths that could consume the rest of the text.
+    def pike(self: &mut Vm, program: &Regex, text: &strview, data: &[u8], textual: bool, start: i64, early: bool, full: bool) -> Result[bool, Limit]:
         # machine_extents bounds sparse/capture offsets for current=0/1 and
         # pc/index < n. Work increments only below max_work. A decoded unit
         # advances at by its validated width to <= input_len, including invalid bytes.
@@ -1327,18 +1397,18 @@ class Vm:
             mut at = start
             while True:
                 if self._count[current] == 0:
-                    if matched:
+                    if matched or (full and at != 0):
                         break
-                    if program._filter_width > program._prefix.byte_len():
+                    if not full and program._filter_width > program._prefix.byte_len():
                         at = self.candidate(program, text, data, textual, at)?
                         if at < 0:
                             break
-                    elif textual and program._prefix.byte_len() > 0:
+                    elif not full and textual and program._prefix.byte_len() > 0:
                         found = __regex_text_find(text, &program._prefix, at)
                         if found < 0:
                             break
                         at = found
-                if not matched:
+                if not matched and (not full or at == 0):
                     for k in range(slots):
                         self._cur[k] = -1
                     self.add(program, current, 0, at, text, data, textual)?
@@ -1354,6 +1424,8 @@ class Vm:
                     self._work += 1
                     op = program._op[pc]
                     if op == op_match:
+                        if full and unit >= 0:
+                            continue
                         if early:
                             return Ok(True)
                         source = (current * n + pc) * slots
@@ -1456,7 +1528,7 @@ pub class Regex:
     _item_kind: list[i64]
     _item_low: list[i64]
     _item_high: list[i64]
-    _names: list[str]
+    _groups: Shared[GroupNames]
     _prefix: str
     _filter: list[i64]
     _filter_width: i64
@@ -1475,11 +1547,11 @@ pub class Regex:
 
     # Groups including group 0, the whole match.
     pub def group_count(self) -> i64:
-        len(self._names)
+        len(self._groups.names)
 
     pub def group_index(self, name: &strview) -> Option[i64]:
-        for index in range(1, len(self._names)):
-            if self._names[index] == name:
+        for index in range(1, len(self._groups.names)):
+            if name != "" and self._groups.names[index] == name:
                 return Some(index)
         Nothing
 
@@ -1619,7 +1691,7 @@ pub class Regex:
     def prepare_packed_filter(self: &mut Regex) -> Result[(), RegexError]:
         if self._filter_width < 2:
             return Ok(())
-        mut exact = len(self._names) == 1
+        mut exact = len(self._groups.names) == 1
         mut pending = held(list[(i64, i64, i64)].new())?
         held(pending.append((0, 0, 0)))?
         mut paths = integers()?
@@ -1701,7 +1773,7 @@ pub class Regex:
     # L [^R][^R]* R. Check the greedy loop and its optional entry explicitly.
     def prepare_delimiters(self) -> Option[Delimiters]:
         n = len(self._op)
-        if len(self._names) != 1 or n < 7 or n > 9 or self._prefix.byte_len() != 1:
+        if len(self._groups.names) != 1 or n < 7 or n > 9 or self._prefix.byte_len() != 1:
             return Nothing
         unchecked:
             close = n - 3
@@ -1927,7 +1999,7 @@ pub class Regex:
     def captured(self, text: &strview, data: &[u8], textual: bool, start: i64) -> Result[Option[Captures], RegexError]:
         # compile's memory preflight proves the complete slot count fits.
         slots = unchecked:
-            2 * len(self._names)
+            2 * len(self._groups.names)
         match self.first(text, data, textual, start, slots)?:
             case Some(vm):
                 Ok(Some(self.captures_of(&vm)?))
@@ -1938,10 +2010,7 @@ pub class Regex:
         mut slots = integers()?
         for k in range(vm._slots):
             held(slots.append(vm._found[k]))?
-        mut names = held(list[str].new())?
-        for index in range(len(self._names)):
-            held(names.append(held(copy(self._names[index]))?))?
-        Ok(Captures(slots, names))
+        Ok(Captures(slots, self._groups.share()))
 
     def matches(self, text: &strview, data: &[u8], textual: bool) -> Result[bool, RegexError]:
         mut vm = self.machine(0)?
@@ -1964,10 +2033,82 @@ pub class Regex:
     pub def find_bytes(self, data: &[u8], start: i64) -> Result[Option[Match], RegexError]:
         self.found("", data, False, start)
 
-    pub def captures(self, text: &strview) -> Result[Option[Captures], RegexError]:
+    pub def group_names(self) -> Result[list[str], RegexError]:
+        mut names = held(list[str].new())?
+        for index in range(1, self.group_count()):
+            if self._groups.names[index] != "":
+                held(names.append(self._groups.names[index]))?
+        Ok(names)
+
+    pub def captures(self, text: &str) -> Result[Option[TextCaptures], RegexError]:
+        self.captures_at(text, 0)
+
+    pub def captures_at(self, text: &str, start: i64) -> Result[Option[TextCaptures], RegexError]:
+        match self.capture_spans_at(text, start)?:
+            case Some(spans):
+                Ok(Some(TextCaptures(*text, spans)))
+            case Nothing:
+                Ok(Nothing)
+
+    pub def fullmatch(self, text: &str) -> Result[Option[TextCaptures], RegexError]:
+        mut cursor = self.capture_cursor()?
+        self.fullmatch_with(text, &mut cursor)
+
+    pub def capture_cursor(self) -> Result[Cursor, RegexError]:
+        # Preflight at compile time checked this product.
+        slots = unchecked:
+            2 * self.group_count()
+        self.scan(slots)
+
+    pub def fullmatch_with(self, text: &str, cursor: &mut Cursor) -> Result[Option[TextCaptures], RegexError]:
+        if not self.compatible(cursor) or cursor._vm._slots != capture_slot(self.group_count(), 0)?:
+            return Err(RegexError.OutOfRange)
+        cursor._vm._work = 0
+        if cursor._vm.pike(self, text, text.as_bytes(), True, 0, False, True).map_error(RegexError.LimitExceeded)?:
+            return Ok(Some(TextCaptures(*text, self.captures_of(&cursor._vm)?)))
+        Ok(Nothing)
+
+    pub def find_iter(self, text: &strview) -> Generator[Result[Match, RegexError]]:
+        match self.cursor():
+            case Err(error):
+                yield Err(error)
+            case Ok(state):
+                mut cursor = state
+                while True:
+                    match self.next_match(text, &mut cursor):
+                        case Ok(Some(item)):
+                            yield Ok(item)
+                        case Ok(Nothing):
+                            break
+                        case Err(error):
+                            yield Err(error)
+                            break
+
+    pub def captures_iter(self, text: str) -> Generator[Result[TextCaptures, RegexError]]:
+        match self.capture_cursor():
+            case Err(error):
+                yield Err(error)
+            case Ok(state):
+                mut cursor = state
+                while True:
+                    match self.next_match(text, &mut cursor):
+                        case Ok(Some(_)):
+                            match self.captures_of(&cursor._vm):
+                                case Ok(spans):
+                                    yield Ok(TextCaptures(text, spans))
+                                case Err(error):
+                                    yield Err(error)
+                                    break
+                        case Ok(Nothing):
+                            break
+                        case Err(error):
+                            yield Err(error)
+                            break
+
+    pub def capture_spans(self, text: &strview) -> Result[Option[Captures], RegexError]:
         self.captured(text, &self._empty, True, 0)
 
-    pub def captures_at(self, text: &strview, start: i64) -> Result[Option[Captures], RegexError]:
+    pub def capture_spans_at(self, text: &strview, start: i64) -> Result[Option[Captures], RegexError]:
         self.captured(text, &self._empty, True, start)
 
     pub def captures_bytes(self, data: &[u8], start: i64) -> Result[Option[Captures], RegexError]:
@@ -1988,9 +2129,12 @@ pub class Regex:
     pub def next_match_bytes(self, data: &[u8], cursor: &mut Cursor) -> Result[Option[Match], RegexError]:
         self.next("", data, False, cursor)
 
+    def compatible(self, cursor: &Cursor) -> bool:
+        cursor._pattern == self._pattern and cursor._max_memory == self._max_memory and cursor._vm._max_work == self._max_work and cursor._vm._n == len(self._op) and cursor._vm._slots >= 2
+
     def next(self, text: &strview, data: &[u8], textual: bool, cursor: &mut Cursor) -> Result[Option[Match], RegexError]:
         cursor._vm._work = 0
-        if cursor._pattern != self._pattern or cursor._max_memory != self._max_memory or cursor._vm._max_work != self._max_work or cursor._vm._n != len(self._op) or cursor._vm._slots < 2:
+        if not self.compatible(cursor):
             return Err(RegexError.OutOfRange)
         if not cursor._done and not valid_start(text, data, textual, cursor._at):
             return Err(RegexError.OutOfRange)
@@ -2069,7 +2213,7 @@ pub class Regex:
         parts = self.template(template)?
         # compile's memory preflight proves the complete slot count fits.
         slots = unchecked:
-            2 * len(self._names)
+            2 * len(self._groups.names)
         mut cursor = self.scan(slots)?
         mut out = Output(no_bytes()?, 0, max_bytes)
         text_bytes = text.as_bytes()
@@ -2168,7 +2312,7 @@ pub class Regex:
                     match accumulated:
                         case Ok(next):
                             value = next
-                            unknown = value >= len(self._names)
+                            unknown = value >= len(self._groups.names)
                         case Err(_):
                             unknown = True
             if unknown:
@@ -2181,9 +2325,21 @@ pub class Regex:
             case Nothing:
                 Err(RegexError.Syntax(SyntaxError(offset, "unknown group name")))
 
+pub def escape(text: &strview, max_bytes: NonNegative[i64] = 1048576) -> Result[str, RegexError]:
+    mut out = Output(no_bytes()?, 0, max_bytes.get())
+    data = text.as_bytes()
+    mut start = 0
+    for i in range(len(data)):
+        if data[i] in b"\\.^$|?*+()[]{}":
+            out.add(data, start, i)?
+            out.add(b"\\", 0, 1)?
+            start = i
+    out.add(data, start, len(data))?
+    out.finish()
+
 # Compiles `pattern`, or reports the first problem: a syntax error with its
 # byte offset, or the first limit the pattern would exceed.
-pub def compile(pattern: &str, bounds: &Limits) -> Result[Regex, RegexError]:
+pub def compile(pattern: &str, bounds: &Limits = limits()) -> Result[Regex, RegexError]:
     if bounds.max_nesting.get() > nesting_ceiling:
         __trap("std.regex.compile: max_nesting is above 1000")
     if pattern.byte_len() > bounds.max_pattern_bytes.get():
@@ -2206,7 +2362,8 @@ pub def compile(pattern: &str, bounds: &Limits) -> Result[Regex, RegexError]:
         return Err(RegexError.LimitExceeded(Limit.Memory))
     prefix = prefix_of(&compiler)?
     names = replace(compiler._names, held(list[str].new())?)
-    mut regex = Regex(*pattern, bounds.max_memory.get(), replace(compiler._op, integers()?), replace(compiler._x, integers()?), replace(compiler._y, integers()?), replace(compiler._class_start, integers()?), replace(compiler._class_count, integers()?), replace(compiler._class_negated, integers()?), replace(compiler._class_fold, integers()?), replace(compiler._item_kind, integers()?), replace(compiler._item_low, integers()?), replace(compiler._item_high, integers()?), names, prefix, integers()?, 0, 0, 0, held(list[str].new())?, False, Nothing, integers()?, integers()?, 0, -1, integers()?, bounds.max_work.get(), no_bytes()?)
+    metadata = held(Shared(GroupNames(names)))?
+    mut regex = Regex(*pattern, bounds.max_memory.get(), replace(compiler._op, integers()?), replace(compiler._x, integers()?), replace(compiler._y, integers()?), replace(compiler._class_start, integers()?), replace(compiler._class_count, integers()?), replace(compiler._class_negated, integers()?), replace(compiler._class_fold, integers()?), replace(compiler._item_kind, integers()?), replace(compiler._item_low, integers()?), replace(compiler._item_high, integers()?), metadata, prefix, integers()?, 0, 0, 0, held(list[str].new())?, False, Nothing, integers()?, integers()?, 0, -1, integers()?, bounds.max_work.get(), no_bytes()?)
     regex.prepare_filter()?
     regex._delimiters = regex.prepare_delimiters()
     if not regex._exact_filter:

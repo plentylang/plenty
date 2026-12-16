@@ -86,6 +86,37 @@ impl Lower<'_> {
         ))
     }
 
+    /// Desugar a capture read to the corresponding borrowing method so
+    /// indexing cannot bypass the receiver loan or turn a view into a place.
+    pub(super) fn capture_read(&self, e: &Expr) -> Option<Expr> {
+        let Expression::Index(base, key) = &ungroup(e).kind else {
+            return None;
+        };
+        let Ty::Class(class) = self.place_type(base)?.referent_or_self() else {
+            return None;
+        };
+        if class.name.as_ref() != "std.regex.TextCaptures" {
+            return None;
+        }
+        let key_type = self
+            .operator_hint(key)
+            .or_else(|| self.standalone_operand_type(key));
+        let name = if key_type == Some(Ty::I64) {
+            "require_at"
+        } else {
+            "require"
+        };
+        Some(Expr {
+            at: e.at.clone(),
+            kind: Expression::Method(
+                base.clone(),
+                name.into(),
+                vec![(**key).clone()],
+                Pos::of(&key.at),
+            ),
+        })
+    }
+
     /// The view type `&base[a:b]` (or `&mut`) borrows, when `base` is an
     /// owner that [`Self::slice_view`] accepts.
     pub(super) fn slice_view_type(&self, base: &Expr, mutable: bool) -> Option<Ty> {
@@ -746,6 +777,37 @@ impl Lower<'_> {
                     .error("string bytes are immutable; as_bytes() yields a shared byte view"));
             }
             return self.text_bytes_view(arg, false, ops);
+        }
+        // Regex spans count UTF-8 bytes. Keep the same loan as an ordinary
+        // subview and let the runtime validate both byte boundaries.
+        if let Expression::Call(name, args) = &ungroup(arg).kind
+            && name == "__regex_text_view"
+        {
+            if !arg
+                .at
+                .source()
+                .as_ref()
+                .is_some_and(|source| self.generics.source_facts(source).1)
+            {
+                return Err(arg
+                    .at
+                    .error("`__regex_text_view` is reserved for the standard library"));
+            }
+            if mutable || !text || args.len() != 3 {
+                return Err(arg.at.error("expected a text view and two byte offsets"));
+            }
+            let (view, loan) = self.view_argument(&args[0], false, true, ops)?;
+            self.same(Some(view), Some(text_view()), &arg.at)?;
+            for bound in &args[1..] {
+                let (ty, reads) = self.observe_expected(bound, Some(Ty::I64), ops)?;
+                self.same(Some(ty), Some(Ty::I64), &bound.at)?;
+                Self::end_reads(reads, ops);
+            }
+            ops.push(Op::PushInt(Value::I64(
+                crate::collection_opcodes::SLICE_UTF8_BYTES,
+            )));
+            ops.push(Op::Collection(CollectionOp::TextView(TextViewOp::Subview)));
+            return Ok((text_view(), loan));
         }
         // This intrinsic is argument-only: forward the substring's loan to
         // the consuming call instead of returning an untracked borrowed value.

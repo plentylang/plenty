@@ -23,7 +23,7 @@ def spans(found: &list[Match]) -> Result[str, AllocError | IoError]:
 def report(regex: &Regex, text: &str) -> Result[str, AllocError | IoError | std.regex.RegexError]:
     found = regex.find_all(text, 1000)?
     mut groups = list[str].new()?
-    match regex.captures(text)?:
+    match regex.capture_spans(text)?:
         case Some(caps):
             for index in range(caps.len()):
                 match caps.get(index):
@@ -458,7 +458,7 @@ zero = std.regex.compile("ab|cd", &tiny)?
 print(shown(zero.find("ab"))?)?
 print(shown(zero.is_match("ab"))?)?
 filter = std.regex.compile("abx|cdy", &tiny)?
-print(shown(filter.captures("abx"))?)?
+print(shown(filter.capture_spans("abx"))?)?
 "#,
         "2-4,5-7,7-9\n2-4,5-7,7-9\n5\nOutOfRange\n1-3,5-7,8-10\nTrue\nLimitExceeded(Work)\nLimitExceeded(Work)\nLimitExceeded(Work)",
     );
@@ -478,10 +478,10 @@ for pattern in ["ab[cd0-9]", "[a]b[cd0-9]"]?:
         second = first + 5 + width
         print(r.is_match(&text)?)?
         m = r.find(&text)?.unwrap()
-        c = r.captures(&text)?.unwrap().get(0).unwrap()
+        c = r.capture_spans(&text)?.unwrap().get(0).unwrap()
         print(m.start == first and m.end == first + 3, c.start == first and c.end == first + 3)?
         later = r.find_at(&text, first + 3)?.unwrap()
-        caps = r.captures_at(&text, first + 3)?.unwrap().get(0).unwrap()
+        caps = r.capture_spans_at(&text, first + 3)?.unwrap().get(0).unwrap()
         print(later.start == second and later.end == second + 3, caps.start == second)?
         all = r.find_all(&text, 10)?
         print(len(all) == 2 and all[0].start == first and all[1].start == second)?
@@ -745,9 +745,9 @@ limits = std.regex.limits()
 date = std.regex.compile("(?P<year>\\d{4})-(?P<month>\\d{2})(-(?P<day>\\d{2}))?", &limits)?
 text = "from 2024-05 to 1999-12-31"
 print(date.group_count(), date.group_index("month"), date.group_index("nope"))?
-caps = date.captures(text)?.unwrap()
+caps = date.capture_spans(text)?.unwrap()
 print(caps.len(), caps.name("year").unwrap().text(text)?, caps.name("day").is_some())?
-later = date.captures_at(text, 8)?.unwrap()
+later = date.capture_spans_at(text, 8)?.unwrap()
 print(later.name("day").unwrap().text(text)?, later.get(3).unwrap().text(text)?, later.get(9).is_some())?
 print(date.replace(text, "${day}.${month}.$1", 100)?)?
 print(date.replace_all(text, "<$0>$$${2}0", 100)?)?
@@ -1001,7 +1001,7 @@ fn pathological_patterns_run_in_linear_time() {
              \x20   work{i} = NonNegative.try_from(2 * probe{i}.instructions() * (size + 1))?\n\
              \x20   regex{i} = std.regex.compile({p}, &Limits(65536, 128, 1000, 100000, 67108864, work{i}))?\n\
              \x20   found{i} = regex{i}.find(&text)?.is_some() or regex{i}.find(&x)?.is_some()\n\
-             \x20   print(found{i}, regex{i}.is_match(&text)?, regex{i}.captures(&text)?.is_some())?\n",
+             \x20   print(found{i}, regex{i}.is_match(&text)?, regex{i}.capture_spans(&text)?.is_some())?\n",
             p = quoted(pattern)
         ));
     }
@@ -1265,7 +1265,7 @@ print(a, b, c, d, e, f)?
 print(shown(Match(-1, 0).text(""))?)?
 print(shown(Match(1, 0).bytes(b"x"))?)?
 regex = std.regex.compile("(a)", &std.regex.limits())?
-caps = regex.captures("a")?.unwrap()
+caps = regex.capture_spans("a")?.unwrap()
 print(caps.get(i64.MAX).is_none(), caps.get(i64.MIN).is_none(), caps.get(2).is_none(), caps.get(1).unwrap().len()?)?
 "#,
     );
@@ -1436,7 +1436,7 @@ limits.max_work = 2
 exact = std.regex.compile("a[NSt]|BY", &limits)?
 print(spans(&exact.find_all("aN", 10)?)?)?
 print(exact.is_match("at")?)?
-print(exact.captures("BY")?.unwrap().get(0).unwrap().end)?
+print(exact.capture_spans("BY")?.unwrap().get(0).unwrap().end)?
 print(exact.find("aY")?.is_none())?
 print(shown(exact.find("aYa"))?)?
 print(shown(exact.find_all("aNBY", 10))?)?
@@ -1665,9 +1665,9 @@ print(regex.is_match(text)?)?
 found = regex.find(text)?.unwrap()
 print(found.start, found.end, found.text(text)? == "éé")?
 print(regex.find_at(text, 6)?.unwrap().text(text)? == "é")?
-caps = regex.captures(text)?.unwrap()
+caps = regex.capture_spans(text)?.unwrap()
 print(caps.name(&names[1:-1]).unwrap().text(text)? == "éé")?
-print(regex.captures_at(text, 6)?.unwrap().get(0).unwrap().text(text)? == "é")?
+print(regex.capture_spans_at(text, 6)?.unwrap().get(0).unwrap().text(text)? == "é")?
 mut cursor = regex.cursor()?
 print(regex.next_match(text, &mut cursor)?.unwrap().start)?
 print(len(regex.find_all(text, 4)?))?
@@ -1708,4 +1708,106 @@ def main() -> Result[(), AllocError | IoError]:
     Ok(())
 "#;
     assert_eq!(output_with_optimization(source, false), "True True");
+}
+
+#[test]
+fn full_matches_borrow_text_and_keep_named_and_numbered_spans() {
+    native(
+        r#"
+pattern = std.regex.compile(r"(?P<word>é|éé)(?P<num>\d+?)(?P<empty>)(?P<opt>x)?")?
+mut source = "éé123"
+groups = pattern.fullmatch(source)?.unwrap()
+source = "different"
+print(groups[0], groups["word"], groups[2], groups.len())?
+print(groups.span("word").unwrap().end, groups.span_at(2).unwrap().start)?
+print(groups.name("opt").is_none(), groups.get(99).is_none(), groups.name("empty").is_some())?
+print(groups.text("word")?, groups["num"].to_str()?)?
+fields = groups.to_dict()?
+print(len(fields), fields["word"], fields["num"], "empty" in fields, "opt" in fields)?
+print(groups.to_dict(6).is_err(), pattern.group_names()?)?
+print(pattern.fullmatch("!é1")?.is_none(), pattern.fullmatch("é1!")?.is_none())?
+"#,
+        r#"éé123 éé 123 5
+4 4
+True True True
+éé 123
+3 éé 123 True False
+True ["word", "num", "empty", "opt"]
+True True"#,
+    );
+}
+
+#[test]
+fn fullmatch_cursor_restarts_and_iterators_progress_after_empty_matches() {
+    native(
+        r#"
+pattern = std.regex.compile(r"(?P<n>a*?)")?
+mut scratch = pattern.capture_cursor()?
+for line in ["", "aa", "ab", "a"]?:
+    if Some(g) = pattern.fullmatch_with(line, &mut scratch)?:
+        print(len(g["n"]))?
+    else:
+        print("none")?
+for result in pattern.find_iter("éx"):
+    print(result?.start)?
+for result in pattern.captures_iter("éx"):
+    groups = result?
+    print(groups.span_at(0).unwrap().end)?
+literal = r"a+b[0](é).\^$|*?{}"
+escaped = std.regex.escape(literal)?
+print(std.regex.compile(escaped)?.fullmatch(literal)?.is_some(), std.regex.escape(".", 1).is_err())?
+"#,
+        "0\n2\nnone\n1\n0\n2\n3\n0\n2\n3\nTrue True",
+    );
+}
+
+#[test]
+fn capture_loans_and_byte_boundaries_are_checked() {
+    native(
+        r#"
+text = "aé日"
+item = Match(1, 3)
+v = std.regex.view(text, item)?
+print(v, std.regex.view(text, Match(2, 3)).is_err(), std.regex.view(text, Match(1, 99)).is_err())?
+regex = std.regex.compile("(?P<x>é)")?
+groups = regex.captures_at(text, 1)?.unwrap()
+i = 0
+print(groups[i + 1], groups["x"] == v, groups[0].to_str()?, groups[0 + 1])?
+"#,
+        "é True True\né True é é",
+    );
+    let private = support::check_file_error(
+        "def read(s: &strview) -> ():\n    pass\ndef main() -> ():\n    read(__regex_text_view(\"é\", 0, 1))\n",
+    );
+    assert!(
+        private.contains("reserved for the standard library"),
+        "{private}"
+    );
+    for read in [r#"g["x"]"#, "g[1]", r#"g.name("x").unwrap()"#] {
+        let error = support::check_file_error(&program(&format!(
+            r#"regex = std.regex.compile("(?P<x>.)")?
+g = regex.fullmatch("a")?.unwrap()
+v = {read}
+drop(g)
+print(v)?"#
+        )));
+        assert!(error.contains("while it is borrowed"), "{error}");
+    }
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn borrowed_reads_need_no_allocations_even_for_long_groups() {
+    native(
+        r#"
+regex = std.regex.compile("(?P<word>.+)")?
+g = regex.fullmatch("a long non-inline capture")?.unwrap()
+print("__test_fail_allocations_after_0__")?
+a = g["word"]
+b = g[1]
+same = a == b
+print("__test_restore_allocations__")?
+print(same, a)?"#,
+        "True a long non-inline capture",
+    );
 }

@@ -18,6 +18,12 @@ def amount(reading: Reading) -> i64:
             number
 ```
 
+Use `if pattern = expression:` to handle one case. A failed match continues
+to the next `elif` or `else`. Boolean tests and patterns can share a chain.
+Each reached expression runs once. Bindings are local to the successful
+branch, with the same move and borrow rules as a `match` case. Use `==`
+for equality.
+
 A case holds one pattern. A pattern is one of:
 
 | Pattern | Matches |

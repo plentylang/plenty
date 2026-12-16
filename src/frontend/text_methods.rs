@@ -9,6 +9,7 @@ impl Lower<'_> {
         }
         let result = |ty| crate::sum::result(ty, crate::sum::alloc_error());
         Some(match name {
+            "to_str" if self.is_text_view(base) => result(Ty::Str),
             "concat" | "repeat" | "replace" | "removeprefix" | "removesuffix" | "lower"
             | "upper" | "strip" | "lstrip" | "rstrip" | "slice" | "join" => result(Ty::Str),
             "split" | "splitlines" => result(Ty::List(Arc::new(Ty::Str))),
@@ -40,6 +41,16 @@ impl Lower<'_> {
             || name == "join" && args.first().is_some_and(|arg| self.is_view(arg));
         if !needs_range {
             return None;
+        }
+        if receiver_view && name == "to_str" {
+            let mut arguments = vec![base.clone()];
+            arguments.extend_from_slice(args);
+            return Some(self.system_call(
+                CollectionOp::TextView(TextViewOp::Copy),
+                &arguments,
+                &base.at,
+                ops,
+            ));
         }
         let operation = match name {
             "get" => CollectionOp::TextGet,

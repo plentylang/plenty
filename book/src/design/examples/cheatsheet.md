@@ -11,6 +11,21 @@ Builds optimize by default. Use `plenty --fast-compile FILE`,
 edit-run cycles in large projects; runtime checks stay enabled. Package output
 is in `target/optimized/` by default or `target/fast-compile/` with that flag.
 
+## Raw text and conditional patterns
+
+```plenty
+import std.regex
+
+def main() -> Result[(), IoError | std.regex.RegexError]:
+    code = std.regex.compile(r"ID-(?P<n>\d+)")?
+    if Some(g) = code.fullmatch("ID-42")?:
+        print(g["n"])?
+    Ok(())
+```
+```output
+42
+```
+
 ## Programs and printing
 
 ```plenty

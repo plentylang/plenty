@@ -6,6 +6,12 @@ The initial library slices below shipped. “Complete” refers to that bounded
 slice, not every extension of a module. The backlog owns all remaining
 candidates; linked references define current behavior and platform limits.
 
+## Regex parsing
+
+[Text captures](../design/stdlib/regex.md#text-captures) share source strings
+and group metadata. Raw strings and conditional patterns support line parsing
+with whole matches, borrowed indexing, owned dictionaries and lazy iteration.
+
 ## Summing numeric iterables
 
 [`std.math.sum`](../design/stdlib/math.md#summing-an-iterable) and the serial

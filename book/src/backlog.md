@@ -239,7 +239,7 @@ follow-up, and all candidates require scope and acceptance checks.
 | B43 | Processes | Native process-readiness wakeups for deadline waits, child-to-child redirection, arbitrary descriptor remapping and dropped-child reaping policy. [Delivered process groups/waits](completed-work/libraries.md#typed-time-and-cancellable-waits). |
 | B46 | Logs | JSON-lines sink, sampling/rate limits, per-module thresholds and span context. |
 | B47 | Text/Unicode | Grapheme-aware text wrapping and broader classification; keep the external `unicode_text` package's Unicode version aligned with `std.unicode`. |
-| B48 | Regex | Broader DFA/one-pass coverage (Unicode and assertions); full Unicode case folding, script and general-category properties. [Delivered acceleration](completed-work/libraries.md#b48-regex-acceleration). |
+| B48 | Regex | Broader DFA/one-pass coverage (Unicode and assertions); full Unicode case folding, script and general-category properties. [Delivered acceleration](completed-work/libraries.md#b48-regex-acceleration) and [parsing APIs](completed-work/libraries.md#regex-parsing). |
 | B49 | Collections/iterators | A separate container-to-iterator factory protocol and relaxed shared iterator-item lifetimes need concrete use cases. Further collections need use cases; Python `__len__`/`__contains__` names remain reserved (issue #645). [Delivered subset](completed-work/language-and-tooling.md#b49-length-method-dispatch). |
 | B50 | Random/secrets | Jump/split streams, distributions/float ranges, weighted choice/element sampling, scratch-free secret integers and a zero-on-drop buffer. |
 | B51 | JSON | Bulk scans outside string runs and JSON Lines. |

@@ -1114,11 +1114,39 @@ impl Parser {
         Ok(body)
     }
     fn conditional_statement(&mut self) -> Result<Stmt> {
-        let at = self.take(); // if
+        let at = self.take(); // if or elif
+        if self.has_header_pattern() {
+            let pattern = self.pattern(0)?;
+            self.expect("=")?;
+            let value = self.expr(0)?;
+            let body = self.suite()?;
+            let fallback = self.conditional_tail()?;
+            let cases = vec![
+                enums::Case {
+                    at: pattern.at.clone(),
+                    pattern,
+                    body,
+                    implicit_loop_exit: false,
+                },
+                enums::Case {
+                    at: at.clone(),
+                    pattern: patterns::Pat {
+                        at: at.clone(),
+                        kind: patterns::PatKind::Wildcard,
+                    },
+                    body: fallback,
+                    implicit_loop_exit: false,
+                },
+            ];
+            return Ok(Stmt {
+                at,
+                kind: Statement::Match { value, cases },
+            });
+        }
         let condition = self.expr(0)?;
         let yes = self.suite()?;
         let mut elifs = Vec::new();
-        while self.peek().is("elif") {
+        while self.peek().is("elif") && !self.has_header_pattern() {
             let at = self.take();
             let condition = self.expr(0)?;
             let body = self.suite()?;
@@ -1129,11 +1157,7 @@ impl Parser {
             });
         }
         elifs.shrink_to_fit();
-        let no = if self.eat("else") {
-            self.suite()?
-        } else {
-            Vec::new()
-        };
+        let no = self.conditional_tail()?;
         Ok(Stmt {
             at,
             kind: Statement::If {
@@ -1143,6 +1167,17 @@ impl Parser {
                 no,
             },
         })
+    }
+    // Keep ordinary elif chains flat. Each pattern introduces a match scope
+    // and counts against the same nesting limit as a handwritten match.
+    fn conditional_tail(&mut self) -> Result<Vec<Stmt>> {
+        if self.peek().is("elif") {
+            self.nested(|parser| Ok(vec![parser.conditional_statement()?]))
+        } else if self.eat("else") {
+            self.suite()
+        } else {
+            Ok(Vec::new())
+        }
     }
     /// A Python exception statement at the start of a statement. Only `try`
     /// is reserved, so the others are recognized only where no valid Plenty
@@ -1226,7 +1261,7 @@ impl Parser {
         }
         if self.peek().is("while") {
             let at = self.take();
-            let (condition, body) = if self.has_while_pattern() {
+            let (condition, body) = if self.has_header_pattern() {
                 // The body sits inside both the loop and the pattern match.
                 self.nested(|parser| parser.while_pattern(&at))?
             } else {
@@ -1457,8 +1492,8 @@ impl Parser {
         Ok(Stmt { at, kind })
     }
     /// Only a top-level `=` in the header introduces a pattern. Named call
-    /// arguments are inside brackets, and the loop body starts on a new line.
-    fn has_while_pattern(&self) -> bool {
+    /// arguments are inside brackets, and the body starts on a new line.
+    fn has_header_pattern(&self) -> bool {
         self.tokens
             .range(self.pos..)
             .take_while(|token| !matches!(token.kind, Kind::Newline | Kind::Eof))

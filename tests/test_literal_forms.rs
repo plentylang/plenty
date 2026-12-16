@@ -337,3 +337,36 @@ fn malformed_unicode_escapes_are_rejected() {
         assert!(message.contains(&error), "{source}\n{message}");
     }
 }
+
+#[test]
+fn raw_text_preserves_backslashes_quotes_unicode_and_newlines() {
+    assert_native_stdout(
+        r####"def main() -> Result[(), IoError]:
+    print(r"\d+\n\u{41}", r'λ\'s', r"\\", b"blah")?
+    print(r"""one\t
+two""")
+"####,
+        "\\d+\\n\\u{41} λ\\'s \\\\ b\"blah\"\none\\t\ntwo\n",
+    );
+}
+
+#[test]
+fn conditional_patterns_mix_with_boolean_branches_and_evaluate_once() {
+    assert_native_stdout(
+        r#"def main() -> Result[(), AllocError | IoError]:
+    mut items = [1, 2]?
+    if Some(3) = items.pop():
+        print("wrong")?
+    elif False:
+        pass
+    elif Some(n) = items.pop():
+        print(n)?
+    else:
+        print("missing")?
+    if Some(other) = items.pop():
+        print(other)?
+    print(len(items))
+"#,
+        "1\n0\n",
+    );
+}
