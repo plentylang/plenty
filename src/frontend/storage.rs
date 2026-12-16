@@ -736,9 +736,12 @@ impl Lower<'_> {
 
     /// The fixed set or dictionary class of `e`, or of what it borrows, when
     /// the class leaves method `name` to its storage: `name` is forwarded
-    /// and the class declares no method of that name itself.
-    fn forwards_to_storage(&self, e: &Expr, name: &str) -> bool {
-        if !FORWARDED.contains(&name) {
+    /// and the class declares no method of that name and arity itself.
+    fn forwards_to_storage(&self, e: &Expr, name: &str, arity: usize) -> bool {
+        // FixedDict declares the one-key form returning Option[V]. The
+        // eager default overload returns V and uses the builtin lookup.
+        let default_get = name == "get" && arity == 2;
+        if !default_get && !FORWARDED.contains(&name) {
             return false;
         }
         let place = unborrowed(e);
@@ -748,6 +751,9 @@ impl Lower<'_> {
             .filter(keyed_storage)
             .and_then(|ty| storage_class(&ty))
             .is_some_and(|class| {
+                if default_get {
+                    return matches!(class.get().fields[0].1, Ty::Dict(..));
+                }
                 !self
                     .sigs
                     .contains_key(&crate::record::method(&class.name, name))
@@ -762,7 +768,7 @@ impl Lower<'_> {
         if let Expression::Method(dictionary, name, args, _) = &ungroup(place).kind
             && name == "keys"
             && args.is_empty()
-            && self.forwards_to_storage(dictionary, name)
+            && self.forwards_to_storage(dictionary, name, args.len())
         {
             return true;
         }
@@ -794,7 +800,7 @@ impl Lower<'_> {
         name: &str,
         args: &[Expr],
     ) -> Option<(Expr, Vec<Expr>)> {
-        let receiver = if self.forwards_to_storage(base, name) {
+        let receiver = if self.forwards_to_storage(base, name, args.len()) {
             self.storage_operand(base)
         } else {
             None
@@ -827,8 +833,8 @@ impl Lower<'_> {
 
     /// A loop source over a fixed set or dictionary, read as its storage:
     /// `for x in &s`, `for k in &d` and `for k, v in d.items()` loop as over
-    /// the builtin collection. An owned source is left as written, since its
-    /// storage cannot move out of the class.
+    /// the builtin collection. Owned sources move as a whole before the
+    /// loop extracts their storage in `iteration_source`.
     pub(super) fn keyed_iterable(&self, iterable: &Expr) -> Option<Expr> {
         let e = ungroup(iterable);
         let (inner, op) = match &e.kind {

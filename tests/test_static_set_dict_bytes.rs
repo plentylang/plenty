@@ -962,3 +962,93 @@ fn indexed_assignment_points_to_insert() {
         "insert",
     );
 }
+
+#[test]
+fn static_update_preflights_new_keys_and_moves_values_once() {
+    native(
+        r#"from std.alloc import StaticDict, CapacityError
+
+class Token:
+    id: i64
+    def __del__(self) -> ():
+        match print("drop", self.id):
+            case _:
+                pass
+
+def main() -> Result[(), AllocError | IoError]:
+    mut d = StaticDict[str, Token, 2]()
+    d.insert("a", Token(1)).unwrap()
+    match d.update({"a": Token(2), "b": Token(3), "c": Token(4)}?):
+        case Err(CapacityError.Full(back)):
+            print("unchanged", d["a"].id, len(d))?
+            for key, value in back.items():
+                print(key, value.id)?
+        case Ok(_):
+            pass
+    d.update({"a": Token(5), "b": Token(6)}?).unwrap()
+    d.update({"a": Token(7)}?).unwrap()
+    for key, value in d.items():
+        print(key, value.id)?
+    Ok(())
+"#,
+        "unchanged 1 1\na 2\nb 3\nc 4\ndrop 2\ndrop 3\ndrop 4\ndrop 1\ndrop 5\na 7\nb 6\ndrop 7\ndrop 6",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn static_update_does_not_allocate() {
+    native(
+        r#"from std.alloc import StaticDict
+
+def main() -> ():
+    mut d = StaticDict[i64, list[i64], 2]()
+    rows = {1: [3].unwrap(), 2: [4].unwrap()}.unwrap()
+    print("__test_begin_no_allocations__").unwrap()
+    print("__test_fail_allocations_after_0__").unwrap()
+    d.update(rows).unwrap()
+    print("__test_restore_allocations__").unwrap()
+    print("__test_end_no_allocations__").unwrap()
+    print(d).unwrap()
+"#,
+        "{1: [3], 2: [4]}",
+    );
+}
+
+#[test]
+fn owned_rows_are_private_to_std() {
+    check_error(
+        r#"def main() -> ():
+    rows = {1:2}.unwrap()
+    for key, value in rows.__owned_items():
+        pass
+"#,
+        "unsupported dictionary method",
+    );
+}
+
+#[test]
+fn static_update_handles_zero_capacity_and_deleted_rows() {
+    native(
+        r#"from std.alloc import StaticDict, CapacityError
+
+def main() -> ():
+    mut d = StaticDict[i64, i64, 0]()
+    empty: dict[i64, i64] = {}.unwrap()
+    d.update(empty).unwrap()
+    match d.update({1: 2}.unwrap()):
+        case Err(CapacityError.Full(back)):
+            print(len(d), back).unwrap()
+        case Ok(_):
+            pass
+    mut other = {3: 30, 2: 20, 1: 10}.unwrap()
+    other.pop(2).unwrap()
+    mut table = StaticDict[i64, i64, 3]()
+    table.insert(1, 0).unwrap()
+    table.insert(4, 40).unwrap()
+    table.update(other).unwrap()
+    print(table).unwrap()
+"#,
+        "0 {1: 2}\n{1: 10, 4: 40, 3: 30}",
+    );
+}

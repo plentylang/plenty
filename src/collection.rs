@@ -485,6 +485,7 @@ pub enum CollectionOp {
     HashIterFirst(Ty),
     HashIterNext(Ty),
     HashIterGet(Ty),
+    DictIterValue(Ty),
     HashIterKeyRef(Ty),
     IterTake(Ty),
     Contains(Ty),
@@ -1338,6 +1339,12 @@ impl CollectionOp {
                 vec![Ty::Ref(Arc::new(t.clone()), true), Ty::I64, Ty::I64],
                 Ty::Unit,
             ),
+            DictIterValue(t) => {
+                let Ty::Dict(_, value) = t else {
+                    unreachable!()
+                };
+                (vec![t.clone(), Ty::I64], (**value).clone())
+            }
             HashIterNext(t) => (vec![t.clone(), Ty::I64], Ty::I64),
             HashIterKeyRef(t) => (
                 vec![Ty::Ref(Arc::new(t.clone()), false), Ty::I64],
@@ -1679,6 +1686,7 @@ impl CollectionOp {
             Self::HashIterFirst(_) => 123,
             Self::HashIterNext(_) => 124,
             Self::HashIterGet(_) => 125,
+            Self::DictIterValue(_) => opcode::DICT_ITER_VALUE,
             Self::HashIterKeyRef(_) => 140,
             Self::IterTake(_) => 15,
             Self::Contains(_) => 7,

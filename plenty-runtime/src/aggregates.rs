@@ -3900,7 +3900,7 @@ operation_entries! {
     125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 166 167 366 510 511 580 581 582
     583 584 585 590 591 592 593 594 595 596 597 598 599 600 601 602 603 606 608 609 612
     613 614 615 616 617
-    689 690 691 692 693 694 695 696
+    689 690 691 692 693 694 695 696 697
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
@@ -5241,19 +5241,25 @@ pub(crate) unsafe fn collection_at(
                 .entries
                 .next(b as usize - 1)
                 .map_or(0, |i| i as u128 + 1),
-            125 => {
-                // Owned hash iteration transfers affine keys. Retaining an
+            125 | DICT_ITER_VALUE => {
+                // Owned hash iteration transfers affine fields. Retaining an
                 // observation and then relocating it would duplicate cleanup
                 // state instead of transferring the destructor obligation.
                 let c = &mut *(a as *mut Collection);
                 let index = b as usize - 1;
-                let key = c.entries.get(index).key;
-                if c.ty().key().affine {
-                    c.entries.set(index, false, 0);
+                let value_field = op == DICT_ITER_VALUE;
+                let entry = c.entries.get(index);
+                let (field, ty) = if value_field {
+                    (entry.value, c.ty().value())
                 } else {
-                    retain(key, c.ty().key());
+                    (entry.key, c.ty().key())
+                };
+                if ty.affine {
+                    c.entries.set(index, value_field, 0);
+                } else {
+                    retain(field, ty);
                 }
-                key
+                field
             }
             140 => {
                 let owner = *(a as *const u128);

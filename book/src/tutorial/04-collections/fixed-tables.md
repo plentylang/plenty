@@ -58,6 +58,12 @@ True
 7
 ```
 
+Borrow with `for port in &ports` when you need the set again.
+Use `for port in ports` to take ownership of each member and consume the
+set. An owned dictionary loop takes the keys. For a lookup that needs a
+fallback, `sessions.get("guest", 0)` returns zero if the key is missing
+without using a slot.
+
 Lookups, `in`, `keys()`, `values()`, `items()`, `pop`, `get` and set algebra
 such as `union` work as for `dict` and `set`, and none of them change the
 capacity. `FixedBytes` is the same idea for a byte buffer: `push` returns the
