@@ -1242,7 +1242,7 @@ impl Parser {
         }
         if self.peek().is("for") {
             let at = self.take();
-            let (names, mut prefix) = self.loop_bindings(&at)?;
+            let (names, mut prefix) = self.loop_bindings(&at, true)?;
             self.expect("in")?;
             let iterable = self.expr(0)?;
             let mut body = self.suite()?;
@@ -1568,8 +1568,18 @@ impl Parser {
             kind: Expression::Match(Box::new(value), cases),
         })
     }
-    pub(super) fn loop_bindings(&mut self, at: &Token) -> Result<(Vec<String>, Vec<Stmt>)> {
-        let mut targets = self.loop_targets()?;
+    pub(super) fn loop_bindings(
+        &mut self,
+        at: &Token,
+        statement: bool,
+    ) -> Result<(Vec<String>, Vec<Stmt>)> {
+        let mut mutable = Vec::new();
+        let mut targets = self.loop_targets(&mut mutable)?;
+        if !statement && let Some(target) = mutable.first() {
+            return Err(target
+                .at
+                .error("`mut` targets are only supported in for statements"));
+        }
         if targets.len() == 1
             && matches!(&targets[0].kind, Expression::Tuple(fields) if fields.len() > 1)
         {
@@ -1605,6 +1615,8 @@ impl Parser {
                 names.push(name);
             }
         }
+        // Destructure first so the same rule applies at every tuple depth.
+        prefix.extend(mutable);
         Ok((names, prefix))
     }
     pub(super) fn unpacking_names(targets: &[Expr]) -> Result<Vec<String>> {
@@ -1636,12 +1648,12 @@ impl Parser {
         }
         Ok(names)
     }
-    fn loop_targets(&mut self) -> Result<Vec<Expr>> {
-        fn target(parser: &mut Parser) -> Result<Expr> {
+    fn loop_targets(&mut self, mutable: &mut Vec<Stmt>) -> Result<Vec<Expr>> {
+        fn target(parser: &mut Parser, mutable: &mut Vec<Stmt>) -> Result<Expr> {
             parser.nested(|parser| {
                 let at = parser.peek().clone();
                 let kind = if parser.eat("(") {
-                    let mut targets = parser.loop_targets()?;
+                    let mut targets = parser.loop_targets(mutable)?;
                     let singleton = parser.token(parser.pos - 1).is_some_and(|t| t.is(","));
                     parser.expect(")")?;
                     if targets.len() == 1 && !singleton {
@@ -1650,17 +1662,33 @@ impl Parser {
                         Expression::Tuple(targets)
                     }
                 } else {
-                    Expression::Name(parser.name()?)
+                    let writable = parser.eat("mut");
+                    if writable && parser.peek().is("(") {
+                        return Err(
+                            at.error("put `mut` before each mutable loop name inside the tuple")
+                        );
+                    }
+                    let name = parser.name()?;
+                    if writable {
+                        if name == "_" {
+                            return Err(at.error("a discarded loop target cannot be mutable"));
+                        }
+                        mutable.push(Stmt {
+                            at: at.clone(),
+                            kind: Statement::MutableTarget(name.clone()),
+                        });
+                    }
+                    Expression::Name(name)
                 };
                 Ok(Expr { at, kind })
             })
         }
-        let mut targets = vec![target(self)?];
+        let mut targets = vec![target(self, mutable)?];
         while self.eat(",") {
             if self.peek().is(")") {
                 break;
             }
-            targets.push(target(self)?);
+            targets.push(target(self, mutable)?);
         }
         Ok(targets)
     }

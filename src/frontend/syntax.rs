@@ -157,6 +157,8 @@ pub(super) enum Statement {
         elifs: Vec<Elif>,
         no: Vec<Stmt>,
     },
+    /// Give an already unpacked iteration target a separate writable slot.
+    MutableTarget(String),
     Pass,
     Break,
     Continue,

@@ -79,12 +79,36 @@ use `keys_snapshot()` / `values_snapshot()` for owned lists and `into_keys()` /
 `into_values()` to consume the owner. See [dictionary views](../../facilities/01-builtins/dictionaries.md#snapshots-and-views)
 for the key view's set operations and storage restrictions.
 
+## Mutable loop bindings
+
+In a `for` statement, `mut` before a name allows assignment to that local.
+The source determines what the local holds. For a list `xs` of elements of
+type `T`, the two choices combine as follows.
+
+| Loop header | Type of `x` | Can assign to `x` | Can write through `x` to the list |
+|---|---|---|---|
+| `for x in xs:` | `T` | No | No |
+| `for mut x in xs:` | `T` | Yes | No |
+| `for x in &xs:` | `&T` | No | No |
+| `for mut x in &xs:` | `&T` | Yes | No |
+| `for x in &mut xs:` | `&mut T` | No | Yes |
+| `for mut x in &mut xs:` | `&mut T` | Yes | Yes |
+
+An owned list must be declared `mut` to take `&mut xs`. An existing exclusive
+reference can also supply the elements. Assigning to a reference binding
+follows the [reference reassignment rules](../05-ownership/03-reference-rebinding.md).
+For example, a shared loop binding declared `mut` can select another element
+of the same list. An exclusive loop already borrows the list, so taking a
+second exclusive borrow of it inside the loop conflicts.
+
+## Tuple targets
+
 Loop, comprehension, and generator-expression targets support recursive tuple
 unpacking (such as `for (x, y), label in rows`; outer tuple parentheses like
 `for ((x, y), label) in rows` are equivalent, including over borrowed `zip` and
 dictionary items):
 
-- **Scoping:** Each target name creates a new immutable local for that iteration (shadowing outer locals without mutating them). Each clause evaluates its source before introducing its bindings, which subsequent filters and sources can read.
+- **Scoping:** Each target name creates a fresh local for that iteration, shadowing outer locals. Comprehension and generator-expression targets are always immutable. Each clause evaluates its source before introducing its bindings, which subsequent filters and sources can read.
 - **Borrowed unpacking:** Over borrowed elements, each name borrows its component in place: `for n, s in &pairs` binds `&item[0]` and `&item[1]`, and `for n, s in &mut pairs` binds distinct `&mut` field borrows (allowing `swap(n, s)`, while conflicting with borrowing the whole list or another element).
 - **Cost and protocol:** Iteration itself (including string scalar production and generator `next`) adds no allocation; iterable construction and body expressions keep their own contracts. User classes implement the exclusive [`next` method protocol](08-user-iterators.md) (no dunder protocol or async iteration). [Generator expressions](03-generators.md#generator-expressions) build lazy owned frames.
 

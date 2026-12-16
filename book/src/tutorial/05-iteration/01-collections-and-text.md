@@ -42,6 +42,6 @@ element type. Start and stop must fit it; the step remains a signed `NonZero[i64
 
 The iterable is evaluated once. Iterating an owned collection transfers it into
 the loop; use `for item in &values` to preserve the owner. Borrowed iteration
-prevents conflicting mutation; owned list elements become shared references.
+yields shared references to list elements, including numbers and strings.
 Use `&mut values` for mutable element references. To iterate a snapshot while
 mutating the original, use `for item in copy(values)?`.

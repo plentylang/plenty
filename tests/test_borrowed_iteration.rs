@@ -213,3 +213,165 @@ def main() -> Result[(), OverflowError[i64]]:
     );
     assert!(String::from_utf8_lossy(&output.stdout).ends_with("17\n"));
 }
+
+#[test]
+fn mutable_targets_are_fresh_and_independent_of_iteration_state() {
+    assert_eq!(
+        support::run_file_stdout(
+            r#"
+def main() -> Result[(), IoError | AllocError | OverflowError[i64]]:
+    entry = "outside"
+    for mut entry in [" a ", " b "]?:
+        entry = entry.strip()?
+        print(entry)?
+    print(entry)?
+    for mut n in range(3):
+        print(n)?
+        n = 9
+        continue
+    for mut index, (mut word, count) in enumerate([(" a ", 3), (" b ", 4)]?):
+        index += 10
+        word = word.strip()?
+        print(index, word, count)?
+    for mut row in [[1]?, [2]?]?:
+        row.append(8)?
+        print(row)?
+        row = [9]?
+        print(row)?
+    Ok(())
+"#
+        ),
+        "a\nb\noutside\n0\n1\n2\n10 a 3\n11 b 4\n[1, 8]\n[9]\n[2, 8]\n[9]"
+    );
+}
+
+#[test]
+fn mutable_target_syntax_is_per_name() {
+    for (source, message) in [
+        ("for mut _ in range(2):\n    pass", "discarded loop target"),
+        (
+            "for mut (a, b) in [(1,2)].unwrap():\n    pass",
+            "before each mutable loop name",
+        ),
+        (
+            "for mut a, a in [(1,2)].unwrap():\n    pass",
+            "duplicate unpacking binding",
+        ),
+        (
+            "for mut a, b in [(1,2)].unwrap():\n    b = 4",
+            "`b` is immutable",
+        ),
+        (
+            "xs = [i for mut i in range(2)].unwrap()",
+            "only supported in for statements",
+        ),
+        (
+            "g = (i for mut i in range(2))",
+            "only supported in for statements",
+        ),
+    ] {
+        let error = support::check_diagnostic(source);
+        assert!(error.contains(message), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn shared_and_exclusive_loop_references_can_be_retargeted() {
+    assert_eq!(
+        support::run_file_stdout(
+            r#"
+class Node:
+    n: i64
+    child: Option[Box[Node]]
+
+def update(nodes: &mut list[Node]) -> ():
+    for mut node in nodes:
+        match &mut node.child:
+            case Some(child):
+                node = child
+            case Nothing:
+                continue
+        node.n = 5
+
+def main() -> Result[(), IoError | AllocError]:
+    xs = [11, 22]?
+    for mut x in &xs:
+        print(x)?
+        x = &xs[0]
+        print(x)?
+    mut nodes = [Node(1, Some(Box(Node(2, Nothing))?))]?
+    update(&mut nodes)
+    print(nodes[0].n)?
+    match &nodes[0].child:
+        case Some(child):
+            print(child.n)?
+        case Nothing:
+            pass
+    Ok(())
+"#
+        ),
+        "11\n11\n22\n11\n1\n5"
+    );
+}
+
+#[test]
+fn mutable_targets_keep_reference_and_ownership_checks() {
+    for (source, message) in [
+        (
+            "def main() -> ():\n    for mut n in range(3):\n        n = i64.MAX\n        drop(n + 1)",
+            "arithmetic can fail with OverflowError",
+        ),
+        (
+            "xs = [1].unwrap()\nfor mut x in &xs:\n    *x = 2",
+            "assignment requires an exclusive reference",
+        ),
+        (
+            "xs = [1].unwrap()\ny = 2\nfor mut x in &xs:\n    x = &y",
+            "owner it first borrowed",
+        ),
+        (
+            "mut xs = [1].unwrap()\nfor mut x in &mut xs:\n    xs.clear()\n    *x = 1",
+            "conflicting borrow",
+        ),
+        (
+            "for mut x in [1].unwrap():\n    x = False",
+            "expected i64, got bool",
+        ),
+        (
+            "for mut x in [[1].unwrap()].unwrap():\n    drop(x)\n    print(x).unwrap()",
+            "use of moved binding",
+        ),
+    ] {
+        let error = support::check_diagnostic(source);
+        assert!(error.contains(message), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn mutable_targets_work_across_yield_and_with_paired_sources() {
+    assert_eq!(
+        support::run_file_stdout(
+            r#"
+def numbers() -> Generator[i64]:
+    for mut n in range(2):
+        n = 7
+        yield n
+
+def main() -> Result[(), IoError | AllocError | OverflowError[i64]]:
+    for mut item in numbers():
+        item += 1
+        print(item)?
+    for mut x, mut y in zip([1, 2]?, [4, 5]?):
+        x += 2
+        y += 3
+        print(x, y)?
+    mut counts = {"a": 1}?
+    for key, mut value in (&mut counts).items():
+        *value += 1
+    print(counts)?
+    Ok(())
+"#
+        ),
+        "8\n8\n3 7\n4 8\n{\"a\": 2}"
+    );
+}

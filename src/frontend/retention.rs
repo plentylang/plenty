@@ -260,7 +260,11 @@ pub(super) fn names_in_block(body: &[Stmt], each: &mut impl FnMut(&str)) {
                 names_in_block(body, each);
             }
             Statement::Match { value, cases } => names_in_match(value, cases, each),
-            Statement::Return(None) | Statement::Pass | Statement::Break | Statement::Continue => {}
+            Statement::Return(None)
+            | Statement::MutableTarget(_)
+            | Statement::Pass
+            | Statement::Break
+            | Statement::Continue => {}
         }
     }
 }

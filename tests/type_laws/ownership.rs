@@ -163,3 +163,42 @@ fn generator_sources_stay_shared_until_the_last_dependent_use() {
         }
     }
 }
+
+#[test]
+fn loop_binding_mutability_is_independent_of_source_access() {
+    for owner in ["", "mut "] {
+        for target in ["", "mut "] {
+            for access in ["", "&", "&mut "] {
+                let prefix = format!(
+                    "def probe() -> ():\n    {owner}xs = [1].unwrap()\n    for {target}x in {access}xs:\n        "
+                );
+                let check = |body: &str, allowed| {
+                    let expected = if access == "&mut " && owner.is_empty() {
+                        Reject("mutable borrowing requires a mut binding")
+                    } else {
+                        allowed
+                    };
+                    super::check(format!("{prefix}{body}"), expected);
+                };
+                check(
+                    "x = x",
+                    if target.is_empty() {
+                        Reject("is immutable")
+                    } else {
+                        Accept
+                    },
+                );
+                if !access.is_empty() {
+                    check(
+                        "*x = 2",
+                        if access == "&" {
+                            Reject("requires an exclusive reference")
+                        } else {
+                            Accept
+                        },
+                    );
+                }
+            }
+        }
+    }
+}

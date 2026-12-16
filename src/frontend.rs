@@ -4552,6 +4552,10 @@ impl Lower<'_> {
                     self.return_statement(e.as_ref(), &stmt.at, temporary_start, ops)?;
                     return exited_block(body, i);
                 }
+                Statement::MutableTarget(name) => {
+                    self.mutable_target(name, &stmt.at, ops)?;
+                    None
+                }
                 Statement::Pass => None,
                 Statement::Break | Statement::Continue => {
                     let is_continue = matches!(stmt.kind, Statement::Continue);

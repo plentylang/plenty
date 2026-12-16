@@ -1045,7 +1045,7 @@ fn validate_init(f: &Function, ty: &crate::nominal::Nominal<ClassType>) -> Resul
                     Statement::Yield { .. } => {
                         return Err(stmt.at.error("constructors cannot yield"));
                     }
-                    Statement::Pass => {}
+                    Statement::MutableTarget(_) | Statement::Pass => {}
                 }
             }
             Ok(Some(set))

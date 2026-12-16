@@ -5,6 +5,12 @@
 These records describe delivered subsets and concluded decisions. References
 own current contracts; extensions of a mixed B item stay in the backlog.
 
+## Mutable loop bindings
+
+A [`for` target](../design/language/09-iteration/01-iterables.md#mutable-loop-bindings)
+can declare a mutable local independently of the source's access mode.
+Tuple targets select mutability per name.
+
 ## Callback parameter diagnostics
 
 Missing callback borrows are reported by parameter position with the required

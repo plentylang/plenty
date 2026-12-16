@@ -719,7 +719,7 @@ impl Parser {
             let keyword = self.pos;
             if self.eat("for") {
                 let at = self.tokens[keyword].clone();
-                let (names, unpacking) = self.loop_bindings(&at)?;
+                let (names, unpacking) = self.loop_bindings(&at, false)?;
                 self.expect("in")?;
                 let iterable = self.clause(keyword, clauses.len(), &mut element)?;
                 clauses.push(Clause::For(names, iterable));
@@ -3727,6 +3727,37 @@ impl Lower<'_> {
             step,
             target,
         })
+    }
+
+    /// The iterator may use the target itself as a counter, and a borrowed
+    /// target can share the iterator's loan. As with `mut local = item`,
+    /// move/copy the value or reborrow it before allowing reassignment.
+    pub(super) fn mutable_target(
+        &mut self,
+        name: &str,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<()> {
+        let item = Expr {
+            at: at.clone(),
+            kind: Expression::Name(name.to_owned()),
+        };
+        let (ty, origin) = self.binding_value(&item, None, ops)?;
+        let slot = self.slot(ty.clone(), at)?;
+        self.bind(
+            name.to_owned(),
+            Local {
+                slot,
+                ty,
+                mutable: true,
+            },
+        );
+        if let Some(loan) = origin {
+            self.check_stored_reference(loan, at)?;
+            self.bind_reference(slot, loan, true, ops);
+        }
+        ops.push(Op::StoreLocal(slot));
+        Ok(())
     }
 
     pub(super) fn for_statement(
