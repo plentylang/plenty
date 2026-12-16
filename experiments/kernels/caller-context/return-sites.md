@@ -61,9 +61,11 @@ the compiled-function cache sees a new key without a site schema change.
 ## Measurements
 
 Baseline `a55a2af32`, Ryzen 7 7840HS, Linux x86-64, release compilers built
-with `cargo build --locked --release --bin plenty`. Optimized output,
+with `cargo build --locked --release --bin plenty` (the prototype build also
+requested `--example compile_bench`). Optimized output,
 `PLENTY_CACHE=off`, `--no-strip --compile`. Callgrind counts include startup
-except for TLS. For TLS the worker server in
+except for TLS. Compile-plus-link timings used default stripping.
+For TLS the worker server in
 `examples/https_server_bench.plenty` ran with WORKERS=1 and IDLE=32.
 Use the TLS fixtures from `examples/http_server_bench.py`, one verified
 connection to localhost and `GET / HTTP/1.1` with just a Host header. Warm
@@ -86,8 +88,8 @@ respectively. The conversion's sole pair is outside the hot loop.
 
 The linked digits main contains the inlined loop. Removing each pair
 saves 13 + 8 helper instructions, two calls, two stack reloads (site and
-data) and one move of the saved caller into the leave argument. No dynamic
-spill stores remain in the loop. The frame shrinks from 192 to 128 bytes,
+data) and one move of the saved caller into the leave argument. Neither loop
+contains dynamic spill stores. The frame shrinks from 192 to 128 bytes,
 main from 555 to 412 bytes, and the site table from 65 to 49 bytes.
 Unstripped sizes fall from 2,510,176 to 2,509,784 bytes for digits and
 2,543,704 to 2,543,432 for records. No extra table ships.

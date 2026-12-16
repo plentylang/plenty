@@ -22,21 +22,30 @@ def main(binary):
         ],
         text=True,
     )
-    pcs = [
-        int(pc, 16) for pc in re.findall(r"call\s+.*Bytes\.get>\n\s*([0-9a-f]+):", code)
-    ]
-    bases = [
-        int(site, 16) for site in re.findall(r"lea\s+.*# ([0-9a-f]+) <\.Ldata", code)
-    ]
-    assert len(pcs) == len(bases) == 2 and bases[0] == bases[1]
-    assert re.search(r"lea\s+0x10\(%rax\),%rdi", code)
+    # Require each site's address in the first argument of caller_enter,
+    # then the matching get as the very next call. Reject layout drift.
+    enters = re.findall(
+        r"lea\s+[^\n]*\(%rip\),%(rdi|rax)\s+# ([0-9a-f]+) <\.Ldata.*>\n"
+        r"(\s*[0-9a-f]+:\s+lea\s+0x10\(%rax\),%rdi\n)?"
+        r"\s*[0-9a-f]+:\s+call\s+[0-9a-f]+ <plenty_caller_enter>\n"
+        r"(?:\s*[0-9a-f]+:\s+mov\s+.*\n)*"
+        r"\s*[0-9a-f]+:\s+call\s+.*Bytes\.get>\n\s*([0-9a-f]+):",
+        code,
+    )
+    forms = [(reg, bool(add)) for reg, _, add, _ in enters]
+    if forms != [("rdi", False), ("rax", True)] or code.count("Bytes.get>") != 2:
+        raise ValueError("unexpected caller or call layout")
+    pcs = [int(pc, 16) for _, _, _, pc in enters]
+    sites = [int(site, 16) + (16 if add else 0) for _, site, add, _ in enters]
+    if sites[1] != sites[0] + 16:
+        raise ValueError("fixture sites are not adjacent")
     loads = subprocess.check_output(["readelf", "-Wl", binary], text=True)
     data = binary.read_bytes()
     for line in loads.splitlines():
         fields = line.split()
         if fields[:1] == ["LOAD"]:
             offset, base, _, size = (int(s, 16) for s in fields[1:5])
-            if base <= bases[0] and bases[0] + 32 <= base + size:
+            if base <= sites[0] and sites[1] + 16 <= base + size:
                 break
     else:
         raise ValueError("fixture sites outside file-backed segment")
@@ -45,7 +54,7 @@ def main(binary):
     # zero bias and an artificial load bias without reading process memory.
     table = b"".join(
         struct.pack("<ii", pc - base, site - base)
-        for pc, site in zip(pcs, (bases[0], bases[1] + 16))
+        for pc, site in zip(pcs, sites)
     )
     for bias in (0, 0x7F1200000000):
         index = {
@@ -57,8 +66,10 @@ def main(binary):
             row, col, _, caller = struct.unpack_from(
                 "<IIII", data, offset + site - base
             )
-            assert (row, col, caller) == (4, column, 0)
-            assert index.get(bias + pc - 1) is None
+            if (row, col, caller) != (4, column, 0):
+                raise ValueError("unexpected fixture source record")
+            if bias + pc - 1 in index:
+                raise ValueError("adjacent PC should miss")
             if not bias:
                 print(f"{pc:#x} -> {site:#x} ({row}:{col})")
     print(f"{len(table)} bytes")
