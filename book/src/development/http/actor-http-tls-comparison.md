@@ -5,6 +5,40 @@ Matched measurements for [`std.http.server`](../../design/stdlib/http-server.md)
 [actor qualification record](actor-http-qualification.md) retains the original
 comparison and the platform limits.
 
+## Warm TLS throughput after checkpoint changes
+
+On `a55a2af32`, **five of six routes and worker counts met 80% of
+Axum throughput**. The one-worker small GET reached 79.45%. The
+one-worker 16 KiB GET passed narrowly at 80.40%. Each cleared the
+threshold in five of eight individual rounds.
+
+The [release trials and executable hashes](../../assets/actor-https-a55a2af32.json)
+cover 4,915,200 timed requests on one Ryzen 7 7840HS running x86-64
+GNU/Linux. The native driver in `benchmarks/axum-reference/compare.py`
+used `--actor-only` and `--native-client` with `--rounds 8 --count 800`
+at each worker count. Four client processes verified responses on 64
+warm TLS connections. Each trial timed 51,200 requests. GETs sent only
+the Host header. CPU sets and server order rotated across rounds.
+
+Throughput is median requests/s per server. The target uses **the
+actor median divided by the Axum median**. The range and pass count
+use ratios within each round. CPU is median server CPU time in
+µs/request for actor and Axum respectively.
+
+| Workers | Route | Actor | Axum | Share | Round range | Rounds ≥80% | CPU |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Small GET | 95,587 | 120,314 | 79.45% | 75.9%–89.5% | 5/8 | 7.81 / 5.66 |
+| 1 | 16 KiB GET | 65,116 | 80,991 | 80.40% | 74.7%–88.4% | 5/8 | 12.30 / 9.38 |
+| 1 | Echo | 87,166 | 105,022 | 83.00% | 81.5%–89.4% | 8/8 | 8.40 / 6.54 |
+| 4 | Small GET | 341,851 | 401,093 | 85.23% | 80.3%–92.7% | 8/8 | 8.40 / 6.54 |
+| 4 | 16 KiB GET | 220,455 | 257,325 | 85.67% | 71.0%–106.8% | 7/8 | 13.96 / 11.33 |
+| 4 | Echo | 310,594 | 376,860 | 82.42% | 75.2%–87.1% | 7/8 | 8.98 / 7.32 |
+
+Four-worker 16 KiB GET had the widest spread. These runs compare
+servers at one revision after the [checkpoint and dispatch changes](../../completed-work/performance.md#actor-checkpoints-message-dispatch-and-decoded-heads).
+They do not isolate individual optimizations or measure mixed-load
+tail latency.
+
 ## Native call guards
 
 On x86-64 GNU/Linux the [warmed burst](actor-https-instructions.md#warm-connections-after-local-readiness-delivery)
