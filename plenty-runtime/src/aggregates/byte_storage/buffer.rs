@@ -92,6 +92,13 @@ unsafe extern "C" fn destroy_selected(pointer: *mut Header) {
 }
 
 impl Storage {
+    pub(super) fn empty_like(&self) -> Result<*mut Storage, AllocError> {
+        match &self.bytes {
+            Buffer::Ordinary(_) => super::create(0),
+            Buffer::Selected(data) => create_in(&data.allocator, 0),
+        }
+    }
+
     pub(in crate::aggregates) fn ordinary(
         destroy: unsafe extern "C" fn(*mut Header),
         bytes: Vec<u8>,

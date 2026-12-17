@@ -116,6 +116,7 @@ fn budget_safe_collection(op: &crate::collection::CollectionOp) -> bool {
         C::Bytes(op) => matches!(
             op,
             BytesOp::New
+                | BytesOp::EmptyLike
                 | BytesOp::Len
                 | BytesOp::Capacity
                 | BytesOp::Get

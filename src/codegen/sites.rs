@@ -586,7 +586,9 @@ fn safe_caller_body(
                     _ => false,
                 },
                 Op::Call(callee) | Op::TailCall(callee) => callees(callee),
-                Op::Collection(C::Bytes(primitive)) if providers.bytes && primitive.may_grow() => {
+                Op::Collection(C::Bytes(primitive))
+                    if providers.bytes && primitive.may_call_provider() =>
+                {
                     false
                 }
                 // View iteration advances an in-bounds counter without

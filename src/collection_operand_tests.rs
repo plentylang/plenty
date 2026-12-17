@@ -6,7 +6,7 @@ use crate::{
 };
 
 #[test]
-fn growth_of_existing_buffers_excludes_in_place_writes() {
+fn provider_calls_on_existing_buffers_exclude_in_place_writes() {
     use crate::{
         clist::ClistOp,
         collection::{BufferGrowth, CollectionOp as C},
@@ -15,6 +15,7 @@ fn growth_of_existing_buffers_excludes_in_place_writes() {
     let columns = Ty::Clist(Ty::I64.into());
     for (operation, expected) in [
         (C::Bytes(BytesOp::Append), Some(BufferGrowth::Bytes)),
+        (C::Bytes(BytesOp::EmptyLike), Some(BufferGrowth::Bytes)),
         (C::Bytes(BytesOp::Overwrite), None),
         (C::Net(NetOp::ReceiveFrom), Some(BufferGrowth::Bytes)),
         (C::Net(NetOp::SendTo), None),
@@ -51,7 +52,7 @@ fn scratch_operand_contract_matches_typed_primitives() {
         Append, Overwrite, FromList, ToList, FromText, ToText, WriteFloat,
         WriteFloatSpec, Find, FindIn, FindTable, FindBytes, Count, Matches, MatchesText,
         Run, Fill, Item, SetItem, ValueItem, CopyWithin, Slice,
-        SliceLiteral, RFindBytes, PushWithin);
+        SliceLiteral, RFindBytes, PushWithin, EmptyLike);
     check_family!(CryptoOp: New, NewKeyed, Update, UpdateText, Finish, Verify,
         Equal, NewDeriveKey, AesSeal, AesOpen, ChaChaSeal, ChaChaOpen, EdPublic,
         EdSign, EdVerify, Hkdf, XNew, XPublic, XAgree, KeyNew, RsaLoad, P256Load,

@@ -2296,3 +2296,152 @@ def main() -> Result[(), AllocError | IoError | std.json.JsonError | std.bytes.B
         "True\n0\nTrue"
     );
 }
+
+#[test]
+fn selected_encoder_retains_storage_across_chunks_and_numeric_events() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.json as json
+import std.io
+import std.bytes
+
+pub class Pool:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if request.size() > 1024:
+            return Err(AllocError.CapacityOverflow)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
+        self.blocks.append(block).unwrap()
+
+def main() -> Result[(), IoError | AllocError | json.JsonError | std.bytes.BytesError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    mut blocks: list[alloc.ByteBlock] = []?
+    for _ in range(16):
+        blocks.append(root.block(&layout)?)?
+    out = alloc.allocator(&root, Pool(blocks)).unwrap()
+    bounds = json.limits()
+    tree = json.parse_text("{\"k\":[\"a\\nb\",42,0.5]}", &bounds)?
+    amount = json.parse_decimal(b"-1.250", &bounds)?
+    mut sink = std.io.cursor(std.bytes.with_capacity(128)?)
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    text = json.encode_text_in(&out, &tree, &bounds)?
+    json.write_value_in(&out, &mut sink, &tree, &bounds)?
+    pretty = json.encode_in(&out, &tree, &bounds, indent=Some(2))?
+    mut encoder = json.encoder_in(&out, &bounds)?
+    drop(out)
+    encoder.start_array()?
+    encoder.integer(i64.MIN)?
+    first = encoder.take()?
+    encoder.unsigned(u64.MAX)?
+    encoder.decimal(-0.0)?
+    encoder.exact_decimal(amount)?
+    encoder.end_array()?
+    second = encoder.take()?
+    drop(encoder)
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(text, sink.data.to_text()? == text)?
+    print(pretty.to_text()?)?
+    print(first.to_text()?, second.to_text()?)?
+    Ok(())
+"#,
+        "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n__test_end_no_allocations__\n__test_restore_allocations__\n{\"k\":[\"a\\nb\",42,0.5]} True\n{\n  \"k\": [\n    \"a\\nb\",\n    42,\n    0.5\n  ]\n}\n[-9223372036854775808 ,18446744073709551615,-0.0,-1.250]\n",
+    );
+}
+
+#[test]
+fn selected_encoder_refusals_preserve_offsets_and_pending_output() {
+    let program = r#"
+import std.json as json
+import std.io
+import std.bytes
+
+def main() -> Result[(), IoError | AllocError | json.JsonError | std.bytes.BytesError]:
+    bounds = json.limits()
+    tree = json.parse_text("[0]", &bounds)?
+    mut sink = std.io.cursor(std.bytes.with_capacity(32)?)
+    for count in range(5):
+        out = budget("tree", count, AllocError.CapacityOverflow)
+        match json.write_value_in(&out, &mut sink, &tree, &bounds):
+            case Err(e):
+                print(e.fault, e.offset, sink.data.len())?
+            case Ok(_):
+                print(sink.data.to_text()?)?
+    out = budget("chunk", 4)
+    mut target = json.encoder_in(&out, &bounds)?
+    target.start_array()?
+    match target.take():
+        case Err(e):
+            print(e.fault, e.offset, target.pending())?
+        case Ok(_):
+            print("unexpected success")?
+    target.end_array()?
+    json.write_pending(&mut target, &mut sink)?
+    print(sink.data.to_text()?, target.written(), target.pending())?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{program}", super::test_std_alloc_set_algebra::POLICY),
+        &format!("{}[0]\ntree 0 4\nrefused chunk\nstd.json.JsonFault.Allocation(AllocError.OutOfMemory) 1 1\n[0][] 2 0\nchunk 0 4\n",
+            (0..4).map(|n| format!("refused tree\nstd.json.JsonFault.Allocation(AllocError.CapacityOverflow) 0 0\ntree 0 {n}\n")).collect::<String>()),
+    );
+}
+
+#[test]
+fn selected_replacement_observes_provider_waits_and_ordinary_json_allows_actors() {
+    super::test_std_alloc_slice_clist::check_provider_join(
+        r#"import std.bytes
+def work(data: &std.bytes.Bytes) -> ():
+    drop(data.empty_like())"#,
+        "with spawn(work, &picked).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+        "out.bytes_with_capacity(0).unwrap()",
+        true,
+        Some("worker can lock a `Mutex[i64]`"),
+    );
+    super::test_std_alloc::assert_stdout(
+        r#"import std.actor as actors
+import std.json as json
+def main() -> Result[(), IoError | json.JsonError]:
+    mut target = json.encoder(&json.limits())?
+    target.integer(42)?
+    print(actors.heaps_live(), target.take()?.len())?
+    Ok(())
+"#,
+        "0 2\n",
+    );
+}
+
+#[test]
+fn selected_encoder_releases_each_partial_owner_through_final_text_conversion() {
+    let program = r#"
+import std.json as json
+
+def main() -> Result[(), IoError | json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text("[0.5,1234567890123456789]", &bounds)?
+    for count in range(9):
+        out = budget("text", count, AllocError.CapacityOverflow)
+        match json.encode_text_in(&out, &tree, &bounds):
+            case Err(e):
+                print(e.fault, e.offset)?
+            case Ok(s):
+                print(s)?
+    Ok(())
+"#;
+    // Two owners, two initial payloads, float scratch, integer and closing
+    // bracket growth, then the non-inline UTF-8 result. Every grant is released.
+    let mut expected = String::new();
+    for (count, offset) in [0, 0, 0, 0, 1, 5, 24, 25].into_iter().enumerate() {
+        expected.push_str(&format!(
+            "refused text\nstd.json.JsonFault.Allocation(AllocError.CapacityOverflow) {offset}\ntext 0 {count}\n"
+        ));
+    }
+    expected.push_str("[0.5,1234567890123456789]\ntext 0 8\n");
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{program}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
+    );
+}

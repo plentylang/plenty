@@ -186,6 +186,13 @@ belongs, or a second top-level value is `InvalidState`, so an encoder cannot
 produce malformed JSON. `write_pending` hands the bytes produced so far to a
 writer; call it between events to keep the buffer small.
 
+To charge the encoder’s buffers to an allocator budget, use
+`std.json.encoder_in(&storage, &bounds)?`. Each `take()` hands off the pending
+bytes and starts a fresh buffer on that budget. If the budget is tight, use
+`write_pending` as above to reuse the buffer. The writer pays for its own
+storage. See [choosing encoder storage](../../design/stdlib/json.md#choose-encoder-storage)
+for whole documents.
+
 The [`std.json` reference](../../design/stdlib/json.md) lists every fault,
 limit, and cost.
 

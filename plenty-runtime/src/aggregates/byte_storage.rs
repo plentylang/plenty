@@ -266,6 +266,11 @@ pub(super) unsafe fn call(
         // Scans only read, and their operands may be the same buffer.
         let view = |value: u128| (*(value as *const Storage)).as_slice();
         match op {
+            crate::collection_opcodes::BYTES_EMPTY_LIKE => result(
+                (*(a as *const Storage))
+                    .empty_like()
+                    .map(|owner| owner as u128),
+            ),
             170 => result(create(size(a)).map(|owner| owner as u128)),
             280 => crate::formatting::write_float(target(a), f64::from_bits(b as u64)) as u128,
             281 => crate::formatting::write_float_spec(

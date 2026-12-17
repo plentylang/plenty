@@ -59,6 +59,7 @@ and byte views, without a temporary owning buffer.
 | `ascii_run(start, stop)` | shared | `i64` | Index after the run of bytes below 128 that begins at `start` |
 | `utf8_run(start, stop)` | shared | `i64` | Index after the longest valid UTF-8 that begins at `start` |
 | `slice(start, stop)` | shared | `Result[Bytes, AllocError]` | Independent copy of a range, with exact capacity |
+| `empty_like()` | shared | `Result[Bytes, AllocError]` | Independent empty buffer with zero capacity using this buffer’s allocator. Refusal leaves the source intact. |
 | `copy()` | shared | `Result[Bytes, AllocError]` | Independent copy of the whole buffer |
 | `to_list()` | shared | `Result[list[u8], AllocError]` | Independent `list[u8]` for the transport builtins |
 | `to_text()` | shared | `Result[str, BytesError]` | Strictly validated UTF-8 copy; otherwise `InvalidUtf8` |
