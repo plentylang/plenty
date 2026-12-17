@@ -75,9 +75,12 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   See `key_transfer.arena`, `borrowed_rows.arena` and `set_transfer.arena`.
 - `calls.rs` infers reusable effects relative to argument identities.
   `contracts.rs` is the explicit library boundary.
-  `suspension.rs` covers cancellation at a yield, worker start failure,
-  explicit join and automatic finish. See `generator_write.arena`,
-  `yield_owner.arena`, `worker_start.arena` and `cancellation.arena`.
+- `generators.rs` tracks yielded items and writes to borrowed destinations.
+  Compare `yield_order.arena`, `resume_branch.arena` and `consume.arena`.
+  In `exhaustion.arena`, insert `break` just after `print(i)?`. Receiving
+  the last item leaves a row that completion would have removed.
+- `suspension.rs` covers closure captures, worker start failure, explicit
+  join and automatic finish. See `worker_start.arena` and `cancellation.arena`.
 - `cases/` contains executable inputs. `tests/test_scoped_alloc.rs` also
   checks premature releases, conservative rejections and the order of native
   events. The tracing provider encodes request identity in the size of

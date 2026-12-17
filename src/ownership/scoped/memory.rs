@@ -99,6 +99,9 @@ pub(super) struct Operand {
     // At a branch join there may be several possible referents. Reading
     // their union is safe. Writing to a made-up local would lose the effect.
     pub uncertain_target: bool,
+    // Exists only on the original local receiving a generator's writes.
+    // An intervening access or a different history at a join discards it.
+    pub writes: Option<Arc<generators::Writes>>,
 }
 
 impl Operand {
@@ -138,11 +141,15 @@ impl Operand {
             moved: self.moved.clone().map(|p| p.project(part)),
             captures: vec![],
             uncertain_target: self.uncertain_target,
+            writes: None,
         }
     }
 
     fn join(&mut self, other: &Self) -> Result<()> {
         self.uncertain_target |= other.uncertain_target;
+        if self.writes != other.writes {
+            self.writes = None;
+        }
         if self.captures != other.captures {
             if self.value.shape == Shape::Empty {
                 self.captures.clone_from(&other.captures);
@@ -178,6 +185,8 @@ pub(super) struct State {
     pub stack: Vec<Operand>,
     pub active: Vec<Selection>,
     pub escaping: Fact,
+    pub progress: Progress,
+    pub stops: Stops,
 }
 
 impl State {
@@ -233,7 +242,9 @@ impl State {
     }
 
     pub fn replace(&mut self, place: &Place, value: Fact) -> Result<Fact> {
-        let mut v = &mut self.locals[place.slot as usize].value;
+        let local = &mut self.locals[place.slot as usize];
+        local.writes = None;
+        let mut v = &mut local.value;
         for (n, part) in place.path.iter().enumerate() {
             v = match (part, &mut v.shape) {
                 (Part::Field(i), Shape::Fields(fields) | Shape::Environment(fields)) => {
@@ -256,9 +267,15 @@ impl State {
         Ok(std::mem::replace(v, value))
     }
 
-    pub fn read(&self, slot: u8) -> Result<Operand> {
+    pub fn read(&mut self, slot: u8) -> Result<Operand> {
+        let place = self.locals[slot as usize]
+            .place
+            .clone()
+            .unwrap_or_else(|| Place::local(slot));
+        // A loan can end before the generator is dropped. A subsequent
+        // caller operation must never be undone by frame cleanup.
+        self.locals[place.slot as usize].writes = None;
         let local = &self.locals[slot as usize];
-        let place = local.place.clone().unwrap_or_else(|| Place::local(slot));
         let mut value = self.at(&place)?.clone();
         if let Shape::Environment(items) = &mut value.shape {
             for ((_, item), target) in items.iter_mut().zip(&local.captures) {
@@ -278,6 +295,7 @@ impl State {
             moved: None,
             captures: local.captures.clone(),
             uncertain_target: local.uncertain_target,
+            writes: None,
         })
     }
 
@@ -285,6 +303,8 @@ impl State {
         if self.stack.len() != other.stack.len() || self.active != other.active {
             return Err("cannot prove a consistent stack or selection across paths".into());
         }
+        self.progress.join(other.progress);
+        self.stops.join(&other.stops);
         for (a, b) in self
             .locals
             .iter_mut()
@@ -300,6 +320,7 @@ impl State {
 impl Frame<'_, '_> {
     pub fn take(&self, s: &mut State, slot: u8) -> Result<Operand> {
         let mut item = std::mem::take(&mut s.locals[slot as usize]);
+        item.writes = None;
         item.moved.get_or_insert_with(|| Place::local(slot));
         self.movable(s, &item)?;
         Ok(item)
@@ -378,7 +399,7 @@ impl Frame<'_, '_> {
             return Ok(());
         }
         if !local.value.controls() {
-            return Ok(());
+            return self.finish_writes(s, &local.value);
         }
         // The last LoadLocal(result) of a display keeps its populated
         // Result alive on the operand stack through temporary cleanup.
@@ -413,7 +434,7 @@ impl Frame<'_, '_> {
 
     pub fn destroy(&mut self, s: &mut State, value: &Fact, label: &str, why: &str) -> Result<()> {
         if !value.controls() {
-            return Ok(());
+            return self.finish_writes(s, value);
         }
         match &value.shape {
             Shape::Arena(id) => {

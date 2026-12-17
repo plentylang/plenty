@@ -22,7 +22,10 @@ pub(super) fn literal(value: Value) -> Option<i64> {
 impl Frame<'_, '_> {
     pub(super) fn operation(&mut self, op: &Op, mut s: State) -> Result<Paths> {
         match op {
-            Op::LoadLocal(i) | Op::BorrowLocal(i, _) => s.stack.push(s.read(*i)?),
+            Op::LoadLocal(i) | Op::BorrowLocal(i, _) => {
+                let operand = s.read(*i)?;
+                s.stack.push(operand);
+            }
             Op::MoveLocal(i) => {
                 let item = self.take(&mut s, *i)?;
                 s.stack.push(item);
@@ -228,7 +231,8 @@ impl Frame<'_, '_> {
             }
             Op::Yield(ty) => self.suspend(&mut s, ty)?,
             Op::Next(slot) => {
-                s.push(self.advance(&s.read(*slot)?.value)?);
+                let frame = s.read(*slot)?;
+                return self.advance(s, &frame);
             }
             Op::Thread(operation) => return self.thread(s, operation),
             Op::Control(operation) => scalar(&mut s, operation.signature().0.len(), 1)?,

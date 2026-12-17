@@ -605,3 +605,119 @@ fn stored_keys_and_values_match_concrete_edits_across_joins() {
     }
     assert_eq!(checked, 24_576);
 }
+
+// Compare the inferred result for each possible resume count with a
+// concrete execution. Unknown extra steps require both outcomes. Each
+// argument carries its own storage so missing or extra entries show up.
+fn check_resume_counts(
+    mut source: String,
+    counts: usize,
+    inputs: Vec<Fact>,
+    retained_at: impl Fn(usize) -> std::ops::Range<usize>,
+) {
+    source.push_str("\ndef main() -> ():\n    pass\n");
+    let mut heap = crate::value::Heap::default();
+    let program = crate::frontend::compile(&source, &mut heap).unwrap();
+    program.check().unwrap();
+    let mut checker = Checker::new(&program.ops, &heap);
+    for n in 0..counts {
+        for extra in [Some(false), Some(true), None] {
+            let mut args = inputs.clone();
+            args.push(extra.map_or_else(Fact::unknown, |b| Fact::new(Shape::Bool(b))));
+            let effect = checker
+                .infer(&format!("at{n}"), args, inputs.len(), &[])
+                .unwrap();
+            let retained = effect
+                .exits
+                .iter()
+                .flat_map(|edge| edge.result.as_ref().unwrap().all().into_keys())
+                .collect::<BTreeSet<_>>();
+            let mut expected = BTreeSet::new();
+            for skip in [false, true] {
+                if extra.is_none_or(|known| skip == known) {
+                    expected.extend(retained_at(n + usize::from(skip)));
+                }
+            }
+            assert_eq!(retained, expected, "index {n} with extra resume {extra:?}");
+        }
+    }
+}
+
+fn generator_inputs(count: usize) -> (String, Vec<String>, Vec<Fact>) {
+    let names = (0..count).map(|i| format!("v{i}")).collect::<Vec<_>>();
+    let inputs = names
+        .iter()
+        .map(|name| format!("{name}: list[i64]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let args = (0..count)
+        .map(|i| Fact::opaque([(i, Trace::default())].into()))
+        .collect();
+    (inputs, names, args)
+}
+
+#[test]
+fn resumed_items_match_concrete_positions_across_conditional_calls() {
+    const ITEMS: usize = 12;
+    let (inputs, names, args) = generator_inputs(ITEMS);
+    let mut source = format!("def make({inputs}) -> Generator[list[i64]]:\n");
+    for name in &names {
+        source.push_str(&format!("    yield {name}\n"));
+    }
+    source.push_str(
+        "\ndef take(it: &mut Generator[list[i64]]) -> list[i64]:\n    next(it).unwrap()\n",
+    );
+    for n in 0..ITEMS - 1 {
+        source.push_str(&format!(
+            "\ndef at{n}({inputs}, extra: bool) -> list[i64]:\n    mut it = make({})\n    if extra:\n        drop(take(&mut it))\n",
+            names.join(", ")
+        ));
+        for _ in 0..n {
+            source.push_str("    drop(take(&mut it))\n");
+        }
+        source.push_str("    take(&mut it)\n");
+    }
+    // The first eight results are distinct. Later ones share a summary.
+    check_resume_counts(source, ITEMS - 1, args, |i| {
+        if i < 8 { i..i + 1 } else { 8..ITEMS }
+    });
+}
+
+#[test]
+fn cancelled_and_completed_writes_match_concrete_resume_counts() {
+    const WRITES: usize = 11;
+    const COUNTS: usize = 13;
+    let (inputs, names, mut args) = generator_inputs(WRITES);
+    let mut source = format!("def make(out: &mut list[list[i64]], {inputs}) -> Generator[i64]:\n");
+    for (i, name) in names.iter().enumerate() {
+        source.push_str(&format!(
+            "    out.clear()\n    out.append({name}).unwrap()\n"
+        ));
+        if i + 1 < WRITES {
+            source.push_str(&format!("    yield {i}\n"));
+        }
+    }
+    for n in 0..COUNTS {
+        source.push_str(&format!(
+            "\ndef at{n}(base: list[list[i64]], {inputs}, extra: bool) -> list[list[i64]]:\n    mut out = base\n    mut it = make(&mut out, {})\n    if extra:\n        drop(next(it))\n",
+            names.join(", ")
+        ));
+        for _ in 0..n {
+            source.push_str("    drop(next(it))\n");
+        }
+        source.push_str("    drop(it)\n    out\n");
+    }
+    let mut original = List::default();
+    original
+        .append(Fact::opaque([(WRITES, Trace::default())].into()))
+        .unwrap();
+    args.insert(0, Fact::new(Shape::List(original)));
+    // At the eighth resume, later suspensions share the same position.
+    // Only the following call can also see a normal return from there.
+    check_resume_counts(source, COUNTS, args, |n| match n {
+        0 => WRITES..WRITES + 1,
+        1..8 => n - 1..n,
+        8 => 7..WRITES - 1,
+        _ => 7..WRITES,
+    });
+}

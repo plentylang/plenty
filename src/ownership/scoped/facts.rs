@@ -79,10 +79,15 @@ pub(super) enum Shape {
     Referent(memory::Place),
     Table(Table),
     Functions(BTreeSet<String>),
-    // A suspended frame holds the captured inputs. Its item is the union
-    // of values that can cross a yield on any resume. An owner inside
-    // that template is bound afresh at next(), never owned by the frame.
-    Generator(Box<Fact>),
+    // A suspended frame holds its captured inputs. An owner in a yielded
+    // template is bound afresh at next(), never owned by the frame.
+    Generator {
+        items: Arc<Yields>,
+        progress: Progress,
+        // A caller can refine the state of an outstanding exclusive
+        // destination only at the drop of this particular frame.
+        writer: Option<Id>,
+    },
     Task(Box<Fact>),
 }
 
@@ -275,7 +280,8 @@ impl Fact {
             }
             Shape::List(items) => return items.contents(),
             Shape::Table(items) => return items.contents(),
-            Shape::Generator(item) | Shape::Task(item) => return item.all(),
+            Shape::Generator { items, .. } => return items.dependencies(),
+            Shape::Task(item) => return item.all(),
             _ => {}
         }
         deps
@@ -324,7 +330,7 @@ impl Fact {
             Shape::List(items) => return items.path(id),
             Shape::Table(table) => return table.path(id),
             Shape::Task(_) => return ".result".into(),
-            Shape::Generator(_) => return ".yield".into(),
+            Shape::Generator { .. } => return ".yield".into(),
             _ => {}
         }
         String::new()
@@ -414,7 +420,13 @@ impl Fact {
                     entry.value.map(f);
                 }
             }
-            Shape::Generator(v) | Shape::Task(v) => v.map(f),
+            Shape::Generator { items, writer, .. } => {
+                if let Some(id) = writer {
+                    *id = f(*id, None);
+                }
+                Arc::make_mut(items).map(f);
+            }
+            Shape::Task(v) => v.map(f),
             _ => {}
         }
     }
@@ -481,8 +493,26 @@ impl Fact {
                 return Ok(());
             }
             (Shape::Table(a), Shape::Table(b)) => a.join(b)?,
-            (Shape::Task(a), Shape::Task(b)) | (Shape::Generator(a), Shape::Generator(b)) => {
-                a.join(b)?
+            (Shape::Task(a), Shape::Task(b)) => a.join(b)?,
+            (
+                Shape::Generator {
+                    items: a,
+                    progress,
+                    writer,
+                },
+                Shape::Generator {
+                    items: b,
+                    progress: next,
+                    writer: other,
+                },
+            ) => {
+                if a != b {
+                    Arc::make_mut(a).join(b)?;
+                }
+                progress.join(*next);
+                if writer != other {
+                    *writer = None;
+                }
             }
             (Shape::Empty, _) if !controlled => self.clone_from(other),
             (_, Shape::Empty) if !controlled => {}

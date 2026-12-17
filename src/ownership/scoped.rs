@@ -8,6 +8,7 @@ use crate::hash::HashMap;
 use crate::op::{CompiledFn, Op, Ty};
 use crate::value::Heap;
 use facts::{Deps, Fact, Id, Shape, Trace, include};
+use generators::{Progress, Stops, Yields};
 use lists::List;
 use memory::{Operand, Part, State};
 use std::collections::BTreeSet;
@@ -19,6 +20,7 @@ mod collections;
 mod contracts;
 mod control;
 mod facts;
+mod generators;
 mod lists;
 mod memory;
 mod operations;
@@ -97,13 +99,16 @@ struct Effect {
     exits: Vec<Exit>,
     // A caller can still hold dependants unseen by the callee.
     released: BTreeSet<Id>,
-    yielded: Option<Fact>,
+    yielded: Yields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Exit {
     result: Option<Fact>,
     writes: Vec<(usize, Fact)>,
+    stops: Stops,
+    // On which resume counts could the caller observe these writes?
+    resumes: Progress,
 }
 
 struct Frame<'a, 'p> {

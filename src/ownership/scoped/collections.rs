@@ -107,7 +107,7 @@ impl Frame<'_, '_> {
         }
         let result = match op {
             C::Range(_) => Fact::unknown(),
-            C::Next(_) => self.advance(first())?,
+            C::Next(_) => return self.advance(s, &args[0]),
             C::ListRowsRef(_) => Fact::new(Shape::Rows(args[0].target()?.clone())),
             C::ListRowBytesRef(_) => Fact::unknown(),
             C::ListRowRef(_, mutable) => {

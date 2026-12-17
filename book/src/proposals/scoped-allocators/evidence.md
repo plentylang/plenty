@@ -89,7 +89,17 @@ for `len` from the byte count for `byte_len`. Known membership can rule
 out the fallback in `get`. A local `get_mut` or `get_ref` at a known
 position tracks the original place through `match`, `?` and `unwrap`.
 
-The independent comparisons below cover 66,722 cases.
+The first eight items a generator yields have separate facts. Later items
+share a summary. For each borrowed destination the checker records the
+original contents, the writes visible at each suspension and the writes
+on normal return. After eight yields the later suspensions share a position.
+Completion stays distinct, even for long loops. A helper can return a
+position through a mutable argument or report that it consumed the frame.
+If the checker loses track of the frame or the caller accesses the
+destination, it keeps the possible writes. Dropping the frame can never
+undo a later edit by the caller.
+
+The independent comparisons below cover 66,794 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -100,6 +110,8 @@ The independent comparisons below cover 66,722 cases.
 | Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
 | Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
 | Final list position | 900 | Compare the inferred last position with ordinary list arithmetic for five loop bodies, four initial lengths, nine counts and five indices. |
+| Yielded lists | 33 | Resume through a helper at 11 positions, with an extra step always taken, never taken or uncertain. Check the possible origins of the returned list. |
+| Borrowed writes | 39 | Check the original list, ten suspensions, completion and repeated calls after completion, with the same three choices of extra step. |
 
 All ten safe controls rejected by the syntax prototype now pass both
 ordinary checking and the experiment. They cover recursion, a function
@@ -171,13 +183,13 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 86 runnable cases passed `--check` and produced identical output in
+All 91 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 40 edits that request premature release,
+tries `escapes.arena` and 45 edits that request premature release,
 including edits in three package applications. Each diagnostic agreed
-across the six check and build combinations. None of the 246 attempts
+across the six check and build combinations. None of the 276 attempts
 produced a binary. Valgrind Memcheck found no errors or definite or
-indirect leaks in 172 default and fast-compile runs. These checks cover
+indirect leaks in 182 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -240,11 +252,20 @@ even for a provider with no successful requests.
   collector permits destruction of A. The empty collector keeps B live.
   `row_collect.arena` also covers transferring nested owners from an
   ordinary list through the compiler's row cursor.
-- In `generator_write.arena` a helper resumes a generator once. Dropping
-  it at the first yield leaves `[[1]]` in the caller's list. The checker
-  includes the effects of zero resumes, cancellation at every yield and
-  completion. It can require `clear` even after a later resume has already
-  cleared the destination.
+- In `yield_order.arena` a helper returns a list from A, then one from B.
+  The caller can drop the iterator, the second list and B before reading
+  the first list. `resume_writes.arena` stops three frames at different
+  positions. Only one leaves an allocated row in its destination.
+- In `resume_branch.arena` the second call can return early, leaving
+  `[[1]]` in the caller's list. A second item means the generator cleared
+  the list. Matching the result lets the caller clear only on `Nothing`.
+  `consume.arena` moves two frames through helpers. The caller must handle
+  a failed print before assuming a field or a dictionary entry is empty.
+- In `exhaustion.arena` a generator clears its borrowed list after yielding
+  40 items. A `break` after item 40 skips the clear. Collecting all items
+  takes seven requests in B. Refusing either of the first two leaves the
+  producer unstarted. Refusing any later request leaves `[[7]]` in the
+  caller's list. Handling the error with `clear` releases that row in A.
 - In `yield_owner.arena` each resume returns a different document with
   its own arena. The consumer drops the iterator and the second document,
   reads the first and then releases it. The parent stays live throughout.
@@ -264,8 +285,8 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 107 attempts
-propagated the error and released the successful prefix. Explicit
+The sweeps below refuse each successive request. All 114 attempts
+reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
 | Refused operation | Attempts |
@@ -276,6 +297,7 @@ selection matched the traces for URL, Counter and JSON.
 | Generic initializer and omitted argument expressions | 10 + 10 |
 | Outer dictionary construction and insertion of an owning document | 5 |
 | Detachment of two rows with shared text | 13 |
+| Collection of 40 yielded items | 7 |
 
 | Case | Observation |
 | --- | --- |

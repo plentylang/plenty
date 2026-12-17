@@ -1599,6 +1599,69 @@ fn branch_choices_keep_distinct_owners_for_returns_writes_and_operands() {
 }
 
 #[test]
+fn each_item_can_outlive_the_unrelated_provider_after_cancellation() {
+    let source = case("yield_order");
+    let out = native(&source);
+    assert!(out.contains("destroy B\n[1]\nfree A "));
+    assert!(out.ends_with("destroy A\nbaseline\n"));
+    let direct = source.replace("take(&mut it)", "next(it).unwrap()");
+    assert_eq!(native(&direct), out);
+    let moved = source.replace(
+        "    second = take(&mut it)\n    drop(it)",
+        "    mut moved = it\n    second = take(&mut moved)\n    drop(moved)",
+    );
+    assert_eq!(native(&moved), out);
+    let other = source.replace(
+        "    drop(second)\n    drop(b)\n    print(first)?\n    drop(first)\n    drop(a)",
+        "    drop(first)\n    drop(a)\n    print(second)?\n    drop(second)\n    drop(b)",
+    );
+    assert!(native(&other).contains("destroy A\n[2]\nfree B "));
+    for input in [&source, &direct, &moved] {
+        reject(
+            &input.replace("    drop(first)\n", ""),
+            &[
+                "allocator `a`",
+                "`first` depends",
+                "main.arena:4:9: storage acquired here",
+            ],
+        );
+        reject(
+            &input.replace("    drop(second)\n", ""),
+            &[
+                "allocator `b`",
+                "`second` depends",
+                "main.arena:7:9: storage acquired here",
+            ],
+        );
+    }
+    let stop = source
+        .replace("    second = take(&mut it)\n", "")
+        .replace("    drop(second)\n", "");
+    let out = native(&stop);
+    assert!(!out.contains("grant B "));
+    assert!(out.contains("destroy B\n[1]\nfree A "));
+    reject(
+        &stop.replace("    drop(it)\n", ""),
+        &["allocator `b`", "`it`", "captured by this generator"],
+    );
+
+    // Either side of the yield boundary can change which result is
+    // observed next. The test condition stays opaque to this analysis.
+    for uncertain in [
+        stop.replace(
+            "    first =",
+            "    if len(f\"{1:d}\"?) == 1:\n        drop(take(&mut it))\n    first =",
+        ),
+        stop.replace(
+            "    yield one",
+            "    if len(f\"{1:d}\".unwrap()) == 1:\n        yield one",
+        ),
+    ] {
+        reject(&uncertain, &["allocator `b`", "`first` may depend"]);
+    }
+}
+
+#[test]
 fn each_resume_can_transfer_a_fresh_owner_with_its_dependants() {
     let source = case("yield_owner");
     let out = native(&source);
@@ -1719,16 +1782,36 @@ fn suspended_generator_writes_outlive_cancellation_or_completion() {
         &pending,
         &[
             "allocator `a`",
-            "rows[..]` may depend",
+            "`rows[0]` depends",
             "generator can write to `rows`",
         ],
     );
-    let resumed = source.replace(
+    let resumed = pending.replace(
         "    drop(it)",
         "    print(next(it).unwrap())?\n    drop(it)",
     );
     let out = native(&resumed);
     assert!(out.ends_with("2\n[]\ndestroy A\nbaseline\n"));
+    let completed = resumed.replace("    drop(it)", "    print(next(it))?\n    drop(it)");
+    assert!(native(&completed).ends_with("Option[i64].Nothing\n[]\ndestroy A\nbaseline\n"));
+    let moved = resumed.replace(
+        "    print(next(it).unwrap())?\n    drop(it)",
+        "    mut moved = it\n    print(step(&mut moved))?\n    drop(moved)",
+    );
+    assert_eq!(native(&moved), out);
+    let optional = pending.replace(
+        "    drop(it)",
+        "    if len(f\"{0:d}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
+    );
+    let early = resumed
+        .replace(
+            "    out.clear()",
+            "    if len(f\"{0:d}\".unwrap()) == 1:\n        return\n    out.clear()",
+        )
+        .replace("print(next(it).unwrap())?", "print(next(it))?");
+    for input in [optional, early] {
+        reject(&input, &["allocator `a`", "`rows[..]` may depend"]);
+    }
     // The generator can return after its last yield with a new write.
     let finished = source
         .replace(
@@ -1739,7 +1822,11 @@ fn suspended_generator_writes_outlive_cancellation_or_completion() {
     assert!(native(&finished).contains("Option[i64].Nothing\n[[4]]\nfree A "));
     reject(
         &finished.replace("    rows.clear()\n", ""),
-        &["allocator `a`", "rows[..]"],
+        &[
+            "allocator `a`",
+            "`rows[0]` depends",
+            "main.arena:3:16: storage acquired here",
+        ],
     );
 
     let inner = source
@@ -1751,6 +1838,175 @@ fn suspended_generator_writes_outlive_cancellation_or_completion() {
     );
     let reborrow = source.replace("    with use(&b):", "    rows.clear()\n    with use(&b):");
     reject(&reborrow, &["conflicting borrow", "rows"]);
+}
+
+#[test]
+fn independent_frames_keep_their_own_cancellation_and_completion_writes() {
+    let source = case("resume_writes");
+    let out = native(&source);
+    assert_eq!(out.matches("grant A ").count(), 3);
+    assert_eq!(out.matches("grant B ").count(), 3);
+    assert!(out.contains("1\ndestroy A\n[] [[7]]\n[[2]]\nfree B "));
+    assert!(out.ends_with("destroy B\nbaseline\n"));
+    reject(
+        &source.replace("    print(step(&mut one))?\n", ""),
+        &[
+            "`first[0]` depends",
+            "main.arena:2:16: storage acquired here",
+        ],
+    );
+    reject(
+        &source.replace("    second.clear()\n", ""),
+        &["allocator `b`", "`second[0]` depends"],
+    );
+    let used = source.replace("    unused =", "    mut unused =").replace(
+        "    drop(unused)",
+        "    print(step(&mut unused))?\n    drop(unused)",
+    );
+    reject(&used, &["allocator `a`", "`original[1]` depends"]);
+    for resumes in [1, 2] {
+        let completed = source.replace(
+            "    drop(one)",
+            &format!("{}    drop(one)", "    print(next(one))?\n".repeat(resumes)),
+        );
+        reject(
+            &completed,
+            &[
+                "`first[0]` depends",
+                "main.arena:6:16: storage acquired here",
+            ],
+        );
+        let cleaned = completed.replace(
+            "    drop(a)",
+            "    print(first)?\n    first.clear()\n    drop(a)",
+        );
+        let out = native(&cleaned);
+        assert_eq!(out.matches("Option[i64].Nothing\n").count(), resumes);
+        assert!(out.contains("[[99]]\nfree A "));
+    }
+}
+
+#[test]
+fn matching_a_resume_keeps_the_corresponding_suspension_or_final_write() {
+    let source = case("resume_branch");
+    let early = native(&source);
+    assert!(early.contains("1\nOption[i64].Nothing\n[[1]]\nfree A "));
+    assert!(early.ends_with("destroy A\n[]\nbaseline\n"));
+    let later = native(&source.replace(" == 1\n", " == 2\n"));
+    assert!(later.ends_with("2\ndestroy A\n[]\nbaseline\n"));
+    reject(
+        &source.replace("            rows.clear()\n", ""),
+        &[
+            "allocator `a`",
+            "`rows[0]` depends",
+            "generator can write to `rows`",
+        ],
+    );
+    reject(
+        &source.replace("    rows.clear()\n    yield", "    yield"),
+        &["allocator `a`", "`rows[0]` depends"],
+    );
+}
+
+#[test]
+fn exhaustion_runs_the_final_clear_but_break_and_refusal_can_skip_it() {
+    let source = case("exhaustion");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n");
+    let visit = runs.next().unwrap();
+    assert!(visit.contains("39\nfree A "));
+    assert!(visit.ends_with("destroy A\n[]\n"));
+    let complete = runs.next().unwrap();
+    assert!(complete.contains("40\nfree B "));
+    assert_eq!(complete.matches("grant B ").count(), 7);
+    for fail in 1..=7 {
+        let run = runs.next().unwrap();
+        assert!(run.contains(&format!("refuse B {fail}\n")));
+        assert_eq!(run.matches("grant B ").count(), fail - 1);
+        assert_eq!(run.contains("grant A "), fail >= 3);
+        assert_eq!(run.contains("[[7]]\nfree A "), fail >= 3);
+        assert!(run.ends_with("destroy A\ndestroy B\n[]\n"));
+    }
+    assert!(runs.next().is_none());
+    reject(
+        &source.replace("            rows.clear()\n", ""),
+        &["allocator `a`", "`rows[..]` may depend"],
+    );
+    // Even after the last item, a further resume must run the final clear.
+    let interrupted = source.replace(
+        "            print(i)?",
+        "            print(i)?\n            break",
+    );
+    reject(&interrupted, &["allocator `a`", "`rows[0]` depends"]);
+    let repaired = interrupted.replacen(
+        "    drop(a)",
+        "    print(rows)?\n    rows.clear()\n    drop(a)",
+        1,
+    );
+    assert!(native(&repaired).contains("39\n[[7]]\nfree A "));
+}
+
+#[test]
+fn consuming_helpers_publish_only_writes_to_the_borrowed_field_or_entry() {
+    let source = case("consume");
+    let out = native(&source);
+    assert!(out.contains("2\nfree B "));
+    assert!(out.contains("destroy B\ngrant A "));
+    assert!(out.contains("1\nfree A "));
+    assert!(out.ends_with("destroy A\n[] [42]\n{\"left\": [], \"right\": [[8]]}\nbaseline\n"));
+    // Discarding the result admits a failed print before the final clear.
+    for (name, path) in [("first", "batch.rows"), ("second", "groups[\"left\"]")] {
+        let ignore = source.replace(
+            &format!("forward({name})?"),
+            &format!("drop(forward({name}))"),
+        );
+        reject(
+            &ignore,
+            &[
+                &format!("`{path}[..]` may depend"),
+                &format!("generator can write to `{path}`"),
+            ],
+        );
+    }
+    let stop = source.replace(
+        "        print(value)?",
+        "        print(value)?\n        break",
+    );
+    reject(&stop, &["allocator `b`", "`groups[\"left\"][0]` depends"]);
+    let numbers = source.replace(
+        "    mut batch = Batch([]?, [42]?)",
+        "    numbers = with use(&a):\n        [42]?\n    mut batch = Batch([]?, numbers)",
+    );
+    reject(&numbers, &["allocator `a`", "`batch.numbers` depends"]);
+    let right = source
+        .replace(
+            "    mut groups:",
+            "    right = with use(&b):\n        [[8]?]?\n    mut groups:",
+        )
+        .replace("\"right\": [[8]?]?", "\"right\": right");
+    reject(&right, &["allocator `b`", "`groups[\"right\"]` depends"]);
+}
+
+#[test]
+fn dropping_a_frame_cannot_undo_a_caller_edit_after_the_last_resume() {
+    let source = case("generator_write").replace("    rows.clear()\n", "");
+    let idle = source.replace("    with use(&b):\n        print(step(&mut it))?\n", "");
+    let out = native(&idle);
+    assert!(!out.contains("grant A "));
+    assert!(out.ends_with("destroy B\n[]\ndestroy A\nbaseline\n"));
+    let resumed = source.replace(
+        "    drop(it)",
+        "    print(next(it).unwrap())?\n    drop(it)",
+    );
+    for input in [idle, resumed] {
+        let append = input.replace(
+            "    drop(it)",
+            "    rows.clear()\n    with use(&a):\n        rows.append([99]?)?\n    drop(it)",
+        );
+        reject(&append, &["allocator `a`", "`rows[0]` depends"]);
+        let out = native(&append.replace("    drop(a)", "    rows.clear()\n    drop(a)"));
+        assert!(out.contains("[[99]]\nfree A "));
+    }
 }
 
 #[test]

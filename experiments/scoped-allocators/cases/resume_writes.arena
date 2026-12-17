@@ -1,0 +1,34 @@
+def fill(out: &mut list[list[i64]], n: i64) -> Generator[i64]:
+    out.append([n].unwrap()).unwrap()
+    yield n
+    out.clear()
+    yield n
+    out.append([99].unwrap()).unwrap()
+
+def step(it: &mut Generator[i64]) -> i64:
+    next(it).unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut first: list[list[i64]] = []?
+    mut second: list[list[i64]] = []?
+    mut original = [[7]?]?
+    mut one = with use(&a):
+        fill(&mut first, 1)
+    mut two = with use(&b):
+        fill(&mut second, 2)
+    unused = with use(&a):
+        fill(&mut original, 3)
+    print(step(&mut one), step(&mut two))?
+    print(step(&mut one))?
+    drop(one)
+    drop(unused)
+    drop(a)
+    print(first, original)?
+    drop(two)
+    print(second)?
+    second.clear()
+    drop(b)
+    print("baseline")?
+    Ok(())

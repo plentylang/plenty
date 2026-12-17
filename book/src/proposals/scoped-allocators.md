@@ -204,7 +204,7 @@ without removing the need to check lifetime dependencies.
 | Omitted arguments | Resolve names in the defining package and evaluate the default with the caller's selection. Explicit arguments skip the default. |
 | Named function value | Select at invocation. Check every possible known target. The targets need a common calling convention, including ones that make no requests. |
 | Capturing closure | Capture the choice when constructing a closure that needs it. A later call can write dependent values through mutable captures. Dropping the closure alone cannot release those values. |
-| Lazy generator | Use the creation policy even when advanced under another policy. Check cancellation before the first resume and at every yield. A yielded record can transfer its arena. A borrowed destination can retain writes after cancellation. |
+| Lazy generator | Use the creation policy even when advanced under another policy. A yielded record can transfer its arena. Check cancellation before the first resume and at every yield. Receiving the last item can leave writes in a borrowed destination that a final resume would clear. |
 | Structured worker | A named worker can inherit the selection at spawn. A closure job brings its captures. Check ownership on failed start and keep input storage and unpublished output live through explicit or automatic join. A cancellation request alone changes neither obligation. |
 
 A failed start can return an unstarted job inside `SpawnError`. Propagating

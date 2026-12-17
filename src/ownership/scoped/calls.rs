@@ -11,6 +11,7 @@ impl Effect {
             // transfer its arena before a later step fails. Each exit
             // requires the corresponding partial field cleanup.
             e.result.as_ref().and_then(Fact::tag) == tag
+                && e.resumes == edge.resumes
                 && e.result
                     .as_ref()
                     .zip(edge.result.as_ref())
@@ -20,6 +21,7 @@ impl Effect {
                     .zip(&edge.writes)
                     .all(|((_, a), (_, b))| a.same_owners(b))
         }) {
+            old.stops.join(&edge.stops);
             if let (Some(a), Some(b)) = (&mut old.result, &edge.result) {
                 a.join(b)?;
             }
@@ -40,25 +42,7 @@ impl Effect {
             self.record(edge)?;
         }
         self.released.extend(next.released);
-        if let Some(item) = next.yielded {
-            self.item(item)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn item(&mut self, mut item: Fact) -> Result<()> {
-        if let Some(previous) = &mut self.yielded {
-            let from = item.owners();
-            let to = previous.owners();
-            if from.len() != to.len() {
-                return Err("cannot prove the same ownership layout at every yield".into());
-            }
-            item.rename(&from, &to);
-            previous.join(&item)?;
-        } else {
-            self.yielded = Some(item);
-        }
-        Ok(())
+        self.yielded.join(&next.yielded)
     }
 }
 
@@ -205,6 +189,7 @@ impl Identities {
             }
         };
         for edge in &mut effect.exits {
+            edge.stops.instantiate(&self.actual);
             if let Some(v) = &mut edge.result {
                 v.map(&mut bind);
             }
@@ -212,9 +197,7 @@ impl Identities {
                 v.map(&mut bind);
             }
         }
-        if let Some(v) = &mut effect.yielded {
-            v.map(&mut bind);
-        }
+        effect.yielded.map(&mut bind);
         effect.released = effect.released.iter().map(|&id| self.actual[id]).collect();
     }
 }
@@ -226,7 +209,7 @@ pub(super) fn display<'a>(name: &'a str, f: &'a CompiledFn) -> &'a str {
 impl<'p> Frame<'_, 'p> {
     pub(super) fn leave(&mut self, mut s: State, reason: &str) -> Result<()> {
         let result = if self.f.generator.is_some() {
-            self.effect.yielded.clone()
+            Some(self.effect.yielded.escaping())
         } else if self.f.sig.outputs.is_empty() {
             None
         } else if s.escaping.shape != Shape::Empty {
@@ -244,10 +227,20 @@ impl<'p> Frame<'_, 'p> {
             }
             self.drop_local(&mut s, i as u8, reason)?;
         }
-        self.record_exit(&s, result)
+        let resumes = if self.f.generator.is_some() {
+            self.effect.yielded.finish(s.progress)
+        } else {
+            Progress::default()
+        };
+        self.record_exit(&s, result, resumes)
     }
 
-    pub(super) fn record_exit(&mut self, s: &State, result: Option<Fact>) -> Result<()> {
+    pub(super) fn record_exit(
+        &mut self,
+        s: &State,
+        result: Option<Fact>,
+        resumes: Progress,
+    ) -> Result<()> {
         let writes: Vec<_> = self
             .f
             .sig
@@ -269,7 +262,17 @@ impl<'p> Frame<'_, 'p> {
         } else {
             result
         };
-        self.effect.record(Exit { result, writes })
+        let resumes = if self.f.generator.is_some() && !writes.is_empty() {
+            resumes
+        } else {
+            Progress::default()
+        };
+        self.effect.record(Exit {
+            result,
+            writes,
+            stops: s.stops.clone(),
+            resumes,
+        })
     }
 
     pub(super) fn resolved(&self, name: &str) -> Result<&'p CompiledFn> {
@@ -332,7 +335,7 @@ impl<'p> Frame<'_, 'p> {
             name => crate::record::method_display(name),
         };
         if f.generator.is_some() {
-            return self.producer(s, &args, &effect, f);
+            return self.producer(s, &args, effect, f);
         }
         // The callee checked its exclusive arguments at each destruction,
         // including exits on which they were only partly updated. Exclude
@@ -385,6 +388,7 @@ impl<'p> Frame<'_, 'p> {
                     path.replace(target, written)?;
                 }
             }
+            self.finish_inputs(&mut path, edge.stops, &args, f)?;
             if let Some(mut out) = edge.result.take() {
                 // The driver appends both helper bodies after the entry
                 // source. Point to the call for acquisitions in that
