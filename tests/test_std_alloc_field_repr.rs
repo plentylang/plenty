@@ -66,7 +66,7 @@ def main() -> Result[(), FormatError | AllocError | IoError]:
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn structural_field_needs_no_unselected_allocations() {
+fn structural_and_converted_fields_need_no_unselected_allocations() {
     assert_stdout(
         r#"import std.alloc as alloc
 import std.fmt as fmt
@@ -76,26 +76,31 @@ pub class Pool:
     pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
         self.blocks.pop().ok_or(AllocError.OutOfMemory)
     pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
-        drop(block)
+        self.blocks.append(block).unwrap()
 
 def main() -> Result[(), FormatError | AllocError | IoError]:
     root = alloc.system()
     layout = alloc.layout(1024, 64).unwrap()
-    blocks = [root.block(&layout)?, root.block(&layout)?, root.block(&layout)?, root.block(&layout)?]?
+    mut blocks: list[alloc.ByteBlock] = []?
+    for _ in range(12):
+        blocks.append(root.block(&layout)?)?
     field = alloc.allocator(&root, Pool(blocks)).unwrap()
     rows = [["é\n", "🙂"]?]?
-    mut out = fmt.string_formatter(32, 0)?
-    out.writer.data.reserve(32)?
+    text = "xéabcdefgy"
+    view = &text[1:-1]
+    q = Quantity[i64, One](123456789)
+    mut out = fmt.string_formatter(128, 0)?
+    out.writer.data.reserve(128)?
     print("__test_fail_allocations_after_0__")?
     print("__test_begin_no_allocations__")?
-    rendered = out.format_in(&field, f"{rows}")
+    rendered = out.format_in(&field, f"{rows}|{123456789!a}|{view!a:>16}|{q!s}")
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
     rendered?
     print(fmt.finish(&out)?)?
     Ok(())
 "#,
-        "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n__test_end_no_allocations__\n__test_restore_allocations__\n[[\"é\\n\", \"🙂\"]]\n",
+        "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n__test_end_no_allocations__\n__test_restore_allocations__\n[[\"é\\n\", \"🙂\"]]|123456789| \"\\u{e9}abcdefg\"|123456789\n",
     );
 }
 
@@ -345,5 +350,60 @@ def main() -> Result[(), FormatError | AllocError | IoError]:
     Ok(())
 "#,
         "array[Item(n=1), Item(n=1)]|array[Item(n=1), Item(n=1)]\n",
+    );
+}
+
+#[test]
+fn converted_scalars_text_views_and_quantities_match_ordinary_fields() {
+    assert_stdout(
+        r#"import std.alloc as alloc
+import std.fmt as fmt
+dimension Length("m")
+
+def main() -> Result[(), FormatError | AllocError | IoError]:
+    storage = alloc.system()
+    text = "xé\0\n🙂y"
+    view = &text[1:-1]
+    q = Quantity[i64, Length](42)
+    mut out = fmt.string_formatter(512, 8)?
+    out.format_in(&storage, f"{7!a}|{-12!s:>5}|{True!r}|{1.25!a:.3}|{q!s:>6}|{q!r}")?
+    print(fmt.finish(&out)?)?
+    mut quoted = fmt.string_formatter(512, 8)?
+    quoted.format_in(&storage, f"{text!a}|{view!r}|{view!a:>25.18}|{view!r:>14}")?
+    expected = f"{text!a}|{view!r}|{view!a:>25.18}|{view!r:>14}"?
+    print(fmt.finish(&quoted)? == expected)?
+    Ok(())
+"#,
+        "7|  -12|True|1.2|  42 m|Quantity[i64, Length](42)\nTrue\n",
+    );
+}
+
+#[test]
+fn converted_fields_refuse_before_writing_and_release_scratch() {
+    let body = r#"
+import std.fmt as fmt
+
+def main() -> Result[(), FormatError | AllocError | IoError]:
+    for blocks in range(2):
+        scratch = budget("scalar", blocks, AllocError.CapacityOverflow)
+        mut out = fmt.string_formatter(80, 1)?
+        match out.format_in(&scratch, f"pre:{123456789!a}"):
+            case Err(error):
+                print(error, out.completed(), fmt.finish(&out)?)?
+            case Ok(_):
+                print("unexpected")?
+    text = "long quoted text"
+    scratch = budget("text", 0)
+    mut out = fmt.string_formatter(80, 1)?
+    match out.format_in(&scratch, f"{text!a}"):
+        case Err(error):
+            print(error, out.completed())?
+        case Ok(_):
+            print("unexpected")?
+    Ok(())
+"#;
+    assert_stdout(
+        &format!("{POLICY}{body}"),
+        "refused scalar\nstd.fmt.FormatError.Allocation(AllocError.CapacityOverflow) 4 pre:\nscalar 0 0\nrefused scalar\nstd.fmt.FormatError.Allocation(AllocError.CapacityOverflow) 4 pre:\nscalar 0 1\nrefused text\nstd.fmt.FormatError.Allocation(AllocError.OutOfMemory) 0\ntext 0 0\n",
     );
 }

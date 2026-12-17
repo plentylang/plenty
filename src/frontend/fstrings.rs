@@ -1724,25 +1724,11 @@ impl Lower<'_> {
             (quantity.is_some() && field.conversion == Conversion::Repr && spec.is_none())
                 .then(|| ty.to_string());
         let selected = self.names.contains_key(SCRATCH);
-        let unsupported = || {
-            at.error("`Formatter.format_in` does not yet support selected scratch for this field spelling")
-        };
         if quantity.is_some() && field.conversion == Conversion::Str {
-            if selected {
-                return Err(unsupported());
-            }
             if let Some(spec) = &spec {
                 spec.check(&Category::Text, &ty, at)?;
             }
-            let spelling = unary(
-                at,
-                "&",
-                try_(call(
-                    at,
-                    &fmt("to_string"),
-                    vec![value.clone(), number(at, NO_BUDGET), number(at, DEPTH)],
-                )),
-            );
+            let spelling = self.hook_spelling("display", value, selected, at)?;
             return Ok(match &spec {
                 None => method(at, name(at, OUT), "text", vec![spelling]),
                 Some(spec) => method(
@@ -1787,6 +1773,7 @@ impl Lower<'_> {
         };
         let category = match &ty {
             Ty::Str => Category::Text,
+            t if *t == text_view() => Category::Text,
             Ty::Bool => Category::Bool,
             t if t.is_int() && t.int_range().is_some_and(|(min, _)| min < 0) => Category::Signed,
             t if t.is_int() => Category::Unsigned,
@@ -1821,63 +1808,35 @@ impl Lower<'_> {
                 vec![text_value, spec_value(spec)],
             )
         };
-        // Finish structural rendering before writing any of the field. Keep the
-        // outer text/ascii/layout operations (and their progress) unchanged.
-        if selected && matches!(category, Category::Repr) && ty != text_view() {
+        let selected_repr = |value| {
             let function = if matches!(ty, Ty::View(..)) {
                 "std.alloc._view_field_repr"
             } else {
                 "std.alloc._field_repr"
             };
-            let repr = temporary(
+            temporary(
                 "repr_result",
                 vec![call(at, function, vec![name(at, SCRATCH), value])],
-            );
-            let ascii = field.conversion == Conversion::Ascii;
-            return Ok(if let Some(spec) = &spec {
-                spec.check(
-                    if ascii {
-                        &Category::Text
-                    } else {
-                        &Category::Repr
-                    },
-                    &ty,
-                    at,
-                )?;
-                padded(
-                    if ascii {
-                        temporary("ascii_string_in", vec![name(at, SCRATCH), repr])
-                    } else {
-                        repr
-                    },
-                    spec,
-                )
+            )
+        };
+        // Keep the staging boundary of unpadded quoted views. Owned text
+        // and padded views can write directly through debug_text[_spec].
+        let quoted = |value| {
+            if selected {
+                temporary("_debug_string_in", vec![name(at, SCRATCH), value])
             } else {
-                method(
-                    at,
-                    out,
-                    if ascii { "ascii_text" } else { "text" },
-                    vec![repr],
-                )
-            });
-        }
-        if selected
-            && field.conversion == Conversion::Ascii
-            && !matches!(category, Category::Method)
-        {
-            return Err(unsupported());
-        }
-        if ty == text_view() {
-            if selected && field.conversion == Conversion::Repr && spec.is_none() {
-                return Err(unsupported());
+                temporary("debug_string", vec![value])
             }
-            return text_view_field(field, value, spec.as_ref(), &ty, &nested);
+        };
+        if ty == text_view() && field.conversion == Conversion::Repr && spec.is_none() {
+            return Ok(method(at, out, "text", vec![quoted(value)]));
         }
         if field.conversion == Conversion::Ascii {
             // Python's `ascii()`: the `!r` text with non-ASCII scalars escaped.
             let repr = match category {
-                Category::Text => temporary("debug_string", vec![value]),
+                Category::Text => quoted(value),
                 Category::Method => self.hook_spelling("debug", value, selected, at)?,
+                _ if selected => selected_repr(value),
                 _ if hooked => temporary("repr_result", vec![spelled()]),
                 _ => temporary(repr_string, vec![value]),
             };
@@ -1909,11 +1868,7 @@ impl Lower<'_> {
             (Conversion::Repr, Category::Method) => Category::Method,
             _ => Category::Repr,
         };
-        // Explicit scratch never routes a field through an ordinary collector.
-        if selected && matches!(category, Category::Repr) {
-            return Err(unsupported());
-        }
-        let repr_text = field.conversion == Conversion::Repr && matches!(ty, Ty::Str);
+        let repr_text = field.conversion == Conversion::Repr && matches!(category, Category::Text);
         if let Some(spec) = &spec {
             let checked = if repr_text {
                 Category::Text
@@ -1928,6 +1883,14 @@ impl Lower<'_> {
                 &ty,
                 at,
             )?;
+        }
+        // A conversion can require render scratch even for a scalar.
+        if selected && matches!(category, Category::Repr) {
+            let repr = selected_repr(value);
+            return Ok(match &spec {
+                None => method(at, out, "text", vec![repr]),
+                Some(spec) => padded(repr, spec),
+            });
         }
         let scalar = || {
             let number = if quantity.is_some() {
@@ -2070,53 +2033,6 @@ impl Lower<'_> {
             Category::Repr => padded(temporary(repr_string, vec![value]), spec),
         }))
     }
-}
-
-/// The call that writes a `&strview` field: its text, as a `str` field
-/// writes, or with `!r` or `!a` the quoted spelling `str.repr` makes.
-fn text_view_field(
-    field: &Field,
-    value: Expr,
-    spec: Option<&Spec>,
-    ty: &Ty,
-    nested: &[Expr],
-) -> Result<Expr> {
-    let at = &field.at;
-    let out = || name(at, OUT);
-    let quoted = || {
-        unary(
-            at,
-            "&",
-            try_(call(at, &fmt("repr_substr_string"), vec![value.clone()])),
-        )
-    };
-    if let Some(spec) = spec {
-        spec.check(&Category::Text, ty, at)?;
-    }
-    let spec_value =
-        |spec: &Spec| unary(at, "&", call(at, &fmt("Spec"), spec.arguments(at, nested)));
-    Ok(match (field.conversion, spec) {
-        (Conversion::Ascii, None) => method(at, out(), "ascii_text", vec![quoted()]),
-        (Conversion::Ascii, Some(spec)) => method(
-            at,
-            out(),
-            "text_spec",
-            vec![
-                unary(
-                    at,
-                    "&",
-                    try_(call(at, &fmt("ascii_string"), vec![quoted()])),
-                ),
-                spec_value(spec),
-            ],
-        ),
-        (Conversion::Repr, None) => method(at, out(), "text", vec![quoted()]),
-        (Conversion::Repr, Some(spec)) => {
-            method(at, out(), "debug_text_spec", vec![value, spec_value(spec)])
-        }
-        (_, None) => method(at, out(), "substr", vec![value]),
-        (_, Some(spec)) => method(at, out(), "substr_spec", vec![value, spec_value(spec)]),
-    })
 }
 
 /// How the generated function an f-string calls takes one value.

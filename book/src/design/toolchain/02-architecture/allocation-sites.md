@@ -191,9 +191,17 @@ how the compiler spells a field on the ordinary `format` path.
 | Field written to an existing formatter | Ordinary `format` | Selected `format_in(&scratch, ...)` |
 | --- | --- | --- |
 | Plain signed integer (`f"{n}"`) | `Formatter.integer` emits inline digits directly via `text` (no digit string; only formatter scratch/writer capacity). | Same. |
+| Converted scalar (`{7!a}`, `{n!s:>8}`, `{flag!r}`) | Opcode 110 builds a render buffer and finishes inline or system text. | Opcode 682 uses `scratch` for render storage and non-inline text. |
+| Text or text view `!a`, unpadded text view `!r` | `debug_string` collects `debug_text` with system buffers and finish. | `_debug_string_in` uses selected buffers and finish. Both preserve formatter control escapes, which differ from `quote_text`. |
+| Quantity `!s` | Collects display including the unit in a private formatter. | Uses the same selected collector as a padded display hook. |
 | Nested list, no hooks (`f"{rows}"`) | `std.fmt.represent` → opcode 110 renders into one system buffer, copies to inline/system text, then writes to outer formatter (even `[[]]` needs render scratch; refusal happens before sending bytes). | Opcode 682 grows its render buffer and finishes non-inline text through `scratch`. |
 | User `display` without spec (`f"{item}"`) | Calls the hook directly on the outer formatter (hook's own allocations follow its code). | Same. |
 | User `display` with width/spec (`f"{item:>12}"`) | Calls the hook once into a private ordinary `string_formatter`, finishes its text, then pads through the outer formatter. | Uses `string_formatter_in` and `finish_in` on `scratch` (same for padded `!a`). |
+
+Without a spec, `!a` streams escapes from the completed spelling. With a
+spec, `ascii_string` or `ascii_string_in` collects a second spelling before
+layout. `tests/test_std_alloc_field_repr.rs` exercises selected conversions
+with system allocations disabled and checks refusal before field emission.
 
 Nested hooks differ from top-level streaming hooks: a list element's `debug`
 adapter returns a spelling to the runtime renderer, which appends it to the

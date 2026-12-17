@@ -951,6 +951,12 @@ pub def debug_string(value: &strview) -> Result[str, FormatError]:
     output.debug_text(value)?
     finish(&output)
 
+# Field quoting uses debug_text's control escapes, which differ from str.repr.
+def _debug_string_in[A](scratch: &A, value: &strview) -> Result[str, FormatError]:
+    mut output = string_formatter_in(scratch, 9223372036854775807, 0)?
+    output.debug_text(value)?
+    finish_in(scratch, &output)
+
 pub def repr_substr_string(value: &strview) -> Result[str, FormatError]:
     mut output = string_formatter(9223372036854775807, 0)?
     output.debug_substr(value)?
