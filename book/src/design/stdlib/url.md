@@ -106,7 +106,7 @@ module does not lowercase schemes or hosts and does not decode escapes, so
 | `decode(text: &strview)` | `Result[str, UrlError]` | Replace each `%hh`; the result must be UTF-8 |
 | `decode_bytes(source: &[u8])` | `Result[Bytes, UrlError]` | Replace each `%hh` in a byte view; an `InvalidEscape` index is relative to the view |
 
-Ranges follow the `std.bytes` [range rule](bytes.md#the-range-rule).
+Byte inputs accept [views](bytes.md#byte-views) of a buffer or subrange.
 
 Letters, digits, and `-._~` are never escaped. `%` is always escaped, so
 encoding text that already contains escapes encodes it again. Escapes are
@@ -178,10 +178,10 @@ pub enum UrlError:
 | `InvalidUtf8` | Decoded bytes are not UTF-8 |
 | `Allocation(cause)` | Storage could not be allocated |
 
-An index is a UTF-8 byte offset into the input. For `to_string` it is an offset
-into the text that would have been produced; for the byte-range functions it
-is a position in the source buffer, not relative to `start`. A failed
-operation releases anything it allocated. Wrap a result with
+Indexes count bytes from the start of the supplied view. Query errors
+include the bytes before the offending key or value. For `to_string`, the
+offset counts bytes in the URL being built. A failed operation releases
+its partial results and scratch storage. Wrap a result with
 [`std.error.context`](error.md) to name the operation.
 
 ## Ownership and threads
@@ -189,8 +189,28 @@ operation releases anything it allocated. Wrap a result with
 `Url` and `Pair` own their strings, so they are resources: assignment moves
 them, and the ordinary [loan rules](../language/05-ownership/02-borrowing.md)
 apply to their fields. All inputs are shared loans. The module holds no global
-state; its functions pass the ordinary worker-effect checks and may run in any
-thread.
+state. Selected storage also follows the allocator’s [worker and actor
+rules](alloc.md).
+
+## Choose storage
+
+Pass a borrowed [`std.alloc.Allocator`](alloc.md) first to select storage for
+one call. The other arguments, limits, results and error types match the
+ordinary operations.
+
+| Call | What uses the allocator |
+|---|---|
+| `parse_in(&out, text, max_bytes)` | Owned component strings after validation |
+| `url.to_string_in(&out)` | Assembly buffer and final string |
+| `encode_bytes_in(&out, source, component)`, `decode_bytes_in(&out, source)` | Returned byte buffer and its later growth |
+| `encode_in(&out, text, component)`, `decode_in(&out, text)` | Coded bytes when needed and final string |
+| `query_pairs_in(&out, query)` | Pair list, key and value strings, and scratch for escaped fields |
+| `query_text_in(&out, pairs)` | One assembly buffer and final string |
+
+A refusal returns `UrlError.Allocation(cause)` without a system retry. Short
+strings can fit inline. Allocated results retain their provider after the
+handle is dropped. A later call chooses its storage independently, so use
+`to_string_in` to charge rendering to the same budget as parsing.
 
 ## Costs
 
@@ -199,11 +219,11 @@ Every operation is linear in its input and allocates in proportion to it.
 | Operation | Allocates |
 |---|---|
 | `parse` | Owned component strings; input bytes are borrowed. Text exceeding `max_bytes` UTF-8 bytes is rejected before component allocation |
-| `to_string` | One growing buffer, a temporary per component, and the result |
+| `to_string` | One growing buffer and the result. Port digits go straight into the buffer |
 | `encode_bytes`, `decode_bytes` | One buffer of exactly the output size, after validation |
-| `encode`, `decode` | The coded buffer, then the owned `str`; input bytes are borrowed |
-| `query_pairs` | The list, decoded component buffers, and two owned strings per pair; query bytes are borrowed |
-| `query_text` | One growing buffer and two temporaries per pair |
+| `encode`, `decode` | The coded buffer and owned text. Decoding skips the buffer when there are no escapes |
+| `query_pairs` | The list, owned strings and a temporary byte buffer for each field containing escapes |
+| `query_text` | One buffer sized for the complete query and the result string |
 
 Encoded output is at most three times its input. The encoder counts literal
 bytes, then checks `3 * escaped + literals` before allocating its result.
@@ -214,8 +234,7 @@ of advancing past it. A serializer error offset that cannot fit `i64` also
 returns allocation-capacity overflow. Caller arithmetic modes do not change
 these contracts.
 
-Every byte goes through checked single-element `Bytes` calls, several times
-per byte. An earlier release-compiler measurement, before checked-default
+An earlier release-compiler measurement, before checked-default
 adoption, on x86-64 Linux pinned to one core found that parsing one 91-byte URL
 with all seven components took about 49 µs:
 roughly half a microsecond per input byte.
