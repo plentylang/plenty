@@ -6,11 +6,20 @@ use super::*;
 impl Effect {
     fn record(&mut self, edge: Exit) -> Result<()> {
         let tag = edge.result.as_ref().and_then(Fact::tag);
-        if let Some(old) = self
-            .exits
-            .iter_mut()
-            .find(|e| e.result.as_ref().and_then(Fact::tag) == tag)
-        {
+        if let Some(old) = self.exits.iter_mut().find(|e| {
+            // A failed initializer can leave an empty destination or
+            // transfer its arena before a later step fails. Each exit
+            // requires the corresponding partial field cleanup.
+            e.result.as_ref().and_then(Fact::tag) == tag
+                && e.result
+                    .as_ref()
+                    .zip(edge.result.as_ref())
+                    .is_none_or(|(a, b)| a.same_owners(b))
+                && e.writes
+                    .iter()
+                    .zip(&edge.writes)
+                    .all(|((_, a), (_, b))| a.same_owners(b))
+        }) {
             if let (Some(a), Some(b)) = (&mut old.result, &edge.result) {
                 a.join(b)?;
             }
@@ -18,6 +27,9 @@ impl Effect {
                 a.join(b)?;
             }
         } else {
+            if self.exits.len() >= MAX_PATHS {
+                return Err("too many allocator effect alternatives".into());
+            }
             self.exits.push(edge);
         }
         Ok(())
@@ -34,8 +46,14 @@ impl Effect {
         Ok(())
     }
 
-    pub(super) fn item(&mut self, item: Fact) -> Result<()> {
+    pub(super) fn item(&mut self, mut item: Fact) -> Result<()> {
         if let Some(previous) = &mut self.yielded {
+            let from = item.owners();
+            let to = previous.owners();
+            if from.len() != to.len() {
+                return Err("cannot prove the same ownership layout at every yield".into());
+            }
+            item.rename(&from, &to);
             previous.join(&item)?;
         } else {
             self.yielded = Some(item);
@@ -49,7 +67,8 @@ impl<'p> Checker<'p> {
         &mut self,
         name: &str,
         args: Vec<Fact>,
-        inputs: &[(Id, Option<Trace>)],
+        input_count: usize,
+        evidence: &[Trace],
     ) -> Result<Effect> {
         let (&name, &f) = self
             .functions
@@ -87,11 +106,14 @@ impl<'p> Checker<'p> {
             },
         ));
         for _ in 0..32 {
-            let at = f.location.clone().unwrap_or(Position {
+            let mut at = f.location.clone().unwrap_or(Position {
                 file: f.origins.source.clone(),
                 line: 1,
                 column: 1,
             });
+            if let Some(Source::Wrapper { file, .. }) = f.origins.scoped_source.as_deref() {
+                at.file.clone_from(file);
+            }
             let mut initial = State {
                 locals: vec![Operand::default(); f.sig.inputs.len() + f.locals.len()],
                 ..State::default()
@@ -107,8 +129,9 @@ impl<'p> Checker<'p> {
                 checker: self,
                 f,
                 at,
-                inputs,
-                next: inputs.len(),
+                input_count,
+                evidence,
+                next: input_count,
                 effect: Effect::default(),
                 loops: Vec::new(),
                 checked: Vec::new(),
@@ -140,7 +163,8 @@ impl<'p> Checker<'p> {
 #[derive(Default)]
 struct Identities {
     slots: HashMap<Id, Id>,
-    actual: Vec<(Id, Option<Trace>)>,
+    actual: Vec<Id>,
+    evidence: Vec<Trace>,
 }
 
 impl Identities {
@@ -148,12 +172,13 @@ impl Identities {
         let mut v = item.value.clone();
         v.map(&mut |id, trace| {
             let slot = *self.slots.entry(id).or_insert_with(|| {
-                self.actual.push((id, None));
+                self.actual.push(id);
                 self.actual.len() - 1
             });
             if let Some(t) = trace {
-                self.actual[slot].1.get_or_insert_with(|| t.clone());
-                *t = Trace::default();
+                let input = self.evidence.len();
+                self.evidence.push(std::mem::take(t));
+                t.input = Some(input);
             }
             slot
         });
@@ -163,10 +188,13 @@ impl Identities {
     fn instantiate(&self, effect: &mut Effect, next: &mut Id) {
         let base = *next;
         let mut bind = |id: Id, trace: Option<&mut Trace>| {
-            if let Some((actual, evidence)) = self.actual.get(id) {
-                if let (Some(t), Some(source)) = (trace, evidence) {
-                    t.inherit(source);
-                }
+            // A resume can give an incoming item a fresh owner identity.
+            // Its allocation site remains relative to the generator
+            // argument even after that renaming.
+            if let Some(t) = trace {
+                t.inherit(&self.evidence);
+            }
+            if let Some(actual) = self.actual.get(id) {
                 *actual
             } else {
                 // A returned arena must have a different identity at every
@@ -187,11 +215,7 @@ impl Identities {
         if let Some(v) = &mut effect.yielded {
             v.map(&mut bind);
         }
-        effect.released = effect
-            .released
-            .iter()
-            .map(|&id| self.actual[id].0)
-            .collect();
+        effect.released = effect.released.iter().map(|&id| self.actual[id]).collect();
     }
 }
 
@@ -220,7 +244,11 @@ impl<'p> Frame<'_, 'p> {
             }
             self.drop_local(&mut s, i as u8, reason)?;
         }
-        let writes = self
+        self.record_exit(&s, result)
+    }
+
+    pub(super) fn record_exit(&mut self, s: &State, result: Option<Fact>) -> Result<()> {
+        let writes: Vec<_> = self
             .f
             .sig
             .inputs
@@ -229,6 +257,18 @@ impl<'p> Frame<'_, 'p> {
             .filter(|(_, (_, ty))| matches!(ty, Ty::Ref(_, true)))
             .map(|(i, _)| (i, s.locals[i].value.clone()))
             .collect();
+        if result.as_ref().is_some_and(Fact::local_reference)
+            || writes.iter().any(|(_, v)| v.local_reference())
+        {
+            return Err(self.unknown("an escaping optional reference"));
+        }
+        // A generator publishes items through yield. Only its argument
+        // writes can distinguish cancellation and normal frame teardown.
+        let result = if self.f.generator.is_some() {
+            None
+        } else {
+            result
+        };
         self.effect.record(Exit { result, writes })
     }
 
@@ -243,6 +283,9 @@ impl<'p> Frame<'_, 'p> {
     pub(super) fn invoke(&mut self, s: State, name: &str, args: Vec<Operand>) -> Result<Paths> {
         let f = self.resolved(name)?;
         let symbol = display(name, f);
+        if args.iter().any(|arg| arg.value.local_reference()) {
+            return Err(self.unknown("passing an optional reference to another frame"));
+        }
         if args
             .iter()
             .any(|arg| matches!(arg.value.shape, Shape::Rows(_)))
@@ -252,32 +295,41 @@ impl<'p> Frame<'_, 'p> {
         if f.origins.standard_library || super::contracts::intrinsic(symbol) {
             return self.contract(s, symbol, args, f);
         }
-        if f.sig
-            .outputs
-            .iter()
-            .any(|ty| matches!(ty, Ty::Ref(_, true) | Ty::View(_, true)))
-        {
+        if f.sig.outputs.iter().any(Ty::carries_mutable_loan) {
             return Err(self.unknown("a returned mutable reference"));
         }
         let mut ids = Identities::default();
         let relative = args.iter().map(|x| ids.normalize(x)).collect();
-        for (id, trace) in &mut ids.actual {
-            if let Some((_, Some(source))) = self.inputs.get(*id) {
-                trace.get_or_insert_default().inherit(source);
-            }
+        // A failure inside the callee needs absolute sites. Its reusable
+        // summary keeps only relative indices and binds them one frame at
+        // a time, so later calls can reuse it at different source lines.
+        let mut evidence = ids.evidence.clone();
+        for trace in &mut evidence {
+            trace.inherit(self.evidence);
         }
-        let mut effect = self.checker.infer(name, relative, &ids.actual)?;
+        let mut effect = self
+            .checker
+            .infer(name, relative, ids.actual.len(), &evidence)?;
         ids.instantiate(&mut effect, &mut self.next);
-        let label = symbol
+        let label = match f.origins.scoped_source.as_deref() {
+            Some(Source::Wrapper { callee, .. }) => self
+                .checker
+                .functions
+                .get(callee.as_str())
+                .map_or(callee.as_str(), |target| display(callee, target)),
+            _ => symbol,
+        };
+        let label = label
             .split('[')
             .next()
-            .unwrap_or(symbol)
+            .unwrap_or(label)
             .trim_end_matches("$selected")
             .trim_end_matches("$dispatch");
-        let label = if label.starts_with("__plenty_closure_") {
-            "closure"
-        } else {
-            label
+        let label = match label {
+            "$scoped.current" => "current",
+            "spike_detach" => "detached_copy",
+            name if name.starts_with("__plenty_closure_") => "closure",
+            name => crate::record::method_display(name),
         };
         if f.generator.is_some() {
             return self.producer(s, &args, &effect, f);
@@ -310,7 +362,7 @@ impl<'p> Frame<'_, 'p> {
                 &owner,
                 &format!("call to `{label}`"),
             )?;
-            if id < self.inputs.len() {
+            if id < self.input_count {
                 self.effect.released.insert(id);
             }
         }
@@ -320,7 +372,8 @@ impl<'p> Frame<'_, 'p> {
             for (i, mut written) in edge.writes {
                 let target = args[i].target()?;
                 if written != args[i].value {
-                    written.via(
+                    written.written_via(
+                        &args[i].value,
                         &self.at,
                         &format!("`{label}` wrote to `{}`", target.name(self.f)),
                     );
@@ -333,6 +386,23 @@ impl<'p> Frame<'_, 'p> {
                 }
             }
             if let Some(mut out) = edge.result.take() {
+                // The driver appends both helper bodies after the entry
+                // source. Point to the call for acquisitions in that
+                // appendix, preserving any earlier input and scope sites.
+                if matches!(symbol, "$scoped.current" | "spike_detach")
+                    && let Some(start) = &f.location
+                {
+                    out.traces(|_, trace| {
+                        for at in [&mut trace.creation, &mut trace.selection]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if at.file == start.file && at.line >= start.line {
+                                at.clone_from(&self.at);
+                            }
+                        }
+                    });
+                }
                 if !label.starts_with("__plenty_") {
                     out.via(&self.at, &format!("`{label}` returned this backing"));
                 }

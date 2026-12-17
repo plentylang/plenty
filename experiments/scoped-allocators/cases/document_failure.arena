@@ -1,0 +1,24 @@
+import std.alloc as alloc
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+
+def make(label: str) -> Result[Document, AllocError]:
+    a = trace(label, 0)?
+    nodes = with use(&a):
+        [1]?
+    Ok(Document(nodes, a))
+
+def insert(a: &alloc.Allocator) -> Result[(), AllocError]:
+    mut docs = a.dict_with_capacity[str, Document](0)?
+    docs.insert("first", make("inner")?)?
+    print(docs["first"].nodes).unwrap()
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 7):
+        a = trace("outer", at)?
+        print(insert(&a).is_err())?
+        drop(a)
+        print("baseline")?
+    Ok(())

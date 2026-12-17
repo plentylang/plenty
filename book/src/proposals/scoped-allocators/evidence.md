@@ -21,11 +21,16 @@ and cleanup. The earlier prototype walked user syntax before typing.
 - Calls renumber identities according to argument order, preserving aliases.
   Equivalent inputs share a summary across callers. The checker binds the
   summary back to the caller's identities and creates distinct identities for
-  newly returned arenas. Diagnostic sites travel separately.
+  newly returned arenas. Each storage fact also has a position among the
+  arguments. In `same_arena.arena` the second argument survives two calls.
+  Swapping arguments moves the acquisition note to the other allocation
+  even though both lists use A.
 - A summary records possible releases, yielded items, returned payloads and
   writes to mutable arguments and captures. A success and an error can have
   different writes. Matching a result preserves that distinction. Discarding
-  it can require the union of both outcomes.
+  it can require the union of both outcomes. If two branches return
+  different owners or replace a field with different owners, the checker
+  keeps separate paths until the rights agree or leave the frame.
 - The callee checks each destruction against its own live values, including
   the current contents of exclusive arguments. The caller checks the rest
   of its frame. In `finish.arena` the callee clears `both.xs` and then drops
@@ -56,24 +61,35 @@ cannot destroy allocator `scratch` during explicit drop: `result.name` depends o
 
 ### What the compiler can discharge
 
-A list separates its buffer from its contents. The last eight items have
-individual facts. Earlier items share a dependency set and a count when
-known. Removing the last item in the prefix transfers its dependencies to
-the result. Clearing the list releases its contents and keeps its provider.
+A list separates its buffer from its contents. Up to eight items at the
+end have individual facts. Earlier items share a dependency set. When the
+length is known, removing the last item in the prefix transfers its
+dependencies to the result. Clearing the list releases its contents and
+keeps its provider.
 
 For a range of up to eight iterations, the checker follows the compiler's
-countdown while every path back to the loop decrements it. It keeps early
-exits separate. A longer loop can lose the count, but an item appended
-after it can be removed or replaced using a position relative to the end.
+countdown. For a longer range, the checker asks how many elements one
+iteration adds to the original list. It can recover the final length if
+every path back to the condition adds the same number and decrements the
+countdown exactly once. Only normal exhaustion gets this length. Early
+exits keep their own facts. The comparison from nine to one million
+iterations requires the same number of visits to typed operations.
 
-A dictionary tracks up to eight dependent values by integer, Boolean or
-short literal text key. Equal text in separate instructions can have
-different literal IDs, so the proof compares contents. It keeps the backing
-of keys, unknown entries and overflow together. Replacing an equal key
-releases the old value and retains the original key. A lookup or removal
-must also consider the combined dependencies, since an unknown key could
-match the query. A text literal up to 64 bytes also has a known scalar
-count for `len` and a byte count for `byte_len`.
+A dictionary tracks up to eight entries by integer, Boolean or short text
+key. Each entry separates the key's backing, the value and whether the
+entry must be present. Unknown keys and overflow share a summary that
+also separates keys from values. Replacing an equal key retains the
+original key. Removing the entry releases the key and transfers only
+the value. A set's `pop` transfers the stored member itself.
+
+The checker compares text by contents up to 64 bytes. It can reconstruct
+simple interpolations of known integers, Booleans and strings without
+losing the storage of the result. It also distinguishes the scalar count
+for `len` from the byte count for `byte_len`. Known membership can rule
+out the fallback in `get`. A local `get_mut` or `get_ref` at a known
+position tracks the original place through `match`, `?` and `unwrap`.
+
+The independent comparisons below cover 66,722 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -81,32 +97,36 @@ count for `len` and a byte count for `byte_len`.
 | Unknown prefix | 31,752 | Concrete lists with different prefix lengths, mixed backing, known and unknown indices and out-of-range pops. The proof must cover every surviving and transferred dependency. |
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
-| Range count | 3,468 | Compare direct iteration with the inferred count or the decision to widen, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
+| Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
+| Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
+| Final list position | 900 | Compare the inferred last position with ordinary list arithmetic for five loop bodies, four initial lengths, nine counts and five indices. |
 
 All ten safe controls rejected by the syntax prototype now pass both
 ordinary checking and the experiment. They cover recursion, a function
 value, a callback, a closure, a generator, a joined worker, safe field
 order, relocation, a final insertion after a loop and a dead conditional.
 
-All five follow-up controls now pass. They cover removing the first of
-nine items, a dead branch tested against an empty list's length,
-`xs.pop(8)` after a loop and a final append, `table.pop(7)` on the only
-entry and `xs.pop(len(""))`. These particular controls say little about
-rejection rates in applications. Two variations show where the same
-operations need a rewrite.
+Seven more controls pass. They cover removing the first of nine items,
+a dead branch tested against an empty list's length, `xs.pop(8)` and
+`xs.pop(40)` after uniform loops and a final append, `table.pop(7)` on
+the only entry, `xs.pop(len(""))` and removing `"item7"` with
+`table.pop(f"item{7}"?)`. These controls say little about rejection
+rates in applications. Two small variations show where the checker loses
+precision.
 
 | Rejected edit | What remains unknown | Accepted equivalent in this example |
 | --- | --- | --- |
-| `xs.pop(40)` after 40 loop iterations and one final append | The final count after widening | `xs.pop()` |
-| Removing `"item7"` with `table.pop(f"item{7}"?)` | Equality between formatted text and a literal | `table.pop("item7")`, which also avoids allocating the query |
+| `xs.pop(39)` after skipping the append at `i == 22` in a 40-iteration loop and appending once more | How often the two different paths run | `xs.pop()` |
+| Removing `"item7"` with `table.pop(f"item{7:01d}"?)` | The effect of a format specification on the query | `table.pop("item7")`, which also avoids allocating the query |
 
 The proof rejects a merge that would erase a destruction right. It also
-excludes user-defined methods and destructors, unknown library effects,
-foreign calls, unresolved indirect targets, mutable generator arguments
-and transferring an arena in a yield. A closed set of adapters supplies
-trusted facts for the prelude, generated formatting and selected library
-operations. Those facts have no independently checked interface for
-separate compilation.
+excludes uncertain borrowed positions, mutable access to an owner from
+a suspended generator, arbitrary destructor effects, foreign calls and
+unresolved indirect targets. It checks the bodies of `current` and
+`detached_copy`. Substituting a shallow string copy in the latter breaks
+the proof at the caller. Provider setup, generated formatting and selected
+library operations use trusted contracts. There is no independently
+checked interface for separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -126,6 +146,16 @@ separate compilation.
   release of the second provider. In `stored_key.arena` the original text
   key survives replacement by an equal literal. Its final grant is released
   only when the dictionary is cleared.
+- In `key_transfer.arena` the original key uses A, its equal replacement B
+  and the new value C. The duplicate can be released with B immediately
+  after the update. A can go after `pop`, while the result keeps C live.
+  In `borrowed_rows.arena` a helper can remove the last A-backed row
+  through `get_mut` without disturbing a B-backed row at another key.
+- `hook.arena` prints the node count before a completed document releases
+  its nodes and arena. The hook runs on neither failed constructor path.
+  In `documents.arena` replacing one entry releases that document before
+  the next statement. Clearing the dictionary leaves a popped document
+  usable.
 - A list display and `list[i64]()` used to take different paths. Displays,
   constructors and collectors now select at the same point, including
   empty owners first grown after selection. `str.repr` and `str.from` use
@@ -141,18 +171,22 @@ separate compilation.
 
 ## Native results
 
-The 64 runnable cases produced identical output in the default,
-`--fast-compile` and `--shared` builds. The remaining case, `escapes.arena`,
-produced the same diagnostic in all three. Valgrind Memcheck found no
-errors or definite or indirect leaks in the 128 default and fast-compile
-runs. These checks cover only the tested inputs.
+All 86 runnable cases passed `--check` and produced identical output in
+the default, `--fast-compile` and `--shared` builds. The harness also
+tries `escapes.arena` and 40 edits that request premature release,
+including edits in three package applications. Each diagnostic agreed
+across the six check and build combinations. None of the 246 attempts
+produced a binary. Valgrind Memcheck found no errors or definite or
+indirect leaks in 172 default and fast-compile runs. These checks cover
+only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
 the low six bits of a sequence number. The harness requires a unique live
 extent per label and matches every release, maintaining both outstanding
 block and byte counts. The zero baseline is taken after parent setup. A
-trace collision fails the test. The tests also require a destructor event
-for every provider that granted storage.
+trace collision fails the test. At each baseline the harness also checks
+which providers remain alive. Creation and destruction events must pair
+even for a provider with no successful requests.
 
 - Across 1,000 explicit drops each bump arena receives three parent grants
   covering its region and provider registration. All three are returned by
@@ -175,9 +209,23 @@ for every provider that granted storage.
   request five cleaned up the partial copy and left the original printable.
   A separate package's ordinary formatting and generic list helper used ten
   grants. Refusing request two released the first and propagated the error.
+- In `nested_copy.arena`, rebuilding two lists with two strings each
+  required 13 requests. All 13 refusal points left the last source string
+  readable. After success, the program destroyed the source arena before
+  printing the new rows. In `tracked_share.arena` the program dropped a
+  share, cleared a list of shares and grew the surviving list through
+  its original provider before destroying it.
 
 ### Calls, suspension and cancellation
 
+- In `packages/app/defaults.arena`, the application's `make` would return
+  `[999]`. The library's constructor default calls its own `make` and
+  returns `[17]`. That call and a generic method's empty list default
+  cost six requests in the application's provider. Supplying a list to
+  the method makes zero requests there, even when it grows to `[8, 9]`.
+- `method_generator.arena` creates an iterator through an enum method
+  under A and advances it under B. The yielded list uses A. A class
+  method with the same name returns a scalar and makes no requests.
 - `branch_callback.arena` chooses between an inheriting target and a target
   that explicitly selects the system. The first path makes three requests
   in A and three in B. The second makes none in either. The proof checks
@@ -192,6 +240,16 @@ for every provider that granted storage.
   collector permits destruction of A. The empty collector keeps B live.
   `row_collect.arena` also covers transferring nested owners from an
   ordinary list through the compiler's row cursor.
+- In `generator_write.arena` a helper resumes a generator once. Dropping
+  it at the first yield leaves `[[1]]` in the caller's list. The checker
+  includes the effects of zero resumes, cancellation at every yield and
+  completion. It can require `clear` even after a later resume has already
+  cleared the destination.
+- In `yield_owner.arena` each resume returns a different document with
+  its own arena. The consumer drops the iterator and the second document,
+  reads the first and then releases it. The parent stays live throughout.
+  The checker verifies that the frame can be dropped at each suspension
+  and that the caller can immediately destroy the newly yielded value.
 - `worker_start.arena` has a worker that releases the list before its
   provider. Injecting a failed start bypasses that code. The runtime
   releases the arguments in reverse order, so only one argument order
@@ -206,14 +264,18 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The refusal sweep failed each successive request in URL parsing (3), Counter
-ranking (7), JSON text encoding (7) and a comprehension formatting three
-names (21). All 38 attempts returned an error, released every successful
-grant and reached the baseline before the next attempt. Explicit selection
-matched the traces for the three library operations. A separate sweep
-refused each of nine requests for empty, sized and range-based lists and
-22 for two text conversions. All 31 errors propagated and all 267 grants
-made before those refusals returned to the parent.
+The sweeps below refuse each successive request. All 107 attempts
+propagated the error and released the successful prefix. Explicit
+selection matched the traces for URL, Counter and JSON.
+
+| Refused operation | Attempts |
+| --- | ---: |
+| URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
+| Comprehension formatting three names | 21 |
+| Empty, sized and range-based lists and two text conversions | 9 + 22 |
+| Generic initializer and omitted argument expressions | 10 + 10 |
+| Outer dictionary construction and insertion of an owning document | 5 |
+| Detachment of two rows with shared text | 13 |
 
 | Case | Observation |
 | --- | --- |

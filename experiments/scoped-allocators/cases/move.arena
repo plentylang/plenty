@@ -17,7 +17,7 @@ def grow(parent: &spike_alloc.Allocator, size: i64) -> Result[(), AllocError]:
 def main() -> Result[(), IoError | AllocError]:
     parent = trace("parent", 0)?
     print(grow(&parent, 8192).is_ok())?
-    print("baseline")?
+    print("baseline parent")?
     print(grow(&parent, 1024).is_err())?
-    print("baseline")?
+    print("baseline parent")?
     Ok(())

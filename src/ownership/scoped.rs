@@ -11,6 +11,7 @@ use facts::{Deps, Fact, Id, Shape, Trace, include};
 use lists::List;
 use memory::{Operand, Part, State};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use tables::Table;
 
 mod calls;
@@ -29,6 +30,19 @@ mod tests;
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;
 type Paths = Vec<State>;
+const MAX_PATHS: usize = 64;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Source {
+    // Literal fragments around fields without conversions or format specs.
+    Format(Arc<[Arc<str>]>),
+    // A wrapper is created at the first call, but its default expressions
+    // originate at the declaration, possibly in a different package.
+    Wrapper {
+        callee: String,
+        file: Option<Arc<str>>,
+    },
+}
 
 // Use the ownership checker's slot numbering. CompiledFn.locals contains
 // only the slots following the parameters, including compiler temporaries.
@@ -40,7 +54,7 @@ fn slot_type(f: &CompiledFn, i: usize) -> &Ty {
 }
 
 pub(crate) fn check(ops: &[Op], heap: &Heap) -> Result<()> {
-    Checker::new(ops, heap).infer("main", Vec::new(), &[])?;
+    Checker::new(ops, heap).infer("main", Vec::new(), 0, &[])?;
     Ok(())
 }
 
@@ -96,8 +110,9 @@ struct Frame<'a, 'p> {
     checker: &'a mut Checker<'p>,
     f: &'p CompiledFn,
     at: Position,
+    input_count: usize,
     // Per-invocation evidence, outside the reusable summary and cache key.
-    inputs: &'a [(Id, Option<Trace>)],
+    evidence: &'a [Trace],
     next: Id,
     effect: Effect,
     loops: Vec<Loop>,

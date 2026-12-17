@@ -1,0 +1,17 @@
+def key(n: i64) -> Result[str, AllocError]:
+    f"independent query item{n}"
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut table: dict[str, list[i64]] = {}?
+    table.insert("independent query item7", a.list_with_capacity[i64](8)?)?
+    query = with use(&b):
+        key(7)?
+    drop(table.pop(query))
+    drop(a)
+    print(query, len(table))?
+    drop(query)
+    drop(b)
+    print("baseline")?
+    Ok(())

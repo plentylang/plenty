@@ -11,8 +11,6 @@ pub(super) fn intrinsic(name: &str) -> bool {
             | "spike_spare"
             | "spike_pool"
             | "spike_budget"
-            | "$scoped.current"
-            | "spike_detach"
             | "__plenty_class_SpikeSelection.new"
             | "__plenty_class_SpikeSelection.__enter__"
             | "__plenty_class_SpikeSelection.__exit__"
@@ -135,25 +133,19 @@ impl Frame<'_, '_> {
                 arena.shape = Shape::Arena(self.fresh_id());
                 arena.fallible()
             }
-            "$scoped.current" => fresh(0),
-            "spike_detach" => {
-                let deps = fresh(0).own;
-                list(deps.clone(), deps).fallible()
-            }
             n if n.starts_with("__plenty_fstring_") => {
-                let text = if n.ends_with("_in") {
-                    fresh(0)
-                } else {
-                    empty()
-                };
+                let selected = n.ends_with("_in");
+                let mut text = if selected { fresh(0) } else { empty() };
+                if let Some(shape) = super::tables::formatted_key(f, &args, selected) {
+                    text.shape = shape;
+                }
                 text.fallible()
             }
             "std.fmt.allocation_only" | "std.fmt.allocation_or_format" => args[0].value.clone(),
             "std.alloc.system" => empty(),
             "std.alloc.pool" | "std.alloc.budget" => fresh(0).fallible(),
-            "std.alloc.Allocator.share" if args[0].value.controls() => {
-                return Err(self.unknown("conversion of a controlled owner to a retained handle; use current() inside its selection"));
-            }
+            // Sharing retains the provider without duplicating its
+            // destruction right. current() uses this same operation.
             "std.alloc.Allocator.share" | "std.alloc.ByteBlock.split_off" => fresh(0),
             "std.alloc.Allocator.block"
             | "std.alloc.Allocator.bytes_with_capacity"

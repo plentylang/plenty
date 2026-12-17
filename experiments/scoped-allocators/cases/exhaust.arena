@@ -11,6 +11,6 @@ def main() -> Result[(), AllocError | IoError]:
                 print("full", i)?
                 break
     drop(a)
-    print("baseline")?
+    print("baseline parent")?
     drop(parent)
     Ok(())

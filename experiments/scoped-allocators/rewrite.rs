@@ -32,7 +32,7 @@ pub(super) fn routes(f: &mut Function, addresses: &mut HashSet<String>) -> Route
         selected: false,
         owned_policy: None,
     }
-    .block(&mut f.body);
+    .definition(f);
     routes
 }
 
@@ -54,14 +54,29 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         if selected && plan.ordinary.contains(&f.name) {
             let mut clone = f.clone();
             clone.name = selected_name(&f.name, plan);
-            function(&mut clone, plan, true);
+            function(&mut clone, plan, true, 0);
             additional.push(clone);
-            function(f, plan, false);
+            function(f, plan, false, 0);
         } else {
-            function(f, plan, selected);
+            function(f, plan, selected, 0);
         }
     }
     program.functions.extend(additional);
+    let classes = program
+        .classes
+        .iter_mut()
+        .map(|c| (&c.name, &mut c.methods));
+    let enums = program.enums.iter_mut().map(|e| (&e.name, &mut e.methods));
+    for (owner, methods) in classes.chain(enums) {
+        for f in methods {
+            let symbol = crate::record::method(owner, &f.name);
+            if plan.methods.contains(&symbol) {
+                // Method dispatch and generic substitution both expect
+                // self first. Share one body across callers of a method.
+                function(f, plan, plan.selected.contains(&symbol), 1);
+            }
+        }
+    }
 }
 
 fn policy_type(at: &Token, owned: bool) -> TypeRef {
@@ -95,7 +110,7 @@ fn widen_callable(ty: &mut TypeRef) {
     }
 }
 
-fn function(f: &mut Function, plan: &Plan, selected: bool) {
+fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
     if plan.dispatch {
         for (_, ty) in &mut f.inputs {
             widen_callable(ty);
@@ -112,9 +127,13 @@ fn function(f: &mut Function, plan: &Plan, selected: bool) {
     if selected {
         let at = &f.at;
         let input = policy_type(at, frame_policy);
-        f.inputs.insert(0, (binding(level), input));
-        f.input_at.insert(0, at.clone());
-        f.defaults.insert(0, None);
+        f.inputs.insert(index, (binding(level), input));
+        if !f.input_at.is_empty() {
+            f.input_at.insert(index, at.clone());
+        }
+        if !f.defaults.is_empty() {
+            f.defaults.insert(index, None);
+        }
     }
     Rewrite {
         plan,
@@ -123,7 +142,7 @@ fn function(f: &mut Function, plan: &Plan, selected: bool) {
         selected,
         owned_policy: frame_policy.then_some(level),
     }
-    .block(&mut f.body);
+    .definition(f);
 }
 
 fn expr(at: &Token, kind: E) -> Expr {
@@ -162,6 +181,16 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
+    fn definition(&mut self, f: &mut Function) {
+        // The ordinary call wrapper evaluates omitted defaults in the
+        // callee's error context. Its supplied arguments include the
+        // hidden policy, so a default can inherit just like the body.
+        for value in f.defaults.iter_mut().flatten() {
+            self.expression(value);
+        }
+        self.block(&mut f.body);
+    }
+
     fn policy(&self, at: &Token) -> Expr {
         if self.selected {
             let local = expr(at, E::Name(binding(self.level)));
@@ -186,7 +215,7 @@ impl Rewrite<'_> {
             return None;
         }
         let generator = self.plan.generators.contains(f);
-        if self.plan.ordinary.contains(f) {
+        if self.plan.ordinary.contains(f) && !self.plan.constructors.contains(f) {
             if !self.selected {
                 return None;
             }
@@ -380,6 +409,18 @@ impl Rewrite<'_> {
                 };
             }
             match &e.kind {
+                E::Method(_, name, ..) if name != "reset" => {
+                    routes.calls.push((
+                        plan::method_group(name),
+                        (self.level > 0).then_some(self.selected),
+                    ));
+                }
+                E::GenericMethod(_, name, ..) => {
+                    routes.calls.push((
+                        plan::method_group(name),
+                        (self.level > 0).then_some(self.selected),
+                    ));
+                }
                 E::Name(name) | E::GenericValue(name, _) => {
                     addresses.insert(name.clone());
                 }
@@ -494,7 +535,18 @@ impl Rewrite<'_> {
                     }
                 }
             }
-            E::Tuple(items) | E::Constructor(_, items) => {
+            E::Constructor(ty, items) => {
+                for item in &mut *items {
+                    self.expression(item);
+                }
+                if let Some(name) = &mut ty.name
+                    && (self.scan.is_some() || self.plan.constructors.contains(name))
+                    && let Some(policy) = self.call(name, at)
+                {
+                    items.insert(0, policy);
+                }
+            }
+            E::Tuple(items) => {
                 for item in items {
                     self.expression(item);
                 }
@@ -549,6 +601,34 @@ impl Rewrite<'_> {
 }
 
 impl Lower<'_> {
+    pub(in crate::frontend) fn scoped_method_args(
+        &self,
+        callee: &str,
+        at: &Token,
+        args: &[Expr],
+    ) -> Option<Vec<Expr>> {
+        let owned = if let Some(template) = self.generics.templates.get(callee) {
+            let (name, ty) = template.inputs.get(1)?;
+            name.starts_with(PREFIX)
+                .then_some(ty.name.as_deref() != Some("&"))?
+        } else {
+            let (name, ty) = self.sigs.get(callee)?.inputs.get(1)?;
+            name.starts_with(PREFIX)
+                .then_some(!matches!(ty, Ty::Ref(..)))?
+        };
+        let policy = self.scoped_policy(at).unwrap_or_else(|| lend(system(at)));
+        let policy = if owned {
+            expr(at, E::Call("$scoped.current".into(), vec![policy]))
+        } else {
+            policy
+        };
+        Some(
+            std::iter::once(policy)
+                .chain(args.iter().cloned())
+                .collect(),
+        )
+    }
+
     // Materialize the hidden capture at closure construction. A synthetic
     // outer block would make unrelated borrowed captures escape that block.
     pub(in crate::frontend) fn scoped_capture(&self, name: &str, at: &Token) -> Option<Expr> {

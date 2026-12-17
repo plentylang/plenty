@@ -7,6 +7,7 @@ pub(super) enum Part {
     Field(usize),
     Variant(usize),
     Element(Option<i64>),
+    Key(tables::Key),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,8 +44,22 @@ impl Place {
                     // Use the declaration order, even after field moves.
                     ty = field.1.clone();
                 }
-                (Part::Element(Some(i)), _) => name.push_str(&format!("[{i}]")),
-                (Part::Element(None), _) => name.push_str("[..]"),
+                (Part::Element(index), _) => {
+                    if let Some(i) = index {
+                        name.push_str(&format!("[{i}]"));
+                    } else {
+                        name.push_str("[..]");
+                    }
+                    if let Ty::List(element) = &ty {
+                        ty = (**element).clone();
+                    }
+                }
+                (Part::Key(index), _) => {
+                    name.push_str(&index.index());
+                    if let Ty::Dict(_, value) = &ty {
+                        ty = (**value).clone();
+                    }
+                }
                 (Part::Field(i), _) => name.push_str(&format!(".{i}")),
                 (Part::Variant(_), _) => {}
             }
@@ -58,7 +73,18 @@ pub(super) fn local_name(f: &CompiledFn, slot: u8) -> String {
         .names
         .get(slot as usize)
         .and_then(|n| n.as_deref())
-        .map_or_else(|| format!("temporary #{slot}"), str::to_owned)
+        .map_or_else(
+            || format!("temporary #{slot}"),
+            |name| {
+                if name == "__plenty_instance"
+                    && let Ty::Class(c) = slot_type(f, slot as usize)
+                {
+                    format!("partly initialized {}", c.name)
+                } else {
+                    name.to_owned()
+                }
+            },
+        )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -174,6 +200,19 @@ impl State {
         self.stack.push(Operand::new(value));
     }
 
+    pub fn expose(&mut self, value: Fact) -> Result<()> {
+        if let Shape::Referent(place) = value.shape {
+            let current = self.at(&place)?.clone();
+            self.stack.push(Operand {
+                place: Some(place),
+                ..Operand::new(current)
+            });
+        } else {
+            self.push(value);
+        }
+        Ok(())
+    }
+
     pub fn at(&self, place: &Place) -> Result<&Fact> {
         let mut v = &self.locals[place.slot as usize].value;
         for part in &place.path {
@@ -183,6 +222,9 @@ impl State {
                 }
                 (Part::Variant(i), Shape::Variants(arms)) => arms.get(i).map(|p| &p.1),
                 (Part::Element(i), Shape::List(xs)) => xs.known(*i).map(|i| &xs.tail[i]),
+                (Part::Key(k), Shape::Table(table)) if table.exact(k) => {
+                    Some(&table.entries[k].value)
+                }
                 _ => None,
             }
             .ok_or("cannot prove the identity of a projected allocator place")?;
@@ -203,6 +245,9 @@ impl State {
                         return xs.replace(*i, value);
                     }
                     xs.known(*i).map(|i| &mut xs.tail[i])
+                }
+                (Part::Key(k), Shape::Table(table)) if table.exact(k) => {
+                    table.entries.get_mut(k).map(|e| &mut e.value)
                 }
                 _ => None,
             }
@@ -261,18 +306,14 @@ impl Frame<'_, '_> {
     }
 
     pub fn movable(&self, s: &State, item: &Operand) -> Result<()> {
-        if item.value.controls() {
-            let mut active = false;
-            item.value.clone().map(&mut |id, trace| {
-                active |= trace.is_none() && s.active.iter().any(|a| a.deps.contains_key(&id));
-                id
-            });
-            if active {
-                return Err(self.error(format!(
-                    "cannot move `{}` during an active selection",
-                    item.name(self.f)
-                )));
-            }
+        if item
+            .value
+            .any_owner(&mut |id| s.active.iter().any(|a| a.deps.contains_key(&id)))
+        {
+            return Err(self.error(format!(
+                "cannot move `{}` during an active selection",
+                item.name(self.f)
+            )));
         }
         Ok(())
     }
@@ -377,7 +418,7 @@ impl Frame<'_, '_> {
         match &value.shape {
             Shape::Arena(id) => {
                 self.check_release(s, *id, label, why)?;
-                if *id < self.inputs.len() {
+                if *id < self.input_count {
                     self.effect.released.insert(*id);
                 }
             }
@@ -427,6 +468,23 @@ impl Frame<'_, '_> {
                     s.pop()?;
                 }
             }
+            Shape::Table(table) => {
+                // There is no ordering promise between entries or between
+                // a value and its stored key. Keep all other storage live.
+                for (key, entry) in &table.entries {
+                    if !entry.value.controls() {
+                        continue;
+                    }
+                    let mut rest = table.clone();
+                    rest.entries.get_mut(key).unwrap().value = Fact::default();
+                    s.push(Fact {
+                        own: value.own.clone(),
+                        shape: Shape::Table(rest),
+                    });
+                    self.destroy(s, &entry.value, &format!("{label}{}", key.index()), why)?;
+                    s.pop()?;
+                }
+            }
             Shape::Task(item) => self.destroy(s, item, label, "automatic join")?,
             _ => return Err(self.error("cannot prove the destruction order of this allocator")),
         }
@@ -438,9 +496,7 @@ impl Frame<'_, '_> {
             let Some(mut t) = value.all().remove(&id) else {
                 return Ok(());
             };
-            if let Some((_, Some(source))) = self.inputs.get(id) {
-                t.inherit(source);
-            }
+            t.inherit(self.evidence);
             let path = value.path(id);
             let depends = if t.uncertain { "may depend" } else { "depends" };
             let mut notes = String::new();

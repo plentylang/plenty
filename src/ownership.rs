@@ -59,6 +59,9 @@ pub struct Origins {
     /// instance, such as `f[i64]`, or a frame specialization, named by its
     /// consumer. Worker diagnostics name it, since they run after lowering.
     pub display: Option<Arc<str>>,
+    /// Source details lost when lowering generated helpers.
+    #[cfg(feature = "scoped-alloc-spike")]
+    pub(crate) scoped_source: Option<Arc<scoped::Source>>,
 }
 
 /// The use that first required a generic instance. A body is checked once per

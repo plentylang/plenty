@@ -136,8 +136,9 @@ remaining migration and audit scope stays in
 
 The [scoped allocator investigation](../proposals/scoped-allocators.md)
 uses a separate driver to check arena destruction on typed ownership
-operations. It follows calls, nested storage, partial construction,
-generator cancellation and worker joins. The [measured limits](../proposals/scoped-allocators/evidence.md)
+operations. It follows package calls and defaults, nested storage,
+partial construction, yielded owners, cancellation and worker joins.
+The [measured limits](../proposals/scoped-allocators/evidence.md)
 support keeping explicit control in the public API.
 
 ### Fixed table operations

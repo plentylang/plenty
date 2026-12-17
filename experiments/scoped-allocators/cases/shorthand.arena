@@ -3,10 +3,10 @@ def main() -> Result[(), IoError | AllocError]:
     with bump(&parent, 8192)? as short:
         rows = [1, 2, 3]?
         print(rows)?
-    print("baseline")?
+    print("baseline parent")?
     with pool(&parent, 8192, 32)? as reusable:
         for i in range(500):
             items = [i, i, i]?
-    print("baseline")?
+    print("baseline parent")?
     drop(parent)
     Ok(())

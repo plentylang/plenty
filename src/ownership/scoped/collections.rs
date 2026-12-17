@@ -25,10 +25,7 @@ impl Fact {
                 result.shape = if matches!(self.shape, Shape::List(_)) {
                     Shape::List(List::many(nested))
                 } else {
-                    Shape::Table(Table {
-                        summary: nested,
-                        ..Table::default()
-                    })
+                    Shape::Table(Table::many(nested))
                 };
             }
             _ => include(&mut result.own, self.all()),
@@ -110,6 +107,7 @@ impl Frame<'_, '_> {
         }
         let result = match op {
             C::Range(_) => Fact::unknown(),
+            C::Next(_) => self.advance(first())?,
             C::ListRowsRef(_) => Fact::new(Shape::Rows(args[0].target()?.clone())),
             C::ListRowBytesRef(_) => Fact::unknown(),
             C::ListRowRef(_, mutable) => {
@@ -184,36 +182,122 @@ impl Frame<'_, '_> {
                 s.replace(place, target)?;
                 old.value
             }
+            C::ElementRef(Ty::Dict(..), mutable) => {
+                if let Shape::Table(table) = &first().shape
+                    && let Some(key) = args[1].value.key()
+                    && table.exact(&key)
+                {
+                    let value = table.entries[&key].value.clone();
+                    s.stack.push(args[0].project(Part::Key(key), value));
+                    return Ok(vec![s]);
+                }
+                if *mutable {
+                    return Err(self.unknown("a write through an uncertain dictionary key"));
+                }
+                first().borrowed()
+            }
             C::ElementRef(_, _) => {
                 let element = first().lookup(index());
                 s.stack
                     .push(args[0].project(Part::Element(index()), element));
                 return Ok(vec![s]);
             }
+            C::Get(Ty::Dict(..)) => match &first().shape {
+                Shape::Table(_) if first().controls() => first().borrowed(),
+                Shape::Table(table) => table.lookup(args[1].value.key().as_ref()),
+                _ => first().lookup(None),
+            },
             C::Get(_)
             | C::IterGet(_)
             | C::ViewItem(_, _)
             | C::ListScalarGetRef(_)
             | C::ListScalarGetView(_) => first().lookup(index()),
-            C::ListGet(_) => first().lookup(index()).option(),
-            C::DictGet(_) | C::DictPop(_) | C::SetPop(_) => {
-                let key = args.get(1).and_then(|arg| arg.value.key());
-                let mut item = if let Shape::Table(table) = &first().shape {
-                    Fact::opaque(table.lookup(key.as_ref()))
+            C::ListGet(_) => {
+                let present = if let Shape::List(xs) = &first().shape {
+                    xs.contains_index(index())
                 } else {
-                    first().lookup(None)
+                    None
                 };
-                item.uncertain();
-                if matches!(op, C::DictPop(_) | C::SetPop(_)) {
-                    let mut remaining = first().clone();
-                    if let (Shape::Table(table), Some(key)) = (&mut remaining.shape, key) {
-                        table.values.remove(&key);
+                first().lookup(index()).option_if(present)
+            }
+            C::ListGetRef(..) | C::DictGetRef(..) => {
+                let (part, present) = match &first().shape {
+                    Shape::List(xs) => (
+                        xs.known(index()).map(|_| Part::Element(index())),
+                        xs.contains_index(index()),
+                    ),
+                    Shape::Table(table) => {
+                        let key = args[1].value.key();
+                        let present = table.contains(key.as_ref());
+                        (key.filter(|k| table.exact(k)).map(Part::Key), present)
                     }
-                    remaining.uncertain();
-                    s.replace(args[0].target()?, remaining)?;
+                    _ => return Err(self.unknown("a borrow from an untracked collection")),
+                };
+                if present == Some(false) {
+                    Fact::variant(0, "None", Fact::unknown())
+                } else {
+                    let part = part.ok_or_else(|| self.unknown("an uncertain borrowed element"))?;
+                    let target = args[0].target()?.clone().project(part);
+                    Fact::variant(1, "Some", Fact::new(Shape::Referent(target)))
                 }
-                item.via(&self.at, "lookup can return a stored value or fallback");
-                item.option()
+            }
+            C::SetDiscard(_) | C::SetPop(_) => {
+                let mut remaining = first().clone();
+                let Shape::Table(table) = &mut remaining.shape else {
+                    return Err(self.unknown("removal from an untracked set"));
+                };
+                let key = args.get(1).and_then(|arg| arg.value.key());
+                let result = if matches!(op, C::SetPop(_)) {
+                    table.pop_member()?
+                } else {
+                    let present = table.contains(key.as_ref());
+                    table.remove(key.as_ref())?;
+                    present.map_or_else(Fact::unknown, |b| Fact::new(Shape::Bool(b)))
+                };
+                if key.is_none() {
+                    remaining.uncertain();
+                }
+                s.replace(args[0].target()?, remaining)?;
+                result
+            }
+            C::DictGet(_) | C::DictPop(_) => {
+                let key = args[1].value.key();
+                let (mut item, present) = if let Shape::Table(table) = &first().shape {
+                    (table.lookup(key.as_ref()), table.contains(key.as_ref()))
+                } else {
+                    (first().lookup(None), None)
+                };
+                if matches!(op, C::DictPop(_)) {
+                    let mut remaining = first().clone();
+                    if let Shape::Table(table) = &mut remaining.shape {
+                        table.remove(key.as_ref())?;
+                    }
+                    if item.controls() {
+                        let place = args[0].target()?;
+                        let moved = key.clone().map(|k| place.clone().project(Part::Key(k)));
+                        self.movable(
+                            &s,
+                            &Operand {
+                                value: item.clone(),
+                                moved,
+                                ..Operand::default()
+                            },
+                        )?;
+                    }
+                    if key.is_none() {
+                        remaining.uncertain();
+                    }
+                    s.replace(args[0].target()?, remaining)?;
+                } else if item.controls() {
+                    return Err(self.unknown("copying a controlled dictionary entry"));
+                }
+                if present.is_none() {
+                    item.uncertain();
+                    item.via(&self.at, "lookup can return a stored value or fallback");
+                } else {
+                    item.via(&self.at, "lookup returned the stored value");
+                }
+                item.option_if(present)
             }
             C::ViewNew(..)
             | C::ViewSpan(_)
@@ -260,8 +344,16 @@ impl Frame<'_, '_> {
                         self.destroy(&mut s, &arg.value, &arg.name(self.f), "temporary cleanup")?;
                     }
                 }
+                if matches!(op, C::Contains(_))
+                    && let Shape::Table(table) = &args[1].value.shape
+                    && let Some(present) = table.contains(first().key().as_ref())
+                {
+                    s.push(Fact::new(Shape::Bool(present)));
+                    return Ok(vec![s]);
+                }
                 let length = match (op, args.first().map(|arg| &arg.value.shape)) {
                     (C::Len(_) | C::ListLenRef(_), Some(Shape::List(items))) => items.len(),
+                    (C::Len(_) | C::HashLenRef(_), Some(Shape::Table(items))) => items.len(),
                     (C::Len(_) | C::QueryRef(Query::TextLen), Some(Shape::Text(_, n))) => Some(*n),
                     (
                         C::TextByteLen | C::QueryRef(Query::TextByteLen),
@@ -296,16 +388,28 @@ impl Frame<'_, '_> {
         let fallible = !matches!(op, C::ListPushWithin(_) | C::HashInsertWithin(_));
         let indexed = matches!(op, C::ListTryInsert(_));
         let mut error = Fact::unknown();
+        let mut replaced = None;
         if fallible {
-            for arg in args.iter().rev() {
+            for (index, arg) in args.iter().enumerate().rev() {
+                if !arg.value.controls() {
+                    continue;
+                }
                 // Allocation failure consumes the submitted value. An
                 // invalid list index can instead return it in IndexError.
+                // Do not assume the key is released before the value.
+                let base = failure.stack.len();
+                for (i, pending) in args.iter().enumerate() {
+                    if i != index {
+                        failure.push(pending.value.clone());
+                    }
+                }
                 self.destroy(
                     &mut failure,
                     &arg.value,
                     &arg.name(self.f),
                     "failed insertion",
                 )?;
+                failure.stack.truncate(base);
             }
         }
         match &mut changed.shape {
@@ -327,25 +431,42 @@ impl Frame<'_, '_> {
             Shape::List(items) => items.append(args.remove(0).value)?,
             Shape::Table(table) => {
                 for item in &mut args {
-                    if item.value.controls() {
-                        return Err(self.unknown("allocator ownership in a hash table"));
-                    }
                     item.value.via(&self.at, "inserted into a table");
                 }
                 if let [key, value] = args.as_slice() {
-                    include(&mut table.summary, key.value.all());
-                    table.insert(key.value.key(), value.value.all());
-                } else if let Shape::Table(other) = &args[0].value.shape
-                    && matches!(op, C::DictTryUpdate(_) | C::SetTryUpdate(_))
-                {
-                    table.join(other);
+                    if key.value.controls() {
+                        return Err(self.unknown("allocator ownership in a dictionary key"));
+                    }
+                    if let Some((index, old)) =
+                        table.insert(key.value.key(), key.value.all(), value.value.clone())?
+                        && old.controls()
+                    {
+                        replaced = Some((index, old, key.value.clone()));
+                    }
+                } else if matches!(op, C::DictTryUpdate(_) | C::SetTryUpdate(_)) {
+                    let Shape::Table(other) = &args[0].value.shape else {
+                        return Err(self.unknown("a table update from an untracked collection"));
+                    };
+                    table.update(other)?;
                 } else {
-                    include(&mut table.summary, args[0].value.all());
+                    let member = &args[0].value;
+                    if member.controls() {
+                        return Err(self.unknown("allocator ownership in a set"));
+                    }
+                    table.insert(member.key(), member.all(), Fact::unknown())?;
                 }
             }
             _ => return Err(self.unknown("a mutation of an untracked collection")),
         }
         s.replace(target, changed)?;
+        if let Some((key, old, discarded)) = replaced {
+            // Both the original stored key and the incoming duplicate
+            // must be independent of any owner in the displaced value.
+            s.push(discarded);
+            let label = target.clone().project(Part::Key(key)).name(self.f);
+            self.destroy(&mut s, &old, &label, "dictionary replacement")?;
+            s.pop()?;
+        }
         if fallible {
             s.push(Fact::unknown().ok());
             failure.push(error.err());

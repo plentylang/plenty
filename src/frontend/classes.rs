@@ -1647,6 +1647,10 @@ impl Lower<'_> {
             }
         }
         modules::check_member(self.access, owner, name, &base.at)?;
+        #[cfg(feature = "scoped-alloc-spike")]
+        let scoped = self.scoped_method_args(&callee, &base.at, args);
+        #[cfg(feature = "scoped-alloc-spike")]
+        let args = scoped.as_deref().unwrap_or(args);
         let receiverless = |inputs: Option<&str>| inputs != Some("self");
         if !name.starts_with("__")
             && self

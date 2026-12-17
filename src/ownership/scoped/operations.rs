@@ -87,7 +87,10 @@ impl Frame<'_, '_> {
                         .iter()
                         .map(|(name, _)| (name.clone(), Fact::default())),
                 )),
-                ClassOp::ArmDrop(_) => {
+                ClassOp::ArmDrop(t) => {
+                    if let Some(name) = &t.get().destructor {
+                        self.check_destructor(name)?;
+                    }
                     s.pop()?;
                     s.push(Fact::unknown());
                 }
@@ -113,7 +116,7 @@ impl Frame<'_, '_> {
                 };
                 let count = t.get().variants[*tag].fields.len();
                 if count == 1 {
-                    s.push(fields);
+                    s.expose(fields)?;
                 } else {
                     for i in 0..count {
                         s.push(fields.field(i));
@@ -156,6 +159,7 @@ impl Frame<'_, '_> {
                     (Op::Integer(_), Shape::Remaining(n), Some(1)) if n > 0 => {
                         Shape::Remaining(n - 1)
                     }
+                    (Op::Integer(_), Shape::Counting(step), Some(1)) => Shape::Counted(step),
                     _ => Shape::Opaque,
                 };
                 s.push(Fact::new(shape));
@@ -179,7 +183,7 @@ impl Frame<'_, '_> {
                 let step = observed(s.pop()?)?.integer();
                 let end = observed(s.pop()?)?.integer();
                 let start = observed(s.pop()?)?.integer();
-                s.push(short_range(start, end, step));
+                s.push(range_count(start, end, step));
             }
             Op::RangeParts(_) => scalar(&mut s, 1, 3)?,
             Op::Integer(kind) => match kind {
@@ -222,12 +226,9 @@ impl Frame<'_, '_> {
                 let env = s.pop()?;
                 return self.closure(s, c, env, args);
             }
-            Op::Yield(_) => self.suspend(&mut s)?,
+            Op::Yield(ty) => self.suspend(&mut s, ty)?,
             Op::Next(slot) => {
-                let Shape::Generator(item) = &s.locals[*slot as usize].value.shape else {
-                    return Err(self.unknown("advancement of an unresolved generator"));
-                };
-                s.push(item.as_ref().clone().option());
+                s.push(self.advance(&s.read(*slot)?.value)?);
             }
             Op::Thread(operation) => return self.thread(s, operation),
             Op::Control(operation) => scalar(&mut s, operation.signature().0.len(), 1)?,
@@ -243,7 +244,12 @@ impl Frame<'_, '_> {
                 let variant = &ty.variants[*tag];
                 let mut args = s.args(variant.fields.len())?;
                 let payload = if args.len() == 1 {
-                    args.remove(0).value
+                    let arg = args.remove(0);
+                    if matches!(variant.fields[0], Ty::Ref(..)) {
+                        Fact::new(Shape::Referent(arg.target()?.clone()))
+                    } else {
+                        arg.value
+                    }
                 } else {
                     Fact::fields(
                         args.into_iter()
@@ -289,13 +295,17 @@ impl Frame<'_, '_> {
                 let Some(payload) = result.value.payload(usize::from(t.is_option())) else {
                     return Ok(Vec::new());
                 };
-                s.push(payload);
+                s.expose(payload)?;
             }
             EnumOp::Field(t, tag, i) | EnumOp::Take(t, tag, i) | EnumOp::FieldRef(t, tag, i, _) => {
                 let item = s.pop()?;
                 let Some(payload) = item.value.payload(*tag) else {
                     return Ok(Vec::new());
                 };
+                if matches!(payload.shape, Shape::Referent(_)) {
+                    s.expose(payload)?;
+                    return Ok(vec![s]);
+                }
                 let mut value = item.project(Part::Variant(*tag), payload);
                 if t.get().variants[*tag].fields.len() > 1 {
                     if value.place.is_none() && value.value.controls() {
@@ -316,10 +326,9 @@ impl Frame<'_, '_> {
     }
 }
 
-// A countdown up to the suffix bound can be followed exactly. Larger
-// ranges and unknown bounds use the ordinary loop fixed point. Compute
-// distance in i128 so even opposite endpoints and i64::MIN steps fit.
-pub(super) fn short_range(start: Option<i64>, end: Option<i64>, step: Option<i64>) -> Fact {
+// Compute distance in i128 so opposite endpoints and i64::MIN steps fit.
+// The compiler stores a validated, nonnegative i64 count.
+pub(super) fn range_count(start: Option<i64>, end: Option<i64>, step: Option<i64>) -> Fact {
     let (Some(start), Some(end), Some(step)) = (start, end, step) else {
         return Fact::unknown();
     };
@@ -329,8 +338,10 @@ pub(super) fn short_range(start: Option<i64>, end: Option<i64>, step: Option<i64
     let distance = i128::from(end) - i128::from(start);
     let distance = if step > 0 { distance } else { -distance };
     let count = (distance.max(0) as u128).div_ceil(step.unsigned_abs() as u128);
-    if count <= lists::LIMIT as u128 {
-        Fact::new(Shape::Remaining(count as usize))
+    if let Ok(count) = usize::try_from(count)
+        && count <= i64::MAX as usize
+    {
+        Fact::new(Shape::Remaining(count))
     } else {
         Fact::unknown()
     }

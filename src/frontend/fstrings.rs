@@ -272,6 +272,36 @@ pub(super) struct Template {
     pieces: Vec<Piece>,
 }
 
+// Only generated formatter bodies contain Format::Field. Use that template,
+// including decoded escapes, rather than recovering syntax from the source.
+#[cfg(feature = "scoped-alloc-spike")]
+pub(super) fn plain_fragments(body: &[Stmt]) -> Option<Arc<[Arc<str>]>> {
+    let template = body.iter().find_map(|s| {
+        if let Statement::Expr(Expr {
+            kind: Expression::Try(expr),
+            ..
+        }) = &s.kind
+            && let Expression::Format(format) = &expr.kind
+            && let Format::Field(template, _, _) = &**format
+        {
+            Some(template)
+        } else {
+            None
+        }
+    })?;
+    let mut fragments = vec![String::new()];
+    for piece in &template.pieces {
+        match piece {
+            Piece::Literal(text) => fragments.last_mut()?.push_str(text),
+            Piece::Field(field) if field.conversion == Conversion::None && field.spec.is_none() => {
+                fragments.push(String::new());
+            }
+            _ => return None,
+        }
+    }
+    Some(fragments.into_iter().map(Arc::from).collect())
+}
+
 impl Template {
     fn single(at: &Token, debug: bool) -> Arc<Self> {
         Arc::new(Self {

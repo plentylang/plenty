@@ -8,6 +8,6 @@ def main() -> Result[(), IoError | AllocError]:
     drop(rows)
     drop(child)
     drop(arena)
-    print("baseline")?
+    print("baseline parent")?
     drop(parent)
     Ok(())

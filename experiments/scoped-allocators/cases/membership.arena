@@ -1,0 +1,22 @@
+def pick(values: &dict[str, str], key: str, fallback: str) -> str:
+    values.get(key, fallback)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    fallback = with use(&a):
+        f"unused alternative {1}"?
+    mut values: dict[str, str] = {}?
+    with use(&b):
+        values.insert("key", f"selected value {2}"?)?
+    selected = pick(&values, "key", fallback)
+    drop(fallback)
+    drop(a)
+    drop(values.pop("key"))
+    missing = pick(&values, "key", "empty")
+    print(selected)?
+    drop(selected)
+    drop(b)
+    print(missing)?
+    print("baseline")?
+    Ok(())

@@ -1,0 +1,29 @@
+import std.alloc as alloc
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+
+def make(parent: &alloc.Allocator, label: str, n: i64) -> Document:
+    a = trace(parent, label, 0).unwrap()
+    mut nodes = a.list_with_capacity[i64](8).unwrap()
+    nodes.append(n).unwrap()
+    Document(nodes, a)
+
+def produce(parent: &alloc.Allocator) -> Generator[Document]:
+    yield make(parent, "one", 1)
+    yield make(parent, "two", 2)
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    mut it = produce(&parent)
+    one = next(it).unwrap()
+    two = next(it).unwrap()
+    drop(it)
+    nodes = one.nodes
+    drop(two)
+    print(nodes)?
+    drop(nodes)
+    drop(one.arena)
+    drop(parent)
+    print("baseline")?
+    Ok(())

@@ -1,0 +1,23 @@
+def second(x: list[i64], y: list[i64]) -> list[i64]:
+    y
+
+def wrap(x: list[i64], y: list[i64]) -> list[i64]:
+    second(x, y)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    one = with use(&a):
+        [1]?
+    two = with use(&a):
+        [2]?
+    drop(wrap(one, two))
+    three = with use(&a):
+        [3]?
+    four = with use(&a):
+        [4]?
+    survivor = wrap(three, four)
+    print(survivor)?
+    drop(survivor)
+    drop(a)
+    print("baseline")?
+    Ok(())

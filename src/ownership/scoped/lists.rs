@@ -5,17 +5,49 @@ use super::*;
 
 pub(super) const LIMIT: usize = 8;
 
+// A relative length is opaque to the program. Only the matching loop
+// iteration can use it, and only to compare growth on its back edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Length {
+    Exact(usize),
+    From {
+        step: usize,
+        slot: usize,
+        added: usize,
+    },
+    Unknown,
+}
+
+impl Length {
+    fn add(self, n: usize) -> Self {
+        match self {
+            Self::Exact(len) => len.checked_add(n).map_or(Self::Unknown, Self::Exact),
+            Self::From { step, slot, added } => added
+                .checked_add(n)
+                .map_or(Self::Unknown, |added| Self::From { step, slot, added }),
+            Self::Unknown => Self::Unknown,
+        }
+    }
+
+    fn decrement(&mut self) {
+        match self {
+            Self::Exact(n) | Self::From { added: n, .. } if *n > 0 => *n -= 1,
+            _ => *self = Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct List {
     pub prefix: Deps,
-    prefix_len: Option<usize>,
+    length: Length,
     pub tail: Vec<Fact>,
 }
 
 impl Default for List {
     fn default() -> Self {
         Self {
-            prefix_len: Some(0),
+            length: Length::Exact(0),
             ..Self::many(Deps::new())
         }
     }
@@ -25,13 +57,47 @@ impl List {
     pub fn many(prefix: Deps) -> Self {
         Self {
             prefix,
-            prefix_len: None,
+            length: Length::Unknown,
             tail: Vec::new(),
         }
     }
 
     pub fn len(&self) -> Option<usize> {
-        self.prefix_len?.checked_add(self.tail.len())
+        match self.length {
+            Length::Exact(len) => Some(len),
+            _ => None,
+        }
+    }
+
+    fn prefix_len(&self) -> Option<usize> {
+        self.len()?.checked_sub(self.tail.len())
+    }
+
+    pub fn measure(&mut self, step: usize, slot: usize) {
+        if self.length == Length::Unknown {
+            self.length = Length::From {
+                step,
+                slot,
+                added: 0,
+            };
+        }
+    }
+
+    pub fn growth(&self, step: usize, slot: usize) -> Option<usize> {
+        match self.length {
+            Length::From {
+                step: start,
+                slot: base,
+                added,
+            } if start == step && base == slot => Some(added),
+            _ => None,
+        }
+    }
+
+    pub fn complete(&mut self, len: usize) {
+        if len >= self.tail.len() {
+            self.length = Length::Exact(len);
+        }
     }
 
     pub fn contents(&self) -> Deps {
@@ -48,7 +114,7 @@ impl List {
         }
         for (i, item) in self.tail.iter().enumerate() {
             if item.all().contains_key(&id) {
-                let index = if let Some(len) = self.prefix_len {
+                let index = if let Some(len) = self.prefix_len() {
                     (len + i).to_string()
                 } else {
                     format!("-{}", self.tail.len() - i)
@@ -61,7 +127,6 @@ impl List {
 
     fn widen(&mut self, keep: usize) -> Result<()> {
         let count = self.tail.len() - keep;
-        self.prefix_len = self.prefix_len.and_then(|n| n.checked_add(count));
         for item in self.tail.drain(..count) {
             if item.controls() {
                 return Err("cannot lose an allocator owner in an unknown list prefix".into());
@@ -76,6 +141,7 @@ impl List {
             self.widen(LIMIT - 1)?;
         }
         self.tail.push(item);
+        self.length = self.length.add(1);
         Ok(())
     }
 
@@ -91,19 +157,17 @@ impl List {
             // Unless we can locate the insertion, it can shift any item.
             self.widen(0)?;
             include(&mut self.prefix, value.all());
-            self.prefix_len = self.prefix_len.and_then(|n| n.checked_add(1));
         }
+        self.length = self.length.add(1);
         Ok(())
     }
 
     pub fn extend(&mut self, other: Self) -> Result<()> {
-        if other.prefix_len != Some(0) {
+        let count = other.prefix_len();
+        if count != Some(0) {
             self.widen(0)?;
             include(&mut self.prefix, other.prefix);
-            self.prefix_len = self
-                .prefix_len
-                .zip(other.prefix_len)
-                .and_then(|(a, b)| a.checked_add(b));
+            self.length = count.map_or(Length::Unknown, |n| self.length.add(n));
         }
         for item in other.tail {
             self.append(item)?;
@@ -112,7 +176,7 @@ impl List {
     }
 
     fn offset(&self, index: i64) -> Option<usize> {
-        usize::try_from(index).ok()?.checked_sub(self.prefix_len?)
+        usize::try_from(index).ok()?.checked_sub(self.prefix_len()?)
     }
 
     // Negative indices count from the known end even after a loop join.
@@ -129,21 +193,32 @@ impl List {
         (i < self.tail.len()).then_some(i)
     }
 
+    pub fn contains_index(&self, index: Option<i64>) -> Option<bool> {
+        if self.known(index).is_some() {
+            return Some(true);
+        }
+        let len = self.len()? as i128;
+        if len == 0 {
+            return Some(false);
+        }
+        Some((-len..len).contains(&(index? as i128)))
+    }
+
     fn may_hit_tail(&self, index: Option<i64>) -> bool {
-        index.is_none_or(|i| i >= 0 && self.prefix_len.is_none())
+        index.is_none_or(|i| i >= 0 && self.len().is_none())
     }
 
     pub fn pop(&mut self, index: Option<i64>) -> Result<Fact> {
         if let Some(i) = self.known(index) {
+            self.length.decrement();
             return Ok(Fact::variant(1, "Some", self.tail.remove(i)));
         }
         if let (Some(i), Some(len)) = (index, self.len()) {
             if i as i128 >= len as i128 || (i as i128) < -(len as i128) {
                 return Ok(Fact::variant(0, "None", Fact::unknown()));
             }
-            let count = self.prefix_len.as_mut().unwrap();
-            *count -= 1;
-            let value = if *count == 0 {
+            self.length.decrement();
+            let value = if self.prefix_len() == Some(0) {
                 std::mem::take(&mut self.prefix)
             } else {
                 self.uncertain_prefix();
@@ -155,7 +230,7 @@ impl List {
             self.widen(0)?;
         }
         // Both the in-bounds and out-of-bounds case may be reachable.
-        self.prefix_len = None;
+        self.length = Length::Unknown;
         self.uncertain_prefix();
         Ok(Fact::opaque(self.prefix.clone()).option())
     }
@@ -175,10 +250,10 @@ impl List {
                 "cannot transfer allocator ownership through an uncertain list index".into(),
             );
         }
-        if self.may_hit_tail(index) || self.prefix_len == Some(0) {
+        if self.may_hit_tail(index) || self.prefix_len() == Some(0) {
             self.widen(0)?;
         }
-        if self.prefix_len == Some(1) {
+        if self.prefix_len() == Some(1) {
             return Ok(Fact::opaque(std::mem::replace(
                 &mut self.prefix,
                 value.all(),
@@ -196,8 +271,8 @@ impl List {
         self.widen(common)?;
         let mut other = other.clone();
         other.widen(common)?;
-        if self.prefix_len != other.prefix_len {
-            self.prefix_len = None;
+        if self.length != other.length {
+            self.length = Length::Unknown;
         }
         include(&mut self.prefix, other.prefix);
         for (a, b) in self.tail.iter_mut().zip(&other.tail) {

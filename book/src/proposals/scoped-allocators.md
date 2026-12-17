@@ -1,12 +1,11 @@
 # Scoped defaults and owned arenas
 
-**Decision for issue #1107 — keep explicit B13 storage selection.** The
-typed ownership experiment accepts all ten safe programs rejected by the
-first prototype and five further checks of collection lifetime.
-It can return a record that owns its arena, follow storage across
-package boundaries and check partial initialization and cancellation.
-The proof relies on seeing the complete program and on a small set of
-trusted library contracts. The [tests and measurements](scoped-allocators/evidence.md)
+**Decision for issue #1107 — keep explicit B13 storage selection.**
+The experiment can pass a caller's choice through a package, including
+constructors, methods and omitted arguments. It can check the release of
+an arena that travels with its data, even through a suspended generator.
+That proof requires the complete program, a bounded analysis and trusted
+contracts for selected operations. The [tests and measurements](scoped-allocators/evidence.md)
 support keeping general adoption unscheduled.
 
 ## Three separate operations
@@ -134,11 +133,19 @@ destruction order and changes the failure path. The pending operands unwind
 in reverse evaluation order and would destroy `a` first. The checker
 rejects that construction.
 
-A list can also hold the right. Growing that list moves the handle while
-the provider stays at its registered address. Clearing, removing or
-overwriting an element must preserve any outstanding obligation. The
-experiment rejects a move if merging paths or summarising an unknown
-list position would lose the identity.
+An initializer can fail before or after taking `arena`. Its initialized
+fields need cleanup on both paths. A user destructor runs only on a
+completed object, ahead of the fields. The experiment admits a small set
+of observations such as printing a field's length. Mutation or a call
+with unknown cleanup effects prevents the proof.
+
+A list or dictionary can also hold a `Document`. Growth moves the handle
+while the provider stays at its registered address. Replacing an entry
+destroys the old document. Removing it with `pop` transfers the right to
+the result. Clearing the collection then destroys only the remaining
+documents. The checker must be able to identify each owner on every path.
+It rejects moves that would lose an identity in a list prefix or among
+unknown keys.
 
 ## How to escape safely
 
@@ -154,11 +161,23 @@ drop(scratch)
 ```
 
 Capturing the caller's choice preserves an enclosing budget. `current()`
-creates a tracked share. An unrestricted conversion of a controlled owner to
-a retained handle would defeat the proof. A normal copy can share immutable
-text. The experimental `detached_copy` borrows a `list[str]` and builds a new
-list and each text value through the requested allocator. Failure destroys
-the prefix and leaves the source usable.
+and `a.share()` both create tracked handles. Dropping every share is
+necessary but insufficient. A list made through a share can grow after
+the share goes away, so the list must finish with A too.
+
+A normal copy can share immutable text. The experimental `detached_copy`
+borrows a `list[str]` and builds a new list and each text value through
+the requested allocator. A helper taking `groups: &list[list[str]]` can
+apply that operation at each level that holds shared text.
+
+```text
+def transform(groups: &list[list[str]]) -> Result[list[list[str]], AllocError]:
+    [detached_copy(row)? for row in groups]
+```
+
+Failure destroys the completed rows and any partial row. The source
+remains usable. Replacing `detached_copy(row)` with `copy(row)` retains
+the original text and prevents early destruction of scratch.
 
 Independent scalars and inline data can be reused. A general operation would
 need a structural rule for every nested field and explicit contracts for
@@ -181,9 +200,11 @@ without removing the need to check lifetime dependencies.
 | Boundary | Policy and lifetime in the experiment |
 | --- | --- |
 | Direct and recursive calls | Borrow the caller's choice when needed. Infer results, writes and destruction against the actual inputs. Revisit recursive calls until the effects agree. |
+| Constructors and methods | Resolve the receiver before supplying a policy. Fresh values can use the caller's choice while an existing field grows through its own provider. |
+| Omitted arguments | Resolve names in the defining package and evaluate the default with the caller's selection. Explicit arguments skip the default. |
 | Named function value | Select at invocation. Check every possible known target. The targets need a common calling convention, including ones that make no requests. |
 | Capturing closure | Capture the choice when constructing a closure that needs it. A later call can write dependent values through mutable captures. Dropping the closure alone cannot release those values. |
-| Lazy generator | Use the creation policy even when advanced under another policy. A collector can allocate its outer buffer elsewhere. Check cancellation before the first resume and at every yield. Each yielded value carries its own dependencies. |
+| Lazy generator | Use the creation policy even when advanced under another policy. Check cancellation before the first resume and at every yield. A yielded record can transfer its arena. A borrowed destination can retain writes after cancellation. |
 | Structured worker | A named worker can inherit the selection at spawn. A closure job brings its captures. Check ownership on failed start and keep input storage and unpublished output live through explicit or automatic join. A cancellation request alone changes neither obligation. |
 
 A failed start can return an unstarted job inside `SpawnError`. Propagating

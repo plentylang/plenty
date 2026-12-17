@@ -261,6 +261,21 @@ impl Lower<'_> {
                 doc_at: None,
                 body,
             };
+            // The experiment's omitted-argument wrapper receives the
+            // selected policy. Its standalone type check needs that same
+            // binding even when every reachable call supplies a value.
+            #[cfg(feature = "scoped-alloc-spike")]
+            let validator = if let Some(policy) = function
+                .inputs
+                .iter()
+                .find(|(name, _)| name.starts_with("$scoped."))
+            {
+                let mut validator = validator;
+                validator.inputs.push(policy.clone());
+                validator
+            } else {
+                validator
+            };
             register_signature(&validator, self.aliases, self.sigs)?;
             self.generics
                 .inherit_requirement(self.sigs, &function.name, &validator.name);

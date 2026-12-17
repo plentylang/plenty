@@ -9,6 +9,9 @@ pub(super) type Deps = BTreeMap<Id, Trace>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Trace {
+    // Relative position among the incoming storage facts. Two arguments
+    // can use the same arena but have different allocation sites.
+    pub input: Option<usize>,
     pub selection: Option<Position>,
     pub creation: Option<Position>,
     pub via: Option<String>,
@@ -16,7 +19,10 @@ pub(super) struct Trace {
 }
 
 impl Trace {
-    pub fn inherit(&mut self, source: &Self) {
+    pub fn inherit(&mut self, evidence: &[Self]) {
+        let Some(index) = self.input else { return };
+        let source = &evidence[index];
+        self.input = source.input;
         if source.selection.is_some() {
             self.selection.clone_from(&source.selection);
         }
@@ -53,6 +59,10 @@ pub(super) enum Shape {
     // The compiler's hidden i64 count is distinct from the user index,
     // which can have a narrower type or an arbitrary step.
     Remaining(usize),
+    // Unknown positive countdown at the head of a long range. Only a
+    // single decrement of this particular count proves a completed step.
+    Counting(usize),
+    Counted(usize),
     Bool(bool),
     Text(std::sync::Arc<str>, usize),
     Arena(Id),
@@ -64,10 +74,14 @@ pub(super) enum Shape {
     // The local row cursor is represented by an integer in the typed IR.
     // Read the source at the row operation, after any intervening changes.
     Rows(memory::Place),
+    // Inside a local Option or Result, retain the place of a borrowed
+    // element until the success arm actually extracts the reference.
+    Referent(memory::Place),
     Table(Table),
     Functions(BTreeSet<String>),
     // A suspended frame holds the captured inputs. Its item is the union
-    // of values that can cross a yield on any resume.
+    // of values that can cross a yield on any resume. An owner inside
+    // that template is bound afresh at next(), never owned by the frame.
     Generator(Box<Fact>),
     Task(Box<Fact>),
 }
@@ -123,6 +137,14 @@ impl Fact {
             ]
             .into(),
         ))
+    }
+
+    pub fn option_if(self, present: Option<bool>) -> Self {
+        match present {
+            Some(true) => Self::variant(1, "Some", self),
+            Some(false) => Self::variant(0, "None", Self::unknown()),
+            None => self.option(),
+        }
     }
 
     pub fn tag(&self) -> Option<usize> {
@@ -269,13 +291,8 @@ impl Fact {
     // allocated by it. Borrowing such a place confers no destruction right.
     pub fn borrowed(&self) -> Self {
         let mut deps = self.all();
-        if self.controls() {
-            self.clone().map(&mut |id, trace| {
-                if trace.is_none() {
-                    deps.entry(id).or_default();
-                }
-                id
-            });
+        for id in self.owners() {
+            deps.entry(id).or_default();
         }
         let mut value = Self::opaque(deps);
         value.uncertain();
@@ -314,15 +331,59 @@ impl Fact {
     }
 
     pub fn controls(&self) -> bool {
+        self.any_owner(&mut |_| true)
+    }
+
+    // Carried references can occur in successful Option/Result payloads.
+    // Their places are relative to one frame and cannot enter a summary.
+    pub fn local_reference(&self) -> bool {
         match &self.shape {
-            Shape::Arena(_) => true,
-            Shape::Fields(fields) | Shape::Environment(fields) => {
-                fields.iter().any(|(_, v)| v.controls())
-            }
-            Shape::Variants(arms) => arms.values().any(|(_, v)| v.controls()),
-            Shape::List(list) => list.tail.iter().any(Self::controls),
-            Shape::Generator(v) | Shape::Task(v) => v.controls(),
+            Shape::Referent(_) => true,
+            Shape::Variants(arms) => arms.values().any(|(_, v)| v.local_reference()),
             _ => false,
+        }
+    }
+
+    // Alternative owners cannot be widened into a union of obligations.
+    // Keep distinct paths until the owners are consumed. join() also
+    // checks the precise position of each right within an aggregate.
+    pub fn same_owners(&self, other: &Self) -> bool {
+        match (&self.shape, &other.shape) {
+            (Shape::Arena(a), Shape::Arena(b)) => a == b,
+            _ => self.owners() == other.owners(),
+        }
+    }
+
+    pub fn any_owner(&self, test: &mut impl FnMut(Id) -> bool) -> bool {
+        match &self.shape {
+            Shape::Arena(id) => test(*id),
+            Shape::Fields(fields) | Shape::Environment(fields) => {
+                fields.iter().any(|(_, v)| v.any_owner(test))
+            }
+            Shape::Variants(arms) => arms.values().any(|(_, v)| v.any_owner(test)),
+            Shape::List(list) => list.tail.iter().any(|item| item.any_owner(test)),
+            Shape::Table(table) => table.any_owner(test),
+            Shape::Task(v) => v.any_owner(test),
+            _ => false,
+        }
+    }
+
+    // List destruction rights in structural order. The order lets yields
+    // at different sites share a template without sharing an actual arena.
+    pub fn owners(&self) -> Vec<Id> {
+        let mut ids = Vec::new();
+        self.any_owner(&mut |id| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            false
+        });
+        ids
+    }
+
+    pub fn rename(&mut self, from: &[Id], to: &[Id]) {
+        if !from.is_empty() {
+            self.map(&mut |id, _| from.iter().position(|&old| old == id).map_or(id, |i| to[i]));
         }
     }
 
@@ -348,8 +409,10 @@ impl Fact {
                 items.tail.iter_mut().for_each(|item| item.map(f));
             }
             Shape::Table(items) => {
-                map(&mut items.summary, f);
-                items.values.values_mut().for_each(|entry| map(entry, f));
+                for entry in items.entries_mut() {
+                    map(&mut entry.key, f);
+                    entry.value.map(f);
+                }
             }
             Shape::Generator(v) | Shape::Task(v) => v.map(f),
             _ => {}
@@ -367,6 +430,20 @@ impl Fact {
 
     pub fn via(&mut self, at: &Position, label: &str) {
         self.traces(|_, t| t.via = Some(format!("{at}: {label}")));
+    }
+
+    pub fn written_via(&mut self, before: &Fact, at: &Position, label: &str) {
+        // Updating one dictionary entry or field leaves its siblings'
+        // origins alone. A later clear must not take credit for storage
+        // introduced by an earlier call.
+        let prior = before.all();
+        self.traces(|id, t| {
+            if !prior.get(&id).is_some_and(|old| {
+                old.creation == t.creation && old.selection == t.selection && old.via == t.via
+            }) {
+                t.via = Some(format!("{at}: {label}"));
+            }
+        });
     }
 
     pub fn uncertain(&mut self) {
@@ -403,12 +480,15 @@ impl Fact {
                 include(&mut self.own, other.own.clone());
                 return Ok(());
             }
-            (Shape::Table(a), Shape::Table(b)) => a.join(b),
+            (Shape::Table(a), Shape::Table(b)) => a.join(b)?,
             (Shape::Task(a), Shape::Task(b)) | (Shape::Generator(a), Shape::Generator(b)) => {
                 a.join(b)?
             }
             (Shape::Empty, _) if !controlled => self.clone_from(other),
             (_, Shape::Empty) if !controlled => {}
+            (Shape::Referent(_), _) | (_, Shape::Referent(_)) => {
+                return Err("cannot prove the same borrowed element on all paths".into());
+            }
             _ if controlled => {
                 return Err("cannot prove the same live allocator identity on all paths".into());
             }

@@ -16,7 +16,7 @@ import sys
 from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = ROOT / "target"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 PLENTY = TARGET / "release" / "plenty"
 SPIKE = TARGET / "release" / "examples" / "scoped_alloc"
 WORK = TARGET / "scoped-alloc-bench"

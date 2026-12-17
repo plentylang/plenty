@@ -18,11 +18,66 @@ fn repeated_calls_share_a_summary_at_each_depth() {
     program.check().unwrap();
     let mut checker = Checker::new(&program.ops, &heap);
     let list = Fact::opaque([(0, Trace::default())].into());
-    let effect = checker.infer("f20", vec![list], &[(7, None)]).unwrap();
+    let effect = checker.infer("f20", vec![list], 1, &[]).unwrap();
     let result = effect.exits[0].result.as_ref().unwrap();
     assert!(result.own.contains_key(&0));
     assert_eq!(checker.cache.len(), 21);
     assert!(checker.cache.values().all(|entries| entries.len() == 1));
+}
+
+// A change inside the experiment's helper must invalidate the caller's
+// proof, even when the signature and the name of the helper stay the same.
+#[test]
+fn detachment_follows_the_body_instead_of_trusting_the_name() {
+    let prelude = include_str!("../../../experiments/scoped-allocators/support.inc");
+    let source = format!(
+        r#"{prelude}
+
+def rebuild(a: spike_alloc.Allocator, b: &spike_alloc.Allocator, source: list[str]) -> Result[list[str], AllocError]:
+    result = spike_detach(b, &source)?
+    drop(source)
+    drop(a)
+    Ok(result)
+
+def main() -> ():
+    pass
+"#
+    );
+    for shallow in [false, true] {
+        let body = if shallow {
+            source.replace("out.slice_text(name)?", "*name")
+        } else {
+            source.clone()
+        };
+        let mut heap = crate::value::Heap::default();
+        let program = crate::frontend::compile(&body, &mut heap).unwrap();
+        program.check().unwrap();
+        let mut checker = Checker::new(&program.ops, &heap);
+        let deps: Deps = [(0, Trace::default())].into();
+        let args = vec![
+            Fact::new(Shape::Arena(0)),
+            Fact::new(Shape::Arena(1)),
+            Fact {
+                own: deps.clone(),
+                shape: Shape::List(List::many(deps)),
+            },
+        ];
+        let effect = checker.infer("rebuild", args, 2, &[]);
+        assert!(checker.cache.contains_key("spike_detach"));
+        if shallow {
+            let error = effect.unwrap_err().to_string();
+            assert!(
+                error.contains("during explicit drop") && error.contains("result[..]"),
+                "{error}"
+            );
+        } else {
+            let mut retained = BTreeSet::new();
+            for exit in effect.unwrap().exits {
+                retained.extend(exit.result.unwrap().all().into_keys());
+            }
+            assert_eq!(retained, BTreeSet::from([1]));
+        }
+    }
 }
 
 // Lower each operation sequence once using real collection and allocator
@@ -90,7 +145,8 @@ def edit{i}{name}(a: alloc.Allocator, b: alloc.Allocator, base: list[list[i64]],
                 let result = Checker::new(&program.ops, &heap).infer(
                     &func,
                     vec![owners(1), owners(2), list(outer), list(x), list(y), list(z)],
-                    &[(0, None), (1, None), (2, None)],
+                    3,
+                    &[],
                 );
                 if outer == id || live.contains(&id) {
                     let error = result.unwrap_err().to_string();
@@ -294,7 +350,7 @@ def {name}(a: alloc.Allocator, i: i64, j: i64, k: i64, x: list[i64], y: list[i64
                     }
                 }));
                 args.extend([list(x), list(y)]);
-                let result = Checker::new(&program.ops, &heap).infer(name, args, &[(0, None)]);
+                let result = Checker::new(&program.ops, &heap).infer(name, args, 1, &[]);
                 let case = format!("{name}, keys {keys:?}, backing {x} {y}");
                 match result {
                     Ok(_) => assert!(!live, "premature destruction for {case}"),
@@ -316,12 +372,102 @@ def {name}(a: alloc.Allocator, i: i64, j: i64, k: i64, x: list[i64], y: list[i64
     assert_eq!(checked, 512);
 }
 
+// Compare the inferred final position with ordinary list arithmetic. Only
+// the last append uses the provider. The checked body is independent of
+// the inputs and the largest count must cost no more visits than nine.
+#[test]
+fn uniform_growth_finds_only_the_actual_last_element() {
+    let bodies = [
+        ("xs.append([i]?)?", 1),
+        ("append(&mut xs, i)?", 1),
+        ("xs.append([i]?)?\n        xs.append([i]?)?", 2),
+        (
+            "xs.append([i]?)?\n        xs.append([i]?)?\n        drop(xs.pop())",
+            1,
+        ),
+        (
+            "if i == 2:\n            xs.append([i]?)?\n            continue\n        append(&mut xs, i)?",
+            1,
+        ),
+    ];
+    let mut source = String::from(
+        r#"import std.alloc as alloc
+def append(rows: &mut list[list[i64]], i: i64) -> Result[(), AllocError]:
+    rows.append([i]?)
+"#,
+    );
+    for (i, (body, _)) in bodies.iter().enumerate() {
+        source.push_str(&format!(r#"
+def build{i}(a: alloc.Allocator, initial: list[list[i64]], row: list[i64], n: i64, pos: i64) -> Result[(), AllocError]:
+    mut xs = initial
+    for i in range(n):
+        {body}
+    xs.append(row)?
+    drop(xs.pop(pos))
+    drop(a)
+    Ok(())
+"#));
+    }
+    source.push_str("\ndef main() -> ():\n    pass\n");
+    let mut heap = crate::value::Heap::default();
+    let program = crate::frontend::compile(&source, &mut heap).unwrap();
+    program.check().unwrap();
+    let mut checked = 0;
+    for (i, (_, delta)) in bodies.iter().enumerate() {
+        let name = format!("build{i}");
+        for initial in [0, 1, 8, 11] {
+            let mut rows = List::default();
+            for _ in 0..initial {
+                rows.append(Fact::new(Shape::List(List::default())))
+                    .unwrap();
+            }
+            let mut work = None;
+            for n in [0, 1, 7, 8, 9, 10, 40, 256, 1_000_000] {
+                let last = initial + n * delta;
+                for pos in [last - 1, last, last + 1, -2, -1] {
+                    let mut checker = Checker::new(&program.ops, &heap);
+                    let result = checker.infer(
+                        &name,
+                        vec![
+                            Fact::new(Shape::Arena(0)),
+                            Fact::new(Shape::List(rows.clone())),
+                            Fact {
+                                own: [(0, Trace::default())].into(),
+                                shape: Shape::List(List::default()),
+                            },
+                            Fact::new(Shape::Int(n)),
+                            Fact::new(Shape::Int(pos)),
+                        ],
+                        1,
+                        &[],
+                    );
+                    let case = format!("{name} initial={initial} n={n} pos={pos}");
+                    if pos == last || pos == -1 {
+                        result.unwrap_or_else(|e| panic!("{case}: {e}"));
+                    } else {
+                        let error = result.unwrap_err().to_string();
+                        assert!(
+                            error.contains("during explicit drop: `xs["),
+                            "{case}: {error}"
+                        );
+                    }
+                    if n >= 9 && pos == last {
+                        assert_eq!(*work.get_or_insert(checker.steps), checker.steps, "{case}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 900);
+}
+
 // Compare the inferred count with direct iteration, including empty,
 // non-divisible and descending ranges on both sides of the precision bound.
 #[test]
-fn short_counts_match_iteration_in_each_direction() {
+fn range_lengths_match_iteration_in_each_direction() {
     let count =
-        |start, stop, step| operations::short_range(Some(start), Some(stop), Some(step)).shape;
+        |start, stop, step| operations::range_count(Some(start), Some(stop), Some(step)).shape;
     for start in -8..=8 {
         for stop in -8..=8 {
             for step in (-6..=6).filter(|n| *n != 0) {
@@ -331,11 +477,7 @@ fn short_counts_match_iteration_in_each_direction() {
                     n += 1;
                     value += step;
                 }
-                let expected = if n <= lists::LIMIT {
-                    Shape::Remaining(n)
-                } else {
-                    Shape::Opaque
-                };
+                let expected = Shape::Remaining(n);
                 assert_eq!(count(start, stop, step), expected, "{start} {stop} {step}");
             }
         }
@@ -344,7 +486,7 @@ fn short_counts_match_iteration_in_each_direction() {
     assert_eq!(count(i64::MIN, i64::MAX, 1), Shape::Opaque);
     assert_eq!(count(1, 2, 0), Shape::Opaque);
     assert_eq!(
-        operations::short_range(None, Some(0), Some(1)).shape,
+        operations::range_count(None, Some(0), Some(1)).shape,
         Shape::Opaque
     );
 }
@@ -353,24 +495,113 @@ fn short_counts_match_iteration_in_each_direction() {
 fn summarizing_a_ninth_key_preserves_both_stored_and_removed_obligations() {
     let mut table = Table::default();
     for i in 0..9 {
-        table.insert(
-            Some(tables::Key::Int(i)),
-            [(i as usize, Trace::default())].into(),
-        );
+        table
+            .insert(
+                Some(tables::Key::Int(i)),
+                Deps::new(),
+                Fact::opaque([(i as usize, Trace::default())].into()),
+            )
+            .unwrap();
     }
-    assert_eq!(table.values.len(), 8);
+    assert_eq!(table.entries.len(), 8);
     assert_eq!(table.contents().len(), 9);
     // Even if an unknown key aliases a known one, only its own known
     // slot can be discharged. Neither lookup can ignore the overflow.
     let key = tables::Key::Int(0);
-    table.insert(None, [(9, Trace::default())].into());
+    table
+        .insert(
+            None,
+            Deps::new(),
+            Fact::opaque([(9, Trace::default())].into()),
+        )
+        .unwrap();
     assert_eq!(
-        table.lookup(Some(&key)).into_keys().collect::<Vec<_>>(),
+        table
+            .lookup(Some(&key))
+            .all()
+            .into_keys()
+            .collect::<Vec<_>>(),
         [0, 8, 9]
     );
-    table.insert(Some(key), Deps::new());
+    table
+        .insert(Some(key), Deps::new(), Fact::unknown())
+        .unwrap();
     assert_eq!(
         table.contents().into_keys().collect::<Vec<_>>(),
         (1..=9).collect::<Vec<_>>()
     );
+}
+
+// The concrete dictionary keeps the first key and last value on equality.
+// Each of four operands can be any of four equal/different keys, with its
+// value either known to the checker or hidden from it. Check the original
+// insertion both unconditionally and on either path of a branch.
+#[test]
+fn stored_keys_and_values_match_concrete_edits_across_joins() {
+    use std::collections::BTreeMap;
+    let dep = |i| [(i, Trace::default())].into();
+    let mut checked = 0;
+    for pattern in 0..8_usize.pow(4) {
+        let keys = [1, 8, 64, 512].map(|n| (pattern / n) % 8);
+        let [first, removed, second, query] = keys.map(|n| n % 4);
+        let key = |i: usize| (keys[i] < 4).then_some(tables::Key::Int(keys[i] as i64));
+        for (joined, inserted) in [(false, true), (true, true), (true, false)] {
+            for update in [false, true] {
+                let mut concrete = BTreeMap::new();
+                let mut table = Table::default();
+                if inserted {
+                    concrete.insert(first, (0, 1));
+                }
+                table.insert(key(0), dep(0), Fact::opaque(dep(1))).unwrap();
+                if joined {
+                    table.join(&Table::default()).unwrap();
+                }
+                concrete.remove(&removed);
+                table.remove(key(1).as_ref()).unwrap();
+                concrete.entry(second).or_insert((2, 3)).1 = 3;
+                if update {
+                    let mut changes = Table::default();
+                    changes
+                        .insert(key(2), dep(2), Fact::opaque(dep(3)))
+                        .unwrap();
+                    table.update(&changes).unwrap();
+                } else {
+                    table.insert(key(2), dep(2), Fact::opaque(dep(3))).unwrap();
+                }
+                let present = table.contains(key(3).as_ref());
+                let expected = concrete.remove(&query).map(|p| p.1);
+                let actual = table.lookup(key(3).as_ref()).all();
+                table.remove(key(3).as_ref()).unwrap();
+                let live = concrete
+                    .values()
+                    .flat_map(|&(k, v)| [k, v])
+                    .collect::<BTreeSet<_>>();
+                let remaining = table.contents().into_keys().collect::<BTreeSet<_>>();
+                let exact = !joined && keys.iter().all(|&k| k < 4);
+                let case = (keys, joined, inserted, update);
+                assert!(present.is_none_or(|b| b == expected.is_some()), "{case:?}");
+                // Removing a row never transfers the stored key's backing,
+                // even if the spelling or the equality pattern is unknown.
+                assert!(actual.keys().all(|id| matches!(id, 1 | 3)), "{case:?}");
+                assert!(
+                    expected.is_none_or(|id| actual.contains_key(&id)),
+                    "{case:?}"
+                );
+                assert!(live.is_subset(&remaining), "{case:?}");
+                assert!(table.len().is_none_or(|n| n == concrete.len()), "{case:?}");
+                if exact {
+                    assert_eq!(present, Some(expected.is_some()), "{case:?}");
+                    assert_eq!(
+                        expected.into_iter().collect::<Vec<_>>(),
+                        actual.into_keys().collect::<Vec<_>>(),
+                        "{case:?}"
+                    );
+                    assert_eq!(live, remaining, "{case:?}");
+                    assert_eq!(table.len(), Some(concrete.len()), "{case:?}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 24_576);
 }

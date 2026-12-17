@@ -1,0 +1,23 @@
+def transform(groups: &list[list[str]]) -> Result[list[list[str]], AllocError]:
+    [detached_copy(row)? for row in groups]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    groups = with use(&a):
+        [[f"source row {n} has item {i}"? for i in range(2)]? for n in range(2)]?
+    for at in range(1, 14):
+        retry = trace("retry", at)?
+        with use(&retry):
+            print(transform(&groups).is_err())?
+        drop(retry)
+        print("intact", groups[1][1])?
+    fresh = with use(&b):
+        transform(&groups)?
+    drop(groups)
+    drop(a)
+    print(fresh)?
+    drop(fresh)
+    drop(b)
+    print("baseline")?
+    Ok(())

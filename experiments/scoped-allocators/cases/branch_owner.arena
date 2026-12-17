@@ -1,0 +1,39 @@
+import std.alloc as alloc
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+
+def make(label: str, n: i64) -> Result[Document, AllocError]:
+    a = trace(label, 0)?
+    nodes = with use(&a):
+        [n]?
+    Ok(Document(nodes, a))
+
+def choose(left: bool) -> Result[Document, AllocError]:
+    if left:
+        return make("red", 1)
+    make("blue", 2)
+
+class Holder:
+    doc: Document
+
+def change(choice: bool, out: &mut Holder) -> Result[(), AllocError]:
+    if choice:
+        out.doc = make("orange", 8)?
+    else:
+        out.doc = make("pink", 9)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    left = len(f"{123:d}"?) == 3
+    mut holder = Holder(choose(left)?)
+    change(left, &mut holder)?
+    first = holder.doc
+    second = make("yellow", 3)? if left else make("green", 4)?
+    drop(second)
+    print(first.nodes)?
+    nodes = first.nodes
+    drop(nodes)
+    drop(first.arena)
+    print("baseline")?
+    Ok(())

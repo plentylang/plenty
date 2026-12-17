@@ -3,3 +3,21 @@ def make[T](item: T) -> Result[list[T], AllocError]:
 
 pub def report(i: i64) -> Result[list[str], AllocError]:
     make(f"independent package number {i}"?)
+
+pub class Builder:
+    seed: list[i64]
+    pub def __init__(self, value: i64) -> Result[(), AllocError]:
+        self.seed = make(value)?
+        Ok(())
+    pub def pack[T](self, value: T) -> Result[list[T], AllocError]:
+        make(value)
+
+pub class Batch:
+    pub initial: list[i64]
+    pub def __init__(self, initial: list[i64] = make(17)?) -> Result[(), AllocError]:
+        self.initial = initial
+        Ok(())
+    pub def collect[T](self, item: T, previous: list[T] = []?) -> Result[list[T], AllocError]:
+        mut rows = previous
+        rows.append(item)?
+        Ok(rows)

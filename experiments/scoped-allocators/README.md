@@ -13,7 +13,7 @@ From the repository root, build the opt-in driver and run a native example.
 
 ```sh
 cargo build --locked --example scoped_alloc --features scoped-alloc-spike
-driver=target/debug/examples/scoped_alloc
+driver=${CARGO_TARGET_DIR:-target}/debug/examples/scoped_alloc
 inputs=experiments/scoped-allocators/cases
 "$driver" --check "$inputs/basic.arena"
 "$driver" "$inputs/basic.arena" -o target/scoped-basic
@@ -39,10 +39,13 @@ failed worker start. The driver accepts `--fast-compile` for debugging.
 Pass `--shared` to share the same body between callers at the root
 and under a selected allocator.
 
-Compare all native outputs and the escaping-error diagnostic in those
-three modes. On Linux, add `--memcheck` to run the optimized and
-fast-compile binaries under Valgrind and check for errors, definite leaks
-and indirect leaks.
+The verification script checks and builds each example in all three modes,
+then compares native output. It removes cleanup operations or changes
+inputs in a temporary directory, including the package graph. Each edited
+case must produce the same lifetime diagnostic in all six checks and builds
+and leave no executable. On Linux, add `--memcheck` to check optimized
+and fast-compile binaries under Valgrind for errors, definite leaks and
+indirect leaks.
 
 ```sh
 cargo build --locked --release --example scoped_alloc --features scoped-alloc-spike
@@ -52,32 +55,36 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 ## Follow an allocation
 
 - `support.inc` supplies the experiment's private prelude. `bump`, `budget`,
-  `pool`, `trace` and `spare` introduce controlled owners. Ordinary
-  `std.alloc` handles retain their B13 lifetime rules.
+  `pool`, `trace` and `spare` introduce controlled owners. Compare
+  `tracked_share.arena` and `retained.arena` for shares of a controlled
+  owner and ordinary B13 handles. `nested_copy.arena` rebuilds two rows
+  and exercises every refusal during detachment.
 - `plan.rs` finds paths to fresh allocations, including cycles. `rewrite.rs`
   routes policies through ordinary calls, function values, closures, workers
   and generators. The frontend resolves the receiver before adapting a
-  method. Run `branch_callback.arena` and `mixed_callback.arena` to compare
-  invocation of a named function with use of captured state.
+  method. Try `methods.arena` and `packages/app/defaults.arena` for
+  receiver writes and allocation in omitted arguments.
 - `src/ownership/scoped.rs` starts the proof at `main` after ordinary
   certification. In `src/ownership/scoped/`, `control.rs` follows typed
   branches and cleanup. `memory.rs` checks releases against live places,
-  including pending operands. Compare `document.arena` and `initializer.arena`
-  for whole-value and partial construction order.
+  including pending operands. Compare `initializer.arena` and `hook.arena`
+  for partial construction and destructor order.
 - `facts.rs` and `lists.rs` model destruction rights, backing and ordered
-  suffixes. `tables.rs` tracks dictionary values separately from stored keys.
-  Compare `table.arena` and `stored_key.arena`.
+  suffixes. `long_range.arena` recovers the length after a loop.
+  `tables.rs` distinguishes stored keys, values and membership.
+  See `key_transfer.arena`, `borrowed_rows.arena` and `set_transfer.arena`.
 - `calls.rs` infers reusable effects relative to argument identities.
   `contracts.rs` is the explicit library boundary.
   `suspension.rs` covers cancellation at a yield, worker start failure,
-  explicit join and automatic finish. See `cancel_frame.arena`,
-  `worker_start.arena` and `cancellation.arena`.
+  explicit join and automatic finish. See `generator_write.arena`,
+  `yield_owner.arena`, `worker_start.arena` and `cancellation.arena`.
 - `cases/` contains executable inputs. `tests/test_scoped_alloc.rs` also
-  checks unsafe edits, conservative rejections and the order of native
+  checks premature releases, conservative rejections and the order of native
   events. The tracing provider encodes request identity in the size of
   each block so the harness can check matching releases and bytes at
-  every reclamation point. It also checks that granting providers are
-  destroyed. Balanced block counts alone can miss a leaked handle.
+  every reclamation point. It also checks creation and destruction even
+  for providers without grants. Balanced block counts alone can miss a
+  retained handle.
 
 ## Reproduce the cost comparison
 

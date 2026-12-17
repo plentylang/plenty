@@ -3,8 +3,204 @@
 //! collection display). Join the backedge of a loop until no facts change.
 use super::*;
 use crate::op::Pattern;
+use crate::value::Value;
+
+fn marker(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Loan(_)
+            | Op::UseLoan(_)
+            | Op::EndLoan(_)
+            | Op::Access(..)
+            | Op::CallerSite(_)
+            | Op::Returning(..)
+            | Op::Building(_)
+            | Op::Passes(_)
+            | Op::Forwards(_)
+            | Op::Tokens(_)
+            | Op::ForwardsReferences
+            | Op::CallerReferent(_)
+            | Op::FieldMove(_)
+    )
+}
+
+// For long ranges, first prove the body for an arbitrary loop head. A
+// relative length survives only if every path back to the condition adds
+// the same number of elements to the same list. A clear, a replacement
+// list or a conditional insertion loses that relation. Breaks are distinct
+// exits, so only normal exhaustion can use the original iteration count.
+struct Range {
+    counter: usize,
+    count: usize,
+    initial: Vec<(usize, usize)>,
+}
+
+impl Range {
+    fn long(condition: &[Op], entry: &mut State) -> Option<Self> {
+        let [Op::LoadLocal(counter), Op::PushInt(Value::I64(0)), Op::Gt] = condition else {
+            return None;
+        };
+        let counter = *counter as usize;
+        let Shape::Remaining(count) = entry.locals[counter].value.shape else {
+            return None;
+        };
+        if count <= lists::LIMIT {
+            return None;
+        }
+        entry.locals[counter].value = Fact::unknown();
+        let initial = entry
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                if let Shape::List(xs) = &item.value.shape
+                    && item.place.is_none()
+                {
+                    Some((i, xs.len()?))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Some(Self {
+            counter,
+            count,
+            initial,
+        })
+    }
+
+    fn start(&self, head: &mut State, step: usize) {
+        head.locals[self.counter].value.shape = Shape::Counting(step);
+        for &(i, _) in &self.initial {
+            if let Shape::List(xs) = &mut head.locals[i].value.shape {
+                xs.measure(step, i);
+            }
+        }
+    }
+
+    fn finish(&self, head: &mut State, step: usize, back: &[State]) {
+        let Some(first) = back.first() else { return };
+        if !back
+            .iter()
+            .all(|path| path.locals[self.counter].value.shape == Shape::Counted(step))
+        {
+            return;
+        }
+        for &(i, initial) in &self.initial {
+            let growth = |path: &State| {
+                let Shape::List(list) = &path.locals[i].value.shape else {
+                    return None;
+                };
+                list.growth(step, i)
+            };
+            if let Some(delta) = growth(first)
+                && back.iter().all(|path| growth(path) == Some(delta))
+                && let Some(n) = self
+                    .count
+                    .checked_mul(delta)
+                    .and_then(|n| initial.checked_add(n))
+                && i64::try_from(n).is_ok()
+                && let Shape::List(xs) = &mut head.locals[i].value.shape
+            {
+                xs.complete(n);
+            }
+        }
+    }
+}
 
 impl Frame<'_, '_> {
+    // Implicit calls can occur long after construction, including from
+    // inside a collection whose elements have been summarised. Require a
+    // hook that preserves the field layout for every possible receiver.
+    // walk_sited visits both sides of branches and wrapped operations.
+    pub(super) fn check_destructor(&self, name: &str) -> Result<()> {
+        use crate::collection::CollectionOp as C;
+        use crate::record::ClassOp;
+        use crate::sum::EnumOp;
+        let hook = self.resolved(name)?;
+        let mut failure = None;
+        crate::threading::walk_sited(&hook.body, &mut |op, site| {
+            if failure.is_some() || marker(op) {
+                return;
+            }
+            match op {
+                Op::ReadRef(ty) if !matches!(ty, Ty::Class(_)) => return,
+                Op::Site(_)
+                | Op::Leaving
+                | Op::Return
+                | Op::Unreachable
+                | Op::If { .. }
+                | Op::Match(_)
+                | Op::Assumed(_)
+                | Op::Proved(..)
+                | Op::LoadLocal(_)
+                | Op::BorrowLocal(..)
+                | Op::MoveLocal(_)
+                | Op::StoreLocal(_)
+                | Op::EmptyLocal(_)
+                | Op::DropLocal(_)
+                | Op::Drop
+                | Op::Swap
+                | Op::Dup
+                | Op::Reborrow(_)
+                | Op::PushInt(_)
+                | Op::PushStr(_)
+                | Op::PushBytes(_)
+                | Op::PushBool(_)
+                | Op::PushUnit
+                | Op::PushFloat { .. }
+                | Op::Eq
+                | Op::Ne
+                | Op::Not
+                | Op::Gt
+                | Op::Lt
+                | Op::Ge
+                | Op::Le
+                | Op::Class(ClassOp::Field(..) | ClassOp::FieldRef(_, _, false))
+                | Op::Enum(EnumOp::Unwrap(_) | EnumOp::Tag(_) | EnumOp::TagRef(_, false))
+                | Op::Collection(
+                    C::TryPrint(_)
+                    | C::TryPrintMany(_)
+                    | C::Len(_)
+                    | C::ListLenRef(_)
+                    | C::HashLenRef(_)
+                    | C::TextByteLen
+                    | C::QueryRef(_),
+                ) => return,
+                _ => {}
+            }
+            let mut at = hook.location.clone().unwrap_or_else(|| self.at.clone());
+            if let Some(site) = site {
+                at.line = site.line;
+                at.column = site.column;
+            }
+            let reason = match op {
+                Op::Class(ClassOp::FieldRef(_, _, true))
+                | Op::WriteRef(_)
+                | Op::ReplaceRef(_)
+                | Op::FillRef(_) => {
+                    "mutable field access can change the order of cleanup".to_owned()
+                }
+                Op::Call(symbol) | Op::TailCall(symbol) => format!(
+                    "cannot establish the effects of `{}` during cleanup",
+                    crate::record::method_display(symbol)
+                ),
+                _ => "this operation has no cleanup contract".to_owned(),
+            };
+            failure = Some(Diagnostic::new(
+                Some(at),
+                format!(
+                    "scoped allocator experiment requires an observation-only destructor `{}`: {reason}",
+                    crate::record::method_display(name)
+                ),
+            ));
+        });
+        if let Some(error) = failure {
+            return Err(Box::new(error));
+        }
+        Ok(())
+    }
+
     pub(super) fn sequence(&mut self, ops: &[Op], mut paths: Paths) -> Result<Paths> {
         let saved = self.at.clone();
         let entering = self.exit_reason;
@@ -21,19 +217,7 @@ impl Frame<'_, '_> {
                     self.exit_reason = Some("return");
                     continue;
                 }
-                Op::Loan(_)
-                | Op::UseLoan(_)
-                | Op::EndLoan(_)
-                | Op::Access(..)
-                | Op::CallerSite(_)
-                | Op::Returning(..)
-                | Op::Building(_)
-                | Op::Passes(_)
-                | Op::Forwards(_)
-                | Op::Tokens(_)
-                | Op::ForwardsReferences
-                | Op::CallerReferent(_)
-                | Op::FieldMove(_) => continue,
+                _ if marker(op) => continue,
                 _ => {}
             }
             let mut next = Paths::new();
@@ -69,22 +253,24 @@ impl Frame<'_, '_> {
             // Keep writes correlated with both named results and the
             // unnamed status slots that guard display operands. Joining
             // before a match could publish a refused insertion on Err.
-            let same = |other: &&mut State| {
-                path.stack.iter().zip(&other.stack).all(|(a, b)| {
-                    a.value.tag() == b.value.tag()
-                        && a.value.boolean() == b.value.boolean()
-                        && a.value.integer() == b.value.integer()
-                }) && path
-                    .locals
-                    .iter()
-                    .zip(&other.locals)
-                    .all(|(a, b)| a.value.tag() == b.value.tag())
-            };
+            let same =
+                |other: &&mut State| {
+                    path.stack.iter().zip(&other.stack).all(|(a, b)| {
+                        a.value.tag() == b.value.tag()
+                            && a.value.boolean() == b.value.boolean()
+                            && a.value.integer() == b.value.integer()
+                            && a.value.same_owners(&b.value)
+                    }) && path.locals.iter().zip(&other.locals).all(|(a, b)| {
+                        a.value.tag() == b.value.tag() && a.value.same_owners(&b.value)
+                    })
+                };
             if let Some(previous) = out.iter_mut().find(same) {
                 previous.join(&path)?;
             } else {
-                if out.len() >= 64 {
-                    return Err(self.unknown("more than 64 simultaneous exit alternatives"));
+                if out.len() >= MAX_PATHS {
+                    return Err(self.unknown(&format!(
+                        "more than {MAX_PATHS} simultaneous exit alternatives"
+                    )));
                 }
                 out.push(path);
             }
@@ -131,7 +317,7 @@ impl Frame<'_, '_> {
                 let Some(ok) = result.payload(success) else {
                     return Ok(Vec::new());
                 };
-                s.push(ok);
+                s.expose(ok)?;
             }
             Op::CheckedBlock { body, result } | Op::CheckedFunction { body, result } => {
                 let Ty::Enum(sum) = result else {
@@ -293,12 +479,18 @@ impl Frame<'_, '_> {
     }
 
     fn repeat(&mut self, condition: &[Op], body: &[Op], mut entry: State) -> Result<Paths> {
+        let range = Range::long(condition, &mut entry);
         let mut exits = Paths::new();
         for _ in 0..64 {
+            let step = self.checker.steps;
+            let mut head = entry.clone();
+            if let Some(range) = &range {
+                range.start(&mut head, step);
+            }
             let mut entering = Paths::new();
-            for mut path in self.sequence(condition, vec![entry.clone()])? {
+            for mut path in self.sequence(condition, vec![head])? {
                 let test = path.pop()?.value.boolean();
-                if test != Some(true) {
+                if range.is_none() && test != Some(true) {
                     exits.push(path.clone());
                 }
                 if test != Some(false) {
@@ -315,9 +507,9 @@ impl Frame<'_, '_> {
             // iterations. Join their back edges with one another, without
             // adding a fictitious zero-iteration path. Once any edge loses
             // the count, include the current head in the fixed point.
-            let counted = !back.is_empty()
+            let counted = range.is_none() && !back.is_empty()
                 && entry.locals.iter().enumerate().any(|(i, slot)| {
-                    matches!(slot.value.shape, Shape::Remaining(n) if n > 0 &&
+                    matches!(slot.value.shape, Shape::Remaining(n) if (1..=lists::LIMIT).contains(&n) &&
                     back.iter().all(|p| p.locals[i].value.shape == Shape::Remaining(n - 1)))
                 });
             let mut next = if counted {
@@ -325,11 +517,17 @@ impl Frame<'_, '_> {
             } else {
                 entry.clone()
             };
-            for path in back {
-                next.join(&path)?;
+            for path in &back {
+                next.join(path)?;
             }
             if next == entry {
-                return Ok(exits);
+                if let Some(range) = &range
+                    && !back.is_empty()
+                {
+                    range.finish(&mut entry, step, &back);
+                    exits.push(entry);
+                }
+                return self.coalesce(exits);
             }
             entry = next;
         }

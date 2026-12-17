@@ -6337,6 +6337,21 @@ fn lower_body(
                 parameter_values,
                 required: lower.generics.requirement(symbol).cloned(),
                 display: lower.generics.display_names.get(&f.name).cloned(),
+                #[cfg(feature = "scoped-alloc-spike")]
+                scoped_source: if lower.sigs.contains_key("$scoped.current") {
+                    use crate::ownership::scoped::Source;
+                    if let Some(wrapper) = lower.generics.wrapper_sources.get(&f.name) {
+                        Some(Arc::new(Source::Wrapper {
+                            callee: wrapper.callee.clone(),
+                            file: f.body.first().and_then(|stmt| stmt.at.source()),
+                        }))
+                    } else {
+                        fstrings::plain_fragments(&f.body)
+                            .map(|parts| Arc::new(Source::Format(parts)))
+                    }
+                } else {
+                    None
+                },
             }),
             generator: yield_type,
             sig,

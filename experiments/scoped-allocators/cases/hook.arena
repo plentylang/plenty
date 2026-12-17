@@ -1,0 +1,23 @@
+import std.alloc as alloc
+class Document:
+    nodes: list[i64]
+    arena: alloc.Allocator
+    def __init__(self, a: alloc.Allocator, ok: bool) -> Result[(), AllocError]:
+        self.nodes = a.list_with_capacity[i64](8)?
+        self.arena = a
+        if not ok:
+            return Err(AllocError.OutOfMemory)
+        self.nodes.append(11)
+    def __del__(self) -> ():
+        print("final", len(self.nodes)).unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    doc = Document(trace("A", 0)?, True)?
+    print(doc.nodes)?
+    drop(doc)
+    print("baseline")?
+    print(Document(trace("B", 0)?, False).is_err())?
+    print("baseline")?
+    print(Document(trace("C", 1)?, True).is_err())?
+    print("baseline")?
+    Ok(())

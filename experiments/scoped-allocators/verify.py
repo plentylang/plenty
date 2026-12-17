@@ -1,11 +1,13 @@
-"""Check the experiment's native cases with a release build of scoped_alloc."""
+"""Check native cases and premature drops with a release build of scoped_alloc."""
 import argparse
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 CASES = Path(__file__).resolve().parent / "cases"
-TARGET = CASES.parents[2] / "target"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", CASES.parents[2] / "target")).resolve()
 DRIVER = TARGET / "release" / "examples" / "scoped_alloc"
 MODES = ((), ("--fast-compile",), ("--shared",))
 MEMCHECK = (
@@ -17,11 +19,69 @@ MEMCHECK = (
     "--errors-for-leak-kinds=definite,indirect",
 )
 
+# Derive each premature release from a working input. The original must
+# compile and run, and the edited source must fail for a lifetime reason.
+PREMATURE = {
+    "borrowed_rows": [("    rows.clear()\n", "")],
+    "branch_callback": [("    drop(y)\n", "")],
+    "branch_owner": [("    drop(nodes)\n", "")],
+    "cancellation": [("    xs.clear()\n", "")],
+    "capture_pair": [("    xs.clear()\n", "")],
+    "closure_owner": [("def [a, xs]", "def [xs, a]")],
+    "counted_loop": [("range(8)", "range(7)")],
+    "defaults": [("    drop(rows)\n", "")],
+    "document": [("    drop(nodes)\n", "")],
+    "document_failure": [
+        ("nodes: list[i64]\n    arena: alloc.Allocator",
+         "arena: alloc.Allocator\n    nodes: list[i64]"),
+        ("Document(nodes, a)", "Document(a, nodes)"),
+    ],
+    "documents": [("    drop(nodes)\n", "")],
+    "factory": [("    drop(two)\n", "")],
+    "formatted_key": [("key(7)?", "key(8)?")],
+    "generator_list": [("    rows.clear()\n", "")],
+    "generator_write": [("    rows.clear()\n", "")],
+    "hook": [
+        ("nodes: list[i64]\n    arena: alloc.Allocator",
+         "arena: alloc.Allocator\n    nodes: list[i64]"),
+    ],
+    "independent": [('f"independent output {source[index[0]]}"?', "source[index[0]]")],
+    "initializer": [
+        ("    ok: i64\n    arena: alloc.Allocator", "    arena: alloc.Allocator\n    ok: i64"),
+        ("nodes, last()?, a", "nodes, a, last()?"),
+    ],
+    "key_transfer": [("    drop(replacement)\n", "")],
+    "literal_index": [('len("é")', '"é".byte_len()')],
+    "long_range": [("pop(40)", "pop(39)")],
+    "membership": [('values, "key", fallback', 'values, "other", fallback')],
+    "method_generator": [("    drop(item)\n", "")],
+    "methods": [("    b.finish()\n", "")],
+    "nested_copy": [("detached_copy(row)", "copy(row)")],
+    "packages/app/defaults": [("    drop(rows)\n", "")],
+    "packages/app/main": [("    drop(rows)\n", "")],
+    "packages/app/method": [("    drop(rows)\n", "")],
+    "recursion": [("    drop(x)\n", "")],
+    "row_collect": [("    drop(rows)\n", "")],
+    "same_arena": [("    drop(survivor)\n", "")],
+    "set_transfer": [("    drop(saved)\n", "")],
+    "stored_key": [("    values.clear()\n", "")],
+    "suffix": [("    drop(xs.pop())\n", "")],
+    "table": [('remove(&mut table, "first")', 'remove(&mut table, "second")')],
+    "tracked_share": [("    handles.clear()\n", "")],
+    "unknown_key": [("    drop(saved)\n", "")],
+    "worker_borrow": [("    drop(xs)\n", "")],
+    "yield_owner": [("    drop(nodes)\n", "")],
+    "worker_start": [
+        ("a: alloc.Allocator, xs: list[i64]", "xs: list[i64], a: alloc.Allocator"),
+        ("spawn(work, a, xs)", "spawn(work, xs, a)"),
+    ],
+}
 
-def run(args, cwd, *, reject=False):
+
+def run(args, cwd, *, error=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=180)
-    if reject:
-        if result.returncode == 1 and b"escaping value.Err" in result.stderr:
+    if error is not None:
+        if result.returncode == 1 and error in result.stderr and not result.stdout:
             return result.stderr
     elif result.returncode == 0 and not result.stderr:
         return result.stdout
@@ -30,40 +90,76 @@ def run(args, cwd, *, reject=False):
     )
 
 
-def compare(source, workspace, memcheck):
-    graph = CASES / "packages" / "graph.toml"
-    package = ("--package-graph", graph) if graph.parent in source.parents else ()
-    reject = source == CASES / "escapes.arena"
+def driver(source, flags):
+    graph = source.parent.parent / "graph.toml"
+    package = ("--package-graph", graph) if source.parent.name == "app" else ()
+    return (DRIVER, *flags, *package)
+
+
+def reject(source, workspace, reason):
+    exe = workspace / "rejected"
     expected = None
-    for index, flags in enumerate(MODES):
-        exe = workspace / f"case-{index}"
-        output = run((DRIVER, *flags, *package, source, "-o", exe), workspace, reject=reject)
-        if not reject:
-            output = run((exe,), workspace)
-            if memcheck and "--shared" not in flags:
-                if run((*MEMCHECK, exe), workspace) != output:
-                    raise SystemExit(f"{source} {flags} output changed under Memcheck")
+    for flags in MODES:
+        for arguments in (("--check", source), (source, "-o", exe)):
+            args = (*driver(source, flags), *arguments)
+            message = run(args, workspace, error=reason)
+            if exe.exists():
+                raise SystemExit(f"{args} produced an executable for a rejected input")
+            if expected is not None and message != expected:
+                raise SystemExit(f"{args} diagnostic differs from the optimized check")
+            expected = message
+
+
+def premature_drops(workspace):
+    # Keep the application and its independently resolved library in the
+    # same graph for the edited sources as for the original programs.
+    shutil.copytree(CASES / "packages", workspace / "packages")
+    for name, edits in PREMATURE.items():
+        program = (CASES / f"{name}.arena").read_text(encoding="utf-8")
+        for before, after in edits:
+            if program.count(before) != 1:
+                raise SystemExit(f"{name} needs exactly one occurrence of {before!r}")
+            program = program.replace(before, after)
+        source = workspace / f"{name}.arena"
+        source.write_text(program, encoding="utf-8")
+        reject(source, workspace, b"cannot destroy allocator")
+
+
+def compare(source, workspace, memcheck):
+    expected = None
+    for flags in MODES:
+        exe = workspace / "program"
+        command = driver(source, flags)
+        run((*command, "--check", source), workspace)
+        run((*command, source, "-o", exe), workspace)
+        output = run((exe,), workspace)
+        if memcheck and "--shared" not in flags:
+            if run((*MEMCHECK, exe), workspace) != output:
+                raise SystemExit(f"{source} {flags} output changed under Memcheck")
         if expected is not None and output != expected:
             raise SystemExit(f"{source} {flags} output differs from the optimized run")
         expected = output
-    return reject
+        exe.unlink()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memcheck", action="store_true", help="run optimized and fast builds under Valgrind")
     args = parser.parse_args()
-    passed = rejected = 0
+    passed = 0
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        workspace = Path(tmp)
+        escapes = CASES / "escapes.arena"
+        reject(escapes, workspace, b"escaping value.Err")
+        premature_drops(workspace)
+        print(f"Escaping error and {len(PREMATURE)} premature releases rejected in "
+              f"check and build modes ({2 * len(MODES) * (1 + len(PREMATURE))} attempts)", flush=True)
         for source in sorted(CASES.rglob("*.arena")):
-            print(source.relative_to(CASES), flush=True)
-            if compare(source, Path(tmp), args.memcheck):
-                rejected += 1
-            else:
+            if source != escapes:
+                print(source.relative_to(CASES), flush=True)
+                compare(source, workspace, args.memcheck)
                 passed += 1
-    if not passed or rejected != 1:
-        raise SystemExit("expected runnable cases and the escaping-error diagnostic")
-    print(f"{passed} programs and {rejected} expected rejection matched in {len(MODES)} modes")
+    print(f"{passed} programs checked and matched in {len(MODES)} modes")
     if args.memcheck:
         print(f"{2 * passed} Memcheck runs passed")
 

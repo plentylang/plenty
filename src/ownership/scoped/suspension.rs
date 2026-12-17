@@ -10,6 +10,9 @@ impl Frame<'_, '_> {
         let mut fields = Vec::new();
         let mut captures = Vec::new();
         for ((name, ty), arg) in c.captures.iter().zip(args) {
+            if arg.value.local_reference() {
+                return Err(self.unknown("capturing an optional reference"));
+            }
             let borrowed = matches!(ty, Ty::Ref(..));
             if arg.value.controls() && matches!(ty, Ty::Ref(_, true)) {
                 return Err(self.unknown("exclusive closure access to a controlled owner"));
@@ -60,10 +63,22 @@ impl Frame<'_, '_> {
         self.invoke(s, &c.name, inputs)
     }
 
-    pub(super) fn suspend(&mut self, s: &mut State) -> Result<()> {
-        let mut item = s.pop()?.value;
+    pub(super) fn suspend(&mut self, s: &mut State, ty: &Ty) -> Result<()> {
+        let operand = s.pop()?;
+        let mut item = operand.value;
+        if item.local_reference() {
+            return Err(self.unknown("yielding an optional reference"));
+        }
         if item.controls() {
-            return Err(self.unknown("transferring an allocator in a yield"));
+            if operand.place.is_some() || matches!(ty, Ty::Ref(..) | Ty::View(..)) {
+                return Err(self.unknown("yielding a borrow of a controlled owner"));
+            }
+            // A consumer can drop the item immediately, before the next
+            // resume. No earlier item or part of the suspended frame may
+            // depend on its owners. Check this before binding fresh names.
+            let mut retained = s.clone();
+            retained.escaping = self.effect.yielded.clone().unwrap_or_default();
+            self.destroy(&mut retained, &item, "yielded value", "yield transfer")?;
         }
         item.via(&self.at, "yielded from this frame");
         self.effect.item(item)?;
@@ -77,7 +92,20 @@ impl Frame<'_, '_> {
             }
             self.drop_local(&mut cancelled, i as u8, "generator cancellation")?;
         }
-        Ok(())
+        self.record_exit(&cancelled, None)
+    }
+
+    // Both the local Next instruction and a resume through a borrowed
+    // argument produce the same item, even under a different selection.
+    pub(super) fn advance(&mut self, frame: &Fact) -> Result<Fact> {
+        let Shape::Generator(item) = &frame.shape else {
+            return Err(self.unknown("advancement of an unresolved generator"));
+        };
+        let mut item = item.as_ref().clone();
+        let from = item.owners();
+        let fresh: Vec<_> = from.iter().map(|_| self.fresh_id()).collect();
+        item.rename(&from, &fresh);
+        Ok(item.option())
     }
 
     pub(super) fn producer(
@@ -89,8 +117,16 @@ impl Frame<'_, '_> {
     ) -> Result<Paths> {
         let mut inputs = Vec::new();
         for (arg, (name, ty)) in args.iter().zip(&f.sig.inputs) {
-            if matches!(ty, Ty::Ref(_, true) | Ty::View(_, true)) {
-                return Err(self.unknown("a mutable generator argument"));
+            if matches!(ty, Ty::View(_, true)) {
+                return Err(self.unknown("a mutable view in a generator"));
+            }
+            if matches!(ty, Ty::Ref(_, true)) {
+                if arg.value.controls() {
+                    return Err(self.unknown("exclusive generator access to a controlled owner"));
+                }
+                if arg.captures.iter().any(Option::is_some) {
+                    return Err(self.unknown("mutable generator access to borrowed captures"));
+                }
             }
             let input = if matches!(ty, Ty::Ref(_, false)) && arg.value.controls() {
                 arg.value.borrowed()
@@ -103,12 +139,48 @@ impl Frame<'_, '_> {
         // slots then release in reverse order. Require complete transfer of
         // any owner now, since a resume may also finish the frame.
         let unstarted = Fact::new(Shape::Environment(inputs));
+        // A right supplied by the caller can be rebound at next() only
+        // if ownership passed to the frame in full. An external alias
+        // would also break immediate cancellation, checked just below.
+        if effect
+            .released
+            .iter()
+            .any(|id| !unstarted.any_owner(&mut |owner| owner == *id))
+        {
+            return Err(self.unknown("a generator releasing a borrowed allocator"));
+        }
         self.destroy(
             &mut s,
             &unstarted,
             "frame",
             "unstarted generator cancellation",
         )?;
+        // The ordinary exclusive loan lasts through the last possible
+        // resume. Account for all destination states here so the frame
+        // can subsequently move, including into a helper or a collector.
+        // Its caller can also discard it without ever executing the body.
+        for edge in &effect.exits {
+            for (i, written) in &edge.writes {
+                if written.controls() {
+                    return Err(self.unknown("an allocator transferred through a suspended write"));
+                }
+                let target = args[*i].target()?;
+                let mut possible = s.at(target)?.clone();
+                if &possible != written {
+                    let mut written = written.clone();
+                    written.written_via(
+                        &args[*i].value,
+                        &self.at,
+                        &format!(
+                            "generator can write to `{}` before cancellation or return",
+                            target.name(self.f)
+                        ),
+                    );
+                    possible.join(&written)?;
+                    s.replace(target, possible)?;
+                }
+            }
+        }
         let mut frame = Fact::opaque(unstarted.all());
         frame.via(
             &self.at,

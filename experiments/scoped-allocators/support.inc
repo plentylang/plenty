@@ -88,6 +88,9 @@ pub class SpikeTrace:
                 pass
 
 def spike_trace(parent: &spike_alloc.Allocator, label: str, fail_at: i64) -> Result[spike_alloc.Allocator, AllocError]:
+    # Registration failure also drops the trace state. Give the harness
+    # an opening event even if this provider never makes its first grant.
+    print("create", label).unwrap()
     match spike_alloc.allocator(parent, SpikeTrace(parent.share(), label, fail_at, 0)):
         case Ok(arena):
             Ok(arena)

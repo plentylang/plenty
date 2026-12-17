@@ -9,7 +9,15 @@ pub(super) struct Plan {
     pub ordinary: HashSet<String>,
     pub addresses: HashSet<String>,
     pub generators: HashSet<String>,
+    pub methods: HashSet<String>,
+    pub constructors: HashSet<String>,
     pub dispatch: bool,
+}
+
+// Receiver types are resolved later. Include every candidate in demand
+// analysis, then inspect the resolved signature at the actual call.
+pub(super) fn method_group(name: &str) -> String {
+    format!("$method.{name}")
 }
 
 #[derive(Default)]
@@ -40,10 +48,10 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
                     .at
                     .error("name reserved by the scoped allocator experiment"));
             }
-            if f.foreign.is_some() || f.export.is_some() || f.defaults.iter().any(Option::is_some) {
-                return Err(f.at.error(
-                    "scoped allocator experiment requires closed functions without defaults",
-                ));
+            if f.foreign.is_some() || f.export.is_some() {
+                return Err(f
+                    .at
+                    .error("scoped allocator experiment requires closed functions"));
             }
             if f.output.name.as_deref() == Some("Generator") {
                 plan.generators.insert(f.name.clone());
@@ -56,20 +64,69 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
         }
     }
     for c in &program.classes {
-        if user(&c.at) && !support_class(&c.name) {
-            let generated = usize::from(c.derived_encode) + usize::from(c.derived_decode.is_some());
-            if c.methods.len() != generated || c.storage.is_some() || c.newtype.is_some() {
-                return Err(c.at.error(
-                    "scoped allocator experiment excludes custom methods, storage or destruction",
-                ));
-            }
+        if user(&c.at) && (c.storage.is_some() || c.newtype.is_some()) {
+            return Err(c
+                .at
+                .error("scoped allocator experiment excludes custom storage"));
         }
     }
-    for e in &program.enums {
-        if user(&e.at) && !e.methods.is_empty() {
-            return Err(e
-                .at
-                .error("scoped allocator experiment excludes custom enum methods"));
+    let classes = program
+        .classes
+        .iter_mut()
+        .map(|c| (&c.at, &c.name, &mut c.methods));
+    let enums = program
+        .enums
+        .iter_mut()
+        .map(|e| (&e.at, &e.name, &mut e.methods));
+    let mut destructors = Vec::new();
+    for (at, owner, methods) in classes.chain(enums) {
+        if !user(at) || support_class(owner) {
+            continue;
+        }
+        for f in methods {
+            if matches!(f.name.as_str(), "__encode__" | "__decode__") {
+                continue;
+            }
+            if f.inputs.first().is_none_or(|(name, _)| name != "self") {
+                return Err(f
+                    .at
+                    .error("scoped allocator experiment requires a method receiver"));
+            }
+            if f.foreign.is_some() || f.export.is_some() {
+                return Err(f
+                    .at
+                    .error("scoped allocator experiment requires closed methods"));
+            }
+            let symbol = crate::record::method(owner, &f.name);
+            if f.name == "__init__" {
+                // The generated constructor forwards every initializer
+                // argument after self, including the borrowed policy.
+                graph
+                    .entry(owner.clone())
+                    .or_default()
+                    .calls
+                    .push((symbol.clone(), None));
+                plan.constructors.insert(owner.clone());
+            } else if f.name == "__del__" {
+                destructors.push((symbol.clone(), f.at.clone()));
+            } else {
+                if f.name.starts_with("__") || matches!(f.name.as_str(), "display" | "debug") {
+                    return Err(f
+                        .at
+                        .error("scoped allocator experiment excludes implicit method hooks"));
+                }
+                graph
+                    .entry(method_group(&f.name))
+                    .or_default()
+                    .calls
+                    .push((symbol.clone(), None));
+            }
+            let mut routes = rewrite::routes(f, &mut plan.addresses);
+            if let Some(error) = routes.error.take() {
+                return Err(error);
+            }
+            graph.insert(symbol.clone(), routes);
+            plan.methods.insert(symbol);
         }
     }
     plan.addresses.retain(|name| graph.contains_key(name));
@@ -111,7 +168,25 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
         propagate(&mut needed, &mut stack);
     }
 
+    for (symbol, at) in destructors {
+        if needed.contains(symbol.as_str()) {
+            return Err(
+                at.error("scoped allocator experiment requires an observation-only destructor")
+            );
+        }
+    }
+    if let Some(name) = plan
+        .constructors
+        .intersection(&plan.addresses)
+        .find(|name| needed.contains(name.as_str()))
+    {
+        return Err(format!(
+            "scoped allocator experiment requires direct construction of `{name}`"
+        )
+        .into());
+    }
     let mut pending = vec![("main", false)];
+    pending.extend(plan.methods.iter().map(|name| (name.as_str(), false)));
     pending.extend(plan.addresses.iter().map(|name| (name.as_str(), false)));
     if plan.dispatch {
         pending.extend(plan.addresses.iter().map(|name| (name.as_str(), true)));
