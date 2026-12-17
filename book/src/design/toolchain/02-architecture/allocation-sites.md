@@ -135,17 +135,18 @@ it keeps only the unaccepted suffix on error and does not flush the writer.
 Typed serialization hooks have separate [stack checks](../../stdlib/serial.md).
 A checked call that might invoke an unbounded provider can fail before entry.
 
-## Base64: packed result or text staging
+## Hex and Base64 storage
 
-The [returning codecs](../../stdlib/encoding.md#choose-base64-storage)
-share `encode64` and `decode64` in `stdlib/std/encoding.plenty`. Ordinary
-calls pass a private adapter. The `_in` forms take the caller's storage
-directly. The alphabet and padding flag has no effect on storage.
+The [returning codecs](../../stdlib/encoding.md#choose-codec-storage)
+in `stdlib/std/encoding.plenty` use a private adapter for ordinary calls.
+The `_in` forms take the caller's storage directly. Hex expands each input
+byte to two lowercase digits. Base64 and Base64url share `encode64` and
+`decode64` with different alphabet and padding rules.
 
 | Operation | Allocation and lifetime |
 | --- | --- |
 | Encode bytes | Check expansion, request exact capacity once and fill the result in place. |
-| Decode bytes | Check length and count trailing padding, then reserve the decoded size before checking symbols and unused bits. Late errors drop the partial result. |
+| Decode bytes | Reject odd hex lengths or invalid Base64 lengths. Account for padding in standard Base64. Reserve the decoded size before checking digits, symbols or unused bits. Late errors drop the partial result. |
 | Decode text | Borrow the UTF-8 range via `as_bytes` and follow the byte decoder path. |
 | Encode text | Stage encoded bytes, then call `decode_text` on the same storage. Up to seven ASCII bytes fit inline. Success and refusal both release staging. |
 
@@ -159,7 +160,7 @@ one pass and truncates back to the original length on a late error.
 With insufficient capacity it validates all input before requesting growth.
 Thus `aGVsbG9=` reports `NonCanonical(6)` without an allocator request or
 change to bytes, length or capacity. Only valid input that needs growth is
-scanned twice. Both returning decoders reserve before symbol validation.
+scanned twice. All three returning decoders reserve before symbol validation.
 
 Ordinary `std.bytes.with_capacity` reserves backing before creating the
 owner in `plenty-runtime/src/aggregates/byte_storage.rs`. Selected
@@ -169,8 +170,9 @@ provisional storage on failure and propagate `EncodingError.Allocation`.
 The source buffer's allocator has no effect on these choices.
 
 `tests/test_std_encoding.rs` checks refusal at each request, late rejection,
-growth after dropping the handle and all eight selected calls with ordinary
-allocation disabled. Five input bytes yield seven inline unpadded symbols
+growth after dropping the handle and all twelve selected calls with ordinary
+allocation disabled. Hex crosses the inline limit at four input bytes.
+For Base64, five input bytes yield seven inline unpadded symbols
 or eight padded symbols requiring a third block.
 
 ## Formatting: quoted text from `str.repr`

@@ -232,8 +232,8 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   plain-ASCII and escape byte sets instead of allocating per document, with
   refill and tree-writer storage audited in the
   [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#json-tree-output-encoder-storage-versus-writer-storage).
-  [Base64 and Base64url](../design/stdlib/encoding.md#choose-base64-storage)
-  select result and staging storage across all eight returning operations.
+  [Hex, Base64 and Base64url](../design/stdlib/encoding.md#choose-codec-storage)
+  select result and staging storage across all twelve returning operations.
   [`base64_decode_append`](../design/stdlib/encoding.md#codecs) decodes into
   caller-selected `Bytes` without growth on malformed input. Streaming gzip
   drains into selected output and recovers from refused writer growth during

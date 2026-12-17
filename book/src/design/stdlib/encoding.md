@@ -67,18 +67,21 @@ For base32/base32hex, MIME line wrapping, PEM, and reusable custom alphabets, se
 [additional codecs](encoding-codecs.md). They use the same views, result
 types, and byte indexes as the functions here.
 
-### Choose Base64 storage
+### Choose codec storage
 
-The functions above use ordinary storage regardless of the input's allocator.
-For [selected storage](alloc.md), pass a borrowed allocator first. Both
-alphabets support the same operations and errors.
+The functions above that return a new buffer or string use ordinary storage
+regardless of the input's allocator. Append operations use the destination's
+allocator.
+For [selected storage](alloc.md), pass a borrowed allocator first.
+The `_in` forms take the same input and return the same result and error
+types as their ordinary counterparts.
 
-| Padded | Unpadded | Selected storage |
-|---|---|---|
-| `base64_encode_in(&out, source)` | `base64url_encode_in(&out, source)` | Encoded `Bytes` |
-| `base64_decode_in(&out, source)` | `base64url_decode_in(&out, source)` | Decoded `Bytes` |
-| `base64_from_text_in(&out, text)` | `base64url_from_text_in(&out, text)` | Decoded `Bytes` from borrowed UTF-8 |
-| `base64_text_in(&out, source)` | `base64url_text_in(&out, source)` | Temporary encoded bytes and any non-inline string |
+| Hex | Base64 | Base64url | Selected storage |
+|---|---|---|---|
+| `hex_encode_in(&out, source)` | `base64_encode_in(&out, source)` | `base64url_encode_in(&out, source)` | Encoded `Bytes` |
+| `hex_decode_in(&out, source)` | `base64_decode_in(&out, source)` | `base64url_decode_in(&out, source)` | Decoded `Bytes` |
+| `hex_from_text_in(&out, text)` | `base64_from_text_in(&out, text)` | `base64url_from_text_in(&out, text)` | Decoded `Bytes` from borrowed UTF-8 |
+| `hex_text_in(&out, source)` | `base64_text_in(&out, source)` | `base64url_text_in(&out, source)` | Temporary encoded bytes and any non-inline string |
 
 Even empty `Bytes` needs an owner. Text up to seven bytes fits inline but
 requires the temporary buffer during encoding. Refusal releases partial
@@ -87,9 +90,10 @@ Returned buffers keep their allocator for growth.
 
 Returning decoders check length before requesting storage. For input of
 a valid length, refusal takes precedence over invalid symbols or unused
-bits. For example, decoding `!!!!` with an exhausted allocator returns
-`Allocation`. The [append decoder](#costs) reports `InvalidByte(0)` without
-requesting storage.
+bits. For example, with an exhausted allocator, `hex_decode_in` on `zz`
+and `base64_decode_in` on `!!!!` both return `Allocation`. The
+[Base64 append decoder](#costs) reports `InvalidByte(0)` for `!!!!`
+without requesting storage.
 
 ### Accepted forms
 
@@ -227,7 +231,7 @@ before writing. It needs no temporary and makes no request within capacity.
 `base64_decode_append` decodes into spare capacity and restores the original
 length on invalid input. When space is insufficient it validates before
 reserving, then decodes. Malformed input makes no allocator request in
-either case. See the [Base64 allocation trace](../toolchain/02-architecture/allocation-sites.md#base64-packed-result-or-text-staging).
+either case. See the [hex and Base64 allocation trace](../toolchain/02-architecture/allocation-sites.md#hex-and-base64-storage).
 
 Every byte goes through a checked single-element `Bytes` call. Measured with a
 release compiler on x86-64 Linux, pinned to one core, on an 8,388,608-byte

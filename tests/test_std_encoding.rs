@@ -1452,7 +1452,7 @@ def main() -> Result[(), IoError | EncodingError]:
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn selected_base64_uses_only_preallocated_blocks_and_retains_storage() {
+fn selected_hex_and_base64_use_only_preallocated_blocks_and_retain_storage() {
     super::test_std_alloc::assert_stdout(
         r#"import std.alloc as alloc
 import std.encoding as enc
@@ -1470,7 +1470,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     root = alloc.system()
     layout = alloc.layout(1024, 64).unwrap()
     mut blocks = list[alloc.ByteBlock]()?
-    for _ in range(16):
+    for _ in range(24):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Pool(blocks)).unwrap()
     data = b"\xfb\xff\xfehello"
@@ -1484,40 +1484,107 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     url = enc.base64url_text_in(&out, data)?
     c = enc.base64_from_text_in(&out, &text)?
     mut d = enc.base64url_from_text_in(&out, &url)?
+    digits = enc.hex_encode_in(&out, data)?
+    binary = enc.hex_decode_in(&out, &digits)?
+    label = enc.hex_text_in(&out, data)?
+    framed = "!FbFfFe68656C6c6F!"
+    mut parsed = enc.hex_from_text_in(&out, &framed[1:-1])?
     drop(out)
+    hex_ok = binary == parsed and parsed == a
+    parsed.resize(64, 0u8)?
     same = a == b and b == c and c == d and a.matches(0, data)
     d.resize(64, 0u8)?
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
+    print(label, hex_ok, digits.capacity(), binary.capacity(), parsed.len())?
     print(text, url, same, padded.capacity(), bare.capacity(), a.capacity(), d.len())?
     Ok(())
 "#,
         concat!(
             "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
             "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "fbfffe68656c6c6f True 16 8 64\n",
             "+//+aGVsbG8= -__-aGVsbG8 True 12 11 8 64\n"
         ),
     );
 }
 
 #[test]
-fn ordinary_base64_allows_actors_and_selected_calls_observe_provider_locks() {
+fn ordinary_hex_and_base64_allow_actors_and_selected_calls_observe_provider_locks() {
     super::test_std_alloc::assert_stdout(
         r#"import std.actor as actors
 import std.encoding as enc
 def main() -> Result[(), IoError | enc.EncodingError]:
-    print(actors.heaps_live(), enc.base64_text(b"hello")?)?
+    print(actors.heaps_live(), enc.base64_text(b"hello")?, enc.hex_text(b"hello")?)?
     Ok(())
 "#,
-        "0 aGVsbG8=\n",
+        "0 aGVsbG8= 68656c6c6f\n",
     );
-    super::test_std_alloc_slice_clist::check_provider_join(
-        r#"import std.encoding as enc
+    for codec in ["hex", "base64"] {
+        super::test_std_alloc_slice_clist::check_provider_join(
+            &format!(
+                r#"import std.encoding as enc
 def work(out: &alloc.Allocator) -> ():
-    drop(enc.base64_text_in(out, b"hello"))"#,
-        "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
-        "\"ordinary\"",
-        true,
-        Some("worker can lock a `Mutex[i64]`"),
+    drop(enc.{codec}_text_in(out, b"hello"))"#
+            ),
+            "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+            "\"ordinary\"",
+            true,
+            Some("worker can lock a `Mutex[i64]`"),
+        );
+    }
+}
+
+#[test]
+fn selected_hex_checks_length_before_storage_and_digits_afterward() {
+    let source = r#"
+import std.encoding as enc
+from std.encoding import EncodingError
+
+def main() -> Result[(), IoError | AllocError | EncodingError]:
+    none = budget("none", 0, AllocError.CapacityOverflow)
+    match enc.hex_from_text_in(&none, "abc"):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected length error")?
+    match enc.hex_decode_in(&none, b"zz"):
+        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+            pass
+        case _:
+            print("expected owner refusal")?
+    drop(none)
+    empty = budget("empty", 1)
+    print(enc.hex_decode_in(&empty, b"")?.capacity())?
+    drop(empty)
+    owner = budget("owner", 1)
+    print(enc.hex_encode_in(&owner, b"x").is_err())?
+    drop(owner)
+    small = budget("small", 2)
+    print(enc.hex_text_in(&small, b"abc")?)?
+    drop(small)
+    stage = budget("stage", 2)
+    match enc.hex_text_in(&stage, b"abcd"):
+        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+            pass
+        case _:
+            print("expected text refusal")?
+    drop(stage)
+    late = budget("late", 4)
+    for framed in ["!AAbbZ0!", "!AAbb0Z!"]?:
+        match enc.hex_from_text_in(&late, &framed[1:-1]):
+            case Err(EncodingError.InvalidByte(index)):
+                print(index)?
+            case _:
+                print("expected bad digit")?
+    drop(late)
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        concat!(
+            "refused none\nnone 0 0\n0\nempty 0 1\nrefused owner\nTrue\nowner 0 1\n",
+            "616263\nsmall 0 2\nrefused stage\nstage 0 2\n4\n5\nlate 0 4\n"
+        ),
     );
 }
