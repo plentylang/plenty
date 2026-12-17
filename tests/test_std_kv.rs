@@ -340,3 +340,183 @@ store.close()?
         "True False\nvalue\n[] [0]\nTrue",
     );
 }
+
+#[test]
+fn selected_reads_validate_inputs_and_distinguish_empty_from_absent() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.kv as kv
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    mut store = kv.memory()?
+    store.put("café", b"", b"")?
+    store.put("café", b"\x00\xff", b"\xff\x00")?
+    none = alloc.budget(&alloc.system(), 0)?
+    pool = alloc.budget(&alloc.system(), 4096)?
+    table = "/café/"
+    key = b"!\x00\xff!"
+    print(store.get_in("café", b"x", &none)?.is_none())?
+    match store.get_in("", b"", &none):
+        case Err(kv.KvError.InvalidName):
+            print("invalid")?
+        case _:
+            print("unexpected")?
+    match store.get_in("café", b"", &none):
+        case Err(kv.KvError.Allocation(AllocError.OutOfMemory)):
+            print("refused")?
+        case _:
+            print("unexpected")?
+    empty = store.get_in("café", b"", &pool)?.unwrap()
+    data = store.get_in(&table[1:-1], &key[1:3], &pool)?.unwrap()
+    mut zero = store.scan_all("café", 0)?
+    print(zero.next_in(&none)?.is_none(), zero.next()?.is_none())?
+    drop(zero)
+    mut rows = store.scan_all("café", 2, reverse=True)?
+    print(rows.next_in(&none).is_err())?
+    first = rows.next()?.unwrap()
+    last = rows.next_in(&pool)?.unwrap()
+    print(rows.next_in(&none)?.is_none(), rows.next()?.is_none())?
+    drop(rows)
+    store.close()?
+    drop(pool)
+    print(empty.len(), data[0], data[1], first.key[1], last.key.len(), last.value.len())?
+    Ok(())
+"#,
+        "True\ninvalid\nrefused\nTrue True\nTrue\nTrue True\n0 255 0 255 0 0\n",
+    );
+}
+
+#[test]
+fn selected_reads_release_each_partial_copy_and_retry_without_consuming_the_limit() {
+    let source = r#"import std.alloc as alloc
+import std.db.kv as kv
+
+pub class Refuse:
+    root: alloc.Allocator
+    remaining: i64
+    pub def allocate(self: &mut Refuse, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        unchecked:
+            self.remaining -= 1
+        if self.remaining == 0:
+            return Err(AllocError.CapacityOverflow)
+        self.root.block(request)
+    pub def release(self: &mut Refuse, block: alloc.ByteBlock) -> ():
+        print("release").unwrap()
+        drop(block)
+
+def report[T](result: Result[T, kv.KvError]) -> ():
+    match result:
+        case Err(kv.KvError.Allocation(AllocError.CapacityOverflow)):
+            print("refused").unwrap()
+        case _:
+            print("unexpected").unwrap()
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    root = alloc.system()
+    mut store = kv.memory()?
+    store.put("t", b"a", b"A")?
+    store.put("t", b"b", b"B")?
+    store.put("t", b"c", b"C")?
+    for attempt in range(1, 3):
+        pool = alloc.allocator(&root, Refuse(root.share(), attempt)).unwrap()
+        report(store.get_in("t", b"b", &pool))
+    print(store.get_in("t", b"b", &root)?.unwrap()[0])?
+    mut rows = store.scan("t", b"a", b"d", 1, after=True)?
+    for attempt in range(1, 5):
+        pool = alloc.allocator(&root, Refuse(root.share(), attempt)).unwrap()
+        report(rows.next_in(&pool))
+    row = rows.next_in(&root)?.unwrap()
+    print(row.key[0], row.value[0], rows.next()?.is_none())?
+    Ok(())
+"#;
+    let mut expected = String::new();
+    for count in [0, 1] {
+        expected.push_str(&"release\n".repeat(count));
+        expected.push_str("refused\n");
+    }
+    expected.push_str("66\n");
+    for count in 0..4 {
+        expected.push_str(&"release\n".repeat(count));
+        expected.push_str("refused\n");
+    }
+    expected.push_str("98 66 True\n");
+    super::test_std_alloc::assert_stdout(source, &expected);
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_results_use_only_the_statement_and_preallocated_blocks() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.kv as kv
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock].with_capacity(12)?
+    for _ in range(12):
+        blocks.append(root.block(&layout)?)?
+    pool = alloc.allocator(&root, Spare(blocks)).unwrap()
+    mut store = kv.memory()?
+    store.put("t", b"k", b"v")?
+    # A lookup prepares one ordinary statement. A scan already owns it.
+    print("__test_fail_allocations_after_1__")?
+    mut value = store.get_in("t", b"k", &pool)?.unwrap()
+    print("__test_restore_allocations__")?
+    mut scan = store.scan_all("t", 2)?
+    drop(store)
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    mut row = scan.next_in(&pool)?.unwrap()
+    ended = scan.next_in(&pool)?.is_none()
+    drop(scan)
+    drop(pool)
+    value.resize(256, 1u8)?
+    row.key.resize(256, 2u8)?
+    row.value.resize(256, 3u8)?
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(ended, value[0], row.key[0], row.value[0], value[255], row.key[255], row.value[255])?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_1__\n__test_restore_allocations__\n",
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "True 118 107 118 1 2 3\n"
+        ),
+    );
+}
+
+#[test]
+fn kv_worker_joins_account_for_selected_result_callbacks() {
+    for (read, selected) in [
+        ("store.get(\"t\", b\"k\")", false),
+        ("store.get_in(\"t\", b\"k\", out)", true),
+        ("scan.next()", false),
+        ("scan.next_in(out)", true),
+    ] {
+        let worker = format!(
+            r#"import std.db.kv as kv
+def work(out: &alloc.Allocator) -> ():
+    mut store = kv.memory().unwrap()
+    store.put("t", b"k", b"v").unwrap()
+    mut scan = store.scan_all("t", 1).unwrap()
+    drop({read})"#
+        );
+        super::test_std_alloc_slice_clist::check_provider_join(
+            &worker,
+            "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+            "\"ordinary\"",
+            true,
+            selected.then_some("worker can lock a `Mutex[i64]`"),
+        );
+    }
+}

@@ -59,6 +59,19 @@ a parameter stage NUL-terminated strings there. Preparing SQL borrows its
 input. SQLite copies bound values and owns its compiled programs and page
 cache outside Plenty's allocator.
 
+## Key-value lookups and scans
+
+[`Store.get_in` and `Scan.next_in`](../../stdlib/kv.md#choose-result-storage)
+use SQLite's `blob_in` for each returned buffer. A lookup prepares one
+ordinary statement before it knows whether the key exists. A scan already
+owns its statement. Neither read stages a copy in ordinary bytes.
+A missing key or exhausted scan skips result construction. Empty buffers
+require an owner even without payload storage.
+
+Both scan methods share a pending row. If copying the value fails, the key
+drops before the error returns. Only publishing the complete entry clears
+the pending flag. A step failure ends the scan to prevent replay.
+
 ## Streaming gzip into an existing buffer
 
 [`Decompressor.read`](../../stdlib/compress.md) overwrites the caller's range;
