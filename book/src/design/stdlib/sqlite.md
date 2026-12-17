@@ -126,9 +126,12 @@ Parameters are numbered from 1 and columns from 0.
 | `run()` | `Result[(), DbError]` | Reset, step to the end discarding rows, reset again |
 | `column_count()` | `i64` | Columns in each row |
 | `column_name(column)` | `Result[str, DbError]` | The column's name or `AS` alias |
+| `column_name_in(column, &pool)` | `Result[str, DbError]` | Copy the name into selected storage, even before the first step |
 | `kind(column)` | `Result[ValueType, DbError]` | The storage class of the value in the current row |
 | `is_null(column)` | `Result[bool, DbError]` | |
 | `text_in(column, &pool)` | `Result[str, DbError]` | Independent UTF-8 text; non-inline backing uses the supplied `std.alloc.Allocator` |
+| `blob_in(column, &pool)` | `Result[Bytes, DbError]` | Copy the BLOB into a new buffer backed by the supplied allocator |
+| `optional_text_in(column, &pool)`, `optional_blob_in(column, &pool)` | `Result[Option[str], DbError]`, `Result[Option[Bytes], DbError]` | NULL returns `Nothing` without requesting storage |
 | `blob_append(column, out: &mut Bytes)` | `Result[(), DbError]` | Append the current BLOB directly to an existing buffer without advancing |
 | `integer(column)`, `real(column)`, `text(column)`, `blob(column)` | `Result[i64 / f64 / str / Bytes, DbError]` | The value, which must have that storage class |
 | `optional_integer(column)` and the other `optional_` reads | `Result[Option[...], DbError]` | `Nothing` for NULL, otherwise as the strict read |
@@ -139,7 +142,7 @@ by binding new values and stepping again. A statement that has finished
 keeps returning `False` from `step` until `reset` or a new binding. A
 failed step rewinds it.
 
-Reads require a current row (`NoRow` otherwise) and never convert: SQLite's
+Value reads require a current row (`NoRow` otherwise) and never convert: SQLite's
 storage class must match the read, or the error is
 `TypeMismatch(found)`, where `found` is the stored class. `ValueType` is
 `Integer`, `Real`, `Text`, `Blob`, or `Null`. A column's declared type does
@@ -267,13 +270,24 @@ and exist only for this module. Given a handle not made by it, they stop the pro
 | `load_extension` | Copies of the path and entrypoint, plus loader and extension allocations |
 | `prepare`, `begin` | The statement or transaction owner and SQLite's compiled program |
 | `bind_*`, `step`, `reset`, `kind`, `integer`, `real` | Nothing in the runtime; SQLite copies bound text and blobs |
-| `text`, `blob`, `column_name` | The returned value |
+| `parameter_index` | A terminated copy of the parameter name |
+| `text`, `blob`, `column_name` and their optional and selected forms | The returned value |
 
 If `blob(column)` cannot allocate the returned `Bytes`, the statement stays on
 the current row. Retry `blob(column)` without calling `step` or `reset`. On
 success the bytes are an independent copy and remain valid after `step`.
 
-`text_in` rejects non-TEXT and malformed UTF-8 before asking the allocator for storage. Up to seven UTF-8 bytes fit inline; longer values use one selected allocation. Refusal does not advance the row. The returned text survives the statement and the allocator handle. This selects a column result, not SQLite's workspace or a typed reader's policy.
+### Choose result storage
+
+Pass a borrowed [allocator](alloc.md) to the `_in` reads. They validate the
+column index, required storage class and UTF-8 before requesting storage.
+Names and text up to seven UTF-8 bytes fit inline. Longer strings use one
+selected allocation. A BLOB needs a buffer owner even when empty. Future
+growth uses the same allocator, including after the handle is dropped.
+
+Refusal returns `DbError.Allocation` with the allocator's cause and leaves
+the row available for retry. Each read chooses storage independently.
+[Typed readers](sqlite-rows.md) choose storage when collecting rows.
 
 Use `blob_append(column, &mut out)` to keep an existing prefix or reuse buffer capacity. Only the destination grows; an empty BLOB needs no space. Refused growth preserves the prefix and capacity. Retry on the same row. Type mismatch (including NULL) is reported before growth.
 

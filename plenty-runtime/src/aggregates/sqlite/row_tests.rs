@@ -111,7 +111,7 @@ fn sqlite_reserved_row_rolls_back_text_on_blob_refusal_then_retries() {
                     let places = order.map(|i| record.slots().nth(i).unwrap());
                     record.try_initialize(places.into_iter(), |field, ty| {
                         let value = if ty.kind == b's' {
-                            column_text_in(stmt, 0, pool).unwrap() as u128
+                            column_text_in(stmt, TextSource::Value(0), pool).unwrap() as u128
                         } else {
                             counts.refuse.store(refuse, SeqCst);
                             column_blob_in(stmt, 1, pool)?

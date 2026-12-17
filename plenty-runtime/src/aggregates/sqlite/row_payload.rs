@@ -59,11 +59,14 @@ unsafe fn read(
         }
         let sql = |code: i64| if code == INVALID_UTF8 { code } else { -7 };
         if !bytes {
-            return column_text_in(stmt, col, pool)
+            return column_text_in(stmt, TextSource::Value(col), pool)
                 .map(|p| p as u128)
                 .map_err(|code| if code == -10 { code } else { sql(code) });
         }
-        let size = with_column_text(stmt, col, |s| base64(s.as_bytes(), |_| {})).map_err(sql)??;
+        let size = with_column_text(stmt, TextSource::Value(col), |s| {
+            base64(s.as_bytes(), |_| {})
+        })
+        .map_err(sql)??;
         let owner = match pool {
             Some(p) => byte_storage::create_in(p, size),
             None => byte_storage::create(size),
@@ -72,7 +75,7 @@ unsafe fn read(
             AllocError::CapacityOverflow => -12,
             AllocError::OutOfMemory => -11,
         })?;
-        let fill = with_column_text(stmt, col, |s| {
+        let fill = with_column_text(stmt, TextSource::Value(col), |s| {
             base64(s.as_bytes(), |chunk| (*owner).extend_reserved(chunk))
         })
         .map_err(sql)

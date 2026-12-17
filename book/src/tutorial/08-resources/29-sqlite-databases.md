@@ -46,6 +46,35 @@ copy each value out, so a `str` from `text` stays valid after the next
 `step`. `memory(65536)` sets the largest text, blob or row the connection
 will store or read; anything larger is `TooLarge`.
 
+## Limit the memory held by results
+
+Use a [budget](../04-collections/budgets-and-pools.md) to limit the copies
+you keep. The connection limit applies to individual values and rows.
+The budget applies to all live copies that use it.
+
+```plenty
+import std.alloc as alloc
+import std.db.sqlite as sql
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    mut query = db.prepare("SELECT 'cover image', x'00ff'")?
+    copies = alloc.budget(&alloc.system(), 4096)?
+    if query.step()?:
+        title = query.text_in(0, &copies)?
+        image = query.blob_in(1, &copies)?
+        print(title, image.len())?
+    Ok(())
+```
+```output
+cover image 2
+```
+
+If a copy fails, retry on the same row before calling `step` again.
+For [typed rows](../../design/stdlib/sqlite-rows.md), check which allocators
+the decoder accepts. Use `collect_in` to build a fresh list or
+`collect_into` to keep completed rows when a later row fails.
+
 ## Types are checked
 
 Each read requires the column's stored type. A NULL needs `optional_integer`

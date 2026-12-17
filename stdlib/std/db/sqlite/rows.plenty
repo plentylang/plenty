@@ -34,12 +34,15 @@ pub class Projection:
         self.current = -1
         Ok(())
 
-    pub def next_key(self: &mut Projection) -> Result[Option[str], ReadError]:
+    def advance_key(self: &mut Projection) -> bool:
         if self.current >= self.statement.column_count():
-            return Ok(Nothing)
+            return False
         self.current = unchecked:
             self.current + 1
-        if self.current >= self.statement.column_count():
+        self.current < self.statement.column_count()
+
+    pub def next_key(self: &mut Projection) -> Result[Option[str], ReadError]:
+        if not self.advance_key():
             return Ok(Nothing)
         Ok(Some(column(self.statement.column_name(self.current))?))
 
@@ -87,6 +90,14 @@ pub class Projection:
 
     pub def next_element(self: &mut Projection) -> Result[bool, ReadError]:
         Err(self.reject(serial.Fault.Unrepresentable))
+
+def next_name(source: &mut Projection) -> bool:
+    source.advance_key()
+
+def current_name(source: &Projection, index: i64) -> Result[str, ReadError]:
+    if index != -1:
+        return Err(payload_error(index))
+    column(source.statement.column_name(source.current))
 
 def stmtref(source: &Projection) -> &sql.Statement:
     &source.statement
@@ -224,8 +235,14 @@ pub class Reader[T]:
         Ok(())
 
     pub def collect(self: Reader[T]) -> Result[list[T], serial.SerialError[ReadError]]:
+        self.finish(list[T].with_capacity(0))
+
+    pub def collect_in[A](self: Reader[T], pool: &A) -> Result[list[T], serial.SerialError[ReadError]]:
+        self.finish(pool.empty_list[T]())
+
+    def finish(self: Reader[T], destination: Result[list[T], AllocError]) -> Result[list[T], serial.SerialError[ReadError]]:
         mut reader = self
-        mut out = match list[T].with_capacity(0):
+        mut out = match destination:
             case Ok(value):
                 value
             case Err(cause):

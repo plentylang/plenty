@@ -30,17 +30,34 @@ to append to the destination. Only a successful append advances the buffered
 cursor. A retry can therefore finish the record without reading the inner stream
 again, even if that stream has already advanced past the delimiter.
 
-## SQLite BLOB result copies
+## SQLite results and staging
 
-[`Statement.blob`](../../stdlib/sqlite.md) reads the current SQLite column and
-copies its bytes into a new ordinary Plenty owner. In
-`plenty-runtime/src/aggregates/sqlite.rs` the column read and `from_slice` copy
-run under the connection lock; neither advances the statement. Refusing this
-result allocation tests Plenty storage, not SQLite's C-allocated workspace.
+[`Statement.blob`](../../stdlib/sqlite.md) copies the current column to an
+ordinary owner under the connection lock. `blob_in` creates a selected
+buffer. Both `blob_in` and `blob_append` measure the BLOB while locked,
+release the lock before allocating or growing the buffer, then reacquire
+the column to copy the bytes. Measuring a zeroblob does not expand it.
+SQLite may materialize it when copying after growth succeeds.
 
-`blob_append` measures the BLOB under the connection lock, releases that lock before growing the caller’s buffer, and obtains the column pointer under lock to copy the suffix. No SQLite pointer spans a provider callback. Neither step allocates an ordinary Plenty result. Measuring a zeroblob does not expand it. SQLite may materialize it internally when copying, after the destination has accepted growth.
+`text_in` and `column_name_in` validate UTF-8 and count scalars under the
+lock. They allocate final storage while unlocked and reacquire the source
+to fill it. No SQLite pointer or connection lock spans a provider callback.
+Inline text needs no provider request.
 
-`Statement.text_in` measures valid UTF-8 and its scalar count under the connection lock. With the lock released, it allocates final text storage, then reacquires the current column to fill it. Neither a SQLite pointer nor the lock spans an allocator callback. Inline text has no provider request; non-inline text has no intermediate Plenty owner.
+[Typed collection](../../stdlib/sqlite-rows.md) selects the list at construction
+or inherits the destination. Direct readers compare SQLite's borrowed name
+against a static table of UTF-8 field names while locked. The table uses
+`0xff` as a separator. A match returns a field index without a string copy.
+Non-inline text, native BLOBs and decoded Base64 fields go straight into
+the destination's storage. Failure rolls back initialized fields. Consuming
+collection also drops the list and completed rows.
+
+Standalone decoding, unknown-name diagnostics, serial error paths, connection
+and statement owners, transaction state and copied engine messages use
+ordinary storage. Opening a database, loading an extension and looking up
+a parameter stage NUL-terminated strings there. Preparing SQL borrows its
+input. SQLite copies bound values and owns its compiled programs and page
+cache outside Plenty's allocator.
 
 ## Streaming gzip into an existing buffer
 

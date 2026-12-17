@@ -114,6 +114,155 @@ def main() -> Result[(), IoError | AllocError]:
     }
 }
 
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_statement_results_need_no_ordinary_storage() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    root = alloc.system()
+    layout = alloc.layout(4096, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock].with_capacity(32)?
+    for _ in range(32):
+        blocks.append(root.block(&layout)?)?
+    pool = alloc.allocator(&root, Spare(blocks)).unwrap()
+    mut db = sql.memory(65536)?
+    mut stmt = db.prepare("SELECT x'00ff' AS binary_data, 'café with milk' AS café_label, NULL, zeroblob(0)")?
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    label = stmt.column_name_in(1, &pool)?
+    stmt.step()?
+    mut binary = stmt.blob_in(0, &pool)?
+    text = stmt.optional_text_in(1, &pool)?.unwrap()
+    other = stmt.optional_blob_in(0, &pool)?.unwrap()
+    absent = stmt.optional_blob_in(2, &pool)?
+    empty = stmt.blob_in(3, &pool)?
+    drop(stmt)
+    drop(pool)
+    binary.resize(128, 9u8)?
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(label, text, binary[0], binary[1], binary[127], other[1], absent.is_none(), empty.len())?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "café_label café with milk 0 255 9 255 True 0\n",
+        ),
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_collection_and_direct_column_names_need_no_ordinary_storage() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+@serial
+class Picture:
+    @serial.name("café caption")
+    display_name: str
+    photo_data: Bytes
+
+pub class Spare:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Spare, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Spare, block: alloc.ByteBlock) -> ():
+        drop(block)
+
+def spare(layout: &alloc.Layout) -> alloc.ByteBlock:
+    alloc.system().block(layout).unwrap()
+
+def register(state: Spare) -> alloc.Allocator:
+    alloc.allocator(&alloc.system(), state).unwrap()
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    layout = alloc.layout(4096, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock].with_capacity(32)?
+    for _ in range(32):
+        blocks.append(spare(&layout))?
+    pool = register(Spare(blocks))
+    mut db = sql.memory(65536)?
+    reader = rows.reader[Picture](db.prepare("SELECT x'00ff' AS photo_data, 'first picture' AS 'café caption' UNION ALL SELECT '/wA=', 'second picture'")?)
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    pictures = reader.collect_in(&pool).unwrap()
+    drop(pool)
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    for pic in &pictures:
+        print(pic.display_name, pic.photo_data.to_list()?)?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "first picture [0, 255]\nsecond picture [255, 0]\n"
+        ),
+    );
+}
+
+#[test]
+fn selected_sqlite_validates_before_allocation_and_retries_the_current_row() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.db.sqlite as sql
+from std.db.sqlite import DbError
+
+def report[T](result: Result[T, DbError]) -> ():
+    match result:
+        case Err(DbError.Allocation(cause)):
+            print(str.repr(cause).unwrap()).unwrap()
+        case Err(DbError.TypeMismatch(_)):
+            print("mismatch").unwrap()
+        case Err(DbError.OutOfRange):
+            print("range").unwrap()
+        case Err(DbError.NoRow):
+            print("no row").unwrap()
+        case _:
+            print("unexpected").unwrap()
+
+def main() -> Result[(), IoError | AllocError | DbError]:
+    root = alloc.system()
+    none = alloc.budget(&root, 0)?
+    mut db = sql.memory(65536)?
+    mut stmt = db.prepare("SELECT zeroblob(512) AS long_column_name, 1 AS x, NULL")?
+    report(stmt.column_name_in(-1, &none))
+    report(stmt.column_name_in(3, &none))
+    report(stmt.blob_in(0, &none))
+    report(stmt.column_name_in(0, &none))
+    print(stmt.column_name_in(1, &none)?, stmt.column_name_in(0, &root)?)?
+    stmt.step()?
+    report(stmt.blob_in(1, &none))
+    report(stmt.optional_blob_in(1, &none))
+    report(stmt.optional_text_in(0, &none))
+    print(stmt.optional_text_in(2, &none)?.is_none(), stmt.optional_blob_in(2, &none)?.is_none())?
+    report(stmt.blob_in(0, &none))
+    data = stmt.blob_in(0, &root)?
+    print(data.len(), data[511], stmt.step()?)?
+    Ok(())
+"#,
+        concat!(
+            "range\nrange\nno row\nAllocError.OutOfMemory\nx long_column_name\n",
+            "mismatch\nmismatch\nmismatch\nTrue True\nAllocError.OutOfMemory\n512 0 False\n"
+        ),
+    );
+}
+
 #[test]
 fn selected_text_reads_validate_before_allocating_and_retry_the_row() {
     let source = r#"import std.alloc as alloc
@@ -550,6 +699,83 @@ fn collect_into_rolls_back_selected_text_and_retries_blob() {
     }
     consumed.push_str("-1\n-1\n-1\n");
     super::test_std_alloc::assert_stdout(&optional, &consumed);
+}
+
+#[test]
+fn fresh_sqlite_collection_releases_partial_rows_and_backing_on_each_refusal() {
+    // Reuse the provider that fails on its twentieth call, varying its
+    // starting count to walk each allocation in a two-row collection.
+    let (provider, _) = include_str!("fixtures/sqlite_selected_rows.plenty")
+        .split_once("def main()")
+        .unwrap();
+    let source = format!(
+        r#"{provider}
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    layout = alloc.layout(4096, 64).unwrap()
+    for attempt in range(1, 11):
+        mut blocks = list[alloc.ByteBlock].with_capacity(12)?
+        for _ in range(12):
+            blocks.append(spare(&layout))?
+        start = unchecked:
+            20 - attempt
+        pool = register(Spare(blocks, start))
+        stmt = db.prepare("SELECT 'long text 1' AS name, x'ff' AS photo UNION ALL SELECT 'long text 2', '/wA='")?
+        reader = rows.reader[Picture](stmt)
+        match reader.collect_in(&pool):
+            case Err(e):
+                print(str.repr(e.cause)?)?
+            case Ok(out):
+                print(len(out))?
+    Ok(())
+"#
+    );
+    let mut expected = String::new();
+    for attempt in 1..=9 {
+        expected.push_str("-2\n");
+        expected.push_str(&"-1\n".repeat(attempt - 1));
+        expected.push_str("std.db.sqlite.rows.ReadError.");
+        expected.push_str(match attempt {
+            1..=3 | 8..=9 => "Allocation(AllocError.CapacityOverflow)\n",
+            _ => "Column(std.db.sqlite.DbError.Allocation(AllocError.CapacityOverflow))\n",
+        });
+    }
+    expected.push_str("2\n");
+    expected.push_str(&"-1\n".repeat(9));
+    super::test_std_alloc::assert_stdout(&source, &expected);
+}
+
+#[test]
+fn direct_sqlite_names_preserve_duplicate_and_unknown_field_diagnostics() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+import std.serial as serial
+
+@serial
+class Row:
+    @serial.name("long field")
+    id: i64
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    for query in ["SELECT 1 AS 'long field', 2 AS 'long field'", "SELECT 1 AS 'long field!', 2 AS 'long field'"]?:
+        reader = rows.reader[Row](db.prepare(&query)?)
+        match reader.collect():
+            case Err(e):
+                match e.cause:
+                    case rows.ReadError.Schema(serial.Fault.DuplicateField(name)):
+                        print("duplicate", name)?
+                    case rows.ReadError.Schema(serial.Fault.UnknownField(name)):
+                        print("unknown", name)?
+                    case _:
+                        print("wrong error")?
+            case Ok(_):
+                print("unexpected")?
+    Ok(())
+"#,
+        "duplicate long field\nunknown long field!\n",
+    );
 }
 
 #[test]
@@ -1614,6 +1840,8 @@ def expected(code: i64) -> bool:
             code == -8
         case DbError.InvalidExtensionEntry:
             code == -9
+        case DbError.Allocation(AllocError.CapacityOverflow):
+            code == -10
         case DbError.Allocation(AllocError.OutOfMemory):
             code == 7
         case DbError.TooLarge:
@@ -1624,7 +1852,7 @@ def expected(code: i64) -> bool:
             False
 
 def main() -> Result[(), IoError | AllocError]:
-    for code in [-1, -2, -3, -4, -5, -6, -7, -8, -9, 7, 18, 25]?:
+    for code in [-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, 7, 18, 25]?:
         print("__test_begin_no_allocations__")?
         correct = expected(code)
         print("__test_end_no_allocations__")?
@@ -1653,7 +1881,7 @@ def main() -> Result[(), IoError | AllocError]:
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "__test_begin_no_allocations__\n__test_end_no_allocations__\nTrue\n".repeat(12)
+            "__test_begin_no_allocations__\n__test_end_no_allocations__\nTrue\n".repeat(13)
         );
     }
 }

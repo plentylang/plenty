@@ -678,14 +678,45 @@ fn text_result(text: Result<&str, i64>) -> u128 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TextSource {
+    Name(c_int),
+    Value(c_int),
+}
+
+// Column names and values use the same three operands and callback
+// contract. Negative selectors encode metadata as the complement of the index.
+unsafe fn text_source(stmt: *mut Stmt, selector: u128) -> TextSource {
+    unsafe {
+        if (selector as i64) < 0 {
+            TextSource::Name(column(stmt, !selector))
+        } else {
+            TextSource::Value(column(stmt, selector))
+        }
+    }
+}
+
 unsafe fn with_column_text<R>(
     stmt: *mut Stmt,
-    column: c_int,
+    source: TextSource,
     read: impl FnOnce(&str) -> R,
 ) -> Result<R, i64> {
     unsafe {
         let db = sqlite3_db_handle(stmt);
         locked(db, || {
+            let column = match source {
+                TextSource::Value(column) => column,
+                TextSource::Name(column) => {
+                    let name = sqlite3_column_name(stmt, column);
+                    if name.is_null() {
+                        return Err(allocation(AllocError::OutOfMemory));
+                    }
+                    return CStr::from_ptr(name)
+                        .to_str()
+                        .map(read)
+                        .map_err(|_| INVALID_UTF8);
+                }
+            };
             // Text first, then its length, as SQLite requires for a
             // converted value.
             let data = sqlite3_column_text(stmt, column);
@@ -705,7 +736,7 @@ unsafe fn with_column_text<R>(
     }
 }
 
-unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
+unsafe fn column_text(stmt: *mut Stmt, column: TextSource) -> u128 {
     unsafe {
         match with_column_text(stmt, column, |text| text_result(Ok(text))) {
             Ok(value) => value,
@@ -718,7 +749,7 @@ unsafe fn column_text(stmt: *mut Stmt, column: c_int) -> u128 {
 // column again to fill the final owner. The reader holds the same row.
 unsafe fn column_text_in(
     stmt: *mut Stmt,
-    col: c_int,
+    col: TextSource,
     pool: Option<&Allocator>,
 ) -> Result<*mut strings::Text, i64> {
     unsafe {
@@ -741,7 +772,7 @@ unsafe fn selected_column_text(a: u128, b: u128, c: u128) -> u128 {
     unsafe {
         let stmt = statement(b);
         let pool = crate::allocator::bindings::borrow_handle(a);
-        match column_text_in(stmt, column(stmt, c), Some(&pool)) {
+        match column_text_in(stmt, text_source(stmt, c), Some(&pool)) {
             Ok(text) => wrap(text as u128, 0),
             Err(code) => wrap(code as u64 as u128, 1),
         }
@@ -776,16 +807,6 @@ unsafe fn column_blob_in(
             return Err(error);
         }
         Ok(owner as u128)
-    }
-}
-
-unsafe fn column_name(stmt: *mut Stmt, column: c_int) -> u128 {
-    unsafe {
-        let name = sqlite3_column_name(stmt, column);
-        if name.is_null() {
-            return text_result(Err(allocation(AllocError::OutOfMemory)));
-        }
-        text_result(std::str::from_utf8(CStr::from_ptr(name).to_bytes()).map_err(|_| INVALID_UTF8))
     }
 }
 
@@ -911,7 +932,7 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
             }
             466 => {
                 let stmt = statement(a);
-                column_text(stmt, column(stmt, b))
+                column_text(stmt, TextSource::Value(column(stmt, b)))
             }
             467 => {
                 let stmt = statement(a);
@@ -936,9 +957,24 @@ pub(super) unsafe fn call(op: i64, operands: [u128; 4]) -> u128 {
                     .unwrap_or(i64::from(NOMEM))
                 }) as u128
             }
+            698 => {
+                let stmt = statement(a);
+                let name = TextSource::Name(column(stmt, b));
+                let fields = super::byte_storage::view_bytes(c);
+                // The compiler separates UTF-8 field names with a non-UTF-8
+                // byte. Only the ordinal escapes the connection lock.
+                with_column_text(stmt, name, |key| {
+                    fields
+                        .split(|&b| b == 0xff)
+                        .position(|field| field == key.as_bytes())
+                        .map_or(-1, |i| i as i64)
+                })
+                .unwrap_or_else(|code| if code == INVALID_UTF8 { code } else { -7 })
+                    as u128
+            }
             468 => {
                 let stmt = statement(a);
-                column_name(stmt, column(stmt, b))
+                column_text(stmt, TextSource::Name(column(stmt, b)))
             }
             _ => crate::fail("unknown std.db.sqlite operation"),
         }
