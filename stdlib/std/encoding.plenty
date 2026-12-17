@@ -23,7 +23,7 @@ pub enum Endian:
     Little
     Big
 
-# Validated reusable tables. Public construction goes through `custom` so
+# Validated reusable tables. Public construction goes through `custom` or `custom_in` so
 # symbols are distinct printable ASCII and padding cannot be a symbol.
 pub class Encoding:
     _symbols: Bytes
@@ -32,25 +32,41 @@ pub class Encoding:
     _padding: i64
 
     pub def encode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        encode_radix(&Ordinary(), source, &self._symbols, self._bits, self._padding)
+        self.encode_in(&Ordinary(), source)
+
+    pub def encode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+        encode_radix(storage, source, &self._symbols, self._bits, self._padding)
 
     pub def decode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        decode_radix(&Ordinary(), source, &self._values, 0, self._bits, self._padding)
+        self.decode_in(&Ordinary(), source)
+
+    pub def decode_in[A](self, storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+        decode_radix(storage, source, &self._values, 0, self._bits, self._padding)
 
     pub def text(self, source: &[u8]) -> Result[str, EncodingError]:
-        lifted(self.encode(source)?.to_text())
+        self.text_in(&Ordinary(), source)
+
+    pub def text_in[A](self, storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+        encoded = self.encode_in(storage, source)?
+        lifted(storage.decode_text(&encoded))
 
     pub def from_text(self, text: &strview) -> Result[Bytes, EncodingError]:
+        self.from_text_in(&Ordinary(), text)
+
+    pub def from_text_in[A](self, storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
         source = text.as_bytes()
-        self.decode(source)
+        self.decode_in(storage, source)
 
 pub def custom(symbols: &strview, padding: Option[u8] = Some(61u8)) -> Result[Encoding, EncodingError]:
+    custom_in(&Ordinary(), symbols, padding)
+
+pub def custom_in[A](storage: &A, symbols: &strview, padding: Option[u8] = Some(61u8)) -> Result[Encoding, EncodingError]:
     # Alphabet length is 2..64 before subtraction; the bit count stays in 1..6.
     unchecked:
         count = len(symbols)
         if count < 2 or count > 64 or count & (count - 1) != 0:
             return Err(EncodingError.InvalidAlphabet)
-        alphabet = std.bytes.from_text(symbols).map_error(EncodingError.Allocation)?
+        alphabet = storage.slice_bytes(symbols.as_bytes()).map_error(EncodingError.Allocation)?
         if alphabet.len() != count:
             return Err(EncodingError.InvalidAlphabet)
         mut pad = -1
@@ -61,7 +77,7 @@ pub def custom(symbols: &strview, padding: Option[u8] = Some(61u8)) -> Result[En
                     return Err(EncodingError.InvalidAlphabet)
             case Nothing:
                 pass
-        mut values = std.bytes.with_capacity(128).map_error(EncodingError.Allocation)?
+        mut values = storage.bytes_with_capacity(128).map_error(EncodingError.Allocation)?
         values.resize(128, 255u8).map_error(EncodingError.Allocation)?
         for index in range(count):
             code = i64(alphabet[index])
@@ -441,6 +457,9 @@ def decode_radix[A](storage: &A, source: &[u8], values: &[u8], kind: i64, bits: 
 
 # Keep ordinary codecs available to actor programs without importing std.alloc.
 class Ordinary:
+    def slice_bytes(self, source: &[u8]) -> Result[Bytes, AllocError]:
+        std.bytes.from_bytes(source)
+
     def bytes_with_capacity(self, capacity: i64) -> Result[Bytes, AllocError]:
         std.bytes.with_capacity(capacity)
 
