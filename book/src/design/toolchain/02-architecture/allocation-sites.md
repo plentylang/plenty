@@ -137,21 +137,21 @@ A checked call that might invoke an unbounded provider can fail before entry.
 
 ## Base64: packed result or text staging
 
-The eight `base64_*` and `base64url_*` [codec functions](../../stdlib/encoding.md#codecs)
-share `encode64` and `decode64` in `stdlib/std/encoding.plenty`. The `url` flag
-changes alphabet and padding, not storage policy. Neither helper takes a
-destination. There is no writer, user callback, or foreign codec workspace:
-`symbol`, `sextet` and `symbol_at` use scalar arithmetic on borrowed bytes.
-This trace excludes MIME wrapping, PEM and custom alphabets.
+The [returning codecs](../../stdlib/encoding.md#choose-base64-storage)
+share `encode64` and `decode64` in `stdlib/std/encoding.plenty`. Ordinary
+calls pass a private adapter. The `_in` forms take the caller's storage
+directly. The alphabet and padding flag has no effect on storage.
 
-| Public operation | Before return | What escapes on success |
-| --- | --- | --- |
-| `_encode(source: &[u8])` | `base64_capacity` checks the expanded size; `encode64` reserves it once and `emit` calls `Bytes.push` within capacity. | The filled ordinary `Bytes`; no second buffer. |
-| `_decode(source: &[u8])` | `decode64` checks length, discounts trailing padding for standard Base64, then reserves the exact decoded size **before** checking symbols and unused bits. `emit` fills that buffer. | The ordinary decoded `Bytes`. A late error drops the partly filled buffer. |
-| `_from_text(text: &strview)` | `text.as_bytes()` lends the UTF-8 range directly to `decode64`. | Same as `_decode`; no input copy. |
-| `_text(source: &[u8])` | The `Bytes` from `encode64` is **staging**. `Bytes.to_text` borrows it via `text_in` / `__bytes_to_text`; the runtime copies its ASCII bytes into text. | Only the `str`: up to seven bytes inline, otherwise one ordinary text block. The staging owner dies on success or refusal. |
+| Operation | Allocation and lifetime |
+| --- | --- |
+| Encode bytes | Check expansion, request exact capacity once and fill the result in place. |
+| Decode bytes | Check length and count trailing padding, then reserve the decoded size before checking symbols and unused bits. Late errors drop the partial result. |
+| Decode text | Borrow the UTF-8 range via `as_bytes` and follow the byte decoder path. |
+| Encode text | Stage encoded bytes, then call `decode_text` on the same storage. Up to seven ASCII bytes fit inline. Success and refusal both release staging. |
 
-`append_base64` differs from the returning codecs: it checks the padded size, reserves the entire suffix on the existing destination and emits directly. Empty or already-reserved output needs no new allocation. `Allocator.bytes_with_capacity(n)` constructs an empty selected owner and reserves its backing through that owner; refusal releases provisional storage.
+`append_base64` checks the padded size, reserves the entire suffix on
+the destination and emits directly. Empty or already-reserved output
+needs no new allocation.
 
 For `base64_decode_append(source, &mut target)`, a target containing `H:`
 receives `hello` from `aGVsbG8=`. With spare capacity the decoder writes in
@@ -159,31 +159,19 @@ one pass and truncates back to the original length on a late error.
 With insufficient capacity it validates all input before requesting growth.
 Thus `aGVsbG9=` reports `NonCanonical(6)` without an allocator request or
 change to bytes, length or capacity. Only valid input that needs growth is
-scanned twice. The ordinary returning decoder still reserves before validation
-of the symbols.
+scanned twice. Both returning decoders reserve before symbol validation.
 
-One logical `Bytes` is not one allocation. `std.bytes.with_capacity` calls
-`__bytes_new`; opcode 170 in `plenty-runtime/src/aggregates/byte_storage.rs`
-calls `create`, reserving `Vec<u8>` backing before allocating the `Storage`
-owner. Empty output needs the owner but no payload block. Owner refusal drops
-the provisional vector; last release calls `destroy` to drop the vector and
-free the owner. `plenty_bytes_push` needs no growth with space remaining.
-For text, `to_text` in the same file handles inline ASCII or calls
-`strings::try_from_utf8` (`plenty-runtime/src/strings.rs`). `lifted` propagates
-text allocation failure as `EncodingError.Allocation`, as the codec does for
-byte allocation. Neither path retries with another allocator.
+Ordinary `std.bytes.with_capacity` reserves backing before creating the
+owner in `plenty-runtime/src/aggregates/byte_storage.rs`. Selected
+`Allocator.bytes_with_capacity` creates an empty owner first, then reserves
+backing. Empty results require only the owner. Both paths release any
+provisional storage on failure and propagate `EncodingError.Allocation`.
+The source buffer's allocator has no effect on these choices.
 
-A selected **source** does not select the result. An allocator can copy the
-completed buffer with `slice_bytes`, or finalize encoded ASCII directly with
-`decode_text`; neither selects the codec's original `Bytes`. The missing step
-is choosing that exact-size owner and backing at construction, not choosing a
-writer or changing the UTF-8 finisher.
-
-`tests/test_std_encoding.rs` exercises capacity arithmetic, exact-size results,
-refusal of backing, owner and long text, and release on late rejection. Under
-`runtime-checks`, `base64_text_stages_bytes_even_for_an_inline_result` gives
-both variants the same five input bytes: two allocations suffice for seven
-unpadded symbols, but not for the eight-symbol padded string.
+`tests/test_std_encoding.rs` checks refusal at each request, late rejection,
+growth after dropping the handle and all eight selected calls with ordinary
+allocation disabled. Five input bytes yield seven inline unpadded symbols
+or eight padded symbols requiring a third block.
 
 ## Formatting: quoted text from `str.repr`
 

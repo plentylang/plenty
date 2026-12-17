@@ -448,33 +448,67 @@ pub def hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
     hex_decode(source)
 
+# Keep ordinary codecs available to actor programs without importing std.alloc.
+class Ordinary:
+    def bytes_with_capacity(self, capacity: i64) -> Result[Bytes, AllocError]:
+        std.bytes.with_capacity(capacity)
+
+    def decode_text(self, source: &[u8]) -> Result[str, BytesError]:
+        std.bytes.to_text(source)
+
 # RFC 4648 section 4: `+` and `/`, always padded with `=` to a multiple of four.
 pub def base64_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode64(source, False)
+    base64_encode_in(&Ordinary(), source)
+
+pub def base64_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    encode64(storage, source, False)
 
 pub def base64_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode64(source, False)
+    base64_decode_in(&Ordinary(), source)
+
+pub def base64_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    decode64(storage, source, False)
 
 pub def base64_text(source: &[u8]) -> Result[str, EncodingError]:
-    lifted(encode64(source, False)?.to_text())
+    base64_text_in(&Ordinary(), source)
+
+pub def base64_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+    encoded = base64_encode_in(storage, source)?
+    lifted(storage.decode_text(&encoded))
 
 pub def base64_from_text(text: &strview) -> Result[Bytes, EncodingError]:
+    base64_from_text_in(&Ordinary(), text)
+
+pub def base64_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    decode64(source, False)
+    base64_decode_in(storage, source)
 
 # RFC 4648 section 5: `-` and `_`, never padded.
 pub def base64url_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode64(source, True)
+    base64url_encode_in(&Ordinary(), source)
+
+pub def base64url_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    encode64(storage, source, True)
 
 pub def base64url_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode64(source, True)
+    base64url_decode_in(&Ordinary(), source)
+
+pub def base64url_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    decode64(storage, source, True)
 
 pub def base64url_text(source: &[u8]) -> Result[str, EncodingError]:
-    lifted(encode64(source, True)?.to_text())
+    base64url_text_in(&Ordinary(), source)
+
+pub def base64url_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+    encoded = base64url_encode_in(storage, source)?
+    lifted(storage.decode_text(&encoded))
 
 pub def base64url_from_text(text: &strview) -> Result[Bytes, EncodingError]:
+    base64url_from_text_in(&Ordinary(), text)
+
+pub def base64url_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    decode64(source, True)
+    base64url_decode_in(storage, source)
 
 # `pack_` overwrites existing bytes and never grows the buffer; `append_`
 # grows it by exactly the width, or not at all.
@@ -670,8 +704,8 @@ def sextet(code: i64, url: bool) -> i64:
             return 63
         -1
 
-def encode64(source: &[u8], url: bool) -> Result[Bytes, EncodingError]:
-    mut encoded = std.bytes.with_capacity(base64_capacity(len(source), url)?).map_error(EncodingError.Allocation)?
+def encode64[A](storage: &A, source: &[u8], url: bool) -> Result[Bytes, EncodingError]:
+    mut encoded = storage.bytes_with_capacity(base64_capacity(len(source), url)?).map_error(EncodingError.Allocation)?
     fill64(&mut encoded, source, url)?
     Ok(encoded)
 
@@ -779,9 +813,9 @@ def walk64(source: &[u8], url: bool, end: i64, target: &mut Bytes, emit_bytes: b
                     emit(target, (second & 15) << 4 | third >> 2)?
         Ok(())
 
-def decode64(source: &[u8], url: bool) -> Result[Bytes, EncodingError]:
+def decode64[A](storage: &A, source: &[u8], url: bool) -> Result[Bytes, EncodingError]:
     end, size = decode64_shape(source, url)?
-    mut decoded = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
+    mut decoded = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
     walk64(source, url, end, &mut decoded, True)?
     Ok(decoded)
 

@@ -67,6 +67,30 @@ For base32/base32hex, MIME line wrapping, PEM, and reusable custom alphabets, se
 [additional codecs](encoding-codecs.md). They use the same views, result
 types, and byte indexes as the functions here.
 
+### Choose Base64 storage
+
+The functions above use ordinary storage regardless of the input's allocator.
+For [selected storage](alloc.md), pass a borrowed allocator first. Both
+alphabets support the same operations and errors.
+
+| Padded | Unpadded | Selected storage |
+|---|---|---|
+| `base64_encode_in(&out, source)` | `base64url_encode_in(&out, source)` | Encoded `Bytes` |
+| `base64_decode_in(&out, source)` | `base64url_decode_in(&out, source)` | Decoded `Bytes` |
+| `base64_from_text_in(&out, text)` | `base64url_from_text_in(&out, text)` | Decoded `Bytes` from borrowed UTF-8 |
+| `base64_text_in(&out, source)` | `base64url_text_in(&out, source)` | Temporary encoded bytes and any non-inline string |
+
+Even empty `Bytes` needs an owner. Text up to seven bytes fits inline but
+requires the temporary buffer during encoding. Refusal releases partial
+storage and returns `EncodingError.Allocation` without retrying elsewhere.
+Returned buffers keep their allocator for growth.
+
+Returning decoders check length before requesting storage. For input of
+a valid length, refusal takes precedence over invalid symbols or unused
+bits. For example, decoding `!!!!` with an exhausted allocator returns
+`Allocation`. The [append decoder](#costs) reports `InvalidByte(0)` without
+requesting storage.
+
 ### Accepted forms
 
 The codecs in this table accept one form. They never skip, trim, or repair input:
@@ -177,8 +201,7 @@ and return `Allocation(CapacityOverflow)` rather than trapping on overflow.
 Sources are shared loans and targets exclusive loans, so the
 [view rules](bytes.md#views) apply: a buffer cannot be packed into while a
 view of it is live, and cannot be encoded into itself. The module holds no
-global state. Its functions pass the ordinary worker-effect checks and may run
-in any thread.
+global state. Worker checks include the effects of the selected allocator.
 
 ## Costs
 
@@ -199,13 +222,12 @@ base64url `ceil(4n / 3)`. A decoder allocates its output before it examines
 the alphabet, so rejected input pays for that buffer, which is released before
 returning.
 
-For standard and URL Base64, the byte result uses ordinary storage, regardless
-of the input's allocator. Even empty `Bytes` has an owner. The text encoders
-stage those bytes even when the final `str` fits inline (up to seven bytes).
-For selected **final text** you can call `base64_encode` and then
-`out.decode_text(&encoded)`; this selects only the non-inline string, not
-`encoded`. Likewise, [`out.slice_bytes(&decoded)`](alloc.md#copy-a-byte-slice-into-packed-storage)
-selects a second copy, not the decoder's result allocation. For standard padded encoding, `append_base64` instead reserves the whole suffix on the destination before writing. It needs no encoded temporary and makes no storage request within capacity. `base64_decode_append` instead decodes directly into spare capacity, restoring the original length on invalid input. When space is insufficient it validates before reserving, then decodes. Malformed input makes no allocator request in either case. See the [Base64 allocation trace](../toolchain/02-architecture/allocation-sites.md#base64-packed-result-or-text-staging).
+For padded Base64, `append_base64` reserves the suffix on the destination
+before writing. It needs no temporary and makes no request within capacity.
+`base64_decode_append` decodes into spare capacity and restores the original
+length on invalid input. When space is insufficient it validates before
+reserving, then decodes. Malformed input makes no allocator request in
+either case. See the [Base64 allocation trace](../toolchain/02-architecture/allocation-sites.md#base64-packed-result-or-text-staging).
 
 Every byte goes through a checked single-element `Bytes` call. Measured with a
 release compiler on x86-64 Linux, pinned to one core, on an 8,388,608-byte
