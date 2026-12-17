@@ -216,9 +216,10 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   from `std.serial`, reserve destination list space before decoding, write
   supported implicitly constructed classes directly into the list slot (rolling
   back initialized fields on refusal so the statement row remains pending for
-  retry), and accept native BLOBs alongside Base64 TEXT. `Statement.text_in`
-  and `Statement.blob_append` copy TEXT/BLOB columns into selected storage with
-  same-row retry. Checked decoders support system-only and preallocated
+  retry), and accept native BLOBs alongside Base64 TEXT. `collect_in` builds a
+  fresh selected list. Direct readers match declared column names without
+  allocating strings. [Statement reads](../design/stdlib/sqlite.md#choose-result-storage)
+  select name, text, BLOB and optional result storage with same-row retry. Checked decoders support system-only and preallocated
   counting-provider TEXT reads (`std.serial` budget graphs account for native
   allocation/release wrapper frames). Worker joins, nested submissions and
   checked-stack proofs share

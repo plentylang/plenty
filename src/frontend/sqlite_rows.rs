@@ -101,6 +101,9 @@ pub(super) fn expand(
         ("abortrow", "$sqlite_reserved_abort".into()),
         ("fill", "std.db.sqlite.rows.fill_reserved".into()),
         ("stmtref", "std.db.sqlite.rows.stmtref".into()),
+        ("nextname", "std.db.sqlite.rows.next_name".into()),
+        ("currentname", "std.db.sqlite.rows.current_name".into()),
+        ("fieldindex", "std.db.sqlite.field_index".into()),
         ("colindex", "std.db.sqlite.rows.colindex".into()),
         ("rawtext", "std.db.sqlite.row_text".into()),
         ("rawbytes", "std.db.sqlite.row_bytes".into()),
@@ -120,9 +123,10 @@ pub(super) fn expand(
             &names,
         )?;
     } else {
-        let mut code = String::from(
-            "    wrap(source.start_object())?\n    while True:\n        match wrap(source.next_key())?:\n            case Nothing:\n                break\n            case Some(key):\n                match key:\n",
-        );
+        // A byte literal lets SQLite compare long aliases without allocating
+        // a temporary string. No UTF-8 field name contains the separator.
+        let mut table = String::new();
+        let mut arms = String::new();
         let mut missing = String::new();
         let puts: Vec<_> = (0..fields.len()).map(|i| format!("put{i}")).collect();
         for (i, (field, t)) in fields.iter().enumerate() {
@@ -131,6 +135,12 @@ pub(super) fn expand(
                 .iter()
                 .find(|(j, _)| *j == i)
                 .map_or(field, |(_, w)| &w.name);
+            if i != 0 {
+                table.push_str("\\xff");
+            }
+            for byte in wire.bytes() {
+                write!(table, "\\x{byte:02x}").unwrap();
+            }
             let bit = 1u64 << i;
             let label = format!("Field{i}");
             replacements.insert(label.clone(), generics::type_ref(t, at));
@@ -152,14 +162,16 @@ pub(super) fn expand(
                 ),
                 None => format!("at(decode[{label}, E, D](source), Step.Field({wire:?}))?"),
             };
-            writeln!(code,"                    case {wire:?}:\n                        if (*seen & {bit}u64) != 0u64:\n                            return at[(),E](Err(error(source.reject(Fault.DuplicateField(key)))), Step.Field(key))\n                        item{i}: {label} = {read}\n                        put{i}[T,E](out, item{i})\n                        *seen = *seen | {bit}u64").unwrap();
+            writeln!(arms,"            case {i}:\n                if (*seen & {bit}u64) != 0u64:\n                    return at[(),E](Err(error(source.reject(Fault.DuplicateField({wire:?})))), Step.Field({wire:?}))\n                item{i}: {label} = {read}\n                put{i}[T,E](out, item{i})\n                *seen = *seen | {bit}u64").unwrap();
             if optional {
                 writeln!(missing, "    if (*seen & {bit}u64) == 0u64:\n        value{i} = absent[{label},E,D](source, &{wire:?})?\n        put{i}[T,E](out, value{i})\n        *seen = *seen | {bit}u64").unwrap();
                 continue;
             }
             writeln!(missing,"    if (*seen & {bit}u64) == 0u64:\n        return at[(),E](Err(error(source.reject(Fault.MissingField({wire:?})))), Step.Field({wire:?}))").unwrap();
         }
-        code.push_str("                    case _:\n                        at(wrap(source.unknown_key(&key)), Step.Field(key))?\n");
+        let mut code = format!(
+            "    wrap(source.start_object())?\n    while nextname(source):\n        index = fieldindex(stmtref(source), colindex(source), b\"{table}\")\n        match index:\n{arms}            case _:\n                key = wrap(currentname(source, index))?\n                at(wrap(source.unknown_key(&key)), Step.Field(key))?\n"
+        );
         code.push_str(&missing);
         code.push_str("    Ok(())\n");
         generated.body = body(&code, at, &names)?;

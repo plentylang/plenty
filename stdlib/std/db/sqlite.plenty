@@ -97,6 +97,8 @@ def failure(code: i64) -> DbError:
             DbError.TransactionFinished
         case -8:
             DbError.InvalidPath
+        case -10:
+            DbError.Allocation(AllocError.CapacityOverflow)
         case -9:
             DbError.InvalidExtensionEntry
         case _:
@@ -129,6 +131,11 @@ def blob(result: Result[ByteStorage, AllocError]) -> Result[Bytes, DbError]:
             Ok(__bytes_adopt(storage))
         case Err(cause):
             Err(DbError.Allocation(cause))
+
+# Only generated readers supply this table. A miss needs an owned name
+# for diagnostics, so read it through column_name on that path.
+def field_index(stmt: &Statement, col: i64, names: &[u8]) -> i64:
+    __sqlite_field_index(stmt._handle, col, names)
 
 # Private bridge for generated row reads; the runtime checks the storage class.
 def row_text[T, E](out: &mut list[T], stmt: &Statement, col: i64) -> Result[str, i64]:
@@ -325,6 +332,18 @@ pub class Statement:
             case Err(code):
                 Err(failure(code))
 
+    pub def column_name_in[A](self, column: i64, pool: &A) -> Result[str, DbError]:
+        if column < 0 or column >= self._columns:
+            return Err(DbError.OutOfRange)
+        # Negative selectors distinguish names from row values, including column zero.
+        selector = unchecked:
+            -1 - column
+        match __allocator_sqlite_text(pool, &self._handle, selector):
+            case Ok(name):
+                Ok(name)
+            case Err(code):
+                Err(failure(code))
+
     # The storage class of a column of the current row.
     pub def kind(self, column: i64) -> Result[ValueType, DbError]:
         if not self._row:
@@ -383,8 +402,6 @@ pub class Statement:
         match __allocator_sqlite_text(pool, &self._handle, column):
             case Ok(value):
                 Ok(value)
-            case Err(-10):
-                Err(DbError.Allocation(AllocError.CapacityOverflow))
             case Err(code):
                 Err(failure(code))
 
@@ -397,6 +414,9 @@ pub class Statement:
             case _:
                 return Err(DbError.TypeMismatch(found))
         count = __sqlite_blob_length(self._handle, column)
+        self.copy_blob(column, count, out)
+
+    def copy_blob(self, column: i64, count: i64, out: &mut Bytes) -> Result[(), DbError]:
         if count == 0:
             return Ok(())
         start = out.len()
@@ -426,6 +446,22 @@ pub class Statement:
                 return Err(DbError.TypeMismatch(found))
         blob(__sqlite_column_blob(self._handle, column))
 
+    pub def blob_in[A](self, column: i64, pool: &A) -> Result[Bytes, DbError]:
+        found = self.kind(column)?
+        match found:
+            case ValueType.Blob:
+                pass
+            case _:
+                return Err(DbError.TypeMismatch(found))
+        count = __sqlite_blob_length(self._handle, column)
+        mut out = match pool.bytes_with_capacity(count):
+            case Ok(value):
+                value
+            case Err(cause):
+                return Err(DbError.Allocation(cause))
+        self.copy_blob(column, count, &mut out)?
+        Ok(out)
+
     # The optional reads give Nothing for NULL and otherwise match the
     # strict reads.
     pub def optional_integer(self, column: i64) -> Result[Option[i64], DbError]:
@@ -447,6 +483,16 @@ pub class Statement:
         if self.is_null(column)?:
             return Ok(Nothing)
         Ok(Some(self.blob(column)?))
+
+    pub def optional_text_in[A](self, column: i64, pool: &A) -> Result[Option[str], DbError]:
+        if self.is_null(column)?:
+            return Ok(Nothing)
+        Ok(Some(self.text_in(column, pool)?))
+
+    pub def optional_blob_in[A](self, column: i64, pool: &A) -> Result[Option[Bytes], DbError]:
+        if self.is_null(column)?:
+            return Ok(Nothing)
+        Ok(Some(self.blob_in(column, pool)?))
 
 # An open transaction. `commit` or `rollback` finishes it; dropping it
 # unfinished rolls back. A Busy commit leaves it open to retry.
