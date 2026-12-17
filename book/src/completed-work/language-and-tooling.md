@@ -225,6 +225,9 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   checked-stack proofs share
   [list destination facts](../design/toolchain/02-architecture/allocator-storage.md#list-destination-facts)
   and [explicit text factory result facts](../design/toolchain/02-architecture/allocator-storage.md#explicit-text-factory-results).
+- **[Key-value results](../design/stdlib/kv.md#choose-result-storage):**
+  `Store.get_in` selects value storage and `Scan.next_in` selects both entry
+  buffers. Either scan read can retry a pending row after refusal.
 - **JSON, Base64, gzip and streams:** JSON decoders and encoders borrow static
   plain-ASCII and escape byte sets instead of allocating per document, with
   refill and tree-writer storage audited in the

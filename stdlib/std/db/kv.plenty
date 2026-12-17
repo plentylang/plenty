@@ -70,29 +70,39 @@ pub class Entry:
     pub key: Bytes
     pub value: Bytes
 
-# A copied-out row is independent of the cursor. Keep the current SQLite row
-# pending on allocation failure, so retrying next() cannot silently skip it.
 pub class Scan:
     _statement: sqlite.Statement
     _pending: bool
     _finished: bool
 
-    pub def next(self: &mut Scan) -> Result[Option[Entry], KvError]:
+    # Both reads leave the row pending until both copies succeed. A step
+    # error is terminal because SQLite can restart a failed query.
+    def ready(self: &mut Scan) -> Result[bool, KvError]:
         if self._finished:
-            return Ok(Nothing)
+            return Ok(False)
         if not self._pending:
-            advanced = match checked(self._statement.step()):
-                case Ok(value):
-                    value
+            match checked(self._statement.step()):
+                case Ok(advanced):
+                    self._pending = advanced
+                    self._finished = not advanced
                 case Err(error):
                     self._finished = True
                     return Err(error)
-            if not advanced:
-                self._finished = True
-                return Ok(Nothing)
-            self._pending = True
+        Ok(self._pending)
+
+    pub def next(self: &mut Scan) -> Result[Option[Entry], KvError]:
+        if not self.ready()?:
+            return Ok(Nothing)
         key = checked(self._statement.blob(0))?
         value = checked(self._statement.blob(1))?
+        self._pending = False
+        Ok(Some(Entry(key, value)))
+
+    pub def next_in[A](self: &mut Scan, pool: &A) -> Result[Option[Entry], KvError]:
+        if not self.ready()?:
+            return Ok(Nothing)
+        key = checked(self._statement.blob_in(0, pool))?
+        value = checked(self._statement.blob_in(1, pool))?
         self._pending = False
         Ok(Some(Entry(key, value)))
 
@@ -128,13 +138,23 @@ pub class Store:
         checked(statement.bind_blob(3, value))?
         checked(statement.run())
 
-    pub def get(self: &mut Store, table: &strview, key: &[u8]) -> Result[Option[Bytes], KvError]:
+    def lookup(self: &mut Store, table: &strview, key: &[u8]) -> Result[sqlite.Statement, KvError]:
         table_name(table)?
         mut statement = checked(self._connection.prepare("SELECT value FROM plenty_kv WHERE table_name=?1 AND key=?2"))?
         checked(statement.bind_text(1, table))?
         checked(statement.bind_blob(2, key))?
+        Ok(statement)
+
+    pub def get(self: &mut Store, table: &strview, key: &[u8]) -> Result[Option[Bytes], KvError]:
+        mut statement = self.lookup(table, key)?
         if checked(statement.step())?:
             return Ok(Some(checked(statement.blob(0))?))
+        Ok(Nothing)
+
+    pub def get_in[A](self: &mut Store, table: &strview, key: &[u8], pool: &A) -> Result[Option[Bytes], KvError]:
+        mut statement = self.lookup(table, key)?
+        if checked(statement.step())?:
+            return Ok(Some(checked(statement.blob_in(0, pool))?))
         Ok(Nothing)
 
     pub def contains(self: &mut Store, table: &strview, key: &[u8]) -> Result[bool, KvError]:
