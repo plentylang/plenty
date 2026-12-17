@@ -17,8 +17,10 @@ counter owns its keys and stores a signed `i64` count for each. A lookup of an a
 | `total()?` | Sum signed counts in insertion order. A running sum outside the `i64` range returns `OverflowError[i64]`. |
 | `most_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in descending count order. |
 | `least_common(limit=i64.MAX)?` | Return an owned list of up to `limit` key/count pairs in ascending count order. |
+| `most_common_in(&out, limit=i64.MAX)?` | Rank in descending order using `out` for the result and scratch. |
+| `least_common_in(&out, limit=i64.MAX)?` | Rank in ascending order using `out` for the result and scratch. |
 
-Both rankings include zero and negative counts, preserve insertion order among
+All rankings include zero and negative counts, preserve insertion order among
 ties and return an empty list for a nonpositive limit.
 
 `add` returns `Result[(), CounterAddError[K]]`. Match
@@ -28,16 +30,27 @@ its `OverflowError[i64]`. A successful adjustment of an existing entry
 drops the incoming key.
 
 Construction and ranking can return `AllocError`. Bulk updates can return
-`AllocError` or `OverflowError[i64]`. `update`, `most_common` and `least_common` require
-keys that Plenty can explicitly copy. A key with custom cleanup, including
+`AllocError` or `OverflowError[i64]`. A key with custom cleanup, including
 a nested field with custom cleanup, supports `add`, lookup, removal and totals.
-The compiler rejects all three operations for that key type even on an
-empty input. See [dictionary key rules](../facilities/01-builtins/collections.md).
+The compiler rejects `update` and all ranking methods for such keys because
+they require explicit copying, even when the input is empty. See [dictionary key rules](../facilities/01-builtins/collections.md).
 
-For a positive limit,
-ranking copies all stored keys and sorts the pairs before trimming the result.
-For *k* stored keys this takes O(*k* log *k*) comparisons and O(*k*) temporary
-entries, plus the cost of copying keys. See the [frequency-counting example](../../tutorial/04-collections/dictionaries.md#count-frequencies).
+### Ranking storage
+
+For *n* stored keys and *k* returned pairs, ranking copies only the *k*
+winning keys. A positive limit costs O(*n* log(*k* + 1)) comparisons and
+O(*k*) storage. A limit of one needs only result storage.
+[Count frequencies](../../tutorial/04-collections/dictionaries.md#count-frequencies)
+shows how the first key wins a tie.
+
+`most_common` and `least_common` use system storage. Pass a borrowed
+[`std.alloc.Allocator`](alloc.md) to either `_in` method to choose storage
+for the temporary counts, result list, key copies and stable sort. The
+counter keeps its own storage. The returned list retains the allocator for
+growth and cleanup. Immutable text in keys can share its original backing.
+Even an empty list needs an owner. Refusal returns the provider's `AllocError`,
+releases partial storage and leaves the counter usable. See
+[budget a ranking](../../tutorial/04-collections/budgets-and-pools.md#budget-a-ranking).
 
 ## Heaps
 

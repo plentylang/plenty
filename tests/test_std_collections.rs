@@ -893,3 +893,163 @@ fn counter_copying_operations_reject_cleanup_keys() {
         );
     }
 }
+
+#[test]
+fn counter_limits_match_stable_order_with_extreme_counts_and_reinsertions() {
+    let source = r#"import std.alloc as alloc
+from std.collections import Counter
+
+def main() -> Result[(), IoError | AllocError | OverflowError[i64] | ZeroDivisionError]:
+    mut counts = Counter[i64]()?
+    storage = alloc.system()
+    print(counts.most_common_in(&storage)?, counts.least_common_in(&storage)?)?
+    for key in range(65):
+        counts.add(key, (key * 7) % 11 - 5).unwrap()
+    drop(counts.remove(&0))
+    counts.add(0, -5).unwrap()
+    counts.add(65, i64.MIN).unwrap()
+    counts.add(66, i64.MAX).unwrap()
+    for limit in range(-1, 69):
+        print(counts.most_common(limit)?, counts.least_common(limit)?)?
+        print(counts.most_common_in(&storage, limit=limit)?, counts.least_common_in(&storage, limit)?)?
+    Ok(())
+"#;
+    let mut entries: Vec<_> = (1..65)
+        .chain([0])
+        .map(|k| (k, k * 7 % 11 - 5))
+        .chain([(65, i64::MIN), (66, i64::MAX)])
+        .collect();
+    let mut most = entries.clone();
+    most.sort_by_key(|row| Reverse(row.1));
+    entries.sort_by_key(|row| row.1);
+    let mut expected = String::from("[] []\n");
+    for limit in -1i64..69 {
+        let n = limit.clamp(0, 67) as usize;
+        let line = format!("{:?} {:?}\n", &most[..n], &entries[..n]);
+        expected.push_str(&line.repeat(2));
+    }
+    super::test_std_alloc::assert_stdout(source, &expected);
+}
+
+#[test]
+fn counter_provider_refusal_unwinds_heap_result_and_merge_without_mutation() {
+    let body = r#"
+from std.collections import Counter
+
+class Tag:
+    name: str
+
+def main() -> Result[(), IoError | AllocError]:
+    mut counts = Counter[Tag]()?
+    counts.add(Tag("first-000"), 3).unwrap()
+    counts.add(Tag("second-00"), 1).unwrap()
+    counts.add(Tag("third-000"), 3).unwrap()
+    counts.add(Tag("fourth-00"), 4).unwrap()
+    for n in range(8):
+        storage = budget("rank", n, AllocError.CapacityOverflow)
+        match counts.most_common_in(&storage, 2):
+            case Ok(rows):
+                print(rows)?
+            case Err(error):
+                print(error, counts.count(&Tag("first-000")))?
+    Ok(())
+"#;
+    let mut expected = String::new();
+    for n in 0..7 {
+        expected.push_str(&format!(
+            "refused rank\nAllocError.CapacityOverflow 3\nrank 0 {n}\n"
+        ));
+    }
+    expected.push_str("[(Tag(name=\"fourth-00\"), 4), (Tag(name=\"first-000\"), 3)]\nrank 0 7\n");
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{body}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn limited_counter_rankings_fit_small_blocks_without_system_allocations() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+from std.collections import Counter
+
+pub class Pool:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if request.size() > 1024:
+            return Err(AllocError.CapacityOverflow)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
+        self.blocks.append(block).unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    mut blocks: list[alloc.ByteBlock] = []?
+    for _ in range(4):
+        blocks.append(root.block(&layout)?)?
+    out = alloc.allocator(&root, Pool(blocks)).unwrap()
+    mut counts = Counter[i64]()?
+    for i in range(1000):
+        counts.add(i, i).unwrap()
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    ranked = counts.most_common_in(&out, 3)
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    drop(counts)
+    drop(out)
+    print(ranked?)?
+    Ok(())
+"#,
+        "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n__test_end_no_allocations__\n__test_restore_allocations__\n[(999, 999), (998, 998), (997, 997)]\n",
+    );
+}
+
+#[test]
+fn ranking_with_one_winner_only_needs_result_storage_and_retains_it() {
+    let body = r#"
+from std.collections import Counter
+
+def main() -> Result[(), IoError | AllocError]:
+    mut counts = Counter[i64]()?
+    counts.add(3, i64.MAX).unwrap()
+    counts.add(4, i64.MAX).unwrap()
+    storage = budget("one", 3)
+    mut rows = counts.least_common_in(&storage, 1)?
+    drop(storage)
+    drop(counts)
+    print(rows.reserve(100).is_err(), rows)?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{body}", super::test_std_alloc_set_algebra::POLICY),
+        "refused one\nTrue [(3, 9223372036854775807)]\none 0 3\n",
+    );
+}
+
+#[test]
+fn counter_ranking_preserves_provider_wait_checks_and_ordinary_actor_use() {
+    super::test_std_alloc_slice_clist::check_provider_join(
+        r#"from std.collections import Counter
+def work(out: &alloc.Allocator) -> ():
+    counts = Counter[i64]().unwrap()
+    drop(counts.most_common_in(out))"#,
+        "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+        "\"ordinary\"",
+        true,
+        Some("worker can lock a `Mutex[i64]`"),
+    );
+    super::test_std_alloc::assert_stdout(
+        r#"import std.actor as actors
+from std.collections import Counter
+def main() -> Result[(), IoError | AllocError]:
+    mut counts = Counter[i64]()?
+    counts.add(42).unwrap()
+    print(actors.heaps_live(), counts.most_common()?)?
+    Ok(())
+"#,
+        "0 [(42, 1)]\n",
+    );
+}

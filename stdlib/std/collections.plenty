@@ -229,6 +229,24 @@ pub enum CounterAddError[K]:
     Allocation(K, AllocError)
     Overflow(K, OverflowError[i64])
 
+# Ordinary calls need no allocator handle, including in actor programs.
+class OrdinaryRanking:
+    def list_with_capacity[T](self, capacity: i64) -> Result[list[T], AllocError]:
+        list[T].with_capacity(capacity)
+
+    def copy[T](self, key: &T) -> Result[T, AllocError]:
+        copy(key)
+
+    def sort_stable_by_key[T, F](self, rows: &mut [T], key: &F, descending: bool) -> Result[(), AllocError]:
+        rows.sort_stable_by_key(key, descending)
+
+# A min-heap of scores keeps the cutoff independent of key width and ownership.
+class RankHeap:
+    _items: list[i64]
+
+    def precedes(self, left: i64, right: i64) -> bool:
+        self._items[left] < self._items[right]
+
 pub class Counter[K: KeyType]:
     _counts: dict[K, i64]
 
@@ -283,18 +301,64 @@ pub class Counter[K: KeyType]:
         Ok(sum)
 
     pub def most_common(self, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
-        self.ranked(limit, descending=True)
+        self.ranked(&OrdinaryRanking(), limit, descending=True)
 
     pub def least_common(self, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
-        self.ranked(limit, descending=False)
+        self.ranked(&OrdinaryRanking(), limit, descending=False)
 
-    def ranked(self, limit: i64, descending: bool) -> Result[list[(K, i64)], AllocError]:
-        mut rows: list[(K, i64)] = []?
+    pub def most_common_in[A](self, out: &A, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
+        self.ranked(out, limit, descending=True)
+
+    pub def least_common_in[A](self, out: &A, limit: i64 = i64.MAX) -> Result[list[(K, i64)], AllocError]:
+        self.ranked(out, limit, descending=False)
+
+    def cutoff[A](self, out: &A, limit: i64, mask: i64) -> Result[(i64, i64), AllocError]:
+        if limit >= len(self._counts):
+            return Ok((i64.MIN, len(self._counts)))
+        if limit == 1:
+            mut best = i64.MIN
+            for value in self._counts.values():
+                score = *value ^ mask
+                if score > best:
+                    best = score
+            return Ok((best, 1))
+        mut heap = RankHeap(out.list_with_capacity[i64](limit)?)
+        for value in self._counts.values():
+            score = *value ^ mask
+            if len(heap._items) < limit:
+                heap._items.append(score)?
+                if len(heap._items) == limit:
+                    heapify(&mut heap)
+            elif score > heap._items[0]:
+                drop(replace_root(&mut heap, score))
+        threshold = heap._items[0]
+        mut ties = 0
+        for score in &heap._items:
+            if *score == threshold:
+                # The heap contains exactly limit scores.
+                unchecked:
+                    ties += 1
+        Ok((threshold, ties))
+
+    def ranked[A](self, out: &A, limit: i64, descending: bool) -> Result[list[(K, i64)], AllocError]:
         if limit <= 0:
-            return Ok(rows)
+            return out.list_with_capacity[(K, i64)](0)
+        # Complement reverses signed order even at i64.MIN. The heap drops
+        # before any keys are copied or the stable sort needs merge space.
+        mask = 0 if descending else -1
+        threshold, quota = self.cutoff(out, limit, mask)?
+        mut ties = quota
+        size = limit if limit < len(self._counts) else len(self._counts)
+        mut rows = out.list_with_capacity[(K, i64)](size)?
         for key, value in self._counts.items():
-            rows.append((copy(key)?, *value))?
-        rows.sort_stable_by_key(def(row: &(K, i64)) -> i64: row[1], descending=descending)?
-        while len(rows) > limit:
-            drop(rows.pop())
+            score = *value ^ mask
+            if score < threshold:
+                continue
+            if score == threshold:
+                if ties == 0:
+                    continue
+                unchecked:
+                    ties -= 1
+            rows.append((out.copy(key)?, *value))?
+        out.sort_stable_by_key(&mut rows, def(row: &(K, i64)) -> i64: row[1], descending)?
         Ok(rows)

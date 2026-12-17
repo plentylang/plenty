@@ -60,6 +60,33 @@ for the server and one for each request. Creating a budget makes two small
 allocations through its parent, so it is fallible, and a limit of zero
 refuses everything.
 
+## Budget a ranking
+
+You can bound the cost of a query on a larger [counter](dictionaries.md#count-frequencies).
+Here the budget covers the two returned rows and the temporary work needed
+to choose and order them. The counter and its input use ordinary storage.
+
+```plenty
+import std.alloc as alloc
+from std.collections import Counter
+
+def main() -> Result[(), AllocError | IoError | OverflowError[i64]]:
+    mut votes = Counter[str]()?
+    votes.update(&["blue", "red", "green", "red"]?)?
+    query = alloc.budget(&alloc.system(), 4096)?
+    leaders = votes.most_common_in(&query, limit=2)?
+    drop(query)
+    print(leaders)?
+    Ok(())
+```
+
+```output
+[("red", 2), ("blue", 1)]
+```
+
+Blue wins the tie with green because it appeared first. The list keeps
+the budget alive after the local handle is dropped.
+
 ## Reserve storage at startup
 
 A pool asks its parent for everything once: a region of `max_bytes`, and
