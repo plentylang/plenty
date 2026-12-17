@@ -167,6 +167,9 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   on matching sets or dictionary key views (`tests/test_std_alloc_set_algebra.rs`).
   Hash-backed owners retain the selected allocator across growth and drop;
   finite-domain sets keep inline bitsets in one selected allocation.
+- [URL storage](../design/stdlib/url.md#choose-storage) covers parsing,
+  rendering, percent codecs and query pairs. Query assembly uses one sized
+  buffer and writes escaped fields directly.
 - [JSON encoding](../design/stdlib/json.md#choose-encoder-storage) selects
   pending output, nesting, numeric scratch and results. `Bytes.empty_like()`
   preserves the allocator across chunk handoff. Worker join checks include

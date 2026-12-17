@@ -31,6 +31,17 @@ pub enum Component:
     QueryPart
     Fragment
 
+# Ordinary calls share the codec without importing std.alloc into actor programs.
+class Ordinary:
+    def bytes_with_capacity(self, capacity: i64) -> Result[Bytes, AllocError]:
+        std.bytes.with_capacity(capacity)
+
+    def decode_text(self, source: &[u8]) -> Result[str, BytesError]:
+        std.bytes.to_text(source)
+
+    def empty_list[T](self) -> Result[list[T], AllocError]:
+        list[T]()
+
 # Components are stored exactly as written, still percent-encoded. `host` is
 # `Nothing` when the URL has no `//authority`; `Some("")` is an empty host.
 pub class Url:
@@ -46,9 +57,12 @@ pub class Url:
     # always parses back to equal components. Error indexes are byte offsets
     # in the text that would have been produced.
     pub def to_string(self) -> Result[str, UrlError]:
+        self.to_string_in(&Ordinary())
+
+    pub def to_string_in[A](self, storage: &A) -> Result[str, UrlError]:
         # Append endpoints bound all component offsets; the exceptional invalid-port offset is checked separately.
         unchecked:
-            mut out = allocated(std.bytes.empty())?
+            mut out = allocated(storage.bytes_with_capacity(0))?
             put(&mut out, self.scheme)?
             scheme_end = out.len()
             emit(&mut out, 58)?
@@ -83,8 +97,14 @@ pub class Url:
                                         return Err(UrlError.Allocation(AllocError.CapacityOverflow))
                                 return Err(UrlError.InvalidPort(at))
                             emit(&mut out, 58)?
-                            digits = allocated(str.repr(port))?
-                            put(&mut out, &digits)?
+                            # Port is in 0..65535. Start at its highest decimal
+                            # place and always emit the units digit, even for 0.
+                            mut place = 1
+                            while place <= port // 10:
+                                place *= 10
+                            while place > 0:
+                                emit(&mut out, 48 + (port // place) % 10)?
+                                place = place // 10
                         case Nothing:
                             pass
                 case Nothing:
@@ -127,7 +147,7 @@ pub class Url:
                 check(&out, query_start, query_end, 3, False)?
             if fragment_start >= 0:
                 check(&out, fragment_start, out.len(), 3, False)?
-            lifted(out.to_text())
+            lifted(storage.decode_text(&out))
 
 pub class Pair:
     pub key: str
@@ -136,6 +156,9 @@ pub class Pair:
 # `max_bytes` bounds the UTF-8 length of `text`; nothing proportional to a
 # longer input is allocated.
 pub def parse(text: &strview, max_bytes: NonNegative[i64]) -> Result[Url, UrlError]:
+    parse_in(&Ordinary(), text, max_bytes)
+
+pub def parse_in[A](storage: &A, text: &strview, max_bytes: NonNegative[i64]) -> Result[Url, UrlError]:
     # Separators and suffixes advance only within the bounded input; two-byte advances follow length checks.
     unchecked:
         if text.byte_len() > max_bytes.get():
@@ -197,12 +220,12 @@ pub def parse(text: &strview, max_bytes: NonNegative[i64]) -> Result[Url, UrlErr
         if query_end < count:
             fragment_start = query_end + 1
             check(source, fragment_start, count, 3, False)?
-        scheme = text_of(source, 0, colon)?
-        userinfo = optional(source, user_start, user_end)?
-        host = optional(source, host_start, host_end)?
-        path = text_of(source, index, path_end)?
-        query = optional(source, query_start, query_end)?
-        fragment = optional(source, fragment_start, count)?
+        scheme = text_of(storage, source, 0, colon)?
+        userinfo = optional(storage, source, user_start, user_end)?
+        host = optional(storage, source, host_start, host_end)?
+        path = text_of(storage, source, index, path_end)?
+        query = optional(storage, source, query_start, query_end)?
+        fragment = optional(storage, source, fragment_start, count)?
         mut port_value = Option[i64].Nothing
         if port >= 0:
             port_value = Some(port)
@@ -220,7 +243,16 @@ def encoded_size(literals: i64, escaped: i64) -> Result[i64, UrlError]:
 # Uppercase escapes. `%` is always escaped, so encoding is never a no-op on
 # text that already looks encoded.
 pub def encode_bytes(source: &[u8], component: Component) -> Result[Bytes, UrlError]:
+    encode_bytes_in(&Ordinary(), source, component)
+
+pub def encode_bytes_in[A](storage: &A, source: &[u8], component: Component) -> Result[Bytes, UrlError]:
     kind = kind_of(component)
+    size = escaped_size(source, kind)?
+    mut encoded = allocated(storage.bytes_with_capacity(size))?
+    append_encoded(&mut encoded, source, kind)?
+    Ok(encoded)
+
+def escaped_size(source: &[u8], kind: i64) -> Result[i64, UrlError]:
     # The literal counter is a subset of the representable input length.
     literals = unchecked:
         mut count = 0
@@ -230,21 +262,25 @@ pub def encode_bytes(source: &[u8], component: Component) -> Result[Bytes, UrlEr
         count
     escaped = unchecked:
         len(source) - literals
-    size = encoded_size(literals, escaped)?
-    mut encoded = allocated(std.bytes.with_capacity(size))?
+    encoded_size(literals, escaped)
+
+def append_encoded(encoded: &mut Bytes, source: &[u8], kind: i64) -> Result[(), UrlError]:
     for value in source:
         code = i64(*value)
         if literal(code, kind):
-            emit(&mut encoded, code)?
+            emit(encoded, code)?
         else:
-            emit(&mut encoded, 37)?
-            emit(&mut encoded, hex_digit(code >> 4))?
-            emit(&mut encoded, hex_digit(code & 15))?
-    Ok(encoded)
+            emit(encoded, 37)?
+            emit(encoded, hex_digit(code >> 4))?
+            emit(encoded, hex_digit(code & 15))?
+    Ok(())
 
 # Every `%hh` becomes one byte; every other byte is copied, including `+`.
 # Literal runs between escapes are found and copied natively.
 pub def decode_bytes(source: &[u8]) -> Result[Bytes, UrlError]:
+    decode_bytes_in(&Ordinary(), source)
+
+pub def decode_bytes_in[A](storage: &A, source: &[u8]) -> Result[Bytes, UrlError]:
     # Validated disjoint three-byte escapes bound decoded size, cursor advances and nibble arithmetic.
     unchecked:
         stop = len(source)
@@ -256,7 +292,7 @@ pub def decode_bytes(source: &[u8]) -> Result[Bytes, UrlError]:
                 return Err(UrlError.InvalidEscape(index))
             size -= 2
             index = percent_from(source, index + 3)
-        mut decoded = allocated(std.bytes.with_capacity(size))?
+        mut decoded = allocated(storage.bytes_with_capacity(size))?
         index = 0
         while index < stop:
             escape = percent_from(source, index)
@@ -277,23 +313,33 @@ def percent_from(source: &[u8], start: i64) -> i64:
         start + found
 
 pub def encode(text: &strview, component: Component) -> Result[str, UrlError]:
+    encode_in(&Ordinary(), text, component)
+
+pub def encode_in[A](storage: &A, text: &strview, component: Component) -> Result[str, UrlError]:
     source = text.as_bytes()
-    lifted(encode_bytes(source, component)?.to_text())
+    encoded = encode_bytes_in(storage, source, component)?
+    lifted(storage.decode_text(&encoded))
 
 # `InvalidUtf8` when the decoded bytes are not UTF-8; use `decode_bytes` for
 # data that is not text.
 pub def decode(text: &strview) -> Result[str, UrlError]:
+    decode_in(&Ordinary(), text)
+
+pub def decode_in[A](storage: &A, text: &strview) -> Result[str, UrlError]:
     source = text.as_bytes()
-    lifted(decode_bytes(source)?.to_text())
+    decoded_part(storage, source, 0, len(source))
 
 # One pair per `&`-separated piece, split at its first `=`, then decoded. A
 # piece without `=` has an empty value. The empty query has no pairs.
 pub def query_pairs(query: &strview) -> Result[list[Pair], UrlError]:
+    query_pairs_in(&Ordinary(), query)
+
+pub def query_pairs_in[A](storage: &A, query: &strview) -> Result[list[Pair], UrlError]:
     # Found separators are within source; the last pair breaks before advancing past count.
     unchecked:
         source = query.as_bytes()
         count = len(source)
-        mut pairs = allocated(list[Pair]())?
+        mut pairs = allocated(storage.empty_list[Pair]())?
         if count == 0:
             return Ok(pairs)
         mut start = 0
@@ -310,10 +356,10 @@ pub def query_pairs(query: &strview) -> Result[list[Pair], UrlError]:
                     split = found
                 case Nothing:
                     pass
-            key = lifted(decoded_part(source, start, split)?.to_text())?
+            key = decoded_part(storage, source, start, split)?
             mut value = ""
             if split < stop:
-                value = lifted(decoded_part(source, split + 1, stop)?.to_text())?
+                value = decoded_part(storage, source, split + 1, stop)?
             allocated(pairs.append(Pair(key, value)))?
             if stop == count:
                 break
@@ -322,29 +368,46 @@ pub def query_pairs(query: &strview) -> Result[list[Pair], UrlError]:
 
 # Decodes source[start:stop], keeping an `InvalidEscape` index relative to
 # the whole query.
-def decoded_part(source: &[u8], start: i64, stop: i64) -> Result[Bytes, UrlError]:
-    # An invalid escape offset is within this view, so adding its origin stays within source.
-    unchecked:
-        match decode_bytes(&source[start:stop]):
-            case Err(UrlError.InvalidEscape(index)):
+def decoded_part[A](storage: &A, source: &[u8], start: i64, stop: i64) -> Result[str, UrlError]:
+    if byte_find_range(source, 37u8, start, stop).is_none():
+        return text_of(storage, source, start, stop)
+    match decode_bytes_in(storage, &source[start:stop]):
+        case Ok(decoded):
+            lifted(storage.decode_text(&decoded))
+        case Err(UrlError.InvalidEscape(index)):
+            # An invalid escape lies within the view, so its offset fits.
+            unchecked:
                 Err(UrlError.InvalidEscape(start + index))
-            case _ as other:
-                other
+        case Err(error):
+            Err(error)
 
 # `key=value` joined with `&`, each side encoded as `Component.QueryPart`.
 pub def query_text(pairs: &[Pair]) -> Result[str, UrlError]:
-    mut out = allocated(std.bytes.empty())?
+    query_text_in(&Ordinary(), pairs)
+
+pub def query_text_in[A](storage: &A, pairs: &[Pair]) -> Result[str, UrlError]:
+    kind = kind_of(Component.QueryPart)
+    mut size = 0
+    for index in range(len(pairs)):
+        key = escaped_size(pairs[index].key.as_bytes(), kind)?
+        value = escaped_size(pairs[index].value.as_bytes(), kind)?
+        # Every pair has an equals sign, and all but the first have an ampersand.
+        separators = 1 if index == 0 else 2
+        total = checked:
+            size + key + value + separators
+        match total:
+            case Ok(count):
+                size = count
+            case Err(_):
+                return Err(UrlError.Allocation(AllocError.CapacityOverflow))
+    mut out = allocated(storage.bytes_with_capacity(size))?
     for index in range(len(pairs)):
         if index > 0:
             emit(&mut out, 38)?
-        key = allocated(std.bytes.from_text(pairs[index].key))?
-        encoded_key = encode_bytes(&key, Component.QueryPart)?
-        allocated(out.extend(&encoded_key))?
+        append_encoded(&mut out, pairs[index].key.as_bytes(), kind)?
         emit(&mut out, 61)?
-        value = allocated(std.bytes.from_text(pairs[index].value))?
-        encoded_value = encode_bytes(&value, Component.QueryPart)?
-        allocated(out.extend(&encoded_value))?
-    lifted(out.to_text())
+        append_encoded(&mut out, pairs[index].value.as_bytes(), kind)?
+    lifted(storage.decode_text(&out))
 
 def lifted[T](result: Result[T, BytesError]) -> Result[T, UrlError]:
     match result:
@@ -371,13 +434,13 @@ def put(target: &mut Bytes, text: &strview) -> Result[(), UrlError]:
     piece = text.as_bytes()
     allocated(target.extend(piece))
 
-def text_of(source: &[u8], start: i64, stop: i64) -> Result[str, UrlError]:
-    lifted(std.bytes.to_text(&source[start:stop]))
+def text_of[A](storage: &A, source: &[u8], start: i64, stop: i64) -> Result[str, UrlError]:
+    lifted(storage.decode_text(&source[start:stop]))
 
-def optional(source: &[u8], start: i64, stop: i64) -> Result[Option[str], UrlError]:
+def optional[A](storage: &A, source: &[u8], start: i64, stop: i64) -> Result[Option[str], UrlError]:
     if start < 0:
         return Ok(Nothing)
-    Ok(Some(text_of(source, start, stop)?))
+    Ok(Some(text_of(storage, source, start, stop)?))
 
 # First index in the range holding a delimiter, or `stop`. Level 0 stops at
 # `/`, `?`, `#`; 1 at `?`, `#`; 2 at `#`; 3 at `:` as well as level 0. Each

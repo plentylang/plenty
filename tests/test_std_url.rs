@@ -1243,3 +1243,200 @@ print(len(std.url.query_pairs(&query[0:0])?) == 0)?
         "True\nTrue\n3 True True True\nTrue",
     );
 }
+
+#[test]
+fn selected_urls_keep_all_result_and_scratch_storage_on_the_provider() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.url as url
+from std.url import Component, UrlError
+
+pub class Pool:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if request.size() > 1024:
+            return Err(AllocError.CapacityOverflow)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
+        self.blocks.append(block).unwrap()
+
+def main() -> Result[(), IoError | AllocError | UrlError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock]()?
+    for _ in range(24):
+        blocks.append(root.block(&layout)?)?
+    out = alloc.allocator(&root, Pool(blocks)).unwrap()
+    text = "!https://a-long-username-for-testing@example.long-host-name.test:65535/path-longer-than-inline?key=long%20value%20with%20spaces#long-fragment-for-the-test!"
+    raw = "!this is a long path/with a + and é!"
+    query = "!skip&key=long%20value%20with%20spaces&k=a%26b%3Dc%2B&=!"
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    parsed = url.parse_in(&out, &text[1:-1], 256)?
+    rendered = parsed.to_string_in(&out)?
+    encoded = url.encode_in(&out, &raw[1:-1], Component.Segment)?
+    decoded = url.decode_in(&out, &encoded)?
+    packed = url.encode_bytes_in(&out, b"\x00\xff +", Component.QueryPart)?
+    mut binary = url.decode_bytes_in(&out, &packed)?
+    pairs = url.query_pairs_in(&out, &query[1:-1])?
+    rebuilt = url.query_text_in(&out, &pairs[1:])?
+    drop(out)
+    binary.resize(32, 0u8)?
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(rendered, parsed.path)?
+    print(encoded, decoded)?
+    print(packed, binary[0], binary[1], binary[2], binary[3])?
+    print(len(pairs), rebuilt)?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "https://a-long-username-for-testing@example.long-host-name.test:65535/path-longer-than-inline?key=long%20value%20with%20spaces#long-fragment-for-the-test /path-longer-than-inline\n",
+            "this%20is%20a%20long%20path%2Fwith%20a%20+%20and%20%C3%A9 this is a long path/with a + and é\n",
+            "b\"%00%FF%20%2B\" 0 255 32 43\n",
+            "4 key=long%20value%20with%20spaces&k=a%26b%3Dc%2B&=\n"
+        ),
+    );
+}
+
+#[test]
+fn selected_url_refusal_releases_partial_components_buffers_and_pairs() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.url as url
+from std.url import Component, UrlError
+
+pub class Quota:
+    root: alloc.Allocator
+    limit: i64
+    grants: i64
+    releases: i64
+    pub def allocate(self: &mut Quota, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if self.grants == self.limit:
+            return Err(AllocError.CapacityOverflow)
+        unchecked:
+            self.grants += 1
+        self.root.block(request)
+    pub def release(self: &mut Quota, block: alloc.ByteBlock) -> ():
+        unchecked:
+            self.releases += 1
+        drop(block)
+    def __del__(self: &mut Quota) -> ():
+        if self.grants != self.releases:
+            print("unbalanced", self.grants, self.releases).unwrap()
+
+def roundtrip(out: &alloc.Allocator) -> Result[bool, UrlError]:
+    text = "https://long-user-name-and-password@long-host-name.example.com:10000/path-longer-than-inline?key=value-longer-than-inline#fragment-longer-than-inline"
+    parsed = url.parse_in(out, text, 256)?
+    rendered = parsed.to_string_in(out)?
+    query = "long-escaped%20key-and-name=long-escaped%20value-and-text&long-unescaped-key-name=long-unescaped-value-name"
+    pairs = url.query_pairs_in(out, query)?
+    rebuilt = url.query_text_in(out, &pairs)?
+    encoded = url.encode_in(out, query, Component.QueryPart)?
+    decoded = url.decode_in(out, &encoded)?
+    packed = url.encode_bytes_in(out, b"\x00\xff +", Component.Path)?
+    binary = url.decode_bytes_in(out, &packed)?
+    Ok(rendered == text and rebuilt == query and decoded == query and binary.matches(0, b"\x00\xff +"))
+
+def main() -> Result[(), IoError]:
+    root = alloc.system()
+    for limit in range(80):
+        out = alloc.allocator(&root, Quota(root.share(), limit, 0, 0)).unwrap()
+        match roundtrip(&out):
+            case Err(UrlError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case Err(error):
+                print("unexpected", error)?
+            case Ok(same):
+                print(same, limit > 20)?
+                break
+    Ok(())
+"#,
+        "True True\n",
+    );
+}
+
+#[test]
+fn selected_url_preserves_validation_order_and_query_offsets() {
+    let source = r#"
+import std.url as url
+from std.url import UrlError
+
+def report[T](result: Result[T, UrlError]) -> Result[(), IoError]:
+    match result:
+        case Ok(_):
+            print("unexpected success")
+        case Err(e):
+            print(e)
+
+def main() -> Result[(), IoError | UrlError]:
+    refused = budget("unused", 0)
+    report(url.parse_in(&refused, "https://long-host-name.example.com/%", 4))?
+    report(url.parse_in(&refused, "https://long-host-name.example.com/%", 100))?
+    report(url.decode_bytes_in(&refused, b"abc%a"))?
+    report(url.decode_in(&refused, "xx%gg"))?
+    out = alloc.system()
+    text = "!a=b&k=xx%G0!"
+    report(url.query_pairs_in(&out, &text[1:-1]))?
+    report(url.query_pairs_in(&out, "a=b&%ff=value"))?
+    pairs = url.query_pairs_in(&out, "a=&&")?
+    print(url.query_text_in(&out, &pairs)?)?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        concat!(
+            "std.url.UrlError.LimitExceeded\nstd.url.UrlError.InvalidEscape(35)\n",
+            "std.url.UrlError.InvalidEscape(3)\nstd.url.UrlError.InvalidEscape(2)\n",
+            "std.url.UrlError.InvalidEscape(8)\nstd.url.UrlError.InvalidUtf8\na=&=&=\nunused 0 0\n"
+        ),
+    );
+}
+
+#[test]
+fn selected_query_output_needs_no_per_pair_storage() {
+    let source = r#"
+import std.url as url
+from std.url import Pair, UrlError
+
+def main() -> Result[(), IoError | AllocError | UrlError]:
+    mut pairs = list[Pair]()?
+    for _ in range(100):
+        pairs.append(Pair("a+b", "x&y"))?
+    # One byte owner, one payload and one non-inline string.
+    out = budget("query", 3)
+    text = url.query_text_in(&out, &pairs)?
+    drop(out)
+    print(text.byte_len(), text.startswith("a%2Bb=x%26y&"), text.endswith("&a%2Bb=x%26y"))?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        "1199 True True\nquery 0 3\n",
+    );
+}
+
+#[test]
+fn ordinary_urls_allow_actors_and_selected_calls_observe_provider_locks() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.actor as actors
+import std.url as url
+def main() -> Result[(), IoError | url.UrlError]:
+    parsed = url.parse("s://h:0", 8)?
+    print(actors.heaps_live(), parsed.to_string()?)?
+    Ok(())
+"#,
+        "0 s://h:0\n",
+    );
+    super::test_std_alloc_slice_clist::check_provider_join(
+        r#"import std.url as url
+def work(out: &alloc.Allocator) -> ():
+    drop(url.query_pairs_in(out, "key=a%20long%20value%20for%20the%20test"))"#,
+        "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+        "\"ordinary\"",
+        true,
+        Some("worker can lock a `Mutex[i64]`"),
+    );
+}

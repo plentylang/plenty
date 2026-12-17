@@ -34,7 +34,7 @@ https://example.com:8443/docs/a%20b?tag=x%26y&page=2#top
 
 `parse` takes the text and the longest length in bytes you are willing to
 accept. Components come back exactly as written, still percent-encoded:
-nothing is lowercased, decoded, or tidied, so `format` returns the original
+nothing is lowercased, decoded, or tidied, so `to_string()` returns the original
 text. An optional component is `Nothing` when its delimiter is absent.
 
 Decode a component only after the URL has been split. `%26` in the query is
@@ -70,6 +70,12 @@ The `Component` says where the data is going. As a `Segment`, the `/` in a file
 name is data and is escaped; as a `Path`, it is a separator and is kept.
 `query_text` encodes every key and value as a `QueryPart`, which escapes `&` and
 `=`.
+
+For a request with an allocator budget, use
+`std.url.parse_in(&storage, text, 2048)?` to charge component strings to
+that budget. The byte limit caps the input. Choose the budget again for
+each later operation, such as `url.to_string_in(&storage)?` for the output
+buffer and final text. See [choosing URL storage](../../design/stdlib/url.md#choose-storage).
 
 ## What is rejected
 

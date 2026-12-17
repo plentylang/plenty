@@ -58,6 +58,21 @@ in the writer and the undelivered tail in the compressor. Retrying `finish`
 resumes delivery; the caller need not replay input or allocate codec workspace
 through the writer's provider.
 
+## URL components and query pairs
+
+[`std.url`](../../stdlib/url.md#choose-storage) uses a private ordinary storage
+adapter or the supplied allocator for byte buffers, UTF-8 copies and the
+pair list. Parsing validates the borrowed input before copying components.
+Rendering appends borrowed components and decimal port digits directly.
+Percent decoding validates escapes before reserving decoded bytes. Text
+without escapes goes directly from a byte view to owned text.
+
+Query rendering checks the sum of escaped lengths and separators before
+reserving a single buffer. A 100-pair query of `a+b` keys and `x&y` values
+takes three provider requests for its byte owner, payload and final string.
+All eight selected calls run from preallocated blocks with ordinary
+allocations disabled in `tests/test_std_url.rs`.
+
 ## JSON reader refill
 
 [`read_event`](../../stdlib/json.md) resizes the decoder's ordinary input window
