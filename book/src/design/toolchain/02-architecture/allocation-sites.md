@@ -303,6 +303,30 @@ operand order, workers, and post-drop growth).
 - `dst.extend(src)`: `Collection::try_extend` reserves the additional row count against **dst** before appending entries. Sufficient capacity means zero requests. Refusal consumes and drops the entire source but leaves the destination unchanged. The source releases its own list storage; transferred fields retain their backing. No merge scratch or independent result.
 - `temporary.slice(start, stop)`: the [owning slice inventory](#owning-slices-and-their-non-owning-lookalikes) describes its system-backed outer result. A caller can instead reserve a selected list for the clamped count and iterate the owned source, appending only matching indices. This moves affine rows directly; no staging list or deep copy. The loop owns the input even when reservation fails if the enclosing function takes it by value. It implements only the bounds the caller actually normalizes.
 
+## Collection updates and ranking
+
+- Dictionary and hash-set `update` consume the source. `Collection::try_update`
+  reorders the source index by slot to reuse hashes while counting new keys.
+  The destination reserves buckets, order links and rows through its retained
+  provider before replacing any payload. A failed reserve can change capacity
+  but preserves the destination contents. The consumed source releases its
+  own storage. Finite sets combine bits directly. See
+  `tests/test_collection_bulk.rs` for refusal at each growth step.
+- `std.collections` heap construction from an owned list via `with_items`
+  takes over its backing after dropping the previous list. Heapify and sifting
+  use swaps. Deque growth builds replacement slots before moving live elements.
+  Those slots become the new ring, so this is owner growth.
+- [Counter ranking](../../stdlib/collections.md#ranking-storage) uses a min-heap
+  of *k* signed scores when a query returns more than one but fewer than all
+  keys. Complementing the counts reverses their order without overflowing at
+  the signed minimum. The cutoff and its multiplicity determine which ties to
+  copy in insertion order. The heap drops before allocating the result.
+  The single-winner path tracks one scalar and the full ranking skips selection.
+  The selected methods use the supplied provider for the heap, result list,
+  key copies and stable merge block. `tests/test_std_collections.rs` checks
+  rollback, tie order and a three-row query over 1,000 keys with system
+  allocation disabled.
+
 ## List ordering: result versus workspace
 
 | Operation | Who pays |

@@ -502,3 +502,41 @@ fn invalid_set_update(#[case] source: &str, #[case] expected: &str) {
     let error = support::check_source(source).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
+
+#[test]
+fn dictionary_update_uses_source_index_as_scratch_and_destination_for_growth() {
+    // Both tables start with exactly enough blocks for eight keys. Only
+    // the destination can grow, once each for buckets, order and rows.
+    let body = r#"
+def main() -> Result[(), IoError | AllocError]:
+    for blocks in range(5, 9):
+        dst = budget("dst", blocks, AllocError.CapacityOverflow)
+        src = budget("src", 5)
+        mut left = dst.dict_with_capacity[i64, i64](8)?
+        mut right = src.dict_with_capacity[i64, i64](8)?
+        for i in range(8):
+            left.insert(i, i)?
+            right.insert(i, 100)?
+        drop(right.pop(&3))
+        right.insert(9, 900)?
+        drop(src)
+        match left.update(right):
+            case Ok(_):
+                print(len(left), left[0], left[3], left[9])?
+            case Err(error):
+                print(error, len(left), left[0], left[3], 9 in left)?
+        drop(left)
+    Ok(())
+"#;
+    let mut expected = String::new();
+    for used in 5..8 {
+        expected.push_str(&format!(
+            "refused dst\nsrc 0 5\nAllocError.CapacityOverflow 8 0 3 False\ndst 0 {used}\n"
+        ));
+    }
+    expected.push_str("src 0 5\n9 100 3 900\ndst 0 8\n");
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{body}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
+    );
+}
