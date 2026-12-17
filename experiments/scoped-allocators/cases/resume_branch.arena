@@ -10,7 +10,7 @@ def step(it: &mut Generator[i64]) -> Option[i64]:
     next(it)
 
 def main() -> Result[(), IoError | AllocError]:
-    stop = len(f"{0:d}"?) == 1
+    stop = len(f"{0!r}"?) == 1
     a = trace("A", 0)?
     mut rows: list[list[i64]] = []?
     mut it = with use(&a):

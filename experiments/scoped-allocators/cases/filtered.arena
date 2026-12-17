@@ -1,0 +1,20 @@
+def append(xs: &mut list[list[i64]], n: i64) -> Result[(), AllocError]:
+    xs.append([n]?)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut xs: list[list[i64]] = []?
+    for i in range(80, 0, -2):
+        if i == 22:
+            continue
+        append(&mut xs, i)?
+    for i in range(23, 80, 2):
+        if i != 47:
+            continue
+        append(&mut xs, i)?
+    xs.append(a.list_with_capacity[i64](8)?)?
+    drop(xs.pop(40))
+    drop(a)
+    print("baseline")?
+    print(len(xs), xs[-2], xs[-1])?
+    Ok(())

@@ -275,7 +275,8 @@ pub(super) struct Template {
 // Only generated formatter bodies contain Format::Field. Use that template,
 // including decoded escapes, rather than recovering syntax from the source.
 #[cfg(feature = "scoped-alloc-spike")]
-pub(super) fn plain_fragments(body: &[Stmt]) -> Option<Arc<[Arc<str>]>> {
+pub(super) fn known_template(body: &[Stmt]) -> Option<Arc<[crate::ownership::scoped::FormatPart]>> {
+    use crate::ownership::scoped::FormatPart;
     let template = body.iter().find_map(|s| {
         if let Statement::Expr(Expr {
             kind: Expression::Try(expr),
@@ -289,17 +290,35 @@ pub(super) fn plain_fragments(body: &[Stmt]) -> Option<Arc<[Arc<str>]>> {
             None
         }
     })?;
-    let mut fragments = vec![String::new()];
+    let mut parts = Vec::new();
     for piece in &template.pieces {
-        match piece {
-            Piece::Literal(text) => fragments.last_mut()?.push_str(text),
-            Piece::Field(field) if field.conversion == Conversion::None && field.spec.is_none() => {
-                fragments.push(String::new());
-            }
+        let part = match piece {
+            Piece::Literal(text) => FormatPart::Literal(text.as_str().into()),
+            Piece::Field(field) if field.conversion == Conversion::None => match &field.spec {
+                None => FormatPart::Plain,
+                Some(FieldSpec::Static(Spec {
+                    fill: None,
+                    align: None,
+                    sign: None,
+                    coerce_zero: false,
+                    alternate: false,
+                    zero,
+                    width: Opt::Static(width),
+                    grouping: None,
+                    precision: None,
+                    kind: None | Some('d'),
+                    ..
+                })) => FormatPart::Decimal {
+                    width: *width,
+                    zero: *zero,
+                },
+                _ => return None,
+            },
             _ => return None,
-        }
+        };
+        parts.push(part);
     }
-    Some(fragments.into_iter().map(Arc::from).collect())
+    Some(parts.into())
 }
 
 impl Template {

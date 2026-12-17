@@ -376,24 +376,36 @@ def {name}(a: alloc.Allocator, i: i64, j: i64, k: i64, x: list[i64], y: list[i64
 // the last append uses the provider. The checked body is independent of
 // the inputs and the largest count must cost no more visits than nine.
 #[test]
-fn uniform_growth_finds_only_the_actual_last_element() {
-    let bodies = [
-        ("xs.append([i]?)?", 1),
-        ("append(&mut xs, i)?", 1),
-        ("xs.append([i]?)?\n        xs.append([i]?)?", 2),
+fn counted_growth_finds_only_the_actual_last_element() {
+    type Length = fn(i64) -> i64;
+    let bodies: [(&str, Length); 7] = [
+        ("xs.append([i]?)?", |n| n),
+        ("append(&mut xs, i)?", |n| n),
+        ("xs.append([i]?)?\n        xs.append([i]?)?", |n| 2 * n),
         (
             "xs.append([i]?)?\n        xs.append([i]?)?\n        drop(xs.pop())",
-            1,
+            |n| n,
         ),
         (
             "if i == 2:\n            xs.append([i]?)?\n            continue\n        append(&mut xs, i)?",
-            1,
+            |n| n,
+        ),
+        (
+            "if skip(i):\n            continue\n        append(&mut xs, i)?",
+            |n| n - i64::from(n > 2),
+        ),
+        (
+            "if i >= 7:\n            continue\n        if i >= 2:\n            xs.append([i]?)?",
+            |n| (n.min(7) - 2).max(0),
         ),
     ];
     let mut source = String::from(
         r#"import std.alloc as alloc
 def append(rows: &mut list[list[i64]], i: i64) -> Result[(), AllocError]:
     rows.append([i]?)
+
+def skip(i: i64) -> bool:
+    i == 2
 "#,
     );
     for (i, (body, _)) in bodies.iter().enumerate() {
@@ -413,7 +425,7 @@ def build{i}(a: alloc.Allocator, initial: list[list[i64]], row: list[i64], n: i6
     let program = crate::frontend::compile(&source, &mut heap).unwrap();
     program.check().unwrap();
     let mut checked = 0;
-    for (i, (_, delta)) in bodies.iter().enumerate() {
+    for (i, (_, length)) in bodies.iter().enumerate() {
         let name = format!("build{i}");
         for initial in [0, 1, 8, 11] {
             let mut rows = List::default();
@@ -423,7 +435,7 @@ def build{i}(a: alloc.Allocator, initial: list[list[i64]], row: list[i64], n: i6
             }
             let mut work = None;
             for n in [0, 1, 7, 8, 9, 10, 40, 256, 1_000_000] {
-                let last = initial + n * delta;
+                let last = initial + length(n);
                 for pos in [last - 1, last, last + 1, -2, -1] {
                     let mut checker = Checker::new(&program.ops, &heap);
                     let result = checker.infer(
@@ -459,7 +471,134 @@ def build{i}(a: alloc.Allocator, initial: list[list[i64]], row: list[i64], n: i6
             }
         }
     }
-    assert_eq!(checked, 900);
+    assert_eq!(checked, 1_260);
+}
+
+// Compare inferred lengths with the actual sequence of indices. The
+// non-unit strides deliberately stop partway through the final step.
+#[test]
+fn guarded_growth_matches_concrete_iteration() {
+    type Added = fn(i64, i64) -> i64;
+    let mut bodies: Vec<(String, Added)> = vec![
+        (
+            "if i == key:\n            continue\n        xs.append(i).unwrap()".into(),
+            |i, key| i64::from(i != key),
+        ),
+        (
+            "if i != key:\n            xs.append(i).unwrap()".into(),
+            |i, key| i64::from(i != key),
+        ),
+        (
+            "if key == i:\n            xs.append(i).unwrap()\n        xs.append(i).unwrap()".into(),
+            |i, key| 1 + i64::from(i == key),
+        ),
+        (
+            "if i == key:\n            xs.append(i).unwrap()\n            xs.append(i).unwrap()\n        else:\n            xs.append(i).unwrap()".into(),
+            |i, key| 1 + i64::from(i == key),
+        ),
+        (
+            "if i == key:\n            continue\n        if i == 7:\n            continue\n        xs.append(i).unwrap()".into(),
+            |i, key| i64::from(i != key && i != 7),
+        ),
+        (
+            "if i < key:\n            xs.append(i).unwrap()\n        if i >= 0:\n            xs.append(i).unwrap()".into(),
+            |i, key| i64::from(i < key) + i64::from(i >= 0),
+        ),
+        (
+            "if i < -8:\n            continue\n        elif i <= key:\n            xs.append(i).unwrap()\n        elif i < 17:\n            xs.append(i).unwrap()\n            xs.append(i).unwrap()".into(),
+            |i, key| if i < -8 { 0 } else if i <= key { 1 } else { 2 * i64::from(i < 17) },
+        ),
+    ];
+    let comparisons: [(&str, Added); 9] = [
+        ("i < key", |i, key| i64::from(i < key)),
+        ("i <= key", |i, key| i64::from(i <= key)),
+        ("i > key", |i, key| i64::from(i > key)),
+        ("i >= key", |i, key| i64::from(i >= key)),
+        ("key < i", |i, key| i64::from(key < i)),
+        ("key <= i", |i, key| i64::from(key <= i)),
+        ("key > i", |i, key| i64::from(key > i)),
+        ("key >= i", |i, key| i64::from(key >= i)),
+        ("not (i <= key)", |i, key| i64::from(i > key)),
+    ];
+    for (condition, added) in comparisons {
+        bodies.push((
+            format!("if {condition}:\n            xs.append(i).unwrap()"),
+            added,
+        ));
+    }
+    let strides = [1i64, 2, -1, -3];
+    let mut source = String::new();
+    for (d, stride) in strides.iter().enumerate() {
+        for (i, (body, ..)) in bodies.iter().enumerate() {
+            source.push_str(&format!(
+                r#"
+def build{d}_{i}(start: i64, stop: i64, key: i64) -> i64:
+    mut xs = [101, 102].unwrap()
+    for i in range(start, stop, {stride}):
+        {body}
+    len(xs)
+"#
+            ));
+        }
+    }
+    source.push_str("\ndef main() -> ():\n    pass\n");
+    let mut heap = crate::value::Heap::default();
+    let program = crate::frontend::compile(&source, &mut heap).unwrap();
+    program.check().unwrap();
+    let mut checked = 0;
+    for (d, stride) in strides.into_iter().enumerate() {
+        for start in [-21, 18] {
+            for n in [0, 1, 2, 7, 8, 9, 12, 23, 40] {
+                let last = start + (n - 1) * stride;
+                let stop = if n == 0 {
+                    start
+                } else {
+                    last + stride.signum()
+                };
+                let keys = BTreeSet::from([
+                    i64::MIN,
+                    i64::MAX,
+                    start - stride,
+                    start,
+                    start + 1,
+                    start + 3 * stride,
+                    last,
+                    stop,
+                ]);
+                for key in keys {
+                    for (i, (_, added)) in bodies.iter().enumerate() {
+                        let mut expected = 2;
+                        let mut index = start;
+                        while if stride > 0 {
+                            index < stop
+                        } else {
+                            index > stop
+                        } {
+                            expected += added(index, key);
+                            index += stride;
+                        }
+                        let mut checker = Checker::new(&program.ops, &heap);
+                        let args = [start, stop, key].map(|n| Fact::new(Shape::Int(n)));
+                        let effect = checker
+                            .infer(&format!("build{d}_{i}"), args.into(), 0, &[])
+                            .unwrap();
+                        let result = effect
+                            .exits
+                            .iter()
+                            .map(|edge| edge.result.as_ref().and_then(Fact::integer))
+                            .collect::<Vec<_>>();
+                        assert_eq!(
+                            result,
+                            [Some(expected)],
+                            "body {i}, range({start}, {stop}, {stride}), key {key}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 8_448);
 }
 
 // Compare the inferred count with direct iteration, including empty,

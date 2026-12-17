@@ -25,7 +25,7 @@ def change(choice: bool, out: &mut Holder) -> Result[(), AllocError]:
     Ok(())
 
 def main() -> Result[(), IoError | AllocError]:
-    left = len(f"{123:d}"?) == 3
+    left = len(f"{123!r}"?) == 3
     mut holder = Holder(choose(left)?)
     change(left, &mut holder)?
     first = holder.doc

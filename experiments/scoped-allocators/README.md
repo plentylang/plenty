@@ -70,9 +70,13 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   including pending operands. Compare `initializer.arena` and `hook.arena`
   for partial construction and destructor order.
 - `facts.rs` and `lists.rs` model destruction rights, backing and ordered
-  suffixes. `long_range.arena` recovers the length after a loop.
-  `tables.rs` distinguishes stored keys, values and membership.
-  See `key_transfer.arena`, `borrowed_rows.arena` and `set_transfer.arena`.
+  suffixes. `ranges.rs` recovers the length after a counted loop. Compare
+  `long_range.arena` with the two filters in `filtered.arena`. Change
+  `i == 22` to `i == 21` and the last position moves from 40 to 41.
+- `tables.rs` distinguishes stored keys, values and membership. See
+  `key_transfer.arena`, `borrowed_rows.arena` and `set_transfer.arena`.
+  In `padded_key.arena` a successful lookup releases the stored key.
+  Removing a space in the query leaves that key in the table.
 - `calls.rs` infers reusable effects relative to argument identities.
   `contracts.rs` is the explicit library boundary.
 - `generators.rs` tracks yielded items and writes to borrowed destinations.

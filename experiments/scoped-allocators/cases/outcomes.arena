@@ -6,7 +6,7 @@ def make(out: &mut list[list[i64]], yes: bool) -> Result[(), AllocError]:
 def main() -> Result[(), IoError | AllocError]:
     a = trace("A", 0)?
     mut xs: list[list[i64]] = []?
-    yes = len(f"{0:d}"?) == 2
+    yes = len(f"{0!r}"?) == 2
     result = with use(&a):
         make(&mut xs, yes)
     match result:

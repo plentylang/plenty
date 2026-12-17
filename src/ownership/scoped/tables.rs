@@ -13,29 +13,46 @@ pub(super) fn formatted_key(f: &CompiledFn, args: &[Operand], selected: bool) ->
     let Source::Format(parts) = f.origins.scoped_source.as_deref()? else {
         return None;
     };
+    use std::fmt::Write;
     let start = usize::from(selected);
-    if parts.len() != args.len().checked_sub(start)? + 1 || parts[0].len() > KEY_BYTES {
-        return None;
-    }
-    let mut text = parts[0].to_string();
-    for ((value, (_, ty)), suffix) in args[start..]
-        .iter()
-        .zip(&f.sig.inputs[start..])
-        .zip(&parts[1..])
-    {
-        let Ty::Ref(inner, false) = ty else {
+    let mut fields = args.get(start..)?.iter().zip(f.sig.inputs.get(start..)?);
+    let mut text = String::new();
+    for part in parts.iter() {
+        if let FormatPart::Literal(s) = part {
+            if s.len() > KEY_BYTES - text.len() {
+                return None;
+            }
+            text.push_str(s);
+            continue;
+        }
+        let (value, (_, Ty::Ref(inner, false))) = fields.next()? else {
             return None;
         };
-        match (&value.value.shape, &**inner) {
-            (Shape::Int(n), t) if t.is_int() => text.push_str(&n.to_string()),
-            (Shape::Bool(flag), Ty::Bool) => text.push_str(if *flag { "True" } else { "False" }),
-            (Shape::Text(s, _), Ty::Str) => text.push_str(s),
+        match (part, &value.value.shape, &**inner) {
+            (FormatPart::Plain, Shape::Int(n), t) if t.is_int() => write!(text, "{n}").ok()?,
+            (FormatPart::Plain, Shape::Bool(flag), Ty::Bool) => {
+                text.push_str(if *flag { "True" } else { "False" });
+            }
+            (FormatPart::Plain, Shape::Text(s, _), Ty::Str) => text.push_str(s),
+            // The integer case of std.fmt.Formatter.number, without a
+            // prefix or grouping. Zeros follow the sign, spaces precede it.
+            (FormatPart::Decimal { width, zero }, Shape::Int(n), t)
+                if t.is_int() && *width <= KEY_BYTES - text.len() =>
+            {
+                if *zero {
+                    write!(text, "{n:0width$}").ok()?;
+                } else {
+                    write!(text, "{n:width$}").ok()?;
+                }
+            }
             _ => return None,
         }
-        if text.len() + suffix.len() > KEY_BYTES {
+        if text.len() > KEY_BYTES {
             return None;
         }
-        text.push_str(suffix);
+    }
+    if fields.next().is_some() {
+        return None;
     }
     let len = text.chars().count();
     Some(Shape::Text(text.into(), len))

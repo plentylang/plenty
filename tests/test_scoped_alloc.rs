@@ -365,7 +365,7 @@ fn collection_contents_can_be_discharged_without_forgetting_outer_storage() {
         &["xs[0]", "depends"],
     );
     reject(
-        &program(&mixed.replace("xs.pop()", "xs.pop(len(f\"{123:d}\"?))")),
+        &program(&mixed.replace("xs.pop()", "xs.pop(len(f\"{123!r}\"?))")),
         &["xs[..]", "may depend"],
     );
     let replaced = case("replace");
@@ -405,7 +405,7 @@ fn dictionary_lookup_can_share_a_value_or_its_fallback() {
     );
     reject(
         &lookup
-            .replace("names.get(\"row\"", "names.get(f\"r{1:d}\"?")
+            .replace("names.get(\"row\"", "names.get(f\"r{1!r}\"?")
             .replace("    drop(saved)\n", ""),
         &[
             "allocator `a`",
@@ -461,11 +461,11 @@ fn only_definite_membership_discharges_a_lookup_fallback() {
     for edit in [
         source.replace(
             "values, \"key\", fallback",
-            "values, f\"k{1:d}\"?, fallback",
+            "values, f\"k{1!r}\"?, fallback",
         ),
         source.replace(
             "    with use(&b):\n        values.insert",
-            "    if len(f\"{1:d}\"?) == 1:\n        with use(&b):\n            values.insert",
+            "    if len(f\"{1!r}\"?) == 1:\n        with use(&b):\n            values.insert",
         ),
     ] {
         reject(&edit, &["allocator `a`", "`selected` may depend", "`pick`"]);
@@ -754,13 +754,18 @@ fn a_known_suffix_can_be_replaced_and_removed_after_a_loop_in_another_function()
         &source.replace("    drop(old)\n", ""),
         &["allocator `a`", "`old`"],
     );
-    let variable = source.replace(
+    let padded = source.replace(
         "prefix(&mut xs, 40)",
         "prefix(&mut xs, len(f\"{1:040d}\"?))",
     );
-    check(&variable).unwrap();
+    // Both spellings pad to 40 columns. An explicit fill and alignment
+    // are outside the subset reconstructed by the allocator checker.
+    let variable = padded.replace(":040d", ":0>40d");
+    assert_eq!(native(&padded), out);
+    assert_eq!(native(&variable), out);
     for (input, a, b) in [
         (&source, "xs[40]", "xs[41]"),
+        (&padded, "xs[40]", "xs[41]"),
         (&variable, "xs[-2]", "xs[-1]"),
     ] {
         reject(
@@ -829,7 +834,7 @@ fn borrowed_entries_update_the_original_slot_and_preserve_sibling_origins() {
         );
     }
     reject(
-        &source.replace("get_mut(-1)", "get_mut(len(f\"{1:d}\"?))"),
+        &source.replace("get_mut(-1)", "get_mut(len(f\"{1!r}\"?))"),
         &["uncertain borrowed element"],
     );
 }
@@ -888,13 +893,13 @@ fn dictionary_values_move_their_rights_and_keep_their_field_order() {
         check(&source.replace(action, &format!("{alias}\n    drop(saved)\n    {action}"))).unwrap();
     }
     reject(
-        &source.replace("docs.insert(\"first\"", "docs.insert(f\"record{1:d}\"?"),
+        &source.replace("docs.insert(\"first\"", "docs.insert(f\"record{1!r}\"?"),
         &["unknown dictionary key"],
     );
     reject(
         &source.replace(
             "take(&mut docs, \"first\")",
-            "take(&mut docs, f\"record{1:d}\"?)",
+            "take(&mut docs, f\"record{1!r}\"?)",
         ),
         &["uncertain dictionary key"],
     );
@@ -1028,11 +1033,11 @@ fn named_results_preserve_which_exit_wrote_the_destination() {
         &source.replace("            xs.clear()\n", ""),
         &["allocator `a`", "`make` wrote"],
     );
-    // Default formatting has a known spelling. An explicit format spec
+    // Default formatting has a known spelling. A conversion to repr
     // above keeps both outcomes possible in the allocator proof.
     check(
         &source
-            .replace("f\"{0:d}\"?", "f\"{0}\"?")
+            .replace("f\"{0!r}\"?", "f\"{0}\"?")
             .replace("            xs.clear()\n", ""),
     )
     .unwrap();
@@ -1435,7 +1440,7 @@ fn updating_and_removing_a_row_releases_the_key_separately_from_the_value() {
     reject(
         &source.replace(
             "        table.insert(key(7)?, [7]?)?",
-            "        if len(f\"{1:d}\"?) == 2:\n            table.insert(key(7)?, [7]?)?",
+            "        if len(f\"{1!r}\"?) == 2:\n            table.insert(key(7)?, [7]?)?",
         ),
         &["allocator `b`", "(stored key)"],
     );
@@ -1512,15 +1517,97 @@ fn computed_keys_distinguish_spelling_from_storage() {
         .replace("    f\"", "    word = \"example\"\n    f\"")
         .replace("independent query item7", "é{7} True False example 🚀");
     assert!(native(&mixed).contains("destroy A\né{7} True False example 🚀 0\n"));
-    // The width happens to leave this key alone. The checker only
-    // evaluates fields without a format specification.
-    let width = source.replace("item{n}", "item{n:01d}");
-    reject(&width, &["allocator `a`", "table"]);
-    let explicit = width.replace(
+    for field in ["n:01d", "n:d"] {
+        let width = source.replace("item{n}", &format!("item{{{field}}}"));
+        assert_eq!(native(&width), out);
+    }
+    // A conversion can produce the same spelling without the proof
+    // knowing it. Clearing an empty table establishes independence.
+    let converted = source.replace("item{n}", "item{n!r}");
+    reject(&converted, &["allocator `a`", "table", "may depend"]);
+    let explicit = converted.replace(
         "    drop(a)",
         "    print(len(table))?\n    table.clear()\n    drop(a)",
     );
     assert!(native(&explicit).contains("0\ndestroy A\nindependent query item7 0\n"));
+}
+
+#[test]
+fn padded_key_releases_the_key_separately_from_the_popped_value() {
+    let source = case("padded_key");
+    let out = native(&source);
+    let grants = out.matches("grant A ").count();
+    assert_eq!(grants, 13);
+    let mut attempts = out.split("baseline\n");
+    for failed in 1..=grants {
+        let attempt = attempts.next().unwrap();
+        assert_eq!(attempt.matches("grant retry ").count(), failed - 1);
+        assert_eq!(attempt.matches("free retry ").count(), failed - 1);
+        assert!(attempt.contains(&format!("refuse retry {failed}\n")));
+        assert!(attempt.ends_with("True\ndestroy retry\n"));
+    }
+    let success = attempts.next().unwrap();
+    assert!(success.contains("reading number -007 section   5\nfree A "));
+    assert!(success.contains("destroy A\nOption[list[i64]].Some([42]) 0\nfree B "));
+    assert!(success.ends_with("destroy B\n"));
+    assert_eq!(attempts.next(), Some(""));
+    assert_eq!(attempts.next(), None);
+    for changed in [
+        source.replace("-007", "00-7"),
+        source.replace("section   5", "section  5"),
+    ] {
+        reject(
+            &changed,
+            &[
+                "allocator `a`",
+                "table[\"reading number -007 section   5\"] (stored key)",
+            ],
+        );
+    }
+    reject(
+        &source.replace("    drop(saved)\n", ""),
+        &["allocator `b`", "saved.Some"],
+    );
+}
+
+#[test]
+fn decimal_keys_match_the_native_formatter_up_to_the_byte_limit() {
+    let source = program(
+        r#"a = budget(4096)?
+mut table: dict[str, list[i64]] = {}?
+table.insert("ITEM", a.list_with_capacity[i64](8)?)?
+query = f"FMT"?
+drop(table.pop(query))
+drop(a)
+print(query, len(table))?"#,
+    );
+    for (field, literal) in [
+        ("{-7i8:4}", "  -7"),
+        ("{255u8:04}", "0255"),
+        ("{0:06d}", "000000"),
+        ("{1234:02d}", "1234"),
+        ("{-9223372036854775808:022d}", "-009223372036854775808"),
+        ("{9223372036854775807u64:020d}", "09223372036854775807"),
+        ("{7:01d}{8:01d}", "78"),
+        ("é{7:062d}", &format!("é{}7", "0".repeat(61))),
+    ] {
+        let example = source.replace("ITEM", literal).replace("FMT", field);
+        assert_eq!(native(&example), format!("{literal} 0\n"));
+        reject(
+            &example.replace(&format!("\"{literal}\""), "\"different\""),
+            &["allocator `a`", "table[\"different\"]", "depends on it"],
+        );
+    }
+    let long = source
+        .replace("ITEM", &format!("é{}7", "0".repeat(62)))
+        .replace("FMT", "é{7:063d}");
+    reject(&long, &["allocator `a`", "table[..]", "may depend"]);
+    for unknown in ["{7:4096d}", "{7:>1d}", "{7!r}"] {
+        reject(
+            &source.replace("ITEM", "7").replace("FMT", unknown),
+            &["allocator `a`", "table[\"7\"]", "may depend"],
+        );
+    }
 }
 
 #[test]
@@ -1537,16 +1624,53 @@ fn list_positions_after_long_ranges() {
     check(&twice.replace("pop(40)", "pop(80)")).unwrap();
     let both = source.replace(operation, "if i == 22:\n            append(&mut xs, i)?\n            continue\n        xs.append([i]?)?");
     check(&both).unwrap();
-    // Exactly one iteration skips the append. A uniform per-iteration
-    // count cannot prove this positive index, even though it is right.
+    // Exactly one iteration skips the append, even after the body of
+    // the loop has been extracted into a helper.
     let skip = source
         .replace(
             operation,
             "if i == 22:\n            continue\n        append(&mut xs, i)?",
         )
         .replace("pop(40)", "pop(39)");
-    reject(&skip, &["allocator `a`", "`xs[..]` may depend"]);
-    assert!(native(&skip.replace("pop(39)", "pop()")).ends_with("destroy A\nbaseline\n39 [39]\n"));
+    let skipped = native(&skip);
+    assert!(skipped.ends_with("destroy A\nbaseline\n39 [39]\n"));
+    assert_eq!(native(&skip.replace("pop(39)", "pop()")), skipped);
+    check(
+        &skip
+            .replace("range(40)", "range(1000000)")
+            .replace("pop(39)", "pop(999999)"),
+    )
+    .unwrap();
+    let two = skip
+        .replace(
+            "continue",
+            "continue\n        if i == 23:\n            continue",
+        )
+        .replace("pop(39)", "pop(38)");
+    let skipped_twice = native(&two);
+    assert!(skipped_twice.ends_with("destroy A\nbaseline\n38 [39]\n"));
+    assert_eq!(native(&two.replace("pop(38)", "pop()")), skipped_twice);
+    reject(
+        &two.replace("pop(38)", "pop(39)"),
+        &["allocator `a`", "xs[38]"],
+    );
+    // The fifth comparison exceeds the bound for a single loop path.
+    let many = (24..=26).fold(two.replace("pop(38)", "pop(35)"), |program, k| {
+        program.replace(
+            operation,
+            &format!("if i == {k}:\n            continue\n        {operation}"),
+        )
+    });
+    reject(&many, &["allocator `a`", "xs"]);
+    assert!(native(&many.replace("pop(35)", "pop()")).ends_with("destroy A\nbaseline\n35 [39]\n"));
+    let varying = skip.replace("i == 22", "len(xs) == 22");
+    reject(
+        &varying.replace("pop(39)", "pop(22)"),
+        &["allocator `a`", "xs"],
+    );
+    assert!(
+        native(&varying.replace("pop(39)", "pop()")).ends_with("destroy A\nbaseline\n22 [21]\n")
+    );
     for (index, live) in [(39, 39), (41, 40)] {
         reject(
             &source.replace("pop(40)", &format!("pop({index})")),
@@ -1565,6 +1689,29 @@ fn list_positions_after_long_ranges() {
         reject(&changed, &["allocator `a`", "xs"]);
         check(&changed.replace("pop(40)", "pop()")).unwrap();
     }
+}
+
+#[test]
+fn counted_branches_distinguish_visited_values_from_skipped_values() {
+    let source = case("filtered");
+    assert!(native(&source).ends_with("destroy A\nbaseline\n40 [2] [47]\n"));
+    let more = source.replace("== 22", "== 21");
+    let less = source.replace("!= 47", "!= 48");
+    let lower = source.replace("i == 22", "i <= 22");
+    let upper = source.replace("i != 47", "47 <= i");
+    for (input, pos, output) in [
+        (&more, 41, "41 [2] [47]\n"),
+        (&less, 39, "39 [4] [2]\n"),
+        (&lower, 30, "30 [24] [47]\n"),
+        (&upper, 51, "51 [43] [45]\n"),
+    ] {
+        reject(input, &["allocator `a`", "xs"]);
+        let changed = input.replace("pop(40)", &format!("pop({pos})"));
+        assert!(native(&changed).ends_with(output));
+    }
+    let twice = source.replacen("            continue", "            append(&mut xs, i)?", 1);
+    reject(&twice, &["allocator `a`", "xs"]);
+    assert!(native(&twice.replace("pop(40)", "pop(42)")).ends_with("42 [2] [47]\n"));
 }
 
 #[test]
@@ -1650,11 +1797,11 @@ fn each_item_can_outlive_the_unrelated_provider_after_cancellation() {
     for uncertain in [
         stop.replace(
             "    first =",
-            "    if len(f\"{1:d}\"?) == 1:\n        drop(take(&mut it))\n    first =",
+            "    if len(f\"{1!r}\"?) == 1:\n        drop(take(&mut it))\n    first =",
         ),
         stop.replace(
             "    yield one",
-            "    if len(f\"{1:d}\".unwrap()) == 1:\n        yield one",
+            "    if len(f\"{1!r}\".unwrap()) == 1:\n        yield one",
         ),
     ] {
         reject(&uncertain, &["allocator `b`", "`first` may depend"]);
@@ -1801,12 +1948,12 @@ fn suspended_generator_writes_outlive_cancellation_or_completion() {
     assert_eq!(native(&moved), out);
     let optional = pending.replace(
         "    drop(it)",
-        "    if len(f\"{0:d}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
+        "    if len(f\"{0!r}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
     );
     let early = resumed
         .replace(
             "    out.clear()",
-            "    if len(f\"{0:d}\".unwrap()) == 1:\n        return\n    out.clear()",
+            "    if len(f\"{0!r}\".unwrap()) == 1:\n        return\n    out.clear()",
         )
         .replace("print(next(it).unwrap())?", "print(next(it))?");
     for input in [optional, early] {

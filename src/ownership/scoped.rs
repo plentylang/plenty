@@ -24,6 +24,7 @@ mod generators;
 mod lists;
 mod memory;
 mod operations;
+mod ranges;
 mod suspension;
 mod tables;
 #[cfg(test)]
@@ -35,9 +36,15 @@ type Paths = Vec<State>;
 const MAX_PATHS: usize = 64;
 
 #[derive(Debug, PartialEq)]
+pub(crate) enum FormatPart {
+    Literal(Arc<str>),
+    Plain,
+    Decimal { width: usize, zero: bool },
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Source {
-    // Literal fragments around fields without conversions or format specs.
-    Format(Arc<[Arc<str>]>),
+    Format(Arc<[FormatPart]>),
     // A wrapper is created at the first call, but its default expressions
     // originate at the declaration, possibly in a different package.
     Wrapper {

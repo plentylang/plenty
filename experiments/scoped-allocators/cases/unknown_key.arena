@@ -2,7 +2,7 @@ def main() -> Result[(), IoError | AllocError]:
     a = trace("A", 0)?
     b = trace("B", 0)?
     key = with use(&a):
-        f"unknown spelling {123:d}"?
+        f"unknown spelling {123!r}"?
     mut values: dict[str, list[i64]] = {}?
     with use(&b):
         values.insert(key, [2]?)?

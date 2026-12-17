@@ -61,8 +61,20 @@ pub(super) enum Shape {
     Remaining(usize),
     // Unknown positive countdown at the head of a long range. Only a
     // single decrement of this particular count proves a completed step.
-    Counting(usize),
-    Counted(usize),
+    Counting(ranges::Counter),
+    Counted(ranges::Counter),
+    // The corresponding user index, one advance and a test of the
+    // index against a fixed value. The comparison never selects a path.
+    Index {
+        step: usize,
+        stride: i64,
+    },
+    Advanced(usize),
+    IndexTest {
+        step: usize,
+        test: ranges::Partition,
+        positive: bool,
+    },
     Bool(bool),
     Text(std::sync::Arc<str>, usize),
     Arena(Id),

@@ -67,13 +67,19 @@ length is known, removing the last item in the prefix transfers its
 dependencies to the result. Clearing the list releases its contents and
 keeps its provider.
 
-For a range of up to eight iterations, the checker follows the compiler's
-countdown. For a longer range, the checker asks how many elements one
-iteration adds to the original list. It can recover the final length if
-every path back to the condition adds the same number and decrements the
-countdown exactly once. Only normal exhaustion gets this length. Early
-exits keep their own facts. The comparison from nine to one million
-iterations requires the same number of visits to typed operations.
+For up to eight iterations, the checker follows the compiler's range
+countdown. For longer ranges, it checks that each path back to the
+condition decrements the countdown once. It can recover the final length
+when every such path adds the same number of items to the original list.
+
+When growth varies, the checker can count which iterations take each path.
+It tracks up to four comparisons per path between an `i64` index and fixed
+integers. It verifies the index advance and splits the range at the comparison
+boundaries. All possible paths in each part must agree on growth. For
+example, skipping 22 in `range(80, 0, -2)` leaves 39 appends. Skipping 21
+leaves 40. Only normal exhaustion gets the computed length. Early exits
+keep their own facts. In the position tests below, increasing the count
+from nine to one million required no extra visits to typed operations.
 
 A dictionary tracks up to eight entries by integer, Boolean or short text
 key. Each entry separates the key's backing, the value and whether the
@@ -83,8 +89,9 @@ original key. Removing the entry releases the key and transfers only
 the value. A set's `pop` transfers the stored member itself.
 
 The checker compares text by contents up to 64 bytes. It can reconstruct
-simple interpolations of known integers, Booleans and strings without
-losing the storage of the result. It also distinguishes the scalar count
+simple interpolations of known integers, Booleans and strings, including
+decimal integers padded with spaces or zeros to a fixed width. The spelling
+and the result's backing are separate facts. It distinguishes the scalar count
 for `len` from the byte count for `byte_len`. Known membership can rule
 out the fallback in `get`. A local `get_mut` or `get_ref` at a known
 position tracks the original place through `match`, `?` and `unwrap`.
@@ -99,7 +106,7 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 66,794 cases.
+The independent comparisons below cover 75,602 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -109,7 +116,8 @@ The independent comparisons below cover 66,794 cases.
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
 | Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
 | Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
-| Final list position | 900 | Compare the inferred last position with ordinary list arithmetic for five loop bodies, four initial lengths, nine counts and five indices. |
+| Final list position | 1,260 | Compare the inferred last position with ordinary list arithmetic for seven loop bodies, four initial lengths, nine counts and five indices. |
+| Filtered growth | 8,448 | Compare the result of 16 loop bodies with direct iteration. Include descending ranges, thresholds in either operand order, multiple tests, skipped values and both `i64` extremes. |
 | Yielded lists | 33 | Resume through a helper at 11 positions, with an extra step always taken, never taken or uncertain. Check the possible origins of the returned list. |
 | Borrowed writes | 39 | Check the original list, ten suspensions, completion and repeated calls after completion, with the same three choices of extra step. |
 
@@ -118,18 +126,18 @@ ordinary checking and the experiment. They cover recursion, a function
 value, a callback, a closure, a generator, a joined worker, safe field
 order, relocation, a final insertion after a loop and a dead conditional.
 
-Seven more controls pass. They cover removing the first of nine items,
-a dead branch tested against an empty list's length, `xs.pop(8)` and
-`xs.pop(40)` after uniform loops and a final append, `table.pop(7)` on
-the only entry, `xs.pop(len(""))` and removing `"item7"` with
-`table.pop(f"item{7}"?)`. These controls say little about rejection
-rates in applications. Two small variations show where the checker loses
-precision.
+Nine more controls pass. They cover removing the first of nine items, a
+dead branch tested against an empty list's length, `xs.pop(len(""))` and
+three positions after a loop and a final append. These include `xs.pop(39)`
+after skipping 22 in `range(40)`. Dictionary cases remove the only entry
+with `table.pop(7)` or find `"item7"` with `f"item{7}"` and `f"item{7:01d}"`.
+These controls say little about rejection rates in applications. Two
+small variations show where the checker loses precision.
 
 | Rejected edit | What remains unknown | Accepted equivalent in this example |
 | --- | --- | --- |
-| `xs.pop(39)` after skipping the append at `i == 22` in a 40-iteration loop and appending once more | How often the two different paths run | `xs.pop()` |
-| Removing `"item7"` with `table.pop(f"item{7:01d}"?)` | The effect of a format specification on the query | `table.pop("item7")`, which also avoids allocating the query |
+| `xs.pop(22)` after skipping each append once `len(xs) == 22` in a 40-iteration loop and appending once more | Growth depends on the evolving list length | `xs.pop()` |
+| Removing `"item7"` with `table.pop(f"item{7!r}"?)` | The effect of the representation conversion | `table.pop("item7")`, which also avoids allocating the query |
 
 The proof rejects a merge that would erase a destruction right. It also
 excludes uncertain borrowed positions, mutable access to an owner from
@@ -183,13 +191,13 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 91 runnable cases passed `--check` and produced identical output in
+All 93 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 45 edits that request premature release,
+tries `escapes.arena` and 47 edits that request premature release,
 including edits in three package applications. Each diagnostic agreed
-across the six check and build combinations. None of the 276 attempts
+across the six check and build combinations. None of the 288 attempts
 produced a binary. Valgrind Memcheck found no errors or definite or
-indirect leaks in 182 default and fast-compile runs. These checks cover
+indirect leaks in 186 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -227,6 +235,11 @@ even for a provider with no successful requests.
   printing the new rows. In `tracked_share.arena` the program dropped a
   share, cleared a list of shares and grew the surviving list through
   its original provider before destroying it.
+- In `padded_key.arena`, a literal query removed an entry with a formatted
+  key. The key's arena was destroyed before the returned list was printed.
+  Removing one space from the query kept the stored key live. The diagnostic
+  named that key. Keeping the returned list instead blocked release of
+  the list's provider.
 
 ### Calls, suspension and cancellation
 
@@ -285,7 +298,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 114 attempts
+The sweeps below refuse each successive request. All 127 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
@@ -298,6 +311,7 @@ selection matched the traces for URL, Counter and JSON.
 | Outer dictionary construction and insertion of an owning document | 5 |
 | Detachment of two rows with shared text | 13 |
 | Collection of 40 yielded items | 7 |
+| Formatting a key with two padded integers | 13 |
 
 | Case | Observation |
 | --- | --- |

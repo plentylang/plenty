@@ -139,30 +139,50 @@ impl Frame<'_, '_> {
             }
             Op::PushUnit | Op::PushFloat { .. } | Op::PushBytes(_) => s.push(Fact::unknown()),
             Op::Not => {
-                let b = s.pop()?.value.boolean();
-                s.push(b.map_or_else(Fact::unknown, |v| Fact::new(Shape::Bool(!v))));
+                let shape = match observed(s.pop()?)?.shape {
+                    Shape::Bool(v) => Shape::Bool(!v),
+                    Shape::IndexTest {
+                        step,
+                        test,
+                        positive,
+                    } => Shape::IndexTest {
+                        step,
+                        test,
+                        positive: !positive,
+                    },
+                    _ => Shape::Opaque,
+                };
+                s.push(Fact::new(shape));
             }
-            Op::Eq | Op::Ne => {
+            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
                 let b = observed(s.pop()?)?;
                 let a = observed(s.pop()?)?;
-                let equal = a
-                    .integer()
-                    .zip(b.integer())
-                    .map(|(a, b)| a == b)
-                    .or_else(|| a.boolean().zip(b.boolean()).map(|(a, b)| a == b));
-                s.push(equal.map_or_else(Fact::unknown, |eq| {
-                    Fact::new(Shape::Bool(eq == matches!(op, Op::Eq)))
-                }));
+                s.push(Fact::new(ranges::compare(op, &a, &b)));
             }
-            Op::Gt | Op::Integer(IntegerOp::WrappingSub) => {
+            Op::Integer(IntegerOp::WrappingAdd) => {
+                let rhs = observed(s.pop()?)?.integer();
+                let left = s.pop()?;
+                // A short counted range retains its exact i64 index. The
+                // typed operation also handles narrower wrapping sums.
+                let wide = left.place.as_ref().is_some_and(|p| {
+                    p.path.is_empty() && slot_type(self.f, p.slot as usize) == &Ty::I64
+                });
+                let lhs = observed(left)?;
+                let next = match lhs.shape {
+                    Shape::Int(n) if wide => {
+                        rhs.map_or(Shape::Opaque, |by| Shape::Int(n.wrapping_add(by)))
+                    }
+                    Shape::Index { step, stride } if rhs == Some(stride) => Shape::Advanced(step),
+                    _ => Shape::Opaque,
+                };
+                s.push(Fact::new(next));
+            }
+            Op::Integer(IntegerOp::WrappingSub) => {
                 let rhs = observed(s.pop()?)?.integer();
                 let lhs = observed(s.pop()?)?;
-                let shape = match (op, lhs.shape, rhs) {
-                    (Op::Gt, Shape::Remaining(n), Some(0)) => Shape::Bool(n > 0),
-                    (Op::Integer(_), Shape::Remaining(n), Some(1)) if n > 0 => {
-                        Shape::Remaining(n - 1)
-                    }
-                    (Op::Integer(_), Shape::Counting(step), Some(1)) => Shape::Counted(step),
+                let shape = match (lhs.shape, rhs) {
+                    (Shape::Remaining(n), Some(1)) if n > 0 => Shape::Remaining(n - 1),
+                    (Shape::Counting(count), Some(1)) => Shape::Counted(count),
                     _ => Shape::Opaque,
                 };
                 s.push(Fact::new(shape));
@@ -173,10 +193,7 @@ impl Frame<'_, '_> {
             | Op::Div
             | Op::FloorDiv(_)
             | Op::Modulo(_)
-            | Op::Contains
-            | Op::Lt
-            | Op::Ge
-            | Op::Le => scalar(&mut s, 2, 1)?,
+            | Op::Contains => scalar(&mut s, 2, 1)?,
             Op::CheckedCast(_) | Op::Cast(_) | Op::FloatNeg => scalar(&mut s, 1, 1)?,
             Op::TryCast(_) => {
                 s.pop()?;
