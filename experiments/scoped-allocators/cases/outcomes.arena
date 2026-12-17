@@ -1,0 +1,19 @@
+def make(out: &mut list[list[i64]], yes: bool) -> Result[(), AllocError]:
+    if yes:
+        return out.append([1]?)
+    Err(AllocError.OutOfMemory)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut xs: list[list[i64]] = []?
+    yes = len(f"{0}"?) == 2
+    result = with use(&a):
+        make(&mut xs, yes)
+    match result:
+        case Ok(_):
+            xs.clear()
+            drop(a)
+        case Err(_):
+            drop(a)
+    print("baseline")?
+    Ok(())

@@ -1,0 +1,282 @@
+//! Storage contracts at the small, audited boundary of the experiment.
+//! Dispatch on resolved symbols and compiler-provided library provenance.
+//! A similarly spelled user method can never acquire a library contract.
+use super::*;
+
+pub(super) fn intrinsic(name: &str) -> bool {
+    matches!(
+        name,
+        "spike_bump"
+            | "spike_trace"
+            | "spike_spare"
+            | "spike_pool"
+            | "spike_budget"
+            | "$scoped.current"
+            | "spike_detach"
+            | "__plenty_class_SpikeSelection.new"
+            | "__plenty_class_SpikeSelection.__enter__"
+            | "__plenty_class_SpikeSelection.__exit__"
+    ) || name.starts_with("__plenty_fstring_")
+}
+
+// Display names of generic instances keep their receiver and method type
+// parameters. Erase only the brackets, not the declaring module or class.
+fn family(name: &str) -> String {
+    let mut depth = 0;
+    let mut out = String::new();
+    for c in name.trim_start_matches("__plenty_class_").chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn success(ty: &Ty) -> Ty {
+    if let Ty::Enum(t) = ty
+        && t.is_result()
+    {
+        return t.get().variants[0].fields[0].clone();
+    }
+    ty.clone()
+}
+
+impl Frame<'_, '_> {
+    pub(super) fn selected(&self, s: &State) -> bool {
+        s.active.last().map_or_else(
+            || {
+                self.f
+                    .sig
+                    .inputs
+                    .iter()
+                    .any(|(n, _)| n.starts_with("$scoped."))
+            },
+            |a| {
+                a.binding
+                    .is_some_and(|i| !memory::local_name(self.f, i).ends_with(".system"))
+            },
+        )
+    }
+
+    pub(super) fn contract(
+        &mut self,
+        mut s: State,
+        symbol: &str,
+        args: Vec<Operand>,
+        f: &CompiledFn,
+    ) -> Result<Paths> {
+        let name = family(symbol);
+        if self.selected(&s)
+            && matches!(
+                name.as_str(),
+                "std.collections.Counter.new"
+                    | "std.json.parse_text"
+                    | "std.bytes.with_capacity"
+                    | "std.url.parse"
+                    | "std.json.encode_text"
+                    | "std.json.encode"
+                    | "std.json.encoder"
+                    | "std.collections.Counter.most_common"
+                    | "std.collections.Counter.least_common"
+                    | "std.db.kv.Store.get"
+                    | "std.db.kv.Scan.next"
+                    | "std.db.sqlite.rows.Reader.collect"
+            )
+        {
+            return Err(self.unknown(&format!(
+                "an unrouted factory `{name}` under a selected allocator"
+            )));
+        }
+        let ty = f.sig.outputs.first().unwrap_or(&Ty::Unit);
+        let provider = |i: usize| args[i].value.provider(&self.at);
+        let fresh = |i: usize| Fact::fresh(provider(i), &self.at);
+        let list = |deps: Deps, items: Deps| Fact {
+            own: deps,
+            shape: Shape::List(List::many(items)),
+        };
+        let empty = Fact::unknown;
+        let result = match name.as_str() {
+            "SpikeSelection.new" => empty(),
+            "SpikeSelection.__enter__" => {
+                s.active.push(memory::Selection {
+                    manager: args[0].target()?.slot,
+                    binding: None,
+                    deps: Deps::new(),
+                });
+                empty()
+            }
+            "SpikeSelection.__exit__" => {
+                let active = s
+                    .active
+                    .pop()
+                    .ok_or("selection cleanup with no active scope")?;
+                if active.manager != args[0].target()?.slot {
+                    return Err(self.error("inconsistent selection cleanup"));
+                }
+                // This borrowed local has no DropLocal. End its lifetime
+                // here so a loop can't carry a dead identity around again.
+                if let Some(slot) = active.binding {
+                    s.locals[slot as usize] = Operand::default();
+                }
+                empty()
+            }
+            "spike_bump" | "spike_trace" | "spike_spare" | "spike_pool" | "spike_budget" => {
+                let mut arena = if name == "spike_spare" {
+                    empty()
+                } else {
+                    fresh(0)
+                };
+                if name == "spike_trace" {
+                    include(&mut arena.own, args[1].value.all());
+                }
+                arena.shape = Shape::Arena(self.fresh_id());
+                arena.fallible()
+            }
+            "$scoped.current" => fresh(0),
+            "spike_detach" => {
+                let deps = fresh(0).own;
+                list(deps.clone(), deps).fallible()
+            }
+            n if n.starts_with("__plenty_fstring_") => {
+                let text = if n.ends_with("_in") {
+                    fresh(0)
+                } else {
+                    empty()
+                };
+                text.fallible()
+            }
+            "std.fmt.allocation_only" | "std.fmt.allocation_or_format" => args[0].value.clone(),
+            "std.alloc.system" => empty(),
+            "std.alloc.pool" | "std.alloc.budget" => fresh(0).fallible(),
+            "std.alloc.Allocator.share" if args[0].value.controls() => {
+                return Err(self.unknown("conversion of a controlled owner to a retained handle; use current() inside its selection"));
+            }
+            "std.alloc.Allocator.share" | "std.alloc.ByteBlock.split_off" => fresh(0),
+            "std.alloc.Allocator.block"
+            | "std.alloc.Allocator.bytes_with_capacity"
+            | "std.alloc.Allocator.slice_text"
+            | "std.alloc.Allocator.slice_bytes"
+            | "std.alloc.Allocator.concat_text" => fresh(0).fallible(),
+            "std.alloc.Allocator.list_with_capacity"
+            | "std.alloc.Allocator.dict_with_capacity"
+            | "std.alloc.Allocator.set_with_capacity" => {
+                Fact::collection(&success(ty), fresh(0).own).fallible()
+            }
+            "std.alloc.Allocator.copy" => args[1].value.copied(provider(0), &self.at)?,
+            "std.alloc.Allocator.slice" => {
+                let items = args[1].value.sliced_items()?;
+                let mut out = list(fresh(0).own, items);
+                out.uncertain();
+                out.fallible()
+            }
+            "std.alloc.Allocator.box" => {
+                let value = args[1].value.clone();
+                if value.controls() {
+                    return Err(self.unknown("a controlled owner in BoxError"));
+                }
+                let mut boxed = Fact::fields([("value".into(), value.clone())]);
+                boxed.own = fresh(0).own;
+                let mut out = boxed.ok();
+                out.join(&Fact::opaque(value.all()).err())?;
+                out
+            }
+            "std.io.cursor" => Fact::fields([("data".into(), args[0].value.clone())]),
+            "std.url.parse_in"
+            | "std.json.encode_text_in"
+            | "std.json.encode_in"
+            | "std.json.encoder_in" => fresh(0).fallible(),
+            "std.json.Encoder.take" => Fact::fresh(args[0].value.own.clone(), &self.at).fallible(),
+            "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
+            "std.collections.Counter.add" => {
+                if args[1].value.controls() {
+                    return Err(self.unknown("a controlled owner in a Counter key"));
+                }
+                let mut counter = args[0].value.clone();
+                let mut key = Fact::opaque(args[1].value.all());
+                include(&mut counter.own, key.all());
+                key.uncertain();
+                // Only the success edge publishes the key. An error may
+                // instead return the supplied key to the caller.
+                let mut failed = s.clone();
+                failed.push(key.err());
+                s.replace(args[0].target()?, counter)?;
+                s.push(empty().ok());
+                return Ok(vec![s, failed]);
+            }
+            "std.collections.Counter.most_common_in"
+            | "std.collections.Counter.least_common_in"
+            | "std.collections.Counter.most_common"
+            | "std.collections.Counter.least_common" => {
+                let deps = if name.ends_with("_in") {
+                    fresh(1).own
+                } else {
+                    Deps::new()
+                };
+                let mut items = args[0].value.all();
+                include(&mut items, deps.clone());
+                list(deps, items).fallible()
+            }
+            "std.db.kv.Store.get_in" => fresh(args.len() - 1).option().fallible(),
+            "std.db.kv.Scan.next_in" => {
+                let entry = Fact::fields([("key".into(), fresh(1)), ("value".into(), fresh(1))]);
+                entry.option().fallible()
+            }
+            "std.db.sqlite.rows.Reader.collect_in" | "std.db.sqlite.rows.Reader.collect" => {
+                let deps = if name.ends_with("_in") {
+                    fresh(1).own
+                } else {
+                    Deps::new()
+                };
+                list(deps.clone(), deps).fallible()
+            }
+            "std.db.sqlite.rows.Reader.collect_into" => {
+                let mut out = args[1].value.clone();
+                if out.controls() {
+                    return Err(self.unknown("collect_into over a controlled owner"));
+                }
+                let mut rows = out.contents();
+                include(&mut rows, out.own.clone());
+                out.shape = Shape::List(List::many(rows));
+                // Whole rows published before refusal remain on either exit.
+                s.replace(args[1].target()?, out)?;
+                empty().fallible()
+            }
+            // Explicit range steps arrive through NonZero[i64]'s field.
+            "NonNegative.new" | "NonZero.new" => {
+                Fact::fields([("value".into(), args[0].value.clone())])
+            }
+            "std.alloc.layout"
+            | "std.alloc.ByteBlock.len"
+            | "std.bytes.Bytes.len"
+            | "std.bytes.with_capacity"
+            | "std.collections.Counter.new"
+            | "std.url.parse"
+            | "std.json.limits"
+            | "std.json.encoder"
+            | "std.json.encode"
+            | "std.json.encode_text"
+            | "std.json.write_pending"
+            | "std.json.Encoder.start_array"
+            | "std.json.Encoder.end_array"
+            | "std.json.Encoder.integer"
+            | "std.json.Encoder.pending"
+            | "std.json.Encoder.written"
+            | "std.db.kv.memory"
+            | "std.db.kv.Store.scan_all"
+            | "std.db.kv.Store.put"
+            | "std.db.kv.Store.get"
+            | "std.db.kv.Scan.next"
+            | "std.db.sqlite.memory"
+            | "std.db.sqlite.Connection.prepare"
+            | "std.db.sqlite.rows.reader" => empty(),
+            _ => return Err(self.unknown(&format!("library call `{symbol}`"))),
+        };
+        if !f.sig.outputs.is_empty() {
+            s.push(result);
+        }
+        Ok(vec![s])
+    }
+}

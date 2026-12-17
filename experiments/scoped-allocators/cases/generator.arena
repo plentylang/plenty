@@ -1,0 +1,18 @@
+def produce() -> Generator[list[i64]]:
+    yield [1].unwrap()
+    yield [2].unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut it = with use(&a):
+        produce()
+    item = with use(&b):
+        next(it).unwrap()
+    drop(it)
+    drop(b)
+    print(item)?
+    drop(item)
+    drop(a)
+    print("baseline")?
+    Ok(())

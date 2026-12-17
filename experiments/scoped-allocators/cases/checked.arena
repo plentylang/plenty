@@ -1,0 +1,13 @@
+def build(n: i64) -> Result[list[i64], AllocError | OverflowError[i64]]:
+    xs = checked:
+        [n + 1]?
+    Ok(xs?)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    with use(&a):
+        print(build(i64.MAX).is_err())?
+        print(build(0).unwrap())?
+    drop(a)
+    print("baseline")?
+    Ok(())

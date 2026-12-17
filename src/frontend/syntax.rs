@@ -51,6 +51,9 @@ pub(super) struct TypeRef {
 
 #[derive(Clone, Default)]
 pub(super) struct TypeMetadata {
+    /// Extra policy input of a thin function value in the opt-in driver.
+    #[cfg(feature = "scoped-alloc-spike")]
+    pub(super) scoped_dispatch: bool,
     pub(super) value: Option<Box<Expr>>,
     pub(super) value_parameter: bool,
     /// Substitutes a source type parameter, rather than a written concrete type.

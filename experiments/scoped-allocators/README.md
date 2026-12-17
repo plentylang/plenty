@@ -1,10 +1,11 @@
 # Scoped allocator experiment
 
-This is a compiler experiment for B13. Start with the [proposal](../../book/src/proposals/scoped-allocators.md)
+This is a compiler experiment for B13. Start with the
+[proposal](../../book/src/proposals/scoped-allocators.md)
 and [evidence](../../book/src/proposals/scoped-allocators/evidence.md).
-The ordinary compiler does not enable these rules. A successful run demonstrates
-the tested case only. The pass runs before typing and cannot certify arbitrary
-Plenty programs.
+The ordinary compiler does not enable these rules. Only the opt-in driver
+runs the extra pass over Plenty's typed ownership operations. It covers
+closed programs with a small set of audited library contracts.
 
 ## Run a case
 
@@ -29,31 +30,54 @@ the caller's policy for the diagnostic.
 Run the proof, native output, grant balance and diagnostic assertions together.
 
 ```sh
-cargo test --locked --features scoped-alloc-spike --lib --test integration scoped_alloc
+cargo test --locked --features scoped-alloc-spike --lib --test integration \
+    -- scoped_alloc ownership::scoped::
 ```
 
-`just test` includes these checks through `--all-features`. The driver accepts
-`--fast-compile` for debugging. Pass `--shared` to use one body for a helper
-called both at the root and under a selected allocator.
+`just test` includes these checks through `--all-features` and injects a
+failed worker start. The driver accepts `--fast-compile` for debugging.
+Pass `--shared` to share the same body between callers at the root
+and under a selected allocator.
+
+Compare all native outputs and the escaping-error diagnostic in those
+three modes. On Linux, add `--memcheck` to run the optimized and
+fast-compile binaries under Valgrind and check for errors, definite leaks
+and indirect leaks.
+
+```sh
+cargo build --locked --release --example scoped_alloc --features scoped-alloc-spike
+python3 -B experiments/scoped-allocators/verify.py --memcheck
+```
 
 ## Follow an allocation
 
 - `support.inc` supplies the experiment's private prelude. `bump`, `budget`,
   `pool`, `trace` and `spare` introduce controlled owners. Ordinary
   `std.alloc` handles retain their B13 lifetime rules.
-- `checker/` models the original program. Start with the live slots in
-  `state.rs`, dependencies in `value.rs`, calls in `expressions.rs` and
-  control flow in `mod.rs`. User-defined special methods and calls with
-  unknown effects are outside the experiment.
-- `rewrite.rs` threads a borrowed selector through direct calls that need
-  it and adapts a finite set of library operations. The frontend lowers
-  selected literals, comprehensions, interpolation, text addition and
-  owning slices. Normal Plenty checks then run on the result.
+- `plan.rs` finds paths to fresh allocations, including cycles. `rewrite.rs`
+  routes policies through ordinary calls, function values, closures, workers
+  and generators. The frontend resolves the receiver before adapting a
+  method. Run `branch_callback.arena` and `mixed_callback.arena` to compare
+  invocation of a named function with use of captured state.
+- `src/ownership/scoped.rs` starts the proof at `main` after ordinary
+  certification. In `src/ownership/scoped/`, `control.rs` follows typed
+  branches and cleanup. `memory.rs` checks releases against live places,
+  including pending operands. Compare `document.arena` and `initializer.arena`
+  for whole-value and partial construction order.
+- `facts.rs` and `lists.rs` model destruction rights, backing and ordered
+  suffixes. `tables.rs` tracks dictionary values separately from stored keys.
+  Compare `table.arena` and `stored_key.arena`.
+- `calls.rs` infers reusable effects relative to argument identities.
+  `contracts.rs` is the explicit library boundary.
+  `suspension.rs` covers cancellation at a yield, worker start failure,
+  explicit join and automatic finish. See `cancel_frame.arena`,
+  `worker_start.arena` and `cancellation.arena`.
 - `cases/` contains executable inputs. `tests/test_scoped_alloc.rs` also
   checks unsafe edits, conservative rejections and the order of native
   events. The tracing provider encodes request identity in the size of
   each block so the harness can check matching releases and bytes at
-  every reclamation point.
+  every reclamation point. It also checks that granting providers are
+  destroyed. Balanced block counts alone can miss a leaked handle.
 
 ## Reproduce the cost comparison
 
@@ -90,10 +114,11 @@ Each generated function applies its predecessor twice to a number.
 The benchmark runs only the two compilers' `--check` paths. It never
 executes the exponentially large call tree.
 
-The [factory runs](measurements/factories.jsonl) and [helper checks](measurements/helpers.jsonl)
+The [factory runs](measurements/factories.jsonl) and
+[helper checks](measurements/helpers.jsonl)
 are the raw samples for the published measurements. The host ran Linux
 7.3.8 on an AMD Ryzen 7 7840HS with Rust 1.100.1, Python 3.15.3, perf 7.3.9,
 Valgrind 3.28.1, GNU binutils 2.47 and strace 7.3. The compiler builds
-enabled Cargo incremental compilation. The timed Plenty builds disabled
-the function cache. Mapping traces were collected separately on the same
-200-iteration executables.
+disabled Cargo incremental compilation. The timed Plenty builds disabled
+the function cache. The script collected mapping traces on the same
+200-iteration executables after profiling.

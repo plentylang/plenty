@@ -1,11 +1,13 @@
 # Scoped defaults and owned arenas
 
 **Decision for issue #1107 — keep explicit B13 storage selection.** The
-experimental compiler can follow a caller's choice into ordinary generic
-helpers in another package. It also found failure paths on which an apparently
-safe move would delay reclamation. Its proof covers a restricted language and
-a short list of library contracts. Keep this design unscheduled. See the
-[tests and measurements](scoped-allocators/evidence.md).
+typed ownership experiment accepts all ten safe programs rejected by the
+first prototype and five further checks of collection lifetime.
+It can return a record that owns its arena, follow storage across
+package boundaries and check partial initialization and cancellation.
+The proof relies on seeing the complete program and on a small set of
+trusted library contracts. The [tests and measurements](scoped-allocators/evidence.md)
+support keeping general adoption unscheduled.
 
 ## Three separate operations
 
@@ -104,13 +106,39 @@ in fixed locations, but relocation in a growing list needs another solution.
 The experiment uses B13's allocated provider state. Registration can fail and
 handles and blocks retain atomic counts.
 
-A `Document` with fields `arena` then `nodes` destroys the arena first.
-Reversing the fields fixes ordinary whole-value teardown. It leaves questions
-about constructing nodes after the arena, cleanup after partial initialization,
-moving the whole document, returning it, taking either field and replacing the
-arena while old nodes survive. Supporting this needs an identity that moves
-with the aggregate and checked sibling obligations on each operation. The
-prototype rejects either layout at the transfer of the controlled owner.
+### Moving an arena with its data
+
+The experiment represents the right to destroy an arena separately from
+the set of identities its data needs. Returning the same record type twice
+creates two independent identities. Moving a record transfers its right.
+Replacing a field must first permit destruction of its old contents.
+`replace` can instead give the old right to the caller, which must keep
+it until the old nodes are gone.
+
+`Document` must destroy `nodes` before `arena`. With these fields in
+declaration order, this construction also has safe failure cleanup.
+
+```text
+class Document:
+    nodes: list[i64]
+    ok: i64
+    arena: alloc.Allocator
+
+Ok(Document(nodes, last()?, a))
+```
+
+If `last()` fails, `nodes` is pending on the operand stack and `a` is
+still a local. Unwinding drops the nodes first. Moving `arena` ahead of
+`ok` and calling `Document(nodes, a, last()?)` preserves whole-record
+destruction order and changes the failure path. The pending operands unwind
+in reverse evaluation order and would destroy `a` first. The checker
+rejects that construction.
+
+A list can also hold the right. Growing that list moves the handle while
+the provider stays at its registered address. Clearing, removing or
+overwriting an element must preserve any outstanding obligation. The
+experiment rejects a move if merging paths or summarising an unknown
+list position would lose the identity.
 
 ## How to escape safely
 
@@ -142,32 +170,35 @@ allocator, or return an independent variant.
 
 ## Calling and concurrency boundaries
 
-The experiment passes a borrowed policy only along direct call paths to an
-inherited factory. A helper that installs its own default can cut that path.
-Separate ordinary and selected bodies keep the ordinary fast path in mixed
-call trees. The reference naturally disappears on `return`, `?`, `break` and
-`continue`. A thread-local alternative would need a restoration guard on
-every exit and a rule for callbacks re-entering on a different task. It hides
-a dependency from the calling convention while leaving the proof necessary.
+The driver propagates a hidden argument along paths to fresh allocations.
+An inner override can cut the path. Separate ordinary and selected bodies
+keep the ordinary fast path in mixed call trees. The borrowed parameter
+disappears on `return`, `?`, `break` and `continue`. A thread-local design
+would need a restoration guard on every exit and an explicit rule for
+re-entry on another task. It would also hide the choice from the caller
+without removing the need to check lifetime dependencies.
 
-- Indirect calls need an effect contract for the callee and its captures.
-  Recursive functions need converged summaries. Generated helpers and native
-  adapters must declare the same storage roles.
-- A lazy generator could select at each advance. Previously built values and
-  captures would retain their original identities across suspension, including
-  destruction without another advance. Creation-site selection would instead
-  require retaining the policy until the generator dies.
-- Structured workers could borrow a policy until every exit joins them.
-  Account for the returned value and cleanup on the worker. An independent
-  task must own its policy or use an independent root. Task migration must
-  carry the policy and respect provider affinity.
-- Keep worker certification, provider locks, reentrancy traps and the
-  whole-program retained-allocator/actor exclusion. Abandoning an actor may
-  skip cleanup. [Thread-confined experimental arenas](../design/stdlib/experimental-alloc.md)
-  cannot follow migrating work.
+| Boundary | Policy and lifetime in the experiment |
+| --- | --- |
+| Direct and recursive calls | Borrow the caller's choice when needed. Infer results, writes and destruction against the actual inputs. Revisit recursive calls until the effects agree. |
+| Named function value | Select at invocation. Check every possible known target. The targets need a common calling convention, including ones that make no requests. |
+| Capturing closure | Capture the choice when constructing a closure that needs it. A later call can write dependent values through mutable captures. Dropping the closure alone cannot release those values. |
+| Lazy generator | Use the creation policy even when advanced under another policy. A collector can allocate its outer buffer elsewhere. Check cancellation before the first resume and at every yield. Each yielded value carries its own dependencies. |
+| Structured worker | A named worker can inherit the selection at spawn. A closure job brings its captures. Check ownership on failed start and keep input storage and unpublished output live through explicit or automatic join. A cancellation request alone changes neither obligation. |
 
-These are requirements for a broader design. The driver rejects unsupported
-calls, workers and suspended computations.
+A failed start can return an unstarted job inside `SpawnError`. Propagating
+it can carry an arena dependency into the caller, just like a diagnostic.
+`drop_job()` discards the job and must release its captures in a safe order.
+On a successful start the loan checker keeps borrowed destinations
+inaccessible until join. Writes can remain after the worker finishes, even
+if the caller discards the result.
+
+The experiment retains worker certification, provider locks, reentrancy
+traps and the whole-program retained-allocator/actor exclusion. Independent
+tasks, migration and actor abandonment need different guarantees. An
+abandoned actor may skip cleanup entirely. [Thread-confined experimental
+arenas](../design/stdlib/experimental-alloc.md) cannot follow migrating
+work.
 
 ## Compatibility and adoption
 
@@ -187,10 +218,11 @@ They express reuse, partial progress and retry points a default cannot
 supply. A caller may also need to select one role inside a library where
 it cannot place a scope.
 
-A future compiler would need proof over resolved, typed operations and the
-actual cleanup graph, complete library effects and independently checked
-contracts at separate compilation boundaries. Revisit opt-in inheritance
-only after proving the common cases across those boundaries and measuring
+The typed proof currently follows a closed executable after ordinary
+ownership checks. A production design would need checked effects across
+separate compilation, complete coverage of library and compiler-generated
+storage, and an audit of every retained handle through native cleanup.
+Revisit opt-in inheritance after proving those boundaries and measuring
 larger programs. Keep existing binaries, signatures and explicit operations
 compatible through any transition. Elide a reference count only for a proven
 closed lifetime with no retained aliases. For retained providers a fallible

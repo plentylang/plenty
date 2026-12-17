@@ -1,0 +1,19 @@
+import std.alloc as alloc
+class Document:
+    nodes: list[i64]
+    ok: i64
+    arena: alloc.Allocator
+
+def last() -> Result[i64, AllocError]:
+    Err(AllocError.OutOfMemory)
+
+def build() -> Result[Document, AllocError]:
+    a = trace("A", 0)?
+    nodes = with use(&a):
+        [1]?
+    Ok(Document(nodes, last()?, a))
+
+def main() -> Result[(), IoError | AllocError]:
+    print(build().is_err())?
+    print("baseline")?
+    Ok(())

@@ -17,6 +17,8 @@ mod cancel;
 mod futures;
 mod paths;
 mod providers;
+#[cfg(feature = "scoped-alloc-spike")]
+pub(crate) mod scoped;
 pub use calls::{Program, future_results};
 pub use paths::{ANY_ELEMENT, Bound, ELEMENT_LIMIT, range_step};
 

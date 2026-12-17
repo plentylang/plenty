@@ -1,0 +1,208 @@
+//! Keep a bounded suffix in order. The prefix shares one dependency set.
+//! Count it where possible so deleting its last element clears that set.
+//! Never widen a destruction right to a set of possible dependencies.
+use super::*;
+
+pub(super) const LIMIT: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct List {
+    pub prefix: Deps,
+    prefix_len: Option<usize>,
+    pub tail: Vec<Fact>,
+}
+
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            prefix_len: Some(0),
+            ..Self::many(Deps::new())
+        }
+    }
+}
+
+impl List {
+    pub fn many(prefix: Deps) -> Self {
+        Self {
+            prefix,
+            prefix_len: None,
+            tail: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> Option<usize> {
+        self.prefix_len?.checked_add(self.tail.len())
+    }
+
+    pub fn contents(&self) -> Deps {
+        let mut deps = self.prefix.clone();
+        for item in &self.tail {
+            include(&mut deps, item.all());
+        }
+        deps
+    }
+
+    pub fn path(&self, id: Id) -> String {
+        if self.prefix.contains_key(&id) {
+            return "[..]".into();
+        }
+        for (i, item) in self.tail.iter().enumerate() {
+            if item.all().contains_key(&id) {
+                let index = if let Some(len) = self.prefix_len {
+                    (len + i).to_string()
+                } else {
+                    format!("-{}", self.tail.len() - i)
+                };
+                return format!("[{index}]{}", item.path(id));
+            }
+        }
+        "[..]".into()
+    }
+
+    fn widen(&mut self, keep: usize) -> Result<()> {
+        let count = self.tail.len() - keep;
+        self.prefix_len = self.prefix_len.and_then(|n| n.checked_add(count));
+        for item in self.tail.drain(..count) {
+            if item.controls() {
+                return Err("cannot lose an allocator owner in an unknown list prefix".into());
+            }
+            include(&mut self.prefix, item.all());
+        }
+        Ok(())
+    }
+
+    pub fn append(&mut self, item: Fact) -> Result<()> {
+        if self.tail.len() == LIMIT {
+            self.widen(LIMIT - 1)?;
+        }
+        self.tail.push(item);
+        Ok(())
+    }
+
+    pub fn insert(&mut self, index: Option<i64>, value: Fact) -> Result<()> {
+        if let Some(i) = index.and_then(|i| self.offset(i))
+            && i <= self.tail.len()
+        {
+            self.tail.insert(i, value);
+            if self.tail.len() > LIMIT {
+                self.widen(LIMIT)?;
+            }
+        } else {
+            // Unless we can locate the insertion, it can shift any item.
+            self.widen(0)?;
+            include(&mut self.prefix, value.all());
+            self.prefix_len = self.prefix_len.and_then(|n| n.checked_add(1));
+        }
+        Ok(())
+    }
+
+    pub fn extend(&mut self, other: Self) -> Result<()> {
+        if other.prefix_len != Some(0) {
+            self.widen(0)?;
+            include(&mut self.prefix, other.prefix);
+            self.prefix_len = self
+                .prefix_len
+                .zip(other.prefix_len)
+                .and_then(|(a, b)| a.checked_add(b));
+        }
+        for item in other.tail {
+            self.append(item)?;
+        }
+        Ok(())
+    }
+
+    fn offset(&self, index: i64) -> Option<usize> {
+        usize::try_from(index).ok()?.checked_sub(self.prefix_len?)
+    }
+
+    // Negative indices count from the known end even after a loop join.
+    // A nonnegative index into an unknown prefix can hit the suffix too.
+    pub fn known(&self, index: Option<i64>) -> Option<usize> {
+        let index = index?;
+        let i = if index < 0 {
+            self.tail
+                .len()
+                .checked_sub(usize::try_from(index.unsigned_abs()).ok()?)?
+        } else {
+            self.offset(index)?
+        };
+        (i < self.tail.len()).then_some(i)
+    }
+
+    fn may_hit_tail(&self, index: Option<i64>) -> bool {
+        index.is_none_or(|i| i >= 0 && self.prefix_len.is_none())
+    }
+
+    pub fn pop(&mut self, index: Option<i64>) -> Result<Fact> {
+        if let Some(i) = self.known(index) {
+            return Ok(Fact::variant(1, "Some", self.tail.remove(i)));
+        }
+        if let (Some(i), Some(len)) = (index, self.len()) {
+            if i as i128 >= len as i128 || (i as i128) < -(len as i128) {
+                return Ok(Fact::variant(0, "None", Fact::unknown()));
+            }
+            let count = self.prefix_len.as_mut().unwrap();
+            *count -= 1;
+            let value = if *count == 0 {
+                std::mem::take(&mut self.prefix)
+            } else {
+                self.uncertain_prefix();
+                self.prefix.clone()
+            };
+            return Ok(Fact::variant(1, "Some", Fact::opaque(value)));
+        }
+        if self.may_hit_tail(index) {
+            self.widen(0)?;
+        }
+        // Both the in-bounds and out-of-bounds case may be reachable.
+        self.prefix_len = None;
+        self.uncertain_prefix();
+        Ok(Fact::opaque(self.prefix.clone()).option())
+    }
+
+    fn uncertain_prefix(&mut self) {
+        for trace in self.prefix.values_mut() {
+            trace.uncertain = true;
+        }
+    }
+
+    pub fn replace(&mut self, index: Option<i64>, value: Fact) -> Result<Fact> {
+        if let Some(i) = self.known(index) {
+            return Ok(std::mem::replace(&mut self.tail[i], value));
+        }
+        if value.controls() {
+            return Err(
+                "cannot transfer allocator ownership through an uncertain list index".into(),
+            );
+        }
+        if self.may_hit_tail(index) || self.prefix_len == Some(0) {
+            self.widen(0)?;
+        }
+        if self.prefix_len == Some(1) {
+            return Ok(Fact::opaque(std::mem::replace(
+                &mut self.prefix,
+                value.all(),
+            )));
+        }
+        let mut previous = Fact::opaque(self.prefix.clone());
+        previous.uncertain();
+        include(&mut self.prefix, value.all());
+        self.uncertain_prefix();
+        Ok(previous)
+    }
+
+    pub fn join(&mut self, other: &Self) -> Result<()> {
+        let common = self.tail.len().min(other.tail.len());
+        self.widen(common)?;
+        let mut other = other.clone();
+        other.widen(common)?;
+        if self.prefix_len != other.prefix_len {
+            self.prefix_len = None;
+        }
+        include(&mut self.prefix, other.prefix);
+        for (a, b) in self.tail.iter_mut().zip(&other.tail) {
+            a.join(b)?;
+        }
+        Ok(())
+    }
+}

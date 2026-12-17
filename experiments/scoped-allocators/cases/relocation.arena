@@ -1,0 +1,16 @@
+import std.alloc as alloc
+
+def main() -> Result[(), AllocError | IoError]:
+    mut handles: list[alloc.Allocator] = []?
+    a = trace("A", 0)?
+    handles.append(a)?
+    mut values = with use(&handles[0]):
+        [1, 2]?
+    handles.reserve(1024)?
+    values.append(3)?
+    values.reserve(4096)?
+    print(values)?
+    drop(values)
+    drop(handles)
+    print("baseline")?
+    Ok(())

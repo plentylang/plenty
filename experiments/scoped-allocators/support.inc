@@ -3,6 +3,17 @@
 # and all metadata have an explicit parent, independent of any selection.
 import std.alloc as spike_alloc
 
+# Give controlled constructors distinct resolved symbols. Calls that
+# explicitly name std.alloc.budget or pool keep the retained contract.
+def spike_budget(parent: &spike_alloc.Allocator, size: NonNegative[i64]) -> Result[spike_alloc.Allocator, AllocError]:
+    spike_alloc.budget(parent, size)
+
+def spike_pool(parent: &spike_alloc.Allocator, size: NonNegative[i64], count: NonNegative[i64]) -> Result[spike_alloc.Allocator, AllocError]:
+    spike_alloc.pool(parent, size, count)
+
+def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
+    provider.share()
+
 class SpikeSelection:
     def __enter__(self: &mut SpikeSelection) -> ():
         pass

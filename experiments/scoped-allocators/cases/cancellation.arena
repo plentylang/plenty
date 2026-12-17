@@ -1,0 +1,20 @@
+from std.sync import CancellationToken
+
+def work(stop: &CancellationToken, out: &mut list[list[i64]]) -> Result[(), AllocError]:
+    while not stop.is_cancelled():
+        pass
+    out.append([42]?)
+
+def main() -> Result[(), IoError | AllocError]:
+    stop = CancellationToken()?
+    a = trace("A", 0)?
+    mut xs: list[list[i64]] = []?
+    with use(&a):
+        with spawn(work, &stop, &mut xs).unwrap() as task:
+            stop.cancel()
+            task.join()?
+    print(xs)?
+    xs.clear()
+    drop(a)
+    print("baseline")?
+    Ok(())

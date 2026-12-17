@@ -1,0 +1,12 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut xs: list[str] = []?
+    with use(&a):
+        mut writer = def [&mut xs]() -> Result[(), AllocError]:
+            xs.append(f"long string {42}"?)
+        writer()?
+    print(xs)?
+    xs.clear()
+    drop(a)
+    print("baseline")?
+    Ok(())

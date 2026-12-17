@@ -1,0 +1,10 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut xs: list[list[i64]] = []?
+    for i in range(8):
+        xs.append([i]?)?
+    xs.append(a.list_with_capacity[i64](8)?)?
+    drop(xs.pop(8))
+    drop(a)
+    print(xs)?
+    Ok(())

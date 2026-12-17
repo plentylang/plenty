@@ -1,0 +1,21 @@
+def make(i: i64) -> Result[list[i64], AllocError]:
+    [i]
+
+def apply[F: Callable[[i64], Result[list[i64], AllocError]]](f: &F, n: i64) -> Result[list[i64], AllocError]:
+    f(n)
+
+def main() -> Result[(), IoError | AllocError]:
+    f = make
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    x = with use(&a):
+        f(1)?
+    y = with use(&b):
+        apply(&f, 2)?
+    print(x, y, f(3)?)?
+    drop(x)
+    drop(a)
+    drop(y)
+    drop(b)
+    print("baseline")?
+    Ok(())

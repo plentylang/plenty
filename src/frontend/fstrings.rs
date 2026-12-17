@@ -272,6 +272,23 @@ pub(super) struct Template {
     pieces: Vec<Piece>,
 }
 
+impl Template {
+    fn single(at: &Token, debug: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pieces: vec![Piece::Field(Field {
+                at: at.clone(),
+                conversion: if debug {
+                    Conversion::Repr
+                } else {
+                    Conversion::None
+                },
+                spec: None,
+                nested: vec![],
+            })],
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Format {
     /// The literal: its template and one value per field, in order.
@@ -1380,6 +1397,28 @@ impl Lower<'_> {
         Some(self.format_literal(template, values, Some(target), site, literal_at, ops))
     }
 
+    #[cfg(feature = "scoped-alloc-spike")]
+    pub(super) fn scoped_string(
+        &mut self,
+        value: &Expr,
+        debug: bool,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        if debug
+            && let Some(ty) = self.expression_type_hint(value)
+            && let Some(message) = super::collections::repr_rejection(referent(&ty))
+        {
+            return Err(at.error(message));
+        }
+        self.format_string(
+            &Template::single(at, debug),
+            std::slice::from_ref(value),
+            at,
+            ops,
+        )
+    }
+
     /// Quantity's builtin writer methods share the ordinary f-string lowering,
     /// including writer limits and errors. No user hook or allocation is needed.
     pub(super) fn quantity_format_method(
@@ -1400,18 +1439,7 @@ impl Lower<'_> {
                 at.error("quantity formatting takes one mutable Formatter reference")
             ));
         };
-        let template = Arc::new(Template {
-            pieces: vec![Piece::Field(Field {
-                at: at.clone(),
-                conversion: if method == "debug" {
-                    Conversion::Repr
-                } else {
-                    Conversion::None
-                },
-                spec: None,
-                nested: vec![],
-            })],
-        });
+        let template = Template::single(at, method == "debug");
         Some(self.format_literal(
             &template,
             std::slice::from_ref(base),

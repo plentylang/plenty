@@ -5546,6 +5546,17 @@ impl<'a> Sources<'a> {
         }
     }
 
+    /// Both check-only and native builds use the literal pool belonging to
+    /// this program. Two occurrences of the same text have different IDs.
+    pub(crate) fn check_program(&self, program: &Program, _heap: &Heap) -> Result<()> {
+        program.check()?;
+        #[cfg(feature = "scoped-alloc-spike")]
+        if matches!(self, Self::Scoped { .. }) {
+            crate::ownership::scoped::check(&program.ops, _heap)?;
+        }
+        Ok(())
+    }
+
     /// Everything that names this build apart from the files it imports, or
     /// `None` when loading would fail.
     pub(crate) fn identity(&self) -> Option<Vec<u8>> {

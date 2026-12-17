@@ -1,0 +1,358 @@
+//! Operand transfers for checked IR. Type-only operations still have their
+//! full stack effect. An operation with unknown retention fails the proof.
+use super::*;
+use crate::op::IntegerOp;
+use crate::record::ClassOp;
+use crate::sum::EnumOp;
+use crate::value::Value;
+
+pub(super) fn literal(value: Value) -> Option<i64> {
+    Some(match value {
+        Value::I8(n) => n.into(),
+        Value::I16(n) => n.into(),
+        Value::I32(n) => n.into(),
+        Value::I64(n) => n,
+        Value::U8(n) => n.into(),
+        Value::U16(n) => n.into(),
+        Value::U32(n) => n.into(),
+        Value::U64(n) => n.try_into().ok()?,
+    })
+}
+
+impl Frame<'_, '_> {
+    pub(super) fn operation(&mut self, op: &Op, mut s: State) -> Result<Paths> {
+        match op {
+            Op::LoadLocal(i) | Op::BorrowLocal(i, _) => s.stack.push(s.read(*i)?),
+            Op::MoveLocal(i) => {
+                let item = self.take(&mut s, *i)?;
+                s.stack.push(item);
+            }
+            Op::EmptyLocal(i) => self.store(&mut s, *i, Operand::default())?,
+            Op::StoreLocal(i) => {
+                let item = s.pop()?;
+                self.store(&mut s, *i, item)?;
+            }
+            Op::DropLocal(i) => {
+                self.drop_local(&mut s, *i, self.exit_reason.unwrap_or("scope exit"))?
+            }
+            Op::Drop => {
+                let item = s.pop()?;
+                if item.place.is_none() {
+                    self.destroy(&mut s, &item.value, &item.name(self.f), "explicit drop")?;
+                }
+            }
+            Op::Dup => {
+                let copy = s.stack.last().ok_or("missing duplicated operand")?.clone();
+                if copy.value.controls() && copy.place.is_none() {
+                    return Err(self.unknown("an unlocated copy of a controlled owner"));
+                }
+                s.stack.push(copy);
+            }
+            Op::Swap => {
+                let a = s.pop()?;
+                let b = s.pop()?;
+                s.stack.extend([a, b]);
+            }
+            // Issue #1108. An explicit borrowed receiver can be materialized
+            // in a temporary whose destructor never runs.
+            Op::ReadRef(Ty::Class(_))
+                if s.stack
+                    .last()
+                    .is_some_and(|v| v.value.controls() || !v.value.all().is_empty()) =>
+            {
+                return Err(self.unknown("a materialized borrow of a dependent class. Call the method on the place directly"));
+            }
+            Op::ReadRef(_) | Op::Reborrow(_) | Op::JoinFrame(_) => {}
+            Op::ReplaceRef(_) | Op::WriteRef(_) | Op::FillRef(_) => {
+                let reference = s.pop()?;
+                let next = s.pop()?.value;
+                let place = reference.target()?;
+                let previous = s.replace(place, next)?;
+                if matches!(op, Op::ReplaceRef(_)) {
+                    let old = Operand {
+                        value: previous,
+                        moved: Some(place.clone()),
+                        ..Operand::default()
+                    };
+                    self.movable(&s, &old)?;
+                    s.stack.push(old);
+                } else {
+                    self.destroy(&mut s, &previous, &place.name(self.f), "replacement")?;
+                }
+            }
+            Op::Class(class) => match class {
+                ClassOp::New(t) => s.push(Fact::fields(
+                    t.get()
+                        .fields
+                        .iter()
+                        .map(|(name, _)| (name.clone(), Fact::default())),
+                )),
+                ClassOp::ArmDrop(_) => {
+                    s.pop()?;
+                    s.push(Fact::unknown());
+                }
+                ClassOp::FieldRef(_, i, _) | ClassOp::Field(_, i) => {
+                    let item = s.pop()?;
+                    if item.place.is_none() && item.value.controls() {
+                        return Err(self.unknown("projection from a temporary with an allocator"));
+                    }
+                    s.stack
+                        .push(item.project(Part::Field(*i), item.value.field(*i)));
+                }
+                ClassOp::WrapBounded(_) | ClassOp::WrapQuantity(_) => {}
+            },
+            Op::SplitClass(t) => {
+                let item = s.pop()?;
+                for i in 0..t.get().fields.len() {
+                    s.push(item.value.field(i));
+                }
+            }
+            Op::Split(t, tag) => {
+                let Some(fields) = s.pop()?.value.payload(*tag) else {
+                    return Ok(Vec::new());
+                };
+                let count = t.get().variants[*tag].fields.len();
+                if count == 1 {
+                    s.push(fields);
+                } else {
+                    for i in 0..count {
+                        s.push(fields.field(i));
+                    }
+                }
+            }
+            Op::Enum(operation) => return self.enumeration(s, operation),
+            Op::Collection(operation) => return self.collection(s, operation),
+            Op::Box(operation) => return self.boxed(s, operation),
+            Op::PushInt(n) => {
+                s.push(literal(*n).map_or_else(Fact::unknown, |i| Fact::new(Shape::Int(i))))
+            }
+            Op::PushBool(b) => s.push(Fact::new(Shape::Bool(*b))),
+            Op::PushStr(id) => {
+                let (data, len) = self.checker.heap.data(*id);
+                s.push(Fact::text(data, len));
+            }
+            Op::PushUnit | Op::PushFloat { .. } | Op::PushBytes(_) => s.push(Fact::unknown()),
+            Op::Not => {
+                let b = s.pop()?.value.boolean();
+                s.push(b.map_or_else(Fact::unknown, |v| Fact::new(Shape::Bool(!v))));
+            }
+            Op::Eq | Op::Ne => {
+                let b = observed(s.pop()?)?;
+                let a = observed(s.pop()?)?;
+                let equal = a
+                    .integer()
+                    .zip(b.integer())
+                    .map(|(a, b)| a == b)
+                    .or_else(|| a.boolean().zip(b.boolean()).map(|(a, b)| a == b));
+                s.push(equal.map_or_else(Fact::unknown, |eq| {
+                    Fact::new(Shape::Bool(eq == matches!(op, Op::Eq)))
+                }));
+            }
+            Op::Gt | Op::Integer(IntegerOp::WrappingSub) => {
+                let rhs = observed(s.pop()?)?.integer();
+                let lhs = observed(s.pop()?)?;
+                let shape = match (op, lhs.shape, rhs) {
+                    (Op::Gt, Shape::Remaining(n), Some(0)) => Shape::Bool(n > 0),
+                    (Op::Integer(_), Shape::Remaining(n), Some(1)) if n > 0 => {
+                        Shape::Remaining(n - 1)
+                    }
+                    _ => Shape::Opaque,
+                };
+                s.push(Fact::new(shape));
+            }
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::FloorDiv(_)
+            | Op::Modulo(_)
+            | Op::Contains
+            | Op::Lt
+            | Op::Ge
+            | Op::Le => scalar(&mut s, 2, 1)?,
+            Op::CheckedCast(_) | Op::Cast(_) | Op::FloatNeg => scalar(&mut s, 1, 1)?,
+            Op::TryCast(_) => {
+                s.pop()?;
+                s.push(Fact::unknown().fallible());
+            }
+            Op::RangeLength(_) => {
+                let step = observed(s.pop()?)?.integer();
+                let end = observed(s.pop()?)?.integer();
+                let start = observed(s.pop()?)?.integer();
+                s.push(short_range(start, end, step));
+            }
+            Op::RangeParts(_) => scalar(&mut s, 1, 3)?,
+            Op::Integer(kind) => match kind {
+                IntegerOp::Not => scalar(&mut s, 1, 1)?,
+                IntegerOp::CarryingAdd => scalar(&mut s, 3, 2)?,
+                IntegerOp::WideningMul => scalar(&mut s, 2, 2)?,
+                _ => scalar(&mut s, 2, 1)?,
+            },
+            Op::Numeric(op) => {
+                use crate::numeric::NumericOp;
+                let binary = matches!(op, NumericOp::Pow)
+                    || matches!(op, NumericOp::Float(f) if f.is_binary());
+                scalar(&mut s, if binary { 2 } else { 1 }, 1)?;
+            }
+            Op::FunctionAddress(name, _) => {
+                s.push(Fact::new(Shape::Functions([name.clone()].into())))
+            }
+            Op::Call(name) | Op::TailCall(name) => {
+                let args = s.args(self.resolved(name)?.sig.inputs.len())?;
+                return self.invoke(s, name, args);
+            }
+            Op::CallIndirect(sig) | Op::TailCallIndirect(sig) => {
+                let args = s.args(sig.inputs.len())?;
+                let Shape::Functions(names) = s.pop()?.value.shape else {
+                    return Err(self.unknown("an unresolved indirect call"));
+                };
+                let mut out = Paths::new();
+                for name in names {
+                    out.extend(self.invoke(s.clone(), &name, args.clone())?);
+                }
+                return Ok(out);
+            }
+            Op::ClosureNew(c) => {
+                let args = s.args(c.captures.len())?;
+                let captures = self.capture(c, args)?;
+                s.stack.push(captures);
+            }
+            Op::ClosureCall(c) => {
+                let args = s.args(c.signature.inputs.len())?;
+                let env = s.pop()?;
+                return self.closure(s, c, env, args);
+            }
+            Op::Yield(_) => self.suspend(&mut s)?,
+            Op::Next(slot) => {
+                let Shape::Generator(item) = &s.locals[*slot as usize].value.shape else {
+                    return Err(self.unknown("advancement of an unresolved generator"));
+                };
+                s.push(item.as_ref().clone().option());
+            }
+            Op::Thread(operation) => return self.thread(s, operation),
+            Op::Control(operation) => scalar(&mut s, operation.signature().0.len(), 1)?,
+            _ => return Err(self.unknown(&format!("operation {}", short(op)))),
+        }
+        Ok(vec![s])
+    }
+
+    fn enumeration(&mut self, mut s: State, op: &EnumOp) -> Result<Paths> {
+        match op {
+            EnumOp::New(t, tag) => {
+                let ty = t.get();
+                let variant = &ty.variants[*tag];
+                let mut args = s.args(variant.fields.len())?;
+                let payload = if args.len() == 1 {
+                    args.remove(0).value
+                } else {
+                    Fact::fields(
+                        args.into_iter()
+                            .enumerate()
+                            .map(|(i, v)| (i.to_string(), v.value)),
+                    )
+                };
+                s.push(Fact::variant(
+                    *tag,
+                    if t.tuple() { "" } else { &variant.name },
+                    payload,
+                ));
+            }
+            EnumOp::Tag(_) | EnumOp::TagRef(..) => {
+                let item = s.pop()?;
+                if item.value.controls() && item.place.is_none() {
+                    self.destroy(
+                        &mut s,
+                        &item.value,
+                        &item.name(self.f),
+                        "consuming tag test",
+                    )?;
+                }
+                if let Shape::Variants(arms) = &item.value.shape {
+                    let mut paths = Vec::new();
+                    for (&tag, (name, value)) in arms {
+                        let mut path = s.clone();
+                        if arms.len() > 1
+                            && let Some(place) = &item.place
+                            && path.at(place).is_ok()
+                        {
+                            path.replace(place, Fact::variant(tag, name, value.clone()))?;
+                        }
+                        path.push(Fact::new(Shape::Int(tag as i64)));
+                        paths.push(path);
+                    }
+                    return Ok(paths);
+                }
+                s.push(Fact::unknown());
+            }
+            EnumOp::Unwrap(t) | EnumOp::ArithmeticValue(t) => {
+                let result = s.pop()?;
+                let Some(payload) = result.value.payload(usize::from(t.is_option())) else {
+                    return Ok(Vec::new());
+                };
+                s.push(payload);
+            }
+            EnumOp::Field(t, tag, i) | EnumOp::Take(t, tag, i) | EnumOp::FieldRef(t, tag, i, _) => {
+                let item = s.pop()?;
+                let Some(payload) = item.value.payload(*tag) else {
+                    return Ok(Vec::new());
+                };
+                let mut value = item.project(Part::Variant(*tag), payload);
+                if t.get().variants[*tag].fields.len() > 1 {
+                    if value.place.is_none() && value.value.controls() {
+                        return Err(self.unknown("partial destruction of a temporary enum owner"));
+                    }
+                    value = value.project(Part::Field(*i), value.value.field(*i));
+                }
+                s.stack.push(value);
+            }
+            EnumOp::Widen(source, target) | EnumOp::Narrow(source, target) => {
+                let Some(item) = s.pop()?.value.convert(source, target)? else {
+                    return Ok(Vec::new());
+                };
+                s.push(item);
+            }
+        }
+        Ok(vec![s])
+    }
+}
+
+// A countdown up to the suffix bound can be followed exactly. Larger
+// ranges and unknown bounds use the ordinary loop fixed point. Compute
+// distance in i128 so even opposite endpoints and i64::MIN steps fit.
+pub(super) fn short_range(start: Option<i64>, end: Option<i64>, step: Option<i64>) -> Fact {
+    let (Some(start), Some(end), Some(step)) = (start, end, step) else {
+        return Fact::unknown();
+    };
+    if step == 0 {
+        return Fact::unknown();
+    }
+    let distance = i128::from(end) - i128::from(start);
+    let distance = if step > 0 { distance } else { -distance };
+    let count = (distance.max(0) as u128).div_ceil(step.unsigned_abs() as u128);
+    if count <= lists::LIMIT as u128 {
+        Fact::new(Shape::Remaining(count as usize))
+    } else {
+        Fact::unknown()
+    }
+}
+
+fn observed(arg: Operand) -> Result<Fact> {
+    if arg.value.controls() && arg.place.is_none() {
+        return Err("untracked scalar conversion of a controlled owner".into());
+    }
+    Ok(arg.value)
+}
+
+fn scalar(state: &mut State, inputs: usize, outputs: usize) -> Result<()> {
+    for arg in state.args(inputs)? {
+        observed(arg)?;
+    }
+    for _ in 0..outputs {
+        state.push(Fact::unknown());
+    }
+    Ok(())
+}
+
+pub(super) fn short(value: &impl std::fmt::Debug) -> String {
+    format!("{value:?}").chars().take(100).collect()
+}

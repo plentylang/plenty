@@ -57,6 +57,12 @@ pub(super) struct FunctionTable {
 }
 
 impl Functions {
+    #[cfg(feature = "scoped-alloc-spike")]
+    pub(super) fn scoped_dispatch(&self) -> bool {
+        self.contains_key("$scoped.current")
+            && self.symbols.keys().any(|name| name.ends_with("$dispatch"))
+    }
+
     pub(super) fn with_capacity(functions: usize) -> Self {
         Self(Rc::new(FunctionTable {
             symbols: HashMap::with_capacity_and_hasher(functions, Default::default()),

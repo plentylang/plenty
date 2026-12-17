@@ -135,8 +135,9 @@ remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
 The [scoped allocator investigation](../proposals/scoped-allocators.md)
-tested inherited defaults and checked arena destruction in a separate
-compiler driver. Its [measurements](../proposals/scoped-allocators/evidence.md)
+uses a separate driver to check arena destruction on typed ownership
+operations. It follows calls, nested storage, partial construction,
+generator cancellation and worker joins. The [measured limits](../proposals/scoped-allocators/evidence.md)
 support keeping explicit control in the public API.
 
 ### Fixed table operations

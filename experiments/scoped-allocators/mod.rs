@@ -1,8 +1,8 @@
-//! Developer-only experiment for issue #1107. Stop before rewriting if the
-//! proof fails. The normal compiler has no scoped allocation mode or prelude.
+//! Opt-in routing for issue #1107. This pass only chooses where to pass a
+//! policy. The ownership checker proves reclamation on the resulting typed IR.
 use super::*;
 
-mod checker;
+mod plan;
 mod rewrite;
 
 pub(super) fn load(
@@ -33,9 +33,9 @@ pub(super) fn load(
         });
     let appendix = needs_support.then_some(include_str!("support.inc"));
     let mut program = modules::load_graph_with(path, graph, true, appendix, false)?;
-    let mut plan = checker::analyze(&program)?;
+    let mut plan = plan::analyze(&mut program)?;
     if !specialize {
-        plan.ordinary.clear();
+        plan.ordinary.retain(|name| plan.addresses.contains(name));
     }
     rewrite::program(&mut program, &plan);
     Ok(program)
@@ -45,6 +45,9 @@ fn support_function(name: &str) -> bool {
     matches!(
         name,
         "spike_bump"
+            | "spike_budget"
+            | "spike_pool"
+            | "spike_current"
             | "spike_trace"
             | "spike_detach"
             | "spike_spare"
@@ -110,64 +113,10 @@ mod tests {
             ));
         }
         source.push_str("\ndef main() -> ():\n    drop(f24(1))\n");
-        let program = modules::single(&source).unwrap();
-        let plan = checker::analyze(&program).unwrap();
+        let mut program = modules::single(&source).unwrap();
+        let plan = plan::analyze(&mut program).unwrap();
         assert_eq!(plan.ordinary.len(), 26);
         assert!(plan.selected.is_empty());
-    }
-
-    #[test]
-    fn small_nested_list_destruction_matches_concrete_ownership() {
-        // Enumerate concrete placements independently of the dependency
-        // representation. Removing a position discharges only its payload.
-        // A saved removal transfers that payload to an earlier cleanup slot.
-        let selection = ["system()", "use(&a)", "use(&b)"];
-        let mut checked = 0;
-        for layout in 0..3_usize.pow(4) {
-            let outer = layout % 3;
-            let [x, y, z] = [3, 9, 27].map(|n| (layout / n) % 3);
-            let mut prefix = format!(
-                "def main() -> Result[(), AllocError]:\n    a = bump(8192)?\n    b = bump(8192)?\n    mut xs: list[list[i64]] = with {}:\n        []?\n",
-                selection[outer]
-            );
-            for item in [x, y, z] {
-                prefix.push_str(&format!(
-                    "    with {}:\n        xs.append([1]?)?\n",
-                    selection[item]
-                ));
-            }
-            for (edit, live) in [
-                ("pass", vec![x, y, z]),
-                ("drop(xs.pop())", vec![x, y]),
-                ("drop(xs.pop(0))", vec![y, z]),
-                ("drop(xs.pop(-2))", vec![x, z]),
-                ("drop(xs.pop(5))", vec![x, y, z]),
-                ("xs[1] = [2]?", vec![x, z]),
-                ("xs.clear()", vec![]),
-                ("saved = xs.pop(0)\n    xs.clear()", vec![x]),
-            ] {
-                for (id, name) in [(1, "a"), (2, "b")] {
-                    let source = format!("{prefix}    {edit}\n    drop({name})\n    Ok(())\n");
-                    let program = modules::single(&source).unwrap();
-                    let result = checker::analyze(&program);
-                    if outer == id || live.contains(&id) {
-                        let error = result
-                            .err()
-                            .unwrap_or_else(|| panic!("unsafe acceptance\n{source}"));
-                        assert!(
-                            error.to_string().contains(&format!(
-                                "cannot destroy allocator `{name}` during explicit drop"
-                            )),
-                            "{error}\n{source}"
-                        );
-                    } else if let Err(error) = result {
-                        panic!("unnecessary rejection\n{error}\n{source}");
-                    }
-                    checked += 1;
-                }
-            }
-        }
-        assert_eq!(checked, 1296);
     }
 
     #[test]
@@ -200,7 +149,7 @@ def main() -> Result[(), AllocError]:
     Ok(())
 "#;
         let mut program = modules::single(source).unwrap();
-        let plan = checker::analyze(&program).unwrap();
+        let plan = plan::analyze(&mut program).unwrap();
         assert_eq!(
             plan.selected,
             HashSet::from_iter(["build".into(), "middle".into(), "alternate".into()])

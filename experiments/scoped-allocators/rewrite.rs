@@ -4,6 +4,7 @@
 use super::*;
 use Expression as E;
 use Statement as S;
+use plan::{Plan, Routes};
 
 const PREFIX: &str = "$scoped.";
 
@@ -11,13 +12,37 @@ fn binding(level: usize) -> String {
     format!("{PREFIX}{level:04}")
 }
 
-fn selected_name(name: &str) -> String {
-    format!("{name}$selected")
+fn selected_name(name: &str, plan: &Plan) -> String {
+    if plan.dispatch && plan.addresses.contains(name) {
+        format!("{name}$dispatch")
+    } else {
+        format!("{name}$selected")
+    }
 }
 
-pub(super) fn program(program: &mut modules::Resolved, plan: &checker::Plan) {
+pub(super) fn routes(f: &mut Function, addresses: &mut HashSet<String>) -> Routes {
+    let mut routes = Routes::default();
+    routes
+        .bindings
+        .extend(f.inputs.iter().map(|(name, _)| name.clone()));
+    Rewrite {
+        plan: &Plan::default(),
+        scan: Some((&mut routes, addresses)),
+        level: 0,
+        selected: false,
+        owned_policy: None,
+    }
+    .block(&mut f.body);
+    routes
+}
+
+pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
     let mut additional = Vec::new();
     for f in &mut program.functions {
+        if f.name == "spike_current" {
+            f.name = "$scoped.current".into();
+            continue;
+        }
         if f.at
             .source()
             .is_some_and(|s| program.standard_sources.contains(&s))
@@ -28,7 +53,7 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &checker::Plan) {
         let selected = plan.selected.contains(&f.name);
         if selected && plan.ordinary.contains(&f.name) {
             let mut clone = f.clone();
-            clone.name = selected_name(&f.name);
+            clone.name = selected_name(&f.name, plan);
             function(&mut clone, plan, true);
             additional.push(clone);
             function(f, plan, false);
@@ -39,30 +64,64 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &checker::Plan) {
     program.functions.extend(additional);
 }
 
-fn function(f: &mut Function, plan: &checker::Plan, selected: bool) {
-    let level = usize::from(selected);
-    if selected {
-        let at = &f.at;
-        let ty = TypeRef {
-            at: at.clone(),
-            name: Some("std.alloc.Allocator".into()),
-            args: vec![],
-            concrete: None,
-            metadata: None,
-        };
-        let reference = TypeRef {
+fn policy_type(at: &Token, owned: bool) -> TypeRef {
+    let ty = TypeRef {
+        at: at.clone(),
+        name: Some("std.alloc.Allocator".into()),
+        args: vec![],
+        concrete: None,
+        metadata: None,
+    };
+    // A lazy producer can cross its creation scope. It must own its
+    // policy for as long as a suspended frame can resume or be dropped.
+    if owned {
+        ty
+    } else {
+        TypeRef {
             name: Some("&".into()),
             args: vec![ty.clone()],
             ..ty
-        };
-        f.inputs.insert(0, (binding(level), reference));
+        }
+    }
+}
+
+fn widen_callable(ty: &mut TypeRef) {
+    for arg in &mut ty.args {
+        widen_callable(arg);
+    }
+    if matches!(ty.name.as_deref(), Some("Callable" | "OnceCallable")) {
+        ty.metadata.get_or_insert_default().scoped_dispatch = true;
+        ty.args.insert(0, policy_type(&ty.at, false));
+    }
+}
+
+fn function(f: &mut Function, plan: &Plan, selected: bool) {
+    if plan.dispatch {
+        for (_, ty) in &mut f.inputs {
+            widen_callable(ty);
+        }
+        for (_, ty) in &mut f.type_params {
+            if let Some(ty) = ty {
+                widen_callable(ty);
+            }
+        }
+        widen_callable(&mut f.output);
+    }
+    let level = usize::from(selected);
+    let frame_policy = selected && f.output.name.as_deref() == Some("Generator");
+    if selected {
+        let at = &f.at;
+        let input = policy_type(at, frame_policy);
+        f.inputs.insert(0, (binding(level), input));
         f.input_at.insert(0, at.clone());
         f.defaults.insert(0, None);
     }
     Rewrite {
         plan,
+        scan: None,
         level,
         selected,
+        owned_policy: frame_policy.then_some(level),
     }
     .block(&mut f.body);
 }
@@ -79,24 +138,66 @@ fn system(at: &Token) -> Expr {
 fn lend(value: Expr) -> Expr {
     expr(&value.at.clone(), E::Unary("&".into(), Box::new(value)))
 }
-fn method(base: Expr, name: &str, args: Vec<Expr>) -> E {
+// A method automatically borrows its receiver. Keep a frame-owned policy
+// as a place so no owned temporary is synthesized from the borrow.
+fn receiver(policy: Expr) -> Expr {
+    match policy.kind {
+        E::Unary(ref op, inner) if op == "&" => *inner,
+        _ => policy,
+    }
+}
+
+fn method(policy: Expr, name: &str, args: Vec<Expr>) -> E {
+    let base = receiver(policy);
     let pos = Pos::of(&base.at);
     E::Method(Box::new(base), name.into(), args, pos)
 }
 
 struct Rewrite<'a> {
-    plan: &'a checker::Plan,
+    plan: &'a Plan,
+    scan: Option<(&'a mut Routes, &'a mut HashSet<String>)>,
     level: usize,
     selected: bool,
+    owned_policy: Option<usize>,
 }
 
 impl Rewrite<'_> {
     fn policy(&self, at: &Token) -> Expr {
         if self.selected {
-            expr(at, E::Name(binding(self.level)))
+            let local = expr(at, E::Name(binding(self.level)));
+            if self.owned_policy == Some(self.level) {
+                lend(local)
+            } else {
+                local
+            }
         } else {
             lend(system(at))
         }
+    }
+
+    fn call(&mut self, f: &mut String, at: &Token) -> Option<Expr> {
+        if let Some((routes, _)) = &mut self.scan {
+            routes
+                .calls
+                .push((f.clone(), (self.level > 0).then_some(self.selected)));
+            return None;
+        }
+        if !self.plan.selected.contains(f) {
+            return None;
+        }
+        let generator = self.plan.generators.contains(f);
+        if self.plan.ordinary.contains(f) {
+            if !self.selected {
+                return None;
+            }
+            *f = selected_name(f, self.plan);
+        }
+        let policy = self.policy(at);
+        Some(if generator {
+            expr(at, E::Call("$scoped.current".into(), vec![policy]))
+        } else {
+            policy
+        })
     }
 
     fn block(&mut self, body: &mut [Stmt]) {
@@ -112,6 +213,23 @@ impl Rewrite<'_> {
                     let override_root =
                         matches!(&manager.kind, E::Call(f, _) if special(f, "system"));
                     let scoped_owner = matches!(&manager.kind, E::Try(inner) if matches!(&inner.kind, E::Call(f, _) if arena_arity(f).is_some()));
+                    let selection = matches!(&manager.kind, E::Call(f, _) if special(f, "use"));
+                    if !(override_root || scoped_owner || selection) {
+                        self.expression(manager);
+                        self.block(body);
+                        continue;
+                    }
+                    if let Some((routes, _)) = &mut self.scan {
+                        routes.selects |= !override_root;
+                        self.expression(manager);
+                        self.level += 1;
+                        let outer = self.selected;
+                        self.selected = !override_root;
+                        self.block(body);
+                        self.selected = outer;
+                        self.level -= 1;
+                        continue;
+                    }
                     let selected = if scoped_owner && let Some(owner) = name.take() {
                         // The initializer sees the enclosing policy. Its
                         // binding precedes both selection and all dependants.
@@ -169,16 +287,40 @@ impl Rewrite<'_> {
                     self.level -= 1;
                     self.selected = outer;
                 }
-                S::Expr(e) | S::Return(Some(e)) | S::Assign { value: e, .. } => self.expression(e),
-                S::SetIndex { target, value } => {
+                S::Assign {
+                    name,
+                    annotation,
+                    value,
+                    ..
+                } => {
+                    if let Some((routes, _)) = &mut self.scan {
+                        routes.bindings.insert(name.clone());
+                    } else if self.plan.dispatch
+                        && let Some(ty) = annotation
+                    {
+                        widen_callable(ty);
+                    }
+                    self.expression(value);
+                }
+                S::Expr(e) | S::Yield(e) | S::Return(Some(e)) | S::Unpack { value: e, .. } => {
+                    self.expression(e)
+                }
+                S::SetIndex { target, value } | S::Augment { target, value, .. } => {
                     self.expression(target);
                     self.expression(value);
                 }
                 S::If {
-                    condition, yes, no, ..
+                    condition,
+                    yes,
+                    elifs,
+                    no,
                 } => {
                     self.expression(condition);
                     self.block(yes);
+                    for arm in elifs {
+                        self.expression(&mut arm.condition);
+                        self.block(&mut arm.body);
+                    }
                     self.block(no);
                 }
                 S::For { iterable, body, .. }
@@ -204,19 +346,88 @@ impl Rewrite<'_> {
 
     fn expression(&mut self, e: &mut Expr) {
         let at = &e.at;
+        if let Some((routes, addresses)) = &mut self.scan {
+            if self.level == 0 {
+                routes.indirect |= matches!(&e.kind, E::Invoke(..))
+                    || matches!(&e.kind, E::Call(name, _) if routes.bindings.contains(name));
+                routes.fresh |= match &e.kind {
+                    E::Call(f, _) | E::GenericCall(f, _, _) => {
+                        special(f, "current")
+                            || special(f, "detached_copy")
+                            || selected_function(f).is_some()
+                            || matches!(
+                                f.as_str(),
+                                "std.bytes.with_capacity"
+                                    | "list"
+                                    | "dict"
+                                    | "set"
+                                    | "copy"
+                                    | "Box"
+                                    | "std.collections.Counter"
+                                    | "std.json.parse_text"
+                            )
+                    }
+                    E::Constructor(ty, _) => {
+                        matches!(ty.name.as_deref(), Some("list" | "dict" | "set"))
+                    }
+                    E::Method(_, name, args, _) => {
+                        selected_method(name, args.len()).is_some()
+                            || matches!(name.as_str(), "repr" | "from" | "new" | "with_capacity")
+                    }
+                    E::Format(_) | E::Collection { .. } | E::Slice(..) => true,
+                    E::Binary(op, ..) => op == "+",
+                    _ => false,
+                };
+            }
+            match &e.kind {
+                E::Name(name) | E::GenericValue(name, _) => {
+                    addresses.insert(name.clone());
+                }
+                E::Method(_, name, _, _) if name == "reset" => {
+                    routes.error =
+                        Some(at.error("cannot reset an owned allocator in this experiment"));
+                }
+                _ => {}
+            }
+        }
         match &mut e.kind {
+            E::Name(name) | E::GenericValue(name, _)
+                if self.scan.is_none()
+                    && self.plan.dispatch
+                    && self.plan.addresses.contains(name) =>
+            {
+                *name = selected_name(name, self.plan);
+            }
             E::Call(f, args) | E::GenericCall(f, _, args) => {
+                if f == "spawn"
+                    && let Some((worker, inputs)) = args.split_first_mut()
+                    && let E::Name(target) = &mut worker.kind
+                {
+                    for arg in inputs {
+                        self.expression(arg);
+                    }
+                    if let Some(policy) = self.call(target, at) {
+                        args.insert(1, policy);
+                    }
+                    return;
+                }
                 for arg in &mut *args {
                     self.expression(arg);
                 }
-                if let Some(arity) = arena_arity(f) {
+                let policy = self.call(f, at);
+                if self.scan.is_some() {
+                    return;
+                }
+                if let Some(policy) = policy {
+                    args.insert(0, policy);
+                } else if let Some(arity) = arena_arity(f) {
                     if args.len() == arity && !special(f, "spare") {
                         args.insert(0, lend(system(at)));
                     }
                     *f = match f.rsplit('.').next().unwrap() {
-                        "budget" => "std.alloc.budget",
+                        "budget" => "spike_budget",
                         "spare" => "spike_spare",
-                        "pool" => "std.alloc.pool",
+                        "pool" => "spike_pool",
                         "bump" => "spike_bump",
                         _ => "spike_trace",
                     }
@@ -225,20 +436,11 @@ impl Rewrite<'_> {
                     e.kind = if !self.selected {
                         system(at).kind
                     } else {
-                        method(self.policy(at), "share", vec![])
+                        E::Call("$scoped.current".into(), vec![self.policy(at)])
                     };
                 } else if special(f, "detached_copy") {
                     *f = "spike_detach".into();
                     args.insert(0, self.policy(at));
-                } else if self.plan.selected.contains(f) {
-                    if self.plan.ordinary.contains(f) {
-                        if self.selected {
-                            *f = selected_name(f);
-                            args.insert(0, self.policy(at));
-                        }
-                    } else {
-                        args.insert(0, self.policy(at));
-                    }
                 } else if self.selected {
                     if let Some(target) = selected_function(f) {
                         *f = target.into();
@@ -253,32 +455,19 @@ impl Rewrite<'_> {
                     }
                 }
             }
-            E::Method(base, name, args, site) => {
+            E::Method(base, _, args, _)
+            | E::GenericMethod(base, _, _, args, _)
+            | E::Invoke(base, args) => {
                 self.expression(base);
                 for arg in &mut *args {
                     self.expression(arg);
                 }
-                if self.selected
-                    && let Some(target) = selected_method(name, args.len())
-                    && (name != "get"
-                        || self
-                            .plan
-                            .store_reads
-                            .get(&(at.file, site.line, site.column))
-                            == Some(&true))
-                {
-                    let pos = if name == "get" { args.len() } else { 0 };
-                    args.insert(pos, self.policy(at));
-                    *name = target.into();
-                }
             }
-            E::GenericMethod(base, _, _, args, _) => {
-                self.expression(base);
-                for arg in args {
-                    self.expression(arg);
-                }
-            }
-            E::Group(v) | E::Try(v) | E::Unary(_, v) | E::Member(v, ..) => self.expression(v),
+            E::NamedArgument(_, v)
+            | E::Group(v)
+            | E::Try(v)
+            | E::Unary(_, v)
+            | E::Member(v, ..) => self.expression(v),
             E::Binary(_, a, b) | E::Index(a, b) => {
                 self.expression(a);
                 self.expression(b);
@@ -305,7 +494,7 @@ impl Rewrite<'_> {
                     }
                 }
             }
-            E::Tuple(items) => {
+            E::Tuple(items) | E::Constructor(_, items) => {
                 for item in items {
                     self.expression(item);
                 }
@@ -321,7 +510,38 @@ impl Rewrite<'_> {
                     self.expression(item);
                 }
             }
-            E::Block(body) => self.block(body),
+            E::Anonymous(f) => {
+                if self.scan.is_some() || !self.selected {
+                    self.block(&mut f.body);
+                    return;
+                }
+                let demand = routes(f, &mut HashSet::default());
+                if !demand.fresh
+                    && !(self.plan.dispatch && demand.indirect)
+                    && !demand
+                        .calls
+                        .iter()
+                        .any(|(target, mode)| mode.is_none() && self.plan.selected.contains(target))
+                {
+                    self.block(&mut f.body);
+                    return;
+                }
+                // A closure can escape its construction scope. Give it a
+                // retained handle, tracked as a dependency in its environment.
+                self.level += 1;
+                let name = binding(self.level);
+                let outer = self.owned_policy;
+                self.owned_policy = f.once.then_some(self.level);
+                self.block(&mut f.body);
+                self.owned_policy = outer;
+                self.level -= 1;
+                f.captures.push(Capture {
+                    name,
+                    borrowed: false,
+                    mutable: false,
+                });
+            }
+            E::Block(body) | E::Checked(_, body) => self.block(body),
             E::Match(value, cases) => self.cases(value, cases),
             _ => {}
         }
@@ -329,13 +549,96 @@ impl Rewrite<'_> {
 }
 
 impl Lower<'_> {
+    // Materialize the hidden capture at closure construction. A synthetic
+    // outer block would make unrelated borrowed captures escape that block.
+    pub(in crate::frontend) fn scoped_capture(&self, name: &str, at: &Token) -> Option<Expr> {
+        if !name.starts_with(PREFIX) {
+            return None;
+        }
+        let policy = self.scoped_policy(at)?;
+        Some(expr(at, E::Call("$scoped.current".into(), vec![policy])))
+    }
+
+    // Thin function pointers borrow the caller's policy at invocation.
+    // A closure has a distinct representation and captures at construction.
+    pub(in crate::frontend) fn scoped_indirect(
+        &self,
+        at: &Token,
+        sig: &crate::op::CallableSig,
+        args: &[Expr],
+    ) -> Option<Vec<Expr>> {
+        if !self.sigs.scoped_dispatch() {
+            return None;
+        }
+        let first = sig.inputs.first()?;
+        let ty = if let Ty::Ref(inner, _) = first {
+            inner.as_ref()
+        } else {
+            first
+        };
+        if !matches!(ty, Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator") {
+            return None;
+        }
+        let policy = self.scoped_policy(at).unwrap_or_else(|| lend(system(at)));
+        let policy = if matches!(first, Ty::Ref(..)) {
+            policy
+        } else {
+            expr(at, E::Call("$scoped.current".into(), vec![policy]))
+        };
+        Some(
+            std::iter::once(policy)
+                .chain(args.iter().cloned())
+                .collect(),
+        )
+    }
+
+    // Resolve the receiver before changing the call. A dictionary's
+    // get(key, default) and a store's get(table, key) have the same arity.
+    pub(in crate::frontend) fn scoped_method(
+        &self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+    ) -> Option<(&'static str, Vec<Expr>)> {
+        let target = selected_method(name, args.len())?;
+        let policy = self.scoped_policy(&base.at)?;
+        let ty = self
+            .place_type(base)
+            .or_else(|| self.expression_type_hint(base))?;
+        let mut ty = &ty;
+        while let Ty::Ref(inner, _) = ty {
+            ty = inner;
+        }
+        let Ty::Class(class) = ty else { return None };
+        let receiver = class.name.split('[').next()?;
+        if !matches!(
+            (receiver, name),
+            ("std.db.kv.Store", "get")
+                | ("std.db.kv.Scan", "next")
+                | ("std.db.sqlite.rows.Reader", "collect")
+                | ("std.collections.Counter", "most_common" | "least_common")
+        ) {
+            return None;
+        }
+        let mut args = args.to_vec();
+        args.insert(if name == "get" { args.len() } else { 0 }, policy);
+        Some((target, args))
+    }
+
     pub(in crate::frontend) fn scoped_policy(&self, at: &Token) -> Option<Expr> {
         self.names
             .keys()
             .filter(|n| n.starts_with(PREFIX))
             .max()
             .filter(|n| !n.ends_with(".system"))
-            .map(|name| expr(at, E::Name(name.clone())))
+            .map(|name| {
+                let policy = expr(at, E::Name(name.clone()));
+                if matches!(self.names[name].ty, Ty::Ref(..)) {
+                    policy
+                } else {
+                    lend(policy)
+                }
+            })
     }
 
     pub(in crate::frontend) fn scoped_concat(
@@ -355,16 +658,13 @@ impl Lower<'_> {
         self.expr(&expr(&left.at, call), ops)
     }
 
-    pub(in crate::frontend) fn scoped_display(
+    pub(in crate::frontend) fn scoped_collection(
         &mut self,
+        policy: Expr,
         ty: &Ty,
-        capacity: i64,
         at: &Token,
         ops: &mut Vec<Op>,
-    ) -> Result<bool> {
-        let Some(policy) = self.scoped_policy(at) else {
-            return Ok(false);
-        };
+    ) -> Result<()> {
         let (factory, types) = match ty {
             Ty::List(t) => ("list_with_capacity", vec![generics::type_ref(t, at)]),
             Ty::Set(t) => ("set_with_capacity", vec![generics::type_ref(t, at)]),
@@ -374,9 +674,29 @@ impl Lower<'_> {
             ),
             _ => return Err(at.error("unsupported scoped collection")),
         };
-        let size = expr(at, E::Number(capacity.to_string()));
-        self.generic_method(&policy, factory, &types, &[size], ops)?;
-        Ok(true)
+        // A computed capacity has already been checked and evaluated.
+        // Keep it in a temporary. Displays need only a constant operand.
+        let size = if let Some(Op::PushInt(Value::I64(n))) = ops.last()
+            && *n >= 0
+        {
+            let size = E::Number(n.to_string());
+            ops.pop();
+            size
+        } else {
+            E::Name(self.hide(Ty::I64, at, ops)?)
+        };
+        let size = expr(at, size);
+        self.generic_method(
+            &receiver(policy),
+            factory,
+            &types,
+            std::slice::from_ref(&size),
+            ops,
+        )?;
+        if let E::Name(name) = size.kind {
+            self.names.remove(&name);
+        }
+        Ok(())
     }
 
     pub(in crate::frontend) fn scoped_slice(

@@ -1,0 +1,29 @@
+def count() -> i64:
+    print("capacity").unwrap()
+    8
+
+def empty() -> Result[list[i64], AllocError]:
+    list[i64]()
+
+def sized() -> Result[list[i64], AllocError]:
+    list[i64].with_capacity(count())
+
+def collect() -> Result[list[i64], AllocError]:
+    list(range(3))
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut x = with use(&a):
+        empty()?
+    x.append(12)?
+    y = with use(&a):
+        sized()?
+    z = with use(&a):
+        collect()?
+    print(x, y, z)?
+    drop(x)
+    drop(y)
+    drop(z)
+    drop(a)
+    print("baseline")?
+    Ok(())

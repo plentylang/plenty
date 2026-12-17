@@ -1,0 +1,9 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut xs = [a.list_with_capacity[i64](1)?, [1]?, [2]?, [3]?, [4]?, [5]?, [6]?, [7]?, [8]?]?
+    item = xs.pop(0).unwrap()
+    print(len(xs))?
+    drop(item)
+    drop(a)
+    print("baseline")?
+    Ok(())

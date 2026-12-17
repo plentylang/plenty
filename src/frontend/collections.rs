@@ -2124,6 +2124,21 @@ impl Lower<'_> {
         let start = self.locals.len();
         let owner = self.slot(Ty::I64, &e.at)?;
         let pending = self.slot(crate::sum::allocation_result(), &e.at)?;
+        // A '?' in an element builds its context cleanup now, before the
+        // element type is known. Reserve both managed display handles so
+        // that cleanup releases them before leaving the selection.
+        #[cfg(feature = "scoped-alloc-spike")]
+        let early_result = if !self.contexts.is_empty() && self.sigs.contains_key("$scoped.current")
+        {
+            let placeholder = Ty::List(Arc::new(Ty::I64));
+            self.locals[owner as usize - self.parameters] = placeholder.clone();
+            let result = crate::sum::result(placeholder, crate::sum::alloc_error());
+            Some(self.slot(result, &e.at)?)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "scoped-alloc-spike"))]
+        let early_result = None::<u8>;
         let mut ty = expected;
         let mut body = Vec::new();
         let saved = self.names.clone();
@@ -2152,7 +2167,12 @@ impl Lower<'_> {
         let Ty::Enum(mutation) = crate::sum::allocation_result() else {
             unreachable!()
         };
-        let result = self.slot(output.clone(), &e.at)?;
+        let result = if let Some(slot) = early_result {
+            self.locals[slot as usize - self.parameters] = output.clone();
+            slot
+        } else {
+            self.slot(output.clone(), &e.at)?
+        };
         // A display has a known final size; a comprehension may be filtered or
         // unbounded. Reserve before evaluating elements, as with with_capacity.
         let capacity = if kind == "list" && clauses.is_empty() {
@@ -2160,14 +2180,8 @@ impl Lower<'_> {
         } else {
             0
         };
-        #[cfg(feature = "scoped-alloc-spike")]
-        let selected = self.scoped_display(&ty, capacity, &e.at, ops)?;
-        #[cfg(not(feature = "scoped-alloc-spike"))]
-        let selected = false;
-        if !selected {
-            ops.push(Op::PushInt(Value::I64(capacity)));
-            ops.push(Op::Collection(CollectionOp::TryNew(ty)));
-        }
+        ops.push(Op::PushInt(Value::I64(capacity)));
+        self.new_collection(ty, &e.at, ops)?;
         ops.extend([
             Op::StoreLocal(result),
             Op::LoadLocal(result),
@@ -4732,6 +4746,10 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some((target, args)) = self.scoped_method(base, name, args) {
+            return self.method(base, target, &args, ops);
+        }
         if let Some((base, args)) = self.forwarded_method(base, name, args) {
             return self.method(&base, name, &args, ops);
         }
@@ -5067,6 +5085,10 @@ impl Lower<'_> {
                 if args.len() != 1 {
                     return Err(base.at.error("str.repr takes one value"));
                 }
+                #[cfg(feature = "scoped-alloc-spike")]
+                if self.scoped_policy(&base.at).is_some() {
+                    return self.scoped_string(&args[0], true, &base.at, ops).map(Some);
+                }
                 let (source, loans) = self.observe(&args[0], ops)?;
                 if let Some(message) = repr_rejection(&source) {
                     let at = if source.dictionary_view() {
@@ -5103,6 +5125,18 @@ impl Lower<'_> {
                     return Err(args[0]
                         .at
                         .error("str.from requires a numeric or bool value"));
+                }
+                #[cfg(feature = "scoped-alloc-spike")]
+                if self.scoped_policy(&base.at).is_some() {
+                    let name = self.hide(source, &base.at, ops)?;
+                    let value = Expr {
+                        at: base.at.clone(),
+                        kind: Expression::Name(name.clone()),
+                    };
+                    let output = self.scoped_string(&value, false, &base.at, ops)?;
+                    self.names.remove(&name);
+                    Self::end_reads(loans, ops);
+                    return Ok(Some(output));
                 }
                 let operation = CollectionOp::FormatScalar(source);
                 let (_, result) = operation.signature();
@@ -6385,6 +6419,17 @@ impl Lower<'_> {
         Ok(None)
     }
 
+    // Displays, constructors and collectors must agree even at zero
+    // capacity. The first growth can occur long after selection ends.
+    fn new_collection(&mut self, ty: Ty, _at: &Token, ops: &mut Vec<Op>) -> Result<()> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(policy) = self.scoped_policy(_at) {
+            return self.scoped_collection(policy, &ty, _at, ops);
+        }
+        ops.push(Op::Collection(CollectionOp::TryNew(ty)));
+        Ok(())
+    }
+
     fn fallible_constructor(
         &mut self,
         ty: Ty,
@@ -6428,7 +6473,7 @@ impl Lower<'_> {
             ops.push(Op::PushInt(Value::I64(0)));
         }
         let result = crate::sum::result(ty.clone(), crate::sum::alloc_error());
-        ops.push(Op::Collection(CollectionOp::TryNew(ty)));
+        self.new_collection(ty, at, ops)?;
         Ok(Some(result))
     }
 
@@ -7280,7 +7325,7 @@ impl Lower<'_> {
         let pending = self.slot(mutation.clone(), at)?;
         let owner = self.slot(target_ty.clone(), at)?;
         ops.extend(exact_len.unwrap_or_else(|| vec![Op::PushInt(Value::I64(0))]));
-        ops.push(Op::Collection(CollectionOp::TryNew(target_ty.clone())));
+        self.new_collection(target_ty.clone(), at, ops)?;
         if allocation_output != output {
             ops.push(Op::Enum(EnumOp::Widen(
                 Box::new(allocation_output),

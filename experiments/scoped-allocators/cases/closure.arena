@@ -1,0 +1,19 @@
+def make(i: i64) -> Result[list[i64], AllocError]:
+    [i]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    i = 1
+    f = with use(&a):
+        def [i]() -> Result[list[i64], AllocError]:
+            make(i)
+    x = with use(&b):
+        f()?
+    drop(f)
+    drop(b)
+    print(x)?
+    drop(x)
+    drop(a)
+    print("baseline")?
+    Ok(())

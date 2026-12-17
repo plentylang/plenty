@@ -219,7 +219,9 @@ pub fn scoped_alloc_spike(
     if let Some(output) = output {
         compile_sources_to_executable(&sources, output, options, false).map(drop)
     } else {
-        sources.compile(&mut Heap::default())?.check()
+        let mut heap = Heap::default();
+        let program = sources.compile(&mut heap)?;
+        sources.check_program(&program, &heap)
     }
 }
 
@@ -478,7 +480,7 @@ fn application_object(
             build,
         )?;
     } else {
-        program.check()?;
+        sources.check_program(&program, &heap)?;
         compile_to_object(program.ops, &heap, object, program.returns_status, build)?;
     }
     if let Some((cache, key)) = &cached {
