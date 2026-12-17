@@ -135,6 +135,21 @@ it keeps only the unaccepted suffix on error and does not flush the writer.
 Typed serialization hooks have separate [stack checks](../../stdlib/serial.md).
 A checked call that might invoke an unbounded provider can fail before entry.
 
+## Base32 storage
+
+[Base32 and Base32hex](../../stdlib/encoding-codecs.md#base32) share
+`encode_radix` and `decode_radix` with custom alphabets. The fixed codecs
+borrow static symbols and decode with scalar arithmetic. Ordinary calls
+and custom codecs pass the private `Ordinary` adapter. Each fixed codec's
+`_in` form forwards its storage to the shared helper.
+
+Encoding reserves the padded size once. Decoding checks group length,
+symbol count and trailing padding before reserving exact output. Invalid
+symbols, interior padding or nonzero unused bits release that buffer.
+Text input lends its UTF-8 range. Text output stages the encoded bytes
+and calls `decode_text` on the same storage. A single input byte produces
+eight symbols, so every nonempty text result needs a separate block.
+
 ## Hex and Base64 storage
 
 The [returning codecs](../../stdlib/encoding.md#choose-codec-storage)
@@ -170,7 +185,7 @@ provisional storage on failure and propagate `EncodingError.Allocation`.
 The source buffer's allocator has no effect on these choices.
 
 `tests/test_std_encoding.rs` checks refusal at each request, late rejection,
-growth after dropping the handle and all twelve selected calls with ordinary
+growth after dropping the handle and all twenty selected calls across hex, Base32 and Base64 with ordinary
 allocation disabled. Hex crosses the inline limit at four input bytes.
 For Base64, five input bytes yield seven inline unpadded symbols
 or eight padded symbols requiring a third block.

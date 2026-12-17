@@ -39,6 +39,17 @@ not accept whitespace, `0`/`1` substitutions, or nonzero unused trailing bits.
 | `_text(source: &[u8])` | `Result[str, EncodingError]` |
 | `_from_text(text: &strview)` | `Result[Bytes, EncodingError]` |
 
+To [choose storage](alloc.md), append `_in` to any of these functions
+and pass a borrowed allocator first. Both alphabets keep the same input
+and result types.
+
+| Base32 | Base32hex | Selected storage |
+|---|---|---|
+| `base32_encode_in(&out, source)` | `base32hex_encode_in(&out, source)` | Encoded bytes |
+| `base32_decode_in(&out, source)` | `base32hex_decode_in(&out, source)` | Decoded bytes |
+| `base32_text_in(&out, source)` | `base32hex_text_in(&out, source)` | Temporary bytes and nonempty output text |
+| `base32_from_text_in(&out, text)` | `base32hex_from_text_in(&out, text)` | Decoded bytes from borrowed UTF-8 |
+
 For example, `f` encodes as `MY======` or `CO======`. Unpadded forms are
 available through `custom` below; a decoder never guesses the padding policy.
 The empty input encodes as empty, not a group of padding characters.
@@ -46,8 +57,11 @@ The empty input encodes as empty, not a group of padding characters.
 Range validation comes first. Padded lengths must be a multiple of eight.
 After stripping trailing padding, the number of symbols must describe whole
 bytes with fewer unused bits than a symbol. Padding must fill exactly one
-partial group. Symbols and trailing bits are then checked in input order.
-Impossible lengths produce `InvalidLength`; excessive or misplaced padding
+partial group. The decoder then reserves output before checking individual
+symbols and unused bits. For example, with an exhausted allocator,
+`base32_from_text_in(&out, "MY")` reports `InvalidLength`, while
+`base32_from_text_in(&out, "M0======")` reports `Allocation`.
+Impossible lengths produce `InvalidLength`. Excessive or misplaced padding
 produces `InvalidPadding(index)` when the preceding length checks pass.
 
 ## MIME line wrapping
@@ -164,8 +178,13 @@ and reuse it when the protocol requires a different alphabet or padding. The
 ## Allocation and limits
 
 Base32 and custom encode/decode allocate one result buffer of exactly its final
-length. Fixed base32 alphabets need no temporary table. `custom` allocates its
-alphabet and a 128-byte decoding table once; its shared methods do not mutate
+length. Fixed Base32 alphabets need no temporary table. Even empty output
+needs a byte owner. Nonempty Base32 text has at least eight symbols and
+always needs a string allocation. The `_in` forms release temporary storage
+on success or refusal and never retry with another allocator. Returned byte
+buffers keep the selected allocator for growth.
+
+`custom` allocates its alphabet and a 128-byte decoding table once; its shared methods do not mutate
 them. Construction and all codec allocations report `EncodingError.Allocation`.
 The source and existing encoding remain unchanged on failure.
 

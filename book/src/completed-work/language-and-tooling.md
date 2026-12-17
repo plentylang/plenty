@@ -233,7 +233,8 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   refill and tree-writer storage audited in the
   [allocation-site inventory](../design/toolchain/02-architecture/allocation-sites.md#json-tree-output-encoder-storage-versus-writer-storage).
   [Hex, Base64 and Base64url](../design/stdlib/encoding.md#choose-codec-storage)
-  select result and staging storage across all twelve returning operations.
+  and [Base32 and Base32hex](../design/stdlib/encoding-codecs.md#base32)
+  support selected storage for byte results, text staging and returned strings.
   [`base64_decode_append`](../design/stdlib/encoding.md#codecs) decodes into
   caller-selected `Bytes` without growth on malformed input. Streaming gzip
   drains into selected output and recovers from refused writer growth during

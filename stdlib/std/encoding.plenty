@@ -32,10 +32,10 @@ pub class Encoding:
     _padding: i64
 
     pub def encode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        encode_radix(source, &self._symbols, self._bits, self._padding)
+        encode_radix(&Ordinary(), source, &self._symbols, self._bits, self._padding)
 
     pub def decode(self, source: &[u8]) -> Result[Bytes, EncodingError]:
-        decode_radix(source, &self._values, 0, self._bits, self._padding)
+        decode_radix(&Ordinary(), source, &self._values, 0, self._bits, self._padding)
 
     pub def text(self, source: &[u8]) -> Result[str, EncodingError]:
         lifted(self.encode(source)?.to_text())
@@ -76,30 +76,56 @@ pub def custom(symbols: &strview, padding: Option[u8] = Some(61u8)) -> Result[En
         Ok(Encoding(alphabet, values, bits, pad))
 
 pub def base32_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode_radix(source, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 5, 61)
+    base32_encode_in(&Ordinary(), source)
+
+pub def base32_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    encode_radix(storage, source, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 5, 61)
 
 pub def base32_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(source, b"", 1, 5, 61)
+    base32_decode_in(&Ordinary(), source)
+
+pub def base32_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    decode_radix(storage, source, b"", 1, 5, 61)
 
 pub def base32_text(source: &[u8]) -> Result[str, EncodingError]:
-    lifted(base32_encode(source)?.to_text())
+    base32_text_in(&Ordinary(), source)
+
+pub def base32_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+    encoded = base32_encode_in(storage, source)?
+    lifted(storage.decode_text(&encoded))
 
 pub def base32_from_text(text: &strview) -> Result[Bytes, EncodingError]:
+    base32_from_text_in(&Ordinary(), text)
+
+pub def base32_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base32_decode(source)
+    base32_decode_in(storage, source)
 
 pub def base32hex_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    encode_radix(source, b"0123456789ABCDEFGHIJKLMNOPQRSTUV", 5, 61)
+    base32hex_encode_in(&Ordinary(), source)
+
+pub def base32hex_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    encode_radix(storage, source, b"0123456789ABCDEFGHIJKLMNOPQRSTUV", 5, 61)
 
 pub def base32hex_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    decode_radix(source, b"", 2, 5, 61)
+    base32hex_decode_in(&Ordinary(), source)
+
+pub def base32hex_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    decode_radix(storage, source, b"", 2, 5, 61)
 
 pub def base32hex_text(source: &[u8]) -> Result[str, EncodingError]:
-    lifted(base32hex_encode(source)?.to_text())
+    base32hex_text_in(&Ordinary(), source)
+
+pub def base32hex_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+    encoded = base32hex_encode_in(storage, source)?
+    lifted(storage.decode_text(&encoded))
 
 pub def base32hex_from_text(text: &strview) -> Result[Bytes, EncodingError]:
+    base32hex_from_text_in(&Ordinary(), text)
+
+pub def base32hex_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base32hex_decode(source)
+    base32hex_decode_in(storage, source)
 
 # MIME's 76-column layout, CRLF between lines, no final line terminator.
 pub def base64mime_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
@@ -327,7 +353,7 @@ def quantum(bits: i64) -> i64:
             count += 1
         count
 
-def encode_radix(source: &[u8], symbols: &[u8], bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
+def encode_radix[A](storage: &A, source: &[u8], symbols: &[u8], bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
     # bits is 1..6; the length guard bounds padded size by MAX and pending bits by 13.
     unchecked:
         count = len(source)
@@ -337,7 +363,7 @@ def encode_radix(source: &[u8], symbols: &[u8], bits: i64, padding: i64) -> Resu
         if padding >= 0:
             group = quantum(bits)
             size += (group - size % group) % group
-        mut encoded = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
+        mut encoded = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
         mask = (1 << bits) - 1
         mut pending = 0
         mut available = 0
@@ -375,7 +401,7 @@ def radix_value(code: i64, values: &[u8], kind: i64) -> i64:
                 return value
         -1
 
-def decode_radix(source: &[u8], values: &[u8], kind: i64, bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
+def decode_radix[A](storage: &A, source: &[u8], values: &[u8], kind: i64, bits: i64, padding: i64) -> Result[Bytes, EncodingError]:
     # bits is 1..6; decoded size <= source length, pending bits <= 13, and end stays >= 0.
     unchecked:
         group = quantum(bits)
@@ -393,7 +419,7 @@ def decode_radix(source: &[u8], values: &[u8], kind: i64, bits: i64, padding: i6
         if padding >= 0 and len(source) - end != (group - count % group) % group:
             return Err(EncodingError.InvalidPadding(end))
         size = (count // 8) * bits + (count % 8) * bits // 8
-        mut decoded = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
+        mut decoded = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
         mut pending = 0
         mut available = 0
         for index in range(end):
