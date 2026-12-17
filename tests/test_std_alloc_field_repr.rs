@@ -407,3 +407,33 @@ def main() -> Result[(), FormatError | AllocError | IoError]:
         "refused scalar\nstd.fmt.FormatError.Allocation(AllocError.CapacityOverflow) 4 pre:\nscalar 0 0\nrefused scalar\nstd.fmt.FormatError.Allocation(AllocError.CapacityOverflow) 4 pre:\nscalar 0 1\nrefused text\nstd.fmt.FormatError.Allocation(AllocError.OutOfMemory) 0\ntext 0 0\n",
     );
 }
+
+#[test]
+fn padded_ascii_reserves_each_spelling_once_and_unwinds_on_refusal() {
+    let body = r#"
+import std.fmt as fmt
+
+def main() -> Result[(), FormatError | AllocError | IoError]:
+    text = "xé🙂\0\n漢é🙂\0\n漢é🙂\0\n漢é🙂\0\n漢y"
+    view = &text[1:-1]
+    expected = f"pre:{view!a:>12.10}"?
+    for count in range(11):
+        scratch = budget("field", count)
+        mut out = fmt.string_formatter(32, 1)?
+        match out.format_in(&scratch, f"pre:{view!a:>12.10}"):
+            case Err(error):
+                print(error, fmt.finish(&out)?)?
+            case Ok(_):
+                print(fmt.finish(&out)? == expected)?
+    Ok(())
+"#;
+    // Each collector needs two byte owners, their two buffers and final text.
+    let mut expected = String::new();
+    for count in 0..10 {
+        expected.push_str(&format!(
+            "refused field\nstd.fmt.FormatError.Allocation(AllocError.OutOfMemory) pre:\nfield 0 {count}\n"
+        ));
+    }
+    expected.push_str("True\nfield 0 10\n");
+    assert_stdout(&format!("{POLICY}{body}"), &expected);
+}

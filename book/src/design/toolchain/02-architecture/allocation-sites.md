@@ -200,7 +200,10 @@ how the compiler spells a field on the ordinary `format` path.
 
 Without a spec, `!a` streams escapes from the completed spelling. With a
 spec, `ascii_string` or `ascii_string_in` collects a second spelling before
-layout. `tests/test_std_alloc_field_repr.rs` exercises selected conversions
+layout. The selected quote and ASCII collectors measure the bytes of their
+borrowed input's spelling and reserve the cursor once. This avoids growing
+the cursor on every small write. Only text is scanned twice, so a user hook
+runs once. `tests/test_std_alloc_field_repr.rs` exercises selected conversions
 with system allocations disabled and checks refusal before field emission.
 
 Nested hooks differ from top-level streaming hooks: a list element's `debug`
