@@ -679,7 +679,7 @@ pub enum ReservedRow {
     Publish,
 }
 
-/// Existing buffer that this operation may grow (not element cleanup or scratch).
+/// Buffer whose provider this operation may call (not element cleanup or scratch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BufferGrowth {
     Bytes,
@@ -690,7 +690,7 @@ impl CollectionOp {
     /// List destinations are classified separately by `SelectedLists::destination`.
     pub(crate) fn buffer_growth(&self) -> Option<BufferGrowth> {
         match self {
-            Self::Bytes(op) if op.may_grow() => Some(BufferGrowth::Bytes),
+            Self::Bytes(op) if op.may_call_provider() => Some(BufferGrowth::Bytes),
             // recvfrom reserves its sender-address buffer.
             Self::Net(crate::net::NetOp::ReceiveFrom) => Some(BufferGrowth::Bytes),
             Self::Clist(crate::clist::ClistOp::Append(_) | crate::clist::ClistOp::Reserve(_)) => {

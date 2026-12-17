@@ -151,9 +151,9 @@ For encoding, `offset` is the number of bytes produced when the call failed and
 | `Allocation(AllocError)` | Memory was refused |
 | `Serialization(std.serial.Fault)` | A typed codec rejected the schema or representation |
 
-After any error, a decoder or encoder is
-poisoned: every later call reports `InvalidState`. Partial trees and buffers are
-released before the error returns.
+A failed decoding or encoding event poisons the state machine. Further
+events report `InvalidState`. Delivery failures in `take` and `write_pending`
+allow a retry. One-shot helpers release their partial trees and buffers on error.
 
 ## Events
 
@@ -368,6 +368,26 @@ reference to the caller's bytes. Events own their strings.
 it: `==`, `copy`, `print`, and `str.repr` do not accept a `Json`. Compare and
 display trees through `encode_text`.
 
+## Choose encoder storage
+
+Pass a borrowed [`std.alloc.Allocator`](alloc.md) first to select storage.
+The remaining arguments, optional `indent`, limits and result types match
+the ordinary functions.
+
+| Call | What uses the allocator |
+|---|---|
+| `encoder_in(&out, &bounds)` | Pending bytes, nesting stack, numeric scratch and each replacement buffer for `take()` |
+| `encode_in(&out, &value, &bounds)` | Encoder storage and the returned `Bytes` |
+| `encode_text_in(&out, &value, &bounds)` | Encoder storage and the final text copy |
+| `write_value_in(&out, &mut writer, &value, &bounds)` | Encoder storage before delivery. The writer chooses its own storage. |
+
+The encoder and returned buffers retain the allocator. A refusal reports
+`JsonFault.Allocation` at the number of bytes encoded so far, without a
+system retry. If `take()` cannot allocate a replacement, all pending bytes
+remain available. Use `write_pending` to reuse capacity between chunks.
+Tree inputs are borrowed. Decoding and [typed codecs](serial.md) have
+separate allocation and stack limits.
+
 ## Costs
 
 | Operation | Allocates | Time |
@@ -377,7 +397,7 @@ display trees through `encode_text`.
 | `next` | One `str` per `Number`, `Text`, or `Key` event; one byte of stack per open container; the scratch buffer grows to the longest token | Linear in the bytes examined |
 | `read_event` | A 4096-byte window, once | As `next`, plus the reads |
 | `parse`, `read_value` | The events, one list per container, one set of keys per object under `Reject`, and for `parse` one copy of the input | Linear in the input, expected |
-| Encoder calls | Grow one output buffer; one byte of stack per open container; number text for `integer`, `unsigned`, `decimal` | Linear in the bytes written |
+| Encoder calls | One growing output buffer and one byte per open container. Integers use inline digits, floats use up to 32 extra nesting-buffer bytes, and exact decimals use two bounded temporary buffers | Linear in the bytes written |
 | `encode`, `write_value` | The whole output buffer | Linear in the output |
 | `encode_text` | The output buffer, then a `str` copy | Linear |
 | `find` | Nothing | Linear in the member count |

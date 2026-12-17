@@ -69,7 +69,13 @@ EOF. Neither error rolls back earlier reads.
 
 `std.json.write_value` borrows the tree and builds the complete representation
 before calling the writer. For `{"k":["a\nb"]}`, the encoder owns two
-ordinary byte buffers: the pending JSON bytes and a nesting stack. The
+byte buffers for pending JSON and nesting. `encoder_in`, `encode_in`,
+`encode_text_in` and `write_value_in` select both buffers. `Bytes.empty_like`
+preserves the provider across `take`, while one-shot encoding moves out the
+finished buffer directly. The text variant decodes with the same provider.
+Integer digits fit inline. Floats borrow the unused end of the nesting buffer
+and restore its length before the next event. Exact decimal display uses a
+32-byte scratch buffer and a 41-byte cursor from the output provider. The
 34-byte escape set is a read-only literal shared by all encoders. Keys and text are
 borrowed: unescaped runs and escape sequences go into the pending output,
 not a separate quoted string. Spare capacity in the writer cannot serve any
@@ -81,7 +87,8 @@ four of those 14 JSON bytes leaves `{"k"` after any existing header. The error
 offset is 14 (bytes encoded), not four (bytes accepted). The local encoder is
 dropped. To resume delivery, retain an `Encoder` and call `write_pending`;
 it keeps only the unaccepted suffix on error and does not flush the writer.
-This trace covers tree writing, not typed serialization hooks.
+Typed serialization hooks have separate [stack checks](../../stdlib/serial.md).
+A checked call that might invoke an unbounded provider can fail before entry.
 
 ## Base64: packed result or text staging
 

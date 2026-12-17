@@ -253,7 +253,7 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
                 | FromList | ToList | FromText | ToText | WriteFloat | WriteFloatSpec | Find
                 | FindIn | FindTable | FindBytes | Count | Matches | MatchesText | Run | Fill
                 | Item | SetItem | ValueItem | CopyWithin | Slice | SliceLiteral | RFindBytes
-                | PushWithin => true,
+                | EmptyLike | PushWithin => true,
             }
         }
         // Unbuffered stderr: a call-scoped lock and restored signal mask,

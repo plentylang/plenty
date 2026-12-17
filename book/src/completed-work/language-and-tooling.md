@@ -167,6 +167,10 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   on matching sets or dictionary key views (`tests/test_std_alloc_set_algebra.rs`).
   Hash-backed owners retain the selected allocator across growth and drop;
   finite-domain sets keep inline bitsets in one selected allocation.
+- [JSON encoding](../design/stdlib/json.md#choose-encoder-storage) selects
+  pending output, nesting, numeric scratch and results. `Bytes.empty_like()`
+  preserves the allocator across chunk handoff. Worker join checks include
+  callbacks through selected byte owners.
 - **[Counter ranking](../design/stdlib/collections.md#ranking-storage):**
   `most_common_in` and `least_common_in` select the provider for temporary
   counts, stable sort and the returned list. Limited rankings copy only

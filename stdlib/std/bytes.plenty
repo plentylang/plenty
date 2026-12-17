@@ -134,6 +134,10 @@ pub class Bytes:
         __bytes_append(owner, &self[start:stop])?
         Ok(Bytes(owner))
 
+    # Independent storage, including when a streaming producer hands off a chunk.
+    pub def empty_like(self) -> Result[Bytes, AllocError]:
+        Ok(Bytes(__bytes_empty_like(self._owner)?))
+
     pub def copy(self) -> Result[Bytes, AllocError]:
         from_bytes(&self[:])
 

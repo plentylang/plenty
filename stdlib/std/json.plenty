@@ -9,7 +9,7 @@ import std.error
 import std.io
 import std.serial
 import std.report
-from std.fmt import Formatter, FormatError
+from std.fmt import Formatter, FormatError, formatter
 from std.bytes import Bytes, BytesError
 from std.io import Reader, Writer, StreamError
 
@@ -1035,6 +1035,14 @@ pub def find(members: &[Member], key: &strview) -> Option[i64]:
             return Some(index)
     Nothing
 
+def append_output(out: &mut Bytes, source: &[u8], written: i64, maximum: i64) -> Result[i64, JsonFault]:
+    # 0 <= written <= maximum, including output already taken.
+    unchecked:
+        if len(source) > maximum - written:
+            return Err(JsonFault.OutputTooLarge)
+        reserved(out.extend(source))?
+        Ok(written + len(source))
+
 # Writes JSON into an owned buffer and checks that calls arrive in an
 # order that forms one document. `_written` counts every byte produced, so
 # the output limit also covers bytes already taken or written out.
@@ -1084,15 +1092,7 @@ pub class Encoder:
         Ok(())
 
     def extend(self: &mut Encoder, source: &[u8]) -> Result[(), JsonFault]:
-        # 0 <= _written <= _max_output, including output already taken.
-        remaining = unchecked:
-            self._max_output - self._written
-        if len(source) > remaining:
-            return Err(JsonFault.OutputTooLarge)
-        reserved(self._out.extend(source))?
-        # The successful preflight bounds the sum by _max_output.
-        unchecked:
-            self._written += len(source)
+        self._written = append_output(&mut self._out, source, self._written, self._max_output)?
         Ok(())
 
     def raw(self: &mut Encoder, text: &strview) -> Result[(), JsonFault]:
@@ -1181,27 +1181,81 @@ pub class Encoder:
         self.raw(text)?
         self.after_value()
 
+    def digits(self: &mut Encoder, magnitude: u64, negative: bool) -> Result[(), JsonFault]:
+        # u64.MAX and i64.MIN including the sign each fit in 20 bytes.
+        mut buffer = array[u8, 20].filled(0u8)
+        mut at = 20
+        mut rest = magnitude
+        unchecked:
+            while True:
+                at -= 1
+                buffer[at] = u8(48u64 + rest % 10u64)
+                rest = rest // 10u64
+                if rest == 0u64:
+                    break
+            if negative:
+                at -= 1
+                buffer[at] = 45u8
+        self.before_value()?
+        # Preflight the complete token, preserving the offset on refusal.
+        unchecked:
+            count = 20 - at
+            if count > self._max_output - self._written:
+                return Err(JsonFault.OutputTooLarge)
+            # Pending bytes are a suffix of all bytes written, so the new
+            # length also fits. Resize keeps growth amortized across events.
+            start = self._out.len()
+            reserved(self._out.resize(start + count, 0u8))?
+            for index in range(count):
+                self._out.set(start + index, buffer[at + index])
+            self._written += count
+        self.after_value()
+
     def emit_integer(self: &mut Encoder, value: i64) -> Result[(), JsonFault]:
-        text = reserved(str.from(value))?
-        self.scalar(&text)
+        if value < 0:
+            # Add the last unit in u64 so i64.MIN is representable.
+            unchecked:
+                return self.digits(u64(-(value + 1)) + 1u64, True)
+        self.digits(u64(value), False)
 
     def emit_unsigned(self: &mut Encoder, value: u64) -> Result[(), JsonFault]:
-        text = reserved(str.from(value))?
-        self.scalar(&text)
+        self.digits(value, False)
 
     def emit_decimal(self: &mut Encoder, value: f64) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         if value != value or value == f64.INF or value == -f64.INF:
             return Err(JsonFault.NonFiniteNumber)
-        text = reserved(str.from(value))?
-        self.scalar(&text)
+        self.before_value()?
+        # Reuse the tail above the live nesting frames. Depth <= 1024 and
+        # the shortest round-trip f64 display spelling fits in 32 bytes.
+        depth = self._stack.len()
+        unchecked:
+            reserved(self._stack.resize(depth + 32, 0u8))?
+            size = self._stack.write_float_spec(value, 5, 0, depth)
+            if size < 0:
+                __trap("std.json: f64 spelling exceeds 32 bytes")
+            result = append_output(&mut self._out, &self._stack[depth:depth + size], self._written, self._max_output)
+            self._stack.truncate(depth)
+            self._written = result?
+        self.after_value()
 
     def emit_exact_decimal(self: &mut Encoder, value: Decimal) -> Result[(), JsonFault]:
         self.before_value()?
-        text = reserved(value.to_string())?
-        self.raw(&text)?
+        # Decimal.display emits at most 41 ASCII bytes. Reserve the entire
+        # cursor and formatter scratch so display cannot grow either buffer.
+        mut scratch = reserved(self._out.empty_like())?
+        reserved(scratch.resize(32, 0u8))?
+        mut data = reserved(self._out.empty_like())?
+        reserved(data.reserve(41))?
+        mut output = formatter(std.io.cursor(data), scratch, 41, 1).unwrap()
+        value.display(&mut output).unwrap()
+        self.extend(&output.writer.data)?
         self.after_value()
 
     def emit_number(self: &mut Encoder, text: &strview) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         source = text.as_bytes()
         mut state = 0
         for index in range(len(source)):
@@ -1265,6 +1319,8 @@ pub class Encoder:
         self.after_value()
 
     def emit_event(self: &mut Encoder, event: &Event) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         match event:
             case Event.Null:
                 self.scalar("null")
@@ -1392,7 +1448,7 @@ pub class Encoder:
 
     # Removes and returns the bytes produced so far.
     pub def take(self: &mut Encoder) -> Result[Bytes, JsonError]:
-        match reserved(std.bytes.empty()):
+        match reserved(self._out.empty_like()):
             case Ok(fresh):
                 Ok(replace(self._out, fresh))
             case Err(fault):
@@ -1403,6 +1459,17 @@ pub def encoder(bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> 
         __trap("std.json.encoder: max_depth is above 1024")
     out = unplaced(reserved(std.bytes.empty()))?
     stack = unplaced(reserved(std.bytes.empty()))?
+    make_encoder(out, stack, bounds, indent)
+
+# Keep std.alloc out of ordinary JSON programs, including actors.
+pub def encoder_in[A](out: &A, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[Encoder, JsonError]:
+    if bounds.max_depth.get() > depth_ceiling:
+        __trap("std.json.encoder_in: max_depth is above 1024")
+    pending = unplaced(reserved(out.bytes_with_capacity(0)))?
+    stack = unplaced(reserved(out.bytes_with_capacity(0)))?
+    make_encoder(pending, stack, bounds, indent)
+
+def make_encoder(out: Bytes, stack: Bytes, bounds: &Limits, indent: Option[NonNegative[i64]]) -> Result[Encoder, JsonError]:
     width = match indent:
         case Some(value):
             value.get()
@@ -1437,22 +1504,41 @@ def complete(source: &Encoder) -> Result[(), JsonError]:
     Err(JsonError(JsonFault.InvalidState, source._written, 0, 0))
 
 pub def encode(value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[Bytes, JsonError]:
-    mut target = encoder(bounds, indent=indent)?
+    encoded_value(encoder(bounds, indent=indent)?, value)
+
+pub def encode_in[A](out: &A, value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[Bytes, JsonError]:
+    encoded_value(encoder_in(out, bounds, indent=indent)?, value)
+
+def encoded_value(output: Encoder, value: &Json) -> Result[Bytes, JsonError]:
+    mut target = output
     target.value(value)?
     complete(&target)?
-    target.take()
+    Ok(target._out)
 
 pub def encode_text(value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[str, JsonError]:
     encoded = encode(value, bounds, indent=indent)?
-    match faulted(encoded.to_text()):
+    encoded_text(encoded.to_text(), encoded.len())
+
+pub def encode_text_in[A](out: &A, value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[str, JsonError]:
+    encoded = encode_in(out, value, bounds, indent=indent)?
+    encoded_text(out.decode_text(&encoded), encoded.len())
+
+def encoded_text(result: Result[str, BytesError], count: i64) -> Result[str, JsonError]:
+    match faulted(result):
         case Ok(text):
             Ok(text)
         case Err(fault):
-            Err(JsonError(fault, encoded.len(), 0, 0))
+            Err(JsonError(fault, count, 0, 0))
 
 # Encodes the whole value, then writes it. Does not flush.
 pub def write_value[W: Writer](writer: &mut W, value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[(), JsonError]:
-    mut target = encoder(bounds, indent=indent)?
+    write_encoded(encoder(bounds, indent=indent)?, writer, value)
+
+pub def write_value_in[A, W: Writer](out: &A, writer: &mut W, value: &Json, bounds: &Limits, indent: Option[NonNegative[i64]] = Nothing) -> Result[(), JsonError]:
+    write_encoded(encoder_in(out, bounds, indent=indent)?, writer, value)
+
+def write_encoded[W: Writer](output: Encoder, writer: &mut W, value: &Json) -> Result[(), JsonError]:
+    mut target = output
     target.value(value)?
     complete(&target)?
     write_pending(&mut target, writer)

@@ -160,6 +160,7 @@ fn reference_operations_distinguish_owned_temporaries_from_loans() {
 #[test]
 fn mixed_program_rejects_growing_byte_methods_but_not_an_in_place_indexed_write() {
     for body in [
+        "drop(self.data.empty_like().unwrap())",
         "self.data.reserve(1).unwrap()",
         "self.data.resize(9, 0u8).unwrap()",
         "self.data.extend(b\"more\").unwrap()",
