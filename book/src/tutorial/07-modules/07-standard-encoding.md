@@ -147,8 +147,14 @@ nbswy3dp hello
 hello
 ```
 
-`base32hex` offers the alternate alphabet `0`–`9`, `A`–`V`. For email body
-transfer, `base64mime_text` wraps padded base64 at 76 columns using CRLF between
+`base32hex` offers the alternate alphabet `0`–`9`, `A`–`V`. With either
+alphabet, use the [`_in` forms](../../design/stdlib/encoding-codecs.md#base32)
+to choose storage. For example, `std.encoding.base32_text_in(&out, &data)?`
+uses `out` for both the temporary bytes and the string. If you need bytes
+for a protocol, `std.encoding.base32_encode_in(&out, &data)?` saves the
+string allocation.
+
+For email body transfer, `base64mime_text` wraps padded base64 at 76 columns using CRLF between
 lines. Only the MIME decoder skips ASCII space, tab, CR and LF; other invalid
 characters, incorrect padding and nonzero trailing bits still fail. It does
 not parse MIME headers or append a final CRLF. Ordinary `base64_from_text`

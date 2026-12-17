@@ -1452,7 +1452,7 @@ def main() -> Result[(), IoError | EncodingError]:
 
 #[cfg(feature = "runtime-checks")]
 #[test]
-fn selected_hex_and_base64_use_only_preallocated_blocks_and_retain_storage() {
+fn selected_fixed_codecs_use_only_preallocated_blocks_and_retain_storage() {
     super::test_std_alloc::assert_stdout(
         r#"import std.alloc as alloc
 import std.encoding as enc
@@ -1470,7 +1470,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     root = alloc.system()
     layout = alloc.layout(1024, 64).unwrap()
     mut blocks = list[alloc.ByteBlock]()?
-    for _ in range(24):
+    for _ in range(40):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Pool(blocks)).unwrap()
     data = b"\xfb\xff\xfehello"
@@ -1489,13 +1489,24 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     label = enc.hex_text_in(&out, data)?
     framed = "!FbFfFe68656C6c6F!"
     mut parsed = enc.hex_from_text_in(&out, &framed[1:-1])?
+    upper = enc.base32_encode_in(&out, data)?
+    extended = enc.base32hex_encode_in(&out, data)?
+    plain = enc.base32_decode_in(&out, &upper)?
+    alt = enc.base32hex_decode_in(&out, &extended)?
+    standard = enc.base32_text_in(&out, data)?
+    sortable = enc.base32hex_text_in(&out, data)?
+    decoded = enc.base32_from_text_in(&out, &standard)?
+    mut restored = enc.base32hex_from_text_in(&out, &sortable)?
     drop(out)
+    radix_ok = plain == a and alt == a and decoded == a and restored == a
+    restored.resize(64, 0u8)?
     hex_ok = binary == parsed and parsed == a
     parsed.resize(64, 0u8)?
     same = a == b and b == c and c == d and a.matches(0, data)
     d.resize(64, 0u8)?
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
+    print(standard, sortable, radix_ok, upper.capacity(), alt.capacity(), restored.len())?
     print(label, hex_ok, digits.capacity(), binary.capacity(), parsed.len())?
     print(text, url, same, padded.capacity(), bare.capacity(), a.capacity(), d.len())?
     Ok(())
@@ -1503,6 +1514,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         concat!(
             "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
             "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "7P7742DFNRWG6=== VFVVSQ35DHM6U=== True 16 8 64\n",
             "fbfffe68656c6c6f True 16 8 64\n",
             "+//+aGVsbG8= -__-aGVsbG8 True 12 11 8 64\n"
         ),
@@ -1510,17 +1522,18 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
 }
 
 #[test]
-fn ordinary_hex_and_base64_allow_actors_and_selected_calls_observe_provider_locks() {
+fn ordinary_fixed_codecs_allow_actors_and_selected_calls_observe_provider_locks() {
     super::test_std_alloc::assert_stdout(
         r#"import std.actor as actors
 import std.encoding as enc
 def main() -> Result[(), IoError | enc.EncodingError]:
+    print(enc.base32_text(b"f")?, enc.base32hex_text(b"f")?)?
     print(actors.heaps_live(), enc.base64_text(b"hello")?, enc.hex_text(b"hello")?)?
     Ok(())
 "#,
-        "0 aGVsbG8= 68656c6c6f\n",
+        "MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
     );
-    for codec in ["hex", "base64"] {
+    for codec in ["hex", "base64", "base32", "base32hex"] {
         super::test_std_alloc_slice_clist::check_provider_join(
             &format!(
                 r#"import std.encoding as enc
@@ -1585,6 +1598,67 @@ def main() -> Result[(), IoError | AllocError | EncodingError]:
         concat!(
             "refused none\nnone 0 0\n0\nempty 0 1\nrefused owner\nTrue\nowner 0 1\n",
             "616263\nsmall 0 2\nrefused stage\nstage 0 2\n4\n5\nlate 0 4\n"
+        ),
+    );
+}
+
+#[test]
+fn selected_base32_checks_shape_before_storage_and_releases_partial_results() {
+    let source = r#"
+import std.encoding as enc
+from std.encoding import EncodingError
+
+def main() -> Result[(), IoError | EncodingError]:
+    none = budget("none", 0, AllocError.CapacityOverflow)
+    match enc.base32_from_text_in(&none, "M======="):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected impossible symbol count")?
+    match enc.base32hex_decode_in(&none, b"CO=============="):
+        case Err(EncodingError.InvalidPadding(2)):
+            pass
+        case _:
+            print("expected excess padding")?
+    match enc.base32_decode_in(&none, b"M0======"):
+        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+            pass
+        case _:
+            print("expected owner refusal")?
+    drop(none)
+    empty = budget("empty", 1)
+    print(enc.base32hex_text_in(&empty, b"")?.byte_len())?
+    drop(empty)
+    owner = budget("owner", 1)
+    print(enc.base32_encode_in(&owner, b"f").is_err())?
+    drop(owner)
+    stage = budget("stage", 2)
+    match enc.base32hex_text_in(&stage, b"f"):
+        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+            pass
+        case _:
+            print("expected text refusal")?
+    drop(stage)
+    late = budget("late", 4)
+    framed = "!CP======!"
+    match enc.base32hex_from_text_in(&late, &framed[1:-1]):
+        case Err(EncodingError.NonCanonical(index)):
+            print(index)?
+        case _:
+            print("expected unused bits")?
+    match enc.base32_decode_in(&late, b"MZXW6YQ0"):
+        case Err(EncodingError.InvalidByte(index)):
+            print(index)?
+        case _:
+            print("expected bad symbol")?
+    drop(late)
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        concat!(
+            "refused none\nnone 0 0\n0\nempty 0 1\nrefused owner\nTrue\nowner 0 1\n",
+            "refused stage\nstage 0 2\n1\n7\nlate 0 4\n"
         ),
     );
 }
