@@ -1398,3 +1398,126 @@ print(std.encoding.hex_from_text(&hex[1:1])?.to_text()? == "")?
         "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue",
     );
 }
+
+#[test]
+fn selected_base64_refusal_order_and_release() {
+    let source = r#"
+import std.encoding as enc
+from std.encoding import EncodingError
+
+def main() -> Result[(), IoError | EncodingError]:
+    none = budget("none", 0, AllocError.CapacityOverflow)
+    match enc.base64_from_text_in(&none, "Zg"):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected length error")?
+    match enc.base64_decode_in(&none, b"!!!!"):
+        case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+            pass
+        case _:
+            print("expected owner refusal")?
+    drop(none)
+    one = budget("one", 1)
+    print(enc.base64url_encode_in(&one, b"x").is_err())?
+    drop(one)
+    empty = budget("empty", 1)
+    print(enc.base64_encode_in(&empty, b"")?.capacity())?
+    drop(empty)
+    pair = budget("pair", 2)
+    match enc.base64_text_in(&pair, b"hello"):
+        case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+            pass
+        case _:
+            print("expected text refusal")?
+    drop(pair)
+    inline = budget("inline", 2)
+    print(enc.base64url_text_in(&inline, b"hello")?)?
+    drop(inline)
+    late = budget("late", 2)
+    framed = "!aGVsbG9!"
+    match enc.base64url_from_text_in(&late, &framed[1:-1]):
+        case Err(EncodingError.NonCanonical(index)):
+            print(index)?
+        case _:
+            print("expected unused bits")?
+    drop(late)
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        "refused none\nnone 0 0\nrefused one\nTrue\none 0 1\n0\nempty 0 1\nrefused pair\npair 0 2\naGVsbG8\ninline 0 2\n6\nlate 0 2\n",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn selected_base64_uses_only_preallocated_blocks_and_retains_storage() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.alloc as alloc
+import std.encoding as enc
+
+pub class Pool:
+    blocks: list[alloc.ByteBlock]
+    pub def allocate(self: &mut Pool, request: &alloc.Layout) -> Result[alloc.ByteBlock, AllocError]:
+        if request.size() > 1024:
+            return Err(AllocError.CapacityOverflow)
+        self.blocks.pop().ok_or(AllocError.OutOfMemory)
+    pub def release(self: &mut Pool, block: alloc.ByteBlock) -> ():
+        self.blocks.append(block).unwrap()
+
+def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
+    root = alloc.system()
+    layout = alloc.layout(1024, 64).unwrap()
+    mut blocks = list[alloc.ByteBlock]()?
+    for _ in range(16):
+        blocks.append(root.block(&layout)?)?
+    out = alloc.allocator(&root, Pool(blocks)).unwrap()
+    data = b"\xfb\xff\xfehello"
+    print("__test_fail_allocations_after_0__")?
+    print("__test_begin_no_allocations__")?
+    padded = enc.base64_encode_in(&out, data)?
+    bare = enc.base64url_encode_in(&out, data)?
+    a = enc.base64_decode_in(&out, &padded)?
+    b = enc.base64url_decode_in(&out, &bare)?
+    text = enc.base64_text_in(&out, data)?
+    url = enc.base64url_text_in(&out, data)?
+    c = enc.base64_from_text_in(&out, &text)?
+    mut d = enc.base64url_from_text_in(&out, &url)?
+    drop(out)
+    same = a == b and b == c and c == d and a.matches(0, data)
+    d.resize(64, 0u8)?
+    print("__test_end_no_allocations__")?
+    print("__test_restore_allocations__")?
+    print(text, url, same, padded.capacity(), bare.capacity(), a.capacity(), d.len())?
+    Ok(())
+"#,
+        concat!(
+            "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
+            "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "+//+aGVsbG8= -__-aGVsbG8 True 12 11 8 64\n"
+        ),
+    );
+}
+
+#[test]
+fn ordinary_base64_allows_actors_and_selected_calls_observe_provider_locks() {
+    super::test_std_alloc::assert_stdout(
+        r#"import std.actor as actors
+import std.encoding as enc
+def main() -> Result[(), IoError | enc.EncodingError]:
+    print(actors.heaps_live(), enc.base64_text(b"hello")?)?
+    Ok(())
+"#,
+        "0 aGVsbG8=\n",
+    );
+    super::test_std_alloc_slice_clist::check_provider_join(
+        r#"import std.encoding as enc
+def work(out: &alloc.Allocator) -> ():
+    drop(enc.base64_text_in(out, b"hello"))"#,
+        "with spawn(work, &out).drop_job().unwrap() as task:\n        with guard.lock():\n            task.join()",
+        "\"ordinary\"",
+        true,
+        Some("worker can lock a `Mutex[i64]`"),
+    );
+}
