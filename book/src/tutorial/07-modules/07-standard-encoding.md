@@ -76,11 +76,13 @@ and `base64url_encode` return the encoded bytes as a new buffer. `base64` uses
 pads.
 
 If you already have an allocator `out`, pass it first to the
-[`_in` forms](../../design/stdlib/encoding.md#choose-base64-storage).
+[`_in` forms](../../design/stdlib/encoding.md#choose-codec-storage).
 For example, `std.encoding.base64_text_in(&out, &frame)?` uses it for the
 temporary bytes and the returned text when it needs storage.
 `std.encoding.base64_from_text_in(&out, &text)?` borrows the text and
-allocates only the decoded buffer. The same choice applies to `base64url`.
+allocates only the decoded buffer. For hex, use `std.encoding.hex_text_in(&out, &frame)?` and
+`std.encoding.hex_from_text_in(&out, &text)?`. The same choice applies to
+`base64url`.
 
 Ordinary decoding accepts exactly one form and reports what is wrong with anything else.
 Nothing is skipped or repaired, including spaces and line breaks:
