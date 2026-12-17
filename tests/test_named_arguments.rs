@@ -625,3 +625,25 @@ def main() -> Result[(), IoError]:
         "default\nsupplied\nTrue\ninit\ndefault\nsuccess\n9\ninit\ndefault\nexplicit\n10\n",
     );
 }
+
+#[test]
+fn inferred_methods_on_specialized_data_keep_omitted_defaults() {
+    native(
+        r#"class Wrap[T]:
+    value: T
+    def pair[U](self, other: U, n: i64 = 7) -> (U, i64):
+        (other, n)
+enum WrapEnum[T]:
+    Item(T)
+    def pair[U](self, other: U, n: i64 = 8) -> (U, i64):
+        (other, n)
+def main() -> Result[(), IoError]:
+    wrapped = Wrap[i64](42)
+    item = WrapEnum[str].Item("test")
+    print(item.pair(1), item.pair(n=3, other=True))?
+    print(wrapped.pair(True), wrapped.pair(other="ok"), wrapped.pair(False, 2))?
+    Ok(())
+"#,
+        "(1, 8) (True, 3)\n(True, 7) (\"ok\", 7) (False, 2)\n",
+    );
+}

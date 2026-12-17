@@ -606,7 +606,7 @@ impl Engine {
             .get("std.fmt.Formattable")
             .filter(|protocol| protocols::reporting(protocol, &self.standard_sources))
     }
-    fn record_defaults(&mut self, f: &Function) {
+    pub(super) fn record_defaults(&mut self, f: &Function) {
         if f.name.starts_with("$const.") {
             self.constants.insert(f.name.clone(), Arc::new(f.clone()));
         }

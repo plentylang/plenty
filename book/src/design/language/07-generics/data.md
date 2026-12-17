@@ -48,7 +48,9 @@ add parameters.
 
 Explicit method calls use `receiver.method[Types](arguments)`. Supply every method
 parameter without repeating data parameters. Inferred method arguments follow
-ordinary [inference](inference.md). Fields and temporary owned receivers support
+ordinary [inference](inference.md). Methods with their own type parameters
+accept named arguments and omitted defaults on generic classes and enums.
+Fields and temporary owned receivers support
 generic method calls; returned references retain their ordinary named-receiver
 and lifetime restrictions. Brackets beginning with a local binding index a
 callable field instead, as in `table.callbacks[index](argument)`.
