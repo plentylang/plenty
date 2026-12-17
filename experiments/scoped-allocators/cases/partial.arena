@@ -1,0 +1,23 @@
+def process(parent: &spike_alloc.Allocator, size: i64, early: bool) -> Result[(), AllocError]:
+    region = bump(&parent, size)?
+    with use(&region):
+        items = [1, 2, 3]?
+        if early:
+            return Ok(())
+        extra = [4, 5, 6]?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    p = trace("parent", 0)?
+    for iteration in range(1000):
+        for at in range(1, 4):
+            parent = trace("setup", at)?
+            print(process(&parent, 4096, False).is_err())?
+            print("baseline")?
+        print(process(&p, 4096, True).is_ok())?
+        print("baseline")?
+        print(process(&p, 4096, False).is_ok())?
+        print("baseline")?
+        print(process(&p, 700, False).is_err())?
+        print("baseline")?
+    Ok(())

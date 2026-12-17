@@ -1,0 +1,25 @@
+class Record:
+    name: str
+
+def make_record(i: i64) -> Result[Record, AllocError]:
+    Ok(Record(f"independent long record {i}"?))
+
+def insert(out: &mut list[Record]) -> Result[(), AllocError]:
+    out.append(make_record(3)?)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    mut results: list[Record] = []?
+    a = bump(8192)?
+    with use(&a):
+        insert(&mut results)?
+    record = results.pop().unwrap()
+    drop(record)
+    drop(a)
+    b = bump(8192)?
+    with use(&b):
+        results.append(make_record(1)?)?
+    results.clear()
+    drop(b)
+    print(len(results))?
+    Ok(())

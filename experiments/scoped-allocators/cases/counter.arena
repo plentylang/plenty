@@ -1,0 +1,17 @@
+from std.collections import Counter
+
+def main() -> Result[(), IoError | AllocError]:
+    mut counts = Counter[i64]()?
+    for i in range(40):
+        counts.add(i, i).unwrap()
+    fail = trace("sort", 7)?
+    with use(&fail):
+        print(counts.most_common(20).is_err())?
+    drop(fail)
+    a = trace("rank", 0)?
+    best = with use(&a):
+        counts.most_common(20)?
+    print(len(best))?
+    drop(best)
+    drop(a)
+    Ok(())

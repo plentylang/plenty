@@ -1,0 +1,12 @@
+def main() -> Result[(), AllocError | IoError]:
+    scratch = trace("source", 0)?
+    names = with use(&scratch):
+        [f"long temporary name {i}"? for i in range(3)]?
+    output = trace("out", 5)?
+    with use(&output):
+        print(detached_copy(&names).is_err())?
+    drop(output)
+    print(names)?
+    drop(names)
+    drop(scratch)
+    Ok(())

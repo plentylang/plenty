@@ -1,0 +1,99 @@
+# Scoped allocator experiment
+
+This is a compiler experiment for B13. Start with the [proposal](../../book/src/proposals/scoped-allocators.md)
+and [evidence](../../book/src/proposals/scoped-allocators/evidence.md).
+The ordinary compiler does not enable these rules. A successful run demonstrates
+the tested case only. The pass runs before typing and cannot certify arbitrary
+Plenty programs.
+
+## Run a case
+
+From the repository root, build the opt-in driver and run a native example.
+
+```sh
+cargo build --locked --example scoped_alloc --features scoped-alloc-spike
+driver=target/debug/examples/scoped_alloc
+inputs=experiments/scoped-allocators/cases
+"$driver" --check "$inputs/basic.arena"
+"$driver" "$inputs/basic.arena" -o target/scoped-basic
+target/scoped-basic
+"$driver" --package-graph "$inputs/packages/graph.toml" \
+    "$inputs/packages/app/main.arena" -o target/scoped-package
+target/scoped-package
+```
+
+`"$driver" --check "$inputs/escapes.arena"` should fail. The error payload
+would outlive its provider. Compare `diagnostic.arena`, which first captures
+the caller's policy for the diagnostic.
+
+Run the proof, native output, grant balance and diagnostic assertions together.
+
+```sh
+cargo test --locked --features scoped-alloc-spike --lib --test integration scoped_alloc
+```
+
+`just test` includes these checks through `--all-features`. The driver accepts
+`--fast-compile` for debugging. Pass `--shared` to use one body for a helper
+called both at the root and under a selected allocator.
+
+## Follow an allocation
+
+- `support.inc` supplies the experiment's private prelude. `bump`, `budget`,
+  `pool`, `trace` and `spare` introduce controlled owners. Ordinary
+  `std.alloc` handles retain their B13 lifetime rules.
+- `checker/` models the original program. Start with the live slots in
+  `state.rs`, dependencies in `value.rs`, calls in `expressions.rs` and
+  control flow in `mod.rs`. User-defined special methods and calls with
+  unknown effects are outside the experiment.
+- `rewrite.rs` threads a borrowed selector through direct calls that need
+  it and adapts a finite set of library operations. The frontend lowers
+  selected literals, comprehensions, interpolation, text addition and
+  owning slices. Normal Plenty checks then run on the result.
+- `cases/` contains executable inputs. `tests/test_scoped_alloc.rs` also
+  checks unsafe edits, conservative rejections and the order of native
+  events. The tracing provider encodes request identity in the size of
+  each block so the harness can check matching releases and bytes at
+  every reclamation point.
+
+## Reproduce the cost comparison
+
+On Linux x86-64, install `taskset`, `perf`, Valgrind and GNU binutils.
+Use an allowed logical CPU on an idle machine. Omit `--cpu 4` to select
+the first available CPU. The optional `--trace-slabs` requires `strace`
+and permission to trace a child process.
+
+```sh
+cargo build --locked --release --bin plenty
+cargo build --locked --release --features scoped-alloc-spike --example scoped_alloc
+python3 -B experiments/scoped-allocators/bench.py \
+    --cpu 4 --iterations 500000 --rounds 24 --trace-slabs
+python3 -B experiments/scoped-allocators/bench.py --check-helpers --rounds 24
+```
+
+Each JSON line records one case, including all measured compile and run
+times. The script disables the function cache, rotates the order after
+each round and discards a warmup. The `threaded` and `inherited` cases
+use the same literal and budget. They differ in who passes the policy
+and where selection occurs. The `shared` and `mixed` cases run the same
+source with and without specialization. The script also compares both
+compilers' output bytes for the same two B13 control files after timing.
+Inspect generated programs and profiles
+in `target/scoped-alloc-bench/`. The `.loops` and `.sites` files show loop
+bodies and executed atomic instructions. The allocation and atomic rates
+subtract counts for 100 iterations from counts for 200 and divide by 100.
+Check the instruction patterns and `.maps` traces again if the architecture,
+provider layout or small-pool implementation changes. Massif measures
+requested heap separately from mapped slabs.
+
+`--check-helpers` isolates the proof's handling of repeated calls.
+Each generated function applies its predecessor twice to a number.
+The benchmark runs only the two compilers' `--check` paths. It never
+executes the exponentially large call tree.
+
+The [factory runs](measurements/factories.jsonl) and [helper checks](measurements/helpers.jsonl)
+are the raw samples for the published measurements. The host ran Linux
+7.3.8 on an AMD Ryzen 7 7840HS with Rust 1.100.1, Python 3.15.3, perf 7.3.9,
+Valgrind 3.28.1, GNU binutils 2.47 and strace 7.3. The compiler builds
+enabled Cargo incremental compilation. The timed Plenty builds disabled
+the function cache. Mapping traces were collected separately on the same
+200-iteration executables.

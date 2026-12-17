@@ -1,0 +1,16 @@
+def step() -> Result[(), AllocError]:
+    payload = [0 for i in range(512)]?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    parent = trace("parent", 0)?
+    a = bump(&parent, 1048576)?
+    with use(&a):
+        for i in range(257):
+            if step().is_err():
+                print("full", i)?
+                break
+    drop(a)
+    print("baseline")?
+    drop(parent)
+    Ok(())

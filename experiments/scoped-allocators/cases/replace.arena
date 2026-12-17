@@ -1,0 +1,19 @@
+class Document:
+    title: str
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    mut record = with use(&a):
+        Document(f"independent sample {0}"?)
+    mut names = with use(&b):
+        ["first", "second"]?
+    names[0] = replace(record.title, "permanent")
+    previous = replace(names[0], "fresh")
+    print(previous)?
+    drop(previous)
+    drop(a)
+    print(record.title, names)?
+    drop(names)
+    drop(b)
+    Ok(())

@@ -111,6 +111,10 @@ impl Lower<'_> {
         bounds: &SliceBounds,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(policy) = self.scoped_policy(&e.at) {
+            return self.scoped_slice(policy, base, bounds, ops);
+        }
         let alloc = crate::sum::alloc_error;
         if self.is_text_view(base) {
             let (_, loan) = self.view_argument(base, false, true, ops)?;

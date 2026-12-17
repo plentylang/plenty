@@ -2160,9 +2160,15 @@ impl Lower<'_> {
         } else {
             0
         };
+        #[cfg(feature = "scoped-alloc-spike")]
+        let selected = self.scoped_display(&ty, capacity, &e.at, ops)?;
+        #[cfg(not(feature = "scoped-alloc-spike"))]
+        let selected = false;
+        if !selected {
+            ops.push(Op::PushInt(Value::I64(capacity)));
+            ops.push(Op::Collection(CollectionOp::TryNew(ty)));
+        }
         ops.extend([
-            Op::PushInt(Value::I64(capacity)),
-            Op::Collection(CollectionOp::TryNew(ty)),
             Op::StoreLocal(result),
             Op::LoadLocal(result),
             Op::Enum(EnumOp::Tag(result_type.clone())),
@@ -2361,6 +2367,12 @@ impl Lower<'_> {
         at: &Token,
         ops: &mut Vec<Op>,
     ) -> Result<Option<Ty>> {
+        // The fused collector builds ordinary storage. Use the display's
+        // selected factory and its normal per-element cleanup instead.
+        #[cfg(feature = "scoped-alloc-spike")]
+        if self.scoped_policy(at).is_some() {
+            return Ok(None);
+        }
         let ([Clause::For(names, iterable), filters @ ..], [(key, value)]) = (clauses, entries)
         else {
             return Ok(None);

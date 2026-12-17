@@ -1,0 +1,5 @@
+def make[T](item: T) -> Result[list[T], AllocError]:
+    Ok([item]?)
+
+pub def report(i: i64) -> Result[list[str], AllocError]:
+    make(f"independent package number {i}"?)

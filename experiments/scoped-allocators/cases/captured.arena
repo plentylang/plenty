@@ -1,0 +1,19 @@
+def transform() -> Result[list[str], AllocError]:
+    out = current()
+    scratch = bump(8192)?
+    names = with use(&scratch):
+        [f"long temporary name {123}"?]?
+    result = with use(&out):
+        detached_copy(&names)?
+    drop(names)
+    drop(scratch)
+    Ok(result)
+
+def main() -> Result[(), AllocError | IoError]:
+    a = trace("caller", 0)?
+    names = with use(&a):
+        transform()?
+    print(names)?
+    drop(names)
+    drop(a)
+    Ok(())

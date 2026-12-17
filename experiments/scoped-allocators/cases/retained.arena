@@ -1,0 +1,19 @@
+import std.alloc as alloc
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    provider = alloc.budget(&parent, 65536)?
+    mut handles: list[alloc.Allocator] = []?
+    mut values = with use(&provider):
+        [1, 2]?
+    handles.append(provider)?
+    handles.reserve(1024)?
+    values.append(3)?
+    values.reserve(128)?
+    drop(handles)
+    values.reserve(4096)?
+    print(values)?
+    drop(values)
+    drop(parent)
+    print("baseline")?
+    Ok(())

@@ -1,0 +1,45 @@
+import std.url as url
+import std.json as json
+from std.collections import Counter
+
+def names(n: i64) -> Result[list[str], AllocError]:
+    Ok([f"independent long string number {i}"? for i in range(n)]?)
+
+def parse(text: &strview) -> Result[url.Url, url.UrlError]:
+    url.parse(text, 256)
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    text = "https://long-host-name.example.com/a-long-component?long_query_key=a-long-value"
+    for fail in range(1, 4):
+        provider = trace("url", fail)?
+        with use(&provider):
+            print(parse(text).is_err())?
+        drop(provider)
+        print("baseline")?
+
+    mut counts = Counter[i64]()?
+    for i in range(40):
+        counts.add(i, i).unwrap()
+    for fail in range(1, 8):
+        provider = trace("counter", fail)?
+        with use(&provider):
+            print(counts.most_common(20).is_err())?
+        drop(provider)
+        print("baseline")?
+
+    bounds = json.limits()
+    tree = json.parse_text("[123456789,987654321]", &bounds)?
+    for fail in range(1, 8):
+        provider = trace("json", fail)?
+        with use(&provider):
+            print(json.encode_text(&tree, &bounds).is_err())?
+        drop(provider)
+        print("baseline")?
+
+    for fail in range(1, 22):
+        provider = trace("names", fail)?
+        with use(&provider):
+            print(names(3).is_err())?
+        drop(provider)
+        print("baseline")?
+    Ok(())

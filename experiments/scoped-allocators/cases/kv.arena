@@ -1,0 +1,28 @@
+import std.db.kv as kv
+
+def main() -> Result[(), IoError | AllocError | kv.KvError]:
+    mut store = kv.memory()?
+    store.put("t", b"a", b"A")?
+    store.put("t", b"b", b"B")?
+    mut scan = store.scan_all("t", 1)?
+    a = trace("A", 3)?
+    with use(&a):
+        print(scan.next().is_err())?
+    drop(a)
+    b = trace("B", 0)?
+    entry = with use(&b):
+        scan.next()?.unwrap()
+    print(entry.key[0], entry.value[0])?
+    drop(entry)
+    drop(b)
+    read = trace("read", 0)?
+    found = with use(&read):
+        store.get("t", b"b")?.unwrap()
+    print(found[0])?
+    drop(found)
+    drop(read)
+    c = trace("C", 1)?
+    with use(&c):
+        print(store.get("t", b"missing")?.is_none(), scan.next()?.is_none())?
+    drop(c)
+    Ok(())

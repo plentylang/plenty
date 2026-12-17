@@ -1,0 +1,18 @@
+import std.json as json
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    bounds = json.limits()
+    tree = json.parse_text("[123456789,987654321]", &bounds)?
+    a = trace("bytes", 0)?
+    encoded = with use(&a):
+        json.encode(&tree, &bounds)?
+    b = trace("text", 0)?
+    text = with use(&b):
+        json.encode_text(&tree, &bounds)?
+    print(encoded.len())?
+    drop(encoded)
+    drop(a)
+    print(text)?
+    drop(text)
+    drop(b)
+    Ok(())

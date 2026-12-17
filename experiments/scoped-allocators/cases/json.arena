@@ -1,0 +1,26 @@
+import std.json as json
+import std.io
+import std.bytes
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    out = trace("json", 5)?
+    mut encoder = with use(&out):
+        json.encoder(&json.limits())?
+    encoder.start_array()?
+    writer = trace("writer", 0)?
+    mut sink = with use(&writer):
+        std.io.cursor(std.bytes.with_capacity(0)?)
+    with use(&writer):
+        print(encoder.take().is_err(), encoder.pending())?
+        first = encoder.take()?
+        print(first[0], encoder.pending())?
+    encoder.integer(42)?
+    encoder.end_array()?
+    json.write_pending(&mut encoder, &mut sink)?
+    print(encoder.written(), encoder.pending())?
+    drop(encoder)
+    drop(out)
+    print(sink.data[0], sink.data[1], sink.data[2])?
+    drop(sink)
+    drop(writer)
+    Ok(())

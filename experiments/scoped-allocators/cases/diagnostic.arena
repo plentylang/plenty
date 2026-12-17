@@ -1,0 +1,17 @@
+def process() -> Result[(), AllocError | str]:
+    caller = current()
+    scratch = bump(8192)?
+    with use(&scratch):
+        items = [1, 2, 3]?
+        message = with use(&caller):
+            f"unexpected length {len(items)}"?
+        return Err(message)
+
+def main() -> Result[(), AllocError | IoError]:
+    out = trace("caller", 0)?
+    result = with use(&out):
+        process()
+    print(result.is_err())?
+    drop(result)
+    drop(out)
+    Ok(())

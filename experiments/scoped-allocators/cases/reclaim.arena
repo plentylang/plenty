@@ -1,0 +1,14 @@
+def one(parent: &spike_alloc.Allocator, size: i64) -> Result[(), AllocError]:
+    region = bump(&parent, size)?
+    with use(&region):
+        values = [1, 2, 3]?
+    drop(region)
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+    p = trace("parent", 0)?
+    for i in range(1000):
+        one(&p, 4096)?
+        print("baseline")?
+    drop(p)
+    Ok(())

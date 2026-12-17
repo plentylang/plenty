@@ -1245,7 +1245,12 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let start = self.locals.len();
         let call_start = ops.len();
-        let built = self.format_literal(template, values, None, Site::Ordinary, at, ops)?;
+        #[cfg(feature = "scoped-alloc-spike")]
+        let policy = self.scoped_policy(at);
+        #[cfg(not(feature = "scoped-alloc-spike"))]
+        let policy: Option<Expr> = None;
+        let site = policy.as_ref().map_or(Site::Ordinary, Site::Selected);
+        let built = self.format_literal(template, values, None, site, at, ops)?;
         let callee = ops[call_start..]
             .iter()
             .rev()
@@ -1257,6 +1262,7 @@ impl Lower<'_> {
         let inputs: Vec<Ty> = self.sigs[&callee]
             .inputs
             .iter()
+            .skip(usize::from(policy.is_some()))
             .map(|(_, ty)| ty.clone())
             .collect();
         let convert = if self.format_can_fail(template, &inputs, at)? {
@@ -1484,6 +1490,8 @@ impl Lower<'_> {
                 }
                 Site::Quantity(_) => args.push(target),
             }
+        } else if let Site::Selected(scratch) = site {
+            args.insert(0, scratch.clone());
         }
         self.generic_call(&name, None, &args, at, ops)
     }
@@ -2077,26 +2085,30 @@ fn format_function(
                 )],
             ),
         ));
-        if selected {
-            let allocator = "__plenty_A";
-            type_params.push((allocator.into(), None));
-            inputs.push((
-                SCRATCH.into(),
-                type_ref(at, "&", vec![type_ref(at, allocator, vec![])]),
-            ));
-        }
-    } else {
+    }
+    if selected {
+        let allocator = "__plenty_A";
+        type_params.push((allocator.into(), None));
+        inputs.push((
+            SCRATCH.into(),
+            type_ref(at, "&", vec![type_ref(at, allocator, vec![])]),
+        ));
+    }
+    if !write {
+        let mut args = vec![number(at, NO_BUDGET), number(at, DEPTH)];
+        let constructor = if selected {
+            args.insert(0, name(at, SCRATCH));
+            "string_formatter_in"
+        } else {
+            "string_formatter"
+        };
         body.push(Stmt {
             at: at.clone(),
             kind: Statement::Assign {
                 name: OUT.into(),
                 mutable: true,
                 annotation: None,
-                value: try_(call(
-                    at,
-                    &fmt("string_formatter"),
-                    vec![number(at, NO_BUDGET), number(at, DEPTH)],
-                )),
+                value: try_(call(at, &fmt(constructor), args)),
             },
         });
     }
@@ -2137,6 +2149,12 @@ fn format_function(
     }
     let result = if write {
         call(at, "Ok", vec![expr(at, Expression::Unit)])
+    } else if selected {
+        call(
+            at,
+            &fmt("finish_in"),
+            vec![name(at, SCRATCH), unary(at, "&", out())],
+        )
     } else {
         call(at, &fmt("finish"), vec![unary(at, "&", out())])
     };

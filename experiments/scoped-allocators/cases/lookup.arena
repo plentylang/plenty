@@ -1,0 +1,15 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    mut names = {"fixed": "permanent"}?
+    with use(&a):
+        names.insert("row", f"shared record number {42}"?)?
+    b = trace("B", 1)?
+    saved = with use(&b):
+        names.get("row", "missing")
+    drop(b)
+    names.clear()
+    print(saved)?
+    drop(saved)
+    drop(a)
+    print("baseline")?
+    Ok(())

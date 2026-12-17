@@ -1,0 +1,14 @@
+def join(left: &strview, right: &strview) -> Result[str, AllocError]:
+    left + right
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("text", 0)?
+    first = with use(&a):
+        ("a long string" + " and another one")?
+    second = with use(&a):
+        join(&first[2:], " again")?
+    print(second)?
+    drop(second)
+    drop(first)
+    drop(a)
+    Ok(())

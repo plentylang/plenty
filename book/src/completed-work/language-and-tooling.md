@@ -134,6 +134,11 @@ and the [allocation-site inventory](../design/toolchain/02-architecture/allocati
 remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
+The [scoped allocator investigation](../proposals/scoped-allocators.md)
+tested inherited defaults and checked arena destruction in a separate
+compiler driver. Its [measurements](../proposals/scoped-allocators/evidence.md)
+support keeping explicit control in the public API.
+
 ### Fixed table operations
 
 [Fixed tables](../design/stdlib/alloc.md#fixed-capacity-sets-and-dictionaries)

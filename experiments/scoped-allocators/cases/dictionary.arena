@@ -1,0 +1,15 @@
+def classify(names: list[str]) -> Result[dict[str, list[str]], AllocError]:
+    Ok({"group": names}?)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    first = with use(&a):
+        [f"record number {12345}"?]?
+    second = with use(&b):
+        classify(first)?
+    print(len(second))?
+    drop(second)
+    drop(a)
+    drop(b)
+    Ok(())

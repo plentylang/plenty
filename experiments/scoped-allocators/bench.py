@@ -1,0 +1,258 @@
+"""Compare optimized system and budgeted list factories. Linux x86-64 only.
+
+Run at the repository root with both release drivers built. Nothing in this
+program modifies the compiler, the runtime, or a cache entry.
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import platform
+import re
+from statistics import median
+import subprocess
+import sys
+from time import perf_counter_ns
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = ROOT / "target"
+PLENTY = TARGET / "release" / "plenty"
+SPIKE = TARGET / "release" / "examples" / "scoped_alloc"
+WORK = TARGET / "scoped-alloc-bench"
+CASES = ("ordinary", "root", "explicit", "explicit-spike", "threaded", "inherited", "shared", "mixed")
+
+
+def source(case, count):
+    selected = case in ("explicit", "explicit-spike", "threaded")
+    imports = "import std.alloc as alloc\n" if selected else ""
+    param = "out: &alloc.Allocator, " if selected else ""
+    call = "&out, " if selected else ""
+    arg = "&provider, " if selected else ""
+    create = "[i, i, i, i]"
+    setup = ""
+    if case == "threaded":
+        # Match the inherited literal and controlled provider. Only the
+        # placement of the scope and the explicit parameter differ.
+        create = "with use(&out):\n        [i, i, i, i]"
+    elif selected:
+        # Same size and four checked insertions as the literal lowering.
+        create = """mut xs = out.list_with_capacity[i64](4)?
+    xs.append(i)?
+    xs.append(i)?
+    xs.append(i)?
+    xs.append(i)?
+    Ok(xs)"""
+        setup = "provider = alloc.budget(&alloc.system(), 65536)?\n    "
+    if case in ("threaded", "inherited", "mixed", "shared"):
+        setup = "provider = budget(65536)?\n    "
+    if case in ("mixed", "shared"):
+        setup += "with use(&provider):\n        warm = helper(0)?\n    "
+    iteration = f"helper({arg}i)?"
+    if case == "inherited":
+        iteration = f"with use(&provider):\n            {iteration}"
+    return f"""{imports}
+def build({param}i: i64) -> Result[list[i64], AllocError]:
+    {create}
+
+def identity(i: i64) -> i64:
+    i
+
+def helper({param}i: i64) -> Result[list[i64], AllocError]:
+    build({call}identity(i))
+
+def main() -> Result[i32, AllocError]:
+    {setup}mut last = 0
+    for i in range({count}):
+        xs = {iteration}
+        last = xs[3]
+    if last != {count - 1}:
+        return Ok(1)
+    Ok(0)
+"""
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, **kwargs)
+
+
+def build(case, count, symbols=False):
+    base = WORK / (f"{case}-{count}" if symbols else case)
+    path = base.with_suffix(".plenty")
+    path.write_text(source(case, count))
+    driver = [PLENTY, "--compile"] if case in ("ordinary", "explicit") else [SPIKE]
+    if case == "shared":
+        driver.append("--shared")
+    if symbols:
+        driver.insert(1, "--no-strip")
+    return base, [*driver, path, "-o", base]
+
+
+def batches(commands, rounds):
+    samples = {case: [] for case in commands}
+    order = list(commands)
+    for n in range(rounds + 1):
+        for case in order:
+            start = perf_counter_ns()
+            output = run(*commands[case])
+            elapsed = (perf_counter_ns() - start) / 1e6
+            if output.stdout:
+                raise RuntimeError(f"unexpected {case} output {output.stdout!r}")
+            if n:
+                samples[case].append(round(elapsed, 3))
+        order = order[1:] + order[:1]
+    return samples
+
+
+def check_helpers(rounds):
+    """Unfolding f_i takes twice the work of f_(i-1). The source is linear."""
+    for depth in (8, 12, 15, 16, 24):
+        body = "def f0(x: i64) -> i64:\n    x\n"
+        for i in range(1, depth + 1):
+            body += f"\ndef f{i}(x: i64) -> i64:\n    f{i-1}(f{i-1}(x))\n"
+        body += f"\ndef main() -> ():\n    drop(f{depth}(1))\n"
+        path = WORK / f"tree{depth}.plenty"
+        path.write_text(body)
+        samples = batches({"ordinary": [PLENTY, "--check", path],
+                           "experiment": [SPIKE, "--check", path]}, rounds)
+        print(json.dumps(dict(depth=depth, source_bytes=path.stat().st_size,
+                              check_ms=samples,
+                              medians={k: median(v) for k, v in samples.items()})))
+
+
+def atomic_counts(exe):
+    """Match executed atomic instructions with their sites, excluding call costs."""
+    log = exe.with_suffix(".cg")
+    run("valgrind", "-q", "--tool=callgrind", "--dump-instr=yes",
+        "--compress-pos=no", "--compress-strings=no", f"--callgrind-out-file={log}", exe)
+    insns = Counter()
+    inside = call = False
+    for line in log.read_text().splitlines():
+        if line.startswith("ob="):
+            inside = line[3:] == str(exe)
+        elif line.startswith("calls="):
+            call = True
+        elif line.startswith("0x"):
+            if inside and not call:
+                address, _, count = line.split()
+                insns[int(address, 16)] += int(count)
+            call = False
+    if not insns:
+        raise RuntimeError(f"no executable samples for {exe}")
+
+    assembly = run("objdump", "-dC", "--no-show-raw-insn", exe).stdout
+    loops = run(sys.executable, ROOT / "experiments/kernels/loops.py", "-v", input=assembly)
+    exe.with_suffix(".loops").write_text(loops.stdout)
+    totals = Counter()
+    sites = []
+    function = ""
+    for line in assembly.splitlines():
+        if line.endswith(">:"):
+            function = line.split(" ", 1)[1]
+        if "lock " not in line:
+            continue
+        address, insn = line.strip().split(":", 1)
+        if count := insns[int(address, 16)]:
+            # The counter is the first field in the provider and off +32 in
+            # Backing. Exclude once-per-thread and other global (%rip) sites.
+            sites.append(f"{count} {function} {line.strip()}")
+            if "%rip" in insn:
+                continue
+            if "lock decq" in insn:
+                totals["releases"] += count
+            if re.search(r"lock cmpxchg\s+%r\w+,\(%r\w+\)", insn):
+                totals["retains"] += count
+            if "allocator::access" in function and "lock cmpxchg" in insn:
+                totals["locks"] += count
+    exe.with_suffix(".sites").write_text("\n".join(sites) + "\n")
+    return totals
+
+
+def profile(case, n):
+    exe, command = build(case, n, symbols=True)
+    run(*command)
+    stats = run("valgrind", "--error-exitcode=2", "--leak-check=full", exe, stderr=subprocess.PIPE)
+    allocations, allocated = re.search(
+        r"total heap usage: ([\d,]+) allocs, [\d,]+ frees, ([\d,]+) bytes",
+        stats.stderr,
+    ).groups()
+    path = exe.with_suffix(".massif")
+    run("valgrind", "-q", "--tool=massif", "--time-unit=B", "--peak-inaccuracy=0.0",
+        "--max-snapshots=1000", f"--massif-out-file={path}", exe)
+    peak = max(map(int, re.findall(r"^mem_heap_B=(\d+)", path.read_text(), re.M)))
+    counts = atomic_counts(exe)
+    counts["heap_calls"] = int(allocations.replace(",", ""))
+    counts["heap_bytes"] = int(allocated.replace(",", ""))
+    return peak, counts
+
+
+def slab_bytes(exe):
+    """Net anonymous 64 KiB slabs for these small, single-thread kernels.
+
+    SmallPool can retry a misaligned 64 KiB request by mapping 128 KiB and
+    unmapping the excess. Keep the trace to audit the mapping attribution.
+    """
+    path = exe.with_suffix(".maps")
+    run("strace", "-e", "trace=mmap,munmap", "-o", path, exe)
+    remaining = 0
+    for line in path.read_text().splitlines():
+        mapped = re.match(r"mmap\(NULL, (65536|131072), .*MAP_ANONYMOUS, -1, 0\)\s+= 0x", line)
+        if mapped:
+            remaining += int(mapped[1])
+        elif remaining and (unmapped := re.match(r"munmap\(0x[0-9a-f]+, (\d+)\)\s+= 0", line)):
+            remaining -= int(unmapped[1])
+    if remaining < 0 or remaining % 65536:
+        raise RuntimeError(f"review unexpected mappings in {path}")
+    return remaining
+
+
+def measure(cpu, n, rounds, trace_slabs):
+    programs = {case: build(case, n) for case in CASES}
+    builds = batches({k: cmd for k, (_, cmd) in programs.items()}, rounds)
+    # Pin only execution. Keep the compiler's normal parallelism.
+    runs = {k: ["taskset", "-c", str(cpu), p] for k, (p, _) in programs.items()}
+    times = batches(runs, rounds)
+    # The input path is embedded in the binary. Compile each control again
+    # from the identical file to distinguish path data from code changes.
+    for case in ("ordinary", "explicit"):
+        binary, _ = programs[case]
+        alternate = WORK / f"{case}-parity"
+        run(SPIKE, binary.with_suffix(".plenty"), "-o", alternate)
+        if binary.read_bytes() != alternate.read_bytes():
+            raise RuntimeError(f"compare the generated control executables {binary} and {alternate}")
+    for case, (exe, _) in programs.items():
+        stats = run("perf", "stat", "-x", ",", "-e", "cycles:u,instructions:u",
+                    *runs[case], stderr=subprocess.PIPE)
+        counters = {parts[2]: int(parts[0]) for line in stats.stderr.splitlines()
+                    if len(parts := line.split(",")) > 2 and parts[2] in ("cycles:u", "instructions:u")}
+        peak, before = profile(case, 100)
+        second, after = profile(case, 200)
+        # A slope removes fixed initialization effects, e.g. one provider
+        # registration. Preserve zero and negative differences for inspection.
+        rates = {k: (after[k] - before[k]) / 100 for k in sorted(before.keys() | after.keys())}
+        result = dict(case=case, cpu=cpu, n=n, compile_ms=builds[case], run_ms=times[case],
+                      median_compile_ms=median(builds[case]), median_run_ms=median(times[case]),
+                      perf=counters, executable_bytes=exe.stat().st_size,
+                      text_bytes=int(run("size", exe).stdout.splitlines()[1].split()[0]),
+                      peak_heap_bytes=[peak, second], per_iteration=rates)
+        if trace_slabs:
+            result["slab_bytes"] = slab_bytes(WORK / f"{case}-200")
+        print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rounds", type=int, default=24)
+    parser.add_argument("--iterations", type=int, default=500_000)
+    parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--trace-slabs", action="store_true", help="use strace to measure retained mmap slabs")
+    parser.add_argument("--check-helpers", action="store_true", help="measure repeated helper checks only")
+    args = parser.parse_args()
+    if args.rounds < 1 or args.iterations < 1 or platform.machine() != "x86_64":
+        parser.error("requires positive rounds and iterations on Linux x86-64")
+    os.environ.update(PLENTY_CACHE="off", LC_ALL="C")
+    WORK.mkdir(exist_ok=True)
+    if args.check_helpers:
+        check_helpers(args.rounds)
+    else:
+        measure(args.cpu, args.iterations, args.rounds, args.trace_slabs)

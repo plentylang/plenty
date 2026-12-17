@@ -1,0 +1,13 @@
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    arena = bump(&parent, 8192)?
+    child = trace(&arena, "child", 0)?
+    rows = with use(&child):
+        [f"payload for row {i}"? for i in range(2)]?
+    print(rows)?
+    drop(rows)
+    drop(child)
+    drop(arena)
+    print("baseline")?
+    drop(parent)
+    Ok(())

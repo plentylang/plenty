@@ -203,6 +203,26 @@ pub fn compile_source_to_executable(source: &str, output: &Path) -> Result<()> {
     compile_source_to_executable_with_options(source, output, &crate::CompileOptions::default())
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+pub fn scoped_alloc_spike(
+    path: &Path,
+    graph: Option<&crate::project::SourceGraph>,
+    output: Option<&Path>,
+    options: &crate::CompileOptions,
+    specialize: bool,
+) -> Result<()> {
+    let sources = Sources::Scoped {
+        path,
+        graph,
+        specialize,
+    };
+    if let Some(output) = output {
+        compile_sources_to_executable(&sources, output, options, false).map(drop)
+    } else {
+        sources.compile(&mut Heap::default())?.check()
+    }
+}
+
 /// Compile source with an explicitly configured native linker driver.
 pub fn compile_source_to_executable_with_options(
     source: &str,

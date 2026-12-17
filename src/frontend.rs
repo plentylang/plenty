@@ -75,6 +75,9 @@ mod quantities;
 mod references;
 mod retained_allocator;
 mod retention;
+#[cfg(feature = "scoped-alloc-spike")]
+#[path = "../experiments/scoped-allocators/mod.rs"]
+mod scoped_alloc;
 mod serial;
 mod serial_derive;
 mod serial_stack;
@@ -2440,6 +2443,12 @@ impl Lower<'_> {
         let Expression::Binary(op, left, right) = &e.kind else {
             unreachable!("binary_expression lowers its own expression kind")
         };
+        #[cfg(feature = "scoped-alloc-spike")]
+        if op == "+"
+            && let Some(result) = self.scoped_concat(left, right, ops)?
+        {
+            return Ok(Some(result));
+        }
         if self.is_text_view(left) || self.is_text_view(right) {
             if op == "+" {
                 return self.system_call(
@@ -5471,6 +5480,12 @@ pub(crate) fn compile_script(
 
 /// The sources of one application build, as the program cache names them.
 pub(crate) enum Sources<'a> {
+    #[cfg(feature = "scoped-alloc-spike")]
+    Scoped {
+        path: &'a std::path::Path,
+        graph: Option<&'a crate::project::SourceGraph>,
+        specialize: bool,
+    },
     /// A standalone source, which can import only `std`.
     Text(&'a str),
     /// The entry file of `graph.packages[0]`, with text `plenty test` adds
@@ -5500,6 +5515,16 @@ impl<'a> Sources<'a> {
 
     pub(crate) fn compile(&self, heap: &mut Heap) -> Result<Program> {
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped {
+                path,
+                graph,
+                specialize,
+            } => lower(
+                scoped_alloc::load(path, *graph, *specialize)?,
+                heap,
+                crate::CheckOptions::default(),
+            ),
             Sources::Text(source) => lower(
                 modules::single(source)?,
                 heap,
@@ -5526,6 +5551,10 @@ impl<'a> Sources<'a> {
     pub(crate) fn identity(&self) -> Option<Vec<u8>> {
         let mut identity = Vec::new();
         match self {
+            // Always run the experimental proof. Its inputs include a
+            // private prelude and must not alias ordinary program objects.
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped { .. } => return None,
             Sources::Text(source) => {
                 identity.extend_from_slice(b"text\n");
                 identity.extend_from_slice(source.as_bytes());
@@ -5547,6 +5576,8 @@ impl<'a> Sources<'a> {
     /// Whether a build now would read exactly `inputs`.
     pub(crate) fn current(&self, inputs: &Inputs) -> bool {
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Sources::Scoped { .. } => false,
             Sources::Text(_) => *inputs == Inputs::default(),
             Sources::Graph { graph, .. } => inputs.current(graph),
         }
