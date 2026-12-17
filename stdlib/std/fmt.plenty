@@ -951,6 +951,37 @@ pub def debug_string(value: &strview) -> Result[str, FormatError]:
     output.debug_text(value)?
     finish(&output)
 
+# Cursor reserves the exact extent of each write. Measure these pure text
+# transforms once so a selected provider need not grow the cursor per scalar.
+def reserve_spelling(data: &mut Bytes, value: &strview, quoted: bool) -> Result[(), FormatError]:
+    mut size = 2 if quoted else 0
+    for scalar in value:
+        mut count = 1
+        if quoted:
+            count = quoted_piece(scalar).map_error(FormatError.Allocation)?.byte_len()
+        else:
+            mut code = ord(&scalar).unwrap()
+            if code >= 128u32:
+                # The escape has four delimiters and at most six hex digits.
+                count = 4
+                while code != 0u32:
+                    unchecked:
+                        count += 1
+                        code //= 16u32
+        # Both lengths are nonnegative and the sum is checked before addition.
+        unchecked:
+            if count > i64.MAX - size:
+                return Err(FormatError.Allocation(AllocError.CapacityOverflow))
+            size += count
+    data.reserve(size).map_error(FormatError.Allocation)
+
+# Field quoting uses debug_text's control escapes, which differ from str.repr.
+def _debug_string_in[A](scratch: &A, value: &strview) -> Result[str, FormatError]:
+    mut output = string_formatter_in(scratch, 9223372036854775807, 0)?
+    reserve_spelling(&mut output.writer.data, value, True)?
+    output.debug_text(value)?
+    finish_in(scratch, &output)
+
 pub def repr_substr_string(value: &strview) -> Result[str, FormatError]:
     mut output = string_formatter(9223372036854775807, 0)?
     output.debug_substr(value)?
@@ -964,6 +995,7 @@ pub def ascii_string(value: &strview) -> Result[str, FormatError]:
 # The escaped spelling may itself exceed inline text, independently of its input.
 pub def ascii_string_in[A](scratch: &A, value: &strview) -> Result[str, FormatError]:
     mut output = string_formatter_in(scratch, 9223372036854775807, 0)?
+    reserve_spelling(&mut output.writer.data, value, False)?
     output.ascii_text(value)?
     finish_in(scratch, &output)
 

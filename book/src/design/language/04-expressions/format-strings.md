@@ -238,7 +238,9 @@ calls on `out`, so `out`'s byte budget, depth limit, and partial-progress rules
 apply, and its scratch is reused. A field can still need a separate temporary
 string, for example when laying out a user method's output or rendering a list. Use
 [`out.format_in(&scratch, f"...")`](../../stdlib/fmt.md#select-scratch-for-a-user-formatting-method)
-to select storage for that spelling without changing the destination. Both
+to select storage for that spelling without changing the destination.
+This includes [conversion temporaries](../../stdlib/fmt.md#select-scratch-for-conversions)
+such as the text rendered for `{7!a}`. Both
 forms require literal templates; a user type's methods are unaffected.
 
 Use `out.format_in(&scratch, f"{rows}")` to [select structural field scratch](../../stdlib/fmt.md#select-structural-field-scratch).

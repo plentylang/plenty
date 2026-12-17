@@ -192,7 +192,8 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
 - **Formatting:** [collected formatting](../design/stdlib/fmt.md#select-storage-for-collected-text)
   accepts separate buffer and final-text allocators.
   [`Formatter.format_in`](../design/stdlib/fmt.md#select-structural-field-scratch)
-  selects field scratch for padded `display`/`debug` hooks, structural fields
+  selects field scratch for [conversions](../design/stdlib/fmt.md#select-scratch-for-conversions)
+  of scalars, text views, strings and quantities, padded `display`/`debug` hooks, structural fields
   and nested `debug` spellings (`tests/test_std_alloc_field_repr.rs`). Padded
   quoted fields stream directly to the existing formatter without materializing
   a temporary.

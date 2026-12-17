@@ -30,7 +30,7 @@ CLI/data, JSON-service, mutual-TLS and HTTP qualification checks.
 
 | Priority | Work | First step |
 | ---: | --- | --- |
-| 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Audit formatting temporaries and collection scratch space, then JSON, URL and SQLite paths. Verify that a provider refusal never silently falls back to system allocation. |
+| 1 | [B13 — allocator coverage](#b13-coverage-checklist) | Audit collection scratch space, then JSON, URL and SQLite paths. Verify that a provider refusal never silently falls back to system allocation. |
 | 2 | B11 — returning a borrow chosen from several parameters | Design the lifetime and diagnostics for a function that returns the longer of two borrowed strings. Test what callers may do with each owner while the result is live. |
 | 3 | [B19 — record layout](#remaining-performance-work) | Measure natural field packing against 16-byte slots on representative records. Compare size, copy cost and elapsed time before deciding how to represent compact sums such as `Option[Box[T]]`. |
 | 4 | B85 — actor HTTPS throughput | Improve the one-worker small GET and recheck all six cases on an idle host. Follow with mixed-load tail latency and native ARM qualification. |
@@ -364,7 +364,7 @@ another API. This is a family checklist, not a count of unaudited methods.
 
 | Order | Family | Remaining work |
 | --- | --- | --- |
-| 1 | Collected formatting | Audit temporary spellings outside direct integer streaming, quoted fields, padded hooks and structural fields (for example, a plain integer with `!a`). |
+| 1 | Collected formatting | [Field spellings](design/stdlib/fmt.md#select-scratch-for-conversions) audited through scalar conversions, quoted text and views, quantities, hooks and structural rendering. Reconcile writer and callback allocations separately. |
 | 2 | Packed bytes and text conversions | Audited for slicing, ASCII case/strip, split, replace, join and strict/lossy UTF-8 decoding; check any remaining allocating byte/text conversions during reconciliation. |
 | 3 | Other builtin results and temporary storage | Audit remaining collection constructors, transforms and text-producing methods beyond audited list ordering/stable-sort scratch, consuming list growth/transfer and dictionary key/value transfer. Distinguish independent output from borrowing, sharing and owner growth, and inspect temporary work even when results are inline or written in place. |
 | 4 | Library and package boundaries | Reassess URL and owned-text staging workflows separately; decide whether JSON encoder pending output and nesting stack need selectable storage. Continue auditing public APIs across the [module table](design/stdlib/index.md#modules) (encoding, parsing, serialization, file/stream I/O and native wrappers), recording which outputs and temporaries belong to the caller, writer/callback or foreign library. |

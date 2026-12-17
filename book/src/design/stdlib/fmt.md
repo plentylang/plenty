@@ -260,7 +260,20 @@ The module adds no external library dependency.
 
 The destination writer and its own scratch keep their original policies. Width and precision count the rendered spelling's Unicode scalars, not its bytes. Precision can hide most of a spelling, but cannot prevent the method from running or cap its temporary storage. The private formatter has the ordinary field depth of 32; the destination byte limit applies to the eventual output, not to staging. Refusal returns `FormatError.Allocation(cause)` without fallback. A staging or hook error leaves earlier fields intact and emits none of the failed field; an output error can leave part of its padding or body in `out.completed()`.
 
-`format_in` does not change allocations made by the hook's own code, including its own ordinary f-strings. It also accepts fields that need no separate collector (for example, plain integers and text). Other spellings that would still need an unsupported ordinary temporary, such as `!a` on a plain integer, are rejected. Ordinary `out.format` and standalone f-strings keep their existing storage policy.
+Allocations inside a hook follow the hook's code, including any ordinary f-strings it builds.
+
+## Select scratch for conversions
+
+A plain integer such as `{7}` streams directly. In `out.format_in(&scratch, f"{7!a}")`,
+the conversion first renders the integer as text. Even a short spelling can
+need scratch. Scalar `!s` and `!r` conversions also use `scratch` when they
+collect text, as does `!s` on a quantity with its unit.
+
+For `!a` on a string or text view, the formatter quotes the text using
+`scratch`. With a format spec it also collects the ASCII escapes there before
+applying width and precision. An unpadded `!r` on a text view collects the
+quoted spelling. Padded `!r` and owned string `!r` write directly.
+Ordinary `out.format` and standalone f-strings use system storage for temporaries.
 
 ## Select structural field scratch
 
