@@ -1222,6 +1222,8 @@ pub class Encoder:
         self.digits(value, False)
 
     def emit_decimal(self: &mut Encoder, value: f64) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         if value != value or value == f64.INF or value == -f64.INF:
             return Err(JsonFault.NonFiniteNumber)
         self.before_value()?
@@ -1252,6 +1254,8 @@ pub class Encoder:
         self.after_value()
 
     def emit_number(self: &mut Encoder, text: &strview) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         source = text.as_bytes()
         mut state = 0
         for index in range(len(source)):
@@ -1315,6 +1319,8 @@ pub class Encoder:
         self.after_value()
 
     def emit_event(self: &mut Encoder, event: &Event) -> Result[(), JsonFault]:
+        if self._broken:
+            return Err(JsonFault.InvalidState)
         match event:
             case Event.Null:
                 self.scalar("null")

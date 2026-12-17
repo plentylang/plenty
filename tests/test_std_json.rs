@@ -2445,3 +2445,38 @@ def main() -> Result[(), IoError | json.JsonError]:
         &expected,
     );
 }
+
+#[test]
+fn refused_growth_poisons_even_validation_and_noop_events() {
+    let program = r#"
+import std.json as json
+
+def report(result: Result[(), json.JsonError]) -> Result[(), IoError]:
+    match result:
+        case Ok(_):
+            print("unexpected success")
+        case Err(e):
+            print(e.fault, e.offset)
+
+def main() -> Result[(), IoError | json.JsonError]:
+    # The initial owners and payloads fit. The first float needs more scratch.
+    out = budget("float", 4)
+    mut target = json.encoder_in(&out, &json.limits())?
+    target.start_array()?
+    report(target.decimal(0.5))?
+    report(target.decimal(f64.NAN))?
+    report(target.number("01"))?
+    report(target.event(&json.Event.Pending))?
+    report(target.event(&json.Event.End))?
+    report(target.value(&json.Json.Float(f64.INF)))?
+    print(target.pending(), target.written(), target.is_complete())?
+    Ok(())
+"#;
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{program}", super::test_std_alloc_set_algebra::POLICY),
+        &format!(
+            "refused float\nstd.json.JsonFault.Allocation(AllocError.OutOfMemory) 1\n{}1 1 False\nfloat 0 4\n",
+            "std.json.JsonFault.InvalidState 1\n".repeat(5)
+        ),
+    );
+}
