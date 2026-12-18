@@ -59,6 +59,15 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   `tracked_share.arena` and `retained.arena` for shares of a controlled
   owner and ordinary B13 handles. `nested_copy.arena` rebuilds two rows
   and exercises every refusal during detachment.
+- `packages/app/pipeline.arena` captures the caller's policy across two
+  scratch scopes. Run it with the package graph above. Change
+  `names[0][:]?` to `names[0]` in `packages/helper/lib.plenty` to see
+  the caller's early drop fail on `report.value.title`.
+- Compare `nested_slice.arena` and `shared_slice.arena`. Removing a
+  copied numeric row transfers its destination policy. Removing a
+  shared string can release both outer lists and keep a third provider
+  live. `byte_slice.arena` follows a byte buffer through refused growth
+  and retry under another selection.
 - `plan.rs` finds paths to fresh allocations, including cycles. `rewrite.rs`
   routes policies through ordinary calls, function values, closures, workers
   and generators. The frontend resolves the receiver before adapting a

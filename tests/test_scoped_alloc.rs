@@ -492,20 +492,207 @@ fn popping_an_unknown_entry_transfers_only_the_value() {
     );
 }
 
+fn refusal_series(out: &str, label: &str, count: usize, after: &str) {
+    let start = format!("create {label}\n");
+    let attempts = out.split(&start).skip(1).collect::<Vec<_>>();
+    assert_eq!(attempts.len(), count);
+    for (prior, attempt) in attempts.iter().enumerate() {
+        assert_eq!(attempt.matches(&format!("grant {label} ")).count(), prior);
+        assert_eq!(attempt.matches(&format!("free {label} ")).count(), prior);
+        assert!(attempt.contains(&format!("refuse {label} {}\n", prior + 1)));
+        assert!(
+            attempt.contains(&format!("True\ndestroy {label}\n{after}")),
+            "{attempt}"
+        );
+    }
+}
+
+#[test]
+fn nested_integer_copies_and_slices_rebuild_each_row_in_the_destination() {
+    let source = case("nested_slice");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n");
+    for last in ["[10, 11, 42]", "[12, 13, 42]"] {
+        let run = runs.next().unwrap();
+        assert_eq!(run.matches("grant A ").count(), 9);
+        assert_eq!(run.matches("grant B ").count(), 10);
+        refusal_series(run, "retry", 9, "intact 13\n");
+        let (_, after) = run.split_once("destroy A\n").unwrap();
+        let (outer, growth) = after.split_once("create other\n").unwrap();
+        assert_eq!(outer.matches("free B ").count(), 6);
+        let (growth, row) = growth
+            .split_once(&format!("destroy other\n{last}\n"))
+            .unwrap();
+        assert!(growth.starts_with("grant B 10 ") && growth.contains("\nfree B "));
+        assert!(!growth.contains("other"));
+        assert_eq!(row.matches("free B ").count(), 3);
+        assert!(row.ends_with("destroy B\n"));
+    }
+    assert!(runs.next().is_none());
+    for direction in ["True", "False"] {
+        let input = source.replace(
+            "test(True)?\n    test(False)?",
+            &format!("test({direction})?"),
+        );
+        reject(
+            &input.replace("    drop(row)\n    drop(b)", "    drop(b)\n    drop(row)"),
+            &["allocator `b`", "`row`", "`rebuild` returned"],
+        );
+        let shared = input
+            .replace("list[list[i64]]", "list[list[str]]")
+            .replace(
+                "[[10, 11]?, [12, 13]?]?",
+                "[[\"long first name\"[:]?]?, [\"long second name\"[:]?]?]?",
+            )
+            .replace("groups[1][1]", "groups[1][0]")
+            .replace("row.append(42)", "row.append(\"new\")");
+        reject(&shared, &["allocator `a`", "copied[..]", "may depend"]);
+    }
+}
+
+#[test]
+fn copying_a_list_of_text_can_release_both_list_buffers_before_the_text() {
+    let source = case("shared_slice");
+    let out = native(&source);
+    assert_eq!(out.matches("grant A ").count(), 3);
+    assert_eq!(out.matches("grant B ").count(), 3);
+    assert_eq!(out.matches("grant C ").count(), 1);
+    assert!(out.contains("destroy A\nfree B "));
+    assert!(
+        out.contains("destroy B\nOption[str].Some(\"the retained string belongs to C\")\nfree C ")
+    );
+    assert!(out.ends_with("destroy C\nbaseline\n"));
+    for copy in ["(&source[:])[:]?", "source[:]?", "copy(source)?"] {
+        let input = source.replace("(&source[:])[:]?", copy);
+        assert_eq!(native(&input), out);
+        let early = input.replace(
+            "    drop(label)\n    drop(c)",
+            "    drop(c)\n    drop(label)",
+        );
+        reject(
+            &early,
+            &[
+                "allocator `c`",
+                "`label.Some`",
+                "main.arena:6:9: storage acquired here",
+            ],
+        );
+    }
+}
+
+#[test]
+fn lists_taken_from_copied_boxes_and_dictionaries_keep_the_destination() {
+    for (create, take) in [
+        ("Box([1, 2]?)?", "*duplicate"),
+        (
+            "{1: [1, 2]?}?",
+            "duplicate.pop(1).unwrap()\ndrop(duplicate)",
+        ),
+    ] {
+        let input = program(&format!(
+            r#"a = trace("A", 0)?
+b = trace("B", 0)?
+original = with use(&a):
+    {create}
+mut duplicate = with use(&b):
+    copy(original)?
+drop(original)
+drop(a)
+mut values = {take}
+values.reserve(128)?
+values.append(3)?
+print(values)?
+drop(values)
+drop(b)
+print("baseline")?"#
+        ));
+        let out = native(&input);
+        let after = out.split_once("destroy A\n").unwrap().1;
+        assert_eq!(after.matches("grant B ").count(), 1);
+        assert!(after.contains("[1, 2, 3]\nfree B ") && after.ends_with("destroy B\nbaseline\n"));
+        reject(
+            &input.replace("    drop(values)\n", ""),
+            &["allocator `b`", "`values`"],
+        );
+    }
+}
+
+#[test]
+fn byte_slices_and_subsequent_growth_keep_their_own_provider() {
+    let source = case("byte_slice");
+    let out = native(&source);
+    refusal_series(&out, "crop", 4, "baseline\n");
+    refusal_series(&out, "reverse", 2, "8 111\n");
+    assert_eq!(out.matches("grant A ").count(), 4);
+    assert_eq!(out.matches("grant B ").count(), 3);
+    assert!(out.contains("refuse B 3\nTrue 8\ngrant B 4 "));
+    assert!(out.contains("destroy A\n16 101 111 111 101\nTrue\nfree B "));
+    assert!(out.ends_with("destroy B\nbaseline\n"));
+    // Clearing removes all bytes, but capacity and future growth
+    // continue to use B.
+    reject(
+        &source.replace(
+            "    drop(second)\n    drop(b)",
+            "    drop(b)\n    drop(second)",
+        ),
+        &["allocator `b`", "`second` depends", "slice_bytes"],
+    );
+}
+
+#[test]
+fn slice_dispatch_respects_the_source_type_and_evaluates_a_temporary_once() {
+    let source = r#"import std.bytes
+
+def text() -> Result[str, IoError]:
+    print("one call")?
+    Ok("twice sliced text")
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    literal = b"abc"
+    values = with use(&a):
+        [1u8, 2u8, 3u8]?
+    tail: list[u8] = with use(&b):
+        values[1:]?
+    drop(values)
+    drop(a)
+    with use(&b):
+        data: std.bytes.Bytes = literal[::-1]?
+        words: str = text()?[1:]?[:-1]?
+        shorter = (&words[1:])[:-1]?
+        print(data[0], tail, words, shorter)?
+    drop(tail)
+    drop(b)
+    print("baseline")?
+    Ok(())
+"#;
+    let out = native(source);
+    assert_eq!(out.matches("one call\n").count(), 1);
+    assert_eq!(out.matches("grant B ").count(), 8);
+    let value = "99 [2, 3] wice sliced tex ice sliced te\n";
+    assert!(out.contains(value), "{out}");
+    let root = native(&source.replace("with use(&b)", "with system()"));
+    assert!(!root.contains("grant B "));
+    assert!(root.contains(value), "{root}");
+    for policy in ["use(&b)", "system()"] {
+        let input = source.replace("with use(&b)", &format!("with {policy}"));
+        for (replacement, reason) in [
+            ("(&values[:])[1:]?", "a copying slice of &[u8]"),
+            ("(&values[:])[::-1]?", "copying slice takes no step"),
+        ] {
+            reject(&input.replace("values[1:]?", replacement), &[reason]);
+        }
+    }
+}
+
 #[test]
 fn nested_detachment_rebuilds_every_row_and_unwinds_every_prefix() {
     let source = case("nested_copy");
     let out = native(&source);
     let grants = out.matches("grant B ").count();
     assert_eq!(grants, 13);
-    let attempts: Vec<_> = out.split("create retry\n").skip(1).collect();
-    assert_eq!(attempts.len(), grants);
-    for (prior, attempt) in attempts.iter().enumerate() {
-        assert_eq!(attempt.matches("grant retry ").count(), prior);
-        assert_eq!(attempt.matches("free retry ").count(), prior);
-        assert!(attempt.contains(&format!("refuse retry {}\n", prior + 1)));
-        assert!(attempt.contains("True\ndestroy retry\nintact source row 1 has item 1\n"));
-    }
+    refusal_series(&out, "retry", grants, "intact source row 1 has item 1\n");
     assert!(out.contains(concat!(
         "destroy A\n[[\"source row 0 has item 0\", \"source row 0 has item 1\"], ",
         "[\"source row 1 has item 0\", \"source row 1 has item 1\"]]\nfree B "
@@ -956,7 +1143,7 @@ fn borrowed_entries_update_the_original_slot_and_preserve_sibling_origins() {
             &[
                 &format!("allocator `{label}`"),
                 &format!("`values[\"{key}\"][0]` depends"),
-                &format!("main.arena:{line}:22: `publish` wrote to `values`"),
+                &format!("main.arena:{line}:9: `publish` wrote to `values`"),
             ],
         );
     }
@@ -2823,24 +3010,40 @@ fn enum_generator_methods_capture_the_creation_policy() {
     );
 }
 
-fn run_package_case(name: &str, returned_by: &str) -> String {
-    let root =
+fn package_workspace() -> tempfile::TempDir {
+    let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("experiments/scoped-allocators/cases/packages");
-    let mut graph = plenty::project::SourceGraph::read(&root.join("graph.toml")).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    graph.packages[0].root = dir.path().to_owned();
-    graph.packages[0].directory = Some(dir.path().to_owned());
-    let path = dir.path().join("main.arena");
-    let source = case(&format!("packages/app/{name}"));
-    std::fs::write(&path, &source).unwrap();
-    let exe = dir.path().join("test");
-    plenty::scoped_alloc_spike(&path, Some(&graph), Some(&exe), &Default::default(), true).unwrap();
-    let out = run(&source, &exe);
+    let root = dir.path();
+    std::fs::create_dir(root.join("app")).unwrap();
+    std::fs::create_dir(root.join("helper")).unwrap();
+    for file in ["graph.toml", "helper/lib.plenty"] {
+        std::fs::copy(source.join(file), root.join(file)).unwrap();
+    }
+    dir
+}
 
-    std::fs::write(&path, source.replace("    drop(rows)\n", "")).unwrap();
-    let error = plenty::scoped_alloc_spike(&path, Some(&graph), None, &Default::default(), true)
-        .unwrap_err()
-        .to_string();
+fn compile_package(dir: &Path, source: &str, exe: Option<&Path>) -> Result<(), String> {
+    let graph = plenty::project::SourceGraph::read(&dir.join("graph.toml")).unwrap();
+    let path = dir.join("app/main.arena");
+    std::fs::write(&path, source).unwrap();
+    plenty::scoped_alloc_spike(&path, Some(&graph), exe, &Default::default(), true)
+        .map_err(|e| e.to_string())
+}
+
+fn run_package(dir: &Path, source: &str) -> String {
+    let exe = dir.join("test");
+    compile_package(dir, source, Some(&exe)).unwrap();
+    run(source, &exe)
+}
+
+fn run_package_case(name: &str, returned_by: &str) -> String {
+    let dir = package_workspace();
+    let source = case(&format!("packages/app/{name}"));
+    let out = run_package(dir.path(), &source);
+
+    let bad = source.replace("    drop(rows)\n", "");
+    let error = compile_package(dir.path(), &bad, None).unwrap_err();
     if name == "defaults" {
         assert!(
             error.contains("lib.plenty:20:59: storage acquired here"),
@@ -2939,6 +3142,110 @@ fn package_defaults_use_defining_names_and_accept_supplied_destinations() {
     assert!(out.contains("[17]\ngrant package 4 "));
     assert!(out.contains("[5]\nfree package "));
     assert!(out.ends_with("create skipped\ndestroy skipped\n[8, 9]\nbaseline\n"));
+}
+
+#[test]
+fn nested_package_work_reselects_the_callers_output_for_every_allocation() {
+    let dir = package_workspace();
+    let source = case("packages/app/pipeline");
+    let out = run_package(dir.path(), &source);
+    let mut attempts = out.split_terminator("baseline\n").collect::<Vec<_>>();
+    let complete = attempts.pop().unwrap();
+    let report =
+        "Monthly reading list [\"01: Introduction to plants\", \"03: A garden in spring\"]\n";
+    assert!(complete.contains(&format!("destroy scratch\n{report}free out ")));
+    assert!(complete.ends_with("destroy out\n"));
+    assert_eq!(complete.matches("grant scratch ").count(), 9);
+    assert_eq!(complete.matches("grant out ").count(), 21);
+    assert_eq!(
+        complete
+            .split_once(report)
+            .unwrap()
+            .1
+            .matches("free out ")
+            .count(),
+        7
+    );
+
+    // Every refusal follows exactly the successful prefix, then unwinds
+    // both scopes without publishing a partial report or trying again.
+    let requests = (1..=9)
+        .map(|i| ("scratch", i))
+        .chain((1..=21).map(|i| ("out", i)));
+    assert_eq!(attempts.len(), 30);
+    for ((label, n), attempt) in requests.zip(attempts) {
+        let grant = format!("grant {label} {n} ");
+        let refusal = format!("refuse {label} {n}\n");
+        let (prefix, cleanup) = attempt.split_once(&refusal).expect(attempt);
+        assert_eq!(prefix, complete.split_once(&grant).unwrap().0);
+        let frees = cleanup
+            .strip_suffix("destroy scratch\nAllocError.OutOfMemory\ndestroy out\n")
+            .expect(attempt);
+        assert!(
+            frees.lines().all(|line| line.starts_with("free ")),
+            "{cleanup}"
+        );
+    }
+
+    // Forcing system storage bypasses every output refusal, even when
+    // the caller wants the very first allocation to fail.
+    let system = run_package(
+        dir.path(),
+        &source.replace("with use(&output)", "with system()"),
+    );
+    assert!(!system.contains("grant out ") && !system.contains("refuse out "));
+    assert_eq!(system.matches("refuse scratch ").count(), 9);
+    assert_eq!(system.matches(report).count(), 22);
+}
+
+#[test]
+fn a_package_edit_that_shares_a_nested_field_invalidates_the_callers_drop() {
+    let dir = package_workspace();
+    let app = case("packages/app/pipeline");
+    let helper = dir.path().join("helper/lib.plenty");
+    let source = std::fs::read_to_string(&helper).unwrap();
+    let wrong = app.replace("with use(&output)", "with use(&scratch)");
+    let error = compile_package(dir.path(), &wrong, None).unwrap_err();
+    assert!(
+        error.contains("`report` depends")
+            && error.contains("lib.plenty:40:5: storage acquired here"),
+        "{error}"
+    );
+
+    for (before, after, field) in [
+        ("names[0][:]?", "names[0]", "title"),
+        ("f\"{i:02d}: {names[i]}\"?", "names[i]", "rows[..]"),
+    ] {
+        std::fs::write(&helper, source.replace(before, after)).unwrap();
+        let error = compile_package(dir.path(), &app, None).unwrap_err();
+        for note in [
+            "main.arena:13:10: cannot destroy allocator `scratch`",
+            &format!("`report.value.{field}` may depend"),
+            "main.arena:6:18: allocator selected here",
+            "lib.plenty:30:6: storage acquired here",
+            "main.arena:11:13: `independent::lib.publish` returned",
+        ] {
+            assert!(error.contains(note), "{note} missing in {error}");
+        }
+    }
+}
+
+#[test]
+fn repeated_owning_slices_point_to_the_surviving_call() {
+    // Both calls reuse the same wrapper for omitted stop and step.
+    for value in ["\"long source string\"", "[1, 2, 3]?"] {
+        let source = program(&format!(
+            "value = {value}\na = trace(\"a\", 0)?\nfirst = with use(&a):\n    value[2:]?\ndrop(first)\nsecond = with use(&a):\n    value[2:]?\ndrop(a)\nprint(second)?"
+        ));
+        reject(
+            &source,
+            &[
+                "`second`",
+                "main.arena:7:19: allocator selected here",
+                "main.arena:8:9: storage acquired here",
+            ],
+        );
+    }
 }
 
 #[test]

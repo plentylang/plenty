@@ -157,10 +157,13 @@ impl Frame<'_, '_> {
             | "std.alloc.Allocator.set_with_capacity" => {
                 Fact::collection(&success(ty), fresh(0).own).fallible()
             }
-            "std.alloc.Allocator.copy" => args[1].value.copied(provider(0), &self.at)?,
+            "std.alloc.Allocator.copy" => {
+                args[1].value.copied(&success(ty), provider(0), &self.at)?
+            }
             "std.alloc.Allocator.slice" => {
-                let items = args[1].value.sliced_items()?;
-                let mut out = list(fresh(0).own, items);
+                let deps = fresh(0).own;
+                let items = args[1].value.sliced_items(&success(ty), &deps)?;
+                let mut out = list(deps, items);
                 out.uncertain();
                 out.fallible()
             }
@@ -176,6 +179,10 @@ impl Frame<'_, '_> {
                 s.push(boxed.ok());
                 return Ok(vec![s, refused]);
             }
+            "std.bytes.Bytes.new" => Fact::fields([("_owner".into(), args[0].value.clone())]),
+            // Growth writes bytes into the receiver. It never keeps
+            // the source view or switches to the active allocator.
+            "std.bytes.Bytes.extend" => empty().fallible(),
             "std.io.cursor" => Fact::fields([("data".into(), args[0].value.clone())]),
             "std.url.parse_in"
             | "std.json.encode_text_in"
@@ -244,6 +251,8 @@ impl Frame<'_, '_> {
             "std.alloc.layout"
             | "std.alloc.ByteBlock.len"
             | "std.bytes.Bytes.len"
+            | "std.bytes.Bytes.clear"
+            | "std.bytes.Bytes.is_empty"
             | "std.bytes.with_capacity"
             | "std.collections.Counter.new"
             | "std.url.parse"

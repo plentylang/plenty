@@ -175,7 +175,12 @@ and `a.share()` both create tracked handles. Dropping every share is
 necessary but insufficient. A list made through a share can grow after
 the share goes away, so the list must finish with A too.
 
-A normal copy can share immutable text. The experimental `detached_copy`
+A normal `copy` or copying slice of `list[list[i64]]` rebuilds the rows
+in the destination. You can destroy scratch once the source is gone.
+A row removed from the copy can grow through the destination even after
+the outer list is dropped.
+
+Copying a `list[str]` can share immutable text. The experimental `detached_copy`
 borrows a `list[str]` and builds a new list and each text value through
 the requested allocator. A helper taking `groups: &list[list[str]]` can
 apply that operation at each level that holds shared text.
@@ -188,6 +193,11 @@ def transform(groups: &list[list[str]]) -> Result[list[list[str]], AllocError]:
 Failure destroys the completed rows and any partial row. The source
 remains usable. Replacing `detached_copy(row)` with `copy(row)` retains
 the original text and prevents early destruction of scratch.
+
+For a single string, `name[:]?` also builds independent output. In the
+[reading list example](scoped-allocators/evidence.md#calls-suspension-and-cancellation),
+the imported helper slices the title and formats the rows. Sharing just
+the title would keep the caller's scratch arena live.
 
 Independent scalars and inline data can be reused. A general operation would
 need a structural rule for every nested field and explicit contracts for

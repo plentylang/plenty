@@ -120,6 +120,7 @@ impl Frame<'_, '_> {
     pub(super) fn sequence(&mut self, ops: &[Op], mut paths: Paths) -> Result<Paths> {
         let saved = self.at.clone();
         let entering = self.exit_reason;
+        let mut caller = None;
         for op in ops {
             if paths.is_empty() {
                 break;
@@ -127,6 +128,11 @@ impl Frame<'_, '_> {
             match op {
                 Op::Site(site) => {
                     self.site(*site);
+                    caller = None;
+                    continue;
+                }
+                Op::CallerSite(site) => {
+                    caller = Some(*site);
                     continue;
                 }
                 Op::Leaving => {
@@ -136,6 +142,21 @@ impl Frame<'_, '_> {
                 _ if marker(op) => continue,
                 _ => {}
             }
+            // The last argument can leave its own site behind. Attribute
+            // just the call to the expression, preserving the enclosing
+            // position for the following cleanup.
+            let previous = caller.take().and_then(|site| match op {
+                Op::Call(_)
+                | Op::CallIndirect(_)
+                | Op::ClosureCall(_)
+                | Op::TailCall(_)
+                | Op::TailCallIndirect(_) => {
+                    let at = self.at.clone();
+                    self.site(site);
+                    Some(at)
+                }
+                _ => None,
+            });
             let mut next = Paths::new();
             for state in paths {
                 self.checker.steps += 1;
@@ -150,6 +171,9 @@ impl Frame<'_, '_> {
                     }
                 })?;
                 next.extend(more);
+            }
+            if let Some(at) = previous {
+                self.at = at;
             }
             paths = if next.len() > 1 {
                 self.coalesce(next)?
@@ -370,6 +394,11 @@ impl Frame<'_, '_> {
             Op::Unreachable => return Ok(Vec::new()),
             Op::Assumed(inner) | Op::Proved(inner, _) => return self.step(inner, s),
             Op::TailCall(_) | Op::TailCallIndirect(_) => {
+                // Default expressions used the declaration's source file.
+                // A wrapper ends by forwarding the evaluated arguments.
+                if let Some(at) = self.forwarded_at {
+                    self.at.clone_from(at);
+                }
                 // Both the native tail ABI and the ordinary-call fallback
                 // must be safe. Live arguments sit above the dying frame.
                 let mut early = s.clone();

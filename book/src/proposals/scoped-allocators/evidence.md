@@ -19,8 +19,10 @@ and cleanup. The earlier prototype walked user syntax before typing.
   transfers that right. Storage, handles, child providers and active selections
   can each require the identity. The facts exist only in the compiler.
 - Calls renumber identities according to argument order, preserving aliases.
-  Equivalent inputs share a summary across callers. The checker binds the
-  summary back to the caller's identities and creates distinct identities for
+  Equivalent inputs share a summary across callers. Generated argument
+  wrappers also distinguish call sites so an acquisition points to the
+  expression that requested it. The checker binds the summary back to
+  the caller's identities and creates distinct identities for
   newly returned arenas. Each storage fact also has a position among the
   arguments. In `same_arena.arena` the second argument survives two calls.
   Swapping arguments moves the acquisition note to the other allocation
@@ -66,6 +68,13 @@ end have individual facts. Earlier items share a dependency set. When the
 length is known, removing the last item in the prefix transfers its
 dependencies to the result. Clearing the list releases its contents and
 keeps its provider.
+
+A copying slice rebuilds nested lists and boxes through the destination.
+An extracted row can therefore need the destination after the new outer
+list goes away. Text and `Shared` can retain backing from the source.
+The checker uses the element type to rule out sharing only when it can
+inspect the complete, nonrecursive structure. A consuming `.slice` moves
+the selected rows and preserves their dependencies.
 
 For up to eight iterations, the checker follows the compiler's range
 countdown. For longer ranges, it checks that each path back to the
@@ -198,13 +207,14 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 98 runnable cases passed `--check` and produced identical output in
+All 102 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 52 edits that request premature release,
-including edits in three package applications. Each diagnostic agreed
-across the six check and build combinations. None of the 318 attempts
+tries `escapes.arena` and 58 edits that request premature release,
+including edits in four package applications and two changes to a
+dependency. Each diagnostic agreed across the six check and build
+combinations. None of the 354 attempts
 produced a binary. Valgrind Memcheck found no errors or definite or
-indirect leaks in 196 default and fast-compile runs. These checks cover
+indirect leaks in 204 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -242,6 +252,17 @@ even for a provider with no successful requests.
   printing the new rows. In `tracked_share.arena` the program dropped a
   share, cleared a list of shares and grew the surviving list through
   its original provider before destroying it.
+- In `nested_slice.arena`, both `copy(groups)` and `groups[::-1]` rebuilt
+  two numeric rows in B. Each took nine grants. After destroying A and
+  removing a row, the program dropped the new outer list. Growing the
+  row took a tenth grant from B even inside a scope that would refuse
+  its first request. In `shared_slice.arena` the row was a string.
+  The program could release both list buffers before printing the string,
+  but its third provider had to stay live.
+- In `byte_slice.arena` two successive crops of a byte literal produced
+  a `Bytes` value with eight bytes. Reversing it used B. With A selected,
+  B refused the first extension, leaving eight bytes. Retry grew it to
+  16. Clearing the result left B responsible for the buffer.
 - In `padded_key.arena`, a literal query removed an entry with a formatted
   key. The key's arena was destroyed before the returned list was printed.
   Removing one space from the query kept the stored key live. The diagnostic
@@ -259,6 +280,22 @@ even for a provider with no successful requests.
   is last. The experiment declines that case.
 
 ### Calls, suspension and cancellation
+
+- In `packages/app/pipeline.arena` a helper captured the caller's output
+  policy before selecting scratch. An imported package parsed a reading
+  list, built an index in a second scratch scope and published a boxed
+  report under the captured policy. The package used ordinary slices,
+  comprehensions, formatting and `Box`. Scratch supplied nine grants and
+  output supplied 21. At peak 19 blocks held 2,560 requested bytes
+  (3,355 with trace padding). After scratch destruction seven output
+  blocks held 976 requested bytes. The caller printed the report and
+  dropped it before destroying output.
+- Replacing the title slice or the row formatting with a borrowed input's
+  string prevented scratch destruction. The diagnostic named
+  `report.value.title` or `report.value.rows[..]` and traced the selection
+  in the application, the slice in the dependency and the call to
+  `publish`. Forcing `system()` instead of reselecting the captured policy
+  bypassed all 21 output refusal points.
 
 - In `packages/app/defaults.arena`, the application's `make` would return
   `[999]`. The library's constructor default calls its own `make` and
@@ -315,7 +352,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 127 attempts
+The sweeps below refuse each successive request. All 181 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
@@ -329,6 +366,9 @@ selection matched the traces for URL, Counter and JSON.
 | Detachment of two rows with shared text | 13 |
 | Collection of 40 yielded items | 7 |
 | Formatting a key with two padded integers | 13 |
+| Reading list in a separate package, scratch then output | 9 + 21 |
+| Copy and reversed slice of two numeric rows | 9 + 9 |
+| Successive byte slices and reversal | 4 + 2 |
 
 | Case | Observation |
 | --- | --- |

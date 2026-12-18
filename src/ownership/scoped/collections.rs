@@ -1,7 +1,29 @@
 //! Collection owners, payloads, and fallible publication are independent.
 use super::*;
 use crate::boxed::BoxOp;
+use crate::bytes::BytesOp;
 use crate::collection::{CollectionOp as C, Query};
+use crate::text::TextViewOp;
+
+// The runtime rebuilds collections and boxes recursively in the copy
+// destination. Text and Shared leaves can keep the source's backing.
+// Use the same type graph that decides which copies are admitted.
+fn copy_backing(ty: &Ty, mut source: Deps, destination: &Deps) -> Deps {
+    let facts = ty.copy_facts();
+    if facts.complete
+        && facts.copyable
+        && !facts.recursive
+        && !facts.shared
+        && !facts.owned_text
+        && !ty.contains_reference()
+    {
+        source.clear();
+    }
+    if ty.managed() && ty.affine() && !matches!(ty, Ty::Shared(_)) {
+        include(&mut source, destination.clone());
+    }
+    source
+}
 
 impl Fact {
     pub(super) fn collection(ty: &Ty, own: Deps) -> Self {
@@ -13,39 +35,75 @@ impl Fact {
         Self { own, shape }
     }
 
-    pub(super) fn copied(&self, out: Deps, at: &Position) -> Result<Self> {
+    pub(super) fn copied(&self, ty: &Ty, out: Deps, at: &Position) -> Result<Self> {
         if self.controls() {
             return Err("cannot copy a controlled owner".into());
         }
         let mut result = Self::fresh(out, at);
-        match &self.shape {
-            Shape::List(_) | Shape::Table(_) => {
-                let mut nested = self.contents();
-                include(&mut nested, result.own.clone());
-                result.shape = if matches!(self.shape, Shape::List(_)) {
-                    Shape::List(List::many(nested))
-                } else {
-                    Shape::Table(Table::many(nested))
-                };
+        let copied = |t: &Ty| copy_backing(t, self.payload_backing(), &result.own);
+        result.shape = match ty {
+            Ty::List(element) => Shape::List(List::many(copied(element))),
+            Ty::Set(element) => Shape::Table(Table::many(copied(element))),
+            Ty::Dict(key, value) => {
+                let mut items = copied(key);
+                include(&mut items, copied(value));
+                Shape::Table(Table::many(items))
             }
-            _ => include(&mut result.own, self.all()),
-        }
+            Ty::Box(element) => {
+                Shape::Fields(vec![("value".into(), Self::opaque(copied(element)))])
+            }
+            _ => {
+                result.own = copy_backing(ty, self.all(), &result.own);
+                Shape::Opaque
+            }
+        };
         result.uncertain();
-        result.via(at, "copy may retain shared backing");
+        let facts = ty.facts();
+        if facts.owned_text || facts.shared {
+            result.via(at, "copy may retain shared backing");
+        }
         Ok(result.fallible())
     }
 
-    pub(super) fn sliced_items(&self) -> Result<Deps> {
+    fn payload_backing(&self) -> Deps {
+        // Views and opaque projections may conflate the borrowed buffer
+        // with nested backing. Only remove known outer owners.
+        match self.shape {
+            Shape::List(_) | Shape::Table(_) | Shape::Fields(_) => self.contents(),
+            _ => self.all(),
+        }
+    }
+
+    pub(super) fn sliced_items(&self, list: &Ty, destination: &Deps) -> Result<Deps> {
         if self.controls() {
             return Err("cannot slice a collection containing a controlled owner".into());
         }
-        // A view or an opaque projection does not distinguish its
-        // borrowed buffer from the backing of nested shared values.
-        Ok(if matches!(self.shape, Shape::List(_)) {
-            self.contents()
-        } else {
-            self.all()
-        })
+        let Ty::List(element) = list else {
+            return Err("expected a list slice".into());
+        };
+        Ok(copy_backing(element, self.payload_backing(), destination))
+    }
+
+    // Taking an owner from a summarized prefix gives us its type again.
+    // We cannot tell which dependencies belong to the outer buffer, so
+    // keep them there even after clear. Managed elements can also carry
+    // them out of the collection on a subsequent removal.
+    fn extracted(&mut self, ty: &Ty) {
+        if !matches!(self.shape, Shape::Opaque) {
+            return;
+        }
+        self.shape = match ty {
+            Ty::List(element) => {
+                let items = if element.managed() {
+                    self.own.clone()
+                } else {
+                    Deps::new()
+                };
+                Shape::List(List::many(items))
+            }
+            Ty::Dict(..) | Ty::Set(_) => Shape::Table(Table::many(self.own.clone())),
+            _ => return,
+        };
     }
 
     fn lookup(&self, index: Option<i64>) -> Self {
@@ -69,18 +127,31 @@ impl Fact {
 
 impl Frame<'_, '_> {
     pub(super) fn collection(&mut self, mut s: State, op: &C) -> Result<Paths> {
+        // A text view changes how the operation reads its operands. Its
+        // owning slice or concatenation has the same storage contract.
+        let operation = match op {
+            C::TextView(TextViewOp::Apply(inner)) => inner.as_ref(),
+            _ => op,
+        };
+        let independent = matches!(
+            operation,
+            C::TextSlice
+                | C::TextTrySlice
+                | C::TextTryConcat
+                | C::TextView(TextViewOp::Copy)
+                | C::Bytes(BytesOp::Slice | BytesOp::SliceLiteral)
+        );
         if self.selected(&s)
-            && matches!(
-                op,
-                C::TryNew(_)
-                    | C::TryCopy(_)
-                    | C::ListTrySlice(_)
-                    | C::ListSlice(_)
-                    | C::TextTrySlice
-                    | C::TextTryConcat
-                    | C::FormatValue(_)
-                    | C::FormatScalar(_)
-            )
+            && (independent
+                || matches!(
+                    op,
+                    C::TryNew(_)
+                        | C::TryCopy(_)
+                        | C::ListTrySlice(_)
+                        | C::ListSlice(_)
+                        | C::FormatValue(_)
+                        | C::FormatScalar(_)
+                ))
         {
             return Err(self.unknown(&format!(
                 "an unrouted factory {} under a selected allocator",
@@ -143,7 +214,7 @@ impl Frame<'_, '_> {
                 list.lookup(args[2].value.integer())
             }
             C::TryNew(ty) => Fact::collection(ty, Deps::new()).fallible(),
-            C::TryCopy(_) => first().copied(Deps::new(), &self.at)?,
+            C::TryCopy(ty) => first().copied(ty, Deps::new(), &self.at)?,
             C::TryReserve(_) => Fact::unknown().fallible(),
             C::TryInsert(_)
             | C::ListTryInsert(_)
@@ -166,13 +237,18 @@ impl Frame<'_, '_> {
                 self.destroy(&mut s, &previous, &place.name(self.f), "clear")?;
                 Fact::unknown()
             }
-            C::ListPop(_) => {
+            C::ListPop(Ty::List(element)) => {
                 let place = args[0].target()?;
                 let mut target = first().clone();
                 let Shape::List(items) = &mut target.shape else {
                     return Err(self.unknown("removal from an untracked list"));
                 };
-                let removed = items.pop(index())?;
+                let mut removed = items.pop(index())?;
+                if let Shape::Variants(arms) = &mut removed.shape
+                    && let Some((_, value)) = arms.get_mut(&1)
+                {
+                    value.extracted(element);
+                }
                 let old = Operand {
                     moved: Some(place.clone().project(Part::Element(index()))),
                     value: removed,
@@ -267,7 +343,8 @@ impl Frame<'_, '_> {
                 } else {
                     (first().lookup(None), None)
                 };
-                if matches!(op, C::DictPop(_)) {
+                if let C::DictPop(Ty::Dict(_, value)) = op {
+                    item.extracted(value);
                     let mut remaining = first().clone();
                     if let Shape::Table(table) = &mut remaining.shape {
                         table.remove(key.as_ref())?;
@@ -299,23 +376,40 @@ impl Frame<'_, '_> {
                 }
                 item.option_if(present)
             }
+            C::ViewNew(..) | C::ViewSpan(_)
+                if matches!(first().shape, Shape::List(_)) && !first().controls() =>
+            {
+                // A view borrows the outer buffer too, but copying its
+                // rows can retain only the nested backing. The bounds
+                // can select any subset, so forget absolute positions.
+                let mut view = Fact {
+                    own: first().own.clone(),
+                    shape: Shape::List(List::many(first().contents())),
+                };
+                view.uncertain();
+                view
+            }
             C::ViewNew(..)
             | C::ViewSpan(_)
-            | C::TextView(
-                crate::text::TextViewOp::OfStr
-                | crate::text::TextViewOp::Subview
-                | crate::text::TextViewOp::Bytes,
-            ) => first().borrowed(),
-            C::ListTrySlice(_) | C::ListSlice(_) => {
-                let mut out = Fact::new(Shape::List(List::many(first().sliced_items()?)));
-                out.uncertain();
-                if matches!(op, C::ListTrySlice(_)) {
-                    out.fallible()
-                } else {
-                    out
-                }
+            | C::TextView(TextViewOp::OfStr | TextViewOp::Subview | TextViewOp::Bytes) => {
+                first().borrowed()
             }
-            C::TextTrySlice | C::TextTryConcat => Fact::unknown().fallible(),
+            C::ListTrySlice(_) | C::ListSlice(_) => {
+                let items = if let C::ListSlice(ty) = op {
+                    first().sliced_items(ty, &Deps::new())?
+                } else {
+                    // The consuming method moves rows. Only bracket
+                    // slicing copies them into the new destination.
+                    if first().controls() {
+                        return Err(self.unknown("transferring a slice of controlled owners"));
+                    }
+                    first().payload_backing()
+                };
+                let mut out = Fact::new(Shape::List(List::many(items)));
+                out.uncertain();
+                out.fallible()
+            }
+            _ if independent => Fact::unknown().fallible(),
             C::TryPrint(_)
             | C::TryPrintMany(_)
             | C::FormatScalar(_)
@@ -333,12 +427,8 @@ impl Frame<'_, '_> {
             | C::ListRFind(_)
             | C::TextByteLen
             | C::TextIndex
-            | C::TextView(crate::text::TextViewOp::Len)
-            | C::Bytes(
-                crate::bytes::BytesOp::Item
-                | crate::bytes::BytesOp::Len
-                | crate::bytes::BytesOp::Capacity,
-            ) => {
+            | C::TextView(TextViewOp::Len)
+            | C::Bytes(BytesOp::Item | BytesOp::Len | BytesOp::Capacity) => {
                 for arg in args.iter().rev() {
                     if arg.place.is_none() {
                         self.destroy(&mut s, &arg.value, &arg.name(self.f), "temporary cleanup")?;
@@ -501,7 +591,11 @@ impl Frame<'_, '_> {
                 s.push(Fact::fields([("value".into(), arg.value)]).ok());
                 return Ok(vec![s, refused]);
             }
-            BoxOp::Take(_) => s.push(arg.value.field(0)),
+            BoxOp::Take(ty) => {
+                let mut value = arg.value.field(0);
+                value.extracted(ty);
+                s.push(value);
+            }
             BoxOp::Ref(..) | BoxOp::SharedRef(_) => s
                 .stack
                 .push(arg.project(Part::Field(0), arg.value.field(0))),

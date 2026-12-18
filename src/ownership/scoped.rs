@@ -96,6 +96,9 @@ impl<'p> Checker<'p> {
 
 struct Entry {
     args: Vec<Fact>,
+    // The compiler shares a call wrapper among callers that omit the
+    // same defaults. Its final operation belongs to the individual call.
+    forwarded_at: Option<Position>,
     effect: Effect,
     recursive: bool,
 }
@@ -122,6 +125,7 @@ struct Frame<'a, 'p> {
     checker: &'a mut Checker<'p>,
     f: &'p CompiledFn,
     at: Position,
+    forwarded_at: Option<&'a Position>,
     input_count: usize,
     // Per-invocation evidence, outside the reusable summary and cache key.
     evidence: &'a [Trace],

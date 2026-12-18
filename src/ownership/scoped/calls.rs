@@ -54,6 +54,17 @@ impl<'p> Checker<'p> {
         input_count: usize,
         evidence: &[Trace],
     ) -> Result<Effect> {
+        self.infer_at(name, args, input_count, evidence, None)
+    }
+
+    fn infer_at(
+        &mut self,
+        name: &str,
+        args: Vec<Fact>,
+        input_count: usize,
+        evidence: &[Trace],
+        forwarded_at: Option<&Position>,
+    ) -> Result<Effect> {
         let (&name, &f) = self
             .functions
             .get_key_value(name)
@@ -61,10 +72,11 @@ impl<'p> Checker<'p> {
         if args.len() != f.sig.inputs.len() {
             return Err(format!("invalid allocator arguments to `{name}`").into());
         }
+        let matches = |e: &Entry| e.args == args && e.forwarded_at.as_ref() == forwarded_at;
         if let Some(entry) = self
             .cache
             .get(name)
-            .and_then(|entries| entries.iter().find(|e| e.args == args))
+            .and_then(|entries| entries.iter().find(|e| matches(e)))
         {
             return Ok(entry.effect.clone());
         }
@@ -73,7 +85,7 @@ impl<'p> Checker<'p> {
         if let Some((_, entry)) = self
             .active
             .iter_mut()
-            .find(|(n, e)| *n == name && e.args == args)
+            .find(|(n, e)| *n == name && matches(e))
         {
             entry.recursive = true;
             return Ok(entry.effect.clone());
@@ -85,6 +97,7 @@ impl<'p> Checker<'p> {
             name,
             Entry {
                 args,
+                forwarded_at: forwarded_at.cloned(),
                 effect: Effect::default(),
                 recursive: false,
             },
@@ -113,6 +126,7 @@ impl<'p> Checker<'p> {
                 checker: self,
                 f,
                 at,
+                forwarded_at,
                 input_count,
                 evidence,
                 next: input_count,
@@ -310,9 +324,14 @@ impl<'p> Frame<'_, 'p> {
         for trace in &mut evidence {
             trace.inherit(self.evidence);
         }
-        let mut effect = self
-            .checker
-            .infer(name, relative, ids.actual.len(), &evidence)?;
+        let forwarded_at = matches!(
+            f.origins.scoped_source.as_deref(),
+            Some(Source::Wrapper { .. })
+        )
+        .then_some(&self.at);
+        let mut effect =
+            self.checker
+                .infer_at(name, relative, ids.actual.len(), &evidence, forwarded_at)?;
         ids.instantiate(&mut effect, &mut self.next);
         let label = match f.origins.scoped_source.as_deref() {
             Some(Source::Wrapper { callee, .. }) => self

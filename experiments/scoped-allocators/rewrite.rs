@@ -796,22 +796,41 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
         let at = &base.at;
-        let hinted = self.expression_type_hint(base);
+        // A computed owner (including another slice) has to be held
+        // through the call anyway. Resolve its type once before choosing
+        // among the factories that accept the same byte view.
+        let input = if self.is_view(base) || self.is_text_view(base) {
+            base.clone()
+        } else {
+            let argument = lend(base.clone());
+            self.held_temporary(&argument, false, None, ops)?
+                .unwrap_or(argument)
+        };
+        if let Some(ref view @ Ty::View(ref element, _)) = self.list_view_type(&input) {
+            Self::check_view_slice(at, bounds, view, element)?;
+        }
+        let base = match &input.kind {
+            E::Unary(_, owner) => owner.as_ref(),
+            _ => &input,
+        };
+        let hinted = self
+            .place_type(base)
+            .or_else(|| self.expression_type_hint(base));
         let mut ty = hinted.as_ref();
         while let Some(Ty::Ref(t, _)) = ty {
             ty = Some(t);
         }
-        let factory = if self.slice_view_type(base, false) == Some(text_view()) {
+        let factory = if self.is_text_view(&input)
+            || self.slice_view_type(base, false) == Some(text_view())
+        {
             "slice_text"
-        } else if matches!(ty, Some(Ty::Class(c)) if c.name.as_ref() == BYTES_CLASS) {
+        } else if matches!(ungroup(base).kind, E::Bytes(_))
+            || matches!(ty, Some(Ty::ByteStr))
+            || matches!(ty, Some(Ty::Class(c)) if c.name.as_ref() == BYTES_CLASS)
+        {
             "slice_bytes"
         } else {
             "slice"
-        };
-        let input = if self.is_view(base) || self.is_text_view(base) {
-            base.clone()
-        } else {
-            lend(base.clone())
         };
         let mut args = vec![input];
         for (label, bound) in [

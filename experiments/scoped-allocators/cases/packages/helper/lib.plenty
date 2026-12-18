@@ -21,3 +21,20 @@ pub class Batch:
         mut rows = previous
         rows.append(item)?
         Ok(rows)
+
+pub class Report:
+    pub title: str
+    pub rows: list[str]
+
+pub def parse(lines: &list[str]) -> Result[list[str], AllocError]:
+    [line[2:]? for line in lines]
+
+pub def index(names: &list[str]) -> Result[list[i64], AllocError]:
+    [i for i in range(1, len(names)) if len(names[i]) > 0]
+
+def render(names: &list[str], order: &list[i64]) -> Result[list[str], AllocError]:
+    [f"{i:02d}: {names[i]}"? for i in order]
+
+pub def publish(names: &list[str], order: &list[i64]) -> Result[Box[Report], AllocError]:
+    title = names[0][:]?
+    Box(Report(title, render(names, order)?))

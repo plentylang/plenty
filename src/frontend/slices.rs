@@ -238,10 +238,29 @@ impl Lower<'_> {
             .expect("a rewrapped slice result"))
     }
 
-    /// `v[a:b]?` of a list view: an owned list of copies of the elements
-    /// `&v[a:b]` selects, as `list(&v[a:b])?` (issue #866). A byte view's
-    /// owner may be a list or a `Bytes` buffer, so neither result follows
-    /// from its type; it is written as `list(...)` or `Bytes` `extend`.
+    /// A byte view can borrow either a list or a Bytes buffer. Selecting a
+    /// different destination allocator does not resolve that ambiguity.
+    pub(super) fn check_view_slice(
+        at: &Token,
+        bounds: &SliceBounds,
+        view: &Ty,
+        element: &Ty,
+    ) -> Result<()> {
+        if let Some(step) = &bounds.step {
+            return Err(step.at.error(
+                "a slice view selects adjacent elements, so its copying slice takes no step; copy every k-th element from the owner with `xs[a:b:k]?`",
+            ));
+        }
+        if *element == Ty::U8 {
+            return Err(at.error(format!(
+                "a copying slice of {view} could be a `list[u8]` or a `Bytes` buffer; write `list(&v[a:b])?` for a list, or `extend` an empty `Bytes` with `&v[a:b]`"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `v[a:b]?` of a list view copies the elements of `&v[a:b]`, as
+    /// `list(&v[a:b])?` would (issue #866).
     fn view_slice(
         &mut self,
         e: &Expr,
@@ -251,16 +270,7 @@ impl Lower<'_> {
         element: &Ty,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
-        if let Some(step) = &bounds.step {
-            return Err(step.at.error(
-                "a slice view selects adjacent elements, so its copying slice takes no step; copy every k-th element from the owner with `xs[a:b:k]?`",
-            ));
-        }
-        if *element == Ty::U8 {
-            return Err(e.at.error(format!(
-                "a copying slice of {view} could be a `list[u8]` or a `Bytes` buffer; write `list(&v[a:b])?` for a list, or `extend` an empty `Bytes` with `&v[a:b]`"
-            )));
-        }
+        Self::check_view_slice(&e.at, bounds, view, element)?;
         let selected = Expr {
             at: e.at.clone(),
             kind: Expression::Unary(

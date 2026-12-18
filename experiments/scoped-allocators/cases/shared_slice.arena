@@ -1,0 +1,21 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    c = trace("C", 0)?
+    name = with use(&c):
+        "the retained string belongs to C"[:]?
+    source = with use(&a):
+        [name]?
+    drop(name)
+    mut target = with use(&b):
+        (&source[:])[:]?
+    drop(source)
+    drop(a)
+    label = target.pop()
+    drop(target)
+    drop(b)
+    print(label)?
+    drop(label)
+    drop(c)
+    print("baseline")?
+    Ok(())

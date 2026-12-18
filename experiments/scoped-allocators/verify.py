@@ -31,6 +31,7 @@ PREMATURE = {
     "boxed": [("    saved = *boxed\n    drop(b)", "    drop(b)\n    saved = *boxed")],
     "branch_callback": [("    drop(y)\n", "")],
     "branch_owner": [("    drop(nodes)\n", "")],
+    "byte_slice": [("    drop(second)\n    drop(b)", "    drop(b)\n    drop(second)")],
     "cancellation": [("    xs.clear()\n", "")],
     "capture_pair": [("    xs.clear()\n", "")],
     "closure_owner": [("def [a, xs]", "def [xs, a]")],
@@ -66,9 +67,13 @@ PREMATURE = {
     "method_generator": [("    drop(item)\n", "")],
     "methods": [("    b.finish()\n", "")],
     "nested_copy": [("detached_copy(row)", "copy(row)")],
+    "nested_slice": [("    drop(row)\n    drop(b)", "    drop(b)\n    drop(row)")],
     "packages/app/defaults": [("    drop(rows)\n", "")],
     "packages/app/main": [("    drop(rows)\n", "")],
     "packages/app/method": [("    drop(rows)\n", "")],
+    "packages/app/pipeline": [
+        ("            drop(report)", "            drop(out)\n            drop(report)\n            return Ok(())"),
+    ],
     "padded_key": [("section   5", "section  5")],
     "recursion": [("    drop(x)\n", "")],
     "resume_branch": [("            rows.clear()\n", "")],
@@ -78,6 +83,7 @@ PREMATURE = {
     "same_arena": [("    drop(survivor)\n", "")],
     "set_transfer": [("    drop(saved)\n", "")],
     "shared": [("    drop(two)\n", "")],
+    "shared_slice": [("    drop(label)\n    drop(c)", "    drop(c)\n    drop(label)")],
     "stored_key": [("    values.clear()\n", "")],
     "suffix": [("    drop(xs.pop())\n", "")],
     "table": [('remove(&mut table, "first")', 'remove(&mut table, "second")')],
@@ -91,6 +97,13 @@ PREMATURE = {
         ("spawn(work, a, xs)", "spawn(work, xs, a)"),
     ],
 }
+
+# Change only the dependency. The application must now fail at the
+# original scratch drop and identify the particular retained field.
+SHARED_FIELDS = (
+    ("names[0][:]?", "names[0]", b"report.value.title"),
+    ('f"{i:02d}: {names[i]}"?', "names[i]", b"report.value.rows[..]"),
+)
 
 
 def run(args, cwd, *, error=None):
@@ -111,13 +124,16 @@ def driver(source, flags):
     return (DRIVER, *flags, *package)
 
 
-def reject(source, workspace, reason):
+def reject(source, workspace, reason, *notes):
     exe = workspace / "rejected"
     expected = None
     for flags in MODES:
         for arguments in (("--check", source), (source, "-o", exe)):
             args = (*driver(source, flags), *arguments)
             message = run(args, workspace, error=reason)
+            for note in notes:
+                if note not in message:
+                    raise SystemExit(f"{args} diagnostic missing {note!r}: {message!r}")
             if exe.exists():
                 raise SystemExit(f"{args} produced an executable for a rejected input")
             if expected is not None and message != expected:
@@ -138,6 +154,16 @@ def premature_drops(workspace):
         source = workspace / f"{name}.arena"
         source.write_text(program, encoding="utf-8")
         reject(source, workspace, b"cannot destroy allocator")
+    pipeline = Path("packages/app/pipeline.arena")
+    shutil.copyfile(CASES / pipeline, workspace / pipeline)
+    helper = workspace / "packages/helper/lib.plenty"
+    original = helper.read_text(encoding="utf-8")
+    for before, after, field in SHARED_FIELDS:
+        if original.count(before) != 1:
+            raise SystemExit(f"{helper} needs exactly one occurrence of {before!r}")
+        helper.write_text(original.replace(before, after), encoding="utf-8")
+        reject(workspace / pipeline, workspace, b"cannot destroy allocator `scratch`",
+               field, b"lib.plenty:30:6: storage acquired here")
 
 
 def compare(source, workspace, memcheck):
@@ -167,8 +193,9 @@ def main():
         escapes = CASES / "escapes.arena"
         reject(escapes, workspace, b"escaping value.Err")
         premature_drops(workspace)
-        print(f"Escaping error and {len(PREMATURE)} premature releases rejected in "
-              f"check and build modes ({2 * len(MODES) * (1 + len(PREMATURE))} attempts)", flush=True)
+        releases = len(PREMATURE) + len(SHARED_FIELDS)
+        print(f"Escaping error and {releases} premature releases rejected in "
+              f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)", flush=True)
         for source in sorted(CASES.rglob("*.arena")):
             if source != escapes:
                 print(source.relative_to(CASES), flush=True)

@@ -1,0 +1,37 @@
+import helper
+
+def process(lines: &list[str], fail_at: i64) -> Result[Box[helper.Report], AllocError]:
+    output = current()
+    scratch = trace("scratch", fail_at)?
+    names = with use(&scratch):
+        helper.parse(lines)?
+    report = with use(&scratch):
+        order = helper.index(&names)?
+        with use(&output):
+            helper.publish(&names, &order)?
+    drop(names)
+    drop(scratch)
+    Ok(report)
+
+def attempt(lines: &list[str], scratch_at: i64, output_at: i64) -> Result[(), IoError | AllocError]:
+    out = trace("out", output_at)?
+    result = with use(&out):
+        process(lines, scratch_at)
+    match result:
+        case Ok(report):
+            print(report.title, report.rows)?
+            drop(report)
+        case Err(cause):
+            print(cause)?
+    drop(out)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    lines = ["# Monthly reading list", "- Introduction to plants", "- ", "- A garden in spring"]?
+    for at in range(1, 10):
+        attempt(&lines, at, 0)?
+    for at in range(1, 22):
+        attempt(&lines, 0, at)?
+    attempt(&lines, 0, 0)?
+    Ok(())

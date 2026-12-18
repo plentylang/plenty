@@ -1,0 +1,36 @@
+import std.bytes
+
+def crop() -> Result[std.bytes.Bytes, AllocError]:
+    b"some bytes"[1:]?[:-1]
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 5):
+        partial = trace("crop", at)?
+        with use(&partial):
+            print(crop().is_err())?
+        drop(partial)
+        print("baseline")?
+    a = trace("A", 0)?
+    first = with use(&a):
+        crop()?
+    for at in range(1, 3):
+        partial = trace("reverse", at)?
+        with use(&partial):
+            print(first[::-1].is_err())?
+        drop(partial)
+        print(first.len(), first[0])?
+    b = trace("B", 3)?
+    mut second: std.bytes.Bytes = with use(&b):
+        first[::-1]?
+    with use(&a):
+        print(second.extend(&first).is_err(), second.len())?
+        second.extend(&first)?
+    drop(first)
+    drop(a)
+    print(second.len(), second[0], second[7], second[8], second[-1])?
+    second.clear()
+    print(second.is_empty())?
+    drop(second)
+    drop(b)
+    print("baseline")?
+    Ok(())
