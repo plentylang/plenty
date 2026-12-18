@@ -65,8 +65,10 @@ EDITS = {
     ],
 }
 
-# Put a library callback, constructor or decoder in a separate package.
+# Put the selected implementation in a separate package.
 MOVED = {
+    "libraries": ("changes", "def publish(", "import std.diff as diff", "def"),
+    "workers": ("prepare", "def main(", "import std.encoding as encoding", "def"),
     "writer_receipt": ("Recording", "def send[", "import std.io"),
     "json_reader": ("Recording", "def first[", "import std.io\nimport std.bytes as binary"),
     "url_storage": ("Pieces", "def pairs(", "import std.alloc as alloc\nimport std.bytes as binary"),
@@ -87,10 +89,10 @@ def run(args, cwd, *, error=None):
     )
 
 
-def driver(source, flags):
+def driver(source, flags, compiler=None):
     graph = source.parent.parent / "graph.toml"
     package = ("--package-graph", graph) if source.parent.name == "app" else ()
-    return (DRIVER, *flags, *package)
+    return (compiler or DRIVER, *flags, *package)
 
 
 def reject(source, workspace, reason, *notes):
@@ -171,11 +173,11 @@ def move_declaration(source, workspace, name, following, imports, kind="class"):
     return app
 
 
-def compare(source, workspace, memcheck):
+def compare(source, workspace, memcheck, *, compiler=None):
     expected = None
     for flags in MODES:
         exe = workspace / "program"
-        command = driver(source, flags)
+        command = driver(source, flags, compiler)
         run((*command, "--check", source), workspace)
         run((*command, source, "-o", exe), workspace)
         output = run((exe,), workspace)

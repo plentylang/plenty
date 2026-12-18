@@ -2,17 +2,26 @@
 use super::*;
 use crate::text::TextViewOp;
 
+pub(super) fn factory_result(name: &str) -> Type {
+    Some(match name {
+        "to_str" | "concat" | "repeat" | "replace" | "removeprefix" | "removesuffix" | "lower"
+        | "upper" | "strip" | "lstrip" | "rstrip" | "slice" | "join" => Ty::Str,
+        "split" | "splitlines" => Ty::List(Arc::new(Ty::Str)),
+        _ => return None,
+    })
+}
+
 impl Lower<'_> {
     pub(super) fn text_method_output_hint(&self, base: &Expr, name: &str) -> Type {
         if self.slice_view_type(base, false) != Some(text_view()) {
             return None;
         }
-        let result = |ty| crate::sum::result(ty, crate::sum::alloc_error());
+        if let Some(ty) = factory_result(name)
+            && (name != "to_str" || self.is_text_view(base))
+        {
+            return Some(crate::sum::result(ty, crate::sum::alloc_error()));
+        }
         Some(match name {
-            "to_str" if self.is_text_view(base) => result(Ty::Str),
-            "concat" | "repeat" | "replace" | "removeprefix" | "removesuffix" | "lower"
-            | "upper" | "strip" | "lstrip" | "rstrip" | "slice" | "join" => result(Ty::Str),
-            "split" | "splitlines" => result(Ty::List(Arc::new(Ty::Str))),
             "find" | "rfind" => crate::sum::option(Ty::I64),
             "get" => crate::sum::option(Ty::Str),
             "count" | "byte_len" => Ty::I64,
@@ -39,6 +48,9 @@ impl Lower<'_> {
         let needs_range = receiver_view
             || args.iter().any(|arg| self.is_text_view(arg))
             || name == "join" && args.first().is_some_and(|arg| self.is_view(arg));
+        #[cfg(feature = "scoped-alloc-spike")]
+        let needs_range =
+            needs_range || factory_result(name).is_some() && self.scoped_policy(&base.at).is_some();
         if !needs_range {
             return None;
         }
@@ -105,6 +117,10 @@ impl Lower<'_> {
         let [source] = args else {
             return Err(base.at.error("join requires one argument"));
         };
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(policy) = self.scoped_policy(&base.at) {
+            return self.scoped_join(&policy, base, source, ops);
+        }
         let (_, loan) = self.view_argument(base, false, true, ops)?;
         let result = self.join_text(source, true, ops)?;
         Self::end_reads(vec![loan], ops);

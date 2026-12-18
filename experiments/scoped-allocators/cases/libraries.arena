@@ -1,0 +1,42 @@
+import std.text as text
+import std.diff as diff
+
+def article() -> Result[str, text.TextError]:
+    text.fill("The roses and the lavender are in full flower.", 18)
+
+pub def changes(draft: &strview) -> Result[str, AllocError]:
+    edits = diff.lines("The roses and the\nirises are in\nfull flower.", draft)?
+    edits.unified(1, "before", "after")
+
+def publish(page_at: i64, history_at: i64) -> Result[(str, str), text.TextError | AllocError]:
+    page = trace("page", page_at)?
+    history = trace("history", history_at)?
+    draft = with use(&page):
+        article()?
+    patch = with use(&history):
+        changes(&draft)?
+    Ok((draft, patch))
+
+def attempt(page_at: i64, history_at: i64) -> Result[bool, IoError]:
+    match publish(page_at, history_at):
+        case Ok((draft, patch)):
+            print("ready")?
+            print(draft)?
+            print(patch)?
+            drop(draft)
+            drop(patch)
+            print("baseline")?
+            Ok(True)
+        case Err(cause):
+            print(cause)?
+            print("baseline")?
+            Ok(False)
+
+def main() -> Result[(), IoError]:
+    for at in range(1, 128):
+        if attempt(at, 0)?:
+            break
+    for at in range(1, 128):
+        if attempt(0, at)?:
+            break
+    Ok(())

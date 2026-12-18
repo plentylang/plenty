@@ -1,9 +1,116 @@
 # Scoped allocator evidence
 
-**Keep the public B13 APIs.** The [two-scope design](../scoped-allocators.md)
-is a better candidate for further experiments than proving the last release
-of any movable arena. Scratch makes a useful guarantee in a narrower set of
-programs. Selection also works on its own.
+**A caller can give the same unmodified helper two different custom
+allocators, even in overlapping workers.** The [experiment](../scoped-allocators.md)
+makes selection a credible way to keep one ordinary library API for
+fresh results. This works independently of the stricter scratch rules.
+
+## What changes in the application
+
+| Case | What the caller chooses | What the test observes |
+| --- | --- | --- |
+| `packages/app/policies` | A budget for parsing and a pool for indexing and publishing | Both lists outlive their handles. Swapping the two `with` lines swaps the growth refusal. The unmodified package produces the same data with the ordinary compiler. |
+| `workers` | Two instances of a custom Plenty provider, each limiting the size of one request | Both workers hold their lists at a rendezvous. Encoding a 3 KiB sample as hex fails on the 4 KiB side and succeeds on the 128 KiB side, before and after the exchange. Growth after joining follows each list. |
+| `libraries` | One provider for `text.fill` and another for `diff.lines` and `edits.unified` | Refusing any of 47 page or 67 revision requests reports an allocation error. On success each provider lives until its own string is dropped. Moving the revision helper to a package preserves the trace. |
+| `native_text` | One provider around a function that builds headings | Fourteen results match the ordinary compiler. All 48 individual refusals release the partial results. The borrowed lines and author remain readable. |
+
+The workers test a direct `spawn` with a named function, with both tasks
+joined inside their selections. Each receives the caller's choice as a
+hidden input. There is no process-wide default to race over. Moving the
+worker and its helper to a package preserves all six allocation decisions.
+Scratch rejects spawning work.
+
+### When does work choose its allocator?
+
+The prototype distinguishes a function value from a computation that
+already has its own state.
+
+| Case | Choose A, then call under B | Who supplies fresh storage? |
+| --- | --- | --- |
+| `callback` | Take a named function as a value, then call it through a generic helper | B, the caller's current default |
+| `closure` | Create a closure with a captured input, then call it | A, retained by the closure |
+| `generator_list` | Create a generator of lists, then collect it with `list(it)?` | A for the yielded lists, B for the outer list |
+
+This is useful for suspended producers. It also makes replacing a named
+callback with a closure observable. A library that takes either kind of
+callback cannot promise to redirect every fresh allocation inside it.
+Whether all synchronous callbacks should instead inherit at invocation
+is an open design question.
+
+## What changes in the library and compiler
+
+The parsing, reporting and worker functions have ordinary signatures.
+A library author can extract another allocating helper without adding an
+allocator parameter or a compiler rule for its name. The driver follows
+calls into Plenty bodies in dependencies and the standard library. In
+particular, the two report libraries need no allocator overloads. For
+libraries that already provide explicit entry points, the ordinary body
+may itself share code with those entry points.
+
+The compiler must recognize where storage is actually created. Selected
+text operations use the ordinary argument checks, loans and cleanup. For
+example, `join` measures a list, set, dictionary's keys or text before
+allocating one result. A generator runs once and also needs a growable
+buffer. Both the buffer and the result use the selected provider.
+Native byte constructors and SQLite column reads use specific adapters.
+A native interface that allocates internally needs its own support.
+
+### Would the ordinary library have been enough?
+
+For the tested codecs, yes. Run `compare_codecs.py` with two builds of
+the same driver. The first uses `std.encoding` from `0558a16e2`, before
+the module had explicit allocator APIs. The second uses that one module
+from `252938ede`, with those APIs. The client calls the ordinary functions
+inside one `with use(&provider)` per round trip.
+
+The test calls 29 operations across hex, Base32, Base32hex, three Base64
+variants and a custom alphabet. It encodes and decodes bytes, then uses
+the text forms. Six inputs include an empty string and both sides of a
+MIME line break. Each round trip checks both decoded values and compares
+the text with an independently computed answer.
+
+Checking answers alone would have missed the problem. The earlier driver
+at `f25851304` returned all 42 correct answers, but the selected provider
+received **zero requests**. That driver redirected a list of known
+library calls. It had no rule for these codecs.
+
+All 42 round trips and 406 individual refusals produced identical results,
+requests and releases with both versions of the library. Calling the
+explicit functions in the second build gave the same trace. Surrounding
+those explicit calls with a selection that would refuse the first request
+sent no requests to that outer provider. The original implementation
+needed no new public entry points to inherit a single caller choice.
+
+## Where an explicit choice helps
+
+In `report.arena` a helper parses a URL, ranks 20 keys with Counter and
+encodes JSON. Inherited selection and three explicit B13 calls produce
+identical grants, refusals, errors and releases. There are 17 requests
+for 3,488 bytes in total, peaking at 11 live blocks and 2,280 bytes.
+A 2,279-byte budget refuses the job. A 2,280-byte budget runs it twice.
+
+The same helper works in scratch when the caller promotes its entire
+`Result`. With capacities of 256, 2,048 and 3,072 bytes, the caller sees
+the allocation error from URL parsing, ranking and JSON encoding
+respectively. At 4,096 bytes the report succeeds. In all four runs the
+parent recovers the region before the caller reads the result. A bump
+arena cannot reuse discarded workspace within a job, so a live-byte
+budget and an arena of the same size need not fit the same program.
+
+One default solves the common case of choosing a provider for a whole
+operation. Independent roles can need different choices within one call.
+
+- A configured JSON decoder keeps its workspace. Its reader can allocate
+  a message through the caller on each attempt. `json_reader.arena` checks
+  interruption, retry, a closed stream and all 25 output refusals.
+- A writer, an encoder and the final text can all use different providers.
+  A database read can append to a destination that already has a policy.
+  Keep explicit choices for these individual roles, for capacity reuse
+  and for operations with partial-progress or retry contracts.
+- Runtime metadata, native library internals and unrelated system
+  allocations can be outside the chosen provider. The prototype cannot
+  enforce a whole-process budget. It uses B13's retained representation
+  and keeps provider bookkeeping on an explicit parent.
 
 ## One small string can decide whether the next job fits
 
@@ -26,7 +133,7 @@ return when the list is dropped.
 This is why counting live blocks at program termination alone is
 insufficient. Both runs finish at zero.
 
-## What the compiler checks
+## How the compiler checks scratch
 
 The driver passes a hidden allocator argument along synchronous calls
 that need the caller's policy. A root-only call can use ordinary code.
@@ -56,7 +163,7 @@ excludes selection, lowering, native copying and integration tests.
 The smaller checker gives up decisions about arbitrary `drop(arena)`,
 ownership transfers between arenas and the precise contents of collections.
 
-## Where the prototype draws the line
+## Where scratch draws the line
 
 | Program | Driver behavior | Practical alternative |
 | --- | --- | --- |
@@ -83,7 +190,7 @@ copying. The prototype supplies evidence for the exercised operations.
 A general language guarantee would require a complete account of native
 effects, callbacks, compiler-generated temporaries and new operations.
 
-## What the native tests establish
+## What the scratch tests establish
 
 The tracing parent records each request, grant, refusal, release and
 destruction. Live grants have distinguishable extents. At a scratch
@@ -114,45 +221,15 @@ deletion. Each variant runs until the first success after refusing every
 request in turn. All 277 refusals released the successful prefix before
 the caller saw the error. All 20 successes matched their controls.
 
-## What selection can replace
-
-In `report.arena` a helper parses a URL, ranks 20 keys with Counter and
-encodes JSON. Inherited selection and three explicit B13 calls produce
-identical grants, refusals, errors and releases. There are 17 requests
-for 3,488 bytes in total, peaking at 11 live blocks and 2,280 bytes.
-A 2,279-byte budget refuses the job. A 2,280-byte budget runs it twice.
-
-The same helper works in scratch when the caller promotes its entire
-`Result`. With capacities of 256, 2,048 and 3,072 bytes, the caller sees
-the allocation error from URL parsing, ranking and JSON encoding
-respectively. At 4,096 bytes the report succeeds. In all four runs the
-parent recovers the region before the caller reads the result. A bump
-arena cannot reuse discarded workspace within a job, so a live-byte
-budget and an arena of the same size need not fit the same program.
-
-The experiment also follows package calls, default arguments, methods,
-generic helpers, formatting and some collection expressions. The routing
-work remains specific to each operation. These examples show why.
-
-- A configured JSON decoder keeps its workspace. Its reader can allocate
-  a message through the caller on each attempt. `json_reader.arena` checks
-  interruption, retry, a closed stream and all 25 output refusals.
-- A writer, an encoder and the final text can all use different providers.
-  A database read can append to a destination that already has a policy.
-  Keep explicit choices for these individual roles, for capacity reuse
-  and for operations with partial-progress or retry contracts.
-- Runtime metadata, native library internals and unrelated system
-  allocations can be outside the chosen provider. The prototype cannot
-  enforce a whole-process budget. It uses B13's retained representation
-  and keeps provider bookkeeping on an explicit parent.
-
 ## Measured costs
 
-These are local Linux x86-64 measurements on a Ryzen 7 7840HS. Both
-release drivers used the same experimental runtime. Compilation includes
-linking with the function cache disabled. Times are medians of 24 rotated
-runs after warmup. Execution was pinned to logical CPU 4. The experiment
-README gives the commands and raw sample paths.
+These are local Linux x86-64 measurements on a Ryzen 7 7840HS. The
+ordinary and experimental drivers used the same runtime. Compilation
+includes linking with the function cache disabled. Times are medians of
+24 rotated runs after warmup. Execution was pinned to logical CPU 4.
+The experiment README gives the commands and raw sample paths. Heap
+calls include provider overhead. A request in the tracing examples
+counts the storage requested from the provider.
 
 ### Keeping the result
 
@@ -164,11 +241,11 @@ longer lifetime in the budget example.
 
 | Case | Compile ms | Run ms | Text bytes | Heap calls per job | Peak heap bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Count, manual arena | 74.04 | 76.69 | 211,274 | 3 | 4,440 |
-| Count, scratch | 74.36 | 77.10 | 211,338 | 3 | 4,440 |
-| Retain arena through list | 73.77 | 75.28 | 211,510 | 3 | 4,440 |
-| Rebuild list and strings explicitly | 74.08 | 95.94 | 221,511 | 10 | 5,400 |
-| Promote list | 73.11 | 96.74 | 230,790 | 10 | 5,400 |
+| Count, manual arena | 80.58 | 80.50 | 211,274 | 3 | 4,440 |
+| Count, scratch | 80.19 | 79.29 | 211,338 | 3 | 4,440 |
+| Retain arena through list | 78.48 | 79.34 | 211,510 | 3 | 4,440 |
+| Rebuild list and strings explicitly | 80.58 | 100.43 | 221,511 | 10 | 5,400 |
+| Promote list | 81.13 | 101.53 | 230,790 | 10 | 5,400 |
 
 The count kernels have identical allocation and reference-count traffic.
 The copy kernels each add seven heap calls and 960 bytes per job. They
@@ -180,27 +257,32 @@ the new output would require additional machinery.
 
 | Workload | Compile ms | Run ms | Text bytes | Heap calls per iteration |
 | --- | ---: | ---: | ---: | ---: |
-| 500,000 lists, ordinary | 37.76 | 70.08 | 175,915 | 0 |
-| Explicit B13 budget | 71.66 | 342.30 | 202,134 | 3 |
-| Forward a budget, select inside the factory | 74.88 | 338.98 | 203,566 | 3 |
-| Select around the call | 75.26 | 336.23 | 203,870 | 3 |
-| Mixed callers, shared body | 76.00 | 95.54 | 205,758 | 3 |
-| Mixed callers, specialized | 75.09 | 70.41 | 206,338 | 0 |
-| 20,000 reports, ordinary | 123.34 | 145.69 | 411,383 | 2 |
-| Explicit B13 reports | 135.53 | 214.04 | 451,126 | 17 |
-| Inherited reports | 139.89 | 217.44 | 452,086 | 17 |
+| 500,000 lists, ordinary | 39.04 | 71.11 | 175,915 | 0 |
+| Explicit B13 budget | 76.50 | 355.95 | 202,134 | 3 |
+| Forward a budget, select inside the factory | 78.02 | 350.03 | 203,566 | 3 |
+| Select around the call | 79.01 | 349.66 | 203,870 | 3 |
+| Mixed callers, shared body | 79.23 | 97.32 | 205,758 | 3 |
+| Mixed callers, specialized | 79.66 | 71.53 | 206,338 | 0 |
+| 20,000 reports, ordinary | 123.12 | 152.80 | 411,383 | 2 |
+| Explicit B13 reports | 134.85 | 224.81 | 451,126 | 17 |
+| Inherited reports | 148.40 | 229.94 | 454,886 | 17 |
 
-Both drivers emitted identical binaries for each pair of ordinary and
-explicit controls. Small timing differences also occur between identical
+For each ordinary and explicit control the two drivers emitted identical
 binaries. The mixed program calls the budget path once before repeatedly
 using the system root. Specializing the two paths adds 580 text bytes and
-avoids three heap calls per iteration. The ordinary list path draws from
-128 KiB of mapped slabs. Zero incremental system heap calls does not mean
-zero memory use.
+avoids three heap calls per iteration. The ordinary list path also draws
+from 128 KiB of mapped slabs.
+
+The report with one surrounding selection uses the same 17 heap calls
+and 4,208 heap bytes per iteration as the explicit version. It adds
+3,760 text bytes and took 13.55 ms longer to compile in this run.
+Execution times overlap across samples. Even identical list binaries
+varied enough to make small timing differences hard to interpret.
 
 At depth 24 a synthetic helper chain applies each predecessor twice.
-Checking took 33.84 ms for selection, 33.93 ms for scratch and 34.02 ms
-for selection with the previous checker. The plain control without the
-allocator prelude took 2.52 ms in the experimental driver. Depths 8 through
-24 stayed within a narrow range. The gain here is a smaller rule to
-maintain. These runs show no clear compile-time improvement.
+Checking took 36.45 ms for selection, 36.66 ms for scratch and 36.32 ms
+for selection with the earlier library redirects (`f25851304`). The
+plain control without the allocator prelude took 2.78 ms in the
+experimental driver. Depths 8 through 24 stayed within a narrow range.
+This tests repeated calls in a small graph. It gives little information
+about the cost of analyzing large dependencies.

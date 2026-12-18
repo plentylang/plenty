@@ -3929,7 +3929,11 @@ operation_entries! {
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
 #[cfg(feature = "scoped-alloc-spike")]
-operation_entries! { 699 }
+operation_entries! {
+    699
+    // Fallible text range methods, UTF-8 byte range and view copy.
+    2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
+}
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
 operation_entries! {
     604 605
@@ -4072,6 +4076,20 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
+        #[cfg(feature = "scoped-alloc-spike")]
+        if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&op) {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, b, c] = read_operands::<4>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(text_ranges::call(
+                op - SCOPED_TEXT_BASE,
+                [source, b, c, 0, 0],
+                descriptor,
+                site,
+                CopyDestination::Selected(&allocator),
+            ));
+            return;
+        }
         if op == RESERVED_ROW {
             let [list, mode, value] = read_operands::<3>(op, args);
             let list = &mut *(list as *mut Collection);
@@ -4191,7 +4209,13 @@ pub(crate) unsafe fn operation(
         }
         if (TEXT_RANGE_BASE..=TEXT_RANGE_BASE + 640).contains(&op) {
             let operands = read_operands::<5>(op, args);
-            out.write(text_ranges::call(op, operands, descriptor, site));
+            out.write(text_ranges::call(
+                op - TEXT_RANGE_BASE,
+                operands,
+                descriptor,
+                site,
+                CopyDestination::Ordinary,
+            ));
             return;
         }
         if matches!(

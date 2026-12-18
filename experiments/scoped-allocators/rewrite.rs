@@ -65,7 +65,7 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         let standard =
             f.at.source()
                 .is_some_and(|s| program.standard_sources.contains(&s));
-        if support_function(&f.name) || standard && !plan::forwards_policy(&f.name) {
+        if support_function(&f.name) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
@@ -105,7 +105,7 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
                 let selected = plan.selected.contains(&symbol);
                 let separate = selected
                     && (required.contains(f.name.as_str())
-                        || plan::forwards_method(owner, &f.name));
+                        || owner.starts_with("std.") && f.name != "__init__");
                 if separate {
                     let mut clone = f.clone();
                     clone.name.push_str("$selected");
@@ -570,7 +570,6 @@ impl Rewrite<'_> {
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
                         special(f, "current")
-                            || selected_function(f).is_some()
                             || matches!(
                                 f.as_str(),
                                 "list"
@@ -580,14 +579,15 @@ impl Rewrite<'_> {
                                     | "sorted"
                                     | "Box"
                                     | "Shared"
-                                    | "std.collections.Counter"
+                                    | "__regex_text_slice"
                             )
                     }
                     E::Constructor(ty, _) => {
                         matches!(ty.name.as_deref(), Some("list" | "dict" | "set"))
                     }
                     E::Method(_, name, args, _) => {
-                        selected_method(name, args.len()).is_some()
+                        sqlite_read(name, args.len()).is_some()
+                            || text_methods::factory_result(name).is_some()
                             || matches!(
                                 name.as_str(),
                                 "repr"
@@ -675,10 +675,7 @@ impl Rewrite<'_> {
                         E::Call("$scoped.current".into(), vec![self.policy(at)])
                     };
                 } else if self.selected {
-                    if let Some(target) = selected_function(f) {
-                        *f = target.into();
-                        args.insert(0, self.policy(at));
-                    } else if f == "copy" && args.len() == 1 {
+                    if f == "copy" && args.len() == 1 {
                         e.kind = method(self.policy(at), "copy", vec![lend(args.remove(0))]);
                     } else if concrete_box {
                         *f = "$scoped.box".into();
@@ -942,15 +939,15 @@ impl Lower<'_> {
         )
     }
 
-    // Resolve the receiver before changing the call. A dictionary's
-    // get(key, default) and a store's get(table, key) have the same arity.
+    // Only the native statement needs an adapter. An ordinary Plenty
+    // class can also define text() or blob() with the same arity.
     pub(in crate::frontend) fn scoped_method(
         &self,
         base: &Expr,
         name: &str,
         args: &[Expr],
     ) -> Option<(&'static str, Vec<Expr>)> {
-        let target = selected_method(name, args.len())?;
+        let target = sqlite_read(name, args.len())?;
         let policy = self.scoped_policy(&base.at)?;
         let ty = self
             .place_type(base)
@@ -961,27 +958,101 @@ impl Lower<'_> {
         }
         let Ty::Class(class) = ty else { return None };
         let receiver = class.name.split('[').next()?;
-        if !matches!(
-            (receiver, name),
-            ("std.db.kv.Store", "get")
-                | ("std.db.kv.Scan", "next")
-                | (
-                    "std.db.sqlite.Statement",
-                    "text" | "blob" | "optional_text" | "optional_blob" | "column_name"
-                )
-                | ("std.db.sqlite.rows.Reader", "collect")
-                | ("std.url.Url", "to_string")
-                | ("std.collections.Counter", "most_common" | "least_common")
-        ) {
+        if receiver != "std.db.sqlite.Statement" {
             return None;
         }
         let mut args = args.to_vec();
-        if name == "get" || receiver == "std.db.sqlite.Statement" {
-            args.push(policy);
-        } else {
-            args.insert(0, policy);
-        }
+        args.push(policy);
         Some((target, args))
+    }
+
+    fn scoped_text_handle(&mut self, policy: &Expr, ops: &mut Vec<Op>) -> Result<()> {
+        Self::allocator_reference(self.value(policy, ops)?, &policy.at, ops)?;
+        ops.push(Op::Thread(crate::threading::ThreadOp::AllocatorUse));
+        Ok(())
+    }
+
+    // Reuse the ordinary builtin's argument checks, loans, trap site and
+    // cleanup. Only the result and the operation's own workspace are selected.
+    pub(in crate::frontend) fn scoped_text_operation(
+        &mut self,
+        operation: CollectionOp,
+        output: &Ty,
+        at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<CollectionOp> {
+        use crate::text::TextViewOp;
+        let Ty::Enum(sum) = output else {
+            return Ok(operation);
+        };
+        if !sum.is_result() || !matches!(sum.get().variants[0].fields[0], Ty::Str | Ty::List(_)) {
+            return Ok(operation);
+        }
+        let Some(policy) = self.scoped_policy(at) else {
+            return Ok(operation);
+        };
+        let original = match operation {
+            CollectionOp::TextView(TextViewOp::Apply(original)) => original,
+            CollectionOp::TextView(TextViewOp::Copy)
+            | CollectionOp::Regex(crate::regex::RegexOp::TextSlice) => Arc::new(operation),
+            _ => return Ok(operation),
+        };
+        self.scoped_text_handle(&policy, ops)?;
+        Ok(CollectionOp::TextView(TextViewOp::Selected(original)))
+    }
+
+    pub(in crate::frontend) fn scoped_join(
+        &mut self,
+        policy: &Expr,
+        base: &Expr,
+        argument: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Type> {
+        self.scoped_text_handle(policy, ops)?;
+        let (_, loan) = self.view_argument(base, false, true, ops)?;
+        let (ty, loans) = self.join_input(argument, true, ops)?;
+        let original = CollectionOp::TextTryJoin(ty);
+        let (_, result) = original.signature();
+        ops.push(Op::Collection(CollectionOp::TextView(
+            crate::text::TextViewOp::Selected(Arc::new(original)),
+        )));
+        Self::end_reads(loans, ops);
+        Self::end_reads(vec![loan], ops);
+        Ok(Some(result))
+    }
+
+    // A computed receiver may have no type hint. Observation has already
+    // saved the owner until the end of the expression. Borrow that same slot
+    // so the receiver runs once and remains live through argument evaluation.
+    pub(in crate::frontend) fn scoped_temporary_text(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        ops: &mut Vec<Op>,
+    ) -> Option<Result<Type>> {
+        let &Op::LoadLocal(slot) = ops.last()? else {
+            return None;
+        };
+        text_methods::factory_result(name)?;
+        self.scoped_policy(&base.at)?;
+        let binding = format!("$text.{slot}");
+        let held = expr(&base.at, E::Name(binding.clone()));
+        ops.pop();
+        self.names.insert(
+            binding.clone(),
+            Local {
+                slot,
+                ty: Ty::Str,
+                mutable: false,
+            },
+        );
+        let outcome = self.text_range_method(&held, name, args, ops);
+        self.names.remove(&binding);
+        if outcome.is_none() {
+            ops.push(Op::LoadLocal(slot));
+        }
+        outcome
     }
 
     pub(in crate::frontend) fn scoped_policy(&self, at: &Token) -> Option<Expr> {

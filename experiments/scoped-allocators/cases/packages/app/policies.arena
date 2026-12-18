@@ -1,0 +1,23 @@
+import helper
+import std.alloc as alloc
+
+def main() -> Result[(), IoError | AllocError]:
+    root = alloc.system()
+    catalog = alloc.budget(&root, 4096)?
+    reports = alloc.pool(&root, 131072, 64)?
+    lines = ["# Monthly reading list", "- Introduction to plants", "- A garden in spring"]?
+
+    mut names = with use(&catalog):
+        helper.parse(&lines)?
+    indexed = with use(&reports):
+        order = helper.index(&names)?
+        report = helper.publish(&names, &order)?
+        (order, report)
+    mut order, report = indexed
+
+    drop(catalog)
+    drop(reports)
+    print("growth", names.reserve(1024).is_ok(), order.reserve(1024).is_ok())?
+    print(names[0], order)?
+    print(report.title, report.rows)?
+    Ok(())

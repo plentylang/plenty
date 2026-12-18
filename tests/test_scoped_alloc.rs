@@ -450,11 +450,23 @@ fn a_local_callable_can_share_a_name_with_its_selected_target() {
 }
 
 #[test]
-fn closures_retain_construction_policy_and_write_through_borrowed_captures() {
+fn closures_retain_the_creation_policy_but_function_values_use_the_callers() {
     let source = case("closure");
     let out = native(&source);
     assert!(out.contains("destroy B\n[1]\nfree A "));
     assert!(!out.contains("grant B"));
+    // Both definitions are evaluated under A. The original handles can
+    // go away before we invoke the callback and before we use its result.
+    let named = source
+        .replace(
+            "def [i]() -> Result[list[i64], AllocError]:\n            make(i)",
+            "make",
+        )
+        .replace("f()?", "f(i)?");
+    let out = native(&named);
+    assert!(out.contains("destroy A\ngrant B "));
+    assert!(out.contains("[1]\nfree B "));
+    assert!(!out.contains("grant A"));
 }
 
 #[test]
@@ -553,6 +565,110 @@ print(str.from(123456789)?)?"#;
         values.replace('\n', "\n    ")
     );
     assert_eq!(native(&program(&selected)), native(&program(values)));
+}
+
+#[test]
+fn ordinary_standard_library_bodies_inherit_two_independent_providers() {
+    let out = native(&case("libraries"));
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    let complete = attempts.last().unwrap();
+    let (built, published) = complete.split_once("ready\n").unwrap();
+    assert!(!built.contains("destroy "));
+    assert!(
+        published.starts_with(
+            "The roses and the\nlavender are in\nfull flower.\n--- before\n+++ after\n"
+        )
+    );
+    assert!(published.contains("-irises are in\n+lavender are in\n"));
+    // Both results must hold their own provider until the caller drops them.
+    let (_, released) = published.split_once("free page ").unwrap();
+    assert!(released.contains("destroy page\nfree history "));
+    assert!(released.ends_with("destroy history\n"));
+
+    let mut runs = attempts.iter();
+    for (provider, count) in [("page", 47), ("history", 67)] {
+        let grants = format!("grant {provider} ");
+        assert_eq!(built.matches(&grants).count(), count);
+        for at in 1..=count {
+            let failed = runs.next().unwrap();
+            assert_eq!(failed.matches(&grants).count(), at - 1);
+            assert!(failed.contains(&format!("refuse {provider} {at}\n")));
+            assert!(!failed.contains("ready\n"));
+            assert!(
+                failed
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .contains("AllocError.OutOfMemory")
+            );
+            if provider == "page" {
+                assert!(!failed.contains("grant history "));
+            }
+        }
+        assert_eq!(runs.next(), Some(complete));
+    }
+    assert_eq!(runs.next(), None);
+}
+
+#[test]
+fn selected_text_uses_the_ordinary_iterables_and_releases_each_temporary() {
+    let source = case("native_text");
+    let plain = source.replace(
+        "    printer = trace(\"printer\", at)?\n    with use(&printer):\n        heading(",
+        "    heading(",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("ordinary");
+    plenty::compile_source_to_executable(&plain, &exe).unwrap();
+    let expected = run(&plain, &exe);
+    let mut titles = expected.split("baseline\n");
+
+    let out = native(&source);
+    let mut attempts = out.split("baseline\n");
+    // The first four joins only allocate their result. Both the owned and
+    // borrowed generators also need a growing buffer.
+    for count in [1, 1, 1, 1, 6, 6, 4, 5, 3, 1, 4, 5, 6, 4] {
+        for at in 1..=count {
+            let failure = attempts.next().unwrap();
+            assert_eq!(failure.matches("grant printer ").count(), at - 1);
+            assert!(failure.contains(&format!("refuse printer {at}\n")));
+            assert!(
+                failure.ends_with("destroy printer\nAllocError.OutOfMemory\n"),
+                "{failure}"
+            );
+        }
+        let success = attempts.next().unwrap();
+        assert_eq!(success.matches("grant printer ").count(), count);
+        let title = titles.next().unwrap();
+        assert!(
+            success.contains(&format!("\n{title}free printer ")),
+            "{success}"
+        );
+        assert!(success.ends_with("destroy printer\n"));
+    }
+    // Borrowed inputs remain available after all refusals and successes.
+    assert_eq!(attempts.next().unwrap(), titles.next().unwrap());
+    assert_eq!(titles.next(), None);
+    assert_eq!(attempts.next(), None);
+}
+
+#[test]
+fn selection_preserves_invalid_text_argument_diagnostics() {
+    for (expression, reason) in [
+        (r#""a".split("")"#, "split requires a nonempty separator"),
+        (r#""-".join([1, 2]?)"#, "expected list[str], got list[i64]"),
+        (r#""-".join(1)"#, "join requires an iterable of str"),
+        (r#""-".repeat("3")"#, "expected i64, got str"),
+        (r#""-".join()"#, "join requires one argument"),
+    ] {
+        let plain = program(&format!("value = {expression}?"));
+        let error = plenty::check_source(&plain).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        let selected = program(&format!(
+            "pool = bump(4096)?\nwith use(&pool):\n    value = {expression}?"
+        ));
+        reject(&selected, &[reason]);
+    }
 }
 
 #[test]
@@ -1333,6 +1449,94 @@ fn ordinary_generic_helpers_in_another_package_inherit_the_callers_choice() {
     assert_eq!(out.matches("grant package ").count(), 10);
     assert!(out.contains("refuse budget 2\nfree budget "));
     assert!(out.ends_with("True\ndestroy budget\n[\"independent package number 5\"]\n"));
+}
+
+#[test]
+fn two_library_results_keep_independent_policies_after_both_selections_end() {
+    let dir = package_workspace();
+    let root = dir.path();
+    let source = case("packages/app/policies");
+    let swapped = source
+        .replace("names = with use(&catalog)", "names = with use(&reports)")
+        .replace(
+            "indexed = with use(&reports)",
+            "indexed = with use(&catalog)",
+        );
+
+    // The dependency must also work in a normal program with no allocator API.
+    let plain = r##"import helper
+
+def main() -> Result[(), IoError | AllocError]:
+    lines = ["# Monthly reading list", "- Introduction to plants", "- A garden in spring"]?
+    names = helper.parse(&lines)?
+    order = helper.index(&names)?
+    report = helper.publish(&names, &order)?
+    print(names[0], order)?
+    print(report.title, report.rows)?
+    Ok(())
+"##;
+    let path = root.join("app/main.plenty");
+    let exe = root.join("ordinary");
+    let graph = plenty::project::SourceGraph::read(&root.join("graph.toml")).unwrap();
+    std::fs::write(&path, plain).unwrap();
+    plenty::compile_package_to_executable(&path, &graph, &exe, &Default::default()).unwrap();
+    let expected = run(plain, &exe);
+    for (app, growth) in [(&source, "False True"), (&swapped, "True False")] {
+        let out = run_package(root, app);
+        assert_eq!(out, format!("growth {growth}\n{expected}"));
+    }
+}
+
+#[test]
+fn two_live_workers_can_run_the_same_code_with_different_custom_allocators() {
+    let source = case("workers");
+    let swapped = source
+        .replace("with use(&large)", "with use(&small)")
+        .replacen("with use(&small)", "with use(&large)", 1);
+    let system = source
+        .replace("with use(&small)", "with system()")
+        .replace("with use(&large)", "with system()");
+    let accepts = "True True True";
+    let refuses = "False False False";
+    let names = r#"["A walk in the garden", "A day by the river"]"#;
+    let plain = source
+        .replace("use(&small), ", "")
+        .replace("use(&large), ", "");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("ordinary");
+    plenty::compile_source_to_executable(&plain, &exe).unwrap();
+    let ordinary = run(&plain, &exe);
+    // Each worker makes the same fresh request on both sides of the
+    // rendezvous. The caller grows each returned list after both joins.
+    let expected =
+        |left: &str, right: &str| format!("first {left}\nsecond {right}\n{names} {names} True\n");
+    assert_eq!(ordinary, expected(accepts, accepts));
+    assert_eq!(native(&system), ordinary);
+    assert_eq!(native(&source), expected(refuses, accepts));
+    assert_eq!(native(&swapped), expected(accepts, refuses));
+}
+
+#[test]
+fn joining_a_named_worker_inside_selection_does_not_make_it_a_scratch_operation() {
+    let source = r#"def collect(n: i64) -> Result[list[i64], AllocError]:
+    [n]
+
+def main() -> Result[(), IoError | AllocError | SpawnError[()]]:
+    size = with scratch(4096)?:
+        with spawn(collect, 3).drop_job()? as x:
+            len(x.join()?)
+    print(size)?
+    Ok(())
+"#;
+    let selected = source.replace(
+        "size = with scratch(4096)?:",
+        "arena = bump(4096)?\n    size = with use(&arena):",
+    );
+    assert_eq!(native(&selected), "1\n");
+    reject(
+        source,
+        &["scratch cannot isolate shared state or escaping work"],
+    );
 }
 
 #[test]

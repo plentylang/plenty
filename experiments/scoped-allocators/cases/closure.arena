@@ -8,12 +8,12 @@ def main() -> Result[(), IoError | AllocError]:
     f = with use(&a):
         def [i]() -> Result[list[i64], AllocError]:
             make(i)
+    drop(a)
     x = with use(&b):
         f()?
     drop(f)
     drop(b)
     print(x)?
     drop(x)
-    drop(a)
     print("baseline")?
     Ok(())

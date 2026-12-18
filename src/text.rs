@@ -51,6 +51,9 @@ pub enum TextViewOp {
     /// An existing text builtin with borrowed UTF-8 range operands. Its result
     /// ownership, metadata and error contract remain those of the builtin.
     Apply(Arc<CollectionOp>),
+    /// Same checked range operands and cleanup, with a retained provider.
+    #[cfg(feature = "scoped-alloc-spike")]
+    Selected(Arc<CollectionOp>),
     /// `&s[a:b]`: a reference to the string's slot, start, stop, and the
     /// written-bound flags. An inline string's bytes are in the slot itself.
     OfStr,
@@ -127,6 +130,16 @@ impl TextViewOp {
         let view = Ty::View(Arc::new(Ty::Text), false);
         let operand = |text: bool| if text { Ty::Str } else { view.clone() };
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Selected(operation) => {
+                let (mut inputs, output) = Self::Apply(operation.clone()).signature();
+                if let CollectionOp::TextTryJoin(ty) = &**operation {
+                    // The iterable has already been checked and observed.
+                    inputs[1] = ty.clone();
+                }
+                inputs.insert(0, crate::collection::allocator_handle());
+                (inputs, output)
+            }
             Self::Apply(operation) => {
                 let (inputs, output) = operation.signature();
                 (
@@ -166,6 +179,8 @@ impl TextViewOp {
     pub fn traps(&self) -> bool {
         match self {
             Self::Apply(operation) => operation.traps(),
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Selected(operation) => operation.traps(),
             Self::Index => true,
             _ => false,
         }
@@ -175,6 +190,8 @@ impl TextViewOp {
         use crate::collection_opcodes::*;
         match self {
             Self::Apply(operation) => TEXT_RANGE_BASE + operation.opcode(),
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Selected(operation) => SCOPED_TEXT_BASE + operation.opcode(),
             Self::OfStr => TEXT_VIEW_OF_STR,
             Self::Subview => TEXT_VIEW_SUBVIEW,
             Self::Len => TEXT_VIEW_LEN,
@@ -236,6 +253,49 @@ mod tests {
                 crate::collection_opcodes::scratch_operand_count(wrapped.opcode()),
                 crate::collection_opcodes::scratch_operand_count(original.opcode())
             );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "scoped-alloc-spike")]
+    fn selected_text_factory_results_follow_the_native_signature() {
+        use crate::collection::CollectionOp::*;
+        use crate::foreign::{SelectedTextResult, allocator_opcode, selected_text_result};
+        for original in [
+            TextTryConcat,
+            TextTryJoin(Ty::List(Ty::Str.into())),
+            TextTryJoin(crate::frontend::text_view()),
+            TextTrySlice,
+            TextTryReplace,
+            TextTrySplit,
+            TextTrySplitWhitespace,
+            TextTrySplitLines,
+            TextTryLower,
+            Regex(crate::regex::RegexOp::TextSlice),
+            TextView(TextViewOp::Copy),
+        ] {
+            let selected = TextView(TextViewOp::Selected(Arc::new(original.clone())));
+            let (inputs, output) = selected.signature();
+            let (plain, result) = original.signature();
+            assert_eq!(output, result);
+            assert_eq!(inputs[0], crate::collection::allocator_handle());
+            assert_eq!(inputs.len(), plain.len() + 1);
+            assert_eq!(selected.traps(), original.traps());
+            assert_eq!(selected.effect(), original.effect());
+            let opcode = allocator_opcode(&crate::op::Op::Collection(selected)).unwrap();
+            assert_eq!(
+                crate::collection_opcodes::scratch_operand_count(opcode),
+                inputs.len().saturating_sub(3)
+            );
+            let Ty::Enum(sum) = result else {
+                panic!("expected Result")
+            };
+            let expected = match &sum.get().variants[0].fields[0] {
+                Ty::Str => SelectedTextResult::Text,
+                Ty::List(element) if **element == Ty::Str => SelectedTextResult::ListOfText,
+                other => panic!("unexpected text result {other}"),
+            };
+            assert_eq!(selected_text_result(opcode), Some(expected), "{original:?}");
         }
     }
 

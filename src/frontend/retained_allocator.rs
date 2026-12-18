@@ -395,23 +395,7 @@ impl Lower<'_> {
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
             let actual = self.value(arg, ops)?;
             if (opcode == code::ALLOCATOR_SQLITE_TEXT || name == "$scoped.rebuild") && index == 0 {
-                let Ty::Ref(owner, false) = actual else {
-                    return Err(at.error("expected a shared allocator reference"));
-                };
-                let Ty::Class(class) = &*owner else {
-                    return Err(at.error("expected std.alloc.Allocator"));
-                };
-                if class.name.as_ref() != "std.alloc.Allocator"
-                    || class.get().fields.first().map(|(_, ty)| ty) != Some(expected)
-                {
-                    return Err(at.error("expected std.alloc.Allocator"));
-                }
-                ops.push(Op::Class(crate::record::ClassOp::FieldRef(
-                    class.clone(),
-                    0,
-                    false,
-                )));
-                ops.push(Op::ReadRef(expected.clone()));
+                Self::allocator_reference(actual, at, ops)?;
                 continue;
             }
             if matches!(
@@ -456,5 +440,27 @@ impl Lower<'_> {
                 .map(Some);
         }
         Ok(output)
+    }
+
+    pub(super) fn allocator_reference(actual: Ty, at: &Token, ops: &mut Vec<Op>) -> Result<Ty> {
+        let handle = crate::collection::allocator_handle();
+        let Ty::Ref(owner, false) = actual else {
+            return Err(at.error("expected a shared allocator reference"));
+        };
+        let Ty::Class(class) = &*owner else {
+            return Err(at.error("expected std.alloc.Allocator"));
+        };
+        if class.name.as_ref() != "std.alloc.Allocator"
+            || class.get().fields.first().map(|(_, ty)| ty) != Some(&handle)
+        {
+            return Err(at.error("expected std.alloc.Allocator"));
+        }
+        ops.push(Op::Class(crate::record::ClassOp::FieldRef(
+            class.clone(),
+            0,
+            false,
+        )));
+        ops.push(Op::ReadRef(handle.clone()));
+        Ok(handle)
     }
 }

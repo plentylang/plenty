@@ -1,0 +1,62 @@
+def phrases() -> Generator[str]:
+    yield "A day in the garden"
+    yield "A walk by the river"
+
+def borrowed(lines: &list[str]) -> Generator[&str]:
+    for line in lines:
+        yield line
+
+def heading(index: i64, lines: &list[str], author: &str) -> Result[str, AllocError]:
+    match index:
+        case 0:
+            " · ".join(lines)
+        case 1:
+            " · ".join(&lines[1:])
+        case 2:
+            " · ".join(author)
+        case 3:
+            " · ".join(&author[2:10])
+        case 4:
+            " · ".join({"roses", "lavender"}?)
+        case 5:
+            " · ".join({"irises": 3, "tulips": 4}?)
+        case 6:
+            " · ".join(phrases())
+        case 7:
+            " · ".join(author.split()?)
+        case 8:
+            author[1:20]?.strip()?.upper()
+        case 9:
+            (&author[2:15]).to_str()
+        case 10:
+            author.lstrip()?.rstrip()?.lower()?.replace("marie", "Marie")
+        case 11:
+            trimmed = author.removeprefix("  ")?.removesuffix("  ")?
+            trimmed.concat(" · ")?.slice(0, 18)?.repeat(2)
+        case 12:
+            " · ".join("In the garden\nBy the river".splitlines()?)
+        case _:
+            stream = borrowed(lines)
+            " · ".join(stream)
+
+def render(index: i64, lines: &list[str], author: &str, at: i64) -> Result[str, AllocError]:
+    printer = trace("printer", at)?
+    with use(&printer):
+        heading(index, lines, author)
+
+def main() -> Result[(), IoError | AllocError]:
+    lines = ["In the garden", "By the river", "On the road"]?
+    author = "  Marie de Sévigné  "
+    for index in range(14):
+        for at in range(1, 16):
+            match render(index, &lines, &author, at):
+                case Ok(title):
+                    print(title)?
+                    drop(title)
+                    print("baseline")?
+                    break
+                case Err(cause):
+                    print(cause)?
+                    print("baseline")?
+    print(lines[0], author)?
+    Ok(())

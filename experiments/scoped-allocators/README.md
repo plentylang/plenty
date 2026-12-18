@@ -1,7 +1,8 @@
 # Scoped allocator experiment
 
-The [proposal](../../book/src/proposals/scoped-allocators.md) separates
-choosing a default from reclaiming a scratch arena. The
+Can two parts of one program use different custom allocators while
+sharing ordinary Plenty code? The [proposal](../../book/src/proposals/scoped-allocators.md)
+separates choosing a default from reclaiming a scratch arena. The
 [evidence](../../book/src/proposals/scoped-allocators/evidence.md) records
 the supported cases, conservative rejections and measured costs. Only the
 developer driver enables these rules. The public B13 API keeps its
@@ -16,6 +17,11 @@ cargo build --locked --example scoped_alloc --features scoped-alloc-spike
 out=${CARGO_TARGET_DIR:-target}/debug
 driver="$out/examples/scoped_alloc"
 inputs=experiments/scoped-allocators/cases
+"$driver" "$inputs/workers.arena" -o "$out/workers"
+"$out/workers"
+"$driver" --package-graph "$inputs/packages/graph.toml" \
+    "$inputs/packages/app/policies.arena" -o "$out/policies"
+"$out/policies"
 "$driver" --check "$inputs/selection.arena"
 "$driver" "$inputs/selection.arena" -o "$out/selection"
 "$out/selection"
@@ -25,6 +31,21 @@ inputs=experiments/scoped-allocators/cases
     "$inputs/packages/app/pipeline.arena" -o "$out/pipeline"
 "$out/pipeline"
 ```
+
+Start with `workers.arena`. Two live workers run the same `prepare`
+function. The output begins with `first False False False` and
+`second True True True`. Each row shows two attempts to encode a 3 KiB
+sample as 6 KiB of hex text, one on each side of a message exchange,
+then growth of the returned list after the original handles are gone.
+Swap `small` and `large` in just the `with use` lines. All six answers
+should flip. The data and the caller's final `True` should stay the
+same. Removing `use(&small),` and `use(&large),` gives the ordinary
+compiler control.
+
+In `packages/app/policies.arena`, swap the catalog budget and reporting
+pool in the same way. The output changes from `growth False True` to
+`growth True False`. The dependency in `packages/helper/lib.plenty` uses
+ordinary expressions and has no allocator parameters.
 
 In `selection.arena`, look for a grant **after** `outside`. The list
 continues to use its original provider even after the explicit handle
@@ -70,13 +91,40 @@ leave no executable. On Linux, `--memcheck` also runs the optimized and
 fast builds under Valgrind, checking errors and definite or indirect
 leaks. Omit that option to run without Valgrind.
 
+### Compare library versions
+
+`compare_codecs.py` exercises 29 ordinary `std.encoding` operations
+under selection. It checks 42 round trips against independent answers
+and refuses each request in turn. Run it with the release build above.
+
+```sh
+python3 -B experiments/scoped-allocators/compare_codecs.py --memcheck
+```
+
+For the B13 comparison, add `--explicit-driver PATH` with a second
+`scoped_alloc` executable built with the explicit codecs. The recorded
+comparison changed only `stdlib/std/encoding.plenty` in the build inputs,
+from `0558a16e2` to `252938ede`. The script compares the original trace
+with the newer library's ordinary and explicit calls, then repeats the
+explicit calls under a different provider that refuses its first request.
+All four runs must agree on every grant, error, release and result.
+To reproduce the earlier failure, point `--ordinary-driver` at the
+`scoped_alloc` executable from `f25851304`. Every answer is correct,
+but the provider gets no requests and the refusal check fails.
+
 ## Follow the implementation
 
 - `loader.rs` loads `support.inc` in a private module when the application
   or a package needs the experiment. `plan.rs` finds calls that need the
   current default. `rewrite.rs` threads a borrowed provider through these
-  calls and adapts supported operations. Compare `basic.arena`,
+  calls, including a direct `spawn` of a named worker. Ordinary callers
+  that need no prelude skip the plan and rewrite. Compare `basic.arena`,
   `methods.arena`, `packages/app/defaults.arena` and `protocol.arena`.
+- `libraries.arena` selects separate providers around ordinary `std.text`
+  and `std.diff` calls. The planner follows the Plenty implementations.
+  For a native text builder, follow `TextViewOp::Selected` through
+  `src/text.rs` and `plenty-runtime/src/aggregates/text_ranges.rs`.
+  `native_text.arena` exercises both replayable and one-shot joins.
 - `with use(&a)` temporarily selects a retained provider. `with system()`
   selects the root and `current()` takes a handle. Follow the allocator
   roles in `report.arena`, `format_roles.arena`, `json_reader.arena`,
@@ -103,7 +151,7 @@ On Linux x86-64 use `taskset`, `perf`, Valgrind and GNU binutils. Pick an
 allowed logical CPU or omit `--cpu 4` for the first available CPU. The
 optional `--trace-slabs` requires `strace` and permission to trace a child.
 Build both drivers with the same embedded runtime. The feature makes
-the extra copy operation available to the experiment. Only `scoped_alloc`
+the extra operations available to the experiment. Only `scoped_alloc`
 installs the experimental frontend.
 
 ```sh
@@ -125,9 +173,9 @@ python3 -B "$bench" --check-helpers --rounds 24
   emit byte-identical executables for the same ordinary and explicit
   control sources in each workload.
 - [Helper checks](measurements/helpers.jsonl) run `--check` on a linear
-  sequence of functions, each calling its predecessor twice. To include
-  the earlier checker, add `--previous PATH` with a release driver built
-  at `20debbbf3`. The programs are never executed.
+  sequence of functions, each calling its predecessor twice. For the
+  recorded `previous_selection` column, add `--previous PATH` with the
+  release driver from `f25851304`. The programs are never executed.
 
 The script rotates case order, skips one warmup, disables the Plenty
 function cache and prints a JSON line per case. Find generated sources,

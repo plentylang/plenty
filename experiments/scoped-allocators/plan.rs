@@ -16,10 +16,11 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    // A selected library forwarder always needs a separate body. The
+    // A selected library function always needs a separate body. The
     // untouched library can call its ordinary entry even in shared mode.
     pub fn separate_body(&self, name: &str) -> bool {
-        forwards_policy(name) || self.ordinary.contains(name) && !self.constructors.contains(name)
+        !self.constructors.contains(name)
+            && (name.starts_with("std.") || self.ordinary.contains(name))
     }
 }
 
@@ -42,71 +43,12 @@ pub(super) fn byte_factory(name: &str) -> Option<&'static str> {
     })
 }
 
-// A generic storage, reader or writer argument can call back into user code.
-// Follow these bodies even for explicit *_in calls. The argument still
-// controls its named role, and its methods can also allocate independently.
-pub(super) fn forwards_policy(name: &str) -> bool {
-    byte_factory(name).is_some()
-        || name
-            .strip_suffix("_in")
-            .and_then(selected_function)
-            .is_some()
-        || matches!(
-            name,
-            "std.bytes.from_text"
-                | "std.bytes.to_text"
-                | "std.url.optional"
-                | "std.url.text_of"
-                | "std.url.decoded_part"
-                | "std.json.decoder"
-                | "std.json.parse_text"
-                | "std.json.parse"
-                | "std.json.builder"
-                | "std.json.read_value"
-                | "std.json.read_event"
-                | "std.json.refill"
-                | "std.json.write_value"
-                | "std.json.write_value_in"
-                | "std.json.write_encoded"
-                | "std.json.write_pending"
-                | "std.io.write_all"
-        )
-}
-
 pub(super) fn byte_projection(owner: &str, name: &str) -> Option<&'static str> {
     match (owner, name) {
         ("std.bytes.Bytes", "slice") => Some("slice_bytes"),
         ("std.bytes.Bytes", "to_list") => Some("slice"),
         _ => None,
     }
-}
-
-pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
-    byte_projection(owner, name).is_some()
-        || matches!(
-            (owner, name),
-            (
-                "std.collections.Counter",
-                "most_common_in" | "least_common_in" | "ranked" | "cutoff" | "update"
-            ) | ("std.db.kv.Store", "get_in")
-                | ("std.db.kv.Scan", "next_in")
-                | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
-                | ("std.db.sqlite.rows.Reader", "collect_in")
-                | ("std.url.Url", "to_string_in")
-                | ("std.json.Builder", "accept")
-                | (
-                    "std.json.Decoder",
-                    "next" | "advance" | "at_end" | "string" | "number" | "end_number"
-                )
-                | (
-                    "std.bytes.Bytes",
-                    "copy" | "to_text" | "to_text_range" | "to_text_lossy" | "to_text_lossy_range"
-                )
-                | (
-                    "std.alloc.Allocator",
-                    "sort_stable_by_key" | "sort_by_cached_key"
-                )
-        )
 }
 
 #[derive(Default)]
@@ -129,7 +71,14 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     };
     let mut graph = HashMap::default();
     for f in &mut program.functions {
-        if forwards_policy(&f.name) || user(&f.at) && !support_function(&f.name) {
+        // Ordinary Plenty bodies use the same call graph in a package and
+        // in std. Interface modules include the allocation machinery itself.
+        let include = if user(&f.at) {
+            !support_function(&f.name)
+        } else {
+            f.at.source().is_some_and(|s| s.ends_with(".plenty"))
+        };
+        if include {
             if arena_arity(&f.name).is_some()
                 || ["current", "use", "system", "scratch", "promote"]
                     .iter()
@@ -177,10 +126,15 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
             continue;
         }
         for f in methods {
-            // Counter creates a fresh dictionary in its initializer. Later
-            // insertions grow that dictionary through its original owner.
-            let constructor = owner == "std.collections.Counter" && f.name == "__init__";
-            if library && !constructor && !forwards_method(owner, &f.name) {
+            let sort = owner == "std.alloc.Allocator"
+                && matches!(f.name.as_str(), "sort_stable_by_key" | "sort_by_cached_key");
+            if library
+                && !sort
+                && (!at.source().is_some_and(|s| s.ends_with(".plenty"))
+                    || f.inputs.first().is_none_or(|(name, _)| name != "self")
+                    || f.name.starts_with("__") && f.name != "__init__"
+                    || matches!(f.name.as_str(), "display" | "debug"))
+            {
                 continue;
             }
             if matches!(f.name.as_str(), "__encode__" | "__decode__") {
@@ -230,7 +184,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                 }
             }
             // The allocator's sort intrinsics call the user's key indirectly.
-            if library && owner == "std.alloc.Allocator" {
+            if sort {
                 routes.indirect = true;
             }
             if let Some(error) = routes.error.take() {

@@ -20,6 +20,9 @@ pub(super) fn load(
         &single
     };
     let (mut program, locals) = modules::scoped::load(path, graph)?;
+    let Some(locals) = locals else {
+        return Ok(program);
+    };
     let mut plan = plan::analyze(&mut program, locals)?;
     if !specialize {
         plan.ordinary.retain(|name| plan.addresses.contains(name));
@@ -92,37 +95,13 @@ fn arena_arity(name: &str) -> Option<usize> {
     }
 }
 
-fn selected_function(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "std.fmt.string_formatter" => "std.fmt.string_formatter_in",
-        "std.fmt.finish" => "std.fmt.finish_in",
-        "std.url.parse" => "std.url.parse_in",
-        "std.url.encode_bytes" => "std.url.encode_bytes_in",
-        "std.url.decode_bytes" => "std.url.decode_bytes_in",
-        "std.url.encode" => "std.url.encode_in",
-        "std.url.decode" => "std.url.decode_in",
-        "std.url.query_pairs" => "std.url.query_pairs_in",
-        "std.url.query_text" => "std.url.query_text_in",
-        "std.json.encode" => "std.json.encode_in",
-        "std.json.encode_text" => "std.json.encode_text_in",
-        "std.json.encoder" => "std.json.encoder_in",
-        _ => return None,
-    })
-}
-
-fn selected_method(name: &str, arity: usize) -> Option<&'static str> {
+// These three reads create an owner in native code. Their explicit
+// adapters let the selected provider supply the destination.
+fn sqlite_read(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
-        ("most_common", _) => "most_common_in",
-        ("least_common", _) => "least_common_in",
-        ("next", 0) => "next_in",
-        ("get", 2) => "get_in",
         ("column_name", 1) => "column_name_in",
         ("text", 1) => "text_in",
         ("blob", 1) => "blob_in",
-        ("optional_text", 1) => "optional_text_in",
-        ("optional_blob", 1) => "optional_blob_in",
-        ("collect", 0) => "collect_in",
-        ("to_string", 0) => "to_string_in",
         _ => return None,
     })
 }

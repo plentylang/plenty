@@ -1,10 +1,17 @@
 # Scoped defaults and isolated scratch blocks
 
-A caller may want to choose where a library allocates, or to get every byte
-of a temporary arena back before proceeding. Give those requests separate
-constructs. Keep [explicit B13 storage selection](../design/stdlib/alloc.md)
-available while evaluating them. The examples below use the experimental
-driver in `experiments/scoped-allocators/`.
+Can two parts of one program use different custom allocators while both
+keep writing ordinary Plenty? The caller should be able to put a context
+manager around a group of calls. A library should be free to add a helper,
+write a comprehension or format a string without threading an allocator
+parameter through its API.
+
+[Explicit storage selection](../design/stdlib/alloc.md) already gives
+callers control. Use it as a comparison. The experiment asks how often one
+ordinary API can serve callers with different allocation policies. A second
+question arises when a caller needs all the temporary storage back by a
+specific point. The examples use the experimental driver in
+`experiments/scoped-allocators/`.
 
 | | `with use(&provider)` | `with scratch(size)?` |
 | --- | --- | --- |
@@ -14,25 +21,74 @@ driver in `experiments/scoped-allocators/`.
 | What ends at exit? | Selection | Selection, local owners and the arena's claim on its parent |
 | Where does allocation failure appear? | At each fallible operation | Also at arena setup and at promotion |
 
-## Choose a default
+## Keep two allocators in use
+
+A reading list application gives its catalog a 4 KiB budget and its
+reporting code a 128 KiB pool. The library that parses, indexes and
+formats the entries has no allocator parameters. The application chooses
+where each part runs.
 
 ```text
-def make() -> Result[list[i64], AllocError]:
-    [1, 2, 3]
+root = alloc.system()
+catalog = alloc.budget(&root, 4096)?
+reports = alloc.pool(&root, 131072, 64)?
 
-chosen = trace("chosen", 0)?
-mut ordinary = make()?
-mut kept = with use(&chosen):
-    ordinary.reserve(100)?
-    make()?
-drop(chosen)
-kept.reserve(100)?
-drop(kept)
+mut names = with use(&catalog):
+    helper.parse(&lines)?
+indexed = with use(&reports):
+    order = helper.index(&names)?
+    report = helper.publish(&names, &order)?
+    (order, report)
+mut order, report = indexed
 ```
 
-The first list grows through the system. The second keeps the selected
-provider even after its original handle is dropped. Dropping the last owner
-releases the provider. A subsequent call to `make()` sees the earlier default.
+The second block reads catalog data while producing a report. Afterward
+the application can drop `catalog` and `reports` and keep using both
+lists. The names charge the budget for later growth and the index
+charges the pool. Each owner keeps its provider alive until release.
+
+Try swapping the two `with` lines in `cases/packages/app/policies.arena`.
+Reserving another 1,024 entries fails for whichever list uses the budget.
+The other list grows and the report reads the same. The application has
+two live providers and only one default for each fresh allocation.
+
+### Run the same code in two workers
+
+`cases/workers.arena` defines a custom provider in Plenty. It forwards
+requests up to a per-block limit to its parent. The application makes two
+instances with limits of 4 KiB and 128 KiB. Add the choice to the
+same `with` statement that starts the worker.
+
+```text
+completed = with use(&small), spawn(prepare, &lines, a, second).drop_job()? as x:
+    with use(&large), spawn(prepare, &lines, b, first).drop_job()? as y:
+        (x.join()?, y.join()?)
+```
+
+The worker receives no allocator parameter in the source. It builds a
+list, tries to encode a sample, sends a message and waits for its peer
+before repeating the same operation. Both lists must exist before
+either worker can finish. The helper uses ordinary library calls.
+
+```text
+def fits(count: i64) -> Result[bool, AllocError]:
+    sample = "oak".repeat(count)?
+    Ok(encoding.hex_text(sample.as_bytes()).is_ok())
+```
+
+At `count = 1024` both workers can build the 3 KiB sample. Only the
+second can allocate 6 KiB of hex text. The caller drops both handles
+and asks the lists to grow by 1,024 entries. Only the second list can
+grow. Swapping the two `use` clauses reverses all three outcomes for
+each worker.
+
+The driver passes the selected provider at a direct `spawn` of a named
+function. The enclosing tasks join while their providers are borrowed.
+The experiment covers this form of structured work. A separate
+[callback comparison](scoped-allocators/evidence.md#when-does-work-choose-its-allocator)
+shows why the choice for deferred calls needs care.
+
+## Choose a default
 
 The innermost selection supplies fresh storage throughout synchronous calls,
 including methods, generic helpers and package dependencies. The system is
@@ -41,13 +97,23 @@ the initial default. `current()` takes a handle to the current choice.
 completion, `return`, `?`, `break` and `continue`. No reset happens at a
 selection boundary.
 
-An explicit allocator wins for the role it names. Each existing owner keeps
-its growth and cleanup policy. A list comprehension can require a list,
-a formatting workspace and a string per element. Choosing a list provider
-alone says nothing about where the strings come from. A configured JSON
-encoder keeps its buffer policy across `take()`, and a writer can grow a
-different buffer. These distinctions also matter on refusal. A failed
-allocation must reach the operation's normal error path.
+An explicit allocator wins for the role it names. A comprehension can
+require a list, a formatting workspace and a string per element. Choosing
+a list provider alone says nothing about where the strings come from.
+A configured JSON encoder keeps its buffer policy across `take()`, and a
+writer can grow a different buffer. A refusal must reach the operation's
+normal error path.
+
+The strongest test is a library with a single implementation. In
+`cases/libraries.arena` the application formats a page with `text.fill`
+and renders a revision with `diff.lines` and `edits.unified`. Each part
+uses a separate provider. The compiler follows the ordinary Plenty
+implementations down to operations such as list construction and string
+joining. A native operation that allocates needs a way to accept the
+selected provider. The [evidence](scoped-allocators/evidence.md) distinguishes
+that work from adding an allocator-specific entry point to each library.
+For example, the same test of 29 codec operations works with the ordinary
+library both before and after the addition of explicit storage parameters.
 
 This experiment tests a different default from the two related proposals.
 [Package-declared allocators](package-allocators.md) would choose at the

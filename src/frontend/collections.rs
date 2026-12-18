@@ -1568,6 +1568,12 @@ impl Lower<'_> {
                 args.len()
             )));
         }
+        let range_method = matches!(
+            operation,
+            CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
+        );
+        #[cfg(feature = "scoped-alloc-spike")]
+        let operation = self.scoped_text_operation(operation, &output, at, ops)?;
         let mut loans = Vec::new();
         for (index, (arg, expected)) in args.iter().zip(inputs).enumerate() {
             if let Ty::View(element, mutable) = &expected {
@@ -1577,10 +1583,7 @@ impl Lower<'_> {
                 let text_arg = self.aliases.data.has_coercions
                     && index != 0
                     && **element == Ty::Text
-                    && matches!(
-                        operation,
-                        CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
-                    );
+                    && range_method;
                 let (ty, loan) = self.view_call_argument(
                     arg,
                     *mutable,
@@ -3154,6 +3157,26 @@ impl Lower<'_> {
         range: bool,
         ops: &mut Vec<Op>,
     ) -> Result<Ty> {
+        let (ty, loans) = self.join_input(argument, range, ops)?;
+        let input = if ty == text_view() { Ty::Str } else { ty };
+        let operation = CollectionOp::TextTryJoin(input);
+        let operation = if range {
+            crate::text::TextViewOp::apply(operation)
+        } else {
+            operation
+        };
+        let (_, result) = operation.signature();
+        ops.push(Op::Collection(operation));
+        Self::end_reads(loans, ops);
+        Ok(result)
+    }
+
+    pub(super) fn join_input(
+        &mut self,
+        argument: &Expr,
+        range: bool,
+        ops: &mut Vec<Op>,
+    ) -> Result<(Ty, Vec<usize>)> {
         let owned = match &ungroup(argument).kind {
             Expression::Name(name) => self.names.get(name).map(|local| &local.ty),
             _ => None,
@@ -3207,17 +3230,7 @@ impl Lower<'_> {
                 .at
                 .error("join consumes a generator; pass it by value, not by reference"));
         }
-        let input = if ty == text_view() { Ty::Str } else { ty };
-        let operation = CollectionOp::TextTryJoin(input);
-        let operation = if range {
-            crate::text::TextViewOp::apply(operation)
-        } else {
-            operation
-        };
-        let (_, result) = operation.signature();
-        ops.push(Op::Collection(operation));
-        Self::end_reads(loans, ops);
-        Ok(result)
+        Ok((ty, loans))
     }
 
     /// Iterates a borrowed list through a row cursor. The loop holds the
@@ -5412,6 +5425,13 @@ impl Lower<'_> {
         loans: Vec<usize>,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if ty == Ty::Str
+            && let Some(result) = self.scoped_temporary_text(base, name, args, ops)
+        {
+            Self::end_reads(loans, ops);
+            return result;
+        }
         // A temporary (e.g. with_capacity(...).unwrap()) may have no type
         // hint. Project its table only after evaluating the receiver once.
         let ty = if storage::fixed_default_get(&ty, name, args.len()) {

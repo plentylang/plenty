@@ -1540,6 +1540,8 @@ impl Lowerer<'_, '_> {
         };
         let descriptor_operation = match operation {
             CollectionOp::TextView(crate::text::TextViewOp::Apply(original)) => &**original,
+            #[cfg(feature = "scoped-alloc-spike")]
+            CollectionOp::TextView(crate::text::TextViewOp::Selected(original)) => &**original,
             original => original,
         };
         let descriptor = match descriptor_operation {

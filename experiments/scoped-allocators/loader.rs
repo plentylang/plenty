@@ -39,7 +39,7 @@ impl CollectLocals {
 pub(in crate::frontend) fn load(
     path: &Path,
     graph: &crate::project::SourceGraph,
-) -> Result<(Resolved, LocalUses)> {
+) -> Result<(Resolved, Option<LocalUses>)> {
     let (mut loader, at) = read_graph(path, graph, None, false)?;
     let mut support = false;
     for (source, &index) in &loader.loaded {
@@ -71,10 +71,7 @@ pub(in crate::frontend) fn load(
         };
     }
     if !support {
-        return Ok((
-            resolve_graph(loader, at, Resolution::normal(true))?,
-            LocalUses::default(),
-        ));
+        return Ok((resolve_graph(loader, at, Resolution::normal(true))?, None));
     }
     let names = loader
         .modules
@@ -102,5 +99,5 @@ pub(in crate::frontend) fn load(
     };
     let program = resolve_graph(loader, at, options)?;
     let locals = std::mem::take(&mut *collector.uses.lock().unwrap());
-    Ok((program, locals))
+    Ok((program, Some(locals)))
 }

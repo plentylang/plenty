@@ -232,6 +232,8 @@ fn collection_allowed(op: &crate::collection::CollectionOp) -> bool {
             use crate::text::TextViewOp::*;
             match view {
                 Apply(original) => collection_allowed(original),
+                #[cfg(feature = "scoped-alloc-spike")]
+                Selected(_) => false,
                 OfStr
                 | Subview
                 | Len

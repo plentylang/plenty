@@ -189,6 +189,9 @@ pub const LIST_GET_REF: i64 = 606;
 /// An existing text builtin executed on checked UTF-8 range operands. The
 /// original opcode still defines its result metadata, errors and native arity.
 pub const TEXT_RANGE_BASE: i64 = 1000;
+/// A checked text range operation with a leading allocator handle.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const SCOPED_TEXT_BASE: i64 = 2000;
 
 /// Operands after the three fixed input words of `plenty_op_<N>` calls.
 /// The result occupies word 3; only actual fourth/fifth inputs initialize
@@ -203,6 +206,9 @@ pub const fn scratch_operand_count(op: i64) -> usize {
         return scratch_operand_count(op - TEXT_RANGE_BASE);
     }
     match op {
+        #[cfg(feature = "scoped-alloc-spike")]
+        // slice, replace and UTF-8 byte ranges take three ordinary inputs.
+        n if n >= SCOPED_TEXT_BASE && matches!(n - SCOPED_TEXT_BASE, 46 | 47 | 363) => 1,
         // Float formatting; datagram receive.
         281 | 417 => 2,
         DICT_LAZY_FINISH | ALLOCATOR_BLOCK | ALLOCATOR_REGISTER | ALLOCATOR_TEXT_REPLACE | ALLOCATOR_FIELD_REPR => 1,

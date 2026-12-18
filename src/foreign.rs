@@ -121,9 +121,9 @@ pub enum Intrinsic {
     },
 }
 
-/// Possible selected backing of a successful explicit text factory result.
+/// Possible selected backing of a successful text factory result.
 /// A split selects both the outer list and any non-inline text fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SelectedTextResult {
     Text,
     ListOfText,
@@ -132,6 +132,13 @@ pub(crate) enum SelectedTextResult {
 pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
     match opcode {
+        #[cfg(feature = "scoped-alloc-spike")]
+        code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
+            Some(match code - SCOPED_TEXT_BASE {
+                36 | 107 | 129 => SelectedTextResult::ListOfText,
+                _ => SelectedTextResult::Text,
+            })
+        }
         ALLOCATOR_TEXT_SLICE
         | ALLOCATOR_TEXT_CONCAT
         | ALLOCATOR_TEXT_JOIN
@@ -170,6 +177,13 @@ pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
         };
         if matches!(op, CollectionOp::FieldRepr(_)) {
             return Some(crate::collection_opcodes::ALLOCATOR_FIELD_REPR);
+        }
+        #[cfg(feature = "scoped-alloc-spike")]
+        if matches!(
+            op,
+            CollectionOp::TextView(crate::text::TextViewOp::Selected(_))
+        ) {
+            return Some(op.opcode());
         }
     }
     if let crate::op::Op::ForeignCall { declaration, .. } = op
