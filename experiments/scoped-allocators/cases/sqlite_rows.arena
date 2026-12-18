@@ -1,0 +1,45 @@
+import std.db.sqlite as sql
+import std.db.sqlite.rows as rows
+from std.bytes import Bytes
+
+pub class Destination:
+    pub def empty_list[T](self) -> Result[list[T], AllocError]:
+        list[T]()
+
+@serial
+class Picture:
+    id: i64
+    name: Option[str]
+    photo: Option[Bytes]
+
+def unpack(row: Picture) -> (i64, Bytes):
+    (row.id, row.photo.unwrap())
+
+def attempt(statement: sql.Statement, at: i64) -> Result[(), IoError | AllocError]:
+    reader = rows.reader[Picture](statement)
+    data = Destination()
+    a = spare(1, at)?
+    result = with use(&a):
+        reader.collect_in(&data)
+    match result:
+        case Ok(values):
+            mut batch = values
+            print(len(batch), batch[0].name.is_none(), batch[0].photo.is_none())?
+            identifier, photo = unpack(batch.pop().unwrap())
+            drop(batch)
+            print(photo[0])?
+            drop(photo)
+            drop(a)
+            print(identifier)?
+        case Err(_):
+            drop(a)
+            print("refused")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    query = "SELECT 7 AS id, 'long text 1' AS name, x'ff' AS photo UNION ALL SELECT 8, 'long text 2', x'80'"
+    for at in range(1, 11):
+        attempt(db.prepare(query)?, at)?
+        print("baseline")?
+    Ok(())

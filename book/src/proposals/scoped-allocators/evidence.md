@@ -76,10 +76,11 @@ cannot destroy allocator `scratch` during explicit drop: `result.name` depends o
 ### What the compiler can discharge
 
 A list separates its buffer from its contents. Up to eight items at the
-end have individual facts. Earlier items share a dependency set. When the
-length is known, removing the last item in the prefix transfers its
-dependencies to the result. Clearing the list releases its contents and
-keeps its provider.
+end have individual facts. Earlier records with the same layout share
+one set of possible providers per top-level field. Other items share
+one set for the whole item. When the length is known, removing the last
+item in the prefix transfers those dependencies to the result. Clearing
+the list releases its contents and keeps its provider.
 
 A copying slice rebuilds nested lists and boxes through the destination.
 An extracted row can therefore need the destination after the new outer
@@ -151,7 +152,7 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 122,373 cases.
+The independent comparisons below cover 139,815 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -161,6 +162,7 @@ The independent comparisons below cover 122,373 cases.
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
 | Slice positions | 20,736 | Enumerate positions for 18 lengths, 12 choices per bound and eight steps. Check each removal and the empty result. Compare all possible sources of each position after permuting the selection. |
 | Exchanges and reversals | 8,436 | For 18 lengths compare every index pair in both directions, including one past each end. Check every row before and after reversing the result. |
+| Record fields | 17,442 | Join two list lengths up to 17. Check positive, negative and unknown indices before and after reversal or loss of order. Every pop must preserve the providers of the name and blob separately while the ID remains independent. |
 | Nested copies | 1,536 | Vary the providers of the outer list, inner row, payload and destination independently. Compare copy and reverse slicing for numbers, strings and shared handles. |
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
 | Quoted keys | 264 | Compare ordinary native `!r` and `!a` spellings with lookups using a selected provider. Include the first 256 scalars, UTF-8 boundaries and the largest Unicode scalar. |
@@ -199,8 +201,10 @@ unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
 breaks the proof at the caller. Registration, provider callbacks, byte
 buffer primitives, URL grammar checks, JSON emission, field conversions,
-SQLite statement operations and row publication use trusted contracts. There is no
-independently checked interface for separate compilation.
+SQLite statement primitives and writes to a reserved slot use trusted
+contracts. The checker follows the generated code that fills, publishes
+or discards each slot. There is no independently checked interface for
+separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -262,15 +266,15 @@ independently checked interface for separate compilation.
 
 ## Native results
 
-All 132 runnable cases passed `--check` and produced identical output in
+All 133 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 89 edits that request premature release.
+tries `escapes.arena` and 90 edits that request premature release.
 These include moving the reading list pipeline, a writer and a storage
 callback across packages before making the edits. Each diagnostic agreed
-across the six check and build combinations. None of the 540 attempts
+across the six check and build combinations. None of the 546 attempts
 produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-264 default and fast-compile runs. These checks cover
+266 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -439,7 +443,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 341 attempts
+The sweeps below refuse each successive request. All 350 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
 traces for URL, Counter ranking, JSON, SQLite and formatting.
@@ -454,6 +458,7 @@ traces for URL, Counter ranking, JSON, SQLite and formatting.
 | Stable sort workspace and cached key storage | 1 + 3 |
 | List copy inside `sorted` | 3 |
 | SQLite column reads and growth during a blob append | 7 + 1 |
+| Two SQLite rows with optional text and blobs | 9 |
 | Key-value scan with separate providers for key and value | 2 |
 | Error formatting in a named key for both sorts | 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
@@ -622,6 +627,16 @@ Neither nullable read requested storage for SQL NULL. Appending a
 blob used the destination's provider. Refusal left its original two
 bytes intact. Retry grew the buffer to four bytes.
 
+In `sqlite_rows.arena` a generic factory returns an empty list. Ordinary
+`collect()`, explicit `collect_in(&a)` and the factory produced the same
+121 lines. At each refusal every earlier grant returned before the
+caller received the error. On success a helper extracted an ID and a
+blob from the last row. Seven grants returned when the row and list
+were dropped. The blob kept two grants. The ID outlived the provider.
+Choosing `system()` inside the factory let the caller drop its provider
+with the blob live. A NULL name and blob on the first row reduced the
+request count from nine to six. Omitting both names reduced it to seven.
+
 In `kv_storage.arena` the checker follows scan readiness, both blob
 reads, the storage callback, entry construction and error conversion.
 One-byte keys used the configured provider. Longer values used the
@@ -631,10 +646,12 @@ returned nothing. Moving the storage method into a package reproduced
 all 60 lines. At compile time the length is unknown, so either field
 can keep either provider alive.
 
-SQLite serialization certification rejects a general tracing callback.
-The row tests use a bounded adapter bootstrapped from system blocks. It logs
-grants, refusals and releases using scalar labels. No certification, worker
-or allocator admission rule was relaxed.
+The row proof covers the generated direct decoder. It rejects fallback
+decoders that can run custom constructors. The native serialization
+stack check also limits which providers can run. A factory that keeps
+an allocator handle or obtains one with `current()` failed this check.
+The working adapter starts with system blocks and logs grants, refusals
+and releases using scalar labels.
 
 ## Repeated direct calls
 

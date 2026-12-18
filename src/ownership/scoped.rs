@@ -26,6 +26,7 @@ mod lists;
 mod memory;
 mod operations;
 mod ranges;
+mod sqlite;
 mod suspension;
 mod tables;
 #[cfg(test)]

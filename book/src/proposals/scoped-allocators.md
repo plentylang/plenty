@@ -299,6 +299,9 @@ it cannot place a scope.
 
 A SQLite statement can read a fresh blob using the caller's choice.
 Appending that column to an existing buffer uses the buffer's provider.
+For a derived row decoded directly into a reserved list slot, text and
+blob fields follow the destination list. An extracted field can keep
+that provider alive after the list is gone. A numeric ID is independent.
 For key-value scans a custom storage method can route short keys to
 a configured provider and longer values to the caller's choice.
 The scan can outlive both per-read choices.

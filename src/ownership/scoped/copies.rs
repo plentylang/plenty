@@ -121,7 +121,8 @@ fn copy_backing(ty: &Ty, mut source: Deps, destination: &Deps) -> Deps {
 impl List {
     fn rebuild(&mut self, element: &Ty, destination: &Deps) {
         if self.len() != Some(self.tail.len()) {
-            self.prefix = copy_backing(element, std::mem::take(&mut self.prefix), destination);
+            let source = std::mem::take(&mut self.prefix).into_item();
+            self.prefix = lists::Prefix::from_item(&source.duplicate(element, destination));
         }
         for item in &mut self.tail {
             *item = item.duplicate(element, destination);

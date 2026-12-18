@@ -359,6 +359,116 @@ def edit{i}{name}(a: alloc.Allocator, b: alloc.Allocator, base: list[list[i64]],
     assert_eq!(checked, 1296);
 }
 
+// Compare every possible length on the two incoming paths. Storage
+// for an ID, a shared name and a blob must not leak between fields.
+#[test]
+fn summarized_record_fields_keep_disjoint_providers_across_loop_joins() {
+    fn build(len: usize) -> List {
+        let mut list = List::default();
+        for i in 0..len {
+            let from = |id| Fact::opaque([(id, Trace::default())].into());
+            list.append(Fact::fields([
+                ("id".into(), Fact::new(Shape::Int(i as i64))),
+                ("name".into(), from(2 * i)),
+                ("photo".into(), from(2 * i + 1)),
+            ]))
+            .unwrap();
+        }
+        list
+    }
+    let mut checked = 0;
+    for len in 1..=17 {
+        for other in 0..=len {
+            let mut rows = build(len);
+            rows.join(&build(other)).unwrap();
+            let mut reversed = rows.clone();
+            reversed.reverse().unwrap();
+            let mut sorted = rows.clone();
+            sorted.forget_order().unwrap();
+            for (list, backwards) in [(&rows, false), (&reversed, true), (&sorted, false)] {
+                for i in 0..len {
+                    let pos = if backwards { len - 1 - i } else { i };
+                    for index in [Some(pos as i64), Some(pos as i64 - len as i64), None] {
+                        let mut after = list.clone();
+                        let popped = after.pop(index).unwrap().payload(1).unwrap();
+                        assert!(popped.field(0).all().is_empty());
+                        for col in 0..2 {
+                            let deps = popped.field(col + 1).all();
+                            assert!(
+                                deps.contains_key(&(2 * i + col)),
+                                "{len} {other} {i} {index:?}"
+                            );
+                            assert!(deps.keys().all(|id| id % 2 == col));
+                        }
+                        let live = after.contents();
+                        assert!((0..2 * len).all(|id| id / 2 == i || live.contains_key(&id)));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 17_442);
+}
+
+// Inspect both typed exits from the generated append helper with an
+// empty destination. An error must discard all pending fields, even if
+// a previous column already allocated storage.
+#[test]
+fn sqlite_decoder_only_publishes_reserved_fields_on_success() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("experiments/scoped-allocators/cases/sqlite_rows.arena");
+    let mut heap = Heap::default();
+    let program = crate::frontend::Sources::Scoped {
+        path: &path,
+        graph: None,
+        specialize: true,
+    }
+    .compile(&mut heap)
+    .unwrap();
+    program.check().unwrap();
+    let mut checker = Checker::new(&program.ops, &heap);
+    checker.infer("main", Vec::new(), 0, &[]).unwrap();
+    let mut exits = BTreeSet::new();
+    for (&name, entries) in &checker.cache {
+        if contracts::family(calls::display(name, checker.functions[name]))
+            != "std.db.sqlite.rows.append_or_move"
+        {
+            continue;
+        }
+        for entry in entries {
+            let input = &entry.args[0];
+            if !matches!(&input.shape, Shape::List(rows) if rows.len() == Some(0)) {
+                continue;
+            }
+            assert_eq!(input.own.len(), 1);
+            let id = *input.own.keys().next().unwrap();
+            for exit in &entry.effect.exits {
+                let tag = exit.result.as_ref().unwrap().tag().unwrap();
+                let (0, written) = &exit.writes[0] else {
+                    panic!("expected destination write")
+                };
+                let Shape::List(rows) = &written.shape else {
+                    panic!("expected rows")
+                };
+                assert!(rows.pending.is_none());
+                assert_eq!(written.own, input.own);
+                if tag == 0 {
+                    assert_eq!(rows.len(), Some(1));
+                    let row = &rows.tail[0];
+                    assert!(row.field(0).all().is_empty());
+                    assert!(row.field(1).all().contains_key(&id));
+                    assert!(row.field(2).all().contains_key(&id));
+                } else {
+                    assert_eq!(written, input);
+                }
+                exits.insert(tag);
+            }
+        }
+    }
+    assert_eq!(exits, [0, 1].into());
+}
+
 #[test]
 fn counted_prefix_preserves_each_live_element_through_extend_and_edits() {
     let value = |id| Fact::opaque([(id, Trace::default())].into());
@@ -376,7 +486,7 @@ fn counted_prefix_preserves_each_live_element_through_extend_and_edits() {
             if let Some(slot) = list.known(Some(i as i64)) {
                 assert!(list.tail[slot].all().contains_key(id));
             } else {
-                assert!(list.prefix.contains_key(id));
+                assert!(list.prefix.deps().contains_key(id));
             }
         }
     };
@@ -445,7 +555,7 @@ fn exchanges_and_reversals_cover_each_row_on_both_sides_of_the_summary() {
                                 assert_eq!(actual.len(), 1);
                             }
                         } else {
-                            assert!(rows.prefix.contains_key(id));
+                            assert!(rows.prefix.deps().contains_key(id));
                         }
                     }
                     ids.reverse();
@@ -523,7 +633,7 @@ fn sliced_suffix_covers_each_transferred_element_in_either_direction() {
                     for at in 0..len {
                         let slot = owner.known(Some(at as i64));
                         let deps =
-                            slot.map_or_else(|| owner.prefix.clone(), |i| owner.tail[i].all());
+                            slot.map_or_else(|| owner.prefix.deps(), |i| owner.tail[i].all());
                         if selected.contains(&at) {
                             for id in &selected {
                                 assert!(deps.contains_key(id), "{len} {bounds:?} {at} {id}");

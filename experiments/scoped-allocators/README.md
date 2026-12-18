@@ -95,6 +95,9 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `sqlite_values.arena` compares fresh reads and buffer reuse. Remove
   `drop(result)` to keep a copied blob alive or `drop(image)` to keep
   the destination across a failed append and retry.
+- `sqlite_rows.arena` decodes two rows through a generic list factory.
+  Remove `drop(photo)` to keep the extracted blob alive. Put `list[T]()`
+  inside `with system():` to make that blob independent of the caller.
 - `kv_storage.arena` chooses the provider by byte count. The verification
   script moves the storage method into another package. Retaining the
   value after the scan points to the second branch in that method.

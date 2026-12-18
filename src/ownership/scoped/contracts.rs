@@ -98,6 +98,51 @@ fn inferred(name: &str) -> bool {
             | "std.collections.replace_root"
             | "std.alloc.Allocator.sort_stable_by_key"
             | "std.alloc.Allocator.sort_by_cached_key"
+            | "std.db.sqlite.rows.reader"
+            | "std.db.sqlite.rows.Reader.new"
+            | "std.db.sqlite.rows.Reader.__init__"
+            | "std.db.sqlite.rows.Reader.collect"
+            | "std.db.sqlite.rows.Reader.collect_in"
+            | "std.db.sqlite.rows.Reader.finish"
+            | "std.db.sqlite.rows.Reader.collect_into"
+            | "std.db.sqlite.rows.Reader.ready"
+            | "std.db.sqlite.rows.Projection.new"
+            | "std.db.sqlite.rows.Projection.__init__"
+            | "std.db.sqlite.rows.Projection.start_object"
+            | "std.db.sqlite.rows.Projection.advance_key"
+            | "std.db.sqlite.rows.Projection.reject"
+            | "std.db.sqlite.rows.Projection.unknown_key"
+            | "std.db.sqlite.rows.Projection.allocation"
+            | "std.db.sqlite.rows.Projection.null"
+            | "std.db.sqlite.rows.Projection.integer"
+            | "std.db.sqlite.rows.Projection.unsigned"
+            | "std.db.sqlite.rows.Projection.decimal"
+            | "std.db.sqlite.rows.Projection.boolean"
+            | "std.db.sqlite.rows.column"
+            | "std.db.sqlite.rows.append_or_move"
+            | "std.db.sqlite.rows.fill_reserved"
+            | "std.db.sqlite.rows.next_name"
+            | "std.db.sqlite.rows.current_name"
+            | "std.db.sqlite.rows.stmtref"
+            | "std.db.sqlite.rows.colindex"
+            | "std.db.sqlite.rows.payload_error"
+            | "std.db.sqlite.rows.bytes_error"
+            | "std.db.sqlite.rows.payload_text"
+            | "std.db.sqlite.rows.optional_row_text"
+            | "std.db.sqlite.rows.payload_bytes"
+            | "std.db.sqlite.rows.optional_row_bytes"
+            | "std.db.sqlite.field_index"
+            | "std.db.sqlite.row_text"
+            | "std.db.sqlite.row_bytes"
+            | "std.serial.wrap"
+            | "std.serial.decode_stack_error_mut"
+            | "std.serial.decode_stack_error_ref"
+            | "std.serial.error"
+            | "std.serial.at"
+            | "std.serial.SerialError"
+            | "std.serial.SerialError.new"
+            | "std.serial.SerialError.__init__"
+            | "std.serial.SerialError.at"
             | "std.db.kv.checked"
             | "std.db.kv.table_name"
             | "std.db.kv.Store.lookup"
@@ -280,6 +325,25 @@ impl Frame<'_, '_> {
         let body = name
             .trim_end_matches("$selected")
             .trim_end_matches("$dispatch");
+        // Direct SQLite rows use the codec for scalars and missing
+        // optional fields. A fallback decoder can invoke arbitrary
+        // constructors that do not receive the selected policy.
+        if matches!(body, "std.serial.decode" | "std.serial.absent")
+            && matches!(f.sig.inputs.first(), Some((_, Ty::Ref(t, _)))
+                if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.db.sqlite.rows.Projection"))
+        {
+            let ty = success(&f.sig.outputs[0]);
+            if crate::sqlite::RowField::classify(&ty).is_some_and(|field| {
+                if body == "std.serial.absent" {
+                    field.optional
+                } else {
+                    field.kind == crate::sqlite::FieldKind::Scalar
+                }
+            }) {
+                return Ok(None);
+            }
+            return Err(self.unknown("a fallback SQLite row decoder"));
+        }
         if inferred(body)
             || symbol.starts_with("__plenty_closure_")
             || symbol.starts_with("__plenty_anonymous_")
@@ -303,23 +367,7 @@ impl Frame<'_, '_> {
         let ty = f.sig.outputs.first().unwrap_or(&Ty::Unit);
         let provider = |i: usize| args[i].value.provider(&self.at);
         let fresh = |i: usize| Fact::fresh(provider(i), &self.at);
-        let list = |deps: Deps, items: Deps| Fact {
-            own: deps,
-            shape: Shape::List(List::many(items)),
-        };
         let empty = Fact::unknown;
-        // These contracts describe the concrete B13 operations. An arbitrary
-        // callback can use different providers for workspace and output.
-        let storage = match name {
-            "std.db.sqlite.rows.Reader.collect_in" => Some(1),
-            "std.db.sqlite.Statement.column_name_in" | "std.db.sqlite.Statement.text_in" => Some(2),
-            _ => None,
-        };
-        if let Some(i) = storage
-            && !allocator_parameter(f, i)
-        {
-            return Err(self.unknown(&format!("custom storage in `{name}`")));
-        }
         let result = match name {
             "SpikeSelection.new" => empty(),
             "SpikeSelection.__enter__" => {
@@ -485,7 +533,9 @@ impl Frame<'_, '_> {
             // SQLite copies bindings. Only a selected text result can
             // retain the caller's provider at this boundary. A blob
             // asks the actual storage callback for its destination.
-            "std.db.sqlite.Statement.column_name_in" | "std.db.sqlite.Statement.text_in" => {
+            "std.db.sqlite.Statement.column_name_in" | "std.db.sqlite.Statement.text_in"
+                if allocator_parameter(f, 2) =>
+            {
                 // Short values may be stored inline. The length comes
                 // from the active statement and is unknown to the proof.
                 let mut text = fresh(2);
@@ -495,6 +545,8 @@ impl Frame<'_, '_> {
             "std.db.sqlite.Statement.column_name"
             | "std.db.sqlite.Statement.text"
             | "std.db.sqlite.Statement.blob"
+            | "std.db.sqlite.Statement.integer"
+            | "std.db.sqlite.Statement.real"
             | "std.db.sqlite.Statement.kind"
             | "std.db.sqlite.Statement.is_null"
             | "std.db.sqlite.Statement.step"
@@ -502,26 +554,6 @@ impl Frame<'_, '_> {
             | "std.db.sqlite.Statement.bind_text"
             | "std.db.sqlite.Statement.bind_blob"
             | "std.db.sqlite.Connection.prepare" => empty().fallible(),
-            "std.db.sqlite.rows.Reader.collect_in" | "std.db.sqlite.rows.Reader.collect" => {
-                let deps = if name.ends_with("_in") {
-                    fresh(1).own
-                } else {
-                    Deps::new()
-                };
-                list(deps.clone(), deps).fallible()
-            }
-            "std.db.sqlite.rows.Reader.collect_into" => {
-                let mut out = args[1].value.clone();
-                if out.controls() {
-                    return Err(self.unknown("collect_into over a controlled owner"));
-                }
-                let mut rows = out.contents();
-                include(&mut rows, out.own.clone());
-                out.shape = Shape::List(List::many(rows));
-                // Whole rows published before refusal remain on either exit.
-                s.replace(args[1].target()?, out)?;
-                empty().fallible()
-            }
             // Explicit range steps arrive through NonZero[i64]'s field.
             "NonNegative.new" | "NonZero.new" | "Positive.new" => {
                 Fact::fields([("value".into(), args[0].value.clone())])
@@ -539,8 +571,8 @@ impl Frame<'_, '_> {
             | "std.db.kv.memory"
             | "std.db.kv.Store.put"
             | "std.db.sqlite.memory"
-            | "std.db.sqlite.failure"
-            | "std.db.sqlite.rows.reader" => empty(),
+            | "std.db.sqlite.Statement.column_count"
+            | "std.db.sqlite.failure" => empty(),
             _ => return Err(self.unknown(&format!("library call `{symbol}`"))),
         };
         if !f.sig.outputs.is_empty() {

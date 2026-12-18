@@ -344,7 +344,6 @@ impl<'p> Frame<'_, 'p> {
         let mut effect =
             self.checker
                 .infer_at(name, relative, ids.actual.len(), &evidence, forwarded_at)?;
-        ids.instantiate(&mut effect, &mut self.next);
         let label = match f.origins.scoped_source.as_deref() {
             Some(Source::Wrapper { callee, .. }) => self
                 .checker
@@ -363,6 +362,34 @@ impl<'p> Frame<'_, 'p> {
             "spike_detach" => Some("detached_copy"),
             _ => super::contracts::constructor(label),
         };
+        // Remap acquisitions while inputs are still relative. A library
+        // helper can publish its storage by writing into a borrowed list
+        // as well as by returning a new owner. Preserve user callbacks.
+        if (support.is_some()
+            || f.origins.standard_library
+            || symbol.starts_with("__plenty_sorted"))
+            && let Some(start) = &f.location
+        {
+            for edge in &mut effect.exits {
+                for value in edge
+                    .result
+                    .iter_mut()
+                    .chain(edge.writes.iter_mut().map(|(_, v)| v))
+                {
+                    value.traces(|_, trace| {
+                        for at in [&mut trace.creation, &mut trace.selection]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if at.file == start.file && at.line >= start.line {
+                                at.clone_from(&self.at);
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        ids.instantiate(&mut effect, &mut self.next);
         let label = support.unwrap_or_else(|| {
             if label.starts_with("__plenty_closure_") {
                 "closure"
@@ -437,24 +464,6 @@ impl<'p> Frame<'_, 'p> {
                     && let Some((_, text)) = arms.get_mut(&0)
                 {
                     text.shape = shape.clone();
-                }
-                // Point to the call for acquisitions inside the library,
-                // prelude or generated copy, preserving input and scope sites.
-                if (support.is_some()
-                    || f.origins.standard_library
-                    || symbol.starts_with("__plenty_sorted"))
-                    && let Some(start) = &f.location
-                {
-                    out.traces(|_, trace| {
-                        for at in [&mut trace.creation, &mut trace.selection]
-                            .into_iter()
-                            .flatten()
-                        {
-                            if at.file == start.file && at.line >= start.line {
-                                at.clone_from(&self.at);
-                            }
-                        }
-                    });
                 }
                 if !self.f.origins.standard_library && !label.starts_with("__plenty_") {
                     out.via(&self.at, &format!("`{label}` returned this backing"));

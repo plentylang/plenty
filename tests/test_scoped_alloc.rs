@@ -4609,6 +4609,92 @@ fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_bu
 }
 
 #[test]
+fn sqlite_row_storage_follows_the_factory_and_the_field_that_leaves_the_row() {
+    let source = case("sqlite_rows");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 10);
+    for (n, attempt) in attempts[..9].iter().enumerate() {
+        assert_eq!(
+            *attempt,
+            format!("{}0\n{}refused\n", "1\n".repeat(n), "-1\n".repeat(n))
+        );
+    }
+    // Six payload grants and three for the list. Only the extracted
+    // blob's two grants survive the row and list.
+    assert_eq!(
+        attempts[9],
+        format!(
+            "{}2 False False\n{}128\n-1\n-1\n8\n",
+            "1\n".repeat(9),
+            "-1\n".repeat(7)
+        )
+    );
+    for method in ["reader.collect()", "reader.collect_in(&a)"] {
+        assert_eq!(
+            out,
+            native(&source.replace("reader.collect_in(&data)", method))
+        );
+    }
+    let early = source.replace("            drop(photo)\n", "");
+    for kept in [
+        early.clone(),
+        early
+            .replace("(i64, Bytes)", "(i64, str)")
+            .replace("row.photo.unwrap()", "row.name.unwrap()")
+            .replace("print(photo[0])", "print(photo)"),
+    ] {
+        reject(
+            &kept,
+            &[
+                "allocator `a`",
+                "`photo` may depend",
+                "main.arena:23:9: storage acquired here",
+                "`unpack` returned this backing",
+            ],
+        );
+    }
+
+    let independent = early.replace(
+        "        list[T]()",
+        "        with system():\n            list[T]()",
+    );
+    assert_eq!(
+        native(&independent),
+        "2 False False\n128\n8\nbaseline\n".repeat(10)
+    );
+}
+
+#[test]
+fn sqlite_row_fields_handle_nulls_omitted_columns_and_scalar_decoders() {
+    let source = case("sqlite_rows");
+    let nulls = source.replace(
+        "'long text 1' AS name, x'ff' AS photo",
+        "NULL AS name, NULL AS photo",
+    );
+    let out = native(&nulls);
+    assert_eq!(out.matches("refused\nbaseline\n").count(), 6);
+    assert_eq!(out.matches("2 True True\n").count(), 4);
+    let missing = source
+        .replace(", 'long text 1' AS name", "")
+        .replace(", 'long text 2'", "");
+    let out = native(&missing);
+    assert_eq!(out.matches("refused\nbaseline\n").count(), 7);
+    assert_eq!(out.matches("2 True False\n").count(), 3);
+
+    let more = source
+        .replace(
+            "    id: i64",
+            "    id: i64\n    active: bool\n    code: u64\n    decimal: f64",
+        )
+        .replace("AS id,", "AS id, 1 AS active, 4 AS code, 1.0 AS decimal,")
+        .replace("SELECT 8,", "SELECT 8, 0, 3, 5.0,");
+    assert_eq!(native(&more), native(&source));
+    let fallback = source.replace("    id: i64", "    id: i64\n    tags: Option[list[str]]");
+    reject(&fallback, &["fallback SQLite row decoder"]);
+}
+
+#[test]
 fn sqlite_retry_publishes_whole_rows_to_the_destination() {
     // The serialization stack proof only admits bounded provider adapters.
     // These callbacks print their scalar label on grant, its negation on

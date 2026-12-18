@@ -49,9 +49,7 @@ impl Fact {
                 if items.tail.iter().any(Fact::controls) {
                     return self.borrowed();
                 }
-                let mut out = Self::opaque(items.contents());
-                out.uncertain();
-                out
+                items.any_item()
             }
             Shape::Table(items) => Self::opaque(items.contents()),
             _ => Self::opaque(self.all()),
@@ -113,9 +111,14 @@ impl Frame<'_, '_> {
         }
         let result = match op {
             C::Range(_) => Fact::unknown(),
-            // Both return scalars. BlobCopy writes into reserved bytes,
+            // Both the codec and its typed failure helper are reachable.
+            C::SerialStackReady { .. } => Fact::unknown(),
+            // These return scalars. BlobCopy writes into reserved bytes,
             // so the caller's buffer keeps its original provider.
-            C::Sqlite(SqliteOp::BlobLength | SqliteOp::BlobCopy) => Fact::unknown(),
+            C::Sqlite(SqliteOp::BlobLength | SqliteOp::BlobCopy | SqliteOp::FieldIndex) => {
+                Fact::unknown()
+            }
+            C::ReservedRow(list, action) => self.reserved_row(&mut s, list, *action, &args)?,
             C::Next(_) => return self.advance(s, &args[0]),
             C::HashIterFirst(_) if matches!(&first().shape, Shape::Table(table) if table.len() == Some(0)) => {
                 Fact::new(Shape::Int(0))
@@ -506,7 +509,7 @@ impl Frame<'_, '_> {
         // The runtime invokes the key repeatedly in an unspecified order.
         // Check a representative row, requiring the caller state to match
         // on every exit. A discarded key cannot escape, but an error can.
-        let row = Operand::new(Fact::opaque(items.contents()));
+        let row = Operand::new(items.any_item());
         let inputs = vec![args[1].clone(), row];
         for mut after in self.invoke(s.clone(), &sort.key_of, inputs)? {
             let returned = after.pop()?.value;

@@ -110,6 +110,7 @@ PREMATURE = {
     "sort_storage": [("    drop(kept)\n", "")],
     "sort_subset": [("words.pop(0)", "words.pop(2)")],
     "sorted_copy": [("    drop(result)\n", "")],
+    "sqlite_rows": [("            drop(photo)\n", "")],
     "sqlite_values": [("    drop(result)\n", "")],
     "set_transfer": [("    drop(saved)\n", "")],
     "shared": [("    drop(two)\n", "")],

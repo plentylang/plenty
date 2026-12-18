@@ -422,7 +422,10 @@ impl Fact {
             }
             Shape::Variants(arms) => arms.values_mut().for_each(|(_, item)| item.map(f)),
             Shape::List(items) => {
-                map(&mut items.prefix, f);
+                items.prefix.map(|deps| map(deps, f));
+                if let Some(row) = &mut items.pending {
+                    row.map(f);
+                }
                 items.tail.iter_mut().for_each(|item| item.map(f));
             }
             Shape::Table(items) => {
