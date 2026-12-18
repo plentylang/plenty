@@ -4740,7 +4740,7 @@ impl Lower<'_> {
         } else {
             self.observe_method_receiver(base, ops)?
         };
-        if matches!(ty, Ty::Ref(_, true)) {
+        if matches!(ty, Ty::Ref(..)) {
             return self.returned_receiver_method(base, name, None, args, ty, ops);
         }
         self.observed_method(base, name, args, ty, loans, ops)
@@ -5185,7 +5185,7 @@ impl Lower<'_> {
         ) {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
-                if matches!(observed.0, Ty::Ref(_, true)) {
+                if matches!(observed.0, Ty::Ref(..)) {
                     return self
                         .returned_receiver_method(base, name, None, args, observed.0, ops)
                         .map(Some);
@@ -5302,7 +5302,7 @@ impl Lower<'_> {
                 && !self.is_function_place(base)
             {
                 let actual = self.value(base, ops)?;
-                if matches!(&actual, Ty::Ref(inner, true) if classes::inherent_receiver(&classes::unbox((**inner).clone())))
+                if matches!(&actual, Ty::Ref(inner, _) if classes::inherent_receiver(&classes::unbox((**inner).clone())))
                 {
                     return self
                         .returned_receiver_method(base, name, None, args, actual, ops)

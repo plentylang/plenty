@@ -1943,3 +1943,37 @@ drop(w)
         "drop 1\ndrop 2\n9\ndrop 1\ndrop 2\n",
     );
 }
+
+#[test]
+fn shared_receiver_drops_once_at_the_owner_even_when_suspended() {
+    run_views(
+        r#"
+class Watch:
+    n: i64
+    def read(self) -> i64:
+        self.n
+    def __del__(self: &mut Watch) -> ():
+        print("destroy", self.n).unwrap()
+
+def lend(w: &Watch) -> &Watch:
+    w
+
+def values() -> Generator[i64]:
+    w = Watch(3)
+    yield (&w).read()
+    yield w.read()
+
+a = Watch(1)
+b = Watch(2)
+print((&a).read(), b.read()).unwrap()
+print(lend(&a).read()).unwrap()
+drop(a)
+drop(b)
+mut it = values()
+print(next(it).unwrap()).unwrap()
+drop(it)
+print("done").unwrap()
+"#,
+        "1 2\n1\ndestroy 1\ndestroy 2\n3\ndestroy 3\ndone\n",
+    );
+}
