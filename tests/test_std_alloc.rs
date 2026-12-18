@@ -409,3 +409,22 @@ def main() -> Result[(), AllocError | IoError]:
         "40 400\n",
     );
 }
+
+#[test]
+fn shared_receiver_releases_registered_allocator_after_last_list() {
+    let policy = super::test_std_alloc_set_algebra::POLICY;
+    assert_stdout(
+        &format!(
+            r#"{policy}
+def main() -> ():
+    a = budget("destroy", 8)
+    values = (&a).list_with_capacity[i64](8).unwrap()
+    drop(a)
+    print(len(values)).unwrap()
+    drop(values)
+    print("done").unwrap()
+"#
+        ),
+        "0\ndestroy 5 3\ndone\n",
+    );
+}

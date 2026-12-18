@@ -64,7 +64,8 @@ impl Lower<'_> {
         } else {
             None
         };
-        let actual = self.expr_hinted(base, hint, ops)?;
+        let actual =
+            self.builtin_receiver(base, ops, |this, ops| this.expr_hinted(base, hint, ops))?;
         if let Some(actual) = &actual
             && let Some(result) = self.computed_inherent_method(base, name, args, actual, ops)
         {

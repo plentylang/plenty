@@ -1953,10 +1953,28 @@ impl Lower<'_> {
             return result;
         }
         let observed = self.observe_method_receiver(base, ops)?;
-        if matches!(observed.0, Ty::Ref(_, true)) {
+        if matches!(observed.0, Ty::Ref(..)) {
             return self.returned_receiver_method(base, name, Some(types), args, observed.0, ops);
         }
         self.temporary_class_method(base, name, Some(types), args, observed, ops)
+    }
+
+    /// Builtins supply different inference contexts for owned operands.
+    /// An explicit shared receiver always borrows like an ordinary method,
+    /// including when its owner lives only for the full expression.
+    pub(super) fn builtin_receiver<T: From<Ty>>(
+        &mut self,
+        base: &Expr,
+        ops: &mut Vec<Op>,
+        owned: impl FnOnce(&mut Self, &mut Vec<Op>) -> Result<T>,
+    ) -> Result<T> {
+        if let Expression::Unary(op, inner) = &ungroup(base).kind
+            && op == "&"
+        {
+            let (reference, _) = self.shared_argument(inner, None, ops)?;
+            return Ok(reference.into());
+        }
+        owned(self, ops)
     }
 
     /// Builtin method names can also name inherent methods. Resolve that case
@@ -1975,7 +1993,7 @@ impl Lower<'_> {
         {
             return None;
         }
-        if matches!(actual, Ty::Ref(_, true)) {
+        if matches!(actual, Ty::Ref(..)) {
             return Some(self.returned_receiver_method(
                 base,
                 name,
@@ -1985,14 +2003,11 @@ impl Lower<'_> {
                 ops,
             ));
         }
-        if matches!(actual, Ty::Ref(_, false)) {
-            return None;
-        }
         self.unbox_to(actual.clone(), &receiver, ops);
         Some(self.temporary_class_method(base, name, None, args, (receiver, vec![]), ops))
     }
 
-    /// Keep a computed exclusive reference and its original loan together while
+    /// Keep a computed reference and its original loan together while
     /// checking the call, just as for a source-level reference binding. A method
     /// that lends from the receiver can then forward that provenance to its caller.
     pub(super) fn returned_receiver_method(
@@ -2006,7 +2021,17 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let origin = self.reference_origin(base, ops)?;
         let reference = self.unbox_reference(reference, ops);
-        let class_receiver = matches!(&reference, Ty::Ref(inner, _) if inherent_receiver(inner));
+        let shared = matches!(reference, Ty::Ref(_, false));
+        if let Ty::Ref(inner, false) = &reference
+            && inner.affine()
+            && let Some(owner) = method_owner(inner)
+        {
+            self.check_borrowed_receiver(base, owner, name)?;
+        }
+        // Mutex dispatch checks the reference binding itself to diagnose
+        // attempts to consume a borrowed mutex with into_inner().
+        let class_receiver = matches!(&reference, Ty::Ref(inner, _)
+            if inherent_receiver(inner) && crate::mutex::class(inner).is_none());
         let slot = self.operand_slot(reference.clone(), &base.at)?;
         ops.push(Op::StoreLocal(slot));
         let binding = format!("__plenty_receiver_{slot}");
@@ -2040,7 +2065,32 @@ impl Lower<'_> {
         self.names.remove(&binding);
         self.reference_locals.remove(&slot);
         self.spare_operands.push(slot);
-        result
+        let result = result?;
+        if shared {
+            self.check_temporary_receiver_result(base, &result, &[origin])?;
+        }
+        Ok(result)
+    }
+
+    fn check_borrowed_receiver(&mut self, base: &Expr, owner: &str, name: &str) -> Result<()> {
+        self.sync_data()?;
+        let callee = method(owner, name);
+        let consumes = if let Some(template) = self.generics.templates.get(&callee) {
+            !matches!(template.inputs[0].1.name.as_deref(), Some("&" | "&mut"))
+        } else {
+            self.generics
+                .methods
+                .get(&callee)
+                .is_some_and(|(inputs, _)| {
+                    inputs.first().is_some_and(|t| !matches!(t, Ty::Ref(..)))
+                })
+        };
+        if consumes {
+            return Err(base
+                .at
+                .error("cannot consume a borrowed method receiver; pass an owned value"));
+        }
+        Ok(())
     }
 
     pub(super) fn temporary_class_method(
@@ -2058,22 +2108,8 @@ impl Lower<'_> {
                 .at
                 .error("generic methods require a class or enum receiver"));
         };
-        self.sync_data()?;
-        let callee = method(owner, name);
-        let consumes = if let Some(template) = self.generics.templates.get(&callee) {
-            !matches!(template.inputs[0].1.name.as_deref(), Some("&" | "&mut"))
-        } else {
-            self.generics
-                .methods
-                .get(&callee)
-                .is_some_and(|(inputs, _)| {
-                    inputs.first().is_some_and(|t| !matches!(t, Ty::Ref(..)))
-                })
-        };
-        if consumes && ty.affine() && !loans.is_empty() {
-            return Err(base
-                .at
-                .error("cannot consume a borrowed method receiver; pass an owned value"));
+        if ty.affine() && !loans.is_empty() {
+            self.check_borrowed_receiver(base, owner, name)?;
         }
         // `observe` may already hold the temporary owner in a slot and push a
         // view of it; reuse that owner for either receiver mode, not a second copy.
@@ -2110,11 +2146,19 @@ impl Lower<'_> {
         let result = self.class_method(&expr, owner, name, types, args, ops)?;
         self.names.remove(&receiver);
         self.expression_temps.push(slot);
-        // The result borrows the receiver slot, a full-expression temporary,
-        // so binding or returning it is rejected as for a temporary argument
-        // (issue #597). A receiver viewing other storage would end that loan
-        // here while the result still aliases it, so only receivers wholly
-        // held by full-expression temporaries may return references.
+        self.check_temporary_receiver_result(base, &result, &loans)?;
+        Self::end_reads(loans, ops);
+        Ok(result)
+    }
+
+    // Only shared temporary receivers backed entirely by full-expression
+    // temporaries may lend a result (issue #597).
+    fn check_temporary_receiver_result(
+        &self,
+        base: &Expr,
+        result: &Type,
+        loans: &[usize],
+    ) -> Result<()> {
         if result.as_ref().is_some_and(Ty::carries_loan)
             && loans
                 .iter()
@@ -2125,8 +2169,7 @@ impl Lower<'_> {
                  reference; bind the receiver to a name first",
             ));
         }
-        Self::end_reads(loans, ops);
-        Ok(result)
+        Ok(())
     }
 
     /// Holds the temporary a method receiver projects from, such as the list
@@ -2234,6 +2277,12 @@ pub(super) fn inherent_receiver(ty: &Ty) -> bool {
         Ty::Enum(enumeration) => !enumeration.is_option() && !enumeration.is_result(),
         _ => false,
     }
+}
+
+/// Preserve the address of an inherent receiver through dispatch. Reading
+/// the referent into an owned temporary can split its destructor state.
+pub(super) fn receiver_reference(ty: &Ty) -> bool {
+    matches!(ty, Ty::Ref(inner, mutable) if *mutable || inherent_receiver(&unbox((**inner).clone())))
 }
 
 pub(super) fn field_index(

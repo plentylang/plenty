@@ -1943,3 +1943,92 @@ drop(w)
         "drop 1\ndrop 2\n9\ndrop 1\ndrop 2\n",
     );
 }
+
+#[test]
+fn shared_receiver_drops_once_at_the_owner_even_when_suspended() {
+    run_views(
+        r#"
+class Watch:
+    n: i64
+    def read(self) -> i64:
+        self.n
+    def __del__(self: &mut Watch) -> ():
+        print("destroy", self.n).unwrap()
+
+def lend(w: &Watch) -> &Watch:
+    w
+
+def values() -> Generator[i64]:
+    w = Watch(3)
+    yield (&w).read()
+    yield w.read()
+
+a = Watch(1)
+b = Watch(2)
+print((&a).read(), b.read()).unwrap()
+print(lend(&a).read()).unwrap()
+drop(a)
+drop(b)
+mut it = values()
+print(next(it).unwrap()).unwrap()
+drop(it)
+print("done").unwrap()
+"#,
+        "1 2\n1\ndestroy 1\ndestroy 2\n3\ndestroy 3\ndone\n",
+    );
+}
+
+#[test]
+fn inherent_keys_drops_each_receiver_at_its_own_lifetime_boundary() {
+    run_views(
+        r#"
+class Watch:
+    n: i64
+    def keys(self) -> i64:
+        self.n
+    def __del__(self: &mut Watch) -> ():
+        print("destroy", self.n).unwrap()
+
+w = Watch(1)
+print((&w).keys()).unwrap()
+print(Watch(2).keys()).unwrap()
+print((&Watch(3)).keys()).unwrap()
+drop(w)
+"#,
+        "1\n2\ndestroy 2\n3\ndestroy 3\ndestroy 1\n",
+    );
+}
+
+#[test]
+fn builtin_names_allow_shared_temporary_receivers() {
+    let mut source = String::from(
+        "class Watch:\n    n: i64\n    def __del__(self) -> ():\n        print(\"drop\", self.n).unwrap()\n",
+    );
+    let mut calls = String::new();
+    let mut expected = String::new();
+    for (i, name) in [
+        "unwrap",
+        "unwrap_or",
+        "ok_or",
+        "map_error",
+        "unwrap_or_else",
+        "ok_or_else",
+        "expect",
+        "map_or",
+        "map_or_else",
+        "drop_job",
+        "into_keys",
+        "into_values",
+        "items",
+        "values",
+    ]
+    .iter()
+    .enumerate()
+    {
+        source.push_str(&format!("    def {name}(self) -> i64:\n        self.n\n"));
+        calls.push_str(&format!("print((&Watch({i})).{name}()).unwrap()\n"));
+        expected.push_str(&format!("{i}\ndrop {i}\n"));
+    }
+    source.push_str(&calls);
+    run_views(&source, &expected);
+}

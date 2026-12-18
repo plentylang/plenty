@@ -341,7 +341,8 @@ impl Lower<'_> {
         args: &[Expr],
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        let actual = self.expr_expected(base, None, ops)?;
+        let actual =
+            self.builtin_receiver(base, ops, |this, ops| this.expr_expected(base, None, ops))?;
         if let Some(actual) = &actual
             && let Some(result) = self.computed_inherent_method(base, "drop_job", args, actual, ops)
         {

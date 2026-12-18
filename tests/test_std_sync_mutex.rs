@@ -419,6 +419,10 @@ fn the_locked_reference_stays_in_its_block() {
 #[test]
 fn a_locked_mutex_cannot_move() {
     rejects_body(
+        "m = Mutex(1)\ndrop((&m).into_inner())",
+        "into_inner consumes an owned mutex, not a reference",
+    );
+    rejects_body(
         "m = Mutex(1)\nwith m.lock() as v:\n    n = m",
         "conflicting borrow: cannot move `m` while it is borrowed",
     );

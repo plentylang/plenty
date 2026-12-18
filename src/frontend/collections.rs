@@ -4490,7 +4490,9 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let context = expected.map(|t| crate::sum::result(t, crate::sum::alloc_error()));
-        let actual = self.expr_expected(base, context, ops)?;
+        let actual = self.builtin_receiver(base, ops, |this, ops| {
+            this.expr_expected(base, context, ops)
+        })?;
         if actual.as_ref().is_some_and(Ty::dictionary_view) {
             return Err(base.at.error("keys() returns a borrowed KeyView, not a Result; use keys_snapshot(), into_keys(), or to_set() for owned results"));
         }
@@ -4565,7 +4567,9 @@ impl Lower<'_> {
             }
         };
         let start = self.locals.len();
-        let ty = self.expr_hinted(base, payload_hint.map(crate::sum::option), ops)?;
+        let ty = self.builtin_receiver(base, ops, |this, ops| {
+            this.expr_hinted(base, payload_hint.map(crate::sum::option), ops)
+        })?;
         if let Some(actual) = &ty
             && let Some(result) = self.computed_inherent_method(base, name, args, actual, ops)
         {
@@ -4740,7 +4744,7 @@ impl Lower<'_> {
         } else {
             self.observe_method_receiver(base, ops)?
         };
-        if matches!(ty, Ty::Ref(_, true)) {
+        if matches!(ty, Ty::Ref(..)) {
             return self.returned_receiver_method(base, name, None, args, ty, ops);
         }
         self.observed_method(base, name, args, ty, loans, ops)
@@ -5185,7 +5189,7 @@ impl Lower<'_> {
         ) {
             if self.place_type(base).is_none() {
                 let observed = self.observe_method_receiver(base, ops)?;
-                if matches!(observed.0, Ty::Ref(_, true)) {
+                if matches!(observed.0, Ty::Ref(..)) {
                     return self
                         .returned_receiver_method(base, name, None, args, observed.0, ops)
                         .map(Some);
@@ -5207,7 +5211,7 @@ impl Lower<'_> {
             return self.fallible_mutation(base, name, args, ops).map(Some);
         }
         if matches!(name, "into_values" | "into_keys") {
-            let ty = self.value(base, ops)?;
+            let ty = self.builtin_receiver(base, ops, |this, ops| this.value(base, ops))?;
             if let Some(result) = self.computed_inherent_method(base, name, args, &ty, ops) {
                 return result.map(Some);
             }
@@ -5301,12 +5305,12 @@ impl Lower<'_> {
             let (reference, loan) = if self.place_type(base).is_none()
                 && !self.is_function_place(base)
             {
-                let actual = self.value(base, ops)?;
-                if matches!(&actual, Ty::Ref(inner, true) if classes::inherent_receiver(&classes::unbox((**inner).clone())))
+                let actual = self.builtin_receiver(base, ops, |this, ops| this.value(base, ops))?;
+                // Dispatch before lending a dictionary temporary. An inherent
+                // method must keep the original owner for destruction.
+                if let Some(result) = self.computed_inherent_method(base, name, args, &actual, ops)
                 {
-                    return self
-                        .returned_receiver_method(base, name, None, args, actual, ops)
-                        .map(Some);
+                    return result.map(Some);
                 }
                 self.lend_argument_value(base, actual, ops)?
             } else {
@@ -5316,19 +5320,6 @@ impl Lower<'_> {
             let Ty::Ref(owner, _) = reference else {
                 return Err(base.at.error(format!("{name} requires a dictionary")));
             };
-            if classes::inherent_receiver(&owner) {
-                ops.push(Op::ReadRef((*owner).clone()));
-                return self
-                    .temporary_class_method(
-                        base,
-                        name,
-                        None,
-                        args,
-                        ((*owner).clone(), vec![loan]),
-                        ops,
-                    )
-                    .map(Some);
-            }
             if !args.is_empty() {
                 return Err(base.at.error(format!("{name} takes no arguments")));
             }

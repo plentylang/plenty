@@ -2270,6 +2270,9 @@ impl Lower<'_> {
             }
             Expression::Unary(op, inner) if op == "&" => {
                 let (ty, loan) = self.shared_argument(inner, expected, ops)?;
+                if method_receiver && classes::receiver_reference(&ty) {
+                    return Ok((ty, vec![loan]));
+                }
                 match ty {
                     Ty::Ref(inner, _) => {
                         ops.push(Op::ReadRef((*inner).clone()));
@@ -2298,7 +2301,7 @@ impl Lower<'_> {
                 let ty = self.expr_expected(e, expected, ops)?;
                 let ty = self.stored(ty, ops);
                 if matches!(ty, Ty::KeyView(_) | Ty::DictView(..) | Ty::View(..))
-                    || method_receiver && matches!(ty, Ty::Ref(_, true))
+                    || method_receiver && classes::receiver_reference(&ty)
                 {
                     let loan = self.reference_origin(e, ops)?;
                     Ok((ty, vec![loan]))
