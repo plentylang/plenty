@@ -318,6 +318,53 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
+fn copying_boxed_elements_preserves_capacity_and_owns_each_copy() {
+    native(
+        r#"from std.alloc import FixedList
+
+def main() -> Result[(), AllocError | IoError]:
+    mut items = FixedList[Box[i64]].with_capacity(2)?
+    items.append(Box(71)?).unwrap()
+    mut a = copy(items)?
+    mut b = copy(&items)?
+    drop(items)
+    a.append(Box(72)?).unwrap()
+    print(a.capacity(), a)?
+    drop(a)
+    b.append(Box(73)?).unwrap()
+    print(b.capacity(), b)?
+    Ok(())
+"#,
+        "2 [Box(71), Box(72)]\n2 [Box(71), Box(73)]",
+    );
+}
+
+#[cfg(feature = "runtime-checks")]
+#[test]
+fn failed_element_copy_releases_the_partial_fixed_list() {
+    native(
+        r#"from std.alloc import FixedList
+
+def main() -> Result[(), AllocError | IoError]:
+    mut items = FixedList[Box[i64]].with_capacity(3)?
+    items.append(Box(71)?).unwrap()
+    # The same budget must cover the destination list and exactly one box.
+    print("__test_fail_allocations_after_3__")?
+    first = copy(&items)
+    print("__test_restore_allocations__")?
+    drop(first.unwrap())
+    items.append(Box(72)?).unwrap()
+    print("__test_fail_allocations_after_3__")?
+    result = copy(&items)
+    print("__test_restore_allocations__")?
+    print(result.is_err(), items)?
+    Ok(())
+"#,
+        "True [Box(71), Box(72)]",
+    );
+}
+
+#[test]
 fn insert_and_extend_return_rejected_affine_values() {
     native(
         r#"from std.alloc import FixedList, CapacityError, IndexError
