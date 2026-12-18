@@ -334,7 +334,7 @@ counts the storage requested from the provider.
 ### Does cleanup visit each element?
 
 An ordinary helper builds `[Box(i)? for i in range(n)]`. The caller
-checks the length inside a 96 KiB scratch scope. All three builds use
+checks the length inside a fresh 96 KiB scratch scope per list. All three builds use
 the same source. Times include constructing 4,000 lists of 512 boxes.
 An independent run increases capacity in 16-byte steps until one list
 fits. The two right columns count calls to `release_collection_content`
@@ -359,6 +359,42 @@ sharing one string drops from 513 to zero. Construction still costs
 work per entry. For example, the dictionary loop calls `plenty_release`
 after each insertion on both paths. These measurements do not predict
 how often a real application will qualify.
+
+### One scratch scope around the loop
+
+The same helper builds 4,000 lists of 512 boxes. Only one list is live
+at a time. A bump allocator keeps the space for all 4,000 until exit.
+The timer starts before setup and stops after the provider is released.
+The loop includes each local drop. Exit includes returning from the
+helper and releasing the backing block. Columns are independent medians.
+
+| Provider | Reserved MiB | Setup ms | Loop ms | Exit ms | Total ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary Plenty | — | <0.01 | 103.78 | <0.01 | 103.78 | 2.53 |
+| Plenty bump via `use` | 296.88 | 121.58 | 491.28 | 19.75 | 631.46 | 299.28 |
+| Retained ranges | 203.13 | 82.31 | 119.69 | 13.76 | 216.02 | 205.50 |
+| Bulk, same capacity | 203.13 | 82.13 | 75.99 | 13.73 | 171.78 | 205.51 |
+| Bulk, 36 KiB per list | 140.63 | 56.61 | 75.65 | 9.40 | 141.76 | 143.01 |
+
+With eight lists, Callgrind counted 4,104 calls to
+`release_collection_content` and 12,288 to `release_next` for ordinary
+Plenty, the bump provider and retained ranges. Bulk cleanup made zero
+calls to either function. All four made 16 top-level `plenty_release`
+calls. A provider can ignore individual frees while Plenty still walks
+every element. Skipping that walk requires proof that destruction has
+no other effects.
+
+The system parent supplies one zeroed block and takes it back in one
+call. The cost depends on the size of the block. With a fixed 140.63 MiB
+reservation, exit took 8.30, 8.41, 8.86 and 9.40 ms for 1, 100, 1,000
+and 4,000 lists. Reserving 36 KiB per list instead gave 0.004, 0.19,
+2.25 and 9.40 ms respectively.
+
+Shorter lifetimes helped on this machine. A fresh bulk scope per
+1, 2, 4, 16 or 100 lists took 73–77 ms total, including two clock
+reads per batch inside the helper. At 16 lists per scope, 250 releases
+gave 73.02 ms and 3.10 MiB peak RSS. The small differences between
+batches give little reason to prefer a particular batch size.
 
 ### Keeping the result
 

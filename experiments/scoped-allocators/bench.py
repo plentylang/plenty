@@ -356,6 +356,14 @@ def cleanup_profile(name, driver, kind, width):
     source.write_text(cleanup_source(1, width) if kind == "list" else cleanup_table(kind, width))
     exe = WORK / f"{name}-{kind}-{width}"
     run(driver[0], "--no-strip", *driver[1:], source, "-o", exe)
+    counts = release_counts(exe)
+    for function in ("release_collection_content", "release_next"):
+        if (counts[function] == 0) != (name == "bulk"):
+            raise RuntimeError(f"unexpected destruction for {name} {kind} of {width}: {counts}")
+    return counts
+
+
+def release_counts(exe):
     run("valgrind", "-q", "--error-exitcode=2", "--leak-check=full", exe)
     atomic_counts(exe)
     releases = Counter()
@@ -365,11 +373,7 @@ def cleanup_profile(name, driver, kind, width):
             callee = line[4:].split("::")[-1]
         elif line.startswith("calls="):
             releases[callee] += int(line.split()[0].split("=")[1])
-    counts = {f: releases[f] for f in ("release_collection_content", "release_next", "plenty_release")}
-    for function in ("release_collection_content", "release_next"):
-        if (counts[function] == 0) != (name == "bulk"):
-            raise RuntimeError(f"unexpected destruction for {name} {kind} of {width}: {counts}")
-    return counts
+    return {f: releases[f] for f in ("release_collection_content", "release_next", "plenty_release")}
 
 
 def measure_cleanup(cpu, n, rounds, previous):

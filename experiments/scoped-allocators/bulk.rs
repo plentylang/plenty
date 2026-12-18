@@ -63,6 +63,9 @@ fn local_collection(op: &CollectionOp) -> bool {
         | Contains(_)
         | Range(_)
         | TextByteLen
+        // Reading the monotonic counter imports only a scalar. In particular,
+        // timing the end of a scope must not change its cleanup policy.
+        | Time(crate::time::TimeOp::Monotonic)
         | TextView(TextViewOp::OfStr | TextViewOp::Subview | TextViewOp::Len) => true,
         _ => false,
     }

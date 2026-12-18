@@ -61,6 +61,23 @@ def main() -> Result[(), AllocError]:
 }
 
 #[test]
+fn reading_the_monotonic_clock_keeps_the_bulk_path() {
+    let source = r#"
+import std.time
+
+def main() -> Result[(), AllocError]:
+    stamp = with scratch(4096)?:
+        rows = [Box(1)?]?
+        std.time.monotonic_now()
+    Ok(())
+"#;
+    assert_eq!(decisions(source, true, true), [true]);
+    assert!(!local_collection(&CollectionOp::Time(
+        crate::time::TimeOp::Sleep
+    )));
+}
+
+#[test]
 fn promotion_rebuilds_an_independent_result_on_either_exit() {
     for source in [
         include_str!("cases/scratch_promote.arena"),

@@ -219,6 +219,8 @@ cargo build --locked --release --features scoped-alloc-spike \
     --bin plenty --example scoped_alloc
 bench=experiments/scoped-allocators/bench.py
 python3 -B "$bench" --cleanup --cpu 4 --iterations 4000 --rounds 24
+python3 -B experiments/scoped-allocators/one_region.py --cpu 4 --rounds 24
+python3 -B experiments/scoped-allocators/one_region.py --profile
 python3 -B "$bench" --scratch --cpu 4 --iterations 50000 --rounds 24 --trace-slabs
 python3 -B "$bench" --cpu 4 --iterations 500000 --rounds 24 --trace-slabs
 python3 -B "$bench" --report --cpu 4 --iterations 20000 --rounds 24 --trace-slabs
@@ -232,6 +234,12 @@ python3 -B "$bench" --check-helpers --rounds 24
   of boxed lists and a set of keys sharing a string. The list capacity
   probe checks zero up to 96 KiB in 16-byte steps. For the `previous`
   control add `--previous PATH` with the release driver from `1386e1d73`.
+- [One region](measurements/one_region.jsonl) times setup, the loop and
+  exit inside the program. GNU `/usr/bin/time` supplies peak RSS. Batch
+  rows report only total time and peak RSS. `equal` matches the retained
+  capacity and `fixed` reserves the full 4,000-list bulk capacity.
+  [Release profiles](measurements/one_region_calls.jsonl) use separate
+  Memcheck and Callgrind runs with symbols.
 - [Scratch](measurements/scratch.jsonl) counts four rows, then compares
   retaining the list, rebuilding it by hand and promoting it. The rows
   share one non-inline string.
