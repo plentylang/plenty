@@ -146,6 +146,8 @@ empty range has no strict PEM form and is `InvalidLength`.
 ```text
 custom(symbols: &strview, padding: Option[u8] = Some(61u8))
     -> Result[Encoding, EncodingError]
+custom_in[A](storage: &A, symbols: &strview, padding: Option[u8] = Some(61u8))
+    -> Result[Encoding, EncodingError]
 ```
 
 `symbols` lists digits in increasing value order. It must contain 2, 4, 8, 16,
@@ -162,6 +164,17 @@ With no configured padding, `=` may itself be an alphabet symbol.
 | `decode(source: &[u8])` | `Result[Bytes, EncodingError]` |
 | `text(source: &[u8])` | `Result[str, EncodingError]` |
 | `from_text(text: &strview)` | `Result[Bytes, EncodingError]` |
+
+Choose table storage with `custom_in(&tables, symbols, padding)`. Choose
+result storage separately on each call. The methods above use ordinary
+storage even when `tables` supplied the alphabet.
+
+| Method | Storage selected by `out` |
+|---|---|
+| `encode_in(&out, source)` | Encoded bytes |
+| `decode_in(&out, source)` | Decoded bytes |
+| `text_in(&out, source)` | Temporary encoded bytes and any string allocation |
+| `from_text_in(&out, text)` | Decoded bytes from borrowed UTF-8 |
 
 Bits are read most significant first. Padding completes the smallest group of
 symbols representing whole bytes. Decoding accepts only the selected alphabet
@@ -184,8 +197,9 @@ always needs a string allocation. The `_in` forms release temporary storage
 on success or refusal and never retry with another allocator. Returned byte
 buffers keep the selected allocator for growth.
 
-`custom` allocates its alphabet and a 128-byte decoding table once; its shared methods do not mutate
-them. Construction and all codec allocations report `EncodingError.Allocation`.
+Each encoding owns a copy of the alphabet and a 128-byte decoding table.
+Construction releases partial tables on failure. Construction and all codec
+operations report allocation failures as `EncodingError.Allocation`.
 The source and existing encoding remain unchanged on failure.
 
 MIME encoding holds ordinary base64 plus its wrapped result; MIME decoding

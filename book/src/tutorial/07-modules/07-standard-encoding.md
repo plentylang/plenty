@@ -154,6 +154,12 @@ uses `out` for both the temporary bytes and the string. If you need bytes
 for a protocol, `std.encoding.base32_encode_in(&out, &data)?` saves the
 string allocation.
 
+For a reusable alphabet, choose where to keep its tables with
+`std.encoding.custom_in(&tables, "abcdefghijklmnopqrstuvwxyz234567", Nothing)?`.
+Use `lower.text_in(&out, &data)?` to put temporary bytes and any string
+allocation in `out`. This lets you keep the tables across requests while
+choosing fresh storage for each response.
+
 For email body transfer, `base64mime_text` wraps padded base64 at 76 columns using CRLF between
 lines. Only the MIME decoder skips ASCII space, tab, CR and LF; other invalid
 characters, incorrect padding and nonzero trailing bits still fail. It does
