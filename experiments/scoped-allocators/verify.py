@@ -23,6 +23,12 @@ MEMCHECK = (
 # compile and run, and the edited source must fail for a lifetime reason.
 PREMATURE = {
     "borrowed_rows": [("    rows.clear()\n", "")],
+    "box_error": [
+        ("Result[(), AllocError]", "Result[(), AllocError | alloc.BoxError[list[i64]]]"),
+        ("with use(out):\n        Box(rows)?", "out.box(rows)?"),
+    ],
+    "box_owner": [('saved = *boxed\n    print("unboxed")?\n    drop(saved)', "drop(boxed)")],
+    "boxed": [("    saved = *boxed\n    drop(b)", "    drop(b)\n    saved = *boxed")],
     "branch_callback": [("    drop(y)\n", "")],
     "branch_owner": [("    drop(nodes)\n", "")],
     "cancellation": [("    xs.clear()\n", "")],
@@ -67,9 +73,11 @@ PREMATURE = {
     "recursion": [("    drop(x)\n", "")],
     "resume_branch": [("            rows.clear()\n", "")],
     "resume_writes": [("    print(step(&mut one))?\n", "")],
+    "retry_box": [("saved = *retry\n            drop(second)", "drop(second)\n            saved = *retry")],
     "row_collect": [("    drop(rows)\n", "")],
     "same_arena": [("    drop(survivor)\n", "")],
     "set_transfer": [("    drop(saved)\n", "")],
+    "shared": [("    drop(two)\n", "")],
     "stored_key": [("    values.clear()\n", "")],
     "suffix": [("    drop(xs.pop())\n", "")],
     "table": [('remove(&mut table, "first")', 'remove(&mut table, "second")')],

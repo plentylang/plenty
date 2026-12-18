@@ -1,0 +1,10 @@
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    policy = a.share()
+    boxed = policy.box(a).unwrap()
+    drop(policy)
+    saved = *boxed
+    print("unboxed")?
+    drop(saved)
+    print("baseline")?
+    Ok(())

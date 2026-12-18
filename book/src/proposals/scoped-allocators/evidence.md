@@ -142,9 +142,9 @@ small variations show where the checker loses precision.
 The proof rejects a merge that would erase a destruction right. It also
 excludes uncertain borrowed positions, mutable access to an owner from
 a suspended generator, arbitrary destructor effects, foreign calls and
-unresolved indirect targets. It checks the bodies of `current` and
-`detached_copy`. Substituting a shallow string copy in the latter breaks
-the proof at the caller. Provider setup, generated formatting and selected
+unresolved indirect targets. It checks the bodies of `current`, the selected
+`Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
+breaks the proof at the caller. Provider setup, generated formatting and selected
 library operations use trusted contracts. There is no independently
 checked interface for separate compilation.
 
@@ -176,6 +176,13 @@ checked interface for separate compilation.
   In `documents.arena` replacing one entry releases that document before
   the next statement. Clearing the dictionary leaves a popped document
   usable.
+- In `box_error.arena` a local arena backs a list passed to `Box(rows)?`.
+  Refusal drops the list before propagating `AllocError`. Changing the
+  operation to `out.box(rows)?` and widening the error type makes the
+  list escape. The diagnostic identifies `BoxError.Allocation.original`.
+- In `box_owner.arena` an arena pays for a box that contains the arena
+  itself. Taking the owner out releases the box first. Dropping the whole
+  box would destroy the owner while its storage was needed for cleanup.
 - A list display and `list[i64]()` used to take different paths. Displays,
   constructors and collectors now select at the same point, including
   empty owners first grown after selection. `str.repr` and `str.from` use
@@ -191,13 +198,13 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 93 runnable cases passed `--check` and produced identical output in
+All 98 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 47 edits that request premature release,
+tries `escapes.arena` and 52 edits that request premature release,
 including edits in three package applications. Each diagnostic agreed
-across the six check and build combinations. None of the 288 attempts
+across the six check and build combinations. None of the 318 attempts
 produced a binary. Valgrind Memcheck found no errors or definite or
-indirect leaks in 186 default and fast-compile runs. These checks cover
+indirect leaks in 196 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -240,6 +247,16 @@ even for a provider with no successful requests.
   Removing one space from the query kept the stored key live. The diagnostic
   named that key. Keeping the returned list instead blocked release of
   the list's provider.
+- In `boxed.arena` an ordinary generic helper returns the same
+  `Result[Box[T], AllocError]` inside and outside selection. On refusal
+  the document releases its list and destroys its arena before the caller
+  handles the error. In `retry_box.arena` the explicit operation returns
+  the document. The caller drops the refusing provider, prints the original
+  list and retries through another provider.
+- `shared.arena` puts a selected list in a system-allocated `Shared`.
+  The second handle keeps the list live after the first is dropped. Giving
+  a shared value control of an arena would require proving which handle
+  is last. The experiment declines that case.
 
 ### Calls, suspension and cancellation
 

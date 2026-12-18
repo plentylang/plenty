@@ -14,6 +14,16 @@ def spike_pool(parent: &spike_alloc.Allocator, size: NonNegative[i64], count: No
 def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
     provider.share()
 
+# Ordinary Box(value) consumes its input even on refusal. Only the
+# explicit Allocator.box operation returns the original value for retry.
+def spike_box[T](out: &spike_alloc.Allocator, value: T) -> Result[Box[T], AllocError]:
+    match out.box(value):
+        case Ok(boxed):
+            Ok(boxed)
+        case Err(spike_alloc.BoxError.Allocation(original, error)):
+            drop(original)
+            Err(error)
+
 class SpikeSelection:
     def __enter__(self: &mut SpikeSelection) -> ():
         pass

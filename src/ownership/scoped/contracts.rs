@@ -166,14 +166,15 @@ impl Frame<'_, '_> {
             }
             "std.alloc.Allocator.box" => {
                 let value = args[1].value.clone();
-                if value.controls() {
-                    return Err(self.unknown("a controlled owner in BoxError"));
-                }
                 let mut boxed = Fact::fields([("value".into(), value.clone())]);
                 boxed.own = fresh(0).own;
-                let mut out = boxed.ok();
-                out.join(&Fact::opaque(value.all()).err())?;
-                out
+                // BoxError.Allocation returns the input in field zero.
+                // Only a successful move acquires the outer storage.
+                let fields = Fact::fields([("original".into(), value), ("cause".into(), empty())]);
+                let mut refused = s.clone();
+                refused.push(Fact::variant(0, "Allocation", fields).err());
+                s.push(boxed.ok());
+                return Ok(vec![s, refused]);
             }
             "std.io.cursor" => Fact::fields([("data".into(), args[0].value.clone())]),
             "std.url.parse_in"

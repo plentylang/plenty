@@ -48,6 +48,7 @@ fn support_function(name: &str) -> bool {
             | "spike_budget"
             | "spike_pool"
             | "spike_current"
+            | "spike_box"
             | "spike_trace"
             | "spike_detach"
             | "spike_spare"

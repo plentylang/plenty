@@ -79,6 +79,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   Removing a space in the query leaves that key in the table.
 - `calls.rs` infers reusable effects relative to argument identities.
   `contracts.rs` is the explicit library boundary.
+- Compare `boxed.arena` and `retry_box.arena` for refusal during ordinary
+  and explicit box construction. `box_error.arena` tests propagation,
+  `box_owner.arena` exercises cleanup order and `shared.arena` keeps
+  selected contents alive through a second handle.
 - `generators.rs` tracks yielded items and writes to borrowed destinations.
   Compare `yield_order.arena`, `resume_branch.arena` and `consume.arena`.
   In `exhaustion.arena`, insert `break` just after `print(i)?`. Receiving

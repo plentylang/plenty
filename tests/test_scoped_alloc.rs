@@ -522,6 +522,133 @@ fn nested_detachment_rebuilds_every_row_and_unwinds_every_prefix() {
 }
 
 #[test]
+fn boxes_keep_the_ordinary_error_type_and_consume_the_value_on_refusal() {
+    let source = case("boxed");
+    let out = native(&source);
+    assert!(out.starts_with("42\ncreate B\ncreate A\n"));
+    assert_eq!(out.matches("grant B ").count(), 1);
+    assert!(out.contains("destroy B\n[7]\nfree A "));
+    assert!(out.contains("destroy A\nbaseline\ncreate failed\n"));
+    assert!(out.contains("refuse failed 1\nfree other "));
+    assert!(out.ends_with("destroy other\nAllocError.OutOfMemory\ndestroy failed\nbaseline\n"));
+    let propagated = source.replace("    Box(value)", "    Ok(Box(value)?)");
+    assert_eq!(native(&propagated), out);
+    reject(
+        &source.replace(
+            "    saved = *boxed\n    drop(b)",
+            "    drop(b)\n    saved = *boxed",
+        ),
+        &[
+            "allocator `b`",
+            "`boxed`",
+            "main.arena:14:5: storage acquired here",
+            "`wrap` returned this backing",
+        ],
+    );
+    // An explicit type parameter requests protocol erasure. The policy
+    // rewrite must never discard it and emit an ordinary concrete box.
+    reject(
+        &source.replace("    Box(value)", "    Box[T](value)"),
+        &["requires a protocol"],
+    );
+}
+
+#[test]
+fn explicit_box_refusal_transfers_the_original_document_for_retry() {
+    let source = case("retry_box");
+    let out = native(&source);
+    assert!(
+        out.contains("refuse first 1\ndestroy first\nAllocError.OutOfMemory [8]\ngrant second 1 ")
+    );
+    assert!(out.contains("destroy second\n[8]\nfree A "));
+    assert!(out.ends_with("destroy A\nbaseline\n"));
+    assert_eq!(out.matches("grant A ").count(), 3);
+    let succeeded = native(&source.replace("\"first\", 1", "\"first\", 0"));
+    assert!(succeeded.contains("destroy A\nfree first "));
+    assert!(!succeeded.contains("grant second"));
+    reject(
+        &source.replace(
+            "saved = *retry\n            drop(second)",
+            "drop(second)\n            saved = *retry",
+        ),
+        &["allocator `second`", "`retry`"],
+    );
+}
+
+#[test]
+fn the_original_in_a_box_error_can_escape_even_when_success_drops_the_box() {
+    let source = case("box_error");
+    let out = native(&source);
+    assert!(out.contains("refuse B 1\nfree A "));
+    assert!(out.ends_with("destroy A\nTrue\ndestroy B\nbaseline\n"));
+    let succeeded = native(&source.replace("\"B\", 1", "\"B\", 0"));
+    assert!(succeeded.ends_with("destroy A\nFalse\ndestroy B\nbaseline\n"));
+    let escaped = source
+        .replace(
+            "Result[(), AllocError]",
+            "Result[(), AllocError | alloc.BoxError[list[i64]]]",
+        )
+        .replace("with use(out):\n        Box(rows)?", "out.box(rows)?");
+    reject(
+        &escaped,
+        &[
+            "allocator `a`",
+            "during error propagation",
+            "escaping value.Err.std.alloc.BoxError[list[i64]].Allocation.original",
+        ],
+    );
+}
+
+#[test]
+fn taking_a_boxed_arena_frees_the_box_before_its_owner() {
+    let source = case("box_owner");
+    let out = native(&source);
+    assert_eq!(out.matches("grant A ").count(), 1);
+    assert!(out.contains("free A "));
+    assert!(out.ends_with("unboxed\ndestroy A\nbaseline\n"));
+    let whole = source.replace(
+        "saved = *boxed\n    print(\"unboxed\")?\n    drop(saved)",
+        "drop(boxed)",
+    );
+    reject(&whole, &["allocator `boxed.value`", "pending value"]);
+}
+
+#[test]
+fn shared_storage_needs_a_system_scope_and_retains_each_inner_dependency() {
+    let source = case("shared");
+    let out = native(&source);
+    assert!(out.contains("first\nfree A "));
+    assert!(out.ends_with("destroy A\nbaseline\n"));
+    reject(
+        &source.replace("    drop(two)\n", ""),
+        &["allocator `a`", "two.value"],
+    );
+    let inherited = source.replace(
+        "with system():\n            publish(nodes)?",
+        "publish(nodes)?",
+    );
+    for edit in [
+        inherited.replace("publish(nodes)?", "Shared(nodes)?"),
+        inherited.replace("    Shared(nodes)", "    Shared[list[i64]](nodes)"),
+        inherited,
+    ] {
+        reject(
+            &edit,
+            &[
+                "Shared construction under a selected allocator",
+                "with system()",
+            ],
+        );
+    }
+    reject(
+        &program(
+            "a = trace(\"A\", 0)?\nfirst = Shared(a)?\nsecond = first.share()\ndrop(first)\ndrop(second)",
+        ),
+        &["shared ownership of a controlled allocator"],
+    );
+}
+
+#[test]
 fn live_blocks_views_and_captured_handles_prevent_release() {
     let source = program(
         "a = budget(4096)?\nmut block = a.block(&spike_alloc.layout(16).unwrap())?\ntail = block.split_off(5)\ndrop(block)\ndrop(a)",

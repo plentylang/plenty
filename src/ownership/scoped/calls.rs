@@ -328,12 +328,19 @@ impl<'p> Frame<'_, 'p> {
             .unwrap_or(label)
             .trim_end_matches("$selected")
             .trim_end_matches("$dispatch");
-        let label = match label {
-            "$scoped.current" => "current",
-            "spike_detach" => "detached_copy",
-            name if name.starts_with("__plenty_closure_") => "closure",
-            name => crate::record::method_display(name),
+        let support = match label {
+            "$scoped.current" => Some("current"),
+            "$scoped.box" => Some("Box"),
+            "spike_detach" => Some("detached_copy"),
+            _ => None,
         };
+        let label = support.unwrap_or_else(|| {
+            if label.starts_with("__plenty_closure_") {
+                "closure"
+            } else {
+                crate::record::method_display(label)
+            }
+        });
         if f.generator.is_some() {
             return self.producer(s, &args, effect, f);
         }
@@ -390,10 +397,10 @@ impl<'p> Frame<'_, 'p> {
             }
             self.finish_inputs(&mut path, edge.stops, &args, f)?;
             if let Some(mut out) = edge.result.take() {
-                // The driver appends both helper bodies after the entry
+                // The driver appends the helper bodies after the entry
                 // source. Point to the call for acquisitions in that
                 // appendix, preserving any earlier input and scope sites.
-                if matches!(symbol, "$scoped.current" | "spike_detach")
+                if support.is_some()
                     && let Some(start) = &f.location
                 {
                     out.traces(|_, trace| {

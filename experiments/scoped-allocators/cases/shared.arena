@@ -1,0 +1,16 @@
+def publish(nodes: list[i64]) -> Result[Shared[list[i64]], AllocError]:
+    Shared(nodes)
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    one = with use(&a):
+        nodes = [7]?
+        with system():
+            publish(nodes)?
+    two = one.share()
+    drop(one)
+    print("first")?
+    drop(two)
+    drop(a)
+    print("baseline")?
+    Ok(())

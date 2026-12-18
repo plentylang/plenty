@@ -482,17 +482,24 @@ impl Frame<'_, '_> {
         match op {
             BoxOp::New(_) | BoxOp::Share(_) => {
                 if self.selected(&s) {
-                    return Err(
-                        self.unknown("an unrouted box allocation under a selected allocator")
-                    );
+                    return Err(self.unknown(match op {
+                        BoxOp::Share(_) => "Shared construction under a selected allocator. Use `with system()` for its storage",
+                        _ => "an unrouted box allocation under a selected allocator",
+                    }));
                 }
+                if matches!(op, BoxOp::Share(_)) && arg.value.controls() {
+                    return Err(self.unknown("shared ownership of a controlled allocator"));
+                }
+                let mut refused = s.clone();
                 self.destroy(
-                    &mut s,
+                    &mut refused,
                     &arg.value,
                     &arg.name(self.f),
                     "failed box allocation",
                 )?;
-                s.push(Fact::fields([("value".into(), arg.value)]).fallible());
+                refused.push(Fact::unknown().err());
+                s.push(Fact::fields([("value".into(), arg.value)]).ok());
+                return Ok(vec![s, refused]);
             }
             BoxOp::Take(_) => s.push(arg.value.field(0)),
             BoxOp::Ref(..) | BoxOp::SharedRef(_) => s

@@ -60,6 +60,16 @@ Compiler-generated storage needs the same audit as library code. The scope
 does not bound native SQLite pages or execution workspace, process metadata,
 foreign allocations or arbitrary I/O internals.
 
+An override must preserve the operation's failure contract. `Box(value)`
+consumes `value` on refusal and returns `AllocError`. The explicit
+`out.box(value)` returns the original value alongside the cause so the
+caller can retry. In either case, taking the contents with `*boxed`
+releases only the outer storage. A document inside keeps its own arena.
+
+The experiment has no selected constructor for `Shared`. Use an explicit
+`with system():` for that allocation inside a selection. Each share retains
+the storage dependencies of its contents.
+
 [Package declarations](package-allocators.md) would choose at the definition
 site. For a combined design, use a declaration only when a call has no active
 override. An explicit `with system():` must mask that declaration and an outer

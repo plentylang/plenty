@@ -39,6 +39,10 @@ pub(super) fn routes(f: &mut Function, addresses: &mut HashSet<String>) -> Route
 pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
     let mut additional = Vec::new();
     for f in &mut program.functions {
+        if f.name == "spike_box" {
+            f.name = "$scoped.box".into();
+            continue;
+        }
         if f.name == "spike_current" {
             f.name = "$scoped.current".into();
             continue;
@@ -392,6 +396,7 @@ impl Rewrite<'_> {
                                     | "set"
                                     | "copy"
                                     | "Box"
+                                    | "Shared"
                                     | "std.collections.Counter"
                                     | "std.json.parse_text"
                             )
@@ -431,6 +436,9 @@ impl Rewrite<'_> {
                 _ => {}
             }
         }
+        // Box[P](value) requests protocol erasure. Only the ordinary
+        // concrete constructor has a selected equivalent.
+        let concrete_box = matches!(&e.kind, E::Call(name, _) if name == "Box");
         match &mut e.kind {
             E::Name(name) | E::GenericValue(name, _)
                 if self.scan.is_none()
@@ -491,8 +499,9 @@ impl Rewrite<'_> {
                             method(self.policy(at), "bytes_with_capacity", std::mem::take(args));
                     } else if f == "copy" && args.len() == 1 {
                         e.kind = method(self.policy(at), "copy", vec![lend(args.remove(0))]);
-                    } else if f == "Box" {
-                        e.kind = method(self.policy(at), "box", std::mem::take(args));
+                    } else if concrete_box {
+                        *f = "$scoped.box".into();
+                        args.insert(0, self.policy(at));
                     }
                 }
             }
