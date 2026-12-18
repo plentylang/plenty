@@ -940,6 +940,161 @@ fn byte_slices_and_subsequent_growth_keep_their_own_provider() {
 }
 
 #[test]
+fn byte_construction_and_decoding_follow_the_selected_provider_through_each_failure() {
+    let source = case("byte_converter");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 24);
+    for (n, attempt) in attempts[..23].iter().enumerate() {
+        assert_eq!(attempt.matches("grant bytes ").count(), n);
+        assert!(attempt.contains(&format!("refuse bytes {}\n", n + 1)));
+        assert!(attempt.contains("AllocError.OutOfMemory"));
+        assert!(attempt.ends_with("destroy bytes\n"));
+    }
+    assert_eq!(out.matches("BytesError.Allocation").count(), 3);
+    assert_eq!(attempts[23].matches("grant bytes ").count(), 23);
+    assert!(attempts[23].contains(r#"("�long sample text for the byte converter", 39, 35, 41)"#));
+
+    let mut explicit = source.replace("    mut buf", "    pool = current()\n    mut buf");
+    for (ordinary, selected) in [
+        ("binary.empty()", "pool.bytes_with_capacity(0)"),
+        ("binary.to_text(source=&buf)", "pool.decode_text(&buf)"),
+        (
+            "binary.from_text(text=&text)",
+            "pool.slice_bytes(text.as_bytes())",
+        ),
+        (
+            "binary.from_bytes(source=&first)",
+            "pool.slice_bytes(&first)",
+        ),
+        (
+            "second.slice(4, second.len())",
+            "pool.slice_bytes(&second[4:])",
+        ),
+        ("sub.to_list()", "pool.slice(&sub[:])"),
+        ("binary.from_list(values=&data)", "pool.slice_bytes(&data)"),
+        ("third.copy()", "pool.slice_bytes(&third)"),
+        ("copied.to_text()", "pool.decode_text(&copied)"),
+        (
+            "copied.to_text_range(4, copied.len())",
+            "pool.decode_text(&copied[4:])",
+        ),
+        (
+            "binary.with_capacity(capacity=3)",
+            "pool.bytes_with_capacity(3)",
+        ),
+        ("bad.to_text_lossy()", "pool.decode_text_lossy(&bad)"),
+        (
+            "bad.to_text_lossy_range(1, bad.len())",
+            "pool.decode_text_lossy(&bad[1:])",
+        ),
+    ] {
+        assert!(explicit.contains(ordinary));
+        explicit = explicit.replace(ordinary, selected);
+    }
+    assert_eq!(native(&explicit), out);
+    reject(
+        &source.replace("    drop(result)\n", ""),
+        &[
+            "allocator `out`",
+            "`result.Ok.0` depends",
+            "`convert` returned this backing",
+        ],
+    );
+}
+
+#[test]
+fn byte_copies_choose_fresh_providers_and_empty_like_keeps_the_source() {
+    let source = case("byte_owners");
+    let out = native(&source);
+    for (label, grants) in [("source", 4), ("rows", 5), ("labels", 1)] {
+        assert_eq!(out.matches(&format!("grant {label} ")).count(), grants);
+    }
+    assert!(out.contains("destroy source\ngrant labels 1 "));
+    assert!(out.contains("112 29\nfree rows "));
+    assert!(out.contains("destroy rows\npreserve the input allocation\nfree labels "));
+    for (value, owner) in [
+        ("next", "source"),
+        ("copied", "rows"),
+        ("data", "rows"),
+        ("text", "labels"),
+    ] {
+        reject(
+            &source.replace(&format!("    drop({value})\n"), ""),
+            &[
+                &format!("allocator `{owner}`"),
+                &format!("`{value}` depends"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn byte_validation_precedes_allocation_and_preserves_checked_ranges() {
+    let out = native(&case("byte_errors"));
+    assert!(out.starts_with("create bytes\nrefuse bytes 1\ndestroy bytes\n"));
+    assert_eq!(out.matches("BytesError.InvalidUtf8").count(), 3);
+    assert!(out.ends_with("BytesError.Allocation(AllocError.OutOfMemory)) True\nbaseline\n"));
+
+    let source = case("byte_converter").replace("second.slice(4,", "second.slice(-4,");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.arena");
+    let exe = dir.path().join("test");
+    std::fs::write(&path, source).unwrap();
+    plenty::scoped_alloc_spike(&path, None, Some(&exe), &Default::default(), true).unwrap();
+    let output = Command::new(exe).current_dir(dir.path()).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Bytes.slice: start..stop is outside 0..=len()")
+    );
+}
+
+#[test]
+fn selected_byte_calls_report_the_declared_parameters() {
+    let source = case("byte_converter");
+    for (before, after, reason) in [
+        (
+            "empty()",
+            "empty(4)",
+            "`std.bytes.empty` expects 0 arguments, got 1",
+        ),
+        (
+            "values=&data",
+            "source=&data",
+            "unknown named argument `source` for `std.bytes.from_list`",
+        ),
+        (
+            "source=&first",
+            "&first, 1",
+            "`std.bytes.from_bytes` expects 1 arguments, got 2",
+        ),
+        (
+            "source=&first",
+            "&first, 1, start=0",
+            "`std.bytes.from_bytes` expects at most 1 arguments, got 3",
+        ),
+        (
+            "copied.to_text()",
+            "copied.to_text(1)",
+            "method `to_text` expects 0 arguments",
+        ),
+        (
+            "4, copied.len()",
+            "start=4",
+            "missing argument `stop` for `__plenty_class_std.bytes.Bytes.to_text_range`",
+        ),
+    ] {
+        let invalid = source.replace(before, after);
+        reject(&invalid, &[reason]);
+        reject(
+            &invalid.replace("with use(&out):", "with system():"),
+            &[reason],
+        );
+    }
+}
+
+#[test]
 fn slice_dispatch_respects_the_source_type_and_evaluates_a_temporary_once() {
     let source = r#"import std.bytes
 

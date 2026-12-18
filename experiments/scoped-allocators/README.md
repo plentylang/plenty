@@ -45,11 +45,12 @@ inputs in a temporary directory, including the package graph. Each edited
 case must produce the same lifetime diagnostic in all six checks and builds
 and leave no executable. On Linux, add `--memcheck` to check optimized
 and fast-compile binaries under Valgrind for errors, definite leaks and
-indirect leaks.
+indirect leaks. Each example has its own temporary directory. The
+default is one example at a time. Use `--jobs` to check several at once.
 
 ```sh
 cargo build --locked --release --example scoped_alloc --features scoped-alloc-spike
-python3 -B experiments/scoped-allocators/verify.py --memcheck
+python3 -B experiments/scoped-allocators/verify.py --memcheck --jobs 4
 ```
 
 ## Follow an allocation
@@ -142,6 +143,11 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   shared string can release both outer lists and keep a third provider
   live. `byte_slice.arena` follows a byte buffer through refused growth
   and retry under another selection.
+- In `byte_owners.arena` remove `drop(next)` to see that `empty_like`
+  retains the original provider. Removing `drop(data)` or `drop(text)`
+  identifies the provider selected for the list or string. Compare
+  `byte_converter.arena` and `byte_errors.arena` for strict and lossy
+  decoding and the order of validation and allocation.
 - In `trim.arena` change `lines[1:-1]` to `lines[1:]` to keep a separator
   alive. In `copied_record.arena` move `drop(keys)` above `pop`, then
   try moving `drop(text)` there instead. The paths in the two diagnostics

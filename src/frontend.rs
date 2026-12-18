@@ -3656,11 +3656,7 @@ impl Lower<'_> {
             .ok_or_else(|| at.error(unknown_function(name)))?
             .clone();
         if sig.inputs.len() != args.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                sig.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &sig.inputs, args, at, false));
         }
         if sig.outputs.len() > 1 {
             return Err(at.error("internal error: a function signature has several results"));

@@ -272,17 +272,24 @@ and compares the traces. In a separate check, `make = make` takes a
 function as a value and subsequent calls use the local binding. Both
 the local and a same-named callable parameter inherit the selection.
 
+Selected byte constructors keep their declarations. The experiment
+replaces the native allocation step in a separate body. This preserves
+`from_list(values=...)` and prevents `from_bytes` from accepting the
+extra bounds of `Allocator.slice_bytes`. Argument diagnostics omit the
+hidden policy parameter. `Bytes.slice` checks its range before taking a
+view, so a negative start still traps instead of clamping.
+
 ## Native results
 
-All 137 runnable cases passed `--check` and produced identical output in
+All 140 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 93 edits that request premature release.
+tries `escapes.arena` and 95 edits that request premature release.
 These include moving the reading list pipeline, a writer and two storage
 callbacks across packages before making the edits. Each diagnostic agreed
-across the six check and build combinations. None of the 564 attempts
+across the six check and build combinations. None of the 576 attempts
 produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-274 default and fast-compile runs. These checks cover
+280 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -337,6 +344,20 @@ even for a provider with no successful requests.
   a `Bytes` value with eight bytes. Reversing it used B. With A selected,
   B refused the first extension, leaving eight bytes. Retry grew it to
   16. Clearing the result left B responsible for the buffer.
+- In `byte_owners.arena` the original buffer and `empty_like` used four
+  grants from the source provider, including growth under another
+  selection. A copy and a list used five grants from a second provider.
+  Decoding the copy took one grant from a third. The program released
+  the source before decoding, then released both copies before printing
+  the text. Keeping the empty-like buffer, either copy or the text live
+  identified the corresponding provider.
+- In `byte_converter.arena` thirteen operations matched all 671 lines
+  of the explicit trace. Three refusals surfaced as `BytesError.Allocation`
+  and twenty as `AllocError`. Lossy decoding replaced each malformed
+  prefix with U+FFFD. In `byte_errors.arena` all three strict conversions
+  of truncated UTF-8 reported `InvalidUtf8` without requesting storage.
+  A valid subrange reached the provider's first refusal. All four errors
+  outlived it.
 - In `trim.arena` the discarded separators and the original list used
   one provider. After `lines[1:-1]` the program destroyed that provider
   before reading either selected string. Each string then outlived a
@@ -451,10 +472,10 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 392 attempts
+The sweeps below refuse each successive request. All 415 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
-traces for URL, Counter ranking, JSON, SQLite and formatting.
+traces for byte conversion, URL, Counter ranking, JSON, SQLite and formatting.
 
 | Refused operation | Attempts |
 | --- | ---: |
@@ -486,6 +507,7 @@ traces for URL, Counter ranking, JSON, SQLite and formatting.
 | Reading list in a separate package, scratch then output | 9 + 21 |
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
+| Byte construction, copies and strict or lossy decoding | 23 |
 | Copying a dictionary of optional boxed rows | 9 |
 
 In `counter_storage.arena` a generic factory selects the dictionary.

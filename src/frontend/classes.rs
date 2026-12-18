@@ -1745,10 +1745,12 @@ impl Lower<'_> {
             return self.frame_call_with_receiver(&callee, &arguments, &base.at, site, ops);
         }
         if sig.inputs.len() != args.len() + 1 {
-            return Err(base.at.error(format!(
-                "method `{name}` expects {} arguments",
-                sig.inputs.len() - 1
-            )));
+            let expected = sig.inputs.len() - 1;
+            #[cfg(feature = "scoped-alloc-spike")]
+            let expected = expected - usize::from(scoped.is_some());
+            return Err(base
+                .at
+                .error(format!("method `{name}` expects {expected} arguments")));
         }
         if let Ty::Ref(receiver, false) = &sig.inputs[0].1
             && let Ty::Class(class) = receiver.as_ref()

@@ -872,11 +872,7 @@ impl Lower<'_> {
         let method = site.method();
         let signature = self.sigs[name].clone();
         if args.len() != signature.inputs.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                signature.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &signature.inputs, args, at, false));
         }
         let mut actual = Vec::new();
         let mut loans = Vec::new();

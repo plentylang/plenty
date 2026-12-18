@@ -26,6 +26,36 @@ pub(super) struct BoundArguments<'a> {
     supplied: Vec<bool>,
 }
 
+// Report the source signature. A selected call has one extra policy
+// argument in both the declaration and the lowered argument list.
+pub(super) fn arity_error<T>(
+    name: &str,
+    inputs: &[(String, T)],
+    args: &[Expr],
+    at: &Token,
+    at_most: bool,
+) -> Box<dyn Error> {
+    let (expected, supplied) = (inputs.len(), args.len());
+    #[cfg(feature = "scoped-alloc-spike")]
+    let (name, expected, supplied) = {
+        let hidden = usize::from(
+            inputs
+                .iter()
+                .take(2)
+                .any(|(n, _)| n.starts_with("$scoped.")),
+        );
+        (
+            scoped_alloc::source_name(name),
+            expected - hidden,
+            supplied.saturating_sub(hidden),
+        )
+    };
+    let limit = if at_most { "at most " } else { "" };
+    at.error(format!(
+        "`{name}` expects {limit}{expected} arguments, got {supplied}"
+    ))
+}
+
 /// Bind supplied expressions in source order without evaluating them or
 /// creating a wrapper. Overload probes use the same rules as ordinary calls.
 pub(super) fn bind_arguments<'a>(
@@ -36,6 +66,8 @@ pub(super) fn bind_arguments<'a>(
     at: &Token,
     method: bool,
 ) -> Result<BoundArguments<'a>> {
+    #[cfg(feature = "scoped-alloc-spike")]
+    let name = scoped_alloc::source_name(name);
     let mut supplied = vec![false; inputs.len()];
     let mut bindings = Vec::with_capacity(args.len());
     let mut saw_named = false;
@@ -59,11 +91,7 @@ pub(super) fn bind_arguments<'a>(
                     .error("positional arguments must precede named arguments"));
             }
             if position >= inputs.len() {
-                return Err(at.error(format!(
-                    "`{name}` expects at most {} arguments, got {}",
-                    inputs.len(),
-                    args.len()
-                )));
+                return Err(arity_error(name, inputs, args, at, true));
             }
             (position, argument)
         };

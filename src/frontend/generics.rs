@@ -1915,11 +1915,7 @@ impl Lower<'_> {
         }
         let template = self.generics.templates[name].clone();
         if args.len() != template.inputs.len() {
-            return Err(at.error(format!(
-                "`{name}` expects {} arguments, got {}",
-                template.inputs.len(),
-                args.len()
-            )));
+            return Err(calls::arity_error(name, &template.inputs, args, at, false));
         }
         let mut inferred = HashMap::default();
         let mut hint = expected

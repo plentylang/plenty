@@ -1,5 +1,6 @@
 """Check native cases and premature drops with a release build of scoped_alloc."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -33,6 +34,8 @@ PREMATURE = {
     "boxed": [("    saved = *boxed\n    drop(b)", "    drop(b)\n    saved = *boxed")],
     "branch_callback": [("    drop(y)\n", "")],
     "branch_owner": [("    drop(nodes)\n", "")],
+    "byte_converter": [("    drop(result)\n", "")],
+    "byte_owners": [("    drop(next)\n", "")],
     "byte_slice": [("    drop(second)\n    drop(b)", "    drop(b)\n    drop(second)")],
     "cancellation": [("    xs.clear()\n", "")],
     "capped": [("i > 50", "i > 20")],
@@ -178,21 +181,14 @@ def reject(source, workspace, reason, *notes):
             expected = message
 
 
-def premature_drops(workspace):
-    # Keep the application and its independently resolved library in the
-    # same graph for the edited sources as for the original programs.
-    shutil.copytree(CASES / "packages", workspace / "packages")
-    for name, edits in PREMATURE.items():
-        program = (CASES / f"{name}.arena").read_text(encoding="utf-8")
-        for before, after in edits:
-            if program.count(before) != 1:
-                raise SystemExit(f"{name} needs exactly one occurrence of {before!r}")
-            program = program.replace(before, after)
-        source = workspace / f"{name}.arena"
-        source.write_text(program, encoding="utf-8")
-        reject(source, workspace, b"cannot destroy allocator")
-    shutil.copyfile(CASES / PIPELINE, workspace / PIPELINE)
-    check_fields(workspace, b"pipeline.arena:13:10:")
+def premature_drop(source, edited, workspace, edits):
+    program = source.read_text(encoding="utf-8")
+    for before, after in edits:
+        if program.count(before) != 1:
+            raise SystemExit(f"{source} needs exactly one occurrence of {before!r}")
+        program = program.replace(before, after)
+    edited.write_text(program, encoding="utf-8")
+    reject(edited, workspace, b"cannot destroy allocator")
 
 
 def check_fields(workspace, location):
@@ -287,38 +283,56 @@ def compare(source, workspace, memcheck):
     return expected
 
 
+def verify_case(source, memcheck):
+    relative = source.relative_to(CASES)
+    releases = 0
+    # Keep executables, edited inputs and the package graph private to
+    # each example. Within one example all modes use the same paths.
+    with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        workspace = Path(tmp)
+        if relative.parts[0] == "packages":
+            shutil.copytree(CASES / "packages", workspace / "packages")
+        if edits := PREMATURE.get(relative.with_suffix("").as_posix()):
+            premature_drop(source, workspace / relative, workspace, edits)
+            releases += 1
+        expected = compare(source, workspace, memcheck)
+        if relative == PIPELINE:
+            shutil.copyfile(source, workspace / relative)
+            check_fields(workspace, b"pipeline.arena:13:10:")
+            moved_pipeline(workspace, memcheck, expected)
+            return 2, releases + 2 * len(SHARED_FIELDS)
+        moved = {
+            "writer_receipt.arena": moved_writer,
+            "url_storage.arena": moved_pieces,
+            "kv_storage.arena": moved_copies,
+        }.get(relative.as_posix())
+        if moved:
+            moved(source, workspace, memcheck, expected)
+            return 2, releases + 1
+    return 1, releases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memcheck", action="store_true", help="run optimized and fast builds under Valgrind")
+    parser.add_argument("--jobs", type=int, default=1, help="number of examples to check in parallel")
     args = parser.parse_args()
-    passed = 0
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    escapes = CASES / "escapes.arena"
+    sources = sorted(set(CASES.rglob("*.arena")) - {escapes})
+    missing = {CASES / f"{name}.arena" for name in PREMATURE} - set(sources)
+    if missing:
+        raise SystemExit(f"missing sources for premature release checks: {sorted(missing)}")
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
-        workspace = Path(tmp)
-        escapes = CASES / "escapes.arena"
-        reject(escapes, workspace, b"escaping value.Err")
-        premature_drops(workspace)
-        releases = len(PREMATURE) + len(SHARED_FIELDS)
-        for source in sorted(CASES.rglob("*.arena")):
-            if source != escapes:
-                print(source.relative_to(CASES), flush=True)
-                expected = compare(source, workspace, args.memcheck)
-                passed += 1
-                if source == CASES / PIPELINE:
-                    moved_pipeline(workspace, args.memcheck, expected)
-                    passed += 1
-                    releases += len(SHARED_FIELDS)
-                if source == CASES / "writer_receipt.arena":
-                    moved_writer(source, workspace, args.memcheck, expected)
-                    passed += 1
-                    releases += 1
-                if source == CASES / "url_storage.arena":
-                    moved_pieces(source, workspace, args.memcheck, expected)
-                    passed += 1
-                    releases += 1
-                if source == CASES / "kv_storage.arena":
-                    moved_copies(source, workspace, args.memcheck, expected)
-                    passed += 1
-                    releases += 1
+        reject(escapes, Path(tmp), b"escaping value.Err")
+    passed = releases = 0
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = pool.map(lambda source: verify_case(source, args.memcheck), sources)
+        for source, (programs, edits) in zip(sources, results, strict=True):
+            print(source.relative_to(CASES), flush=True)
+            passed += programs
+            releases += edits
     print(f"Escaping error and {releases} premature releases rejected in "
           f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)")
     print(f"{passed} programs checked and matched in {len(MODES)} modes")

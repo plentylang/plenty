@@ -1,0 +1,39 @@
+import std.bytes as binary
+
+def convert() -> Result[(str, i64, i64, i64), AllocError | binary.BytesError]:
+    mut buf = binary.empty()?
+    buf.extend(b"one long sample text for the byte converter")?
+    text = binary.to_text(source=&buf)?
+    first = binary.from_text(text=&text)?
+    second = binary.from_bytes(source=&first)?
+    sub = second.slice(4, second.len())?
+    data = sub.to_list()?
+    third = binary.from_list(values=&data)?
+    copied = third.copy()?
+    decoded = copied.to_text()?
+    part = copied.to_text_range(4, copied.len())?
+    mut bad = binary.with_capacity(capacity=3)?
+    bad.extend(b"\xff\x80")?
+    bad.extend(&copied)?
+    lossy = bad.to_text_lossy()?
+    end = bad.to_text_lossy_range(1, bad.len())?
+    Ok((end, len(decoded), len(part), len(lossy)))
+
+def attempt(at: i64) -> Result[(), IoError | AllocError]:
+    out = trace("bytes", at)?
+    result = with use(&out):
+        convert()
+    match &result:
+        case Ok(row):
+            print(row)?
+        case Err(error):
+            print(error)?
+    drop(result)
+    drop(out)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 25):
+        attempt(at)?
+    Ok(())

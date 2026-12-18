@@ -1,0 +1,22 @@
+import std.bytes as binary
+
+def invalid(result: Result[str, binary.BytesError]) -> Option[binary.BytesError]:
+    match result:
+        case Ok(_):
+            Nothing
+        case Err(error):
+            Some(error)
+
+def main() -> Result[(), IoError | AllocError]:
+    data = binary.from_bytes(b"long valid string before a partial \xf0\x90")?
+    out = trace("bytes", 1)?
+    (first, second, third, failed, negative) = with use(&out):
+        whole = invalid(binary.to_text(&data))
+        buffer = invalid(data.to_text())
+        full = invalid(data.to_text_range(0, data.len()))
+        valid = invalid(data.to_text_range(0, 17))
+        (whole, buffer, full, valid, binary.with_capacity(-1).is_err())
+    drop(out)
+    print(first, second, third, failed, negative)?
+    print("baseline")?
+    Ok(())

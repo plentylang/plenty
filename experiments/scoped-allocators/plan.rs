@@ -29,16 +29,33 @@ pub(super) fn method_group(name: &str) -> String {
     format!("$method.{name}")
 }
 
+// The byte constructors and UTF-8 conversion helpers have native bodies.
+// Their selected implementations accept the same arguments, including
+// the diagnostic mode in lossy_in, and call these Allocator methods.
+pub(super) fn byte_factory(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "std.bytes.empty" | "std.bytes.with_capacity" => "bytes_with_capacity",
+        "std.bytes.from_list" | "std.bytes.from_bytes" => "slice_bytes",
+        "std.bytes.text_in" => "decode_text",
+        "std.bytes.lossy_in" => "decode_text_lossy",
+        _ => return None,
+    })
+}
+
 // A generic storage or writer argument can call back into user code.
 // Follow these bodies even for explicit *_in calls. The argument still
 // controls its named role, and its methods can also allocate independently.
 pub(super) fn forwards_policy(name: &str) -> bool {
-    name.strip_suffix("_in")
-        .and_then(selected_function)
-        .is_some()
+    byte_factory(name).is_some()
+        || name
+            .strip_suffix("_in")
+            .and_then(selected_function)
+            .is_some()
         || matches!(
             name,
-            "std.url.optional"
+            "std.bytes.from_text"
+                | "std.bytes.to_text"
+                | "std.url.optional"
                 | "std.url.text_of"
                 | "std.url.decoded_part"
                 | "std.json.write_value"
@@ -49,22 +66,35 @@ pub(super) fn forwards_policy(name: &str) -> bool {
         )
 }
 
+pub(super) fn byte_projection(owner: &str, name: &str) -> Option<&'static str> {
+    match (owner, name) {
+        ("std.bytes.Bytes", "slice") => Some("slice_bytes"),
+        ("std.bytes.Bytes", "to_list") => Some("slice"),
+        _ => None,
+    }
+}
+
 pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
-    matches!(
-        (owner, name),
-        (
-            "std.collections.Counter",
-            "most_common_in" | "least_common_in" | "ranked" | "cutoff" | "update"
-        ) | ("std.db.kv.Store", "get_in")
-            | ("std.db.kv.Scan", "next_in")
-            | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
-            | ("std.db.sqlite.rows.Reader", "collect_in")
-            | ("std.url.Url", "to_string_in")
-            | (
-                "std.alloc.Allocator",
-                "sort_stable_by_key" | "sort_by_cached_key"
-            )
-    )
+    byte_projection(owner, name).is_some()
+        || matches!(
+            (owner, name),
+            (
+                "std.collections.Counter",
+                "most_common_in" | "least_common_in" | "ranked" | "cutoff" | "update"
+            ) | ("std.db.kv.Store", "get_in")
+                | ("std.db.kv.Scan", "next_in")
+                | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
+                | ("std.db.sqlite.rows.Reader", "collect_in")
+                | ("std.url.Url", "to_string_in")
+                | (
+                    "std.bytes.Bytes",
+                    "copy" | "to_text" | "to_text_range" | "to_text_lossy" | "to_text_lossy_range"
+                )
+                | (
+                    "std.alloc.Allocator",
+                    "sort_stable_by_key" | "sort_by_cached_key"
+                )
+        )
 }
 
 #[derive(Default)]
@@ -106,6 +136,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                 plan.generators.insert(f.name.clone());
             }
             let mut routes = rewrite::routes(f, &mut plan.addresses, &plan.locals);
+            routes.fresh |= byte_factory(&f.name).is_some();
             if let Some(error) = routes.error.take() {
                 return Err(error);
             }
@@ -178,6 +209,14 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
                     .push((symbol.clone(), None));
             }
             let mut routes = rewrite::routes(f, &mut plan.addresses, &plan.locals);
+            if byte_projection(owner, &f.name).is_some() {
+                routes.fresh = true;
+                if f.name == "slice"
+                    && !matches!(f.body.first().map(|s| &s.kind), Some(Statement::If { .. }))
+                {
+                    return Err(f.at.error("expected a range check before Bytes.slice"));
+                }
+            }
             // The allocator's sort intrinsics call the user's key indirectly.
             if library && owner == "std.alloc.Allocator" {
                 routes.indirect = true;

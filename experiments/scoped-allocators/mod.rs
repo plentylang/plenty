@@ -32,6 +32,11 @@ pub(super) fn reserved(name: &str) -> bool {
     support_function(name) || support_class(name)
 }
 
+pub(super) fn source_name(name: &str) -> &str {
+    name.trim_end_matches("$selected")
+        .trim_end_matches("$dispatch")
+}
+
 // Before name resolution, only unqualified calls can name an experiment
 // primitive. An explicit import like "from std.alloc import budget" wins.
 pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -> bool {

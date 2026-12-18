@@ -33,6 +33,27 @@ pub(super) fn family(name: &str) -> String {
     out
 }
 
+fn byte_factory(name: &str) -> bool {
+    matches!(
+        name,
+        "std.bytes.empty"
+            | "std.bytes.with_capacity"
+            | "std.bytes.from_list"
+            | "std.bytes.from_bytes"
+            | "std.bytes.from_text"
+            | "std.bytes.to_text"
+            | "std.bytes.text_in"
+            | "std.bytes.lossy_in"
+            | "std.bytes.Bytes.copy"
+            | "std.bytes.Bytes.slice"
+            | "std.bytes.Bytes.to_list"
+            | "std.bytes.Bytes.to_text"
+            | "std.bytes.Bytes.to_text_range"
+            | "std.bytes.Bytes.to_text_lossy"
+            | "std.bytes.Bytes.to_text_lossy_range"
+    )
+}
+
 // These library helpers can choose storage or forward calls into user
 // code. Follow the instantiated bodies just like ordinary source. In
 // particular, one provider argument can use distinct fields for a byte
@@ -41,6 +62,7 @@ fn inferred(name: &str) -> bool {
     matches!(
         name,
         "std.fmt.Spec.new"
+            | "std.bytes.within"
             | "std.fmt.Spec.__init__"
             | "$const.std.fmt.depth_ceiling"
             | "NonNegative.get"
@@ -332,10 +354,10 @@ impl Frame<'_, '_> {
                 .is_none_or(|(n, _)| !n.starts_with("$scoped."));
         if self.selected(s)
             && (plain_constructor
+                || byte_factory(&name)
                 || matches!(
                     name.as_str(),
                     "std.json.parse_text"
-                        | "std.bytes.with_capacity"
                         | "std.fmt.string_formatter"
                         | "std.fmt.finish"
                         | "std.fmt.represent"
@@ -397,6 +419,8 @@ impl Frame<'_, '_> {
             return Err(self.unknown("a fallback SQLite row decoder"));
         }
         if inferred(body)
+            || body != name && byte_factory(body)
+            || symbol.starts_with("__plenty_call_wrapper_")
             || symbol.starts_with("__plenty_closure_")
             || symbol.starts_with("__plenty_anonymous_")
             || symbol.starts_with("__plenty_key_of")
@@ -477,7 +501,8 @@ impl Frame<'_, '_> {
             }
             "std.alloc._field_repr"
             | "std.alloc._view_field_repr"
-            | "std.alloc.Allocator.decode_text" => fresh(0).fallible(),
+            | "std.alloc.Allocator.decode_text"
+            | "std.alloc.Allocator.decode_text_lossy" => fresh(0).fallible(),
             "std.fmt.repr_string" | "std.fmt.repr_view_string" => empty().fallible(),
             "std.fmt.represent" | "std.fmt.represent_view" if cursor_writer(f, 1) => {
                 empty().fallible()
@@ -499,9 +524,10 @@ impl Frame<'_, '_> {
             {
                 empty().fallible()
             }
-            "std.bytes.Bytes.to_text" | "std.fmt.reserve_spelling" | "std.bytes.empty" => {
-                empty().fallible()
-            }
+            "std.fmt.reserve_spelling" => empty().fallible(),
+            // The ordinary native implementations own fresh system storage.
+            // The selected variants above are checked through their bodies.
+            _ if byte_factory(name) => empty().fallible(),
             "std.alloc.system" => empty(),
             "std.alloc.pool" | "std.alloc.budget" => {
                 let mut arena = fresh(0);
@@ -573,7 +599,6 @@ impl Frame<'_, '_> {
                 }
                 empty().fallible()
             }
-            "std.bytes.to_text" => empty().fallible(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
             // SQLite copies bindings. Only a selected text result can
             // retain the caller's provider at this boundary. A blob
@@ -608,7 +633,6 @@ impl Frame<'_, '_> {
             | "std.bytes.Bytes.len"
             | "std.bytes.Bytes.clear"
             | "std.bytes.Bytes.is_empty"
-            | "std.bytes.with_capacity"
             | "std.bytes.Bytes.set"
             | "std.bytes.Bytes.get"
             | "std.bytes.Bytes.truncate"

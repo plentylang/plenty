@@ -288,7 +288,13 @@ the writer callback.
 With `write_value_in` the explicit argument controls the encoder and a
 separate selection can pay for fresh work in the writer.
 
-All 54 call forms remain available. The experiment adds four conveniences
+All 54 call forms remain available. Thirteen further operations on
+byte buffers and text use five allocator methods. For example, a fresh
+copy and decoded text each follow the caller's choice. `empty_like`
+chooses the source buffer's provider even under a different selection.
+Growth stays with the owner in both cases.
+
+The experiment adds four conveniences
 (`use`, `system`, `current` and `detached_copy`), a controlled owner
 distinction and compiler checks at each boundary.
 

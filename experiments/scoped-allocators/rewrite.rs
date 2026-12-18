@@ -61,6 +61,9 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             let mut clone = f.clone();
             clone.name = selected_name(&f.name, plan);
             function(&mut clone, plan, true, 0);
+            if let Some(target) = plan::byte_factory(&f.name) {
+                byte_factory(&mut clone, target);
+            }
             additional.push(clone);
         }
         if !standard {
@@ -94,6 +97,9 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
                     let mut clone = f.clone();
                     clone.name.push_str("$selected");
                     function(&mut clone, plan, true, 1);
+                    if let Some(target) = plan::byte_projection(owner, &f.name) {
+                        byte_projection(&mut clone, target);
+                    }
                     additional.push(clone);
                 }
                 function(f, plan, selected && !separate, 1);
@@ -101,6 +107,44 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         }
         methods.extend(additional);
     }
+}
+
+// Keep the declaration and redirect only its body. In particular a
+// caller of from_bytes cannot supply extra slice bounds, and from_list
+// still accepts its original named argument. Empty requests capacity 0.
+fn byte_factory(f: &mut Function, target: &str) {
+    let at = &f.at;
+    let policy = expr(at, E::Name(f.inputs[0].0.clone()));
+    let value = match f.inputs.get(1) {
+        Some((name, _)) => E::Name(name.clone()),
+        None => E::Number("0".into()),
+    };
+    let call = method(policy, target, vec![expr(at, value)]);
+    f.body = vec![Stmt {
+        at: at.clone(),
+        kind: S::Expr(expr(at, call)),
+    }];
+}
+
+// Bytes.slice checks both endpoints before creating its native owner.
+// Retain that check before taking a view, whose bounds would clamp.
+// Bytes.to_list uses the whole view and needs no range check.
+fn byte_projection(f: &mut Function, target: &str) {
+    let at = &f.at;
+    let input = |i: usize| expr(at, E::Name(f.inputs[i].0.clone()));
+    let range = target == "slice_bytes";
+    f.body.truncate(usize::from(range));
+    let bounds = SliceBounds {
+        start: range.then(|| input(2)),
+        stop: range.then(|| input(3)),
+        step: None,
+    };
+    let view = lend(expr(at, E::Slice(Box::new(input(0)), Box::new(bounds))));
+    let call = method(input(1), target, vec![view]);
+    f.body.push(Stmt {
+        at: at.clone(),
+        kind: S::Expr(expr(at, call)),
+    });
 }
 
 fn policy_type(at: &Token, owned: bool) -> TypeRef {
@@ -425,8 +469,7 @@ impl Rewrite<'_> {
                             || selected_function(f).is_some()
                             || matches!(
                                 f.as_str(),
-                                "std.bytes.with_capacity"
-                                    | "list"
+                                "list"
                                     | "dict"
                                     | "set"
                                     | "copy"
@@ -539,9 +582,6 @@ impl Rewrite<'_> {
                     if let Some(target) = selected_function(f) {
                         *f = target.into();
                         args.insert(0, self.policy(at));
-                    } else if f == "std.bytes.with_capacity" {
-                        e.kind =
-                            method(self.policy(at), "bytes_with_capacity", std::mem::take(args));
                     } else if f == "copy" && args.len() == 1 {
                         e.kind = method(self.policy(at), "copy", vec![lend(args.remove(0))]);
                     } else if concrete_box {

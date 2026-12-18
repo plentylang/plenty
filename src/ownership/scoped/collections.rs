@@ -110,6 +110,9 @@ impl Frame<'_, '_> {
             return Err(self.unknown("projection from a temporary collection with an allocator"));
         }
         let result = match op {
+            // A checked byte range can end in a native trap. There is
+            // no continuation or unwinding edge on that path.
+            C::Trap => return Ok(Vec::new()),
             C::Range(_) => Fact::unknown(),
             // Both the codec and its typed failure helper are reachable.
             C::SerialStackReady { .. } => Fact::unknown(),
