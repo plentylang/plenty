@@ -602,6 +602,14 @@ impl Rewrite<'_> {
                     mutable: false,
                 });
             }
+            // Until names resolve, either reading of a bracketed call
+            // can require the prelude.
+            E::Ambiguous { generic, index } if self.scan.is_some() => {
+                self.expression(generic);
+                if let Ok(index) = index {
+                    self.expression(index);
+                }
+            }
             E::Block(body) | E::Checked(_, body) => self.block(body),
             E::Match(value, cases) => self.cases(value, cases),
             _ => {}

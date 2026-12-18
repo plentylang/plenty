@@ -1,4 +1,6 @@
-def grow(parent: &spike_alloc.Allocator, size: i64) -> Result[(), AllocError]:
+import std.alloc as alloc
+
+def grow(parent: &alloc.Allocator, size: i64) -> Result[(), AllocError]:
     a = bump(&parent, size)?
     mut values = with use(&a):
         [1, 2]?

@@ -78,6 +78,7 @@ PREMATURE = {
     "padded_key": [("section   5", "section  5")],
     "recursion": [("    drop(x)\n", "")],
     "repeat_copy": [("    drop(a)\n", ""), ("    print(final)", "    drop(a)\n    print(final)")],
+    "report": [("Result[bool,", "Result[str,"), ("Ok(correct)", "Ok(encoded)")],
     "resume_branch": [("            rows.clear()\n", "")],
     "resume_writes": [("    print(step(&mut one))?\n", "")],
     "retry_box": [("saved = *retry\n            drop(second)", "drop(second)\n            saved = *retry")],
@@ -101,8 +102,9 @@ PREMATURE = {
     ],
 }
 
-# Change only the dependency. The application must now fail at the
-# original scratch drop and identify the particular retained field.
+PIPELINE = Path("packages/app/pipeline.arena")
+# Change only the dependency. The original scratch drop must fail and
+# name the retained field, wherever the caller placed the scope.
 SHARED_FIELDS = (
     ("names[0][:]?", "names[0]", b"report.value.title"),
     ('f"{i:02d}: {names[i]}"?', "names[i]", b"report.value.rows[0]"),
@@ -157,16 +159,35 @@ def premature_drops(workspace):
         source = workspace / f"{name}.arena"
         source.write_text(program, encoding="utf-8")
         reject(source, workspace, b"cannot destroy allocator")
-    pipeline = Path("packages/app/pipeline.arena")
-    shutil.copyfile(CASES / pipeline, workspace / pipeline)
+    shutil.copyfile(CASES / PIPELINE, workspace / PIPELINE)
+    check_fields(workspace, b"pipeline.arena:13:10:")
+
+
+def check_fields(workspace, location):
     helper = workspace / "packages/helper/lib.plenty"
     original = helper.read_text(encoding="utf-8")
     for before, after, field in SHARED_FIELDS:
         if original.count(before) != 1:
             raise SystemExit(f"{helper} needs exactly one occurrence of {before!r}")
         helper.write_text(original.replace(before, after), encoding="utf-8")
-        reject(workspace / pipeline, workspace, b"cannot destroy allocator `scratch`",
+        reject(workspace / PIPELINE, workspace, location + b" cannot destroy allocator `scratch`",
                field, b"lib.plenty:30:6: storage acquired here")
+    helper.write_text(original, encoding="utf-8")
+
+
+def moved_pipeline(workspace, memcheck, expected):
+    """Make selection itself cross the package boundary, including current()."""
+    app = workspace / PIPELINE
+    helper = workspace / "packages/helper/lib.plenty"
+    source = app.read_text(encoding="utf-8")
+    process = source[source.index("def process("):source.index("def attempt(")]
+    with helper.open("a", encoding="utf-8") as file:
+        file.write("\npub " + process.replace("helper.", ""))
+    caller = source.replace(process, "").replace("process(lines,", "helper.process(lines,")
+    app.write_text(caller, encoding="utf-8")
+    if compare(app, workspace, memcheck) != expected:
+        raise SystemExit("moving process into the dependency changed the allocation trace")
+    check_fields(workspace, b"lib.plenty:52:10:")
 
 
 def compare(source, workspace, memcheck):
@@ -184,6 +205,7 @@ def compare(source, workspace, memcheck):
             raise SystemExit(f"{source} {flags} output differs from the optimized run")
         expected = output
         exe.unlink()
+    return expected
 
 
 def main():
@@ -197,13 +219,17 @@ def main():
         reject(escapes, workspace, b"escaping value.Err")
         premature_drops(workspace)
         releases = len(PREMATURE) + len(SHARED_FIELDS)
-        print(f"Escaping error and {releases} premature releases rejected in "
-              f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)", flush=True)
         for source in sorted(CASES.rglob("*.arena")):
             if source != escapes:
                 print(source.relative_to(CASES), flush=True)
-                compare(source, workspace, args.memcheck)
+                expected = compare(source, workspace, args.memcheck)
                 passed += 1
+                if source == CASES / PIPELINE:
+                    moved_pipeline(workspace, args.memcheck, expected)
+                    passed += 1
+                    releases += len(SHARED_FIELDS)
+    print(f"Escaping error and {releases} premature releases rejected in "
+          f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)")
     print(f"{passed} programs checked and matched in {len(MODES)} modes")
     if args.memcheck:
         print(f"{2 * passed} Memcheck runs passed")

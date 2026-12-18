@@ -58,15 +58,24 @@ fn run(source: &str, exe: &Path) -> String {
     out
 }
 
+#[derive(Default)]
+struct Requests {
+    total: usize,
+    peak_bytes: usize,
+    peak_blocks: usize,
+}
+
 /// Low bits of the granted extent encode a per-parent sequence number.
 /// Check the identity, not just totals: a double release could otherwise
 /// cancel a leak. 'baseline' is printed immediately after the designated drop.
-fn balanced(out: &str) {
+fn balanced(out: &str) -> Requests {
     let mut live = BTreeMap::new();
     // A retained handle can outlast perfectly balanced requests. Include
     // providers which never granted a block and repeated uses of a label.
     let mut providers = BTreeMap::new();
     let mut bytes = 0;
+    let mut requested = 0;
+    let mut requests = Requests::default();
     for line in out.lines() {
         let words: Vec<_> = line.split_whitespace().collect();
         let number = |word: &str| word.parse::<usize>().unwrap();
@@ -79,10 +88,17 @@ fn balanced(out: &str) {
                 assert!(*last < number(seq), "{line}");
                 *last = number(seq);
                 let size = number(size);
-                assert!(size >= number(request));
+                let request = number(request);
+                assert!(size >= request);
                 assert_eq!(size % 64, number(seq) % 64);
-                assert_eq!(live.insert((*label, size), number(seq)), None, "{line}");
+                assert_eq!(live.insert((*label, size), request), None, "{line}");
                 bytes += size;
+                // A budget charges the unpadded request, even when a trace
+                // provider needs a larger block to distinguish two grants.
+                requested += request;
+                requests.total += request;
+                requests.peak_bytes = requests.peak_bytes.max(requested);
+                requests.peak_blocks = requests.peak_blocks.max(live.len());
             }
             ["refuse", label, seq] => {
                 let last = providers.get_mut(label).expect(line);
@@ -91,7 +107,7 @@ fn balanced(out: &str) {
             }
             ["free", label, size] => {
                 let size = number(size);
-                assert!(live.remove(&(*label, size)).is_some(), "{line}");
+                requested -= live.remove(&(*label, size)).expect(line);
                 bytes -= size;
             }
             ["destroy", label] => {
@@ -99,7 +115,7 @@ fn balanced(out: &str) {
                 assert!(!live.keys().any(|(l, _)| l == label), "{line}: {live:?}")
             }
             ["baseline", keep @ ..] => {
-                assert_eq!((live.len(), bytes), (0, 0), "{live:?}");
+                assert_eq!((live.len(), bytes, requested), (0, 0, 0), "{live:?}");
                 assert_eq!(
                     providers.keys().copied().collect::<Vec<_>>(),
                     keep,
@@ -112,11 +128,12 @@ fn balanced(out: &str) {
             _ => {}
         }
     }
-    assert_eq!((live.len(), bytes), (0, 0), "{live:?}");
+    assert_eq!((live.len(), bytes, requested), (0, 0, 0), "{live:?}");
     assert!(
         providers.is_empty(),
         "providers never destroyed: {providers:?}"
     );
+    requests
 }
 
 #[test]
@@ -131,6 +148,40 @@ fn ordinary_frontend_does_not_install_the_experimental_prelude() {
     check(&source).unwrap();
     let error = plenty::check_source(&source).unwrap_err().to_string();
     assert!(error.contains("bump"), "{error}");
+}
+
+#[test]
+fn a_method_can_select_storage_without_importing_the_drivers_aliases() {
+    let source = r#"import std.alloc as spike_alloc
+
+class Request:
+    def number(self: &Request) -> Result[i64, AllocError]:
+        scratch = trace("method", 0)?
+        rows = with use(&scratch):
+            [4, 5]?
+        Ok(rows[1])
+
+def main() -> Result[(), IoError | AllocError]:
+    request = Request()
+    print(request.number()?)?
+    other = spike_alloc.budget(&spike_alloc.system(), 4096)?
+    rows = other.list_with_capacity[i64](1)?
+    drop(other)
+    print(rows)?
+    Ok(())
+"#;
+    let out = native(source);
+    assert!(out.starts_with("create method\ngrant method 1 "));
+    assert!(out.ends_with("destroy method\n5\n[]\n"));
+    // The prelude's import must also be invisible in the other direction.
+    reject(
+        &source.replace("import std.alloc as spike_alloc\n", ""),
+        &["spike_alloc"],
+    );
+    reject(
+        "def main() -> ():\n    pass\n\ndef spike_budget() -> ():\n    pass\n",
+        &["main.arena:4:", "`spike_budget` reserved"],
+    );
 }
 
 #[test]
@@ -488,6 +539,18 @@ fn popping_an_unknown_entry_transfers_only_the_value() {
     reject(
         &source.replace("    drop(saved)\n", ""),
         &["allocator `b`", "saved.Some"],
+    );
+}
+
+fn refused_prefix(complete: &str, attempt: &str, label: &str, n: usize, after: &str) {
+    let grant = format!("grant {label} {n} ");
+    let refusal = format!("refuse {label} {n}\n");
+    let (prefix, cleanup) = attempt.split_once(&refusal).expect(attempt);
+    assert_eq!(prefix, complete.split_once(&grant).unwrap().0);
+    let frees = cleanup.strip_suffix(after).expect(attempt);
+    assert!(
+        frees.lines().all(|line| line.starts_with("free ")),
+        "{cleanup}"
     );
 }
 
@@ -1000,8 +1063,11 @@ fn shared_storage_needs_a_system_scope_and_retains_each_inner_dependency() {
 
 #[test]
 fn live_blocks_views_and_captured_handles_prevent_release() {
-    let source = program(
-        "a = budget(4096)?\nmut block = a.block(&spike_alloc.layout(16).unwrap())?\ntail = block.split_off(5)\ndrop(block)\ndrop(a)",
+    let source = format!(
+        "import std.alloc as alloc\n{}",
+        program(
+            "a = budget(4096)?\nmut block = a.block(&alloc.layout(16).unwrap())?\ntail = block.split_off(5)\ndrop(block)\ndrop(a)"
+        ),
     );
     reject(&source, &["allocator `a`", "tail"]);
     check(&source.replace("    drop(a)", "    drop(tail)\n    drop(a)")).unwrap();
@@ -2978,6 +3044,69 @@ fn every_refusal_in_a_fresh_result_releases_the_completed_prefix() {
 }
 
 #[test]
+fn a_report_releases_three_library_results_before_the_caller_reads_the_outcome() {
+    let source = case("report");
+    let out = native(&source);
+    let runs = out
+        .strip_suffix("budget True True\nbudget True True\n")
+        .unwrap();
+    let mut attempts = runs.split_terminator("baseline\n").collect::<Vec<_>>();
+    let complete = attempts.pop().unwrap();
+    assert!(complete.ends_with("destroy report\nTrue\n"));
+    assert_eq!(complete.matches("grant report ").count(), 17);
+    let usage = balanced(complete);
+    assert_eq!(usage.total, 3488);
+    assert_eq!((usage.peak_blocks, usage.peak_bytes), (11, 2280));
+
+    // The URL and ranking remain live while the JSON encoder runs.
+    // Each operation must preserve its own error and unwind the earlier ones.
+    assert_eq!(attempts.len(), 17);
+    for (index, attempt) in attempts.iter().enumerate() {
+        let error = match index {
+            0..=2 => "std.url.UrlError.Allocation(AllocError.OutOfMemory)".to_owned(),
+            3..=9 => "AllocError.OutOfMemory".to_owned(),
+            _ => {
+                let offset = [0, 0, 0, 0, 1, 11, 21][index - 10];
+                format!(
+                    "std.json.JsonError(fault=std.json.JsonFault.Allocation(AllocError.OutOfMemory), offset={offset}, line=0, column=0)"
+                )
+            }
+        };
+        refused_prefix(
+            complete,
+            attempt,
+            "report",
+            index + 1,
+            &format!("destroy report\n{error}\n"),
+        );
+    }
+
+    let mut explicit = format!("import std.alloc as alloc\n{source}")
+        .replace("def report(", "def report(out: &alloc.Allocator, ")
+        .replace("url.parse(", "url.parse_in(&out, ")
+        .replace("counts.most_common(", "counts.most_common_in(&out, ")
+        .replace("json.encode_text(", "json.encode_text_in(&out, ");
+    for name in ["provider", "small", "exact"] {
+        explicit = explicit.replace(
+            &format!("with use(&{name}):\n            report("),
+            &format!("report(&{name}, "),
+        );
+    }
+    assert!(!explicit.contains("with use("));
+    assert_eq!(native(&explicit), out);
+    reject(
+        &source
+            .replace("Result[bool,", "Result[str,")
+            .replace("Ok(correct)", "Ok(encoded)"),
+        &[
+            "allocator `provider`",
+            "`result.Ok` depends",
+            "report` returned",
+        ],
+    );
+}
+
+#[test]
 fn explicit_storage_overrides_match_implicit_grant_and_refusal_traces() {
     // Both policies must be available at the first call. Compare the
     // complete lifetime trace, including creation of the refusing one.
@@ -3227,6 +3356,33 @@ fn run_package_case(name: &str, returned_by: &str) -> String {
 }
 
 #[test]
+fn a_scope_used_only_in_an_imported_package_loads_its_provider() {
+    let dir = package_workspace();
+    let helper = dir.path().join("helper/lib.plenty");
+    let source = r#"pub def number() -> Result[i64, AllocError]:
+    scratch = trace("hidden", 0)?
+    rows = with use(&scratch):
+        [4, 5]?
+    answer = rows[1]
+    drop(rows)
+    drop(scratch)
+    Ok(answer)
+"#;
+    std::fs::write(&helper, source).unwrap();
+    let app = format!("import helper\n{}", program("print(helper.number()?)?"));
+    let out = run_package(dir.path(), &app);
+    assert!(out.starts_with("create hidden\ngrant hidden 1 "));
+    assert!(out.ends_with("destroy hidden\n5\n"));
+    std::fs::write(&helper, source.replace("    drop(rows)\n", "")).unwrap();
+    let error = compile_package(dir.path(), &app, None).unwrap_err();
+    assert!(
+        error.contains("lib.plenty:6:10: cannot destroy allocator")
+            && error.contains("`rows` depends"),
+        "{error}"
+    );
+}
+
+#[test]
 fn ordinary_generic_helpers_in_another_package_inherit_the_callers_choice() {
     let out = run_package_case("main", "report");
     assert_eq!(out.matches("grant package ").count(), 10);
@@ -3316,6 +3472,8 @@ fn nested_package_work_reselects_the_callers_output_for_every_allocation() {
     let complete = attempts.pop().unwrap();
     let report =
         "Monthly reading list [\"01: Introduction to plants\", \"03: A garden in spring\"]\n";
+    let usage = balanced(complete);
+    assert_eq!((usage.peak_blocks, usage.peak_bytes), (19, 2560));
     assert!(complete.contains(&format!("destroy scratch\n{report}free out ")));
     assert!(complete.ends_with("destroy out\n"));
     assert_eq!(complete.matches("grant scratch ").count(), 9);
@@ -3337,16 +3495,12 @@ fn nested_package_work_reselects_the_callers_output_for_every_allocation() {
         .chain((1..=21).map(|i| ("out", i)));
     assert_eq!(attempts.len(), 30);
     for ((label, n), attempt) in requests.zip(attempts) {
-        let grant = format!("grant {label} {n} ");
-        let refusal = format!("refuse {label} {n}\n");
-        let (prefix, cleanup) = attempt.split_once(&refusal).expect(attempt);
-        assert_eq!(prefix, complete.split_once(&grant).unwrap().0);
-        let frees = cleanup
-            .strip_suffix("destroy scratch\nAllocError.OutOfMemory\ndestroy out\n")
-            .expect(attempt);
-        assert!(
-            frees.lines().all(|line| line.starts_with("free ")),
-            "{cleanup}"
+        refused_prefix(
+            complete,
+            attempt,
+            label,
+            n,
+            "destroy scratch\nAllocError.OutOfMemory\ndestroy out\n",
         );
     }
 

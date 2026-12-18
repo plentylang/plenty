@@ -17,28 +17,34 @@ pub(super) fn load(
         single = modules::file_graph(path, None)?.1;
         &single
     };
-    // Avoid loading std.alloc just to check an ordinary standalone kernel.
-    // An import may contain any primitive. False positives (e.g. comments)
-    // only load the prelude. Both paths always run the full proof.
-    let text = std::fs::read_to_string(path)?;
-    let needs_support = text
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|word| {
-            matches!(
-                word,
-                "import" | "with" | "current" | "detached_copy" | "spike_alloc"
-            ) || arena_arity(word).is_some()
-                || support_function(word)
-                || support_class(word)
-        });
-    let appendix = needs_support.then_some(include_str!("support.inc"));
-    let mut program = modules::load_graph_with(path, graph, true, appendix, false)?;
+    let mut program = modules::scoped::load(path, graph)?;
     let mut plan = plan::analyze(&mut program)?;
     if !specialize {
         plan.ordinary.retain(|name| plan.addresses.contains(name));
     }
     rewrite::program(&mut program, &plan);
     Ok(program)
+}
+
+pub(super) fn reserved(name: &str) -> bool {
+    support_function(name) || support_class(name)
+}
+
+// Before name resolution, only unqualified calls can name an experiment
+// primitive. An explicit import like "from std.alloc import budget" wins.
+pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -> bool {
+    rewrite::routes(f, &mut HashSet::default())
+        .calls
+        .iter()
+        .any(|(name, _)| {
+            !name.contains('.')
+                && (arena_arity(name).is_some()
+                    || matches!(
+                        name.as_str(),
+                        "current" | "detached_copy" | "use" | "system"
+                    ))
+                && !imported(name)
+        })
 }
 
 fn support_function(name: &str) -> bool {
@@ -103,6 +109,34 @@ fn selected_method(name: &str, arity: usize) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_imports_and_retained_handles_do_not_install_the_prelude() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.plenty");
+        for (import, call) in [
+            ("import std.alloc as alloc", "alloc.budget"),
+            ("from std.alloc import budget", "budget"),
+        ] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{import}
+from std.alloc import system
+
+def main() -> Result[(), AllocError]:
+    # with use(&provider):
+    provider = {call}(&system(), 8192)?
+    Ok(())
+"#
+                ),
+            )
+            .unwrap();
+            let program = load(&path, None, true).unwrap();
+            assert!(!program.functions.iter().any(|f| support_function(&f.name)));
+            assert!(!program.classes.iter().any(|c| support_class(&c.name)));
+        }
+    }
 
     #[test]
     fn repeated_calls_do_not_expand_the_whole_dynamic_tree() {

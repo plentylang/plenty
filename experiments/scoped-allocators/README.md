@@ -54,15 +54,22 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 
 ## Follow an allocation
 
-- `support.inc` supplies the experiment's private prelude. `bump`, `budget`,
-  `pool`, `trace` and `spare` introduce controlled owners. Compare
+- `loader.rs` checks the entry and its dependencies for uses of the
+  experiment. It loads `support.inc` in its own module when needed.
+  `bump`, `budget`, `pool`, `trace` and `spare` introduce controlled owners. Compare
   `tracked_share.arena` and `retained.arena` for shares of a controlled
   owner and ordinary B13 handles. `nested_copy.arena` rebuilds two rows
   and exercises every refusal during detachment.
 - `packages/app/pipeline.arena` captures the caller's policy across two
   scratch scopes. Run it with the package graph above. Change
   `names[0][:]?` to `names[0]` in `packages/helper/lib.plenty` to see
-  the caller's early drop fail on `report.value.title`.
+  the caller's early drop fail on `report.value.title`. The verification
+  script also moves `process` across the package boundary and repeats
+  both field edits. The complete trace must match after the move.
+- `report.arena` runs URL parsing, Counter ranking and JSON encoding
+  under one provider. Change `Result[bool,` to `Result[str,` and
+  `Ok(correct)` to `Ok(encoded)` to keep a dependency in `result.Ok`.
+  Compare the exact budget with the one-byte-short budget.
 - Compare `nested_slice.arena` and `shared_slice.arena`. Removing a
   copied numeric row transfers its destination policy. Removing a
   shared string can release both outer lists and keep a third provider
@@ -123,6 +130,8 @@ cargo build --locked --release --bin plenty
 cargo build --locked --release --features scoped-alloc-spike --example scoped_alloc
 python3 -B experiments/scoped-allocators/bench.py \
     --cpu 4 --iterations 500000 --rounds 24 --trace-slabs
+python3 -B experiments/scoped-allocators/bench.py \
+    --report --cpu 4 --iterations 20000 --rounds 24 --trace-slabs
 python3 -B experiments/scoped-allocators/bench.py --check-helpers --rounds 24
 ```
 
@@ -131,8 +140,9 @@ times. The script disables the function cache, rotates the order after
 each round and discards a warmup. The `threaded` and `inherited` cases
 use the same literal and budget. They differ in who passes the policy
 and where selection occurs. The `shared` and `mixed` cases run the same
-source with and without specialization. The script also compares both
-compilers' output bytes for the same two B13 control files after timing.
+source with and without specialization. Both compilers read the same
+two B13 control files during timing. The script checks the resulting
+executables byte for byte.
 Inspect generated programs and profiles
 in `target/scoped-alloc-bench/`. The `.loops` and `.sites` files show loop
 bodies and executed atomic instructions. The allocation and atomic rates
@@ -141,12 +151,20 @@ Check the instruction patterns and `.maps` traces again if the architecture,
 provider layout or small-pool implementation changes. Massif measures
 requested heap separately from mapped slabs.
 
+`--report` uses the input setup and result checks in `report.arena`.
+It replaces the refusal sweep with repeated calls, including both
+ordinary and explicit controls. The explicit form passes the budget
+to all three `*_in` operations. The inherited form selects it around
+the helper call. The programs exit with status 1 on a wrong result.
+Inspect the sources and profiles under `target/scoped-alloc-bench/report/`.
+
 `--check-helpers` isolates the proof's handling of repeated calls.
 Each generated function applies its predecessor twice to a number.
 The benchmark runs only the two compilers' `--check` paths. It never
 executes the exponentially large call tree.
 
-The [factory runs](measurements/factories.jsonl) and
+The [factory runs](measurements/factories.jsonl),
+[report runs](measurements/report.jsonl) and
 [helper checks](measurements/helpers.jsonl)
 are the raw samples for the published measurements. The host ran Linux
 7.3.8 on an AMD Ryzen 7 7840HS with Rust 1.100.1, Python 3.15.3, perf 7.3.9,

@@ -1,5 +1,5 @@
 
-# Only the experimental driver appends this to the entry module. Registration
+# Only the experimental driver loads this module. Registration
 # and all metadata have an explicit parent, independent of any selection.
 import std.alloc as spike_alloc
 
@@ -24,11 +24,12 @@ def spike_box[T](out: &spike_alloc.Allocator, value: T) -> Result[Box[T], AllocE
             drop(original)
             Err(error)
 
-class SpikeSelection:
-    def __enter__(self: &mut SpikeSelection) -> ():
+# A scope in any package expands to this manager.
+pub class SpikeSelection:
+    pub def __enter__(self: &mut SpikeSelection) -> ():
         pass
 
-    def __exit__(self: &mut SpikeSelection) -> ():
+    pub def __exit__(self: &mut SpikeSelection) -> ():
         pass
 
 pub class SpikeBump:

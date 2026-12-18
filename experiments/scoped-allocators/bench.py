@@ -1,4 +1,4 @@
-"""Compare optimized system and budgeted list factories. Linux x86-64 only.
+"""Compare system and budgeted list factories or library calls. Linux x86-64 only.
 
 Run at the repository root with both release drivers built. Nothing in this
 program modifies the compiler, the runtime, or a cache entry.
@@ -21,6 +21,10 @@ PLENTY = TARGET / "release" / "plenty"
 SPIKE = TARGET / "release" / "examples" / "scoped_alloc"
 WORK = TARGET / "scoped-alloc-bench"
 CASES = ("ordinary", "root", "explicit", "explicit-spike", "threaded", "inherited", "shared", "mixed")
+REPORT_CASES = ("ordinary", "root", "explicit", "explicit-spike", "inherited")
+# The input path is embedded in the binary. Give paired controls the
+# same input file even during timing and profiling.
+CONTROLS = {"root": "ordinary", "explicit-spike": "explicit"}
 
 
 def source(case, count):
@@ -72,14 +76,49 @@ def main() -> Result[i32, AllocError]:
 """
 
 
+def report_source(case, count):
+    """Keep the same inputs and result checks as the refusal sweep."""
+    path = Path(__file__).with_name("cases") / "report.arena"
+    setup, marker, _ = path.read_text().partition("    for at in range(")
+    if not marker:
+        raise ValueError(f"missing refusal sweep in {path}")
+    setup = setup.replace("Result[(), IoError | AllocError", "Result[i32, AllocError")
+    call = "report(text, &counts, &tree, &bounds)?"
+    if case in ("explicit", "explicit-spike"):
+        setup = "import std.alloc as alloc\n" + setup
+        setup = setup.replace("def report(", "def report(out: &alloc.Allocator, ")
+        for operation in ("url.parse", "counts.most_common", "json.encode_text"):
+            if setup.count(f"{operation}(") != 1:
+                raise ValueError(f"expected a single {operation} call in {path}")
+            setup = setup.replace(f"{operation}(", f"{operation}_in(&out, ")
+        setup += "    provider = alloc.budget(&alloc.system(), 65536)?\n"
+        call = call.replace("report(", "report(&provider, ")
+    elif case == "inherited":
+        setup += "    provider = budget(65536)?\n"
+        call = f"with use(&provider):\n            {call}"
+    return setup + f"""    for i in range({count}):
+        matched = {call}
+        if not matched:
+            return Ok(1)
+    Ok(0)
+"""
+
+
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, **kwargs)
 
 
-def build(case, count, symbols=False):
-    base = WORK / (f"{case}-{count}" if symbols else case)
-    path = base.with_suffix(".plenty")
-    path.write_text(source(case, count))
+def build(case, count, generate, symbols=False):
+    name = CONTROLS.get(case, case)
+    if case == "mixed":
+        name = "shared"
+    suffix = f"-{count}" if symbols else ""
+    base = WORK / f"{case}{suffix}"
+    path = WORK / f"{name}{suffix}.plenty"
+    body = generate(case, count)
+    if name != case and body != generate(name, count):
+        raise RuntimeError(f"{case} and {name} must exercise the same program")
+    path.write_text(body)
     driver = [PLENTY, "--compile"] if case in ("ordinary", "explicit") else [SPIKE]
     if case == "shared":
         driver.append("--shared")
@@ -168,8 +207,8 @@ def atomic_counts(exe):
     return totals
 
 
-def profile(case, n):
-    exe, command = build(case, n, symbols=True)
+def profile(case, n, generate):
+    exe, command = build(case, n, generate, symbols=True)
     run(*command)
     stats = run("valgrind", "--error-exitcode=2", "--leak-check=full", exe, stderr=subprocess.PIPE)
     allocations, allocated = re.search(
@@ -206,18 +245,15 @@ def slab_bytes(exe):
     return remaining
 
 
-def measure(cpu, n, rounds, trace_slabs):
-    programs = {case: build(case, n) for case in CASES}
+def measure(cpu, n, rounds, trace_slabs, cases, generate):
+    programs = {case: build(case, n, generate) for case in cases}
     builds = batches({k: cmd for k, (_, cmd) in programs.items()}, rounds)
     # Pin only execution. Keep the compiler's normal parallelism.
     runs = {k: ["taskset", "-c", str(cpu), p] for k, (p, _) in programs.items()}
     times = batches(runs, rounds)
-    # The input path is embedded in the binary. Compile each control again
-    # from the identical file to distinguish path data from code changes.
-    for case in ("ordinary", "explicit"):
-        binary, _ = programs[case]
-        alternate = WORK / f"{case}-parity"
-        run(SPIKE, binary.with_suffix(".plenty"), "-o", alternate)
+    for experiment, control in CONTROLS.items():
+        binary, _ = programs[control]
+        alternate, _ = programs[experiment]
         if binary.read_bytes() != alternate.read_bytes():
             raise RuntimeError(f"compare the generated control executables {binary} and {alternate}")
     for case, (exe, _) in programs.items():
@@ -225,8 +261,8 @@ def measure(cpu, n, rounds, trace_slabs):
                     *runs[case], stderr=subprocess.PIPE)
         counters = {parts[2]: int(parts[0]) for line in stats.stderr.splitlines()
                     if len(parts := line.split(",")) > 2 and parts[2] in ("cycles:u", "instructions:u")}
-        peak, before = profile(case, 100)
-        second, after = profile(case, 200)
+        peak, before = profile(case, 100, generate)
+        second, after = profile(case, 200, generate)
         # A slope removes fixed initialization effects, e.g. one provider
         # registration. Preserve zero and negative differences for inspection.
         rates = {k: (after[k] - before[k]) / 100 for k in sorted(before.keys() | after.keys())}
@@ -243,16 +279,24 @@ def measure(cpu, n, rounds, trace_slabs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=24)
-    parser.add_argument("--iterations", type=int, default=500_000)
+    parser.add_argument("--iterations", type=int, help="default 20000 reports or 500000 lists")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--trace-slabs", action="store_true", help="use strace to measure retained mmap slabs")
-    parser.add_argument("--check-helpers", action="store_true", help="measure repeated helper checks only")
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument("--check-helpers", action="store_true", help="measure repeated helper checks only")
+    workload.add_argument("--report", action="store_true", help="parse a URL, rank keys and encode JSON")
     args = parser.parse_args()
+    if args.iterations is None:
+        args.iterations = 20_000 if args.report else 500_000
     if args.rounds < 1 or args.iterations < 1 or platform.machine() != "x86_64":
         parser.error("requires positive rounds and iterations on Linux x86-64")
     os.environ.update(PLENTY_CACHE="off", LC_ALL="C")
-    WORK.mkdir(exist_ok=True)
+    if args.report:
+        WORK = WORK / "report"
+    WORK.mkdir(parents=True, exist_ok=True)
     if args.check_helpers:
         check_helpers(args.rounds)
+    elif args.report:
+        measure(args.cpu, args.iterations, args.rounds, args.trace_slabs, REPORT_CASES, report_source)
     else:
-        measure(args.cpu, args.iterations, args.rounds, args.trace_slabs)
+        measure(args.cpu, args.iterations, args.rounds, args.trace_slabs, CASES, source)

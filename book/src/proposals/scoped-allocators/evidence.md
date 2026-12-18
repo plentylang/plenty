@@ -7,8 +7,14 @@ compiler and the standard library expose no new allocator operations.
 
 ## What the proof sees
 
-The opt-in frontend resolves packages, computes which calls need a policy
-and lowers the program. Ordinary type, ownership, borrow and worker checks
+The opt-in frontend reads the module graph once. It checks user
+functions, defaults and methods for uses of the experiment, including
+inside dependencies. Only those programs load the support module.
+Ordinary imports and explicit calls to `std.alloc.budget` need none of
+its definitions. After resolving names the frontend computes which
+calls need a policy and lowers the program.
+
+Ordinary type, ownership, borrow and worker checks
 run first. `src/ownership/scoped.rs` then starts at `main` and follows the
 typed operations used for native code generation, including hidden slots
 and cleanup. The earlier prototype walked user syntax before typing.
@@ -220,14 +226,14 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 105 runnable cases passed `--check` and produced identical output in
+All 107 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 61 edits that request premature release,
-including edits in four package applications and two changes to a
+tries `escapes.arena` and 64 edits that request premature release,
+including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 372 attempts produced a binary.
+combinations. None of the 390 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-210 default and fast-compile runs. These checks cover
+214 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -320,7 +326,10 @@ even for a provider with no successful requests.
   in the application, the slice in the dependency and the call to
   `publish`. Forcing `system()` instead of reselecting the captured policy
   bypassed all 21 output refusal points.
-
+- Moving `process` into the dependency preserved all 1,146 trace lines,
+  including the 30 refusals. The helper now captures the caller's
+  selection, creates scratch and enters both scopes inside the package.
+  Sharing either field points to the new drop in `lib.plenty`.
 - In `packages/app/defaults.arena`, the application's `make` would return
   `[999]`. The library's constructor default calls its own `make` and
   returns `[17]`. That call and a generic method's empty list default
@@ -376,13 +385,14 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 190 attempts
+The sweeps below refuse each successive request. All 207 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
 | Refused operation | Attempts |
 | --- | ---: |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
+| All three operations in one helper with overlapping lifetimes | 17 |
 | Comprehension formatting three names | 21 |
 | Empty, sized and range-based lists and two text conversions | 9 + 22 |
 | Generic initializer and omitted argument expressions | 10 + 10 |
@@ -394,6 +404,18 @@ selection matched the traces for URL, Counter and JSON.
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
 | Copying a dictionary of optional boxed rows | 9 |
+
+In `report.arena` the parsed URL and ranking remain live while the
+helper encodes JSON. The 17 requests totalled 3,488 bytes. Peak live
+storage was 2,280 bytes during ranking. The number of live blocks
+peaked later at 11 during encoding. A budget of 2,279 bytes refused
+the operation twice. The exact budget succeeded twice.
+
+The explicit and inherited helpers produced identical traces for
+success and all 17 refusals. Each failure preserved the operation's
+error type, including the JSON offset. The provider was destroyed
+before the caller inspected the boolean or error. Returning the
+encoded string instead left `result.Ok` dependent on the provider.
 
 | Case | Observation |
 | --- | --- |
@@ -416,8 +438,8 @@ At depth 15, checking took 24.21 ms. At depth 16, just 692 source bytes
 exhausted the 100,000-visit limit. These were release builds with seven
 measured checks after warmup.
 
-The typed checker took 2.7025 ms and 2.572 ms at those depths. Depth 24
-took 2.7625 ms against 2.893 ms for ordinary checking. These are medians
+The typed checker took 2.5115 ms and 2.5805 ms at those depths. Depth 24
+took 2.7125 ms against 2.6455 ms for ordinary checking. These are medians
 of 24 interleaved checks from `bench.py --check-helpers`, including process
 startup. The compiler never executed the tree. A separate unit test passes
 a list with a backing dependency through the same pattern at depth 20.
@@ -436,28 +458,28 @@ executables for the ordinary and explicit B13 controls.
 
 | Case | Compile | Run | Text bytes | File bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Ordinary B13 | 41.76 (38.85–44.99) | 76.26 (74.25–80.73) | 175,919 | 189,192 |
-| Ordinary experimental driver | 41.01 (38.30–44.98) | 75.08 (71.70–79.35) | 175,919 | 189,192 |
-| Explicit B13 budget | 79.58 (74.96–88.96) | 340.49 (332.41–403.80) | 202,138 | 217,488 |
-| Same explicit source in driver | 82.93 (78.64–97.47) | 344.11 (335.27–443.60) | 202,138 | 217,488 |
-| Explicit parameter and selected literal | 82.01 (75.68–105.86) | 364.43 (358.75–378.24) | 203,554 | 219,144 |
-| Inherited budget | 82.62 (78.54–97.15) | 362.64 (353.41–383.70) | 203,858 | 219,432 |
-| Mixed callers, shared body | 83.68 (77.67–91.95) | 101.75 (98.62–113.19) | 205,746 | 221,336 |
-| Mixed callers, specialized | 83.11 (79.98–91.93) | 75.72 (72.20–82.72) | 206,326 | 221,920 |
+| Ordinary B13 | 38.27 (36.27–39.69) | 70.33 (69.34–72.91) | 175,919 | 189,192 |
+| Ordinary experimental driver | 38.14 (36.70–50.47) | 70.12 (69.29–71.95) | 175,919 | 189,192 |
+| Explicit B13 budget | 72.81 (70.34–78.07) | 337.43 (332.77–379.82) | 202,138 | 217,488 |
+| Same explicit source in driver | 74.74 (71.26–77.59) | 333.88 (328.90–376.90) | 202,138 | 217,488 |
+| Explicit parameter and selected literal | 76.83 (74.81–82.89) | 338.92 (333.91–343.30) | 203,570 | 219,144 |
+| Inherited budget | 77.78 (73.92–90.19) | 341.25 (337.99–360.12) | 203,874 | 219,464 |
+| Mixed callers, shared body | 77.07 (72.78–83.15) | 96.44 (95.15–104.75) | 205,762 | 221,336 |
+| Mixed callers, specialized | 76.80 (73.71–87.23) | 70.78 (69.44–87.04) | 206,342 | 221,952 |
 
 The B13 budget version reserves a list and appends four items. The two
 selected literal versions use the same controlled budget. One passes
 the provider down explicitly and selects it inside the factory. The other
 selects it in the loop and inherits it through both calls. Moving selection
-out to the caller added 304 text bytes. Inherited selection took 0.5%
-less time at the median and won 13 of 24 pairs. At the earlier checkpoint
-it took about 5% longer. The two forms differ by only three instructions
+out to the caller added 304 text bytes. Inherited selection took 0.7%
+longer at the median and won 3 of 24 pairs. At the earlier checkpoint
+it took 0.5% less time. The two forms differ by only three instructions
 per iteration. These runs give no consistent speed advantage to either form.
 
 The mixed cases call the same helper once under a budget, then repeatedly
 from the system root. Splitting those paths added 580 text bytes and avoided
 three per-iteration system heap calls. Specialization reduced median time
-by 25.6% and beat the shared body in all 24 paired batches.
+by 26.6% and beat the shared body in all 24 paired batches.
 
 | Case | User instructions / iteration | Heap calls / bytes | Retains / releases | Provider lock entries |
 | --- | ---: | ---: | ---: | ---: |
@@ -483,3 +505,38 @@ slabs explain how repeated construction can avoid heap calls after setup.
 These observations measure heap requests and mapped capacity separately.
 They cannot predict RSS, larger package compilation costs or a workload's
 maximum useful arena size.
+
+## Cost of three library operations
+
+The report comparison uses the same machine, controls and 24-batch
+method. Each executable sets up a Counter and JSON tree once, then
+checks the URL path, first and last ranked entries and encoded text
+on each of 20,000 calls. The explicit helper accepts a budget and
+passes it to three `*_in` operations. The inherited helper takes
+ordinary inputs and the caller selects the budget around one call.
+
+| Case | Compile (ms) | Run (ms) | Text bytes | File bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary B13 | 123.18 (115.07–134.92) | 150.17 (146.84–168.99) | 409,739 | 445,304 |
+| Ordinary experimental driver | 125.72 (112.87–135.22) | 149.41 (146.83–153.48) | 409,739 | 445,304 |
+| Explicit B13 budget | 135.01 (124.14–144.26) | 221.66 (216.56–247.34) | 450,827 | 489,984 |
+| Same explicit source in driver | 140.23 (122.36–161.03) | 222.16 (217.14–234.15) | 450,827 | 489,984 |
+| Inherited budget | 139.56 (126.62–158.47) | 222.64 (217.99–227.05) | 451,787 | 490,960 |
+
+Both control pairs were byte-identical across drivers. Inheritance
+added 960 text bytes and 3.4% to median compilation time relative to
+explicit B13. Runtime medians differed by 0.45%. Inheritance was
+faster in 10 of 24 pairs against explicit B13 and 12 of 24 against
+the explicit form in the same driver.
+
+| Case | Heap calls / bytes per report | Retains / releases per report | Locks per report | Program peak heap bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary in either driver | 2 / 1,440 | 84 / 84 | 0 | 4,416 |
+| All three budgeted cases | 17 / 4,208 | 137 / 171 | 34 | 5,944 |
+
+Instruction counts were about 135,600 per ordinary call and 173,000
+per budgeted call. Heap peaks include setup and runtime storage.
+Each program also retained sixteen 64 KiB pool slabs. The separate
+2,280-byte budget threshold measures simultaneous requests to the
+selected provider. The experiment simplifies how the caller selects
+that budget and retains the cost of B13's allocation machinery.
