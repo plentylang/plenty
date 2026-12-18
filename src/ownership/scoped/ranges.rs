@@ -9,6 +9,43 @@ use crate::value::Value;
 // conditions must agree on growth, just like unknown tests.
 const MAX_GUARDS: usize = 4;
 
+// List and view cursors use a limit and an index instead of the range
+// countdown. Follow only short traversals where every continue and
+// fallthrough edge advances exactly once toward the same limit.
+pub(super) fn short_step(condition: &[Op], entry: &State, back: &[State]) -> bool {
+    let [Op::LoadLocal(index), limit, comparison, rest @ ..] = condition else {
+        return false;
+    };
+    if !rest.iter().all(control::marker) {
+        return false;
+    }
+    let index = *index as usize;
+    let current = &entry.locals[index].value.shape;
+    if let Shape::Remaining(n) = current {
+        return (1..=lists::LIMIT).contains(n)
+            && back
+                .iter()
+                .all(|path| path.locals[index].value.shape == Shape::Remaining(n - 1));
+    }
+    let bound = |state: &State| match limit {
+        Op::LoadLocal(i) => state.locals[*i as usize].value.integer(),
+        Op::PushInt(Value::I64(n)) => Some(*n),
+        _ => None,
+    };
+    let (Shape::Int(start), Some(stop)) = (current, bound(entry)) else {
+        return false;
+    };
+    let next = match comparison {
+        Op::Lt if *start < stop => start + 1,
+        Op::Gt if *start > stop => start - 1,
+        _ => return false,
+    };
+    start.abs_diff(stop) <= lists::LIMIT as u64
+        && back.iter().all(|path| {
+            path.locals[index].value.shape == Shape::Int(next) && bound(path) == Some(stop)
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Counter {
     pub step: usize,

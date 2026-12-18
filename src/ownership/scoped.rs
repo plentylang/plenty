@@ -19,6 +19,7 @@ mod calls;
 mod collections;
 mod contracts;
 mod control;
+mod copies;
 mod facts;
 mod generators;
 mod lists;

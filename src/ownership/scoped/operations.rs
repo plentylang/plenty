@@ -159,33 +159,36 @@ impl Frame<'_, '_> {
                 let a = observed(s.pop()?)?;
                 s.push(Fact::new(ranges::compare(op, &a, &b)));
             }
-            Op::Integer(IntegerOp::WrappingAdd) => {
+            Op::Integer(kind @ (IntegerOp::WrappingAdd | IntegerOp::WrappingSub)) => {
                 let rhs = observed(s.pop()?)?.integer();
                 let left = s.pop()?;
-                // A short counted range retains its exact i64 index. The
-                // typed operation also handles narrower wrapping sums.
+                // Forward and reverse cursors keep their exact i64 index.
+                // Narrower integers wrap at a different width.
                 let wide = left.place.as_ref().is_some_and(|p| {
                     p.path.is_empty() && slot_type(self.f, p.slot as usize) == &Ty::I64
                 });
                 let lhs = observed(left)?;
-                let next = match lhs.shape {
-                    Shape::Int(n) if wide => {
-                        rhs.map_or(Shape::Opaque, |by| Shape::Int(n.wrapping_add(by)))
+                let next = match (kind, lhs.shape, rhs) {
+                    (IntegerOp::WrappingAdd, Shape::Int(n), Some(by)) if wide => {
+                        Shape::Int(n.wrapping_add(by))
                     }
-                    Shape::Index { step, stride } if rhs == Some(stride) => Shape::Advanced(step),
+                    (IntegerOp::WrappingSub, Shape::Int(n), Some(by)) if wide => {
+                        Shape::Int(n.wrapping_sub(by))
+                    }
+                    (IntegerOp::WrappingAdd, Shape::Index { step, stride }, Some(by))
+                        if by == stride =>
+                    {
+                        Shape::Advanced(step)
+                    }
+                    (IntegerOp::WrappingSub, Shape::Remaining(n), Some(1)) if n > 0 => {
+                        Shape::Remaining(n - 1)
+                    }
+                    (IntegerOp::WrappingSub, Shape::Counting(count), Some(1)) => {
+                        Shape::Counted(count)
+                    }
                     _ => Shape::Opaque,
                 };
                 s.push(Fact::new(next));
-            }
-            Op::Integer(IntegerOp::WrappingSub) => {
-                let rhs = observed(s.pop()?)?.integer();
-                let lhs = observed(s.pop()?)?;
-                let shape = match (lhs.shape, rhs) {
-                    (Shape::Remaining(n), Some(1)) if n > 0 => Shape::Remaining(n - 1),
-                    (Shape::Counting(count), Some(1)) => Shape::Counted(count),
-                    _ => Shape::Opaque,
-                };
-                s.push(Fact::new(shape));
             }
             Op::Add
             | Op::Sub

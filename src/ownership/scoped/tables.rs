@@ -189,8 +189,10 @@ impl Table {
         }
         let summary = self.summary.get_or_insert_default();
         include(&mut summary.key, entry.key);
-        include(&mut summary.value.own, entry.value.all());
-        Ok(())
+        // A structural copy can rebuild the summarized row's outer
+        // collection. Keep newly inserted payloads inside that row so
+        // the next copy preserves any text or Shared leaves.
+        summary.value.join(&entry.value)
     }
 
     pub fn insert(

@@ -147,9 +147,12 @@ impl Frame<'_, '_> {
             // Sharing retains the provider without duplicating its
             // destruction right. current() uses this same operation.
             "std.alloc.Allocator.share" | "std.alloc.ByteBlock.split_off" => fresh(0),
+            "std.alloc.Allocator.slice_text" => args[1]
+                .value
+                .text_slice(copies::Bounds::selected(&args[2..]), fresh(0))
+                .fallible(),
             "std.alloc.Allocator.block"
             | "std.alloc.Allocator.bytes_with_capacity"
-            | "std.alloc.Allocator.slice_text"
             | "std.alloc.Allocator.slice_bytes"
             | "std.alloc.Allocator.concat_text" => fresh(0).fallible(),
             "std.alloc.Allocator.list_with_capacity"
@@ -160,13 +163,11 @@ impl Frame<'_, '_> {
             "std.alloc.Allocator.copy" => {
                 args[1].value.copied(&success(ty), provider(0), &self.at)?
             }
-            "std.alloc.Allocator.slice" => {
-                let deps = fresh(0).own;
-                let items = args[1].value.sliced_items(&success(ty), &deps)?;
-                let mut out = list(deps, items);
-                out.uncertain();
-                out.fallible()
-            }
+            "std.alloc.Allocator.slice" => args[1].value.sliced(
+                &success(ty),
+                fresh(0).own,
+                copies::Bounds::selected(&args[2..]),
+            )?,
             "std.alloc.Allocator.box" => {
                 let value = args[1].value.clone();
                 let mut boxed = Fact::fields([("value".into(), value.clone())]);

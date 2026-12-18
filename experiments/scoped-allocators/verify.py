@@ -36,6 +36,7 @@ PREMATURE = {
     "capture_pair": [("    xs.clear()\n", "")],
     "closure_owner": [("def [a, xs]", "def [xs, a]")],
     "consume": [("forward(second)?", "drop(forward(second))")],
+    "copied_record": [("    drop(text)\n", ""), ("    payload =", "    drop(text)\n    payload =")],
     "counted_loop": [("range(8)", "range(7)")],
     "defaults": [("    drop(rows)\n", "")],
     "document": [("    drop(nodes)\n", "")],
@@ -76,6 +77,7 @@ PREMATURE = {
     ],
     "padded_key": [("section   5", "section  5")],
     "recursion": [("    drop(x)\n", "")],
+    "repeat_copy": [("    drop(a)\n", ""), ("    print(final)", "    drop(a)\n    print(final)")],
     "resume_branch": [("            rows.clear()\n", "")],
     "resume_writes": [("    print(step(&mut one))?\n", "")],
     "retry_box": [("saved = *retry\n            drop(second)", "drop(second)\n            saved = *retry")],
@@ -88,6 +90,7 @@ PREMATURE = {
     "suffix": [("    drop(xs.pop())\n", "")],
     "table": [('remove(&mut table, "first")', 'remove(&mut table, "second")')],
     "tracked_share": [("    handles.clear()\n", "")],
+    "trim": [("lines[1:-1]", "lines[1:]")],
     "unknown_key": [("    drop(saved)\n", "")],
     "worker_borrow": [("    drop(xs)\n", "")],
     "yield_order": [("    drop(second)\n", "")],
@@ -102,7 +105,7 @@ PREMATURE = {
 # original scratch drop and identify the particular retained field.
 SHARED_FIELDS = (
     ("names[0][:]?", "names[0]", b"report.value.title"),
-    ('f"{i:02d}: {names[i]}"?', "names[i]", b"report.value.rows[..]"),
+    ('f"{i:02d}: {names[i]}"?', "names[i]", b"report.value.rows[0]"),
 )
 
 

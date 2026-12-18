@@ -180,7 +180,12 @@ in the destination. You can destroy scratch once the source is gone.
 A row removed from the copy can grow through the destination even after
 the outer list is dropped.
 
-Copying a `list[str]` can share immutable text. The experimental `detached_copy`
+Copying a `list[str]` can share immutable text. A slice like `lines[1:-1]`
+can release the two excluded strings with the original list. The strings
+it keeps can outlive both list buffers. Unknown bounds may prevent the
+checker from proving which strings were excluded.
+
+The experimental `detached_copy`
 borrows a `list[str]` and builds a new list and each text value through
 the requested allocator. A helper taking `groups: &list[list[str]]` can
 apply that operation at each level that holds shared text.

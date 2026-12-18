@@ -1,0 +1,37 @@
+class Row:
+    label: str
+    sizes: list[i64]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("A", 0)?
+    b = trace("B", 0)?
+    keys = trace("keys", 0)?
+    text = trace("text", 0)?
+    key = with use(&keys):
+        "🌱the stored lookup key🌼"[1:-1]?
+    label = with use(&text):
+        "this label is shared"[:]?
+    original = with use(&a):
+        {key: Some(Box(Row(label, [10, 11]?))?)}?
+    drop(key)
+    drop(label)
+    for at in range(1, 10):
+        retry = trace("retry", at)?
+        with use(&retry):
+            print(copy(original).is_err())?
+        drop(retry)
+        print("intact", len(original))?
+    mut duplicate = with use(&b):
+        copy(original)?
+    drop(original)
+    drop(a)
+    payload = duplicate.pop("the stored lookup key").unwrap()
+    drop(keys)
+    drop(duplicate)
+    row = *payload.unwrap()
+    print(row.label, row.sizes)?
+    drop(row)
+    drop(text)
+    drop(b)
+    print("baseline")?
+    Ok(())

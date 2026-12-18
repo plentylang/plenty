@@ -108,6 +108,54 @@ impl List {
         deps
     }
 
+    // A long slice can reverse the known suffix into its summarized
+    // prefix. Inspect only the bounded tail at each end of the transfer.
+    // The caller has ruled out duplicating any destruction rights.
+    pub fn select(&self, bounds: Option<copies::Bounds>) -> Self {
+        if self.len() == Some(0) || bounds.is_some_and(|b| b.whole()) {
+            return self.clone();
+        }
+        let (Some(bounds), Some(len)) = (bounds, self.len()) else {
+            let mut rows = Self::many(self.contents());
+            rows.uncertain_prefix();
+            return rows;
+        };
+        let (first, step, count) = bounds.positions(len);
+        let position = |k| crate::slice_positions::slice_position(first, step, k);
+        let split = len - self.tail.len();
+        let summarized = count.saturating_sub(LIMIT);
+        let mut prefix = Deps::new();
+        if summarized > 0 {
+            if first.min(position(summarized - 1)) < split {
+                include(&mut prefix, self.prefix.clone());
+            }
+            for (i, item) in self.tail.iter().enumerate() {
+                let delta = (split + i) as i128 - first as i128;
+                let step = i128::from(step);
+                if delta % step == 0 && (0..summarized as i128).contains(&(delta / step)) {
+                    include(&mut prefix, item.all());
+                }
+            }
+        }
+        let tail = (summarized..count)
+            .map(|k| {
+                let index = position(k);
+                if index >= split {
+                    self.tail[index - split].clone()
+                } else {
+                    let mut item = Fact::opaque(self.prefix.clone());
+                    item.uncertain();
+                    item
+                }
+            })
+            .collect();
+        Self {
+            prefix,
+            length: Length::Exact(count),
+            tail,
+        }
+    }
+
     pub fn path(&self, id: Id) -> String {
         if self.prefix.contains_key(&id) {
             return "[..]".into();

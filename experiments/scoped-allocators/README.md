@@ -68,6 +68,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   shared string can release both outer lists and keep a third provider
   live. `byte_slice.arena` follows a byte buffer through refused growth
   and retry under another selection.
+- In `trim.arena` change `lines[1:-1]` to `lines[1:]` to keep a separator
+  alive. In `copied_record.arena` move `drop(keys)` above `pop`, then
+  try moving `drop(text)` there instead. The paths in the two diagnostics
+  distinguish the stored key from the label inside the boxed row.
 - `plan.rs` finds paths to fresh allocations, including cycles. `rewrite.rs`
   routes policies through ordinary calls, function values, closures, workers
   and generators. The frontend resolves the receiver before adapting a
@@ -79,7 +83,8 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   including pending operands. Compare `initializer.arena` and `hook.arena`
   for partial construction and destructor order.
 - `facts.rs` and `lists.rs` model destruction rights, backing and ordered
-  suffixes. `ranges.rs` recovers the length after a counted loop. Compare
+  suffixes. `copies.rs` follows slices and structural copies. `ranges.rs`
+  recovers the length after a counted loop. Compare
   `long_range.arena` with the two filters in `filtered.arena`. Change
   `i == 22` to `i == 21` and the last position moves from 40 to 41.
 - `tables.rs` distinguishes stored keys, values and membership. See

@@ -242,8 +242,7 @@ fn shared_backing_and_detachment_include_each_element() {
         &shallow,
         &[
             "allocator `scratch`",
-            "durable[..]",
-            "may depend",
+            "`durable[0]` depends",
             "shared backing",
         ],
     );
@@ -546,7 +545,7 @@ fn nested_integer_copies_and_slices_rebuild_each_row_in_the_destination() {
             )
             .replace("groups[1][1]", "groups[1][0]")
             .replace("row.append(42)", "row.append(\"new\")");
-        reject(&shared, &["allocator `a`", "copied[..]", "may depend"]);
+        reject(&shared, &["allocator `a`", "`copied[0][0]` depends"]);
     }
 }
 
@@ -578,6 +577,170 @@ fn copying_a_list_of_text_can_release_both_list_buffers_before_the_text() {
             ],
         );
     }
+}
+
+#[test]
+fn slices_release_excluded_text_and_transfer_each_row_in_order() {
+    let source = case("trim");
+    let out = native(&source);
+    assert_eq!(out.matches("grant out ").count(), 3);
+    assert!(out.contains("destroy edges\nThe last line of text\nfree body "));
+    assert!(out.contains("destroy body\nfree out "));
+    assert!(out.contains("destroy out\nThe first line of text\nfree title "));
+    assert!(out.ends_with("destroy title\nbaseline\n"));
+    let ordinary = source.replace("with use(&out)", "with system()");
+    let root = native(&ordinary);
+    assert!(!root.contains("grant out "));
+    for (input, expected) in [(&source, &out), (&ordinary, &root)] {
+        for slice in [
+            "lines[-3:3]",
+            "lines[1:3:1]",
+            "middle = &lines[1:-1]\n    middle[:]",
+            "full = &lines[:]\n    full[1:-1]",
+        ] {
+            assert_eq!(native(&input.replace("lines[1:-1]", slice)), *expected);
+        }
+        let reversed = input.replace("lines[1:-1]", "lines[2:0:-1]");
+        assert_eq!(
+            native(&reversed.replacen("rows.pop()", "rows.pop(0)", 1)),
+            *expected
+        );
+        reject(&reversed, &["allocator `body`", "`rows[0]` depends"]);
+        for (bounds, retained) in [
+            ("0:-1", "`rows[0]` depends"),
+            ("1:", "`rows[2]` depends"),
+            ("len(f\"{1!r}\"?):-1", "`rows[..]` may depend"),
+        ] {
+            reject(
+                &input.replace("lines[1:-1]", &format!("lines[{bounds}]")),
+                &["allocator `edges`", retained, "`trim` returned"],
+            );
+        }
+    }
+
+    let moved = source
+        .replace("lines: &list[str]", "lines: list[str]")
+        .replace("lines[1:-1]", "lines.slice(1, -1)")
+        .replace(
+            "with use(&out):\n        trim(&lines)?\n    drop(lines)",
+            "trim(lines)?",
+        );
+    assert_eq!(native(&moved), root);
+}
+
+#[test]
+fn short_view_loops_keep_origins_through_forward_and_reverse_iteration() {
+    let source = case("trim");
+    for (view, pop) in [
+        ("&lines[1:-1]", "rows.pop()"),
+        ("reversed(&lines[1:-1])", "rows.pop(0)"),
+    ] {
+        let body = format!(
+            "mut items: list[str] = []?\n    for value in {view}:\n        items.append(*value)?\n    Ok(items)"
+        );
+        let program = source
+            .replace("lines[1:-1]", &body)
+            .replacen("rows.pop()", pop, 1);
+        let out = native(&program);
+        assert!(out.contains("destroy edges\nThe last line of text\nfree body "));
+        assert!(out.contains("destroy out\nThe first line of text\nfree title "));
+        let wrong = if pop == "rows.pop()" {
+            "rows.pop(0)"
+        } else {
+            "rows.pop()"
+        };
+        reject(
+            &program.replacen(pop, wrong, 1),
+            &["allocator `body`", "`rows[0]` depends", "`trim` returned"],
+        );
+    }
+}
+
+#[test]
+fn repeated_copies_of_an_unknown_entry_preserve_new_nested_text() {
+    let source = case("repeat_copy");
+    let update = source.replace(
+        r#"next.insert(f"key {2!r}"?, [name]?)?"#,
+        r#"next.update({f"key {2!r}"?: [name]?}?)?"#,
+    );
+    for input in [source, update] {
+        let out = native(&input);
+        assert!(out.contains(r#"{"key 1": ["plain"], "key 2": ["the retained second name"]}"#));
+        assert!(out.ends_with("destroy A\nbaseline\n"));
+        let clear = input.replace("    final =", "    mut final =").replace(
+            "    drop(final)\n    drop(a)",
+            "    final.clear()\n    drop(a)\n    drop(final)",
+        );
+        assert_eq!(native(&clear), out);
+        let premature = input
+            .replace("    drop(a)\n", "")
+            .replace("    print(final)", "    drop(a)\n    print(final)");
+        reject(
+            &premature,
+            &[
+                "allocator `a`",
+                "`final[..]` may depend",
+                "copy may retain shared backing",
+                "main.arena:7:9: storage acquired here",
+            ],
+        );
+    }
+}
+
+#[test]
+fn structural_copy_separates_a_stored_key_a_shared_field_and_a_rebuilt_field() {
+    let source = case("copied_record");
+    let out = native(&source);
+    refusal_series(&out, "retry", 9, "intact 1\n");
+    assert_eq!(out.matches("grant A ").count(), 9);
+    assert_eq!(out.matches("grant B ").count(), 9);
+    assert_eq!(out.matches("grant keys ").count(), 1);
+    assert_eq!(out.matches("grant text ").count(), 1);
+    let after = out.split_once("destroy A\n").unwrap().1;
+    let (key, remaining) = after.split_once("destroy keys\n").unwrap();
+    assert!(key.starts_with("free keys ") && key.lines().count() == 1);
+    let (containers, fields) = remaining
+        .split_once("this label is shared [10, 11]\n")
+        .unwrap();
+    assert_eq!(containers.matches("free B ").count(), 6);
+    assert_eq!(fields.matches("free B ").count(), 3);
+    assert!(
+        fields.starts_with("free text ") && fields.ends_with("destroy text\ndestroy B\nbaseline\n")
+    );
+
+    let before_lookup = |name| {
+        source
+            .replace(&format!("    drop({name})\n"), "")
+            .replace("    payload =", &format!("    drop({name})\n    payload ="))
+    };
+    let stored = "duplicate[\"the stored lookup key\"] (stored key)";
+    reject(&before_lookup("keys"), &["allocator `keys`", stored]);
+    reject(
+        &before_lookup("text"),
+        &[
+            "allocator `text`",
+            "duplicate[\"the stored lookup key\"].Some.value.label",
+            "copy may retain shared backing",
+        ],
+    );
+    reject(
+        &source
+            .replace("    drop(b)\n", "")
+            .replace("    print(row.label", "    drop(b)\n    print(row.label"),
+        &[
+            "allocator `b`",
+            "`row.sizes` depends",
+            "lookup returned the stored value",
+        ],
+    );
+    // A missing lookup leaves the stored key live. Defer unwrap
+    // until after the conflicting drop, so that path is reachable.
+    reject(
+        &source
+            .replace("key\").unwrap()", "keys\")")
+            .replace("*payload.unwrap()", "*payload.unwrap().unwrap()"),
+        &["allocator `keys`", stored],
+    );
 }
 
 #[test]
@@ -700,7 +863,7 @@ fn nested_detachment_rebuilds_every_row_and_unwinds_every_prefix() {
     assert!(out.ends_with("destroy B\nbaseline\n"));
     reject(
         &source.replace("detached_copy(row)", "copy(row)"),
-        &["allocator `a`", "fresh[..]", "transform"],
+        &["allocator `a`", "`fresh[0][0]` depends", "transform"],
     );
     reject(
         &source.replace("    drop(fresh)\n", ""),
@@ -2601,7 +2764,7 @@ fn a_consuming_row_cursor_keeps_nested_storage_on_move_and_on_share() {
         assert!(out.contains("destroy A\nfree B "));
         reject(
             &source.replace("    rows.clear()\n", ""),
-            &["allocator `a`", "rows[..]"],
+            &["allocator `a`", "`rows[0]` depends"],
         );
         reject(
             &source.replace("    drop(rows)\n", ""),
@@ -3214,13 +3377,13 @@ fn a_package_edit_that_shares_a_nested_field_invalidates_the_callers_drop() {
 
     for (before, after, field) in [
         ("names[0][:]?", "names[0]", "title"),
-        ("f\"{i:02d}: {names[i]}\"?", "names[i]", "rows[..]"),
+        ("f\"{i:02d}: {names[i]}\"?", "names[i]", "rows[0]"),
     ] {
         std::fs::write(&helper, source.replace(before, after)).unwrap();
         let error = compile_package(dir.path(), &app, None).unwrap_err();
         for note in [
             "main.arena:13:10: cannot destroy allocator `scratch`",
-            &format!("`report.value.{field}` may depend"),
+            &format!("`report.value.{field}` depends"),
             "main.arena:6:18: allocator selected here",
             "lib.plenty:30:6: storage acquired here",
             "main.arena:11:13: `independent::lib.publish` returned",

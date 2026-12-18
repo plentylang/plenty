@@ -5,25 +5,7 @@ use crate::bytes::BytesOp;
 use crate::collection::{CollectionOp as C, Query};
 use crate::text::TextViewOp;
 
-// The runtime rebuilds collections and boxes recursively in the copy
-// destination. Text and Shared leaves can keep the source's backing.
-// Use the same type graph that decides which copies are admitted.
-fn copy_backing(ty: &Ty, mut source: Deps, destination: &Deps) -> Deps {
-    let facts = ty.copy_facts();
-    if facts.complete
-        && facts.copyable
-        && !facts.recursive
-        && !facts.shared
-        && !facts.owned_text
-        && !ty.contains_reference()
-    {
-        source.clear();
-    }
-    if ty.managed() && ty.affine() && !matches!(ty, Ty::Shared(_)) {
-        include(&mut source, destination.clone());
-    }
-    source
-}
+use super::copies::Bounds;
 
 impl Fact {
     pub(super) fn collection(ty: &Ty, own: Deps) -> Self {
@@ -33,55 +15,6 @@ impl Fact {
             _ => Shape::Opaque,
         };
         Self { own, shape }
-    }
-
-    pub(super) fn copied(&self, ty: &Ty, out: Deps, at: &Position) -> Result<Self> {
-        if self.controls() {
-            return Err("cannot copy a controlled owner".into());
-        }
-        let mut result = Self::fresh(out, at);
-        let copied = |t: &Ty| copy_backing(t, self.payload_backing(), &result.own);
-        result.shape = match ty {
-            Ty::List(element) => Shape::List(List::many(copied(element))),
-            Ty::Set(element) => Shape::Table(Table::many(copied(element))),
-            Ty::Dict(key, value) => {
-                let mut items = copied(key);
-                include(&mut items, copied(value));
-                Shape::Table(Table::many(items))
-            }
-            Ty::Box(element) => {
-                Shape::Fields(vec![("value".into(), Self::opaque(copied(element)))])
-            }
-            _ => {
-                result.own = copy_backing(ty, self.all(), &result.own);
-                Shape::Opaque
-            }
-        };
-        result.uncertain();
-        let facts = ty.facts();
-        if facts.owned_text || facts.shared {
-            result.via(at, "copy may retain shared backing");
-        }
-        Ok(result.fallible())
-    }
-
-    fn payload_backing(&self) -> Deps {
-        // Views and opaque projections may conflate the borrowed buffer
-        // with nested backing. Only remove known outer owners.
-        match self.shape {
-            Shape::List(_) | Shape::Table(_) | Shape::Fields(_) => self.contents(),
-            _ => self.all(),
-        }
-    }
-
-    pub(super) fn sliced_items(&self, list: &Ty, destination: &Deps) -> Result<Deps> {
-        if self.controls() {
-            return Err("cannot slice a collection containing a controlled owner".into());
-        }
-        let Ty::List(element) = list else {
-            return Err("expected a list slice".into());
-        };
-        Ok(copy_backing(element, self.payload_backing(), destination))
     }
 
     // Taking an owner from a summarized prefix gives us its type again.
@@ -379,35 +312,35 @@ impl Frame<'_, '_> {
             C::ViewNew(..) | C::ViewSpan(_)
                 if matches!(first().shape, Shape::List(_)) && !first().controls() =>
             {
-                // A view borrows the outer buffer too, but copying its
-                // rows can retain only the nested backing. The bounds
-                // can select any subset, so forget absolute positions.
-                let mut view = Fact {
-                    own: first().own.clone(),
-                    shape: Shape::List(List::many(first().contents())),
-                };
-                view.uncertain();
-                view
-            }
-            C::ViewNew(..)
-            | C::ViewSpan(_)
-            | C::TextView(TextViewOp::OfStr | TextViewOp::Subview | TextViewOp::Bytes) => {
-                first().borrowed()
-            }
-            C::ListTrySlice(_) | C::ListSlice(_) => {
-                let items = if let C::ListSlice(ty) = op {
-                    first().sliced_items(ty, &Deps::new())?
+                let bounds = if matches!(op, C::ViewSpan(_)) {
+                    Bounds::span(&args[1..])
                 } else {
-                    // The consuming method moves rows. Only bracket
-                    // slicing copies them into the new destination.
-                    if first().controls() {
-                        return Err(self.unknown("transferring a slice of controlled owners"));
-                    }
-                    first().payload_backing()
+                    Bounds::direct(&args[1..])
                 };
-                let mut out = Fact::new(Shape::List(List::many(items)));
-                out.uncertain();
-                out.fallible()
+                Fact {
+                    own: first().own.clone(),
+                    shape: Shape::List(first().selected_rows(bounds)?),
+                }
+            }
+            C::TextView(TextViewOp::OfStr | TextViewOp::Subview) => {
+                first().text_slice(Bounds::direct(&args[1..]), first().borrowed())
+            }
+            C::ViewNew(..) | C::ViewSpan(_) | C::TextView(TextViewOp::Bytes) => first().borrowed(),
+            C::ListSlice(ty) => first().sliced(ty, Deps::new(), Bounds::direct(&args[1..]))?,
+            // The consuming method moves rows. Only bracket slicing
+            // copies them into the new destination.
+            C::ListTrySlice(_) => {
+                let rows = first().selected_rows(Bounds::direct(&args[1..]))?;
+                Fact::new(Shape::List(rows)).fallible()
+            }
+            _ if matches!(
+                operation,
+                C::TextSlice | C::TextTrySlice | C::TextView(TextViewOp::Copy)
+            ) =>
+            {
+                first()
+                    .text_slice(Bounds::direct(&args[1..]), Fact::unknown())
+                    .fallible()
             }
             _ if independent => Fact::unknown().fallible(),
             C::TryPrint(_)
@@ -442,7 +375,9 @@ impl Frame<'_, '_> {
                     return Ok(vec![s]);
                 }
                 let length = match (op, args.first().map(|arg| &arg.value.shape)) {
-                    (C::Len(_) | C::ListLenRef(_), Some(Shape::List(items))) => items.len(),
+                    (C::Len(_) | C::ListLenRef(_) | C::ViewLen(_), Some(Shape::List(items))) => {
+                        items.len()
+                    }
                     (C::Len(_) | C::HashLenRef(_), Some(Shape::Table(items))) => items.len(),
                     (C::Len(_) | C::QueryRef(Query::TextLen), Some(Shape::Text(_, n))) => Some(*n),
                     (

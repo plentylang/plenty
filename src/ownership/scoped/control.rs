@@ -5,7 +5,7 @@ use super::ranges::Range;
 use super::*;
 use crate::op::Pattern;
 
-fn marker(op: &Op) -> bool {
+pub(super) fn marker(op: &Op) -> bool {
     matches!(
         op,
         Op::Loan(_)
@@ -453,15 +453,12 @@ impl Frame<'_, '_> {
             exits.extend(scope.breaks);
             exits = self.coalesce(exits)?;
             back.extend(scope.continues);
-            // A decreasing compiler range count distinguishes successive
+            // A known countdown or cursor distinguishes successive
             // iterations. Join their back edges with one another, without
             // adding a fictitious zero-iteration path. Once any edge loses
             // the count, include the current head in the fixed point.
-            let counted = range.is_none() && !back.is_empty()
-                && entry.locals.iter().enumerate().any(|(i, slot)| {
-                    matches!(slot.value.shape, Shape::Remaining(n) if (1..=lists::LIMIT).contains(&n) &&
-                    back.iter().all(|p| p.locals[i].value.shape == Shape::Remaining(n - 1)))
-                });
+            let counted =
+                range.is_none() && !back.is_empty() && ranges::short_step(condition, &entry, &back);
             let mut next = if counted {
                 back.pop().unwrap()
             } else {

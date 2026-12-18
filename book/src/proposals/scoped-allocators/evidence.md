@@ -72,14 +72,24 @@ keeps its provider.
 A copying slice rebuilds nested lists and boxes through the destination.
 An extracted row can therefore need the destination after the new outer
 list goes away. Text and `Shared` can retain backing from the source.
-The checker uses the element type to rule out sharing only when it can
-inspect the complete, nonrecursive structure. A consuming `.slice` moves
-the selected rows and preserves their dependencies.
+The checker follows individual fields, variants, keys and values.
+For a summarized row it uses the element type to rule out sharing only
+when it can inspect the complete, nonrecursive structure. A consuming
+`.slice` moves the selected rows and preserves their dependencies.
 
-For up to eight iterations, the checker follows the compiler's range
-countdown. For longer ranges, it checks that each path back to the
-condition decrements the countdown once. It can recover the final length
-when every such path adds the same number of items to the original list.
+The checker and runtime use the same calculation for slice positions.
+Given a known length and bounds, the checker finds the last eight
+selected positions directly. If a reverse slice moves items from the
+tracked end into the summarized prefix, their dependencies move with
+them. Selecting an item from a summarized prefix may retain the whole
+prefix's dependencies. Unknown bounds may keep every source row live.
+
+For up to eight iterations, the checker follows a range countdown or a
+list or view cursor. Every path back to the test must advance the cursor
+one place toward the same limit. For longer ranges the checker verifies
+that each path back to the condition decrements the countdown once.
+It can recover the final length when every such path adds the same
+number of items to the original list.
 
 When growth varies, the checker can count which iterations take each path.
 It tracks up to four comparisons per path between an `i64` index and fixed
@@ -99,7 +109,8 @@ the value. A set's `pop` transfers the stored member itself.
 
 The checker compares text by contents up to 64 bytes. It can reconstruct
 simple interpolations of known integers, Booleans and strings, including
-decimal integers padded with spaces or zeros to a fixed width. The spelling
+decimal integers padded with spaces or zeros to a fixed width. It also
+follows slices of known text by Unicode scalar position. The spelling
 and the result's backing are separate facts. It distinguishes the scalar count
 for `len` from the byte count for `byte_len`. Known membership can rule
 out the fallback in `get`. A local `get_mut` or `get_ref` at a known
@@ -115,13 +126,15 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 75,602 cases.
+The independent comparisons below cover 97,874 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
 | Small lists | 1,296 | Typed edits on three nested lists with three choices of backing per list and two choices of early drop. All 436 valid drops passed and all 860 invalid drops failed. |
 | Unknown prefix | 31,752 | Concrete lists with different prefix lengths, mixed backing, known and unknown indices and out-of-range pops. The proof must cover every surviving and transferred dependency. |
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
+| Slice positions | 20,736 | Enumerate positions for 18 lengths, 12 choices per bound and eight steps. Check which of the last eight inputs survive, each removal and the empty result. |
+| Nested copies | 1,536 | Vary the providers of the outer list, inner row, payload and destination independently. Compare copy and reverse slicing for numbers, strings and shared handles. |
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
 | Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
 | Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
@@ -207,14 +220,14 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 102 runnable cases passed `--check` and produced identical output in
+All 105 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 58 edits that request premature release,
+tries `escapes.arena` and 61 edits that request premature release,
 including edits in four package applications and two changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 354 attempts
-produced a binary. Valgrind Memcheck found no errors or definite or
-indirect leaks in 204 default and fast-compile runs. These checks cover
+combinations. None of the 372 attempts produced a binary.
+Valgrind Memcheck found no errors or definite or indirect leaks in
+210 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -263,6 +276,17 @@ even for a provider with no successful requests.
   a `Bytes` value with eight bytes. Reversing it used B. With A selected,
   B refused the first extension, leaving eight bytes. Retry grew it to
   16. Clearing the result left B responsible for the buffer.
+- In `trim.arena` the discarded separators and the original list used
+  one provider. After `lines[1:-1]` the program destroyed that provider
+  before reading either selected string. Each string then outlived a
+  different set of buffers. Extending the slice to the last separator
+  identified `rows[2]`. An unknown starting index retained `rows[..]`.
+- In `copied_record.arena` a dictionary held an optional boxed row.
+  A copy rebuilt the table, box and numeric list in nine requests. Each
+  refusal left the source usable. A pop released the stored key, leaving
+  the label shared with the source and the list in the destination.
+  `repeat_copy.arena` exercises two copies separated by an insertion
+  at an unknown key. The second copy must retain the inserted string.
 - In `padded_key.arena`, a literal query removed an entry with a formatted
   key. The key's arena was destroyed before the returned list was printed.
   Removing one space from the query kept the stored key live. The diagnostic
@@ -292,7 +316,7 @@ even for a provider with no successful requests.
   dropped it before destroying output.
 - Replacing the title slice or the row formatting with a borrowed input's
   string prevented scratch destruction. The diagnostic named
-  `report.value.title` or `report.value.rows[..]` and traced the selection
+  `report.value.title` or `report.value.rows[0]` and traced the selection
   in the application, the slice in the dependency and the call to
   `publish`. Forcing `system()` instead of reselecting the captured policy
   bypassed all 21 output refusal points.
@@ -352,7 +376,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 181 attempts
+The sweeps below refuse each successive request. All 190 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
@@ -369,6 +393,7 @@ selection matched the traces for URL, Counter and JSON.
 | Reading list in a separate package, scratch then output | 9 + 21 |
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
+| Copying a dictionary of optional boxed rows | 9 |
 
 | Case | Observation |
 | --- | --- |

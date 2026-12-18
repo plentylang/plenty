@@ -221,6 +221,162 @@ fn counted_prefix_preserves_each_live_element_through_extend_and_edits() {
     assert_eq!(checked, 4218);
 }
 
+// Enumerate concrete positions in traversal order. The proof uses
+// arithmetic to jump straight to the last few selected positions.
+#[test]
+fn sliced_suffix_covers_each_transferred_element_in_either_direction() {
+    fn expected(len: usize, bounds: copies::Bounds) -> Vec<usize> {
+        let n = len as i128;
+        let reverse = bounds.step < 0;
+        let bound = |v: i64| {
+            let at = if v < 0 {
+                n + i128::from(v)
+            } else {
+                i128::from(v)
+            };
+            if reverse {
+                at.clamp(-1, n - 1)
+            } else {
+                at.clamp(0, n)
+            }
+        };
+        let mut i = bounds.start.map_or(if reverse { n - 1 } else { 0 }, bound);
+        let end = bounds.stop.map_or(if reverse { -1 } else { n }, bound);
+        let mut out = Vec::new();
+        while if reverse { i > end } else { i < end } {
+            out.push(i as usize);
+            i += i128::from(bounds.step);
+        }
+        out
+    }
+
+    let limits = [
+        None,
+        Some(i64::MIN),
+        Some(-17),
+        Some(-9),
+        Some(-5),
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(6),
+        Some(9),
+        Some(16),
+        Some(i64::MAX),
+    ];
+    let mut checked = 0;
+    for len in 0..=17 {
+        let mut items = List::default();
+        for index in 0..len {
+            items
+                .append(Fact::opaque([(index, Trace::default())].into()))
+                .unwrap();
+        }
+        for start in limits {
+            for stop in limits {
+                for step in [i64::MIN, -5, -2, -1, 1, 2, 4, i64::MAX] {
+                    let bounds = copies::Bounds { start, stop, step };
+                    let selected = expected(len, bounds);
+                    let mut rows = items.select(Some(bounds));
+                    assert_eq!(rows.len(), Some(selected.len()), "{len} {bounds:?}");
+                    assert!(rows.tail.len() <= 8);
+                    let mut live = rows.contents();
+                    for i in len.saturating_sub(8)..len {
+                        assert_eq!(
+                            live.contains_key(&i),
+                            selected.contains(&i),
+                            "{len} {bounds:?}"
+                        );
+                    }
+                    for (left, index) in selected.iter().enumerate().rev() {
+                        assert!(live.contains_key(index), "{len} {bounds:?} {index}");
+                        let popped = rows.pop(Some(-1)).unwrap().payload(1).unwrap();
+                        assert!(popped.all().contains_key(index), "{len} {bounds:?} {index}");
+                        live = rows.contents();
+                        assert_eq!(rows.len(), Some(left));
+                    }
+                    assert!(live.is_empty(), "{len} {bounds:?}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 20_736);
+}
+
+// Model a source list containing a separately allocated row and one
+// payload. The two containers are rebuilt in the destination. Removing
+// both leaves only the shared payload, if any, live. Identity 0 is system.
+#[test]
+fn nested_copy_places_containers_and_leaves_independently() {
+    fn storage(id: usize) -> Deps {
+        if id == 0 {
+            Deps::new()
+        } else {
+            [(id, Trace::default())].into()
+        }
+    }
+    fn single(id: usize, item: Fact) -> Fact {
+        let mut rows = List::default();
+        rows.append(item).unwrap();
+        Fact {
+            own: storage(id),
+            shape: Shape::List(rows),
+        }
+    }
+    fn only_item(value: Fact) -> Fact {
+        let Shape::List(mut list) = value.shape else {
+            panic!("expected a list")
+        };
+        list.pop(Some(0)).unwrap().payload(1).unwrap()
+    }
+    let at = Position {
+        file: None,
+        line: 1,
+        column: 1,
+    };
+    let mut checked = 0;
+    for layout in 0..4_usize.pow(4) {
+        let [outer, inner, leaf, out] = [1, 4, 16, 64].map(|n| layout / n % 4);
+        for payload in [
+            Ty::I64,
+            Ty::Str,
+            Ty::Shared(Arc::new(Ty::List(Arc::new(Ty::I64)))),
+        ] {
+            let shared = if payload == Ty::I64 { 0 } else { leaf };
+            let ty = Ty::List(Arc::new(Ty::List(Arc::new(payload))));
+            let source = single(outer, single(inner, Fact::opaque(storage(shared))));
+            let expected: BTreeSet<_> = [out, shared].into_iter().filter(|&id| id != 0).collect();
+            for rebuilt in [
+                source.copied(&ty, storage(out), &at),
+                source.sliced(
+                    &ty,
+                    storage(out),
+                    Some(copies::Bounds {
+                        start: None,
+                        stop: None,
+                        step: -1,
+                    }),
+                ),
+            ] {
+                let result = rebuilt.unwrap();
+                assert!(result.payload(1).unwrap().all().is_empty());
+                let outer = result.payload(0).unwrap();
+                assert_eq!(outer.all().into_keys().collect::<BTreeSet<_>>(), expected);
+                let row = only_item(outer);
+                assert_eq!(row.all().into_keys().collect::<BTreeSet<_>>(), expected);
+                let value = only_item(row);
+                assert_eq!(
+                    value.all().into_keys().collect::<Vec<_>>(),
+                    storage(shared).into_keys().collect::<Vec<_>>()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 1_536);
+}
+
 #[test]
 fn suffix_edits_cover_concrete_prefix_lengths_and_storage_mixtures() {
     // The oracle edits a concrete Vec, including the out-of-bounds None
