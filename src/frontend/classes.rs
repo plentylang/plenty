@@ -1959,6 +1959,24 @@ impl Lower<'_> {
         self.temporary_class_method(base, name, Some(types), args, observed, ops)
     }
 
+    /// Builtins supply different inference contexts for owned operands.
+    /// An explicit shared receiver always borrows like an ordinary method,
+    /// including when its owner lives only for the full expression.
+    pub(super) fn builtin_receiver<T: From<Ty>>(
+        &mut self,
+        base: &Expr,
+        ops: &mut Vec<Op>,
+        owned: impl FnOnce(&mut Self, &mut Vec<Op>) -> Result<T>,
+    ) -> Result<T> {
+        if let Expression::Unary(op, inner) = &ungroup(base).kind
+            && op == "&"
+        {
+            let (reference, _) = self.shared_argument(inner, None, ops)?;
+            return Ok(reference.into());
+        }
+        owned(self, ops)
+    }
+
     /// Builtin method names can also name inherent methods. Resolve that case
     /// after evaluating a contextual receiver (e.g. `Nothing.unwrap_or(...)`).
     pub(super) fn computed_inherent_method(
@@ -2010,7 +2028,10 @@ impl Lower<'_> {
         {
             self.check_borrowed_receiver(base, owner, name)?;
         }
-        let class_receiver = matches!(&reference, Ty::Ref(inner, _) if inherent_receiver(inner));
+        // Mutex dispatch checks the reference binding itself to diagnose
+        // attempts to consume a borrowed mutex with into_inner().
+        let class_receiver = matches!(&reference, Ty::Ref(inner, _)
+            if inherent_receiver(inner) && crate::mutex::class(inner).is_none());
         let slot = self.operand_slot(reference.clone(), &base.at)?;
         ops.push(Op::StoreLocal(slot));
         let binding = format!("__plenty_receiver_{slot}");

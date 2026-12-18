@@ -27,7 +27,7 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
         let start = self.locals.len();
-        let actual = self.expr(base, ops)?;
+        let actual = self.builtin_receiver(base, ops, |this, ops| this.expr(base, ops))?;
         if let Some(actual) = &actual
             && let Some(result) =
                 self.computed_inherent_method(base, "map_error", args, actual, ops)
