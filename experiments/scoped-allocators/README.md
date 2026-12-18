@@ -39,6 +39,11 @@ text-bearing error, and `scratch_json.arena`, which passes the complete
 `Result` to `promote`. Try removing promotion, substituting `copy` or
 saving the promoted value into a local first. All three are rejected.
 
+Run `packages/app/diagnostic.arena` with the same package graph. If the
+reading list is empty, the library returns its parsed title as an error.
+`promote(helper.read_report(lines))?` preserves that title. Adding `?`
+to the inner call would return the title before the copy can run.
+
 ## Run the checks
 
 ```sh

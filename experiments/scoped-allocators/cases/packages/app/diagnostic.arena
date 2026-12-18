@@ -1,0 +1,28 @@
+import helper
+
+def process(lines: &list[str]) -> Result[Box[helper.Report], str | AllocError]:
+    with scratch(32768)?:
+        promote(helper.read_report(lines))?
+
+def attempt(lines: &list[str], refuse: i64) -> Result[(), IoError | AllocError]:
+    out = trace("out", refuse)?
+    result = with use(&out):
+        process(lines)
+    print("outside")?
+    match result:
+        case Ok(report):
+            print(report.title, report.rows)?
+        case Err(cause):
+            print(cause)?
+    drop(out)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    full = ["# Monthly reading list", "- Introduction to plants", "- A garden in spring"]?
+    empty = ["# No books this month"]?
+    for at in range(11):
+        attempt(&full, at)?
+    for at in range(5):
+        attempt(&empty, at)?
+    Ok(())

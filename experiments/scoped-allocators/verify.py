@@ -20,7 +20,7 @@ MEMCHECK = (
     "--errors-for-leak-kinds=definite,indirect",
 )
 
-PIPELINE = Path("packages/app/pipeline.arena")
+PIPELINES = {Path("packages/app/pipeline.arena"), Path("packages/app/diagnostic.arena")}
 
 # Each edit starts from an input that must also compile and run.
 EDITS = {
@@ -57,6 +57,11 @@ EDITS = {
     "packages/app/pipeline": [
         ("promote(draft)?", "draft", b"scratch result"),
         ("promote(draft)?", "copy(draft)?", b"scratch result"),
+    ],
+    "packages/app/diagnostic": [
+        ("promote(helper.read_report(lines))?",
+         "draft = helper.read_report(lines)?\n        promote(Ok(draft))?",
+         b"scratch error propagated by `?`"),
     ],
 }
 
@@ -111,15 +116,14 @@ def changed(source, before, after):
     return source.replace(before, after)
 
 
-def moved_pipeline(workspace, memcheck, expected):
+def moved_pipeline(app, workspace, memcheck, expected, edits):
     """Move the entire scratch block into the dependency, then share fields."""
-    app = workspace / PIPELINE
     helper = workspace / "packages/helper/lib.plenty"
     source = app.read_text(encoding="utf-8")
     process = source[source.index("def process("):source.index("def attempt(")]
     with helper.open("a", encoding="utf-8") as file:
         file.write("\npub " + process.replace("helper.", ""))
-    caller = source.replace(process, "").replace("process(lines,", "helper.process(lines,")
+    caller = changed(source.replace(process, ""), "process(", "helper.process(")
     app.write_text(caller, encoding="utf-8")
     if compare(app, workspace, memcheck) != expected:
         raise SystemExit("moving the scratch block changed the allocation trace")
@@ -130,8 +134,11 @@ def moved_pipeline(workspace, memcheck, expected):
     output = compare(app, workspace, memcheck)
     if b'outside\nMonthly reading list ["Introduction to plants", "A garden in spring"]' not in output:
         raise SystemExit("the copied package fields did not survive promotion")
-    for before, after, reason in EDITS["packages/app/pipeline"]:
-        helper.write_text(changed(shared, before, after), encoding="utf-8")
+    if app.name == "diagnostic.arena" and b'outside\n"No books this month"\n' not in output:
+        raise SystemExit("the copied error title did not survive promotion")
+    for before, after, reason in edits:
+        edit = changed(shared, before.replace("helper.", ""), after.replace("helper.", ""))
+        helper.write_text(edit, encoding="utf-8")
         reject(app, workspace, reason, b"lib.plenty:", b"promote(value)?")
 
 
@@ -197,10 +204,10 @@ def verify_case(source, memcheck):
         edited = workspace / relative
         for before, after, reason in edits:
             edited.write_text(changed(original, before, after), encoding="utf-8")
-            reject(edited, workspace, reason)
-        if relative == PIPELINE:
+            reject(edited, workspace, reason, f"{edited.name}:".encode())
+        if relative in PIPELINES:
             edited.write_text(original, encoding="utf-8")
-            moved_pipeline(workspace, memcheck, expected)
+            moved_pipeline(edited, workspace, memcheck, expected, edits)
             return 3, 2 * len(edits)
         if move := MOVED.get(source.stem):
             app = move_declaration(source, workspace, *move)

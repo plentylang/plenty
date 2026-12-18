@@ -38,3 +38,13 @@ def render(names: &list[str], order: &list[i64]) -> Result[list[str], AllocError
 pub def publish(names: &list[str], order: &list[i64]) -> Result[Box[Report], AllocError]:
     title = names[0][:]?
     Box(Report(title, render(names, order)?))
+
+# An empty report returns the offending title from the parsed input.
+pub def read_report(lines: &list[str]) -> Result[Box[Report], str | AllocError]:
+    names = parse(lines)?
+    if len(names) == 0:
+        return Err("missing title")
+    order = index(&names)?
+    if len(order) == 0:
+        return Err(names[0])
+    publish(&names, &order)

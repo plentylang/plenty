@@ -1789,6 +1789,52 @@ fn a_package_edit_that_shares_a_nested_string_cannot_skip_promotion() {
 }
 
 #[test]
+fn a_package_error_can_share_the_parsed_title_until_the_result_is_promoted() {
+    let dir = package_workspace();
+    let app = case("packages/app/diagnostic");
+    let out = run_package(dir.path(), &app);
+    let mut runs = out.split_terminator("baseline\n");
+    for (requests, payload) in [
+        (
+            10,
+            r#"Monthly reading list ["01: Introduction to plants", "02: A garden in spring"]"#,
+        ),
+        (4, r#""No books this month""#),
+    ] {
+        let complete = runs.next().unwrap();
+        let (before, after) = complete.split_once("outside\n").unwrap();
+        assert_eq!(before.matches("grant out ").count(), requests);
+        assert_eq!(before.matches("free out ").count(), 3);
+        assert_eq!(after.lines().next(), Some(payload));
+        assert_eq!(after.matches("free out ").count(), requests - 3);
+        for n in 1..=requests {
+            refused_prefix(
+                complete,
+                runs.next().unwrap(),
+                "out",
+                n,
+                "outside\nAllocError.OutOfMemory\ndestroy out\n",
+            );
+        }
+    }
+    assert!(runs.next().is_none());
+    // Both versions promote the report. An inner `?` would return the
+    // library's string before promotion got a chance to copy it.
+    let early = app.replace(
+        "promote(helper.read_report(lines))?",
+        "draft = helper.read_report(lines)?\n        promote(Ok(draft))?",
+    );
+    let error = compile_package(dir.path(), &early, None).unwrap_err();
+    for reason in [
+        "scratch error propagated by `?`",
+        "`str`",
+        "complete result",
+    ] {
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn streamed_reader_uses_the_caller_policy_for_each_attempt() {
     let out = native(&case("json_reader"));
     assert_eq!(out.matches("refuse output ").count(), 25);
