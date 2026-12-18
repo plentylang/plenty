@@ -237,6 +237,8 @@ exclusion and native context guards remain enforced (`tests/test_std_alloc_provi
   support selected storage for byte results, text staging and returned strings.
   [MIME Base64](../design/stdlib/encoding-codecs.md#mime-line-wrapping)
   uses the selected allocator for wrapping, whitespace removal and results.
+  [PEM](../design/stdlib/encoding-codecs.md#pem) uses it for the Base64
+  body, framed output, text conversion and decoded bytes.
   [Custom codecs](../design/stdlib/encoding-codecs.md#reusable-custom-encoding)
   select table storage independently of each operation’s result and staging.
   [`base64_decode_append`](../design/stdlib/encoding.md#codecs) decodes into

@@ -207,11 +207,14 @@ pub def base64mime_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes,
 # except a shorter last line, the matching END line and one line terminator.
 # The label is bytes so a literal such as `b"PUBLIC KEY"` costs no allocation.
 pub def pem_encode(source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
+    pem_encode_in(&Ordinary(), source, label)
+
+pub def pem_encode_in[A](storage: &A, source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
     pem_label(label)?
     if len(source) == 0:
         return Err(EncodingError.InvalidLength)
-    encoded = base64_encode(source)?
-    mut text = std.bytes.with_capacity(pem_capacity(encoded.len(), len(label))?).map_error(EncodingError.Allocation)?
+    encoded = base64_encode_in(storage, source)?
+    mut text = storage.bytes_with_capacity(pem_capacity(encoded.len(), len(label))?).map_error(EncodingError.Allocation)?
     pem_boundary(&mut text, b"-----BEGIN ", label)?
     # Nonempty input produces nonempty base64; the cursor never exceeds its length.
     unchecked:
@@ -223,13 +226,20 @@ pub def pem_encode(source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
     Ok(text)
 
 pub def pem_text(source: &[u8], label: &[u8]) -> Result[str, EncodingError]:
-    lifted(pem_encode(source, label)?.to_text())
+    pem_text_in(&Ordinary(), source, label)
+
+pub def pem_text_in[A](storage: &A, source: &[u8], label: &[u8]) -> Result[str, EncodingError]:
+    encoded = pem_encode_in(storage, source, label)?
+    lifted(storage.decode_text(&encoded))
 
 # Accepts LF or CRLF, used consistently, and nothing outside the one block:
 # no explanatory text, headers, blank lines or whitespace. `PemLabel` means
 # the BEGIN label differs from `label` or `label` is not an RFC 7468 label;
 # `InvalidPem` and the base64 errors give an offset into `source`.
 pub def pem_decode(source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
+    pem_decode_in(&Ordinary(), source, label)
+
+pub def pem_decode_in[A](storage: &A, source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
     # Matched delimiters and guarded advances keep every cursor/count within source.
     unchecked:
         pem_label(label)?
@@ -271,12 +281,12 @@ pub def pem_decode(source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
             at = pem_line_end(source, at, eol)?
             if at < len(source):
                 return Err(EncodingError.InvalidPem(at))
-        mut compact = std.bytes.with_capacity(count).map_error(EncodingError.Allocation)?
+        mut compact = storage.bytes_with_capacity(count).map_error(EncodingError.Allocation)?
         for index in range(body, body_end):
             code = source[index]
             if code != 10u8 and code != 13u8:
                 emit(&mut compact, i64(code))?
-        match base64_decode(&compact[:count]):
+        match base64_decode_in(storage, &compact):
             case Ok(decoded):
                 Ok(decoded)
             case Err(error):
@@ -291,8 +301,11 @@ pub def pem_decode(source: &[u8], label: &[u8]) -> Result[Bytes, EncodingError]:
                         Err(error)
 
 pub def pem_from_text(text: &strview, label: &[u8]) -> Result[Bytes, EncodingError]:
+    pem_from_text_in(&Ordinary(), text, label)
+
+pub def pem_from_text_in[A](storage: &A, text: &strview, label: &[u8]) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    pem_decode(source, label)
+    pem_decode_in(storage, source, label)
 
 # RFC 7468 section 3: printable ASCII except `-`, with single spaces or
 # hyphens only between such characters. The empty label is rejected because
