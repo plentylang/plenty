@@ -77,6 +77,13 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   keys and ranking. Change `{7}` to `{8}` in the second insertion to
   retain both keys. In `counter_errors.arena` move `drop(keys)` above
   `match added` to see which error holds the submitted key.
+- `ranking_storage.arena` supplies result storage and inherits sort
+  workspace. Change `self.rows.list_with_capacity[T](capacity)` to
+  `list[T].with_capacity(capacity)` to see `best` keep `scratch` alive.
+- `sort_storage.arena` checks refusals and a string extracted after
+  sorting. Compare `sort_error.arena` and `sort_callback.arena`. Removing
+  `drop(result)` keeps the original name or a new message through the
+  same `result.Err.str` field.
 - `json_storage.arena` puts encoder buffers and text in separate
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`

@@ -76,6 +76,26 @@ fn inferred(name: &str) -> bool {
             | "std.collections.Counter.count"
             | "std.collections.Counter.is_empty"
             | "std.collections.Counter.remove"
+            | "std.collections.Counter.most_common"
+            | "std.collections.Counter.least_common"
+            | "std.collections.Counter.most_common_in"
+            | "std.collections.Counter.least_common_in"
+            | "std.collections.OrdinaryRanking.new"
+            | "std.collections.OrdinaryRanking.__init__"
+            | "std.collections.OrdinaryRanking.list_with_capacity"
+            | "std.collections.OrdinaryRanking.copy"
+            | "std.collections.OrdinaryRanking.sort_stable_by_key"
+            | "std.collections.Counter.ranked"
+            | "std.collections.Counter.cutoff"
+            | "std.collections.RankHeap.new"
+            | "std.collections.RankHeap.__init__"
+            | "std.collections.RankHeap.precedes"
+            | "std.collections.heapify"
+            | "std.collections.sift_down"
+            | "std.collections.first_child"
+            | "std.collections.replace_root"
+            | "std.alloc.Allocator.sort_stable_by_key"
+            | "std.alloc.Allocator.sort_by_cached_key"
             | "std.url.parse"
             | "std.url.parse_in"
             | "std.url.Ordinary.new"
@@ -131,6 +151,11 @@ fn inferred(name: &str) -> bool {
             | "std.io.Cursor.write"
             | "std.io.displaced"
     )
+}
+
+fn allocator_parameter(f: &CompiledFn, i: usize) -> bool {
+    matches!(f.sig.inputs.get(i), Some((_, Ty::Ref(t, false)))
+        if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator"))
 }
 
 fn cursor_writer(f: &CompiledFn, i: usize) -> bool {
@@ -228,7 +253,12 @@ impl Frame<'_, '_> {
         let body = name
             .trim_end_matches("$selected")
             .trim_end_matches("$dispatch");
-        if inferred(body) || symbol.starts_with("__plenty_closure_") {
+        if inferred(body)
+            || symbol.starts_with("__plenty_closure_")
+            || symbol.starts_with("__plenty_anonymous_")
+            || symbol.starts_with("__plenty_key_of")
+            || symbol.starts_with("__plenty_cached_sort_")
+        {
             return Ok(None);
         }
         Ok(Some(name))
@@ -253,16 +283,12 @@ impl Frame<'_, '_> {
         // These contracts describe the concrete B13 operations. An arbitrary
         // callback can use different providers for workspace and output.
         let storage = match name {
-            "std.collections.Counter.most_common_in"
-            | "std.collections.Counter.least_common_in"
-            | "std.db.kv.Scan.next_in"
-            | "std.db.sqlite.rows.Reader.collect_in" => Some(1),
+            "std.db.kv.Scan.next_in" | "std.db.sqlite.rows.Reader.collect_in" => Some(1),
             "std.db.kv.Store.get_in" => Some(args.len() - 1),
             _ => None,
         };
         if let Some(i) = storage
-            && !matches!(&f.sig.inputs[i].1, Ty::Ref(t, false)
-                if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator"))
+            && !allocator_parameter(f, i)
         {
             return Err(self.unknown(&format!("custom storage in `{name}`")));
         }
@@ -368,6 +394,7 @@ impl Frame<'_, '_> {
             | "std.alloc.Allocator.slice_bytes"
             | "std.alloc.Allocator.concat_text" => fresh(0).fallible(),
             "std.alloc.Allocator.list_with_capacity"
+            | "std.alloc.Allocator.empty_list"
             | "std.alloc.Allocator.dict_with_capacity"
             | "std.alloc.Allocator.set_with_capacity" => {
                 Fact::collection(&success(ty), fresh(0).own).fallible()
@@ -427,34 +454,6 @@ impl Frame<'_, '_> {
             | "std.bytes.to_text" => empty().fallible(),
             "std.url.byte_find_range" => empty().option(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
-            "std.collections.Counter.most_common_in"
-            | "std.collections.Counter.least_common_in"
-            | "std.collections.Counter.most_common"
-            | "std.collections.Counter.least_common" => {
-                let deps = if name.ends_with("_in") {
-                    fresh(1).own
-                } else {
-                    Deps::new()
-                };
-                let table = args[0].value.field(0);
-                let Shape::Table(entries) = &table.shape else {
-                    return Err(self.unknown("ranking a counter without its dictionary"));
-                };
-                let limit = args.last().and_then(|arg| arg.value.integer());
-                // KeyType permits shared strings, but the original dictionary
-                // and the temporary heap are never part of a ranking row.
-                let mut rows = List::many(entries.contents());
-                if entries.len() == Some(0) || limit.is_some_and(|n| n <= 0) {
-                    rows = List::default();
-                } else if let (Some(n), Some(limit)) = (entries.len(), limit) {
-                    rows.complete(n.min(limit as usize));
-                }
-                Fact {
-                    own: deps,
-                    shape: Shape::List(rows),
-                }
-                .fallible()
-            }
             "std.db.kv.Store.get_in" => fresh(args.len() - 1).option().fallible(),
             "std.db.kv.Scan.next_in" => {
                 let entry = Fact::fields([("key".into(), fresh(1)), ("value".into(), fresh(1))]);
@@ -481,7 +480,7 @@ impl Frame<'_, '_> {
                 empty().fallible()
             }
             // Explicit range steps arrive through NonZero[i64]'s field.
-            "NonNegative.new" | "NonZero.new" => {
+            "NonNegative.new" | "NonZero.new" | "Positive.new" => {
                 Fact::fields([("value".into(), args[0].value.clone())])
             }
             "std.alloc.layout"

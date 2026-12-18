@@ -88,6 +88,10 @@ impl Lower<'_> {
         // A closure literal is lowered into a hidden local first, so it
         // passes the same way as a stored closure.
         let mut args = args.to_vec();
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(key) = self.scoped_sort_key(&args[0], ops)? {
+            args[0] = key;
+        }
         if let Expression::Anonymous(function) = &ungroup(&args[0]).kind {
             let ty = self.closure_value(function, &args[0].at, ops)?;
             let slot = self.slot(ty.clone(), &args[0].at)?;
@@ -169,6 +173,15 @@ impl Lower<'_> {
             }
         };
         let mut operands = vec![receiver, args[0].clone(), descending];
+        #[cfg(feature = "scoped-alloc-spike")]
+        if stable
+            && workspace.is_none()
+            && let Some(policy) = self.scoped_policy(at)
+        {
+            // Both list and view calls now have an exclusive receiver and
+            // a typed key. The B13 method supplies only the temporary space.
+            return self.method(&policy, method, &operands, ops);
+        }
         operands.extend(workspace.cloned());
         if method == "sort_by_cached_key" {
             // Decorate once and use ordinary total tuple sorting. The key call

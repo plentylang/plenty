@@ -1,0 +1,40 @@
+def checked_key(word: &str) -> Result[i64, str | AllocError]:
+    if len(word) > 5:
+        return Err(f"bad key {len(word)}"?)
+    Ok(len(word))
+
+def attempt(cache: bool, at: i64) -> Result[(), IoError | AllocError]:
+    names = trace("names", 0)?
+    mut words = ["x"]?
+    with use(&names):
+        words.append(f"counter key {7}"?)?
+    messages = trace("messages", at)?
+    workspace = trace("workspace", 0)?
+    result = with use(&messages):
+        if cache:
+            workspace.sort_by_cached_key(&mut words, checked_key)
+        else:
+            words.sort_stable_by_key(checked_key)
+    drop(workspace)
+    drop(words)
+    drop(names)
+    match result:
+        case Ok(_):
+            print("unexpected success")?
+        case Err(cause):
+            match cause:
+                case message: str:
+                    print(message)?
+                case _:
+                    print("allocation")?
+    drop(result)
+    drop(messages)
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 9):
+        attempt(False, at)?
+        print("baseline")?
+        attempt(True, at)?
+        print("baseline")?
+    Ok(())

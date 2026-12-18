@@ -1,0 +1,34 @@
+def stable(words: &mut list[str]) -> Result[(), AllocError]:
+    words.sort_stable_by_key(def(word: &str) -> i64: len(word), True)
+
+def cached(words: &mut [str]) -> Result[(), AllocError]:
+    words.sort_by_cached_key(def(word: &str) -> i64: len(word), True)
+
+def attempt(cache: bool, at: i64) -> Result[(), IoError | AllocError]:
+    names = trace("names", 0)?
+    mut words = ["x"]?
+    with use(&names):
+        words.append(f"counter key {7}"?)?
+    scratch = trace("scratch", at)?
+    result = with use(&scratch):
+        if cache:
+            cached(&mut words)
+        else:
+            stable(&mut words)
+    drop(scratch)
+    print(result.is_ok(), words)?
+    kept = words.pop(0).unwrap()
+    drop(words)
+    print(kept)?
+    drop(kept)
+    drop(names)
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 3):
+        attempt(False, at)?
+        print("baseline")?
+    for at in range(1, 5):
+        attempt(True, at)?
+        print("baseline")?
+    Ok(())

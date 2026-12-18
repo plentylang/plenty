@@ -85,7 +85,9 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             let symbol = crate::record::method(owner, &f.name);
             if plan.methods.contains(&symbol) {
                 let selected = plan.selected.contains(&symbol);
-                let separate = selected && required.contains(f.name.as_str());
+                let separate = selected
+                    && (required.contains(f.name.as_str())
+                        || plan::forwards_method(owner, &f.name));
                 if separate {
                     let mut clone = f.clone();
                     clone.name.push_str("$selected");
@@ -422,7 +424,15 @@ impl Rewrite<'_> {
                     }
                     E::Method(_, name, args, _) => {
                         selected_method(name, args.len()).is_some()
-                            || matches!(name.as_str(), "repr" | "from" | "new" | "with_capacity")
+                            || matches!(
+                                name.as_str(),
+                                "repr"
+                                    | "from"
+                                    | "new"
+                                    | "with_capacity"
+                                    | "sort_stable_by_key"
+                                    | "sort_by_cached_key"
+                            )
                     }
                     E::Format(_) | E::Collection { .. } | E::Slice(..) => true,
                     E::Binary(op, ..) => op == "+",
@@ -682,6 +692,90 @@ impl Lower<'_> {
         }
         let policy = self.scoped_policy(at)?;
         Some(expr(at, E::Call("$scoped.current".into(), vec![policy])))
+    }
+
+    // The sort adapter takes a one-argument key, even when a thin
+    // function has a hidden policy input. Capture the function once and
+    // let the normal indirect-call path supply the sort caller's policy.
+    pub(in crate::frontend) fn scoped_sort_key(
+        &mut self,
+        key: &Expr,
+        ops: &mut Vec<Op>,
+    ) -> Result<Option<Expr>> {
+        if !self.sigs.scoped_dispatch() || matches!(key.kind, E::Anonymous(_)) {
+            return Ok(None);
+        }
+        let Some(mut ty) = self
+            .expression_type_hint(key)
+            .or_else(|| self.place_type(key))
+        else {
+            return Ok(None);
+        };
+        while let Ty::Ref(inner, _) = ty {
+            ty = (*inner).clone();
+        }
+        let Ty::Callable(sig) = &ty else {
+            return Ok(None);
+        };
+        let ([Ty::Ref(policy, false), row], Some(output)) = (&*sig.inputs, &sig.output) else {
+            return Ok(None);
+        };
+        if !matches!(policy.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator") {
+            return Ok(None);
+        }
+        let at = &key.at;
+        let selected = self.scoped_policy(at).is_some();
+        let mut stored = self.value(key, ops)?;
+        while let Ty::Ref(inner, _) = stored {
+            stored = (*inner).clone();
+            ops.push(Op::ReadRef(stored.clone()));
+        }
+        if stored != ty {
+            return Err(at.error("scoped sort key changed type during evaluation"));
+        }
+        let slot = self.slot(stored.clone(), at)?;
+        ops.push(Op::StoreLocal(slot));
+        let name = format!("<sort function {slot}>");
+        self.bind(
+            name.clone(),
+            Local {
+                slot,
+                ty: stored,
+                mutable: false,
+            },
+        );
+        let captures = std::iter::once(name.clone())
+            .chain(selected.then(|| binding(1)))
+            .map(|name| Capture {
+                name,
+                borrowed: false,
+                mutable: false,
+            })
+            .collect();
+        let row_name = "$row".to_owned();
+        let invocation = E::Call(name, vec![expr(at, E::Name(row_name.clone()))]);
+        let function = Function {
+            once: false,
+            captures,
+            foreign: None,
+            export: None,
+            export_thread_safe: false,
+            export_exact: false,
+            name: String::new(),
+            type_params: vec![],
+            at: at.clone(),
+            inputs: vec![(row_name, generics::type_ref(row, at))],
+            defaults: vec![],
+            input_at: vec![],
+            output: generics::type_ref(output, at),
+            doc: String::new(),
+            doc_at: None,
+            body: vec![Stmt {
+                at: at.clone(),
+                kind: S::Expr(expr(at, invocation)),
+            }],
+        };
+        Ok(Some(expr(at, E::Anonymous(Box::new(function)))))
     }
 
     // Thin function pointers borrow the caller's policy at invocation.

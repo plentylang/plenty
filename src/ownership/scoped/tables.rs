@@ -187,6 +187,14 @@ impl Table {
         "[..]".into()
     }
 
+    pub fn keys(&self) -> Deps {
+        let mut deps = Deps::new();
+        for entry in self.entries.values().chain(self.summary.as_deref()) {
+            include(&mut deps, entry.key.clone());
+        }
+        deps
+    }
+
     pub fn contents(&self) -> Deps {
         let mut deps = Deps::new();
         for entry in self.entries.values().chain(self.summary.as_deref()) {

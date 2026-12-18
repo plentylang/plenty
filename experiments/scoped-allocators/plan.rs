@@ -50,6 +50,19 @@ pub(super) fn forwards_policy(name: &str) -> bool {
     )
 }
 
+pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
+    matches!(
+        (owner, name),
+        (
+            "std.collections.Counter",
+            "most_common_in" | "least_common_in" | "ranked" | "cutoff"
+        ) | (
+            "std.alloc.Allocator",
+            "sort_stable_by_key" | "sort_by_cached_key"
+        )
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Routes {
     pub fresh: bool,
@@ -111,13 +124,14 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
     let mut destructors = Vec::new();
     for (at, owner, methods) in classes.chain(enums) {
         let library = !user(at);
-        if support_class(owner) || library && owner != "std.collections.Counter" {
+        if support_class(owner) {
             continue;
         }
         for f in methods {
             // Counter creates a fresh dictionary in its initializer. Later
             // insertions grow that dictionary through its original owner.
-            if library && f.name != "__init__" {
+            let constructor = owner == "std.collections.Counter" && f.name == "__init__";
+            if library && !constructor && !forwards_method(owner, &f.name) {
                 continue;
             }
             if matches!(f.name.as_str(), "__encode__" | "__decode__") {
@@ -158,6 +172,10 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
                     .push((symbol.clone(), None));
             }
             let mut routes = rewrite::routes(f, &mut plan.addresses);
+            // The allocator's sort intrinsics call the user's key indirectly.
+            if library && owner == "std.alloc.Allocator" {
+                routes.indirect = true;
+            }
             if let Some(error) = routes.error.take() {
                 return Err(error);
             }

@@ -437,7 +437,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 301 attempts
+The sweeps below refuse each successive request. All 320 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter, JSON and formatting.
 
@@ -446,6 +446,9 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | Counter construction and the first insertion | 2 + 3 |
+| Ranking with a separate stable sort workspace | 1 |
+| Stable sort workspace and cached key storage | 1 + 3 |
+| Error formatting in a named key for both sorts | 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | JSON encoding with separate workspace and string storage | 6 + 1 |
 | JSON delivery with a writer receipt, then delivery from a configured encoder | 11 + 7 |
@@ -480,6 +483,27 @@ In `counter_errors.arena` the caller releases the table before reading
 the submitted key from `Allocation` or `Overflow`. Moving the key
 provider's drop above the match identifies `added.Err.Allocation.0`.
 After overflow the original count was `i64.MAX`.
+
+In `ranking_storage.arena` the checker follows the cutoff heap,
+dictionary iteration, key copies and final sort. A custom ranking
+policy used six requests for the heap and result. The caller supplied
+the 528-byte merge workspace. Refusing that request released the
+unpublished rows. On retry the table and workspace were destroyed
+before the first and last of 20 rows were read. Explicit and inherited
+workspace choices produced identical 209-line traces.
+
+In `sort_storage.arena` the corresponding list and slice calls produced
+identical traces to their explicit forms across 132 lines. All four
+workspace refusals preserved the input. The checker forgets row order
+when handing out an exclusive view, so a later pop can retain any
+element. It checks the stable sort key on an arbitrary row. The key
+can return an error but must leave the caller's storage facts intact.
+
+In `sort_error.arena` the rejected string outlived its input list in
+`result.Err.str`. In `sort_callback.arena` the key formatted a new
+message instead. A stored function, a named function and an explicit
+workspace call reproduced all 494 lines. Each error message used
+seven requests and outlived the input and separate workspace.
 
 In `report.arena` the parsed URL and ranking remain live while the
 helper encodes JSON. The 17 requests totalled 3,488 bytes. Peak live

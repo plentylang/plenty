@@ -195,6 +195,14 @@ impl List {
         Ok(())
     }
 
+    // A sort or an unknown swap preserves length and membership. A
+    // later extraction can depend on any of the original elements.
+    pub fn forget_order(&mut self) -> Result<()> {
+        self.widen(0)?;
+        self.uncertain_prefix();
+        Ok(())
+    }
+
     pub fn append(&mut self, item: Fact) -> Result<()> {
         if self.tail.len() == LIMIT {
             self.widen(LIMIT - 1)?;

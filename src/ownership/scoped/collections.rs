@@ -2,7 +2,7 @@
 use super::*;
 use crate::boxed::BoxOp;
 use crate::bytes::BytesOp;
-use crate::collection::{CollectionOp as C, Query};
+use crate::collection::{CollectionOp as C, KeySort, Query};
 use crate::text::TextViewOp;
 
 use super::copies::Bounds;
@@ -113,6 +113,18 @@ impl Frame<'_, '_> {
         let result = match op {
             C::Range(_) => Fact::unknown(),
             C::Next(_) => return self.advance(s, &args[0]),
+            C::HashIterFirst(_) if matches!(&first().shape, Shape::Table(table) if table.len() == Some(0)) => {
+                Fact::new(Shape::Int(0))
+            }
+            C::HashIterFirst(_) | C::HashIterNext(_) => Fact::unknown(),
+            C::HashIterKeyRef(_) => {
+                let Shape::Table(table) = &first().shape else {
+                    return Err(self.unknown("an iteration key without its dictionary"));
+                };
+                let mut key = Fact::opaque(table.keys());
+                key.uncertain();
+                key
+            }
             C::ListRowsRef(_) => Fact::new(Shape::Rows(args[0].target()?.clone())),
             C::ListRowBytesRef(_) => Fact::unknown(),
             C::ListRowRef(_, mutable) => {
@@ -169,6 +181,16 @@ impl Frame<'_, '_> {
                 // The outer storage remains live in the destination.
                 previous.own.clear();
                 self.destroy(&mut s, &previous, &place.name(self.f), "clear")?;
+                Fact::unknown()
+            }
+            C::ListSortBy(sort) if sort.stable => self.stable_sort(&mut s, sort, &args, &output)?,
+            // The exclusive view and its source already lost their
+            // positional facts at view construction.
+            C::ViewSwap(_) | C::ViewSort(_) if matches!(first().shape, Shape::List(_)) => {
+                Fact::unknown()
+            }
+            C::ListSwap(_) | C::ListScalarSwapRef(_) | C::ListSort(_) => {
+                Self::reorder(&mut s, &args[0])?;
                 Fact::unknown()
             }
             C::ListPop(Ty::List(element)) => {
@@ -337,9 +359,21 @@ impl Frame<'_, '_> {
                 } else {
                     Bounds::direct(&args[1..])
                 };
+                let mut rows = first().selected_rows(bounds)?;
+                if matches!(op, C::ViewNew(Ty::List(_), true)) {
+                    // Sorting a subview can also change the order observed
+                    // through its owner after the exclusive loan ends.
+                    rows.forget_order()?;
+                    let mut owner = first().clone();
+                    let Shape::List(items) = &mut owner.shape else {
+                        unreachable!()
+                    };
+                    items.forget_order()?;
+                    s.replace(args[0].target()?, owner)?;
+                }
                 Fact {
                     own: first().own.clone(),
-                    shape: Shape::List(first().selected_rows(bounds)?),
+                    shape: Shape::List(rows),
                 }
             }
             C::TextView(TextViewOp::OfStr | TextViewOp::Subview) => {
@@ -427,6 +461,61 @@ impl Frame<'_, '_> {
         };
         s.push(result);
         Ok(vec![s])
+    }
+
+    fn reorder(s: &mut State, list: &Operand) -> Result<()> {
+        let mut shuffled = list.value.clone();
+        let Shape::List(items) = &mut shuffled.shape else {
+            return Err("cannot prove the effect of reordering an untracked list".into());
+        };
+        items.forget_order()?;
+        s.replace(list.target()?, shuffled)?;
+        Ok(())
+    }
+
+    fn stable_sort(
+        &mut self,
+        s: &mut State,
+        sort: &KeySort,
+        args: &[Operand],
+        output: &Ty,
+    ) -> Result<Fact> {
+        let Shape::List(items) = &args[0].value.shape else {
+            return Err(self.unknown("sorting an untracked collection"));
+        };
+        if matches!(sort.list, Ty::List(_)) {
+            Self::reorder(s, &args[0])?;
+        }
+        let Ty::Enum(result) = output else {
+            return Err(self.unknown("a stable sort without a result"));
+        };
+        let errors = &result.get().variants[1].fields[0];
+        let failure = |value: Fact, from: &Ty| -> Result<Fact> {
+            Ok(value
+                .convert(from, errors)?
+                .ok_or("lost a sorting error")?
+                .err())
+        };
+        let mut out = Fact::unknown().ok();
+        out.join(&failure(Fact::unknown(), &crate::sum::alloc_error())?)?;
+
+        // The runtime invokes the key repeatedly in an unspecified order.
+        // Check a representative row, requiring the caller state to match
+        // on every exit. A discarded key cannot escape, but an error can.
+        let row = Operand::new(Fact::opaque(items.contents()));
+        let inputs = vec![args[1].clone(), row];
+        for mut after in self.invoke(s.clone(), &sort.key_of, inputs)? {
+            let returned = after.pop()?.value;
+            if after != *s || returned.controls() {
+                return Err(self.unknown("a sorting callback with an observable effect"));
+            }
+            if let Some(error) = &sort.error
+                && let Some(value) = returned.payload(1)
+            {
+                out.join(&failure(value, error)?)?;
+            }
+        }
+        Ok(out)
     }
 
     fn insert(&mut self, mut s: State, op: &C, mut args: Vec<Operand>) -> Result<Paths> {

@@ -3290,6 +3290,142 @@ def main() -> Result[(), IoError | AllocError]:
 }
 
 #[test]
+fn ranking_methods_forward_the_callers_workspace_and_keep_explicit_rows() {
+    let source = case("ranking_storage");
+    let out = native(&source);
+    assert_eq!(out.matches("grant rows ").count(), 12);
+    assert!(out.contains("refuse fail 1\nfree rows "));
+    assert!(out.contains("True\ndestroy fail\n"));
+    assert_eq!(out.matches("grant scratch ").count(), 1);
+    assert!(out.contains("destroy table\ndestroy scratch\n20 (39, 39) (20, 20)\n"));
+    assert!(out.ends_with("destroy rows\n"));
+    let explicit = source.replace(
+        "rows.sort_stable_by_key(key, descending)",
+        "workspace = current()\n        workspace.sort_stable_by_key(rows, key, descending)",
+    );
+    assert_eq!(out, native(&explicit));
+    let least = source.replace("most_common_in", "least_common_in");
+    assert!(native(&least).contains("destroy scratch\n20 (0, 0) (19, 19)\n"));
+    reject(
+        &source.replace(
+            "self.rows.list_with_capacity[T](capacity)",
+            "list[T].with_capacity(capacity)",
+        ),
+        &[
+            "allocator `scratch`",
+            "`best` depends",
+            "`rank` returned this backing",
+        ],
+    );
+    reject(
+        &source.replace("    drop(best)\n", ""),
+        &["allocator `rows`", "`best`"],
+    );
+}
+
+#[test]
+fn scoped_sort_workspaces_cover_list_and_view_calls_and_every_refusal() {
+    let source = case("sort_storage");
+    let out = native(&source);
+    assert_eq!(
+        out.matches("destroy scratch\nFalse [\"x\", \"counter key 7\"]\nfree names ")
+            .count(),
+        4
+    );
+    assert_eq!(
+        out.matches("destroy scratch\nTrue [\"counter key 7\", \"x\"]\ncounter key 7\n")
+            .count(),
+        2
+    );
+    assert_eq!(out.matches("refuse scratch ").count(), 4);
+    assert_eq!(out.matches("\nx\ndestroy names\nbaseline\n").count(), 4);
+    assert_eq!(out.matches("baseline\n").count(), 6);
+    let explicit = source
+        .replace(
+            "    words.sort_stable_by_key(",
+            "    ws = current()\n    ws.sort_stable_by_key(words, ",
+        )
+        .replace(
+            "    words.sort_by_cached_key(",
+            "    ws = current()\n    ws.sort_by_cached_key(words, ",
+        );
+    assert_eq!(out, native(&explicit));
+    let early = source.replace("    drop(kept)\n", "");
+    reject(&early, &["allocator `names`", "`kept` may depend"]);
+    for edit in ["words.swap(0, 1)", "words.sort(True)"] {
+        let changed = early.replace(
+            "    drop(scratch)",
+            &format!("    {edit}\n    drop(scratch)"),
+        );
+        reject(&changed, &["allocator `names`", "`kept` may depend"]);
+    }
+}
+
+#[test]
+fn a_sort_error_can_keep_a_string_after_dropping_all_rows_and_workspace() {
+    let source = case("sort_error");
+    let out = native(&source);
+    assert_eq!(
+        out.matches("destroy scratch\ncounter key 7\nfree names ")
+            .count(),
+        2
+    );
+    assert_eq!(out.matches("grant scratch ").count(), 3);
+    assert_eq!(out.matches("baseline\n").count(), 2);
+    let early = source.replace("    drop(result)\n", "");
+    for method in ["sort_stable_by_key", "sort_by_cached_key"] {
+        let changed = early
+            .replace("sort_stable_by_key", method)
+            .replace("sort_by_cached_key", method);
+        reject(
+            &changed,
+            &["allocator `names`", "`result.Err.str` may depend", method],
+        );
+    }
+}
+
+#[test]
+fn named_keys_can_publish_errors_through_the_callers_selection() {
+    let source = case("sort_callback");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse messages ").count(), 14);
+    assert_eq!(
+        out.matches("destroy names\nallocation\ndestroy messages\n")
+            .count(),
+        14
+    );
+    assert_eq!(
+        out.matches("destroy names\nbad key 13\nfree messages ")
+            .count(),
+        2
+    );
+    assert_eq!(out.matches("grant workspace ").count(), 24);
+    assert_eq!(out.matches("baseline\n").count(), 16);
+    let explicit = source.replace(
+        "words.sort_stable_by_key(checked_key)",
+        "workspace.sort_stable_by_key(&mut words, checked_key)",
+    );
+    assert_eq!(out, native(&explicit));
+    let stored = source
+        .replace(
+            "    result = with",
+            "    choose = checked_key\n    result = with",
+        )
+        .replace("checked_key)", "choose)");
+    assert_eq!(out, native(&stored));
+    for candidate in [&source, &explicit, &stored] {
+        reject(
+            &candidate.replace("    drop(result)\n", ""),
+            &[
+                "allocator `messages`",
+                "`result.Err.str`",
+                "storage acquired here",
+            ],
+        );
+    }
+}
+
+#[test]
 fn ranking_outlives_the_counter_but_retains_shared_keys() {
     let source = case("rank_keys");
     let output = native(&source);
