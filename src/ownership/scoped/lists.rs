@@ -1,6 +1,7 @@
 //! Keep a bounded suffix in order. The prefix shares one dependency set.
 //! Count it where possible so deleting its last element clears that set.
 //! Never widen a destruction right to a set of possible dependencies.
+use super::copies::Bounds;
 use super::*;
 
 pub(super) const LIMIT: usize = 8;
@@ -16,6 +17,14 @@ enum Length {
         added: usize,
     },
     Unknown,
+}
+
+// Signed strides include i64::MIN. Do the subtraction and division in
+// a wider type, and bound the traversal without walking all its rows.
+fn visits(first: usize, step: i64, count: usize, index: usize) -> bool {
+    let delta = index as i128 - first as i128;
+    let step = i128::from(step);
+    delta % step == 0 && (0..count as i128).contains(&(delta / step))
 }
 
 impl Length {
@@ -122,7 +131,7 @@ impl List {
     // A long slice can reverse the known suffix into its summarized
     // prefix. Inspect only the bounded tail at each end of the transfer.
     // The caller has ruled out duplicating any destruction rights.
-    pub fn select(&self, bounds: Option<copies::Bounds>) -> Self {
+    pub fn select(&self, bounds: Option<Bounds>) -> Self {
         if self.len() == Some(0) || bounds.is_some_and(|b| b.whole()) {
             return self.clone();
         }
@@ -141,9 +150,7 @@ impl List {
                 include(&mut prefix, self.prefix.clone());
             }
             for (i, item) in self.tail.iter().enumerate() {
-                let delta = (split + i) as i128 - first as i128;
-                let step = i128::from(step);
-                if delta % step == 0 && (0..summarized as i128).contains(&(delta / step)) {
+                if visits(first, step, summarized, split + i) {
                     include(&mut prefix, item.all());
                 }
             }
@@ -198,8 +205,75 @@ impl List {
     // A sort or an unknown swap preserves length and membership. A
     // later extraction can depend on any of the original elements.
     pub fn forget_order(&mut self) -> Result<()> {
+        if self.len().is_some_and(|len| len < 2) {
+            return Ok(());
+        }
         self.widen(0)?;
         self.uncertain_prefix();
+        Ok(())
+    }
+
+    // An exclusive view can permute only its own rows. Known bounds
+    // let the owner keep positions outside the loan.
+    pub fn reorder_view(&mut self, bounds: Option<Bounds>, rows: &Self) -> Result<()> {
+        let (Some(bounds), Some(len)) = (bounds, self.len()) else {
+            return self.forget_order();
+        };
+        let (first, step, count) = bounds.positions(len);
+        if count < 2 {
+            return Ok(());
+        }
+        if count == len {
+            return self.forget_order();
+        }
+        let split = len - self.tail.len();
+        let last = crate::slice_positions::slice_position(first, step, count - 1);
+        let mut any = Fact::opaque(rows.contents());
+        any.uncertain();
+        if first.min(last) < split {
+            include(&mut self.prefix, any.all());
+        }
+        for (i, item) in self.tail.iter_mut().enumerate() {
+            if visits(first, step, count, split + i) {
+                item.clone_from(&any);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn swap(&mut self, left: Option<i64>, right: Option<i64>) -> Result<()> {
+        // An out-of-bounds swap traps before changing either position.
+        if self.contains_index(left) == Some(false) || self.contains_index(right) == Some(false) {
+            return Ok(());
+        }
+        if left.is_none() || right.is_none() {
+            return self.forget_order();
+        }
+        match (self.known(left), self.known(right)) {
+            (Some(i), Some(j)) => self.tail.swap(i, j),
+            // A positive index with an unknown length could hit any
+            // suffix row. A known prefix position cannot do so.
+            (None, _) if self.may_hit_tail(left) => return self.forget_order(),
+            (_, None) if self.may_hit_tail(right) => return self.forget_order(),
+            (Some(i), None) => self.tail[i] = self.replace(right, self.tail[i].clone())?,
+            (None, Some(j)) => self.tail[j] = self.replace(left, self.tail[j].clone())?,
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    pub fn reverse(&mut self) -> Result<()> {
+        if self.prefix_len() == Some(0) {
+            self.tail.reverse();
+        } else if self.len().is_none() || self.tail.iter().any(Fact::controls) {
+            return self.forget_order();
+        } else {
+            *self = self.select(Some(Bounds {
+                start: None,
+                stop: None,
+                step: -1,
+            }));
+        }
         Ok(())
     }
 

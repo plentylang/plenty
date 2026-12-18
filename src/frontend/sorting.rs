@@ -343,20 +343,34 @@ impl Lower<'_> {
                     "sorted does not order {element} elements; it orders integers, floats, str, and tuples of those"
                 )));
         }
-        self.plenty_helper("__plenty_sorted", "def sorteditems[T](items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = copy(items)?\n    result.sort(descending)\n    Ok(result)\n")?;
         let descending = Self::reverse_argument(&args[1..], at);
-        self.generic_call(
+        let call =
+            |this: &mut Self, helper: &str, source: &str, operands: &[Expr], ops: &mut Vec<Op>| {
+                this.plenty_helper(helper, source)?;
+                this.generic_call(helper, None, operands, at, ops)
+                    .map_err(|error| {
+                        at.error(format!(
+                            "sorted requires a list and an optional descending bool: {}",
+                            error.to_string().replace(helper, "sorted")
+                        ))
+                    })
+            };
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(policy) = self.scoped_policy(at) {
+            return call(
+                self,
+                "__plenty_sorted_in",
+                "def sorteditems[A, T](out: &A, items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = out.copy(items)?\n    result.sort(descending)\n    Ok(result)\n",
+                &[policy, args[0].clone(), descending],
+                ops,
+            );
+        }
+        call(
+            self,
             "__plenty_sorted",
-            None,
+            "def sorteditems[T](items: &list[T], descending: bool) -> Result[list[T], AllocError]:\n    mut result = copy(items)?\n    result.sort(descending)\n    Ok(result)\n",
             &[args[0].clone(), descending],
-            at,
             ops,
         )
-        .map_err(|error| {
-            at.error(format!(
-                "sorted requires a list and an optional descending bool: {}",
-                error.to_string().replace("__plenty_sorted", "sorted")
-            ))
-        })
     }
 }

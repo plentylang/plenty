@@ -55,7 +55,7 @@ pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
         (owner, name),
         (
             "std.collections.Counter",
-            "most_common_in" | "least_common_in" | "ranked" | "cutoff"
+            "most_common_in" | "least_common_in" | "ranked" | "cutoff" | "update"
         ) | (
             "std.alloc.Allocator",
             "sort_stable_by_key" | "sort_by_cached_key"

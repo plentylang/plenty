@@ -72,6 +72,8 @@ fn inferred(name: &str) -> bool {
             | "std.collections.Counter.new"
             | "std.collections.Counter.__init__"
             | "std.collections.Counter.add"
+            | "std.collections.Counter.update"
+            | "std.collections.Counter.total"
             | "std.collections.Counter.len"
             | "std.collections.Counter.count"
             | "std.collections.Counter.is_empty"
@@ -258,6 +260,7 @@ impl Frame<'_, '_> {
             || symbol.starts_with("__plenty_anonymous_")
             || symbol.starts_with("__plenty_key_of")
             || symbol.starts_with("__plenty_cached_sort_")
+            || symbol.starts_with("__plenty_sorted")
         {
             return Ok(None);
         }

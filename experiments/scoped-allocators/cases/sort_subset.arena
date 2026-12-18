@@ -1,0 +1,29 @@
+def attempt(cache: bool) -> Result[(), IoError | AllocError]:
+    names = trace("names", 0)?
+    mut words = ["head", "tiny"]?
+    with use(&names):
+        words.append(f"counter key {7}"?)?
+    words.append("tail")?
+    scratch = trace("scratch", 0)?
+    with use(&scratch):
+        middle = &mut words[1:-1]
+        if cache:
+            middle.sort_by_cached_key(def(word: &str) -> i64: len(word), True)?
+        else:
+            middle.sort_stable_by_key(def(word: &str) -> i64: len(word), True)?
+    drop(scratch)
+    words.swap(0, -1)
+    words.reverse()
+    print(words)?
+    kept = words.pop(0).unwrap()
+    drop(words)
+    drop(names)
+    print(kept)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    attempt(False)?
+    print("baseline")?
+    attempt(True)?
+    print("baseline")?
+    Ok(())

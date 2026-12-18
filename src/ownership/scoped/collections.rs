@@ -184,13 +184,16 @@ impl Frame<'_, '_> {
                 Fact::unknown()
             }
             C::ListSortBy(sort) if sort.stable => self.stable_sort(&mut s, sort, &args, &output)?,
-            // The exclusive view and its source already lost their
-            // positional facts at view construction.
+            // The owner already accounts for permutations inside the view.
             C::ViewSwap(_) | C::ViewSort(_) if matches!(first().shape, Shape::List(_)) => {
                 Fact::unknown()
             }
-            C::ListSwap(_) | C::ListScalarSwapRef(_) | C::ListSort(_) => {
-                Self::reorder(&mut s, &args[0])?;
+            C::ListSwap(_) | C::ListScalarSwapRef(_) | C::ListSort(_) | C::ListReverse(_) => {
+                Self::reorder(&mut s, &args[0], |items| match op {
+                    C::ListReverse(_) => items.reverse(),
+                    C::ListSort(_) => items.forget_order(),
+                    _ => items.swap(index(), args[2].value.integer()),
+                })?;
                 Fact::unknown()
             }
             C::ListPop(Ty::List(element)) => {
@@ -361,15 +364,8 @@ impl Frame<'_, '_> {
                 };
                 let mut rows = first().selected_rows(bounds)?;
                 if matches!(op, C::ViewNew(Ty::List(_), true)) {
-                    // Sorting a subview can also change the order observed
-                    // through its owner after the exclusive loan ends.
+                    Self::reorder(&mut s, &args[0], |items| items.reorder_view(bounds, &rows))?;
                     rows.forget_order()?;
-                    let mut owner = first().clone();
-                    let Shape::List(items) = &mut owner.shape else {
-                        unreachable!()
-                    };
-                    items.forget_order()?;
-                    s.replace(args[0].target()?, owner)?;
                 }
                 Fact {
                     own: first().own.clone(),
@@ -463,12 +459,16 @@ impl Frame<'_, '_> {
         Ok(vec![s])
     }
 
-    fn reorder(s: &mut State, list: &Operand) -> Result<()> {
+    fn reorder(
+        s: &mut State,
+        list: &Operand,
+        reorder: impl FnOnce(&mut List) -> Result<()>,
+    ) -> Result<()> {
         let mut shuffled = list.value.clone();
         let Shape::List(items) = &mut shuffled.shape else {
             return Err("cannot prove the effect of reordering an untracked list".into());
         };
-        items.forget_order()?;
+        reorder(items)?;
         s.replace(list.target()?, shuffled)?;
         Ok(())
     }
@@ -484,7 +484,7 @@ impl Frame<'_, '_> {
             return Err(self.unknown("sorting an untracked collection"));
         };
         if matches!(sort.list, Ty::List(_)) {
-            Self::reorder(s, &args[0])?;
+            Self::reorder(s, &args[0], List::forget_order)?;
         }
         let Ty::Enum(result) = output else {
             return Err(self.unknown("a stable sort without a result"));

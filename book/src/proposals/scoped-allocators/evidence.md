@@ -151,7 +151,7 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 113,937 cases.
+The independent comparisons below cover 122,373 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -159,7 +159,8 @@ The independent comparisons below cover 113,937 cases.
 | Small lists | 1,296 | Typed edits on three nested lists with three choices of backing per list and two choices of early drop. All 436 valid drops passed and all 860 invalid drops failed. |
 | Unknown prefix | 31,752 | Concrete lists with different prefix lengths, mixed backing, known and unknown indices and out-of-range pops. The proof must cover every surviving and transferred dependency. |
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
-| Slice positions | 20,736 | Enumerate positions for 18 lengths, 12 choices per bound and eight steps. Check which of the last eight inputs survive, each removal and the empty result. |
+| Slice positions | 20,736 | Enumerate positions for 18 lengths, 12 choices per bound and eight steps. Check each removal and the empty result. Compare all possible sources of each position after permuting the selection. |
+| Exchanges and reversals | 8,436 | For 18 lengths compare every index pair in both directions, including one past each end. Check every row before and after reversing the result. |
 | Nested copies | 1,536 | Vary the providers of the outer list, inner row, payload and destination independently. Compare copy and reverse slicing for numbers, strings and shared handles. |
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
 | Quoted keys | 264 | Compare ordinary native `!r` and `!a` spellings with lookups using a selected provider. Include the first 256 scalars, UTF-8 boundaries and the largest Unicode scalar. |
@@ -437,17 +438,20 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 320 attempts
-reported the error and released the successful prefix. Explicit
-selection matched the traces for URL, Counter, JSON and formatting.
+The sweeps below refuse each successive request. All 331 attempts
+reported the error. A caller can retain earlier published writes.
+Unpublished storage was released. Explicit selection matched the
+traces for URL, Counter ranking, JSON and formatting.
 
 | Refused operation | Attempts |
 | --- | ---: |
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | Counter construction and the first insertion | 2 + 3 |
+| Counter updates after construction | 8 |
 | Ranking with a separate stable sort workspace | 1 |
 | Stable sort workspace and cached key storage | 1 + 3 |
+| List copy inside `sorted` | 3 |
 | Error formatting in a named key for both sorts | 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | JSON encoding with separate workspace and string storage | 6 + 1 |
@@ -473,8 +477,8 @@ to five. That third provider can be destroyed immediately. The first
 key outlives removal and destruction of the table through the ranking.
 A zero limit keeps only the result list's provider.
 
-The checker follows the initializer, `add` and `remove` through their
-dictionary operations. A mutable loan of a number at an unknown key
+The checker follows the initializer, `add`, `update`, `total` and `remove`
+through their dictionary operations. A mutable loan of a number at an unknown key
 discards the old counts before a helper can change one. Otherwise two
 unknown values at the call boundary could hide a write and leave a
 stale branch condition. An exact key preserves the other counts.
@@ -483,6 +487,15 @@ In `counter_errors.arena` the caller releases the table before reading
 the submitted key from `Allocation` or `Overflow`. Moving the key
 provider's drop above the match identifies `added.Err.Allocation.0`.
 After overflow the original count was `i64.MAX`.
+
+In `counter_update.arena` the dictionary grew through its original
+provider. Copying a string key shared its backing and made no request
+through the caller's scratch provider. Refusing each growth request
+left zero, five or nine inputs applied. Starting with an empty counter
+and adding one per input made `total()` the retry offset. Each retry
+finished with 14 inputs and 13 distinct keys. The input list's provider
+was destroyed before the final count. Destroying the first key's provider
+on the failure path identifies the write to `counts._counts[..]`.
 
 In `ranking_storage.arena` the checker follows the cutoff heap,
 dictionary iteration, key copies and final sort. A custom ranking
@@ -494,10 +507,19 @@ workspace choices produced identical 209-line traces.
 
 In `sort_storage.arena` the corresponding list and slice calls produced
 identical traces to their explicit forms across 132 lines. All four
-workspace refusals preserved the input. The checker forgets row order
-when handing out an exclusive view, so a later pop can retain any
-element. It checks the stable sort key on an arbitrary row. The key
-can return an error but must leave the caller's storage facts intact.
+workspace refusals preserved the input. The checker tests the stable
+sort key on an arbitrary row. The key can return an error but must
+leave the caller's storage facts intact.
+
+In `sort_subset.arena` only the middle two strings can trade places
+through the exclusive view. After an exchange and a reversal, extracting
+either endpoint lets the names provider go. Either middle position can
+keep it live. Unknown bounds can lose order for the entire list.
+
+In `sorted_copy.arena` a generic `sorted` call matched the 91-line trace
+of an explicit copy followed by an in-place sort. Refusing each of the
+three copy requests preserved the source. On success `result.Ok` kept
+the new list provider and `result.Ok[..]` retained the shared text.
 
 In `sort_error.arena` the rejected string outlived its input list in
 `result.Err.str`. In `sort_callback.arena` the key formatted a new

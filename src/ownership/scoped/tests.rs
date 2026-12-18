@@ -414,6 +414,50 @@ fn counted_prefix_preserves_each_live_element_through_extend_and_edits() {
     assert_eq!(checked, 4218);
 }
 
+#[test]
+fn exchanges_and_reversals_cover_each_row_on_both_sides_of_the_summary() {
+    let mut checked = 0;
+    for len in 0..=17 {
+        let mut items = List::default();
+        for id in 0..len {
+            items
+                .append(Fact::opaque([(id, Trace::default())].into()))
+                .unwrap();
+        }
+        let n = len as i64;
+        let position = |i: i64| if i < 0 { n + i } else { i };
+        for left in -n - 1..=n {
+            for right in -n - 1..=n {
+                let mut rows = items.clone();
+                rows.swap(Some(left), Some(right)).unwrap();
+                let mut ids = (0..len).collect::<Vec<_>>();
+                let (i, j) = (position(left), position(right));
+                if (0..n).contains(&i) && (0..n).contains(&j) {
+                    ids.swap(i as usize, j as usize);
+                }
+                for _ in 0..2 {
+                    assert_eq!(rows.len(), Some(len));
+                    for (at, id) in ids.iter().enumerate() {
+                        if let Some(slot) = rows.known(Some(at as i64)) {
+                            let actual = rows.tail[slot].all();
+                            assert!(actual.contains_key(id));
+                            if len <= 8 {
+                                assert_eq!(actual.len(), 1);
+                            }
+                        } else {
+                            assert!(rows.prefix.contains_key(id));
+                        }
+                    }
+                    ids.reverse();
+                    rows.reverse().unwrap();
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 8_436);
+}
+
 // Enumerate concrete positions in traversal order. The proof uses
 // arithmetic to jump straight to the last few selected positions.
 #[test]
@@ -473,6 +517,24 @@ fn sliced_suffix_covers_each_transferred_element_in_either_direction() {
                     let mut rows = items.select(Some(bounds));
                     assert_eq!(rows.len(), Some(selected.len()), "{len} {bounds:?}");
                     assert!(rows.tail.len() <= 8);
+                    let mut owner = items.clone();
+                    owner.reorder_view(Some(bounds), &rows).unwrap();
+                    assert_eq!(owner.len(), Some(len));
+                    for at in 0..len {
+                        let slot = owner.known(Some(at as i64));
+                        let deps =
+                            slot.map_or_else(|| owner.prefix.clone(), |i| owner.tail[i].all());
+                        if selected.contains(&at) {
+                            for id in &selected {
+                                assert!(deps.contains_key(id), "{len} {bounds:?} {at} {id}");
+                            }
+                        } else {
+                            assert!(deps.contains_key(&at));
+                            if at >= len.saturating_sub(8) {
+                                assert_eq!(deps.len(), 1, "{len} {bounds:?} {at}");
+                            }
+                        }
+                    }
                     let mut live = rows.contents();
                     for i in len.saturating_sub(8)..len {
                         assert_eq!(

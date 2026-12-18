@@ -413,6 +413,7 @@ impl Rewrite<'_> {
                                     | "dict"
                                     | "set"
                                     | "copy"
+                                    | "sorted"
                                     | "Box"
                                     | "Shared"
                                     | "std.collections.Counter"

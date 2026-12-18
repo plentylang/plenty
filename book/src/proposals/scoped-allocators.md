@@ -208,6 +208,12 @@ can release the two excluded strings with the original list. The strings
 it keeps can outlive both list buffers. Unknown bounds may prevent the
 checker from proving which strings were excluded.
 
+`sorted(words)?` builds its copy in the current selection. Its strings
+can keep the original backing alive. Sorting a borrowed slice changes
+which string a later `pop` can return. With known bounds the checker
+preserves tracked positions outside that slice. It can also follow
+swaps and reversals of individually tracked items.
+
 The experimental `detached_copy`
 borrows a `list[str]` and builds a new list and each text value through
 the requested allocator. A helper taking `groups: &list[list[str]]` can

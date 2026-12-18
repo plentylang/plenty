@@ -438,9 +438,11 @@ impl<'p> Frame<'_, 'p> {
                 {
                     text.shape = shape.clone();
                 }
-                // Point to the call for acquisitions inside the library
-                // or prelude, preserving the user's input and scope sites.
-                if (support.is_some() || f.origins.standard_library)
+                // Point to the call for acquisitions inside the library,
+                // prelude or generated copy, preserving input and scope sites.
+                if (support.is_some()
+                    || f.origins.standard_library
+                    || symbol.starts_with("__plenty_sorted"))
                     && let Some(start) = &f.location
                 {
                     out.traces(|_, trace| {

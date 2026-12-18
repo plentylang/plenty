@@ -3290,6 +3290,37 @@ def main() -> Result[(), IoError | AllocError]:
 }
 
 #[test]
+fn counter_update_keeps_the_first_key_and_reports_partial_progress_on_refusal() {
+    let source = case("counter_update");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse table ").count(), 8);
+    assert_eq!(out.matches("False 0 0\n").count(), 3);
+    assert_eq!(out.matches("False 4 5\n").count(), 2);
+    assert_eq!(out.matches("False 8 9\n").count(), 3);
+    assert_eq!(out.matches("True 13 14\n").count(), 1);
+    assert_eq!(out.matches("destroy input\n13 14 2\n").count(), 9);
+    assert_eq!(out.matches("destroy names\nbaseline\n").count(), 9);
+    assert!(!out.contains("grant scratch "));
+    let partial = source.replace(
+        "        counts.update(&keys[applied:]).unwrap()",
+        "        drop(keys)\n        drop(input)\n        drop(names)\n        return Ok(())",
+    );
+    let complete = source
+        .replace("    drop(names)\n", "")
+        .replace("    drop(input)", "    drop(input)\n    drop(names)");
+    for edit in [partial, complete] {
+        reject(
+            &edit,
+            &[
+                "allocator `names`",
+                "`counts._counts[..]` may depend",
+                "`update` wrote to `counts`",
+            ],
+        );
+    }
+}
+
+#[test]
 fn ranking_methods_forward_the_callers_workspace_and_keep_explicit_rows() {
     let source = case("ranking_storage");
     let out = native(&source);
@@ -3359,6 +3390,73 @@ fn scoped_sort_workspaces_cover_list_and_view_calls_and_every_refusal() {
         );
         reject(&changed, &["allocator `names`", "`kept` may depend"]);
     }
+}
+
+#[test]
+fn a_subview_can_reorder_only_the_rows_inside_its_bounds() {
+    let source = case("sort_subset");
+    let out = native(&source);
+    assert_eq!(out.matches("grant scratch ").count(), 4);
+    assert_eq!(
+        out.matches("[\"head\", \"tiny\", \"counter key 7\", \"tail\"]\n")
+            .count(),
+        2
+    );
+    assert_eq!(out.matches("destroy names\nhead\nbaseline\n").count(), 2);
+    for i in [1, 2, -2, -3] {
+        let changed = source.replace("pop(0)", &format!("pop({i})"));
+        reject(&changed, &["allocator `names`", "`kept` may depend"]);
+    }
+    let last = source.replace("pop(0)", "pop(-1)");
+    assert_eq!(
+        native(&last)
+            .matches("destroy names\ntail\nbaseline\n")
+            .count(),
+        2
+    );
+    for variant in ["0:-1", "1:", ":"] {
+        let changed = source.replace("words[1:-1]", &format!("words[{variant}]"));
+        let changed = if variant == "1:" {
+            changed.replace("pop(0)", "pop(-1)")
+        } else {
+            changed
+        };
+        reject(&changed, &["allocator `names`", "`kept` may depend"]);
+    }
+}
+
+#[test]
+fn sorted_inherits_the_copy_policy_and_keeps_each_shared_string() {
+    let source = case("sorted_copy");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse rows ").count(), 3);
+    assert_eq!(out.matches("copy refused\ndestroy rows\n").count(), 3);
+    assert_eq!(
+        out.matches("[\"x\", \"abc\", \"counter key 7\"]\n").count(),
+        4
+    );
+    assert_eq!(
+        out.matches("[\"x\", \"counter key 7\", \"abc\"]\n").count(),
+        1
+    );
+    let explicit = source.replace(
+        "    sorted(words, True)",
+        "    owner = current()\n    mut values = owner.copy(words)?\n    values.sort(True)\n    Ok(values)",
+    );
+    assert_eq!(native(&explicit), out);
+    reject(
+        &source.replace("    drop(result)\n", ""),
+        &[
+            "allocator `rows`",
+            "`result.Ok` depends",
+            "main.arena:2:5: storage acquired here",
+            "`ordered` returned this backing",
+        ],
+    );
+    let early = source
+        .replace("    drop(names)\n", "")
+        .replace("    drop(result)", "    drop(names)\n    drop(result)");
+    reject(&early, &["allocator `names`", "`result.Ok[..]` may depend"]);
 }
 
 #[test]
