@@ -103,6 +103,10 @@ pub(super) struct Operand {
     // At a branch join there may be several possible referents. Reading
     // their union is safe. Writing to a made-up local would lose the effect.
     pub uncertain_target: bool,
+    // Copies can share a discriminant even though each has its own
+    // cleanup. The step that first read the value is unique in this
+    // frame. Equal shapes alone say nothing about later tag tests.
+    pub shared_tag: Option<usize>,
     // Exists only on the original local receiving a generator's writes.
     // An intervening access or a different history at a join discards it.
     pub writes: Option<Arc<generators::Writes>>,
@@ -145,12 +149,16 @@ impl Operand {
             moved: self.moved.clone().map(|p| p.project(part)),
             captures: vec![],
             uncertain_target: self.uncertain_target,
+            shared_tag: None,
             writes: None,
         }
     }
 
     fn join(&mut self, other: &Self) -> Result<()> {
         self.uncertain_target |= other.uncertain_target;
+        if self.shared_tag != other.shared_tag {
+            self.shared_tag = None;
+        }
         if self.writes != other.writes {
             self.writes = None;
         }
@@ -253,6 +261,7 @@ impl State {
     pub fn replace(&mut self, place: &Place, value: Fact) -> Result<Fact> {
         let local = &mut self.locals[place.slot as usize];
         local.writes = None;
+        local.shared_tag = None;
         let mut v = &mut local.value;
         for (n, part) in place.path.iter().enumerate() {
             v = match (part, &mut v.shape) {
@@ -288,7 +297,7 @@ impl State {
         Ok(std::mem::replace(v, value))
     }
 
-    pub fn read(&mut self, slot: u8) -> Result<Operand> {
+    pub fn read(&mut self, slot: u8, step: usize) -> Result<Operand> {
         let place = self.locals[slot as usize]
             .place
             .clone()
@@ -296,8 +305,20 @@ impl State {
         // A loan can end before the generator is dropped. A subsequent
         // caller operation must never be undone by frame cleanup.
         self.locals[place.slot as usize].writes = None;
-        let local = &self.locals[slot as usize];
         let mut value = self.at(&place)?.clone();
+        let shared_tag = if place.path.is_empty()
+            && !self.locals[slot as usize].uncertain_target
+            && matches!(&value.shape, Shape::Variants(arms) if arms.len() > 1)
+        {
+            Some(
+                *self.locals[place.slot as usize]
+                    .shared_tag
+                    .get_or_insert(step),
+            )
+        } else {
+            None
+        };
+        let local = &self.locals[slot as usize];
         if let Shape::Environment(items) = &mut value.shape {
             for ((_, item), target) in items.iter_mut().zip(&local.captures) {
                 if let Some(target) = target {
@@ -316,8 +337,36 @@ impl State {
             moved: None,
             captures: local.captures.clone(),
             uncertain_target: local.uncertain_target,
+            shared_tag,
             writes: None,
         })
+    }
+
+    // Narrow the tag of each surviving copy, never its payload or its
+    // ownership. A new assignment or a write through a loan severs the
+    // relationship even if the new value has exactly the same shape.
+    pub fn refine_tag(&mut self, item: &Operand, tag: usize) -> Result<()> {
+        if let Some(origin) = item.shared_tag {
+            for other in self.locals.iter_mut().chain(&mut self.stack) {
+                if other.shared_tag == Some(origin)
+                    && let Shape::Variants(arms) = &mut other.value.shape
+                    && arms.contains_key(&tag)
+                {
+                    arms.retain(|&key, _| key == tag);
+                }
+            }
+        } else if let Some(place) = &item.place
+            && !item.uncertain_target
+            && let Ok(current) = self.at(place)
+            && current == &item.value
+        {
+            let mut selected = current.clone();
+            if let Shape::Variants(arms) = &mut selected.shape {
+                arms.retain(|&key, _| key == tag);
+                self.replace(place, selected)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn join(&mut self, other: &Self) -> Result<()> {
@@ -539,9 +588,20 @@ impl Frame<'_, '_> {
                 return Ok(());
             };
             t.inherit(self.evidence);
-            let path = value.path(id);
-            let depends = if t.uncertain { "may depend" } else { "depends" };
+            let mut variants = Vec::new();
+            let path = value.path(id, &mut variants);
+            let depends = if t.uncertain || !variants.is_empty() {
+                "may depend"
+            } else {
+                "depends"
+            };
             let mut notes = String::new();
+            if !variants.is_empty() {
+                notes.push_str(&format!(
+                    "\n  variants that can retain this allocator include {}",
+                    variants.join(", ")
+                ));
+            }
             if let Some(at) = t.selection {
                 notes.push_str(&format!("\n  {at}: allocator selected here"));
             }

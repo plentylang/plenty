@@ -78,6 +78,9 @@ PREMATURE = {
         ("    ok: i64\n    arena: alloc.Allocator", "    arena: alloc.Allocator\n    ok: i64"),
         ("nodes, last()?, a", "nodes, a, last()?"),
     ],
+    "event_copies": [("    second = first\n", "")],
+    "json_chunks": [("            drop(row)\n", "")],
+    "json_progress": [("    drop(source)\n", "")],
     "json_storage": [("self.strings.decode_text", "self.buffers.decode_text")],
     "json_writer": [('    writer.saved = ""\n', "")],
     "kv_storage": [("    drop(entry)", "    saved = entry.key\n    drop(entry.value)")],
@@ -218,14 +221,14 @@ def moved_pipeline(workspace, memcheck, expected):
     check_fields(workspace, b"lib.plenty:52:10:")
 
 
-def move_class(source, workspace, name, following, imports):
-    """Keep the caller's selection while moving a callback into a dependency."""
+def move_declaration(source, workspace, name, following, imports, kind="class"):
+    """Keep the caller's selection while moving a definition into a dependency."""
     root = workspace / source.stem
     (root / "helper").mkdir(parents=True)
     (root / "app").mkdir()
     shutil.copyfile(CASES / "packages/graph.toml", root / "graph.toml")
     text = source.read_text(encoding="utf-8")
-    body = text[text.index(f"pub class {name}:"):text.index(following)]
+    body = text[text.index(f"pub {kind} {name}"):text.index(following)]
     helper = root / "helper/lib.plenty"
     helper.write_text(imports + "\n\n" + body, encoding="utf-8")
     app = root / "app" / source.name
@@ -235,7 +238,7 @@ def move_class(source, workspace, name, following, imports):
 
 
 def moved_writer(source, workspace, memcheck, expected):
-    app, caller = move_class(source, workspace, "Recording", "def send[", "import std.io")
+    app, caller = move_declaration(source, workspace, "Recording", "def send[", "import std.io")
     if compare(app, workspace, memcheck) != expected:
         raise SystemExit("moving the writer into the dependency changed the allocation trace")
     app.write_text(caller.replace("    drop(receipt)\n", ""), encoding="utf-8")
@@ -244,7 +247,7 @@ def moved_writer(source, workspace, memcheck, expected):
 
 
 def moved_copies(source, workspace, memcheck, expected):
-    app, caller = move_class(source, workspace, "Copies", "def next_pair(",
+    app, caller = move_declaration(source, workspace, "Copies", "def next_pair(",
                              "import std.alloc as alloc\nimport std.bytes as binary")
     if compare(app, workspace, memcheck) != expected:
         raise SystemExit("moving the storage callback changed the scan or lookup trace")
@@ -256,13 +259,23 @@ def moved_copies(source, workspace, memcheck, expected):
 
 
 def moved_pieces(source, workspace, memcheck, expected):
-    app, caller = move_class(source, workspace, "Pieces", "def pairs(",
+    app, caller = move_declaration(source, workspace, "Pieces", "def pairs(",
                              "import std.alloc as alloc\nimport std.bytes as binary")
     if compare(app, workspace, memcheck) != expected:
         raise SystemExit("moving the query storage callback changed the allocation trace")
     app.write_text(caller.replace("            drop(last)\n", ""), encoding="utf-8")
     reject(app, workspace, b"cannot destroy allocator `labels`", b"`last.key` may depend",
            b"lib.plenty:16:9: storage acquired here", b"`pairs` returned this backing")
+
+
+def moved_decoder(source, workspace, memcheck, expected):
+    app, caller = move_declaration(source, workspace, "read", "def attempt(",
+                                   "import std.alloc as alloc\nimport std.json as json", kind="def")
+    if compare(app, workspace, memcheck) != expected:
+        raise SystemExit("moving a decoder across packages changed its allocation trace")
+    app.write_text(caller.replace("            drop(third)\n", ""), encoding="utf-8")
+    reject(app, workspace, b"cannot destroy allocator `numbers`", b"`third` may depend",
+           b"lib.plenty:22:13: storage acquired here", b"`independent::lib.read` returned this backing")
 
 
 def compare(source, workspace, memcheck):
@@ -305,6 +318,7 @@ def verify_case(source, memcheck):
             "writer_receipt.arena": moved_writer,
             "url_storage.arena": moved_pieces,
             "kv_storage.arena": moved_copies,
+            "json_chunks.arena": moved_decoder,
         }.get(relative.as_posix())
         if moved:
             moved(source, workspace, memcheck, expected)

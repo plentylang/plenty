@@ -3825,6 +3825,125 @@ fn storage_methods_choose_their_own_buffers_and_inherit_the_callers_default() {
 }
 
 #[test]
+fn decoder_event_text_uses_the_provider_active_when_the_event_is_ready() {
+    let source = case("json_chunks");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 12);
+    for (attempt, offset) in attempts.iter().zip([0, 0, 0, 0, 0, 3, 22, 23, 29, 53, 87]) {
+        assert_eq!(attempt.matches("refuse ").count(), 1);
+        assert!(attempt.contains(
+            "destroy workspace\ndestroy keys\ndestroy values\ndestroy numbers\nstd.json.JsonError"
+        ));
+        assert!(attempt.contains(&format!(
+            "JsonFault.Allocation(AllocError.OutOfMemory), offset={offset},"
+        )));
+    }
+    let complete = attempts[11];
+    for (provider, calls) in [("workspace", 8), ("keys", 1), ("values", 1), ("numbers", 1)] {
+        assert_eq!(out.matches(&format!("refuse {provider} ")).count(), calls);
+        assert_eq!(
+            complete.matches(&format!("grant {provider} ")).count(),
+            calls
+        );
+    }
+    assert!(
+        complete.contains(
+            "destroy workspace\nstd.json.Event.Key(\"a long partial π name\")\nfree keys "
+        )
+    );
+    assert!(
+        complete
+            .contains("destroy keys\nstd.json.Event.Text(\"a long partial value\")\nfree values ")
+    );
+    assert!(complete.contains("destroy values\nstd.json.Event.Number(\"123456789012345678901234567890\") 88\nfree numbers "));
+    for (value, provider, dependent) in [
+        ("row", "keys", "row.0"),
+        ("first", "keys", "first"),
+        ("second", "values", "second"),
+        ("third", "numbers", "third"),
+    ] {
+        reject(
+            &source.replace(&format!("            drop({value})\n"), ""),
+            &[
+                &format!("allocator `{provider}`"),
+                &format!("`{dependent}` may depend"),
+                "`Number`, `Text`, `Key`",
+                "`read` returned this backing",
+            ],
+        );
+    }
+}
+
+#[test]
+fn refused_feed_can_retry_but_refused_event_breaks_the_decoder() {
+    let source = case("json_progress");
+    let out = native(&source);
+    assert!(out.contains("refuse workspace 4\n0\ngrant workspace 5 "));
+    assert!(out.contains("std.json.Event.Pending 30\nrefuse labels 1\ndestroy labels\n"));
+    let (_, errors) = out.split_once("destroy workspace\n").unwrap();
+    assert!(errors.contains("Allocation(AllocError.OutOfMemory), offset=0, line=1, column=1"));
+    assert!(errors.contains("Allocation(AllocError.OutOfMemory), offset=30, line=1, column=31"));
+    assert_eq!(
+        errors
+            .matches("JsonFault.InvalidState, offset=30, line=1, column=31")
+            .count(),
+        2
+    );
+    reject(
+        &source.replace("    drop(source)\n", ""),
+        &[
+            "allocator `workspace`",
+            "`source._window` depends",
+            "`std.json.decoder`",
+        ],
+    );
+}
+
+#[test]
+fn matching_a_copied_event_refines_surviving_copies_until_replacement() {
+    let source = case("event_copies");
+    let out = native(&source);
+    assert!(out.ends_with(
+        "destroy labels\nTrue std.json.Event.Bool(True) std.json.Event.Bool(True)\nbaseline\n"
+    ));
+    assert_eq!(out.matches("grant labels ").count(), 1);
+    assert_eq!(
+        out,
+        native(&source.replace("match first:", "match &first:"))
+    );
+    assert_eq!(
+        out,
+        native(&source.replace("match first:", "match second:"))
+    );
+    let separate = source.replace("    second = first\n", "");
+    reject(
+        &separate,
+        &[
+            "allocator `labels`",
+            "`second` may depend",
+            "`put` wrote to `second`",
+        ],
+    );
+    reject(
+        &separate.replace("match first:", "match second:"),
+        &["allocator `labels`", "`first` may depend"],
+    );
+    let assigned = separate.replace(
+        "put(&mut second, event(b\"\\\"longer than a scalar\\\"\")?)",
+        "second = event(b\"\\\"longer than a scalar\\\"\")?",
+    );
+    reject(
+        &assigned,
+        &[
+            "allocator `labels`",
+            "`second` may depend",
+            "`event` returned this backing",
+        ],
+    );
+}
+
+#[test]
 fn json_result_storage_is_independent_of_the_encoder_workspace() {
     let source = case("json_storage");
     let out = native(&source);

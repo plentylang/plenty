@@ -1,0 +1,28 @@
+import std.json as json
+
+def event(data: &[u8]) -> Result[json.Event, json.JsonError]:
+    mut source = with system():
+        json.decoder(&json.limits())?
+    source.feed(data)?
+    source.finish()
+    source.next()
+
+def put(target: &mut json.Event, item: json.Event) -> ():
+    *target = item
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    labels = trace("labels", 0)?
+    first = with use(&labels):
+        event(b"true")?
+    mut second = first
+    with use(&labels):
+        put(&mut second, event(b"\"longer than a scalar\"")?)
+    second = first
+    match first:
+        case json.Event.Bool(value):
+            drop(labels)
+            print(value, first, second)?
+        case _:
+            return Ok(())
+    print("baseline")?
+    Ok(())

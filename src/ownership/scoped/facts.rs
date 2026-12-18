@@ -316,7 +316,7 @@ impl Fact {
         value
     }
 
-    pub fn path(&self, id: Id) -> String {
+    pub fn path(&self, id: Id, variants: &mut Vec<String>) -> String {
         if self.own.contains_key(&id) {
             return String::new();
         }
@@ -324,22 +324,28 @@ impl Fact {
             Shape::Fields(fields) | Shape::Environment(fields) => {
                 for (field, item) in fields {
                     if item.all().contains_key(&id) {
-                        return format!(".{field}{}", item.path(id));
+                        return format!(".{field}{}", item.path(id, variants));
                     }
                 }
             }
             Shape::Variants(arms) => {
-                for (name, item) in arms.values() {
-                    if item.all().contains_key(&id) {
-                        if name.is_empty() {
-                            return item.path(id);
-                        }
-                        return format!(".{name}{}", item.path(id));
+                // A joined event can retain text in several mutually
+                // exclusive variants. Picking the first would report a
+                // specific tag the caller may never receive.
+                let retaining: Vec<_> = arms
+                    .values()
+                    .filter(|(_, item)| item.all().contains_key(&id))
+                    .collect();
+                if let [(name, item)] = retaining.as_slice() {
+                    if name.is_empty() {
+                        return item.path(id, variants);
                     }
+                    return format!(".{name}{}", item.path(id, variants));
                 }
+                variants.extend(retaining.into_iter().map(|(name, _)| format!("`{name}`")));
             }
-            Shape::List(items) => return items.path(id),
-            Shape::Table(table) => return table.path(id),
+            Shape::List(items) => return items.path(id, variants),
+            Shape::Table(table) => return table.path(id, variants),
             Shape::Task(_) => return ".result".into(),
             Shape::Generator { .. } => return ".yield".into(),
             _ => {}

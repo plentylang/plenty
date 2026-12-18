@@ -308,6 +308,13 @@ A URL query can use three providers. Decoding escapes needs temporary
 bytes. The list stores pairs, and the strings in each pair can outlive
 both the list and the temporary bytes.
 
+For an incremental JSON decoder, the input window, nesting stack and
+partial token keep the provider selected at construction. A number,
+key or text event gets a new string from the choice active when
+`next()` completes it. Those events can outlive the decoder. A copy
+of an event retains the same string. Matching a Boolean event proves
+that neither it nor its surviving copies hold a string.
+
 A SQLite statement can read a fresh blob using the caller's choice.
 Appending that column to an existing buffer uses the buffer's provider.
 For a derived row decoded directly into a reserved list slot, text and

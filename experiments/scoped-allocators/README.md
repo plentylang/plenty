@@ -111,6 +111,12 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck --jobs 4
 - `kv_storage.arena` chooses the provider by byte count. The verification
   script moves the storage method into another package. Retaining the
   value after the scan points to the second branch in that method.
+- `json_chunks.arena` splits a Unicode escape across two calls to
+  `feed`. Remove `drop(row)` to see how the original tuple keeps
+  copies of all three events. `json_progress.arena` contrasts a
+  retryable buffer refusal with failure while publishing a number.
+  In `event_copies.arena` remove `second = first` after the call to
+  `put` to keep a possible string in the second event.
 - `json_storage.arena` puts encoder buffers and text in separate
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`

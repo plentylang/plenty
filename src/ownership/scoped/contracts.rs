@@ -59,6 +59,9 @@ fn byte_factory(name: &str) -> bool {
 // particular, one provider argument can use distinct fields for a byte
 // buffer and for the string decoded from it.
 fn inferred(name: &str) -> bool {
+    if name.starts_with("std.json.Decoder.") || name.starts_with("$const.std.json.") {
+        return true;
+    }
     matches!(
         name,
         "std.fmt.Spec.new"
@@ -241,13 +244,21 @@ fn inferred(name: &str) -> bool {
             | "std.url.optional"
             | "std.url.lifted"
             | "std.json.limits"
+            | "std.json.decoder"
+            | "std.json.JsonError.source_offset"
+            | "std.json.advanced_position"
+            | "std.json.push_byte"
+            | "std.json.push_scalar"
+            | "std.json.number_step"
+            | "std.json.number_complete"
+            | "std.json.literal_byte"
+            | "std.json.hex_value"
+            | "std.json.run_end"
             | "std.json.Limits.new"
             | "std.json.Limits.__init__"
             | "std.json.encoder"
             | "std.json.encoder_in"
-            | "$const.std.json.depth_ceiling"
             | "std.json.make_encoder"
-            | "$const.std.json.emit_top"
             | "std.json.Encoder.new"
             | "std.json.Encoder.__init__"
             | "std.json.JsonError.new"
@@ -256,11 +267,9 @@ fn inferred(name: &str) -> bool {
             | "std.json.Encoder.pending"
             | "std.json.Encoder.written"
             | "std.json.Encoder.is_complete"
-            | "$const.std.json.emit_done"
             | "std.json.complete"
             | "std.json.Encoder.start_array"
             | "std.json.Encoder.end_array"
-            | "$const.std.json.in_array"
             | "std.json.Encoder.integer"
             | "std.json.Encoder.value"
             | "std.json.Encoder.settle"
@@ -358,6 +367,8 @@ impl Frame<'_, '_> {
                 || matches!(
                     name.as_str(),
                     "std.json.parse_text"
+                        | "std.json.decoder"
+                        | "std.json.Decoder.next"
                         | "std.fmt.string_formatter"
                         | "std.fmt.finish"
                         | "std.fmt.represent"
@@ -632,6 +643,8 @@ impl Frame<'_, '_> {
             | "std.alloc.ByteBlock.len"
             | "std.bytes.Bytes.len"
             | "std.bytes.Bytes.clear"
+            | "std.bytes.Bytes.pop"
+            | "std.bytes.Bytes.find_not_in"
             | "std.bytes.Bytes.is_empty"
             | "std.bytes.Bytes.set"
             | "std.bytes.Bytes.get"

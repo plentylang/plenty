@@ -2,6 +2,69 @@ use super::*;
 
 mod ranges;
 
+// All inputs have the same possible tags and providers. Only a common
+// origin, preserved on both sides of the join, permits narrowing a copy.
+#[test]
+fn matching_one_copy_refines_only_the_copies_that_survived_both_paths() {
+    let mut event = Fact::variant(0, "Empty", Fact::unknown());
+    for (id, name) in ["First", "Second"].into_iter().enumerate() {
+        let value = Fact::opaque([(id, Trace::default())].into());
+        event.join(&Fact::variant(id + 1, name, value)).unwrap();
+    }
+    let mut cases = 0;
+    for sources in [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [0, 1, 2]] {
+        let mut initial = State {
+            locals: vec![Operand::new(event.clone()); 3],
+            ..State::default()
+        };
+        for (i, source) in sources.into_iter().enumerate() {
+            let mut item = initial.read(source, i).unwrap();
+            item.place = None;
+            initial.locals.push(item);
+        }
+        let overwrite = |mask: usize| {
+            let mut state = initial.clone();
+            for i in 0..3 {
+                if mask & (1 << i) != 0 {
+                    state
+                        .replace(&memory::Place::local(3 + i), event.clone())
+                        .unwrap();
+                }
+            }
+            state
+        };
+        for left in 0..8 {
+            for right in 0..8 {
+                let mut joined = overwrite(left);
+                joined.join(&overwrite(right)).unwrap();
+                for tested in 0..3 {
+                    for tag in 0..3 {
+                        let mut path = joined.clone();
+                        let item = path.read(3 + tested as u8, 4).unwrap();
+                        path.refine_tag(&item, tag).unwrap();
+                        for other in 0..3 {
+                            let both = (1 << tested) | (1 << other);
+                            let same = tested == other
+                                || (sources[tested] == sources[other]
+                                    && (left | right) & both == 0);
+                            let actual = &path.locals[3 + other].value;
+                            assert_eq!(actual.tag(), same.then_some(tag));
+                            let wanted = match (same, tag) {
+                                (false, _) => vec![0, 1],
+                                (true, 0) => vec![],
+                                (true, _) => vec![tag - 1],
+                            };
+                            assert_eq!(actual.all().into_keys().collect::<Vec<_>>(), wanted);
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 8640);
+}
+
 // Change only the call that publishes a string. The helper's name,
 // signature, template, writer and field operations are identical.
 #[test]

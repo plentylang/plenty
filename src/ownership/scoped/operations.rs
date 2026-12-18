@@ -23,7 +23,7 @@ impl Frame<'_, '_> {
     pub(super) fn operation(&mut self, op: &Op, mut s: State) -> Result<Paths> {
         match op {
             Op::LoadLocal(i) | Op::BorrowLocal(i, _) => {
-                let operand = s.read(*i)?;
+                let operand = s.read(*i, self.checker.steps)?;
                 s.stack.push(operand);
             }
             Op::MoveLocal(i) => {
@@ -256,7 +256,7 @@ impl Frame<'_, '_> {
             }
             Op::Yield(ty) => self.suspend(&mut s, ty)?,
             Op::Next(slot) => {
-                let frame = s.read(*slot)?;
+                let frame = s.read(*slot, self.checker.steps)?;
                 return self.advance(s, &frame);
             }
             Op::Thread(operation) => return self.thread(s, operation),
@@ -304,13 +304,10 @@ impl Frame<'_, '_> {
                 }
                 if let Shape::Variants(arms) = &item.value.shape {
                     let mut paths = Vec::new();
-                    for (&tag, (name, value)) in arms {
+                    for &tag in arms.keys() {
                         let mut path = s.clone();
-                        if arms.len() > 1
-                            && let Some(place) = &item.place
-                            && path.at(place).is_ok()
-                        {
-                            path.replace(place, Fact::variant(tag, name, value.clone()))?;
+                        if arms.len() > 1 {
+                            path.refine_tag(&item, tag)?;
                         }
                         path.push(Fact::new(Shape::Int(tag as i64)));
                         paths.push(path);

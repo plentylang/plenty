@@ -152,11 +152,18 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 139,815 cases.
+Copies of a local enum share a known tag when a match has identified
+the variant. Each copy keeps its own payload and cleanup. An assignment
+or a write through a loan severs the link. At a join the checker keeps
+only links that survived both paths. If several variants can retain
+the provider, the diagnostic names the possible variants.
+
+The independent comparisons below cover 148,455 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
 | Provider state | 8 | Independently vary the registration parent, the share kept for future requests and the label stored in the provider. Check the dependencies of both success and failure. |
+| Copied variants | 8,640 | Start with the five ways three copies can share origins. Vary replacements on two paths, the copy tested, its tag and the copy observed. Compare the tag and both providers after the join. |
 | Small lists | 1,296 | Typed edits on three nested lists with three choices of backing per list and two choices of early drop. All 436 valid drops passed and all 860 invalid drops failed. |
 | Unknown prefix | 31,752 | Concrete lists with different prefix lengths, mixed backing, known and unknown indices and out-of-range pops. The proof must cover every surviving and transferred dependency. |
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
@@ -281,15 +288,15 @@ view, so a negative start still traps instead of clamping.
 
 ## Native results
 
-All 140 runnable cases passed `--check` and produced identical output in
+All 144 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 95 edits that request premature release.
-These include moving the reading list pipeline, a writer and two storage
-callbacks across packages before making the edits. Each diagnostic agreed
-across the six check and build combinations. None of the 576 attempts
-produced a binary.
+tries `escapes.arena` and 99 edits that request premature release.
+These include moving the reading list pipeline, a decoder helper, a writer
+and two storage callbacks across packages before making the edits.
+Each diagnostic agreed across the six check and build combinations.
+None of the 600 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-280 default and fast-compile runs. These checks cover
+288 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -472,7 +479,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 415 attempts
+The sweeps below refuse each successive request. All 426 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
 traces for byte conversion, URL, Counter ranking, JSON, SQLite and formatting.
@@ -481,6 +488,7 @@ traces for byte conversion, URL, Counter ranking, JSON, SQLite and formatting.
 | --- | ---: |
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
+| JSON decoder workspace, key, text and number events | 8 + 1 + 1 + 1 |
 | URL bytes, text, query pairs and final string | 29 |
 | Query pairs with separate buffers, list and string providers | 6 + 3 + 4 |
 | Counter construction and the first insertion | 2 + 3 |
@@ -578,6 +586,28 @@ success and all 17 refusals. Each failure preserved the operation's
 error type, including the JSON offset. The provider was destroyed
 before the caller inspected the boolean or error. Returning the
 encoded string instead left `result.Ok` dependent on the provider.
+
+In `json_chunks.arena` three input chunks split a Unicode escape and a
+string. The input window, nesting stack and unfinished token used eight
+grants from the decoder's provider. The key, string and 30-digit number
+each used one grant from the caller of `next()` that completed the token.
+The decoder released its workspace before the caller printed the key.
+Each event then outlived the previous provider. Unpacking the tuple
+kept copies in the original tuple until `drop(row)`. Moving `read` to
+a separate package reproduced all 265 lines. Retaining the number
+identified the `next()` call in the dependency.
+
+In `json_progress.arena` a refused `feed` left the offset at zero.
+Retry consumed 30 bytes and returned `Pending` without publishing a
+number. After `finish` the provider refused the number's string.
+Both later `next` and `feed` calls reported `InvalidState` at byte 30.
+All four errors outlived the decoder's provider.
+
+In `event_copies.arena` a helper overwrote one copy of a Boolean event
+with a string. Copying the Boolean back released the string. Matching
+either copy then allowed the provider to be destroyed before printing
+both copies. Omitting that assignment identified the write through the
+helper's mutable argument.
 
 In `json_storage.arena` one argument supplies two providers. Six grants
 held the encoding workspace. One held the final text. The checker follows

@@ -278,11 +278,11 @@ impl List {
         }
     }
 
-    pub fn path(&self, id: Id) -> String {
+    pub fn path(&self, id: Id, variants: &mut Vec<String>) -> String {
         if let Some(row) = &self.pending
             && row.all().contains_key(&id)
         {
-            return format!(".pending{}", row.path(id));
+            return format!(".pending{}", row.path(id, variants));
         }
         if self.prefix.deps().contains_key(&id) {
             return "[..]".into();
@@ -294,7 +294,7 @@ impl List {
                 } else {
                     format!("-{}", self.tail.len() - i)
                 };
-                return format!("[{index}]{}", item.path(id));
+                return format!("[{index}]{}", item.path(id, variants));
             }
         }
         "[..]".into()

@@ -1,0 +1,36 @@
+import std.json as json
+
+def failure[T](result: Result[T, json.JsonError]) -> Option[json.JsonError]:
+    match result:
+        case Ok(_):
+            Nothing
+        case Err(error):
+            Some(error)
+
+def main() -> Result[(), IoError | AllocError | json.JsonError]:
+    workspace = trace("workspace", 4)?
+    labels = trace("labels", 1)?
+    mut source = with use(&workspace):
+        json.decoder(&json.limits())?
+    data = b"123456789012345678901234567890"
+    failed = failure(source.feed(data))
+    print(source.offset())?
+    source.feed(data)?
+    pending = with use(&labels):
+        source.next()?
+    print(pending, source.offset())?
+    drop(pending)
+    source.finish()
+    refused = with use(&labels):
+        failure(source.next())
+    drop(labels)
+    invalid = failure(source.next())
+    more = failure(source.feed(b"0"))
+    drop(source)
+    drop(workspace)
+    print(failed)?
+    print(refused)?
+    print(invalid)?
+    print(more)?
+    print("baseline")?
+    Ok(())

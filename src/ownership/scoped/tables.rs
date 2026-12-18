@@ -175,13 +175,13 @@ impl Table {
         self.any_owner(&mut |_| true)
     }
 
-    pub fn path(&self, id: Id) -> String {
+    pub fn path(&self, id: Id, variants: &mut Vec<String>) -> String {
         for (key, entry) in &self.entries {
             if entry.key.contains_key(&id) {
                 return format!("{} (stored key)", key.index());
             }
             if entry.value.all().contains_key(&id) {
-                return format!("{}{}", key.index(), entry.value.path(id));
+                return format!("{}{}", key.index(), entry.value.path(id, variants));
             }
         }
         "[..]".into()
