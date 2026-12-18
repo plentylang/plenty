@@ -1533,15 +1533,20 @@ impl Lowerer<'_, '_> {
             self.stack.push((result, output));
             return Ok(());
         }
-        let key_set = match operation {
+        #[cfg(feature = "scoped-alloc-spike")]
+        let native = match operation {
+            CollectionOp::Selected(selected) => &selected.original,
+            other => other,
+        };
+        #[cfg(not(feature = "scoped-alloc-spike"))]
+        let native = operation;
+        let key_set = match native {
             CollectionOp::KeySetAlgebra(op) => Some(Ty::Set(Arc::new(op.left.element().unwrap()))),
             CollectionOp::KeyViewToSet(t) => Some(Ty::Set(Arc::new(t.element().unwrap()))),
             _ => None,
         };
-        let descriptor_operation = match operation {
+        let descriptor_operation = match native {
             CollectionOp::TextView(crate::text::TextViewOp::Apply(original)) => &**original,
-            #[cfg(feature = "scoped-alloc-spike")]
-            CollectionOp::TextView(crate::text::TextViewOp::Selected(original)) => &**original,
             original => original,
         };
         let descriptor = match descriptor_operation {
@@ -1614,7 +1619,17 @@ impl Lowerer<'_, '_> {
                 arguments[i] = self.read_reference(values[i]);
             }
         }
-        if let CollectionOp::TryCopy(ty) = operation {
+        #[cfg(feature = "scoped-alloc-spike")]
+        let descriptor = if let CollectionOp::Selected(selected) = operation {
+            // The checker appends the handle after observing all arguments.
+            // Only the runtime ABI puts it first. Keep values and held in
+            // source order for the ordinary release loop below.
+            arguments.rotate_right(1);
+            selected.descriptor.as_ref().or(descriptor)
+        } else {
+            descriptor
+        };
+        if let CollectionOp::TryCopy(ty) = native {
             // An inline copy needs its own storage before its children are copied.
             if ty.has_inline_storage() {
                 arguments.push(self.inline_storage(ty.inline_bytes()));

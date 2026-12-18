@@ -206,6 +206,7 @@ pub(crate) struct ProviderEffects {
     pub bytes: bool,
     pub text: bool,
     pub clists: bool,
+    pub boxes: bool,
 }
 
 impl Ty {
@@ -750,7 +751,10 @@ impl Ty {
     /// undefined forward reference counts as code.
     pub(crate) fn release_runs_code(&self, providers: ProviderEffects) -> bool {
         let facts = self.facts();
-        if !providers.bytes && !providers.text && facts.complete && !facts.destructor {
+        if !(providers.bytes || providers.text || providers.clists || providers.boxes)
+            && facts.complete
+            && !facts.destructor
+        {
             return false;
         }
         let mut work = vec![self.clone()];
@@ -762,6 +766,7 @@ impl Ty {
                 Self::ByteStorage if !providers.bytes => {}
                 Self::SqliteHandle => {}
                 Self::Clist(_) if !providers.clists => {}
+                Self::Box(_) | Self::Shared(_) if providers.boxes => return true,
                 Self::List(t)
                 | Self::Array(t, _)
                 | Self::Slots(t, _)

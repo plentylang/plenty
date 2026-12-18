@@ -54,10 +54,6 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             *name = "$scoped.rebuild".into();
             continue;
         }
-        if f.name == "spike_box" {
-            f.name = "$scoped.box".into();
-            continue;
-        }
         if f.name == "spike_current" {
             f.name = "$scoped.current".into();
             continue;
@@ -102,6 +98,7 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         for f in methods.iter_mut() {
             let symbol = crate::record::method(owner, &f.name);
             if plan.methods.contains(&symbol) {
+                let index = usize::from(!classes::type_function(f));
                 let selected = plan.selected.contains(&symbol);
                 let separate = selected
                     && (required.contains(f.name.as_str())
@@ -109,13 +106,13 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
                 if separate {
                     let mut clone = f.clone();
                     clone.name.push_str("$selected");
-                    function(&mut clone, plan, true, 1);
+                    function(&mut clone, plan, true, index);
                     if let Some(target) = plan::byte_projection(owner, &f.name) {
                         byte_projection(&mut clone, target);
                     }
                     additional.push(clone);
                 }
-                function(f, plan, selected && !separate, 1);
+                function(f, plan, selected && !separate, index);
             }
         }
         methods.extend(additional);
@@ -543,6 +540,13 @@ impl Rewrite<'_> {
         });
     }
 
+    fn range_inputs(&mut self, base: &mut Expr, bounds: &mut SliceBounds) {
+        self.expression(base);
+        for bound in bounds.iter_mut() {
+            self.expression(bound);
+        }
+    }
+
     fn expression(&mut self, e: &mut Expr) {
         let at = &e.at;
         // A local and a declaration in another module can share a
@@ -570,12 +574,19 @@ impl Rewrite<'_> {
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
                         special(f, "current")
+                            || f.starts_with("__path_")
+                                && crate::filesystem::FsOp::named(f)
+                                    .and_then(native::path_result)
+                                    .is_some()
                             || matches!(
                                 f.as_str(),
                                 "list"
+                                    | "clist"
                                     | "dict"
                                     | "set"
                                     | "copy"
+                                    | "encode_utf8"
+                                    | "decode_utf8"
                                     | "sorted"
                                     | "Box"
                                     | "Shared"
@@ -583,7 +594,7 @@ impl Rewrite<'_> {
                             )
                     }
                     E::Constructor(ty, _) => {
-                        matches!(ty.name.as_deref(), Some("list" | "dict" | "set"))
+                        matches!(ty.name.as_deref(), Some("list" | "clist" | "dict" | "set"))
                     }
                     E::Method(_, name, args, _) => {
                         sqlite_read(name, args.len()).is_some()
@@ -594,6 +605,17 @@ impl Rewrite<'_> {
                                     | "from"
                                     | "new"
                                     | "with_capacity"
+                                    | "collect"
+                                    | "try_collect"
+                                    | "into_keys"
+                                    | "into_values"
+                                    | "keys_snapshot"
+                                    | "values_snapshot"
+                                    | "to_set"
+                                    | "union"
+                                    | "intersection"
+                                    | "difference"
+                                    | "symmetric_difference"
                                     | "sort_stable_by_key"
                                     | "sort_by_cached_key"
                             )
@@ -610,6 +632,7 @@ impl Rewrite<'_> {
                 ));
             };
             match &e.kind {
+                E::Call(name, _) if name == "copy" => method("_copy"),
                 E::Method(_, name, ..) => method(name),
                 E::GenericMethod(_, name, ..) => method(name),
                 E::Name(name) | E::GenericValue(name, _) => {
@@ -618,9 +641,6 @@ impl Rewrite<'_> {
                 _ => {}
             }
         }
-        // Box[P](value) requests protocol erasure. Only the ordinary
-        // concrete constructor has a selected equivalent.
-        let concrete_box = matches!(&e.kind, E::Call(name, _) if name == "Box");
         match &mut e.kind {
             E::Name(name) | E::GenericValue(name, _)
                 if self.scan.is_none()
@@ -674,13 +694,6 @@ impl Rewrite<'_> {
                     } else {
                         E::Call("$scoped.current".into(), vec![self.policy(at)])
                     };
-                } else if self.selected {
-                    if f == "copy" && args.len() == 1 {
-                        e.kind = method(self.policy(at), "copy", vec![lend(args.remove(0))]);
-                    } else if concrete_box {
-                        *f = "$scoped.box".into();
-                        args.insert(0, self.policy(at));
-                    }
                 }
             }
             E::Method(base, _, args, _)
@@ -689,6 +702,15 @@ impl Rewrite<'_> {
                 self.expression(base);
                 for arg in &mut *args {
                     self.expression(arg);
+                }
+            }
+            // A borrowed range only projects an existing owner. Its bounds
+            // and base can still contain allocating calls.
+            E::Unary(op, v) if matches!(op.as_str(), "&" | "&mut") => {
+                if let E::Slice(base, bounds) = &mut ungroup_mut(v).kind {
+                    self.range_inputs(base, bounds);
+                } else {
+                    self.expression(v);
                 }
             }
             E::NamedArgument(_, v)
@@ -738,12 +760,7 @@ impl Rewrite<'_> {
                     self.expression(item);
                 }
             }
-            E::Slice(base, bounds) => {
-                self.expression(base);
-                for bound in bounds.iter_mut() {
-                    self.expression(bound);
-                }
-            }
+            E::Slice(base, bounds) => self.range_inputs(base, bounds),
             E::Format(format) => {
                 for item in format.operands_mut() {
                     self.expression(item);
@@ -791,11 +808,16 @@ impl Lower<'_> {
         }
         let callee = callee.as_str();
         let owned = if let Some(template) = self.generics.templates.get(callee) {
-            let (name, ty) = template.inputs.get(1)?;
+            let (name, ty) = template.inputs.iter().find(|(n, _)| n != "self")?;
             name.starts_with(PREFIX)
                 .then_some(ty.name.as_deref() != Some("&"))?
         } else {
-            let (name, ty) = self.sigs.get(callee)?.inputs.get(1)?;
+            let (name, ty) = self
+                .sigs
+                .get(callee)?
+                .inputs
+                .iter()
+                .find(|(n, _)| n != "self")?;
             name.starts_with(PREFIX)
                 .then_some(!matches!(ty, Ty::Ref(..)))?
         };
@@ -966,56 +988,17 @@ impl Lower<'_> {
         Some((target, args))
     }
 
-    fn scoped_text_handle(&mut self, policy: &Expr, ops: &mut Vec<Op>) -> Result<()> {
-        Self::allocator_reference(self.value(policy, ops)?, &policy.at, ops)?;
-        ops.push(Op::Thread(crate::threading::ThreadOp::AllocatorUse));
-        Ok(())
-    }
-
-    // Reuse the ordinary builtin's argument checks, loans, trap site and
-    // cleanup. Only the result and the operation's own workspace are selected.
-    pub(in crate::frontend) fn scoped_text_operation(
-        &mut self,
-        operation: CollectionOp,
-        output: &Ty,
-        at: &Token,
-        ops: &mut Vec<Op>,
-    ) -> Result<CollectionOp> {
-        use crate::text::TextViewOp;
-        let Ty::Enum(sum) = output else {
-            return Ok(operation);
-        };
-        if !sum.is_result() || !matches!(sum.get().variants[0].fields[0], Ty::Str | Ty::List(_)) {
-            return Ok(operation);
-        }
-        let Some(policy) = self.scoped_policy(at) else {
-            return Ok(operation);
-        };
-        let original = match operation {
-            CollectionOp::TextView(TextViewOp::Apply(original)) => original,
-            CollectionOp::TextView(TextViewOp::Copy)
-            | CollectionOp::Regex(crate::regex::RegexOp::TextSlice) => Arc::new(operation),
-            _ => return Ok(operation),
-        };
-        self.scoped_text_handle(&policy, ops)?;
-        Ok(CollectionOp::TextView(TextViewOp::Selected(original)))
-    }
-
     pub(in crate::frontend) fn scoped_join(
         &mut self,
-        policy: &Expr,
         base: &Expr,
         argument: &Expr,
         ops: &mut Vec<Op>,
     ) -> Result<Type> {
-        self.scoped_text_handle(policy, ops)?;
         let (_, loan) = self.view_argument(base, false, true, ops)?;
         let (ty, loans) = self.join_input(argument, true, ops)?;
         let original = CollectionOp::TextTryJoin(ty);
         let (_, result) = original.signature();
-        ops.push(Op::Collection(CollectionOp::TextView(
-            crate::text::TextViewOp::Selected(Arc::new(original)),
-        )));
+        self.emit_factory(original, &result, &base.at, ops)?;
         Self::end_reads(loans, ops);
         Self::end_reads(vec![loan], ops);
         Ok(Some(result))
@@ -1053,6 +1036,23 @@ impl Lower<'_> {
             ops.push(Op::LoadLocal(slot));
         }
         outcome
+    }
+
+    pub(in crate::frontend) fn scoped_view_copy(
+        &self,
+        view: &Expr,
+        element: &Ty,
+        at: &Token,
+    ) -> Option<Expr> {
+        let target = if matches!(element, Ty::Shared(_)) {
+            "share_view"
+        } else {
+            "copy_view"
+        };
+        Some(expr(
+            at,
+            method(self.scoped_policy(at)?, target, vec![view.clone()]),
+        ))
     }
 
     pub(in crate::frontend) fn scoped_policy(&self, at: &Token) -> Option<Expr> {
@@ -1170,6 +1170,8 @@ impl Lower<'_> {
             || matches!(ty, Some(Ty::Class(c)) if c.name.as_ref() == BYTES_CLASS)
         {
             "slice_bytes"
+        } else if matches!(ty, Some(Ty::Clist(_))) {
+            "slice_clist"
         } else {
             "slice"
         };

@@ -150,6 +150,8 @@ impl CollectionOp {
     pub fn effect(&self) -> Effect {
         use CollectionOp::*;
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Selected(selected) => selected.original.effect(),
             Filesystem(op) => op.effect(),
             Stream(op) => op.effect(),
             Formatted(formatted) => formatted.operation.effect(),

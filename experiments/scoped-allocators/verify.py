@@ -1,11 +1,11 @@
 """Check native cases and scratch boundaries with a release build of scoped_alloc."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 CASES = Path(__file__).resolve().parent / "cases"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", CASES.parents[2] / "target")).resolve()
@@ -35,6 +35,9 @@ EDITS = {
     "scratch_errors": [
         ("return promote(Err(label))?", "return Err(label)", b"scratch return"),
         ("return promote(Ok(rows))?", "return Ok(rows)", b"scratch return"),
+    ],
+    "scratch_native": [
+        ("return promote(Ok(summary))?", "return Ok(summary)", b"scratch return"),
     ],
     "scratch_shapes": [
         ("promote(sample(index)?)?", "sample(index)?", b"scratch result"),
@@ -78,7 +81,7 @@ MOVED = {
 
 
 def run(args, cwd, *, error=None):
-    result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=180)
+    result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=180, check=False)
     if error is not None:
         if result.returncode == 1 and error in result.stderr and not result.stdout:
             return result.stderr
@@ -182,9 +185,8 @@ def compare(source, workspace, memcheck, *, compiler=None):
         run((*command, source, "-o", exe), workspace)
         output = run((exe,), workspace)
         check_scratch_exit(output)
-        if memcheck and "--shared" not in flags:
-            if run((*MEMCHECK, exe), workspace) != output:
-                raise SystemExit(f"{source} {flags} output changed under Memcheck")
+        if memcheck and "--shared" not in flags and run((*MEMCHECK, exe), workspace) != output:
+            raise SystemExit(f"{source} {flags} output changed under Memcheck")
         if expected is not None and output != expected:
             raise SystemExit(f"{source} {flags} output differs from the optimized run")
         expected = output

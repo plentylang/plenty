@@ -133,6 +133,8 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     use crate::collection_opcodes::*;
     match opcode {
         #[cfg(feature = "scoped-alloc-spike")]
+        ALLOCATOR_DECODE_UTF8 | ALLOCATOR_PATH_DISPLAY => Some(SelectedTextResult::Text),
+        #[cfg(feature = "scoped-alloc-spike")]
         code if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&code) => {
             Some(match code - SCOPED_TEXT_BASE {
                 36 | 107 | 129 => SelectedTextResult::ListOfText,
@@ -170,6 +172,10 @@ pub(crate) fn may_select_text(opcode: i64) -> bool {
 /// The emitted std allocator primitive (not a function name or a source import).
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;
+    #[cfg(feature = "scoped-alloc-spike")]
+    if matches!(op, crate::op::Op::Box(crate::boxed::BoxOp::Selected(_))) {
+        return Some(crate::collection_opcodes::ALLOCATOR_BOX);
+    }
     if let crate::op::Op::Collection(op) = op {
         let op = match op {
             CollectionOp::Formatted(f) => &f.operation,
@@ -179,10 +185,7 @@ pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
             return Some(crate::collection_opcodes::ALLOCATOR_FIELD_REPR);
         }
         #[cfg(feature = "scoped-alloc-spike")]
-        if matches!(
-            op,
-            CollectionOp::TextView(crate::text::TextViewOp::Selected(_))
-        ) {
+        if matches!(op, CollectionOp::Selected(_)) {
             return Some(op.opcode());
         }
     }

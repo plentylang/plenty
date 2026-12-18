@@ -91,6 +91,46 @@ leave no executable. On Linux, `--memcheck` also runs the optimized and
 fast builds under Valgrind, checking errors and definite or indirect
 leaks. Omit that option to run without Valgrind.
 
+### Audit ordinary calls against explicit controls
+
+Use the instrumented runtime for this check. The ordinary compiler is
+a separate control for each expression. Run from the repository root.
+
+```sh
+cargo build --locked --release --bin plenty
+cargo build --locked --release --example scoped_alloc --features scoped-alloc-spike,runtime-checks
+out=${CARGO_TARGET_DIR:-target}/release
+python3 -B experiments/scoped-allocators/audit_std.py --plain "$out/plenty" --memcheck --jobs 4
+python3 -B -m unittest discover -s experiments/scoped-allocators -p 'test_audit_std.py'
+```
+
+For a quick run use `--fast` in place of `--memcheck` and optionally
+name groups such as `maps iterables db.kv`. To compare a previous
+instrumented executable, pass `--driver PATH --fast --report`. The
+script isolates rejected expressions in that mode and reports routing
+changes. A wrong value, missing refusal or unbalanced trace fails even
+in report mode. Rebuild without `runtime-checks` for timing runs.
+
+`std_cases.py` lists inputs, expressions, result checks and any explicit
+control. The inventory checks the `Allocator` interface except `block`
+and `share`, which operate directly on an allocator. It also checks
+public `_in` overloads in `collections`, `fmt`, `json`, `url`, `db.kv`,
+`db.sqlite` and `db.sqlite.rows` on this branch.
+
+`observer.plenty` prepares 128 blocks of 4 KiB before the call. The
+driver first checks that the runtime can refuse a system request. It
+runs each ordinary call without selection, under system refusal and
+under selection with system refusal. A separate counter checks for
+successful temporary system allocations. Finally the observer refuses
+each selected request in turn. The explicit control uses the same
+observer inside a different selection that refuses every request.
+
+Each output row gives the source of storage, the number of selected
+requests and their cumulative bytes. The explicit control follows
+`/` when available. `mixed` means at least one request reached the
+provider and the call also needed the system. The [measured cases](../../book/src/proposals/scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
+explain the SQLite allowance and three different request sequences.
+
 ### Compare library versions
 
 `compare_codecs.py` exercises 29 ordinary `std.encoding` operations
@@ -122,9 +162,12 @@ but the provider gets no requests and the refusal check fails.
   `methods.arena`, `packages/app/defaults.arena` and `protocol.arena`.
 - `libraries.arena` selects separate providers around ordinary `std.text`
   and `std.diff` calls. The planner follows the Plenty implementations.
-  For a native text builder, follow `TextViewOp::Selected` through
-  `src/text.rs` and `plenty-runtime/src/aggregates/text_ranges.rs`.
-  `native_text.arena` exercises both replayable and one-shot joins.
+  `native.rs` associates a checked operation with its selected entry.
+  Follow `CollectionOp::Selected` through `src/codegen/collections.rs`
+  and `plenty-runtime/src/aggregates.rs`. `native_text.arena` exercises
+  replayable and one-shot joins. `native_owners.arena`, `shared_owner.arena`
+  and `storage_copy.arena` check distinct providers, refusal and later
+  growth. `scratch_native.arena` exercises promotion on a direct return.
 - `with use(&a)` temporarily selects a retained provider. `with system()`
   selects the root and `current()` takes a handle. Follow the allocator
   roles in `report.arena`, `format_roles.arena`, `json_reader.arena`,

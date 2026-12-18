@@ -31,9 +31,13 @@ use crate::selected_lists::SelectedLists;
 /// Search all emitted functions: selected owners can reach other callees long
 /// after their factory returns. Only needed when a compiled provider exists.
 pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffects {
-    use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, ALLOCATOR_CLIST_SLICE};
+    use crate::collection_opcodes::{ALLOCATOR_BYTES_SLICE, allocator_clist};
     let mut effects = ProviderEffects::default();
     crate::threading::walk(ops, &mut |op| {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if matches!(op, Op::Box(crate::boxed::BoxOp::Selected(_))) {
+            effects.boxes = true;
+        }
         if let Op::Collection(c) = op
             && let Some(payload) = lists.destination(c).and_then(|d| d.selected_payload())
         {
@@ -44,7 +48,7 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
         }
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
-            effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
+            effects.clists |= allocator_clist(opcode);
             effects.text |= crate::foreign::may_select_text(opcode);
         }
     });

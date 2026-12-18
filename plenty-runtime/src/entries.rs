@@ -495,6 +495,13 @@ impl Entries {
     pub fn row_bytes(&self) -> usize {
         self.stride
     }
+    /// A shared borrow of the initialized dense rows of a list[u8].
+    #[cfg(feature = "scoped-alloc-spike")]
+    pub(crate) fn byte_rows(&self) -> &[u8] {
+        debug_assert!(self.order.is_none() && self.row_bytes() == 1);
+        // A popped row can remain just past the live prefix.
+        &self.data[..self.len()]
+    }
     pub fn get(&self, index: usize) -> Entry {
         if let Some(bits) = self.bits() {
             assert!(bits.contains(index));

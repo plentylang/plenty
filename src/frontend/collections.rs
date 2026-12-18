@@ -1572,8 +1572,6 @@ impl Lower<'_> {
             operation,
             CollectionOp::TextView(crate::text::TextViewOp::Apply(_))
         );
-        #[cfg(feature = "scoped-alloc-spike")]
-        let operation = self.scoped_text_operation(operation, &output, at, ops)?;
         let mut loans = Vec::new();
         for (index, (arg, expected)) in args.iter().zip(inputs).enumerate() {
             if let Ty::View(element, mutable) = &expected {
@@ -1604,9 +1602,22 @@ impl Lower<'_> {
             self.same(Some(actual), Some(expected), &arg.at)?;
             loans.extend(reads);
         }
-        ops.push(Op::Collection(operation));
+        self.emit_factory(operation, &output, at, ops)?;
         Self::end_reads(loans, ops);
         Ok(Some(output))
+    }
+
+    pub(super) fn emit_factory(
+        &mut self,
+        operation: CollectionOp,
+        _output: &Ty,
+        _at: &Token,
+        ops: &mut Vec<Op>,
+    ) -> Result<()> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        let operation = self.scoped_operation(operation, _output, _at, ops)?;
+        ops.push(Op::Collection(operation));
+        Ok(())
     }
 
     /// A temporary operand slot. The caller returns it to `spare_operands`
@@ -5056,7 +5067,7 @@ impl Lower<'_> {
                     }
                 };
                 let output = operation.signature().1;
-                ops.push(Op::Collection(CollectionOp::Clist(operation)));
+                self.emit_factory(CollectionOp::Clist(operation), &output, &base.at, ops)?;
                 return Ok(Some(Some(output)));
             }
             if let Ty::Class(class) = &ty {
@@ -5072,6 +5083,14 @@ impl Lower<'_> {
                         .is_some_and(|s| s.inputs.first().is_none_or(|(n, _)| n != "self"))
                 {
                     modules::check_member(self.access, &class.name, name, &base.at)?;
+                    #[cfg(feature = "scoped-alloc-spike")]
+                    {
+                        let mut target = symbol.clone();
+                        if let Some(selected) = self.scoped_method_args(&mut target, &base.at, args)
+                        {
+                            return self.call_named(&target, &selected, &base.at, ops).map(Some);
+                        }
+                    }
                     return self.call_named(&symbol, args, &base.at, ops).map(Some);
                 }
                 if name != "new" {
@@ -5288,7 +5307,7 @@ impl Lower<'_> {
                 CollectionOp::TryValues(ty)
             };
             let output = operation.signature().1;
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &output, &base.at, ops)?;
             return Ok(Some(Some(output)));
         }
         let collection = self.place_type(base).map(classes::unbox);
@@ -5842,7 +5861,7 @@ impl Lower<'_> {
             }
             let operation = CollectionOp::KeyViewToSet(ty);
             let result = operation.signature().1;
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(loans, ops);
             return Ok(Some(result));
         }
@@ -5911,7 +5930,7 @@ impl Lower<'_> {
                     ),
                 };
                 let result = operation.signature().1;
-                ops.push(Op::Collection(operation));
+                self.emit_factory(operation, &result, &base.at, ops)?;
                 Self::end_reads(reads, ops);
                 Self::end_reads(loans, ops);
                 return Ok(Some(result));
@@ -5927,7 +5946,7 @@ impl Lower<'_> {
                 _ => CollectionOp::SetIsDisjoint(ty),
             };
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(reads, ops);
             Self::end_reads(loans, ops);
             return Ok(Some(result));
@@ -6028,7 +6047,7 @@ impl Lower<'_> {
                 CollectionOp::TryValues(ty)
             };
             let (_, result) = operation.signature();
-            ops.push(Op::Collection(operation));
+            self.emit_factory(operation, &result, &base.at, ops)?;
             Self::end_reads(loans, ops);
             return Ok(Some(result));
         }
@@ -7180,9 +7199,8 @@ impl Lower<'_> {
                 );
             }
             self.check_clist_access(&ty, at)?;
-            ops.push(Op::Collection(CollectionOp::Clist(
-                crate::clist::ClistOp::New(ty.clone()),
-            )));
+            let operation = CollectionOp::Clist(crate::clist::ClistOp::New(ty.clone()));
+            self.emit_factory(operation, &ty, at, ops)?;
             return Ok(ty);
         }
         if matches!(ty, Ty::Slots(..)) {

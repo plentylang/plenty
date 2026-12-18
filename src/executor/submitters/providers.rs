@@ -86,7 +86,7 @@ impl Callbacks {
     fn selected(&self, ty: &Ty) -> bool {
         let has = |op| self.producers.contains(&op);
         match ty {
-            Ty::Clist(_) => has(ALLOCATOR_CLIST_SLICE),
+            Ty::Clist(_) => self.producers.iter().copied().any(allocator_clist),
             Ty::Str => {
                 self.row_text
                     || self
@@ -96,6 +96,8 @@ impl Callbacks {
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
+            #[cfg(feature = "scoped-alloc-spike")]
+            Ty::Shared(_) => has(ALLOCATOR_BOX),
             Ty::List(_) => self.lists.contains(ty),
             Ty::Dict(..) | Ty::Set(_) => self.producers.iter().any(|&c| {
                 matches!(
@@ -130,6 +132,11 @@ impl Callbacks {
                 pending.extend(names.iter().cloned());
             }
             if let Some(code) = crate::foreign::allocator_opcode(op) {
+                #[cfg(feature = "scoped-alloc-spike")]
+                if matches!(op, Op::Collection(C::Selected(_))) {
+                    alloc = true;
+                    release = true;
+                }
                 match code {
                     ALLOCATOR_RELEASE => final_handle = true,
                     ALLOCATOR_BLOCK_RELEASE => release = true,
@@ -169,7 +176,7 @@ impl Callbacks {
                         _ => match op.buffer_growth() {
                             Some(BufferGrowth::Bytes) => self.selected(&Ty::ByteStorage),
                             Some(BufferGrowth::Columns) => {
-                                self.producers.contains(&ALLOCATOR_CLIST_SLICE)
+                                self.producers.iter().copied().any(allocator_clist)
                             }
                             None => false,
                         },

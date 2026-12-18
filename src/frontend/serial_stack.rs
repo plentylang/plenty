@@ -18,18 +18,19 @@ pub(super) fn identify(
     replacements: &generics::Substitution,
     aliases: &TypeAliases,
 ) -> Result<Option<Guard>> {
-    if matches!(
-        template.name.as_str(),
-        "std.serial.read_field" | "std.serial.require_field"
-    ) || template.name.starts_with("std.serial.decode_stack_error")
-        || template.name.starts_with("std.serial.encode_stack_error")
+    let name = template.name.as_str();
+    #[cfg(feature = "scoped-alloc-spike")]
+    let name = scoped_alloc::source_name(name);
+    if matches!(name, "std.serial.read_field" | "std.serial.require_field")
+        || name.starts_with("std.serial.decode_stack_error")
+        || name.starts_with("std.serial.encode_stack_error")
     {
         return Ok(None);
     }
     // For the unsupported row shapes this wrapper just calls the already
     // guarded value decoder and appends outside its budget, as collect_into
     // did before placement. A placement wrapper must budget rollback too.
-    if template.name == "std.db.sqlite.rows.append_or_move"
+    if name == "std.db.sqlite.rows.append_or_move"
         && actual
             .first()
             .and_then(Argument::as_type)

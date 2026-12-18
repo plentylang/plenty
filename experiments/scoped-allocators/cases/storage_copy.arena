@@ -1,0 +1,35 @@
+import std.alloc as alloc
+
+class Reading:
+    offset: i16
+    samples: list[i64]
+
+def duplicate[T](original: &T) -> Result[T, AllocError]:
+    copy(original)
+
+def main() -> Result[(), IoError | AllocError]:
+    mut rows = alloc.FixedList[i64].with_capacity(16)?
+    rows.append(71).unwrap()
+    mut inline = alloc.StaticList[Box[i64], 4]()
+    inline.append(Box(-7)?).unwrap()
+    sample = Reading(-31i16, [32, 63]?)
+    a = trace("rows", 0)?
+    b = trace("record", 0)?
+    (first, second, third) = with use(&a):
+        x = duplicate(&rows)?
+        y = duplicate(&inline)?
+        z = with use(&b):
+            duplicate(&sample)?
+        (x, y, z)
+    drop(rows)
+    drop(inline)
+    drop(sample)
+    drop(a)
+    drop(b)
+    print(first.capacity(), second.capacity(), first[0], third.offset, third.samples)?
+    print(str.repr(second[0])?)?
+    drop(first)
+    drop(second)
+    drop(third)
+    print("baseline")?
+    Ok(())

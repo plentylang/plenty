@@ -13,6 +13,7 @@ fresh results. This works independently of the stricter scratch rules.
 | `workers` | Two instances of a custom Plenty provider, each limiting the size of one request | Both workers hold their lists at a rendezvous. Encoding a 3 KiB sample as hex fails on the 4 KiB side and succeeds on the 128 KiB side, before and after the exchange. Growth after joining follows each list. |
 | `libraries` | One provider for `text.fill` and another for `diff.lines` and `edits.unified` | Refusing any of 47 page or 67 revision requests reports an allocation error. On success each provider lives until its own string is dropped. Moving the revision helper to a package preserves the trace. |
 | `native_text` | One provider around a function that builds headings | Fourteen results match the ordinary compiler. All 48 individual refusals release the partial results. The borrowed lines and author remain readable. |
+| `native_owners` | One provider for values and columns, another for a key union and a shared counter | After both handles are gone the list and columns grow through the first provider. The last share and the last column owner release their providers independently. Swapping the two scopes swaps the traces. |
 
 The workers test a direct `spawn` with a named function, with both tasks
 joined inside their selections. Each receives the caller's choice as a
@@ -54,6 +55,68 @@ allocating one result. A generator runs once and also needs a growable
 buffer. Both the buffer and the result use the selected provider.
 Native byte constructors and SQLite column reads use specific adapters.
 A native interface that allocates internally needs its own support.
+
+### Which calls actually use the selected provider?
+
+On Linux x86-64, `audit_std.py` runs **185 ordinary expressions** in 26
+groups. These are allocating examples chosen to exercise different routes
+through the compiler. They include controls for 54 `Allocator` methods
+and 25 explicit library overloads on this branch. The counts describe
+these inputs. They give no coverage percentage for the standard library.
+
+| Where a call needs storage | At `228b25f40` | With the native operations below |
+| --- | ---: | ---: |
+| Selected provider alone | 115 | 182 |
+| System alone | 63 | 2 |
+| Both | 2 | 1 |
+| Rejected by the experimental compiler | 5 | 0 |
+
+All 185 expressions pass with the ordinary compiler. To isolate one call,
+the test prepares its inputs, gives the provider preallocated blocks and
+disables system allocation around the call. A second run counts successful
+system allocations, including temporary runtime buffers. The same call
+without selection must fail when the system refuses. The test also refuses
+each selected request in turn, checks the error and counts releases. It
+drops the allocator handle before checking a successful result.
+
+Of the 182 calls served entirely by the provider, 61 previously used
+only the system and one used both.
+For example, `regex.compile("tree")` sent 122 requests to the provider
+but needed the system to create a `Shared` owner. All 123 requests now
+go to the selected provider. The change works for other users of `Shared`
+without naming any regex function. Four copies of fixed collections and
+a column slice account for the five earlier rejections.
+
+| Where the choice must reach | What the prototype needs |
+| --- | --- |
+| Plenty bodies | Follow calls through type functions, collection helpers and the fixed and static collections' implementations, including their copy methods. |
+| Native result construction | Apply the choice after checking the ordinary operands. Reuse the selected copy, set algebra and box operations. Supply storage for dictionary transfers, column construction, UTF-8 conversion and lexical path operations. |
+| Later growth and cleanup | Record the provider on the new owner. An empty `clist[Row]()` is a null word with no owner. The driver rejects it under selection and suggests `clist[Row].with_capacity(0)?`. |
+
+**The three exceptions all prepare a SQLite statement.** One system
+allocation suffices for the runtime's statement owner. A missing key
+requires it too. On a hit, both `get` and `get_in` use the chosen
+provider for two requests for the returned bytes. Five column reads
+on an already prepared statement, a scan step and row collection
+succeed with system allocation disabled. The test does not measure
+SQLite's internal C allocations.
+
+Of 96 pairs, 93 agree on the route and the ordered request sizes.
+The three different pairs illustrate the cost of the algorithm.
+Each cell gives the number of requests and the sum of bytes requested
+from the chosen provider. Released storage counts towards that sum.
+
+| Input | Ordinary call under selection | Explicit control | Why they differ |
+| --- | ---: | ---: | --- |
+| Join two generated words | 3 / 216 B | 4 / 360 B | `join_text_stream` also creates a byte buffer owner. |
+| Quote `"Maple Tree"` | 16 / 1,080 B | 1 / 112 B | `str.repr` uses a formatter. `quote_text` sizes the result before filling it. |
+| Escape `"Café au lait"` as ASCII | 19 / 1,280 B | 5 / 544 B | `ascii_string_in` reserves room for the escaped spelling. |
+
+The audit checks 1,178 individual refusals for ordinary calls and 308 for
+explicit calls. An enclosing provider refuses any incidental request
+during each explicit control. The caller can often pick one default for
+a library. Matching a tuned implementation's allocation cost can also
+require changing how the ordinary library builds its result.
 
 ### Would the ordinary library have been enough?
 
@@ -203,6 +266,7 @@ destruction, including providers with no grants.
 | --- | --- |
 | `reclaim` and `partial` | 1,000 normal exits and 6,000 attempts spanning three setup refusals, early return, normal completion and exhaustion inside the body reach the expected baseline. |
 | `scratch_exits` | A local destructor runs before the first arena release on completion, `return`, `?`, `break` and `continue`. A later list uses the restored parent. |
+| `scratch_native` | A report keeps values, a key union, decoded text and integers read from columns and a shared owner. The parent recovers the region before the report is read, on all 12 parent refusals and on exhaustion inside the body. The shared handle itself cannot be promoted. |
 | `scratch_promote` | Seven appearances of one shared string in a record, option, list, dictionary, box and set survive. Three of 24 parent blocks return before the caller reads the report. The output owns the other 21. Refusing each request in turn releases the entire successful prefix. |
 | `scratch_errors` and `scratch_json` | Explicit success and error returns survive promotion. The parser can also reduce a recursive tree to an integer, or publish encoded text and structured errors. |
 | `scratch_nested` | A first promotion goes to the enclosing scratch arena. A second goes to its parent. A nested `with system()` cannot redirect the exit copy. |
@@ -278,6 +342,15 @@ and 4,208 heap bytes per iteration as the explicit version. It adds
 3,760 text bytes and took 13.55 ms longer to compile in this run.
 Execution times overlap across samples. Even identical list binaries
 varied enough to make small timing differences hard to interpret.
+
+A second run compared the broader native support with `228b25f40` on
+identical inputs. With the same runtime, both frontends again produced
+byte-identical binaries for each ordinary and explicit control. The heap
+counts matched the table above. GNU `size` reported 455,082 text bytes
+for the selected report and 451,130 for the explicit one. Of the 180
+extra bytes over `228b25f40` in the selected report, 176 were machine
+code, mainly in JSON encoder methods, and four were unwind data.
+The timing table comes from the earlier run.
 
 At depth 24 a synthetic helper chain applies each predecessor twice.
 Checking took 36.45 ms for selection, 36.66 ms for scratch and 36.32 ms

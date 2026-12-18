@@ -1022,18 +1022,50 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_box(&mut self, op: &crate::boxed::BoxOp) -> Result<()> {
         use crate::boxed::BoxOp;
         let (inputs, output) = op.signature();
-        let (operand, _) = self.pop_typed(inputs[0].clone())?;
         let result = match op {
+            #[cfg(feature = "scoped-alloc-spike")]
+            BoxOp::Selected(_) => {
+                // Box and Shared have the same object layout. The allocator
+                // entry relocates the input only on success. A constructor
+                // consumes it on both exits, so finish the failed move here.
+                let content = &inputs[0];
+                let (handle, _) = self.pop_typed(inputs[1].clone())?;
+                let (operand, _) = self.pop_typed(content.clone())?;
+                let boxed = Ty::Box(std::sync::Arc::new(content.clone()));
+                let value = self.pack(operand, content);
+                let result = self.collection_call(
+                    crate::collection_opcodes::ALLOCATOR_BOX,
+                    &[handle, value],
+                    Some(&boxed),
+                )?;
+                if content.managed() {
+                    let (_, tags) = split(self.bcx, result);
+                    let failed = self.bcx.ins().band_imm_s(tags, 1);
+                    let cleanup = self.bcx.create_block();
+                    let done = self.bcx.create_block();
+                    self.bcx.ins().brif(failed, cleanup, &[], done, &[]);
+                    self.bcx.switch_to_block(cleanup);
+                    self.bcx.seal_block(cleanup);
+                    self.release(operand, content);
+                    self.bcx.ins().jump(done, &[]);
+                    self.bcx.switch_to_block(done);
+                    self.bcx.seal_block(done);
+                }
+                result
+            }
             BoxOp::New(t) | BoxOp::Share(t) if t.has_inline_storage() => {
+                let (operand, _) = self.pop_typed(t.clone())?;
                 self.box_in_place(operand, t)?
             }
             BoxOp::New(t) | BoxOp::Share(t) => {
                 // The runtime moves the value into the box, or drops it on failure.
+                let (operand, _) = self.pop_typed(t.clone())?;
                 let value = self.pack(operand, t);
                 let boxed = Ty::Box(std::sync::Arc::new(t.clone()));
                 self.collection_call(119, &[value], Some(&boxed))?
             }
             BoxOp::Take(t) => {
+                let (operand, _) = self.pop_typed(inputs[0].clone())?;
                 let slot = self.bcx.ins().iadd_imm_s(operand, BOX_CONTENT);
                 let value = if t.flat_field() {
                     // The record is stored where the slot would be; see
@@ -1057,6 +1089,7 @@ impl Lowerer<'_, '_> {
             }
             BoxOp::Ref(t, _) | BoxOp::SharedRef(t) => {
                 // A reference to the box's slot becomes one to its content.
+                let (operand, _) = self.pop_typed(inputs[0].clone())?;
                 let address = self.raw_word(operand);
                 let boxed = self.bcx.ins().load(
                     PTR_TY,

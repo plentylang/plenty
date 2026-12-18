@@ -118,8 +118,8 @@ impl Lower<'_> {
             return Err(base.at.error("join requires one argument"));
         };
         #[cfg(feature = "scoped-alloc-spike")]
-        if let Some(policy) = self.scoped_policy(&base.at) {
-            return self.scoped_join(&policy, base, source, ops);
+        if self.scoped_policy(&base.at).is_some() {
+            return self.scoped_join(base, source, ops);
         }
         let (_, loan) = self.view_argument(base, false, true, ops)?;
         let result = self.join_text(source, true, ops)?;

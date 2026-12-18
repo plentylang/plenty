@@ -541,6 +541,13 @@ impl<'a> Graph<'a> {
                         );
                     }
                 }
+                #[cfg(feature = "scoped-alloc-spike")]
+                Op::Box(crate::boxed::BoxOp::Selected(_))
+                | Op::Collection(CollectionOp::Selected(_))
+                    if !self.system_provider_only =>
+                {
+                    self.cannot_bound("unknown allocator callback constructing selected storage");
+                }
                 Op::Collection(collection) => {
                     let destination = self.lists.destination(collection);
                     if let Some(dest) = &destination
@@ -691,6 +698,9 @@ impl<'a> Graph<'a> {
                     }
                 }
             }
+            Ty::Box(_) | Ty::Shared(_) if self.providers.boxes => {
+                self.cannot_bound("unknown allocator callback releasing selected box storage")
+            }
             Ty::Box(content) => {
                 if let Some((_, callee)) =
                     self.box_releasers.iter().find(|(ty, _)| ty == &**content)
@@ -728,7 +738,8 @@ impl<'a> Graph<'a> {
     reason = "type identity excludes definition cells"
 )]
 fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
-    if !(providers.bytes || providers.clists || providers.text) || !ty.managed() {
+    if !(providers.bytes || providers.clists || providers.text || providers.boxes) || !ty.managed()
+    {
         return false;
     }
     let mut pending = vec![ty.clone()];
@@ -739,6 +750,7 @@ fn may_own_selected_storage(ty: &Ty, providers: ProviderEffects) -> bool {
             Ty::ByteStorage if providers.bytes => return true,
             Ty::Str if providers.text => return true,
             Ty::Clist(_) if providers.clists => return true,
+            Ty::Box(_) | Ty::Shared(_) if providers.boxes => return true,
             Ty::BoxedCallable(..) | Ty::BoxedProtocol(_) => return true,
             Ty::Class(t) if t.try_get().is_none() => return true,
             Ty::Enum(t) if t.try_get().is_none() => return true,

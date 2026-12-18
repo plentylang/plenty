@@ -1044,11 +1044,15 @@ impl Lower<'_> {
                 kind: Expression::Unary("&".into(), Box::new(value.clone())),
             }
         };
-        self.call_named(
-            &crate::record::method(&class.name, "_copy"),
-            &[receiver],
-            at,
-            ops,
-        )
+        let symbol = crate::record::method(&class.name, "_copy");
+        #[cfg(feature = "scoped-alloc-spike")]
+        {
+            let mut target = symbol.clone();
+            if let Some(mut args) = self.scoped_method_args(&mut target, at, &[]) {
+                args.insert(0, receiver);
+                return self.call_named(&target, &args, at, ops);
+            }
+        }
+        self.call_named(&symbol, &[receiver], at, ops)
     }
 }

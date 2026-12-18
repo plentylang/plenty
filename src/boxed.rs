@@ -82,6 +82,10 @@ impl std::fmt::Display for ProtocolType {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoxOp {
+    /// The checked concrete Box or Shared constructor, plus a borrowed
+    /// allocator handle after the value being consumed.
+    #[cfg(feature = "scoped-alloc-spike")]
+    Selected(Arc<BoxOp>),
     /// Move a value into a new box; allocation failure drops the value.
     New(Ty),
     /// Move the content out and free the box.
@@ -96,6 +100,12 @@ pub enum BoxOp {
 impl BoxOp {
     pub fn signature(&self) -> (Vec<Ty>, Ty) {
         match self {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Selected(original) => {
+                let (mut inputs, output) = original.signature();
+                inputs.push(crate::collection::allocator_handle());
+                (inputs, output)
+            }
             Self::New(t) => (
                 vec![t.clone()],
                 crate::sum::result(Ty::Box(Arc::new(t.clone())), crate::sum::alloc_error()),

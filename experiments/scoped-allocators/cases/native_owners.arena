@@ -1,0 +1,46 @@
+from std.atomic import Atomic, Ordering
+
+class Row:
+    count: i64
+
+def values(source: &dict[str, i64]) -> Result[list[i64], AllocError]:
+    source.values_snapshot()
+
+def tags(source: &dict[str, i64], other: &set[str]) -> Result[set[str], AllocError]:
+    source.keys().union(other)
+
+def counter() -> Result[Shared[Atomic[u64]], AllocError]:
+    Shared(Atomic[u64](42))
+
+def columns() -> Result[clist[Row], AllocError]:
+    # Even an initially empty column owner keeps the choice for growth.
+    clist[Row].with_capacity(0)
+
+def main() -> Result[(), IoError | AllocError]:
+    source = {"maple": 11, "oak": 22}?
+    extra = {"oak", "lime"}?
+    a = trace("catalog", 0)?
+    b = trace("report", 0)?
+    batch = with use(&a):
+        entries = values(&source)?
+        (names, total) = with use(&b):
+            (tags(&source, &extra)?, counter()?)
+        (entries, names, total, columns()?)
+    mut items, labels, count, rows = batch
+    alias = count.share()
+    drop(count)
+    drop(a)
+    drop(b)
+    print("published")?
+    items.reserve(128)?
+    rows.reserve(1)?
+    rows.append(Row(items[1])).unwrap()
+    print(source["maple"], len(labels), "lime" in labels, rows[0].count, alias.load(Ordering.Relaxed))?
+    drop(labels)
+    print("last shared owner")?
+    drop(alias)
+    drop(items)
+    print("last column owner")?
+    drop(rows)
+    print("baseline")?
+    Ok(())

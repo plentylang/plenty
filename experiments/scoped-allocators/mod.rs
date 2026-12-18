@@ -3,6 +3,7 @@ use super::*;
 
 use modules::scoped::LocalUses;
 
+mod native;
 mod plan;
 mod rewrite;
 pub(super) mod scratch;
@@ -65,7 +66,6 @@ fn support_function(name: &str) -> bool {
             | "spike_pool"
             | "spike_current"
             | "spike_promote"
-            | "spike_box"
             | "spike_trace"
             | "spike_spare"
             | "spike_spare_block"

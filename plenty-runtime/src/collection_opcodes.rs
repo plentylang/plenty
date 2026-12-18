@@ -69,6 +69,39 @@ pub const ALLOCATOR_TEXT_SPLITLINES: i64 = 679;
 pub const ALLOCATOR_TEXT_QUOTE: i64 = 680;
 /// Consume dictionary values into a selected list; descriptor is list[V].
 pub const ALLOCATOR_INTO_VALUES: i64 = 681;
+/// Same reservation and transfer as ALLOCATOR_INTO_VALUES for the key column.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_INTO_KEYS: i64 = 2700;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_ENCODE_UTF8: i64 = 2701;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_DECODE_UTF8: i64 = 2702;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_PATH_JOIN: i64 = 2703;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_PATH_LEXICAL: i64 = 2704;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_PATH_COMPONENTS: i64 = 2705;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_PATH_DISPLAY: i64 = 2706;
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
+
+pub const fn allocator_clist(op: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if op == ALLOCATOR_CLIST_NEW {
+        return true;
+    }
+    op == ALLOCATOR_CLIST_SLICE
+}
+
+pub const fn allocator_snapshot(op: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if op == ALLOCATOR_INTO_KEYS {
+        return true;
+    }
+    op == ALLOCATOR_INTO_VALUES
+}
 /// Handle, borrowed field (reference or view), allocator reference, optional hook error cell.
 /// Both the render buffer and any non-inline temporary text use this handle.
 pub const ALLOCATOR_FIELD_REPR: i64 = 682;

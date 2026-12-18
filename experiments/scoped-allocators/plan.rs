@@ -114,13 +114,13 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     let classes = program
         .classes
         .iter_mut()
-        .map(|c| (&c.at, &c.name, &mut c.methods));
+        .map(|c| (&c.at, &c.name, &mut c.methods, c.storage.is_some()));
     let enums = program
         .enums
         .iter_mut()
-        .map(|e| (&e.at, &e.name, &mut e.methods));
+        .map(|e| (&e.at, &e.name, &mut e.methods, false));
     let mut destructors = Vec::new();
-    for (at, owner, methods) in classes.chain(enums) {
+    for (at, owner, methods, storage) in classes.chain(enums) {
         let library = !user(at);
         if support_class(owner) {
             continue;
@@ -128,10 +128,11 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
         for f in methods {
             let sort = owner == "std.alloc.Allocator"
                 && matches!(f.name.as_str(), "sort_stable_by_key" | "sort_by_cached_key");
+            // The fixed and static collections live in an interface module.
+            // Their factories and projections are ordinary Plenty bodies.
             if library
                 && !sort
-                && (!at.source().is_some_and(|s| s.ends_with(".plenty"))
-                    || f.inputs.first().is_none_or(|(name, _)| name != "self")
+                && (!storage && !at.source().is_some_and(|s| s.ends_with(".plenty"))
                     || f.name.starts_with("__") && f.name != "__init__"
                     || matches!(f.name.as_str(), "display" | "debug"))
             {
@@ -140,7 +141,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
             if matches!(f.name.as_str(), "__encode__" | "__decode__") {
                 continue;
             }
-            if f.inputs.first().is_none_or(|(name, _)| name != "self") {
+            if !library && f.inputs.first().is_none_or(|(name, _)| name != "self") {
                 return Err(f
                     .at
                     .error("scoped allocator experiment requires a method receiver"));

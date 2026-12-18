@@ -1,0 +1,29 @@
+class Document:
+    title: str
+
+    def __del__(self: &mut Document) -> ():
+        print("drop", self.title).unwrap()
+
+def publish(value: Document) -> Result[Shared[Document], AllocError]:
+    Shared[Document](value)
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 3):
+        data = trace("data", 0)?
+        owner = trace("owner", at)?
+        doc = with use(&data):
+            Document("maple".repeat(4)?)
+        drop(data)
+        result = with use(&owner):
+            publish(doc)
+        drop(owner)
+        match result:
+            case Ok(first):
+                second = first.share()
+                drop(first)
+                print("kept", second.title)?
+                drop(second)
+            case Err(cause):
+                print(cause)?
+        print("baseline")?
+    Ok(())

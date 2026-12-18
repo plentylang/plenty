@@ -56,6 +56,10 @@ impl SelectedLists {
             return;
         }
         let descriptor = match op {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Op::Collection(crate::collection::CollectionOp::Selected(selected)) => {
+                selected.descriptor.as_ref()
+            }
             Op::ForeignCall { declaration, .. } => match &declaration.target {
                 Target::Intrinsic(i) => match &**i {
                     Intrinsic::Allocator { descriptor, .. } => descriptor.as_ref(),
@@ -67,9 +71,18 @@ impl SelectedLists {
         };
         match (opcode, descriptor) {
             #[cfg(feature = "scoped-alloc-spike")]
-            (ALLOCATOR_PROMOTE, Some(ty)) => self.copied(ty),
-            // Construction and dictionary value transfer allocate only the outer list.
-            (ALLOCATOR_LIST | ALLOCATOR_INTO_VALUES, Some(list @ Ty::List(_))) => {
+            (
+                ALLOCATOR_PROMOTE
+                | ALLOCATOR_ENCODE_UTF8
+                | ALLOCATOR_PATH_JOIN
+                | ALLOCATOR_PATH_LEXICAL
+                | ALLOCATOR_PATH_COMPONENTS,
+                Some(ty),
+            ) => self.copied(ty),
+            // Construction and dictionary transfers allocate only the outer list.
+            (code, Some(list @ Ty::List(_)))
+                if code == ALLOCATOR_LIST || allocator_snapshot(code) =>
+            {
                 self.types.insert(list.clone());
             }
             (
@@ -80,7 +93,7 @@ impl SelectedLists {
                 Some(ty),
             ) => self.copied(ty),
             // Column slices contain primitive fields, not lists.
-            (ALLOCATOR_CLIST_SLICE, Some(Ty::Clist(_))) => {}
+            (code, Some(Ty::Clist(_))) if allocator_clist(code) => {}
             (
                 ALLOCATOR_SYSTEM
                 | ALLOCATOR_SHARE

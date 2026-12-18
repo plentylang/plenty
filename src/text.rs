@@ -51,9 +51,6 @@ pub enum TextViewOp {
     /// An existing text builtin with borrowed UTF-8 range operands. Its result
     /// ownership, metadata and error contract remain those of the builtin.
     Apply(Arc<CollectionOp>),
-    /// Same checked range operands and cleanup, with a retained provider.
-    #[cfg(feature = "scoped-alloc-spike")]
-    Selected(Arc<CollectionOp>),
     /// `&s[a:b]`: a reference to the string's slot, start, stop, and the
     /// written-bound flags. An inline string's bytes are in the slot itself.
     OfStr,
@@ -130,16 +127,6 @@ impl TextViewOp {
         let view = Ty::View(Arc::new(Ty::Text), false);
         let operand = |text: bool| if text { Ty::Str } else { view.clone() };
         match self {
-            #[cfg(feature = "scoped-alloc-spike")]
-            Self::Selected(operation) => {
-                let (mut inputs, output) = Self::Apply(operation.clone()).signature();
-                if let CollectionOp::TextTryJoin(ty) = &**operation {
-                    // The iterable has already been checked and observed.
-                    inputs[1] = ty.clone();
-                }
-                inputs.insert(0, crate::collection::allocator_handle());
-                (inputs, output)
-            }
             Self::Apply(operation) => {
                 let (inputs, output) = operation.signature();
                 (
@@ -179,8 +166,6 @@ impl TextViewOp {
     pub fn traps(&self) -> bool {
         match self {
             Self::Apply(operation) => operation.traps(),
-            #[cfg(feature = "scoped-alloc-spike")]
-            Self::Selected(operation) => operation.traps(),
             Self::Index => true,
             _ => false,
         }
@@ -190,8 +175,6 @@ impl TextViewOp {
         use crate::collection_opcodes::*;
         match self {
             Self::Apply(operation) => TEXT_RANGE_BASE + operation.opcode(),
-            #[cfg(feature = "scoped-alloc-spike")]
-            Self::Selected(operation) => SCOPED_TEXT_BASE + operation.opcode(),
             Self::OfStr => TEXT_VIEW_OF_STR,
             Self::Subview => TEXT_VIEW_SUBVIEW,
             Self::Len => TEXT_VIEW_LEN,
@@ -274,11 +257,21 @@ mod tests {
             Regex(crate::regex::RegexOp::TextSlice),
             TextView(TextViewOp::Copy),
         ] {
-            let selected = TextView(TextViewOp::Selected(Arc::new(original.clone())));
+            let checked = match original {
+                TextTryJoin(_) | TextView(_) | Regex(_) => original.clone(),
+                _ => TextViewOp::apply(original.clone()),
+            };
+            let (opcode, descriptor) =
+                crate::collection::Selected::for_result(&checked, &checked.signature().1).unwrap();
+            let selected = Selected(Arc::new(crate::collection::Selected {
+                original: checked,
+                opcode,
+                descriptor,
+            }));
             let (inputs, output) = selected.signature();
             let (plain, result) = original.signature();
             assert_eq!(output, result);
-            assert_eq!(inputs[0], crate::collection::allocator_handle());
+            assert_eq!(inputs.last(), Some(&crate::collection::allocator_handle()));
             assert_eq!(inputs.len(), plain.len() + 1);
             assert_eq!(selected.traps(), original.traps());
             assert_eq!(selected.effect(), original.effect());

@@ -117,10 +117,7 @@ impl Lower<'_> {
         if let Some(reason) = rejection(&content) {
             return Err(at.error(reason));
         }
-        let operation = BoxOp::Share(content);
-        let output = operation.signature().1;
-        ops.push(Op::Box(operation));
-        Ok(Some(output))
+        self.emit_owner(BoxOp::Share(content), at, ops).map(Some)
     }
 
     /// `Box(value)`, with `value` lowered with the `context` content its
@@ -139,8 +136,13 @@ impl Lower<'_> {
         if let Some(barrier) = ty.storage_barrier() {
             return Err(content.at.error(barrier.message("a box")));
         }
-        let operation = BoxOp::New(ty);
+        self.emit_owner(BoxOp::New(ty), at, ops)
+    }
+
+    fn emit_owner(&mut self, operation: BoxOp, _at: &Token, ops: &mut Vec<Op>) -> Result<Ty> {
         let output = operation.signature().1;
+        #[cfg(feature = "scoped-alloc-spike")]
+        let operation = self.scoped_owner(operation, _at, ops)?;
         ops.push(Op::Box(operation));
         Ok(output)
     }

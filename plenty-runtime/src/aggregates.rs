@@ -43,6 +43,8 @@ mod record_tests;
 #[cfg(test)]
 mod removal_tests;
 mod reserved_row;
+#[cfg(feature = "scoped-alloc-spike")]
+mod scoped_io;
 #[cfg(test)]
 mod set_hash_tests;
 #[cfg(plenty_runtime_sqlite)]
@@ -3930,7 +3932,7 @@ operation_entries! {
 }
 #[cfg(feature = "scoped-alloc-spike")]
 operation_entries! {
-    699
+    699 2700 2701 2702 2703 2704 2705 2706 2707
     // Fallible text range methods, UTF-8 byte range and view copy.
     2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
 }
@@ -4049,14 +4051,14 @@ pub(crate) unsafe fn operation(
     // operations that cannot trap.
     unsafe {
         if allocator_copy(op)
+            || allocator_snapshot(op)
+            || allocator_clist(op)
             || matches!(
                 op,
-                ALLOCATOR_INTO_VALUES
-                    | ALLOCATOR_KEY_VIEW_TO_SET
+                ALLOCATOR_KEY_VIEW_TO_SET
                     | ALLOCATOR_LIST_SLICE
                     | ALLOCATOR_BYTES_SLICE
                     | ALLOCATOR_TEXT_SLICE
-                    | ALLOCATOR_CLIST_SLICE
                     | ALLOCATOR_TEXT_CONCAT
                     | ALLOCATOR_TEXT_JOIN
                     | ALLOCATOR_TEXT_FINISH
@@ -4076,6 +4078,26 @@ pub(crate) unsafe fn operation(
             crate::allocator::bindings::require_supported_context();
         }
         let out = args.add(3).cast_mut();
+        #[cfg(feature = "scoped-alloc-spike")]
+        if op == ALLOCATOR_CLIST_NEW {
+            let [handle, capacity, _] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            out.write(fallible(clist::with_capacity(
+                capacity as i64,
+                &*descriptor,
+                Some(&allocator),
+            )));
+            return;
+        }
+        #[cfg(feature = "scoped-alloc-spike")]
+        if (ALLOCATOR_ENCODE_UTF8..=ALLOCATOR_PATH_DISPLAY).contains(&op) {
+            crate::allocator::bindings::require_supported_context();
+            let [handle, source, arg] = read_operands::<3>(op, args);
+            let allocator = crate::allocator::bindings::borrow_handle(handle);
+            let result = scoped_io::call(op, source, arg, &*descriptor, &allocator);
+            out.write(crate::text_io::result(result));
+            return;
+        }
         #[cfg(feature = "scoped-alloc-spike")]
         if (SCOPED_TEXT_BASE..=SCOPED_TEXT_BASE + 640).contains(&op) {
             crate::allocator::bindings::require_supported_context();
@@ -4414,12 +4436,12 @@ pub(crate) unsafe fn collection_at(
                 CopyDestination::Selected(&allocator),
             ));
         }
-        if op == ALLOCATOR_INTO_VALUES {
+        if allocator_snapshot(op) {
             let allocator = crate::allocator::bindings::borrow_handle(a);
             return fallible(try_dictionary_snapshot(
                 &mut *(b as *mut Collection),
                 &*descriptor,
-                true,
+                op == ALLOCATOR_INTO_VALUES,
                 CopyDestination::Selected(&allocator),
             ));
         }

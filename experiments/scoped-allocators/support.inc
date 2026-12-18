@@ -18,16 +18,6 @@ def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
 def spike_promote[T](parent: &spike_alloc.Allocator, value: T) -> Result[T, AllocError]:
     spike_rebuild[T](parent, &value)
 
-# Ordinary Box(value) consumes its input even on refusal. Only the
-# explicit Allocator.box operation returns the original value for retry.
-def spike_box[T](out: &spike_alloc.Allocator, value: T) -> Result[Box[T], AllocError]:
-    match out.box(value):
-        case Ok(boxed):
-            Ok(boxed)
-        case Err(spike_alloc.BoxError.Allocation(original, error)):
-            drop(original)
-            Err(error)
-
 # A scope in any package expands to this manager.
 pub class SpikeSelection:
     pub def __enter__(self: &mut SpikeSelection) -> ():

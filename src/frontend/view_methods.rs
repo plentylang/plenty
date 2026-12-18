@@ -292,6 +292,10 @@ impl Lower<'_> {
                 "copying a view of {element} copies each element, and {reason}; borrow the elements instead, or build a list from explicit copies"
             )));
         }
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(selected) = self.scoped_view_copy(view, element, at) {
+            return self.value(&selected, ops);
+        }
         let copied = match element {
             Ty::Shared(content) => {
                 self.view_helper("view_share", content, std::slice::from_ref(view), at, ops)?

@@ -104,6 +104,12 @@ A configured JSON encoder keeps its buffer policy across `take()`, and a
 writer can grow a different buffer. A refusal must reach the operation's
 normal error path.
 
+Some empty values need an explicit construction step. The infallible
+`clist[Row]()` holds no storage, so it cannot remember a choice for its
+first append. Under selection the driver asks for
+`clist[Row].with_capacity(0)?`. That form can report a failed allocation
+and keeps the selected provider for later growth.
+
 The strongest test is a library with a single implementation. In
 `cases/libraries.arena` the application formats a page with `text.fill`
 and renders a revision with `diff.lines` and `edits.unified`. Each part
@@ -114,6 +120,9 @@ selected provider. The [evidence](scoped-allocators/evidence.md) distinguishes
 that work from adding an allocator-specific entry point to each library.
 For example, the same test of 29 codec operations works with the ordinary
 library both before and after the addition of explicit storage parameters.
+The [standard library audit](scoped-allocators/evidence.md#which-calls-actually-use-the-selected-provider)
+also shows where the runtime needs system storage and when the costs
+of an ordinary and an explicit call differ.
 
 This experiment tests a different default from the two related proposals.
 [Package-declared allocators](package-allocators.md) would choose at the

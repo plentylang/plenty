@@ -375,6 +375,161 @@ fn byte_validation_precedes_allocation_and_preserves_checked_ranges() {
 }
 
 #[test]
+fn nested_native_results_keep_their_own_provider_through_growth_and_last_drop() {
+    let source = case("native_owners");
+    let swapped = source
+        .replace("use(&a)", "use(&temp)")
+        .replace("use(&b)", "use(&a)")
+        .replace("use(&temp)", "use(&b)");
+    for (body, outer, inner) in [
+        (&source, "catalog", "report"),
+        (&swapped, "report", "catalog"),
+    ] {
+        let out = native(body);
+        let (built, live) = out.split_once("published\n").unwrap();
+        assert!(!built.contains("destroy "));
+        assert_eq!(built.matches(&format!("grant {outer} ")).count(), 4);
+        assert_eq!(built.matches(&format!("grant {inner} ")).count(), 6);
+        let (grown, end) = live.split_once("11 3 True 22 42\n").unwrap();
+        assert_eq!(grown.matches(&format!("grant {outer} ")).count(), 2);
+        assert!(!grown.contains(inner));
+        let (labels, last) = end.split_once("last shared owner\n").unwrap();
+        assert!(!labels.contains("destroy "));
+        assert!(last.starts_with(&format!("free {inner} ")));
+        assert!(last.contains(&format!("destroy {inner}\nfree {outer} ")));
+        assert!(last.contains(&format!("last column owner\nfree {outer} ")));
+        assert!(last.ends_with(&format!("destroy {outer}\nbaseline\n")));
+    }
+}
+
+#[test]
+fn shared_drops_the_payload_once_on_refusal_or_after_the_last_share() {
+    let source = case("shared_owner");
+    let out = native(&source);
+    let (refused, kept) = out.split_once("baseline\n").unwrap();
+    assert_eq!(out.matches("drop maplemaplemaplemaple\n").count(), 2);
+    assert!(refused.contains("refuse owner 1\ndrop maplemaplemaplemaple\nfree data "));
+    assert!(refused.ends_with("destroy data\ndestroy owner\nAllocError.OutOfMemory\n"));
+    assert!(kept.contains("kept maplemaplemaplemaple\ndrop maplemaplemaplemaple\nfree data "));
+    assert!(kept.contains("destroy data\nfree owner "));
+    assert!(kept.ends_with("destroy owner\nbaseline\n"));
+    assert_eq!(
+        native(&source.replace("Shared[Document](value)", "Shared(value)")),
+        out
+    );
+}
+
+#[test]
+fn empty_columns_need_a_fallible_constructor_to_retain_the_selected_allocator() {
+    let source = r#"class Row:
+    count: i64
+
+def fresh() -> clist[Row]:
+    clist[Row]()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("col", 1)?
+    mut rows = with use(&a):
+        fresh()
+    drop(a)
+    print(rows.reserve(1).is_ok())?
+    drop(rows)
+    print("baseline")?
+    Ok(())"#;
+    for constructor in ["clist[Row]()", "clist[Row].new()"] {
+        let helper = source.replace("clist[Row]()", constructor);
+        let reasons = [
+            "an empty clist cannot retain the selected allocator",
+            "clist[Row].with_capacity(0)?",
+        ];
+        reject(&helper, &reasons);
+        reject(
+            &helper.replace("        fresh()", &format!("        {constructor}")),
+            &reasons,
+        );
+        let ordinary = helper.replace("with use(&a):\n        fresh()", "fresh()");
+        assert_eq!(
+            native(&ordinary),
+            "create col\ndestroy col\nTrue\nbaseline\n"
+        );
+    }
+}
+
+#[test]
+fn utf8_validation_and_inline_text_do_not_spend_the_first_request() {
+    let out = native(
+        r#"def main() -> Result[(), IoError | AllocError]:
+    bytes = [255u8, 77u8, 88u8, 88u8, 88u8, 88u8, 88u8, 88u8, 88u8]?
+    short = [97u8]?
+    a = trace("bad", 1)?
+    (invalid, tiny, failed) = with use(&a):
+        (decode_utf8(bytes), decode_utf8(short), encode_utf8("maple tree"))
+    drop(a)
+    match invalid:
+        case Ok(text):
+            print(text)?
+        case Err(reason):
+            print(reason)?
+    print(tiny?, failed.is_err())?
+    print("baseline")?
+    Ok(())"#,
+    );
+    assert_eq!(
+        out,
+        "create bad\nrefuse bad 1\ndestroy bad\nIoError.Data(DataError.InvalidUtf8)\na True\nbaseline\n"
+    );
+}
+
+#[test]
+fn generic_copies_keep_capacity_and_use_selection_only_for_owned_storage() {
+    let source = case("storage_copy");
+    let out = native(&source);
+    let (built, released) = out.split_once("16 4 71 -31 [32, 63]\nBox(-7)\n").unwrap();
+    // The fixed list needs three requests. In the static list only the box needs one.
+    assert_eq!(built.matches("grant rows ").count(), 4);
+    assert_eq!(built.matches("grant record ").count(), 3);
+    assert!(!built.contains("destroy "));
+    assert!(released.contains("destroy rows\nfree record "));
+    assert!(released.ends_with("destroy record\nbaseline\n"));
+    let plain = source
+        .replace("StaticList[Box[i64], 4]", "StaticList[i64, 4]")
+        .replace("Box(-7)?", "-7");
+    let out = native(&plain);
+    assert_eq!(out.matches("grant rows ").count(), 3);
+    assert!(out.contains("16 4 71 -31 [32, 63]\n-7\n"));
+}
+
+#[test]
+fn native_selection_checks_the_result_loan_and_borrows_both_key_sets() {
+    reject(
+        r#"class Window:
+    data: &[i64]
+
+def main() -> Result[(), IoError | AllocError]:
+    xs = [1]?
+    window = Window(&xs[:])
+    a = trace("copy", 0)?
+    with use(&a):
+        drop(copy(&window))
+    Ok(())"#,
+        &["copy result cannot carry a loan", "Window"],
+    );
+    reject(
+        r#"def clear(items: &mut dict[i64, bool]) -> set[i64]:
+    items.clear()
+    set[i64]().unwrap()
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("keys", 0)?
+    mut data = {1: True}?
+    with use(&a):
+        drop(data.keys().union(clear(&mut data)))
+    Ok(())"#,
+        &["conflicting borrow", "data"],
+    );
+}
+
+#[test]
 fn boxes_keep_the_ordinary_error_type_and_consume_the_value_on_refusal() {
     let source = case("boxed");
     let out = native(&source);
@@ -1238,6 +1393,36 @@ fn a_report_releases_three_library_results_before_the_caller_reads_the_outcome()
 }
 
 #[test]
+fn scratch_reclaims_native_temporaries_and_promotes_only_the_chosen_fields() {
+    let source = case("scratch_native");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n");
+    let succeeded = runs.next().unwrap();
+    let (built, published) = succeeded.split_once("outside\n").unwrap();
+    assert_eq!(built.matches("grant parent ").count(), 12);
+    assert_eq!(built.matches("free parent ").count(), 3);
+    assert!(published.starts_with("[11, 22] 3 True maple, oak and lime (11, 22)\n"));
+    assert_eq!(published.matches("free parent ").count(), 9);
+    let failure = "outside\nbaseline parent\nAllocError.OutOfMemory\ndestroy parent\n";
+    for n in 1..=12 {
+        refused_prefix(succeeded, runs.next().unwrap(), "parent", n, failure);
+    }
+    assert_eq!(runs.next().unwrap(), succeeded);
+    let too_small = runs.next().unwrap();
+    assert_eq!(too_small.matches("grant parent ").count(), 3);
+    assert!(too_small.ends_with(failure));
+    assert!(runs.next().is_none());
+
+    let shared = source
+        .replace("pair: (i64, i64)", "pair: (i64, Shared[i64])")
+        .replace("count, *owner", "count, owner");
+    reject(
+        &shared,
+        &["cannot promote", "Shared[i64]", "no independent copy"],
+    );
+}
+
+#[test]
 fn scratch_reclaims_a_combined_report_before_observing_each_library_error() {
     // Reuse the same inputs and helper as the selection and explicit B13 controls.
     let source = case("report");
@@ -1733,6 +1918,16 @@ fn sqlite_row_storage_follows_the_factory_and_the_field_that_leaves_the_row() {
             native(&source.replace("reader.collect_in(&data)", method))
         );
     }
+    // Demand initially groups methods by spelling. An unrelated allocating
+    // append must not disable generated row placement or change stack checks.
+    let other = r#"class Orchard:
+    count: i64
+
+    pub def append(self) -> Result[list[i64], AllocError]:
+        [self.count]
+
+@serial"#;
+    assert_eq!(out, native(&source.replace("@serial", other)));
 }
 
 #[test]
