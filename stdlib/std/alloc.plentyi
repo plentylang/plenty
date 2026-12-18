@@ -211,7 +211,7 @@ pub class FixedList[T]:
     def _copy(self) -> Result[FixedList[T], AllocError]:
         mut out = FixedList[T].with_capacity(self._capacity)?
         for x in &self._items:
-            out._items.__push_within(copy(*x)?)
+            out._items.__push_within(copy(x)?)
         Ok(out)
 
 # A list whose capacity `N` is part of its type. Its rows live inside the value,
