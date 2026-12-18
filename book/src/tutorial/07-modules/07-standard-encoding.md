@@ -170,5 +170,12 @@ Use `std.encoding.base64mime_from_text_in(&out, &body)?` to charge both
 the whitespace-free copy and the decoded bytes to `out`. Budget for both
 buffers at once, even when the message contains no whitespace.
 
+For a PEM block, supply the label you expect. For example,
+`std.encoding.pem_from_text_in(&out, &pem, b"PUBLIC KEY")?` checks the
+framing and decodes the body into bytes. Budget for the compact Base64
+body and the decoded bytes together. Use the
+[key import functions](../../design/stdlib/crypto-keys.md) to check the
+key itself.
+
 See the [encoding reference](../../design/stdlib/encoding.md) for every
 operation, its errors, and its costs.

@@ -97,7 +97,12 @@ pem_decode(source: &[u8], label: &[u8])
 pem_from_text(text: &strview, label: &[u8]) -> Result[Bytes, EncodingError]
 ```
 
-These read and write one block in the strict form of
+To choose storage, pass a borrowed allocator before the same arguments
+in `pem_encode_in`, `pem_text_in`, `pem_decode_in` or `pem_from_text_in`.
+For example, `pem_from_text_in(&out, &pem, b"PUBLIC KEY")` uses `out`
+for both the compact Base64 body and the returned bytes.
+
+These functions read and write one block in the strict form of
 [RFC 7468](https://www.rfc-editor.org/rfc/rfc7468.html) (section 3,
 `stricttextualmsg`), the textual wrapping of DER keys and certificates.
 `label` is the text between `BEGIN ` and the dashes, such as `b"PUBLIC KEY"`
@@ -211,10 +216,14 @@ Base64 length, so allocation can fail even for malformed input. The compact
 copy stays live while decoding the result. The MIME `_in` forms use the
 same allocator for every buffer and any string allocation.
 
-PEM encoding holds ordinary base64 plus the framed result; PEM decoding holds
-the base64 body without line terminators plus its decoded result. A decoded
-private key is therefore left in freed buffers that are not zeroed; see
-[key material](crypto-keys.md#allocation-and-key-material).
+PEM encoding checks the label and rejects empty input before allocating.
+It holds the Base64 body while building the framed buffer. Text output
+then copies the framed bytes into a string. Decoding validates the label
+and framing before allocating a compact body, then checks Base64 length
+before reserving decoded output. The PEM `_in` forms use the selected
+allocator throughout and release temporary buffers on success or failure.
+The codec does not erase [key material](crypto-keys.md#allocation-and-key-material)
+before releasing buffers.
 
 All operations take linear time in input length. Base32 output is
 `8 * ceil(n / 5)` bytes. Unpadded custom output is `ceil(8n / bits_per_symbol)`;

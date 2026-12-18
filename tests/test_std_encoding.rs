@@ -1470,7 +1470,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     root = alloc.system()
     layout = alloc.layout(1024, 64).unwrap()
     mut blocks = list[alloc.ByteBlock]()?
-    for _ in range(64):
+    for _ in range(72):
         blocks.append(root.block(&layout)?)?
     out = alloc.allocator(&root, Pool(blocks)).unwrap()
     data = b"\xfb\xff\xfehello"
@@ -1509,7 +1509,14 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     mail = enc.base64mime_text_in(&out, message)?
     body = enc.base64mime_decode_in(&out, &wrapped)?
     mut payload = enc.base64mime_from_text_in(&out, &mail)?
+    label_bytes = b"!DATA!"
+    pem = enc.pem_encode_in(&out, message, &label_bytes[1:-1])?
+    pem_text = enc.pem_text_in(&out, message, b"DATA")?
+    der = enc.pem_decode_in(&out, &pem, b"DATA")?
+    mut parsed_der = enc.pem_from_text_in(&out, &pem_text, b"DATA")?
     drop(out)
+    pem_ok = der == parsed_der and der == body and pem.matches(85, b"\n")
+    parsed_der.resize(128, 0u8)?
     mime_ok = body == payload and body.matches(0, message) and wrapped.matches(76, b"\r\n")
     payload.resize(128, 0u8)?
     custom_ok = original == a and unpacked == a
@@ -1522,6 +1529,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
     d.resize(64, 0u8)?
     print("__test_end_no_allocations__")?
     print("__test_restore_allocations__")?
+    print(pem_ok, pem.capacity(), der.capacity(), parsed_der.len())?
     print(mime_ok, wrapped.capacity(), body.capacity(), payload.len())?
     print(lower, custom_ok, packed.capacity(), unpacked.capacity(), original.len())?
     print(standard, sortable, radix_ok, upper.capacity(), alt.capacity(), restored.len())?
@@ -1532,6 +1540,7 @@ def main() -> Result[(), IoError | AllocError | enc.EncodingError]:
         concat!(
             "__test_fail_allocations_after_0__\n__test_begin_no_allocations__\n",
             "__test_end_no_allocations__\n__test_restore_allocations__\n",
+            "True 122 58 128\n",
             "True 82 58 128\n",
             "7p7742dfnrwg6 True 13 8 64\n",
             "7P7742DFNRWG6=== VFVVSQ35DHM6U=== True 16 8 64\n",
@@ -1548,18 +1557,22 @@ fn ordinary_codecs_allow_actors_and_selected_calls_observe_provider_locks() {
 import std.encoding as enc
 def main() -> Result[(), IoError | enc.EncodingError]:
     codec = enc.custom("0123456789ABCDEF")?
+    block = enc.pem_text(b"hello", b"DATA")?
+    print(enc.pem_from_text(&block, b"DATA")?.len())?
     print(enc.base64mime_text(b"hello")?)?
     print(codec.text(b"f")?, enc.base32_text(b"f")?, enc.base32hex_text(b"f")?)?
     print(actors.heaps_live(), enc.base64_text(b"hello")?, enc.hex_text(b"hello")?)?
     Ok(())
 "#,
-        "aGVsbG8=\n66 MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
+        "5\naGVsbG8=\n66 MY====== CO======\n0 aGVsbG8= 68656c6c6f\n",
     );
     for operation in [
         r#"enc.hex_text_in(out, b"hello")"#,
         r#"enc.base64_text_in(out, b"hello")"#,
         r#"enc.base32_text_in(out, b"hello")"#,
         r#"enc.base32hex_text_in(out, b"hello")"#,
+        r#"enc.pem_text_in(out, b"hello", b"DATA")"#,
+        r#"enc.pem_from_text_in(out, "-----BEGIN DATA-----\nZg==\n-----END DATA-----", b"DATA")"#,
         r#"enc.base64mime_text_in(out, b"hello")"#,
         r#"enc.base64mime_from_text_in(out, "Z g==")"#,
         r#"enc.custom_in(out, "01")"#,
@@ -1819,13 +1832,100 @@ def main() -> Result[(), IoError | EncodingError]:
     drop(late)
     Ok(())
 "#;
+    let mut expected = two_stage_codec_refusals();
+    expected.push_str("0\nempty 0 2\nshort 0 2\n3\n3\n4\nlate 0 12\n");
+    super::test_std_alloc::assert_stdout(
+        &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
+        &expected,
+    );
+}
+
+fn two_stage_codec_refusals() -> String {
     let mut expected = String::new();
     for (name, requests) in [("encode", 5), ("decode", 4)] {
         for n in 0..requests {
             expected.push_str(&format!("refused {name}\n{name} 0 {n}\n"));
         }
     }
-    expected.push_str("0\nempty 0 2\nshort 0 2\n3\n3\n4\nlate 0 12\n");
+    expected
+}
+
+#[test]
+fn selected_pem_checks_framing_before_storage_and_releases_partial_results() {
+    let source = r#"
+import std.encoding as enc
+from std.encoding import EncodingError
+
+def main() -> Result[(), IoError | EncodingError]:
+    label = b"DATA"
+    frame = b"-----BEGIN DATA-----\nZg==\n-----END DATA-----\n"
+    none = budget("none", 0)
+    match enc.pem_encode_in(&none, b"f", b"BAD  LABEL"):
+        case Err(EncodingError.PemLabel):
+            pass
+        case _:
+            print("expected invalid label")?
+    match enc.pem_text_in(&none, b"", label):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected empty input rejection")?
+    match enc.pem_decode_in(&none, frame, b"OTHER"):
+        case Err(EncodingError.PemLabel):
+            pass
+        case _:
+            print("expected label mismatch")?
+    match enc.pem_decode_in(&none, &frame[:-2], label):
+        case Err(EncodingError.InvalidPem(_)):
+            pass
+        case _:
+            print("expected truncated boundary")?
+    drop(none)
+    for n in range(5):
+        out = budget("encode", n, AllocError.CapacityOverflow)
+        match enc.pem_text_in(&out, b"f", label):
+            case Err(EncodingError.Allocation(AllocError.CapacityOverflow)):
+                pass
+            case _:
+                print("expected encoding refusal")?
+    for n in range(4):
+        out = budget("decode", n)
+        match enc.pem_decode_in(&out, frame, label):
+            case Err(EncodingError.Allocation(AllocError.OutOfMemory)):
+                pass
+            case _:
+                print("expected decoding refusal")?
+    short = budget("short", 2)
+    match enc.pem_from_text_in(&short, "-----BEGIN DATA-----\nZg\n-----END DATA-----", label):
+        case Err(EncodingError.InvalidLength):
+            pass
+        case _:
+            print("expected bad length")?
+    drop(short)
+    late = budget("late", 12)
+    text = "!-----BEGIN DATA-----\r\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\nZ!==\r\n-----END DATA-----!"
+    match enc.pem_from_text_in(&late, &text[1:-1], label):
+        case Err(EncodingError.InvalidByte(index)):
+            print(index)?
+        case _:
+            print("expected bad symbol")?
+    match enc.pem_decode_in(&late, b"-----BEGIN DATA-----\nZ=g=\n-----END DATA-----", label):
+        case Err(EncodingError.InvalidPadding(index)):
+            print(index)?
+        case _:
+            print("expected bad padding")?
+    match enc.pem_from_text_in(&late, "-----BEGIN DATA-----\nZh==\n-----END DATA-----", label):
+        case Err(EncodingError.NonCanonical(index)):
+            print(index)?
+        case _:
+            print("expected unused bits")?
+    drop(late)
+    Ok(())
+"#;
+    let expected = format!(
+        "none 0 0\n{}short 0 2\n89\n22\n22\nlate 0 12\n",
+        two_stage_codec_refusals()
+    );
     super::test_std_alloc::assert_stdout(
         &format!("{}{source}", super::test_std_alloc_set_algebra::POLICY),
         &expected,

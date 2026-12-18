@@ -177,6 +177,13 @@ Decoding counts non-whitespace bytes, allocates that exact capacity and
 calls `base64_decode_in`. Indexed failures rescan the borrowed input to
 recover the original offset without allocating an index table.
 
+[PEM](../../stdlib/encoding-codecs.md#pem) borrows the label and checks
+both boundaries and line lengths before requesting decode storage.
+The compact body and decoded result each use exact capacity. `pem_index`
+maps errors back to the source using the line ending width. Encoding
+holds the padded body while filling the frame, then releases the body
+before converting the frame to text. All stages share the caller's storage.
+
 `append_base64` checks the padded size, reserves the entire suffix on
 the destination and emits directly. Empty or already-reserved output
 needs no new allocation.
