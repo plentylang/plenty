@@ -413,11 +413,15 @@ impl<'p> Frame<'_, 'p> {
             for (i, mut written) in edge.writes {
                 let target = args[i].target()?;
                 if written != args[i].value {
-                    written.written_via(
-                        &args[i].value,
-                        &self.at,
-                        &format!("`{label}` wrote to `{}`", target.name(self.f)),
-                    );
+                    // Report the caller's operation, keeping intermediate
+                    // library initializers out of the user's trace.
+                    if !self.f.origins.standard_library {
+                        written.written_via(
+                            &args[i].value,
+                            &self.at,
+                            &format!("`{label}` wrote to `{}`", target.name(self.f)),
+                        );
+                    }
                     for (n, capture) in args[i].captures.iter().enumerate() {
                         if let Some(place) = capture {
                             path.replace(place, written.field(n))?;
@@ -452,7 +456,7 @@ impl<'p> Frame<'_, 'p> {
                         }
                     });
                 }
-                if !f.origins.standard_library && !label.starts_with("__plenty_") {
+                if !self.f.origins.standard_library && !label.starts_with("__plenty_") {
                     out.via(&self.at, &format!("`{label}` returned this backing"));
                 }
                 path.push(out);

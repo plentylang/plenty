@@ -1,0 +1,45 @@
+import std.bytes as binary
+
+def choose(rows: &[str], n: i64) -> str:
+    rows[n]
+
+def maybe(rows: &[str], n: i64) -> str:
+    match rows.get_ref(n):
+        case Some(row):
+            *row
+        case Nothing:
+            "missing"
+
+def first(bytes: &[u8]) -> u8:
+    bytes[0]
+
+def main() -> Result[(), IoError | AllocError]:
+    a = trace("a", 0)?
+    left = with use(&a):
+        f"the first result is {11}"?
+    b = trace("b", 0)?
+    right = with use(&b):
+        f"the second result is {22}"?
+    owner = trace("rows", 0)?
+    rows = with use(&owner):
+        [left, right]?
+    drop(left)
+    drop(right)
+    mut buffer = with use(&owner):
+        binary.with_capacity(0)?
+    buffer.extend(b"X")?
+    byte = first(&buffer)
+    picked = choose(&rows[1:], -1)
+    optional = maybe(&rows[:], 1)
+    missing = maybe(&rows[:], -3)
+    drop(buffer)
+    drop(rows)
+    drop(owner)
+    drop(a)
+    print(byte, picked, optional)?
+    drop(picked)
+    drop(optional)
+    drop(b)
+    print(missing)?
+    print("baseline")?
+    Ok(())

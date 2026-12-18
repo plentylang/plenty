@@ -96,6 +96,13 @@ tracked end into the summarized prefix, their dependencies move with
 them. Selecting an item from a summarized prefix may retain the whole
 prefix's dependencies. Unknown bounds may keep every source row live.
 
+An indexed read from a shared view and a successful `get_ref` keep the
+selected element's origin. In `view_reads.arena` both operations select
+the second string. Its provider must outlive both copies. The first
+string, list and byte buffer can go before printing the copies and a
+byte read from the buffer. An out-of-range lookup returns an independent
+fallback. Changing the index from `-3` to `-2` selects the first string.
+
 For up to eight iterations, the checker follows a range countdown or a
 list or view cursor. Every path back to the test must advance the cursor
 one place toward the same limit. For longer ranges the checker verifies
@@ -190,9 +197,9 @@ a suspended generator, arbitrary destructor effects, foreign calls and
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
 breaks the proof at the caller. Registration, provider callbacks, byte
-buffer primitives, JSON emission, field conversions and selected library
-operations use trusted contracts. There is no independently checked
-interface for separate compilation.
+buffer primitives, URL grammar checks, JSON emission, field conversions
+and selected library operations use trusted contracts. There is no
+independently checked interface for separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -254,14 +261,14 @@ interface for separate compilation.
 
 ## Native results
 
-All 117 runnable cases passed `--check` and produced identical output in
+All 119 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 74 edits that request premature release,
+tries `escapes.arena` and 76 edits that request premature release,
 including edits in five package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 450 attempts produced a binary.
+combinations. None of the 462 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-234 default and fast-compile runs. These checks cover
+238 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -473,6 +480,20 @@ held the encoding workspace. One held the final text. The checker follows
 workspace before printing the text. Decoding through the buffer provider
 instead keeps it live through `result.Ok`. On each refusal both providers
 were destroyed before the caller printed the error.
+
+In `channels.arena` three libraries use the same storage adapter.
+Initially empty buffers use its configured provider. A reserve with
+positive capacity and a call to `decode_text` use the current selection.
+
+| Operation | Observed requests |
+| --- | --- |
+| `json.encode_text_in` | The configured provider paid six times per attempt. The caller refused the first final string and supplied the second. |
+| `fmt.string_formatter_in` and `finish_in` | Three scratch grants, two data grants and one final string came from three providers. Reversing the adapter's capacity test exchanged the scratch and data providers. |
+| `url.parse_in` | No requests reached the configured buffer provider. Three grants from the caller held the host, path and query. The path outlived the input and the parsed URL. |
+
+The checker follows component construction through `parse_in`, `optional`
+and `text_of` to the adapter's decoder. A dependency on the returned path
+points to that decoder and the application's `parse_in` call.
 
 In `json_writer.arena` a writer accepted `[`, saved a label and returned
 an error on its second call. The checker follows `write_pending` through

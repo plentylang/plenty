@@ -65,6 +65,13 @@ impl Frame<'_, '_> {
             {
                 return Err(self.unknown("a materialized borrow of a dependent class. Call the method on the place directly"));
             }
+            // A reference into a byte view can depend on its source.
+            // Reading a scalar out of it produces an independent value.
+            Op::ReadRef(t) if t.is_numeric() || matches!(t, Ty::Bool) => {
+                let mut value = s.pop()?.value;
+                value.own.clear();
+                s.push(value);
+            }
             Op::ReadRef(_) | Op::Reborrow(_) | Op::JoinFrame(_) => {}
             Op::ReplaceRef(_) | Op::WriteRef(_) | Op::FillRef(_) => {
                 let reference = s.pop()?;

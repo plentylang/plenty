@@ -69,6 +69,16 @@ fn inferred(name: &str) -> bool {
             | "std.fmt.Formatter.enter"
             | "std.fmt.Formatter.leave"
             | "std.error.map_error"
+            | "std.url.parse"
+            | "std.url.parse_in"
+            | "std.url.Ordinary.new"
+            | "std.url.Ordinary.__init__"
+            | "std.url.Ordinary.decode_text"
+            | "std.url.Url.new"
+            | "std.url.Url.__init__"
+            | "std.url.text_of"
+            | "std.url.optional"
+            | "std.url.lifted"
             | "std.json.limits"
             | "std.json.Limits.new"
             | "std.json.Limits.__init__"
@@ -379,7 +389,15 @@ impl Frame<'_, '_> {
                 }
                 empty().fallible()
             }
-            "std.url.parse_in" => fresh(0).fallible(),
+            // These grammar checks return positions or scalar faults.
+            // Only the component decoder can choose and retain storage.
+            "std.url.check"
+            | "std.url.check_host"
+            | "std.url.check_scheme"
+            | "std.url.port_number"
+            | "std.url.until"
+            | "std.bytes.to_text" => empty().fallible(),
+            "std.url.byte_find_range" => empty().option(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
             "std.collections.Counter.add" => {
                 if args[1].value.controls() {
@@ -446,7 +464,6 @@ impl Frame<'_, '_> {
             | "std.bytes.Bytes.is_empty"
             | "std.bytes.with_capacity"
             | "std.collections.Counter.new"
-            | "std.url.parse"
             | "std.bytes.Bytes.set"
             | "std.bytes.Bytes.get"
             | "std.bytes.Bytes.truncate"

@@ -66,6 +66,12 @@ provider for the field spelling. The writer keeps its own policy when it
 grows. A third selection around `fmt.finish(&output)` supplies the final
 string. If publication fails, the caller can retry with the same writer.
 
+A generic storage argument can make several choices. For instance, an
+adapter can supply its own buffer to `json.encode_text_in` and ask
+`current()` for the final string. The buffer may disappear before the
+caller reads the string. The proof needs the adapter's actual methods to
+identify which provider must survive.
+
 An override must preserve the operation's failure contract. `Box(value)`
 consumes `value` on refusal and returns `AllocError`. The explicit
 `out.box(value)` returns the original value alongside the cause so the

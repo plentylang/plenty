@@ -100,6 +100,7 @@ impl Frame<'_, '_> {
             C::ElementRef(..)
                 | C::Get(_)
                 | C::IterGet(_)
+                | C::ViewRow(..)
                 | C::ViewItem(..)
                 | C::ListGet(_)
                 | C::ViewNew(..)
@@ -218,10 +219,13 @@ impl Frame<'_, '_> {
             },
             C::Get(_)
             | C::IterGet(_)
+            | C::ViewRow(_, false)
             | C::ViewItem(_, _)
             | C::ListScalarGetRef(_)
             | C::ListScalarGetView(_) => first().lookup(index()),
-            C::ListGet(_) => {
+            // A shared view cannot change while the result is borrowed.
+            // A snapshot suffices for reads. Mutable lookups need a place.
+            C::ListGet(_) | C::ViewGetRef(_, false) => {
                 let present = if let Shape::List(xs) = &first().shape {
                     xs.contains_index(index())
                 } else {

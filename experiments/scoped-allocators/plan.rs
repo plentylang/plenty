@@ -18,7 +18,7 @@ impl Plan {
     // A selected library forwarder always needs a separate body. The
     // untouched library can call its ordinary entry even in shared mode.
     pub fn separate_body(&self, name: &str) -> bool {
-        forwards_writer(name) || self.ordinary.contains(name) && !self.constructors.contains(name)
+        forwards_policy(name) || self.ordinary.contains(name) && !self.constructors.contains(name)
     }
 }
 
@@ -28,13 +28,21 @@ pub(super) fn method_group(name: &str) -> String {
     format!("$method.{name}")
 }
 
-// These standard helpers forward a user writer, potentially through
-// several generic calls. Their ordinary entry points are also called
-// from library code outside the experiment's call graph.
-pub(super) fn forwards_writer(name: &str) -> bool {
+// A generic storage or writer argument can call back into user code.
+// Follow these bodies even for explicit *_in calls. The argument still
+// controls its named role, and its methods can also allocate independently.
+pub(super) fn forwards_policy(name: &str) -> bool {
     matches!(
         name,
-        "std.json.write_value"
+        "std.fmt.string_formatter_in"
+            | "std.fmt.finish_in"
+            | "std.url.parse_in"
+            | "std.url.optional"
+            | "std.url.text_of"
+            | "std.json.encoder_in"
+            | "std.json.encode_in"
+            | "std.json.encode_text_in"
+            | "std.json.write_value"
             | "std.json.write_value_in"
             | "std.json.write_encoded"
             | "std.json.write_pending"
@@ -60,7 +68,7 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
     };
     let mut graph = HashMap::default();
     for f in &mut program.functions {
-        if forwards_writer(&f.name) || user(&f.at) && !support_function(&f.name) {
+        if forwards_policy(&f.name) || user(&f.at) && !support_function(&f.name) {
             if arena_arity(&f.name).is_some()
                 || ["current", "use", "system", "detached_copy"]
                     .iter()

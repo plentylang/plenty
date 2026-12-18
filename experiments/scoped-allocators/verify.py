@@ -23,6 +23,7 @@ MEMCHECK = (
 # compile and run, and the edited source must fail for a lifetime reason.
 PREMATURE = {
     "borrowed_rows": [("    rows.clear()\n", "")],
+    "channels": [("    drop(path)\n", "")],
     "box_error": [
         ("Result[(), AllocError]", "Result[(), AllocError | alloc.BoxError[list[i64]]]"),
         ("with use(out):\n        Box(rows)?", "out.box(rows)?"),
@@ -101,6 +102,7 @@ PREMATURE = {
     "tracked_share": [("    handles.clear()\n", "")],
     "trim": [("lines[1:-1]", "lines[1:]")],
     "unknown_key": [("    drop(saved)\n", "")],
+    "view_reads": [("maybe(&rows[:], -3)", "maybe(&rows[:], -2)")],
     "worker_borrow": [("    drop(xs)\n", "")],
     "writer_receipt": [("    drop(receipt)\n", "")],
     "yield_order": [("    drop(second)\n", "")],

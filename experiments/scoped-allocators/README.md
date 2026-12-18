@@ -77,6 +77,9 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`
   to see which chunk outlives the encoder.
+- `channels.arena` uses the same storage adapter with JSON, formatting
+  and URL parsing. Reverse `count == 0` to exchange the formatter's two
+  buffer providers. Remove `drop(path)` to see which decoder supplied it.
 - `json_writer.arena` delivers one byte, fails and retries the remaining
   three. Remove `writer.saved = ""` to see how `json.write_pending`
   can leave the destination holding a share even on failure.
@@ -106,6 +109,9 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   alive. In `copied_record.arena` move `drop(keys)` above `pop`, then
   try moving `drop(text)` there instead. The paths in the two diagnostics
   distinguish the stored key from the label inside the boxed row.
+- `view_reads.arena` indexes a shared view and uses `get_ref` on a
+  second view. Change `-3` to `-2` to select the first string in place
+  of the independent fallback.
 - `plan.rs` finds paths to fresh allocations, including cycles. `rewrite.rs`
   routes policies through ordinary calls, function values, closures, workers
   and generators. The frontend resolves the receiver before adapting a

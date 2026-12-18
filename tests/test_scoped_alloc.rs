@@ -731,6 +731,41 @@ fn slices_release_excluded_text_and_transfer_each_row_in_order() {
 }
 
 #[test]
+fn shared_view_reads_release_container_storage_and_preserve_shared_elements() {
+    let source = case("view_reads");
+    let out = native(&source);
+    assert!(out.contains(
+        "destroy rows\ndestroy a\n88 the second result is 22 the second result is 22\nfree b "
+    ));
+    assert!(out.ends_with("destroy b\nmissing\nbaseline\n"));
+    let alternate = source
+        .replace("choose(&rows[1:], -1)", "choose(&rows[:], 1)")
+        .replace("maybe(&rows[:], 1)", "maybe(&rows[1:], -1)")
+        .replace("maybe(&rows[:], -3)", "maybe(&rows[1:], 1)");
+    assert_eq!(native(&alternate), out);
+    for (from, to, retained, via) in [
+        ("rows[1:], -1", "rows[:], 0", "picked", "choose"),
+        ("rows[:], 1", "rows[:], -2", "optional", "maybe"),
+        ("rows[:], -3", "rows[:], 0", "missing", "maybe"),
+    ] {
+        reject(
+            &source.replace(from, to),
+            &[
+                "allocator `a`",
+                &format!("`{retained}` depends"),
+                &format!("`{via}` returned"),
+            ],
+        );
+    }
+    for name in ["picked", "optional"] {
+        reject(
+            &source.replace(&format!("    drop({name})\n"), ""),
+            &["allocator `b`", &format!("`{name}` depends")],
+        );
+    }
+}
+
+#[test]
 fn short_view_loops_keep_origins_through_forward_and_reverse_iteration() {
     let source = case("trim");
     for (view, pop) in [
@@ -3197,6 +3232,75 @@ fn scoped_consumers_observe_their_storage_contracts() {
     );
     assert!(refused.contains("refuse text 7\n"));
     assert!(refused.contains("destroy bytes\nTrue\ndestroy text\n"));
+}
+
+#[test]
+fn storage_methods_choose_their_own_buffers_and_inherit_the_callers_default() {
+    let source = case("channels");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n");
+    let json = runs.next().unwrap();
+    assert_eq!(json.matches("grant workspace ").count(), 12);
+    assert!(json.contains("refuse destination 1\nfree workspace "));
+    assert!(json.contains("True\ngrant workspace 7 "));
+    assert!(json.contains("destroy workspace\n[123456789,987654321]\nfree destination "));
+    let fmt = runs.next().unwrap();
+    assert_eq!(fmt.matches("grant scratch ").count(), 3);
+    assert_eq!(fmt.matches("grant data ").count(), 2);
+    assert!(fmt.contains("refuse result 1\nTrue\ngrant result 2 "));
+    assert!(fmt.contains("destroy data\ndestroy scratch\ntwo independent roles for the same provider argument\nfree result "));
+    let url = runs.next().unwrap();
+    assert!(!url.contains("grant unused ") && !url.contains("refuse unused "));
+    assert!(url.contains("refuse path 1\nTrue\ngrant path 2 "));
+    assert_eq!(url.matches("grant path ").count(), 3);
+    assert!(url.contains("destroy source\ndestroy unused\n/a-long-component\nfree path "));
+    assert!(runs.next().is_none());
+
+    // Flip which buffer requests inherit. The same calls now put the
+    // encoder and text together and reverse the two formatter providers.
+    let swapped = native(&source.replace("if count == 0:", "if count != 0:"));
+    assert!(swapped.starts_with(
+        "create workspace\ncreate destination\nrefuse destination 1\nTrue\ngrant destination 2 "
+    ));
+    assert!(!swapped.contains("grant workspace "));
+    assert_eq!(swapped.matches("grant destination ").count(), 7);
+    assert_eq!(swapped.matches("grant scratch ").count(), 2);
+    assert_eq!(swapped.matches("grant data ").count(), 3);
+    assert!(swapped.ends_with(&format!("{url}baseline\n")));
+    for (change, provider, dependent) in [
+        ("output", "data", "output.writer.data"),
+        ("message", "dest", "message"),
+        ("text", "out", "text"),
+        ("path", "dest", "path"),
+    ] {
+        let error = check(&source.replace(&format!("    drop({change})\n"), "")).unwrap_err();
+        assert!(
+            error.contains(&format!("allocator `{provider}`"))
+                && error.contains(&format!("`{dependent}` depends")),
+            "{error}"
+        );
+        assert!(!error.contains("partly initialized"), "{error}");
+        if change == "path" {
+            assert!(error.contains("`std.url.parse_in` returned"), "{error}");
+        }
+    }
+    reject(
+        &source
+            .replace("    drop(output)\n", "")
+            .replacen("    drop(data)\n", "", 1),
+        &["allocator `scratch`", "output._scratch.Some"],
+    );
+    reject(
+        &source.replace(
+            "destination = current()",
+            "destination = self.buffers.share()",
+        ),
+        &[
+            "allocator `workspace`",
+            "`text` depends",
+            "`render` returned",
+        ],
+    );
 }
 
 #[test]

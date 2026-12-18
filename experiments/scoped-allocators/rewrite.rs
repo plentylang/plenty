@@ -50,7 +50,7 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
         let standard =
             f.at.source()
                 .is_some_and(|s| program.standard_sources.contains(&s));
-        if support_function(&f.name) || standard && !plan::forwards_writer(&f.name) {
+        if support_function(&f.name) || standard && !plan::forwards_policy(&f.name) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
