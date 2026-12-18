@@ -24,6 +24,12 @@ and cleanup. The earlier prototype walked user syntax before typing.
 - A construction introduces an identity and the right to destroy it. A move
   transfers that right. Storage, handles, child providers and active selections
   can each require the identity. The facts exist only in the compiler.
+- The checker follows the setup code for `bump`, `budget`, `pool`, `trace`
+  and `spare`. A successful constructor must return a fresh registration.
+  The provider retains both the storage used for registration and every
+  dependency of its state. Failed registration returns that state to the
+  constructor for cleanup. Returning `parent.share()` as a fresh owner
+  fails even though the Plenty return type matches.
 - Calls renumber identities according to argument order, preserving aliases.
   Equivalent inputs share a summary across callers. Generated argument
   wrappers also distinguish call sites so an acquisition points to the
@@ -137,10 +143,11 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 113,665 cases.
+The independent comparisons below cover 113,673 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
+| Provider state | 8 | Independently vary the registration parent, the share kept for future requests and the label stored in the provider. Check the dependencies of both success and failure. |
 | Small lists | 1,296 | Typed edits on three nested lists with three choices of backing per list and two choices of early drop. All 436 valid drops passed and all 860 invalid drops failed. |
 | Unknown prefix | 31,752 | Concrete lists with different prefix lengths, mixed backing, known and unknown indices and out-of-range pops. The proof must cover every surviving and transferred dependency. |
 | Counted prefix | 4,218 | Split a list of up to 17 distinct identities at every position and extend the first half with the second. Compare removal, reinsertion and replacement against a vector, including both index directions. |
@@ -178,9 +185,9 @@ excludes uncertain borrowed positions, mutable access to an owner from
 a suspended generator, arbitrary destructor effects, foreign calls and
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
-breaks the proof at the caller. Provider setup, generated formatting and selected
-library operations use trusted contracts. There is no independently
-checked interface for separate compilation.
+breaks the proof at the caller. Registration, provider callbacks, generated
+formatting and selected library operations use trusted contracts. There
+is no independently checked interface for separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -232,14 +239,14 @@ checked interface for separate compilation.
 
 ## Native results
 
-All 108 runnable cases passed `--check` and produced identical output in
+All 109 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 65 edits that request premature release,
+tries `escapes.arena` and 66 edits that request premature release,
 including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 396 attempts produced a binary.
+combinations. None of the 402 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-216 default and fast-compile runs. These checks cover
+218 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -260,6 +267,12 @@ even for a provider with no successful requests.
   forcing growth works with cleanup on both outcomes. A retained budget
   survives relocation of its handle in a growing list, destruction of that
   list and further growth of the dependent value.
+- In `provider_state.arena` one provider supplies a formatted label and
+  another pays for registration. After the caller drops the label, the
+  child retains its own copy until its destructor prints the name. Both
+  registration refusals and all three later list refusals returned each
+  provider to baseline. Dropping either provider before the child points
+  to the corresponding acquisition and the call that retained it.
 - A 1 MiB bump arena completed 117 iterations making and dropping a 512-element
   `i64` comprehension before refusal. Its old growth buffers remain charged.
   An 8 KiB pool with 32 block slots reused storage for 500 small literals
@@ -396,12 +409,13 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 207 attempts
+The sweeps below refuse each successive request. All 212 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter and JSON.
 
 | Refused operation | Attempts |
 | --- | ---: |
+| Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | Comprehension formatting three names | 21 |

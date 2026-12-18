@@ -60,6 +60,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   `tracked_share.arena` and `retained.arena` for shares of a controlled
   owner and ordinary B13 handles. `nested_copy.arena` rebuilds two rows
   and exercises every refusal during detachment.
+- `provider_state.arena` separates the source of a child's label from
+  its registration parent. Move `drop(names)` or `drop(parent)` just
+  above `drop(child)`. The checker follows the setup code in `support.inc`
+  to identify what the child retains on that path.
 - `packages/app/pipeline.arena` captures the caller's policy across two
   scratch scopes. Run it with the package graph above. Change
   `names[0][:]?` to `names[0]` in `packages/helper/lib.plenty` to see

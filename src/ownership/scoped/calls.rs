@@ -125,6 +125,7 @@ impl<'p> Checker<'p> {
             let mut frame = Frame {
                 checker: self,
                 f,
+                constructor: super::contracts::constructor(display(name, f)),
                 at,
                 forwarded_at,
                 input_count,
@@ -255,6 +256,16 @@ impl<'p> Frame<'_, 'p> {
         result: Option<Fact>,
         resumes: Progress,
     ) -> Result<()> {
+        // A constructor is allowed to give a fresh registration a
+        // destruction right. It cannot confer one on a retained share.
+        if let Some(name) = self.constructor
+            && let Some(success) = result.as_ref().and_then(|v| v.payload(0))
+            && !matches!(success.shape, Shape::Arena(id) if id >= self.input_count)
+        {
+            return Err(self.error(format!(
+                "`{name}` must return a newly registered allocator on success"
+            )));
+        }
         let writes: Vec<_> = self
             .f
             .sig
@@ -351,7 +362,7 @@ impl<'p> Frame<'_, 'p> {
             "$scoped.current" => Some("current"),
             "$scoped.box" => Some("Box"),
             "spike_detach" => Some("detached_copy"),
-            _ => None,
+            _ => super::contracts::constructor(label),
         };
         let label = support.unwrap_or_else(|| {
             if label.starts_with("__plenty_closure_") {
@@ -416,9 +427,8 @@ impl<'p> Frame<'_, 'p> {
             }
             self.finish_inputs(&mut path, edge.stops, &args, f)?;
             if let Some(mut out) = edge.result.take() {
-                // The driver appends the helper bodies after the entry
-                // source. Point to the call for acquisitions in that
-                // appendix, preserving any earlier input and scope sites.
+                // Point to the call for acquisitions in the support
+                // module, preserving earlier input and scope sites.
                 if support.is_some()
                     && let Some(start) = &f.location
                 {

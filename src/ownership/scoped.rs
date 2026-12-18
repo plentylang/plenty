@@ -125,6 +125,7 @@ struct Exit {
 struct Frame<'a, 'p> {
     checker: &'a mut Checker<'p>,
     f: &'p CompiledFn,
+    constructor: Option<&'static str>,
     at: Position,
     forwarded_at: Option<&'a Position>,
     input_count: usize,

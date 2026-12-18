@@ -3,15 +3,24 @@
 //! A similarly spelled user method can never acquire a library contract.
 use super::*;
 
+// These helpers create controlled owners. Infer their actual effects,
+// including retained fields and which parent registers the provider.
+// The worker setup delegates its registration to a separate helper.
+pub(super) fn constructor(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "spike_bump" => "bump",
+        "spike_trace" => "trace",
+        "spike_spare" | "spike_register" => "spare",
+        "spike_pool" => "pool",
+        "spike_budget" => "budget",
+        _ => return None,
+    })
+}
+
 pub(super) fn intrinsic(name: &str) -> bool {
     matches!(
         name,
-        "spike_bump"
-            | "spike_trace"
-            | "spike_spare"
-            | "spike_pool"
-            | "spike_budget"
-            | "__plenty_class_SpikeSelection.new"
+        "__plenty_class_SpikeSelection.new"
             | "__plenty_class_SpikeSelection.__enter__"
             | "__plenty_class_SpikeSelection.__exit__"
     ) || name.starts_with("__plenty_fstring_")
@@ -121,17 +130,35 @@ impl Frame<'_, '_> {
                 }
                 empty()
             }
-            "spike_bump" | "spike_trace" | "spike_spare" | "spike_pool" | "spike_budget" => {
-                let mut arena = if name == "spike_spare" {
-                    empty()
-                } else {
-                    fresh(0)
-                };
-                if name == "spike_trace" {
-                    include(&mut arena.own, args[1].value.all());
+            "std.alloc.allocator" if self.constructor.is_some() => {
+                // Registration keeps invoking these callbacks after setup.
+                // Only the three providers in the support module have a
+                // known contract for those later writes and releases.
+                if !matches!(&f.sig.inputs[1].1, Ty::Class(c) if matches!(
+                    c.name.as_ref(), "SpikeBump" | "SpikeTrace" | "SpikeSpare"
+                )) {
+                    return Err(self.unknown("registration of an unknown provider"));
                 }
+                let state = args[1].value.clone();
+                if state.controls() {
+                    return Err(self.unknown("registration of state that owns an allocator"));
+                }
+                // Successful registration retains both the bootstrap
+                // allocations and everything stored in the provider.
+                // Both failure variants return the state to the caller.
+                let mut arena = fresh(0);
+                include(&mut arena.own, state.all());
                 arena.shape = Shape::Arena(self.fresh_id());
-                arena.fallible()
+                let fields = Fact::fields([
+                    ("original".into(), state.clone()),
+                    ("cause".into(), empty()),
+                ]);
+                let mut rejected = Fact::variant(0, "Allocation", fields);
+                rejected.join(&Fact::variant(1, "UnsupportedContext", state))?;
+                let mut refused = s.clone();
+                refused.push(rejected.err());
+                s.push(arena.ok());
+                return Ok(vec![s, refused]);
             }
             n if n.starts_with("__plenty_fstring_") => {
                 let selected = n.ends_with("_in");
@@ -143,7 +170,13 @@ impl Frame<'_, '_> {
             }
             "std.fmt.allocation_only" | "std.fmt.allocation_or_format" => args[0].value.clone(),
             "std.alloc.system" => empty(),
-            "std.alloc.pool" | "std.alloc.budget" => fresh(0).fallible(),
+            "std.alloc.pool" | "std.alloc.budget" => {
+                let mut arena = fresh(0);
+                if self.constructor.is_some() {
+                    arena.shape = Shape::Arena(self.fresh_id());
+                }
+                arena.fallible()
+            }
             // Sharing retains the provider without duplicating its
             // destruction right. current() uses this same operation.
             "std.alloc.Allocator.share" | "std.alloc.ByteBlock.split_off" => fresh(0),

@@ -115,6 +115,11 @@ in fixed locations, but relocation in a growing list needs another solution.
 The experiment uses B13's allocated provider state. Registration can fail and
 handles and blocks retain atomic counts.
 
+A child provider can depend on several arenas. Its registration may use
+one parent, its future allocations another, and a stored label a third.
+Each must outlive the child. Failed registration returns the state to the
+constructor, which must release its fields or carry them in the error.
+
 ### Moving an arena with its data
 
 The experiment represents the right to destroy an arena separately from

@@ -27,6 +27,127 @@ fn repeated_calls_share_a_summary_at_each_depth() {
     assert!(checker.cache.values().all(|entries| entries.len() == 1));
 }
 
+// Vary registration storage, the share kept for later requests and
+// the label independently, without changing the constructor signature.
+#[test]
+fn provider_setup_tracks_the_bootstrap_and_actual_state_fields() {
+    let prelude = include_str!("../../../experiments/scoped-allocators/support.inc");
+    let source = format!(
+        r#"{prelude}
+
+def build(parent: &spike_alloc.Allocator, label: str) -> Result[spike_alloc.Allocator, AllocError]:
+    spike_trace(parent, label, 0)
+
+def main() -> ():
+    pass
+"#
+    );
+    let original = "spike_alloc.allocator(parent, SpikeTrace(parent.share(), label, fail_at, 0))";
+    assert_eq!(source.matches(original).count(), 1);
+    for mask in 0..8 {
+        let bootstrap = if mask & 1 == 0 {
+            "&spike_alloc.system()"
+        } else {
+            "parent"
+        };
+        let share = if mask & 2 == 0 {
+            "spike_alloc.system()"
+        } else {
+            "parent.share()"
+        };
+        let label = if mask & 4 == 0 { "\"fixed\"" } else { "label" };
+        let registration =
+            format!("spike_alloc.allocator({bootstrap}, SpikeTrace({share}, {label}, fail_at, 0))");
+        let mut heap = crate::value::Heap::default();
+        let program =
+            crate::frontend::compile(&source.replace(original, &registration), &mut heap).unwrap();
+        program.check().unwrap();
+        let mut checker = Checker::new(&program.ops, &heap);
+        let args = vec![
+            Fact::new(Shape::Arena(0)),
+            Fact::opaque([(1, Trace::default())].into()),
+        ];
+        let effect = checker.infer("build", args, 2, &[]).unwrap();
+        assert!(checker.cache.contains_key("spike_trace"));
+        let mut tags = BTreeSet::new();
+        for exit in effect.exits {
+            let result = exit.result.unwrap();
+            if let Some(owner) = result.payload(0) {
+                tags.insert(0);
+                assert!(matches!(owner.shape, Shape::Arena(2)), "{registration}");
+                let deps = owner.all();
+                assert_eq!(deps.contains_key(&0), mask & 3 != 0, "{registration}");
+                assert_eq!(deps.contains_key(&1), mask & 4 != 0, "{registration}");
+            }
+            if let Some(error) = result.payload(1) {
+                tags.insert(1);
+                assert!(
+                    !error.controls() && error.all().is_empty(),
+                    "{registration}"
+                );
+            }
+        }
+        assert_eq!(tags, BTreeSet::from([0, 1]));
+    }
+}
+
+#[test]
+fn rejected_registration_returns_the_original_fields_in_either_error() {
+    let prelude = include_str!("../../../experiments/scoped-allocators/support.inc");
+    let source = format!("{prelude}\ndef main() -> ():\n    pass\n");
+    let mut heap = crate::value::Heap::default();
+    let program = crate::frontend::compile(&source, &mut heap).unwrap();
+    program.check().unwrap();
+    let mut checker = Checker::new(&program.ops, &heap);
+    // The preallocated blocks in this invocation come from another
+    // provider. Setup uses the system for registration itself.
+    let blocks = Fact {
+        own: Deps::new(),
+        shape: Shape::List(List::many([(0, Trace::default())].into())),
+    };
+    let state = Fact::fields([
+        ("blocks".into(), blocks),
+        ("label".into(), Fact::new(Shape::Int(7))),
+        ("fail_at".into(), Fact::new(Shape::Int(3))),
+        ("calls".into(), Fact::new(Shape::Int(0))),
+    ]);
+    let effect = checker
+        .infer("spike_register", vec![state.clone()], 1, &[])
+        .unwrap();
+    assert_eq!(effect.exits.len(), 2);
+    let error = effect
+        .exits
+        .iter()
+        .find_map(|edge| edge.result.as_ref()?.payload(1))
+        .unwrap();
+    let Shape::Variants(arms) = error.shape else {
+        panic!("missing registration errors")
+    };
+    assert_eq!(arms[&0].1.field(0), state);
+    assert!(arms[&0].1.field(1).all().is_empty());
+    assert_eq!(arms[&1].1, state);
+}
+
+#[test]
+fn constructor_cannot_relabel_a_share_as_a_fresh_owner() {
+    let prelude = include_str!("../../../experiments/scoped-allocators/support.inc");
+    let source = format!("{prelude}\ndef main() -> ():\n    pass\n");
+    let body = source.replace("spike_alloc.budget(parent, size)", "Ok(parent.share())");
+    let mut heap = crate::value::Heap::default();
+    let program = crate::frontend::compile(&body, &mut heap).unwrap();
+    program.check().unwrap();
+    let mut checker = Checker::new(&program.ops, &heap);
+    let args = vec![Fact::new(Shape::Arena(0)), Fact::unknown()];
+    let error = checker
+        .infer("spike_budget", args, 1, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("must return a newly registered allocator"),
+        "{error}"
+    );
+}
+
 // A change inside the experiment's helper must invalidate the caller's
 // proof, even when the signature and the name of the helper stay the same.
 #[test]

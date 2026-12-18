@@ -1,0 +1,29 @@
+def attempt(fail: i64) -> Result[(), IoError | AllocError]:
+    names = trace("names", 0)?
+    parent = trace("parent", fail)?
+    label = with use(&names):
+        f"child-with-a-long-label-{fail}"?
+    result = trace(&parent, label, 0)
+    drop(label)
+    match result:
+        case Ok(child):
+            built = with use(&child):
+                [40, 41, 42]
+            match built:
+                case Ok(rows):
+                    print(rows)?
+                case Err(_):
+                    print("list refused")?
+            drop(child)
+        case Err(_):
+            print("registration refused")?
+    print("baseline names parent")?
+    drop(parent)
+    drop(names)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for fail in range(6):
+        attempt(fail)?
+    Ok(())

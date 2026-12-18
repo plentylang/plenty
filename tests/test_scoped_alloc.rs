@@ -216,6 +216,45 @@ fn reclamation_after_explicit_drop_and_all_partial_exits() {
 }
 
 #[test]
+fn registration_retains_both_the_parent_and_the_provider_label() {
+    let source = case("provider_state");
+    let output = native(&source);
+    let attempts: Vec<_> = output
+        .split_terminator("baseline names parent\ndestroy parent\ndestroy names\nbaseline\n")
+        .collect();
+    assert_eq!(attempts.len(), 6);
+    for (fail, attempt) in attempts.iter().enumerate() {
+        let label = format!("child-with-a-long-label-{fail}");
+        let (_, after) = attempt.split_once(&format!("destroy {label}\n")).unwrap();
+        assert!(after.starts_with("free names "), "{attempt}");
+        assert_eq!(after.matches("free names ").count(), 1);
+        assert_eq!(attempt.contains("[40, 41, 42]"), fail == 0);
+        assert_eq!(
+            attempt.contains("registration refused"),
+            matches!(fail, 1 | 2)
+        );
+        assert_eq!(attempt.contains("list refused"), fail > 2);
+        if fail > 0 {
+            assert!(attempt.contains(&format!("refuse parent {fail}\n")));
+        }
+    }
+    for owner in ["names", "parent"] {
+        let early = source.replace(&format!("    drop({owner})\n"), "").replace(
+            "            drop(child)",
+            &format!("            drop({owner})\n            drop(child)"),
+        );
+        reject(
+            &early,
+            &[
+                &format!("allocator `{owner}`"),
+                "`child` depends on it",
+                "`trace` returned this backing",
+            ],
+        );
+    }
+}
+
+#[test]
 fn owner_scope_rejects_dependent_tails_and_reuses_pool_storage() {
     let output = native(&case("shorthand"));
     let mut parts = output.split("baseline parent\n");
