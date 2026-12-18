@@ -90,6 +90,14 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `sort_subset.arena` permutes the middle two rows. Change `pop(0)`
   to `pop(2)` to retain a possible dependency. In `sorted_copy.arena`
   remove `drop(result)` to see where `sorted` acquired the new buffer.
+- `borrowed_variant.arena` matches a row after swapping with an unknown
+  index. Removing `drop(kept)` keeps a possible share of the label.
+- `sqlite_values.arena` compares fresh reads and buffer reuse. Remove
+  `drop(result)` to keep a copied blob alive or `drop(image)` to keep
+  the destination across a failed append and retry.
+- `kv_storage.arena` chooses the provider by byte count. The verification
+  script moves the storage method into another package. Retaining the
+  value after the scan points to the second branch in that method.
 - `json_storage.arena` puts encoder buffers and text in separate
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`

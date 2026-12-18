@@ -23,6 +23,7 @@ MEMCHECK = (
 # compile and run, and the edited source must fail for a lifetime reason.
 PREMATURE = {
     "borrowed_rows": [("    rows.clear()\n", "")],
+    "borrowed_variant": [("    drop(kept)\n", "")],
     "channels": [("    drop(path)\n", "")],
     "box_error": [
         ("Result[(), AllocError]", "Result[(), AllocError | alloc.BoxError[list[i64]]]"),
@@ -76,6 +77,7 @@ PREMATURE = {
     ],
     "json_storage": [("self.strings.decode_text", "self.buffers.decode_text")],
     "json_writer": [('    writer.saved = ""\n', "")],
+    "kv_storage": [("    drop(entry)", "    saved = entry.key\n    drop(entry.value)")],
     "key_transfer": [("    drop(replacement)\n", "")],
     "literal_index": [('len("é")', '"é".byte_len()')],
     "long_range": [("pop(40)", "pop(39)")],
@@ -108,6 +110,7 @@ PREMATURE = {
     "sort_storage": [("    drop(kept)\n", "")],
     "sort_subset": [("words.pop(0)", "words.pop(2)")],
     "sorted_copy": [("    drop(result)\n", "")],
+    "sqlite_values": [("    drop(result)\n", "")],
     "set_transfer": [("    drop(saved)\n", "")],
     "shared": [("    drop(two)\n", "")],
     "shared_slice": [("    drop(label)\n    drop(c)", "    drop(c)\n    drop(label)")],
@@ -216,24 +219,41 @@ def moved_pipeline(workspace, memcheck, expected):
     check_fields(workspace, b"lib.plenty:52:10:")
 
 
-def moved_writer(source, workspace, memcheck, expected):
-    """Keep the caller's selection while moving the writer into a dependency."""
-    root = workspace / "writer"
+def move_class(source, workspace, name, following, imports):
+    """Keep the caller's selection while moving a callback into a dependency."""
+    root = workspace / source.stem
     (root / "helper").mkdir(parents=True)
     (root / "app").mkdir()
     shutil.copyfile(CASES / "packages/graph.toml", root / "graph.toml")
     text = source.read_text(encoding="utf-8")
-    writer = text[text.index("pub class Recording:"):text.index("def send[")]
+    body = text[text.index(f"pub class {name}:"):text.index(following)]
     helper = root / "helper/lib.plenty"
-    helper.write_text("import std.io\n\n" + writer, encoding="utf-8")
+    helper.write_text(imports + "\n\n" + body, encoding="utf-8")
     app = root / "app" / source.name
-    caller = text.replace(writer, "from helper import Recording\n\n")
+    caller = text.replace(body, f"from helper import {name}\n\n")
     app.write_text(caller, encoding="utf-8")
+    return app, caller
+
+
+def moved_writer(source, workspace, memcheck, expected):
+    app, caller = move_class(source, workspace, "Recording", "def send[", "import std.io")
     if compare(app, workspace, memcheck) != expected:
         raise SystemExit("moving the writer into the dependency changed the allocation trace")
     app.write_text(caller.replace("    drop(receipt)\n", ""), encoding="utf-8")
     reject(app, workspace, b"cannot destroy allocator `labels`", b"receipt.saved",
            b"lib.plenty:7:22: storage acquired here", b"`deliver` wrote to `receipt`")
+
+
+def moved_copies(source, workspace, memcheck, expected):
+    app, caller = move_class(source, workspace, "Copies", "def next_pair(",
+                             "import std.alloc as alloc\nimport std.bytes as binary")
+    if compare(app, workspace, memcheck) != expected:
+        raise SystemExit("moving the storage callback changed the scan or lookup trace")
+    edited = caller.replace("    drop(entry)", "    saved = entry.value\n    drop(entry.key)")
+    edited = edited.replace("    drop(keys)\n    drop(values)", "    drop(values)\n    drop(keys)")
+    app.write_text(edited, encoding="utf-8")
+    reject(app, workspace, b"cannot destroy allocator `values`", b"`saved` may depend",
+           b"lib.plenty:10:9: storage acquired here", b"`next_pair` returned this backing")
 
 
 def compare(source, workspace, memcheck):
@@ -276,6 +296,10 @@ def main():
                     releases += len(SHARED_FIELDS)
                 if source == CASES / "writer_receipt.arena":
                     moved_writer(source, workspace, args.memcheck, expected)
+                    passed += 1
+                    releases += 1
+                if source == CASES / "kv_storage.arena":
+                    moved_copies(source, workspace, args.memcheck, expected)
                     passed += 1
                     releases += 1
     print(f"Escaping error and {releases} premature releases rejected in "

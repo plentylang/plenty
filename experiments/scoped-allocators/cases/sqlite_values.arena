@@ -1,0 +1,43 @@
+import std.db.sqlite as sql
+from std.bytes import Bytes
+
+def load(row: &sql.Statement) -> Result[Bytes, IoError | sql.DbError]:
+    label = row.column_name(0)?
+    first = row.text(0)?
+    other = row.optional_text(0)?.unwrap()
+    raw = row.blob(1)?
+    photo = row.optional_blob(1)?.unwrap()
+    print(label, first, other, raw[0], photo[1])?
+    Ok(photo)
+
+def attempt(row: &sql.Statement, at: i64) -> Result[(), IoError | AllocError]:
+    output = trace("output", at)?
+    result = with use(&output):
+        load(row)
+    print(result.is_err())?
+    drop(result)
+    drop(output)
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError | sql.DbError]:
+    mut db = sql.memory(65536)?
+    mut row = db.prepare("SELECT 'long text 1' AS caption_long_name, x'ff00' AS photo, NULL AS absent")?
+    print(row.step()?)?
+    for at in range(1, 9):
+        attempt(&row, at)?
+        print("baseline")?
+    payload = trace("payload", 3)?
+    mut image = with use(&payload):
+        row.blob(1)?
+    scratch = trace("scratch", 1)?
+    with use(&scratch):
+        print(row.optional_text(2)?.is_none(), row.optional_blob(2)?.is_none())?
+        print(row.blob_append(1, &mut image).is_err(), image.len())?
+        row.blob_append(1, &mut image)?
+    drop(scratch)
+    drop(row)
+    print(image[0], image.len())?
+    drop(image)
+    drop(payload)
+    print("baseline")?
+    Ok(())

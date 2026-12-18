@@ -328,6 +328,17 @@ impl Frame<'_, '_> {
             }
             EnumOp::Field(t, tag, i) | EnumOp::Take(t, tag, i) | EnumOp::FieldRef(t, tag, i, _) => {
                 let item = s.pop()?;
+                // A shared match on an opaque error can inspect its
+                // payload. Keep every possible dependency in the snapshot.
+                // An exclusive reference still needs a writable place.
+                if matches!(op, EnumOp::FieldRef(_, _, _, false))
+                    && matches!(item.value.shape, Shape::Opaque)
+                {
+                    let mut payload = item.value;
+                    payload.uncertain();
+                    s.push(payload);
+                    return Ok(vec![s]);
+                }
                 let Some(payload) = item.value.payload(*tag) else {
                     return Ok(Vec::new());
                 };

@@ -56,10 +56,13 @@ pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
         (
             "std.collections.Counter",
             "most_common_in" | "least_common_in" | "ranked" | "cutoff" | "update"
-        ) | (
-            "std.alloc.Allocator",
-            "sort_stable_by_key" | "sort_by_cached_key"
-        )
+        ) | ("std.db.kv.Store", "get_in")
+            | ("std.db.kv.Scan", "next_in")
+            | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
+            | (
+                "std.alloc.Allocator",
+                "sort_stable_by_key" | "sort_by_cached_key"
+            )
     )
 }
 

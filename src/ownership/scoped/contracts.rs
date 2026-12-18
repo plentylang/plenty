@@ -98,6 +98,26 @@ fn inferred(name: &str) -> bool {
             | "std.collections.replace_root"
             | "std.alloc.Allocator.sort_stable_by_key"
             | "std.alloc.Allocator.sort_by_cached_key"
+            | "std.db.kv.checked"
+            | "std.db.kv.table_name"
+            | "std.db.kv.Store.lookup"
+            | "std.db.kv.Store.get"
+            | "std.db.kv.Store.get_in"
+            | "std.db.kv.Store.scan_all"
+            | "std.db.kv.Scan.new"
+            | "std.db.kv.Scan.__init__"
+            | "std.db.kv.Scan.ready"
+            | "std.db.kv.Scan.next"
+            | "std.db.kv.Scan.next_in"
+            | "std.db.kv.Entry.new"
+            | "std.db.kv.Entry.__init__"
+            | "std.db.sqlite.Statement.blob_in"
+            | "std.db.sqlite.Statement.blob_append"
+            | "std.db.sqlite.Statement.copy_blob"
+            | "std.db.sqlite.Statement.optional_text"
+            | "std.db.sqlite.Statement.optional_text_in"
+            | "std.db.sqlite.Statement.optional_blob"
+            | "std.db.sqlite.Statement.optional_blob_in"
             | "std.url.parse"
             | "std.url.parse_in"
             | "std.url.Ordinary.new"
@@ -243,6 +263,11 @@ impl Frame<'_, '_> {
                         | "std.collections.Counter.least_common"
                         | "std.db.kv.Store.get"
                         | "std.db.kv.Scan.next"
+                        | "std.db.sqlite.Statement.column_name"
+                        | "std.db.sqlite.Statement.text"
+                        | "std.db.sqlite.Statement.blob"
+                        | "std.db.sqlite.Statement.optional_text"
+                        | "std.db.sqlite.Statement.optional_blob"
                         | "std.db.sqlite.rows.Reader.collect"
                 ))
         {
@@ -286,8 +311,8 @@ impl Frame<'_, '_> {
         // These contracts describe the concrete B13 operations. An arbitrary
         // callback can use different providers for workspace and output.
         let storage = match name {
-            "std.db.kv.Scan.next_in" | "std.db.sqlite.rows.Reader.collect_in" => Some(1),
-            "std.db.kv.Store.get_in" => Some(args.len() - 1),
+            "std.db.sqlite.rows.Reader.collect_in" => Some(1),
+            "std.db.sqlite.Statement.column_name_in" | "std.db.sqlite.Statement.text_in" => Some(2),
             _ => None,
         };
         if let Some(i) = storage
@@ -457,11 +482,26 @@ impl Frame<'_, '_> {
             | "std.bytes.to_text" => empty().fallible(),
             "std.url.byte_find_range" => empty().option(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
-            "std.db.kv.Store.get_in" => fresh(args.len() - 1).option().fallible(),
-            "std.db.kv.Scan.next_in" => {
-                let entry = Fact::fields([("key".into(), fresh(1)), ("value".into(), fresh(1))]);
-                entry.option().fallible()
+            // SQLite copies bindings. Only a selected text result can
+            // retain the caller's provider at this boundary. A blob
+            // asks the actual storage callback for its destination.
+            "std.db.sqlite.Statement.column_name_in" | "std.db.sqlite.Statement.text_in" => {
+                // Short values may be stored inline. The length comes
+                // from the active statement and is unknown to the proof.
+                let mut text = fresh(2);
+                text.uncertain();
+                text.fallible()
             }
+            "std.db.sqlite.Statement.column_name"
+            | "std.db.sqlite.Statement.text"
+            | "std.db.sqlite.Statement.blob"
+            | "std.db.sqlite.Statement.kind"
+            | "std.db.sqlite.Statement.is_null"
+            | "std.db.sqlite.Statement.step"
+            | "std.db.sqlite.Statement.bind_integer"
+            | "std.db.sqlite.Statement.bind_text"
+            | "std.db.sqlite.Statement.bind_blob"
+            | "std.db.sqlite.Connection.prepare" => empty().fallible(),
             "std.db.sqlite.rows.Reader.collect_in" | "std.db.sqlite.rows.Reader.collect" => {
                 let deps = if name.ends_with("_in") {
                     fresh(1).own
@@ -497,12 +537,9 @@ impl Frame<'_, '_> {
             | "std.bytes.Bytes.truncate"
             | "std.bytes.Bytes.overwrite"
             | "std.db.kv.memory"
-            | "std.db.kv.Store.scan_all"
             | "std.db.kv.Store.put"
-            | "std.db.kv.Store.get"
-            | "std.db.kv.Scan.next"
             | "std.db.sqlite.memory"
-            | "std.db.sqlite.Connection.prepare"
+            | "std.db.sqlite.failure"
             | "std.db.sqlite.rows.reader" => empty(),
             _ => return Err(self.unknown(&format!("library call `{symbol}`"))),
         };

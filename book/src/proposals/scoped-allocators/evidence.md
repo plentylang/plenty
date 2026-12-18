@@ -198,8 +198,8 @@ to an owner from a suspended generator, arbitrary destructor effects, foreign ca
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
 breaks the proof at the caller. Registration, provider callbacks, byte
-buffer primitives, URL grammar checks, JSON emission, field conversions
-and selected library operations use trusted contracts. There is no
+buffer primitives, URL grammar checks, JSON emission, field conversions,
+SQLite statement operations and row publication use trusted contracts. There is no
 independently checked interface for separate compilation.
 
 ### Why checking the lowered program matters
@@ -262,14 +262,15 @@ independently checked interface for separate compilation.
 
 ## Native results
 
-All 119 runnable cases passed `--check` and produced identical output in
+All 132 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 76 edits that request premature release,
-including edits in five package applications and four changes to a
-dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 462 attempts produced a binary.
+tries `escapes.arena` and 89 edits that request premature release.
+These include moving the reading list pipeline, a writer and a storage
+callback across packages before making the edits. Each diagnostic agreed
+across the six check and build combinations. None of the 540 attempts
+produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-238 default and fast-compile runs. These checks cover
+264 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -438,10 +439,10 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 331 attempts
+The sweeps below refuse each successive request. All 341 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
-traces for URL, Counter ranking, JSON and formatting.
+traces for URL, Counter ranking, JSON, SQLite and formatting.
 
 | Refused operation | Attempts |
 | --- | ---: |
@@ -452,6 +453,8 @@ traces for URL, Counter ranking, JSON and formatting.
 | Ranking with a separate stable sort workspace | 1 |
 | Stable sort workspace and cached key storage | 1 + 3 |
 | List copy inside `sorted` | 3 |
+| SQLite column reads and growth during a blob append | 7 + 1 |
+| Key-value scan with separate providers for key and value | 2 |
 | Error formatting in a named key for both sorts | 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | JSON encoding with separate workspace and string storage | 6 + 1 |
@@ -611,6 +614,22 @@ removing the entry and dropping the local name.
 | [JSON](../../design/stdlib/json.md) | Encoding to bytes took six grants, text seven. Refusing the text conversion propagated an error. A separately configured encoder refused the replacement in `take` at request five, preserved one pending byte and succeeded at six. `write_pending` used a cursor with its own two writer grants. |
 | [SQLite](../../design/stdlib/sqlite-rows.md) | Fresh collection of two TEXT/BLOB rows used nine grants. Existing-list refusal at six released the partial row. With a pre-existing A row in a B list, refusal at ten preserved that row and one complete new row. Retry appended only the pending row. Clearing discharged A while B remained live. A surviving name also blocks release. |
 | [Key-value reads](../../design/stdlib/kv.md) | With a limit of one, A granted two key requests then refused the value. Both grants returned before A was dropped. B granted four requests for the same row. Either buffer blocks destruction of B. A successful lookup used two grants. A missing key and the exhausted scan made zero grants. |
+
+In `sqlite_values.arena` reading a column name, two text values and
+two blobs used seven requests. The explicit and inherited calls matched
+across 112 lines. A refusal left the statement ready for another read.
+Neither nullable read requested storage for SQL NULL. Appending a
+blob used the destination's provider. Refusal left its original two
+bytes intact. Retry grew the buffer to four bytes.
+
+In `kv_storage.arena` the checker follows scan readiness, both blob
+reads, the storage callback, entry construction and error conversion.
+One-byte keys used the configured provider. Longer values used the
+caller's selection. Refusing either value request released both key
+grants. A new provider could then read the same row. The next scan
+returned nothing. Moving the storage method into a package reproduced
+all 60 lines. At compile time the length is unknown, so either field
+can keep either provider alive.
 
 SQLite serialization certification rejects a general tracing callback.
 The row tests use a bounded adapter bootstrapped from system blocks. It logs

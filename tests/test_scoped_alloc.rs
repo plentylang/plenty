@@ -4540,6 +4540,75 @@ fn repeated_owning_slices_point_to_the_surviving_call() {
 }
 
 #[test]
+fn shared_patterns_keep_possible_backing_after_losing_the_variant() {
+    let source = case("borrowed_variant");
+    let out = native(&source);
+    assert!(out.contains("counter key 7\nfree names "));
+    assert!(out.ends_with("destroy names\n"));
+    let early = source.replace("    drop(kept)\n", "");
+    reject(&early, &["allocator `names`", "`kept` may depend"]);
+    // A precise index leaves the original Missing variant at the front.
+    let known = early.replace("len(f\"{1.0:.0f}\"?)", "0");
+    assert!(native(&known).ends_with("missing\ndestroy names\n"));
+}
+
+#[test]
+fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_buffer() {
+    let source = case("sqlite_values");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse output ").count(), 7);
+    assert_eq!(out.matches("True\ndestroy output\nbaseline\n").count(), 7);
+    assert!(out.contains("caption_long_name long text 1 long text 1 255 0\n"));
+    assert!(out.contains("create scratch\nTrue True\nrefuse payload 3\nTrue 2\ngrant payload 4 "));
+    assert!(out.contains("destroy scratch\n255 4\n"));
+    assert!(!out.contains("grant scratch "));
+    assert!(out.ends_with("destroy payload\nbaseline\n"));
+
+    let mut explicit = source
+        .replace("    label = row.", "    pool = current()\n    label = row.")
+        .replace("        row.blob(1)?", "        row.blob_in(1, &payload)?");
+    for (name, column, provider) in [
+        ("column_name", 0, "pool"),
+        ("text", 0, "pool"),
+        ("optional_text", 0, "pool"),
+        ("blob", 1, "pool"),
+        ("optional_blob", 1, "pool"),
+        ("optional_text", 2, "scratch"),
+        ("optional_blob", 2, "scratch"),
+    ] {
+        explicit = explicit.replace(
+            &format!("row.{name}({column})"),
+            &format!("row.{name}_in({column}, &{provider})"),
+        );
+    }
+    assert_eq!(out, native(&explicit));
+    for (field, ty, certainty) in [
+        ("label", "str", "may depend"),
+        ("first", "str", "may depend"),
+        ("other", "str", "may depend"),
+        ("raw", "Bytes", "depends"),
+        ("photo", "Bytes", "depends"),
+    ] {
+        let early = source
+            .replace("    drop(result)\n", "")
+            .replace("Ok(photo)", &format!("Ok({field})"))
+            .replace("Result[Bytes,", &format!("Result[{ty},"));
+        reject(
+            &early,
+            &[
+                "allocator `output`",
+                &format!("`result.Ok` {certainty}"),
+                "`load` returned this backing",
+            ],
+        );
+    }
+    reject(
+        &source.replace("    drop(image)\n", ""),
+        &["allocator `payload`", "`image` depends"],
+    );
+}
+
+#[test]
 fn sqlite_retry_publishes_whole_rows_to_the_destination() {
     // The serialization stack proof only admits bounded provider adapters.
     // These callbacks print their scalar label on grant, its negation on
@@ -4583,6 +4652,55 @@ fn sqlite_retry_publishes_whole_rows_to_the_destination() {
         &mixed.replace("    drop(out)\n", ""),
         &["allocator `b`", "`out`"],
     );
+}
+
+#[test]
+fn kv_storage_can_charge_key_and_value_to_different_providers() {
+    let source = case("kv_storage");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse fail ").count(), 2);
+    assert_eq!(out.matches("grant keys ").count(), 8);
+    assert_eq!(out.matches("grant values ").count(), 8);
+    assert_eq!(
+        out.matches("free keys 193\nTrue\ndestroy fail\n").count(),
+        2
+    );
+    assert_eq!(out.matches("97 65 2\n").count(), 2);
+    assert_eq!(out.matches("True\nTrue\ngrant values 3 ").count(), 2);
+    assert_eq!(out.matches("66 3\n").count(), 2);
+    assert_eq!(
+        out.matches("destroy keys\ndestroy values\nbaseline\n")
+            .count(),
+        2
+    );
+
+    // Unknown lengths prevent choosing either callback branch statically.
+    for (field, sibling) in [("key", "value"), ("value", "key")] {
+        let saved = source.replace(
+            "    drop(entry)",
+            &format!("    saved = entry.{field}\n    drop(entry.{sibling})"),
+        );
+        reject(
+            &saved,
+            &[
+                "allocator `keys`",
+                "`saved` may depend",
+                "`next_pair` returned",
+            ],
+        );
+        let other_first = saved.replace(
+            "    drop(keys)\n    drop(values)",
+            "    drop(values)\n    drop(keys)",
+        );
+        reject(
+            &other_first,
+            &[
+                "allocator `values`",
+                "`saved` may depend",
+                "`next_pair` returned",
+            ],
+        );
+    }
 }
 
 #[test]

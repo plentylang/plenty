@@ -103,6 +103,11 @@ fn selected_method(name: &str, arity: usize) -> Option<&'static str> {
         ("least_common", _) => "least_common_in",
         ("next", 0) => "next_in",
         ("get", 2) => "get_in",
+        ("column_name", 1) => "column_name_in",
+        ("text", 1) => "text_in",
+        ("blob", 1) => "blob_in",
+        ("optional_text", 1) => "optional_text_in",
+        ("optional_blob", 1) => "optional_blob_in",
         ("collect", 0) => "collect_in",
         _ => return None,
     })

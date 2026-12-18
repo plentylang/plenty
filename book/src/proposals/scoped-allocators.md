@@ -278,16 +278,16 @@ work.
 
 ## Compatibility and adoption
 
-The experiment compares fifteen pairs of ordinary and explicit calls.
-Fourteen route through explicit counterparts for URL parsing, three JSON
-factories, two Counter rankings, two sorts, SQLite row collection, two
-key-value reads and three formatting operations. The remaining call,
+The experiment compares twenty pairs of ordinary and explicit calls.
+Nineteen route through explicit counterparts for URL parsing, three JSON
+factories, two Counter rankings, two sorts, SQLite row collection, five
+SQLite column reads, two key-value reads and three formatting operations. The remaining call,
 `json.write_value`, inherits the choice through encoder construction and
 the writer callback.
 With `write_value_in` the explicit argument controls the encoder and a
 separate selection can pay for fresh work in the writer.
 
-All 30 call forms remain available. The experiment adds four conveniences
+All 40 call forms remain available. The experiment adds four conveniences
 (`use`, `system`, `current` and `detached_copy`), a controlled owner
 distinction and compiler checks at each boundary.
 
@@ -296,6 +296,12 @@ low-level factories and separate output, workspace and writer choices.
 They express reuse, partial progress and retry points a default cannot
 supply. A caller may also need to select one role inside a library where
 it cannot place a scope.
+
+A SQLite statement can read a fresh blob using the caller's choice.
+Appending that column to an existing buffer uses the buffer's provider.
+For key-value scans a custom storage method can route short keys to
+a configured provider and longer values to the caller's choice.
+The scan can outlive both per-read choices.
 
 For example, `workspace.sort_by_cached_key(&mut rows, key)` places
 the temporary order list in `workspace`. A named `key` function that

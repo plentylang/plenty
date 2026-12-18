@@ -3,6 +3,7 @@ use super::*;
 use crate::boxed::BoxOp;
 use crate::bytes::BytesOp;
 use crate::collection::{CollectionOp as C, KeySort, Query};
+use crate::sqlite::SqliteOp;
 use crate::text::TextViewOp;
 
 use super::copies::Bounds;
@@ -112,6 +113,9 @@ impl Frame<'_, '_> {
         }
         let result = match op {
             C::Range(_) => Fact::unknown(),
+            // Both return scalars. BlobCopy writes into reserved bytes,
+            // so the caller's buffer keeps its original provider.
+            C::Sqlite(SqliteOp::BlobLength | SqliteOp::BlobCopy) => Fact::unknown(),
             C::Next(_) => return self.advance(s, &args[0]),
             C::HashIterFirst(_) if matches!(&first().shape, Shape::Table(table) if table.len() == Some(0)) => {
                 Fact::new(Shape::Int(0))

@@ -835,13 +835,21 @@ impl Lower<'_> {
             (receiver, name),
             ("std.db.kv.Store", "get")
                 | ("std.db.kv.Scan", "next")
+                | (
+                    "std.db.sqlite.Statement",
+                    "text" | "blob" | "optional_text" | "optional_blob" | "column_name"
+                )
                 | ("std.db.sqlite.rows.Reader", "collect")
                 | ("std.collections.Counter", "most_common" | "least_common")
         ) {
             return None;
         }
         let mut args = args.to_vec();
-        args.insert(if name == "get" { args.len() } else { 0 }, policy);
+        if name == "get" || receiver == "std.db.sqlite.Statement" {
+            args.push(policy);
+        } else {
+            args.insert(0, policy);
+        }
         Some((target, args))
     }
 
