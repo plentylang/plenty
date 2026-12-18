@@ -40,6 +40,7 @@ const MAX_PATHS: usize = 64;
 pub(crate) enum FormatPart {
     Literal(Arc<str>),
     Plain,
+    Repr { ascii: bool },
     Decimal { width: usize, zero: bool },
 }
 

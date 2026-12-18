@@ -309,11 +309,16 @@ fn known_template(template: &Template) -> Option<Arc<[crate::ownership::scoped::
     for piece in &template.pieces {
         let part = match piece {
             Piece::Literal(text) => FormatPart::Literal(text.as_str().into()),
+            Piece::Field(field) if field.spec.is_none() => match field.conversion {
+                Conversion::None | Conversion::Str => FormatPart::Plain,
+                Conversion::Repr | Conversion::Ascii => FormatPart::Repr {
+                    ascii: field.conversion == Conversion::Ascii,
+                },
+            },
             Piece::Field(field) if field.conversion == Conversion::None => match &field.spec {
-                None => FormatPart::Plain,
                 Some(FieldSpec::Static(Spec {
                     fill: None,
-                    align: None,
+                    align: None | Some(Opt::Static('>')),
                     sign: None,
                     coerce_zero: false,
                     alternate: false,

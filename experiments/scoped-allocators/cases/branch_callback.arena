@@ -9,7 +9,7 @@ def apply[F: Callable[[i64], Result[list[i64], AllocError]]](f: &F, n: i64) -> R
     f(n)
 
 def main() -> Result[(), IoError | AllocError]:
-    condition = len(f"{123!r}"?) == 3
+    condition = len(f"{123.0:.0f}"?) == 3
     f = make if condition else independent
     a = trace("A", 0)?
     b = trace("B", 0)?

@@ -454,7 +454,7 @@ fn collection_contents_can_be_discharged_without_forgetting_outer_storage() {
         &["xs[0]", "depends"],
     );
     reject(
-        &program(&mixed.replace("xs.pop()", "xs.pop(len(f\"{123!r}\"?))")),
+        &program(&mixed.replace("xs.pop()", "xs.pop(len(f\"{123.0:.0f}\"?))")),
         &["xs[..]", "may depend"],
     );
     let replaced = case("replace");
@@ -494,7 +494,7 @@ fn dictionary_lookup_can_share_a_value_or_its_fallback() {
     );
     reject(
         &lookup
-            .replace("names.get(\"row\"", "names.get(f\"r{1!r}\"?")
+            .replace("names.get(\"row\"", "names.get(f\"r{1.0:.0f}\"?")
             .replace("    drop(saved)\n", ""),
         &[
             "allocator `a`",
@@ -550,11 +550,11 @@ fn only_definite_membership_discharges_a_lookup_fallback() {
     for edit in [
         source.replace(
             "values, \"key\", fallback",
-            "values, f\"k{1!r}\"?, fallback",
+            "values, f\"k{1.0:.0f}\"?, fallback",
         ),
         source.replace(
             "    with use(&b):\n        values.insert",
-            "    if len(f\"{1!r}\"?) == 1:\n        with use(&b):\n            values.insert",
+            "    if len(f\"{1.0:.0f}\"?) == 1:\n        with use(&b):\n            values.insert",
         ),
     ] {
         reject(&edit, &["allocator `a`", "`selected` may depend", "`pick`"]);
@@ -711,7 +711,7 @@ fn slices_release_excluded_text_and_transfer_each_row_in_order() {
         for (bounds, retained) in [
             ("0:-1", "`rows[0]` depends"),
             ("1:", "`rows[2]` depends"),
-            ("len(f\"{1!r}\"?):-1", "`rows[..]` may depend"),
+            ("len(f\"{1.0:.0f}\"?):-1", "`rows[..]` may depend"),
         ] {
             reject(
                 &input.replace("lines[1:-1]", &format!("lines[{bounds}]")),
@@ -762,8 +762,8 @@ fn short_view_loops_keep_origins_through_forward_and_reverse_iteration() {
 fn repeated_copies_of_an_unknown_entry_preserve_new_nested_text() {
     let source = case("repeat_copy");
     let update = source.replace(
-        r#"next.insert(f"key {2!r}"?, [name]?)?"#,
-        r#"next.update({f"key {2!r}"?: [name]?}?)?"#,
+        r#"next.insert(f"key {2.0:.0f}"?, [name]?)?"#,
+        r#"next.update({f"key {2.0:.0f}"?: [name]?}?)?"#,
     );
     for input in [source, update] {
         let out = native(&input);
@@ -1416,7 +1416,7 @@ fn borrowed_entries_update_the_original_slot_and_preserve_sibling_origins() {
         );
     }
     reject(
-        &source.replace("get_mut(-1)", "get_mut(len(f\"{1!r}\"?))"),
+        &source.replace("get_mut(-1)", "get_mut(len(f\"{1.0:.0f}\"?))"),
         &["uncertain borrowed element"],
     );
 }
@@ -1475,13 +1475,13 @@ fn dictionary_values_move_their_rights_and_keep_their_field_order() {
         check(&source.replace(action, &format!("{alias}\n    drop(saved)\n    {action}"))).unwrap();
     }
     reject(
-        &source.replace("docs.insert(\"first\"", "docs.insert(f\"record{1!r}\"?"),
+        &source.replace("docs.insert(\"first\"", "docs.insert(f\"record{1.0:.0f}\"?"),
         &["unknown dictionary key"],
     );
     reject(
         &source.replace(
             "take(&mut docs, \"first\")",
-            "take(&mut docs, f\"record{1!r}\"?)",
+            "take(&mut docs, f\"record{1.0:.0f}\"?)",
         ),
         &["uncertain dictionary key"],
     );
@@ -1615,11 +1615,11 @@ fn named_results_preserve_which_exit_wrote_the_destination() {
         &source.replace("            xs.clear()\n", ""),
         &["allocator `a`", "`make` wrote"],
     );
-    // Default formatting has a known spelling. A conversion to repr
-    // above keeps both outcomes possible in the allocator proof.
+    // Floating point formatting keeps both outcomes possible. The
+    // spelling of an integer conversion rules out the success branch.
     check(
         &source
-            .replace("f\"{0!r}\"?", "f\"{0}\"?")
+            .replace("f\"{0.0:.0f}\"?", "f\"{0!r}\"?")
             .replace("            xs.clear()\n", ""),
     )
     .unwrap();
@@ -2022,7 +2022,7 @@ fn updating_and_removing_a_row_releases_the_key_separately_from_the_value() {
     reject(
         &source.replace(
             "        table.insert(key(7)?, [7]?)?",
-            "        if len(f\"{1!r}\"?) == 2:\n            table.insert(key(7)?, [7]?)?",
+            "        if len(f\"{1.0:.0f}\"?) == 2:\n            table.insert(key(7)?, [7]?)?",
         ),
         &["allocator `b`", "(stored key)"],
     );
@@ -2084,8 +2084,10 @@ fn computed_keys_distinguish_spelling_from_storage() {
         &["allocator `b`", "`query`"],
     );
     let body = "a = budget(4096)?\nmut table: dict[str, list[i64]] = {}?\ntable.insert(\"item7\", a.list_with_capacity[i64](1)?)?\ndrop(table.pop(f\"item{7}\"?))\ndrop(a)";
-    check(&program(body)).unwrap();
-    for query in ["item{8}", "item{7:02}", "item{7!r}"] {
+    for query in ["item{7}", "item{7!r}", "item{7!a}", "item{7!s}"] {
+        check(&program(&body.replace("item{7}", query))).unwrap();
+    }
+    for query in ["item{8!r}", "item{7:02}", "item{7.0:.0f}"] {
         reject(
             &program(&body.replace("item{7}", query)),
             &["allocator `a`", "table[\"item7\"]"],
@@ -2103,11 +2105,17 @@ fn computed_keys_distinguish_spelling_from_storage() {
         let width = source.replace("item{n}", &format!("item{{{field}}}"));
         assert_eq!(native(&width), out);
     }
-    // A conversion can produce the same spelling without the proof
-    // knowing it. Clearing an empty table establishes independence.
+    // The converted field uses extra scratch. Its final backing is
+    // independent of the stored value even though the spelling matches.
     let converted = source.replace("item{n}", "item{n!r}");
-    reject(&converted, &["allocator `a`", "table", "may depend"]);
-    let explicit = converted.replace(
+    assert!(native(&converted).contains("destroy A\nindependent query item7 0\nfree B "));
+    reject(
+        &converted.replace("    drop(query)\n", ""),
+        &["allocator `b`", "`query` depends"],
+    );
+    let unknown = source.replace("item{n}", "item{7.0:.0f}");
+    reject(&unknown, &["allocator `a`", "table", "may depend"]);
+    let explicit = unknown.replace(
         "    drop(a)",
         "    print(len(table))?\n    table.clear()\n    drop(a)",
     );
@@ -2153,6 +2161,112 @@ fn padded_key_releases_the_key_separately_from_the_popped_value() {
 }
 
 #[test]
+fn quoted_keys_separate_input_storage_peak_bytes_and_cumulative_growth() {
+    let source = case("quoted_key");
+    let out = native(&source);
+    let runs = out
+        .strip_prefix("limits False True False True\nlimits False True False False\n")
+        .unwrap();
+    let (failures, complete) = runs
+        .strip_suffix("baseline\n")
+        .unwrap()
+        .rsplit_once("baseline\n")
+        .unwrap();
+    let start = complete.find("create keys\n").unwrap();
+    let key_events = complete[start..]
+        .lines()
+        .filter(|line| line.split_whitespace().nth(1) == Some("keys"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let usage = balanced(&key_events);
+    assert_eq!(usage.total, 3680);
+    assert_eq!((usage.peak_bytes, usage.peak_blocks), (976, 9));
+    assert_eq!(key_events.matches("grant keys ").count(), 46);
+    let mut attempts = failures.split("baseline\n");
+    for n in 1..=46 {
+        refused_prefix(
+            &key_events,
+            attempts.next().unwrap(),
+            "keys",
+            n,
+            "True\ndestroy keys\n",
+        );
+    }
+    assert!(attempts.next().is_none());
+    let spelling = r#"record 7/True "Caf\u{e9} \"a\" \n\u{1f642} data""#;
+    assert_eq!(spelling.len(), 48);
+    assert!(complete.contains(&format!("destroy source\n{spelling}\nfree keys ")));
+    assert!(complete.ends_with("destroy keys\nOption[list[i64]].Some([42]) 0\n"));
+    reject(
+        &source.replace("record 7/True", "record 7/False"),
+        &[
+            "allocator `keys`",
+            "record 7/True",
+            "(stored key)",
+            "main.arena:2:5: storage acquired here",
+        ],
+    );
+    reject(
+        &source.replace("    drop(name)\n", ""),
+        &["allocator `keys`", "`name` depends"],
+    );
+}
+
+#[test]
+fn quoted_key_proofs_agree_with_native_text_on_controls_and_unicode_boundaries() {
+    use std::fmt::Write as _;
+
+    // Let the ordinary formatter supply the expected bytes. The table
+    // keeps its value's provider live until the selected query matches.
+    let spell = r#"def spell(word: str) -> Result[str, AllocError]:
+    f"{word!r}/{word!a}"
+"#;
+    let boundary = [
+        0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x1f642, 0x10ffff,
+    ];
+    let mut render = format!(
+        r#"{spell}
+def main() -> Result[(), IoError | AllocError]:
+    for n in range(256):
+        print(spell(chr(u32.wrapping_from(n)).unwrap())?)?
+"#
+    );
+    for code in boundary {
+        writeln!(render, "    print(spell(\"\\u{{{code:x}}}\")?)?").unwrap();
+    }
+    render.push_str("    Ok(())\n");
+    let output = native(&render);
+    assert_eq!(output.lines().count(), 256 + boundary.len());
+
+    let mut lookups = format!(
+        r#"{spell}
+def lookup(word: str, expected: str) -> Result[(), AllocError | IoError]:
+    a = budget(4096)?
+    mut table: dict[str, list[i64]] = {{}}?
+    table.insert(expected, a.list_with_capacity[i64](8)?)?
+    b = budget(4096)?
+    query = with use(&b):
+        spell(word)?
+    found = table.pop(query).is_some()
+    drop(a)
+    if not found:
+        print(expected, query)?
+    Ok(())
+
+def main() -> Result[(), AllocError | IoError]:
+"#
+    );
+    for (code, expected) in (0..256).chain(boundary).zip(output.lines()) {
+        writeln!(lookups, "    lookup(\"\\u{{{code:x}}}\", {expected:?})?").unwrap();
+    }
+    assert_eq!(native(&format!("{lookups}    Ok(())\n")), "");
+    reject(
+        &format!("{lookups}    lookup(\"é\", \"different\")?\n    Ok(())\n"),
+        &["allocator `a`", "table[\"different\"]", "depends on it"],
+    );
+}
+
+#[test]
 fn decimal_keys_match_the_native_formatter_up_to_the_byte_limit() {
     let source = program(
         r#"a = budget(4096)?
@@ -2171,6 +2285,10 @@ print(query, len(table))?"#,
         ("{-9223372036854775808:022d}", "-009223372036854775808"),
         ("{9223372036854775807u64:020d}", "09223372036854775807"),
         ("{7:01d}{8:01d}", "78"),
+        ("{7:>1d}", "7"),
+        ("{-7:>4d}", "  -7"),
+        ("{-7i8!r}{255u8!a}{0i32!s}", "-72550"),
+        ("{True!r}/{False!s}/{True!a}", "True/False/True"),
         ("é{7:062d}", &format!("é{}7", "0".repeat(61))),
     ] {
         let example = source.replace("ITEM", literal).replace("FMT", field);
@@ -2184,7 +2302,7 @@ print(query, len(table))?"#,
         .replace("ITEM", &format!("é{}7", "0".repeat(62)))
         .replace("FMT", "é{7:063d}");
     reject(&long, &["allocator `a`", "table[..]", "may depend"]);
-    for unknown in ["{7:4096d}", "{7:>1d}", "{7!r}"] {
+    for unknown in ["{7:4096d}", "{7:0>1d}", "{7.0:.0f}"] {
         reject(
             &source.replace("ITEM", "7").replace("FMT", unknown),
             &["allocator `a`", "table[\"7\"]", "may depend"],
@@ -2415,11 +2533,11 @@ fn each_item_can_outlive_the_unrelated_provider_after_cancellation() {
     for uncertain in [
         stop.replace(
             "    first =",
-            "    if len(f\"{1!r}\"?) == 1:\n        drop(take(&mut it))\n    first =",
+            "    if len(f\"{1.0:.0f}\"?) == 1:\n        drop(take(&mut it))\n    first =",
         ),
         stop.replace(
             "    yield one",
-            "    if len(f\"{1!r}\".unwrap()) == 1:\n        yield one",
+            "    if len(f\"{1.0:.0f}\".unwrap()) == 1:\n        yield one",
         ),
     ] {
         reject(&uncertain, &["allocator `b`", "`first` may depend"]);
@@ -2566,12 +2684,12 @@ fn suspended_generator_writes_outlive_cancellation_or_completion() {
     assert_eq!(native(&moved), out);
     let optional = pending.replace(
         "    drop(it)",
-        "    if len(f\"{0!r}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
+        "    if len(f\"{0.0:.0f}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
     );
     let early = resumed
         .replace(
             "    out.clear()",
-            "    if len(f\"{0!r}\".unwrap()) == 1:\n        return\n    out.clear()",
+            "    if len(f\"{0.0:.0f}\".unwrap()) == 1:\n        return\n    out.clear()",
         )
         .replace("print(next(it).unwrap())?", "print(next(it))?");
     for input in [optional, early] {

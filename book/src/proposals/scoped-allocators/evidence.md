@@ -126,7 +126,8 @@ the value. A set's `pop` transfers the stored member itself.
 
 The checker compares text by contents up to 64 bytes. It can reconstruct
 simple interpolations of known integers, Booleans and strings, including
-decimal integers padded with spaces or zeros to a fixed width. It also
+`!s`, `!r` and `!a` without a format specification. It recognizes decimal
+integers padded with spaces or zeros to a fixed width. It also
 follows slices of known text by Unicode scalar position. The spelling
 and the result's backing are separate facts. It distinguishes the scalar count
 for `len` from the byte count for `byte_len`. Known membership can rule
@@ -143,7 +144,7 @@ If the checker loses track of the frame or the caller accesses the
 destination, it keeps the possible writes. Dropping the frame can never
 undo a later edit by the caller.
 
-The independent comparisons below cover 113,673 cases.
+The independent comparisons below cover 113,937 cases.
 
 | Independent check | Cases | What was compared |
 | --- | ---: | --- |
@@ -154,6 +155,7 @@ The independent comparisons below cover 113,673 cases.
 | Slice positions | 20,736 | Enumerate positions for 18 lengths, 12 choices per bound and eight steps. Check which of the last eight inputs survive, each removal and the empty result. |
 | Nested copies | 1,536 | Vary the providers of the outer list, inner row, payload and destination independently. Compare copy and reverse slicing for numbers, strings and shared handles. |
 | Dictionary values | 512 | Compare two inserts and a pop with a concrete ordered map. Retain the table or the popped item. Known keys must be exact. For unknown keys the proof must cover every possible equality pattern. |
+| Quoted keys | 264 | Compare ordinary native `!r` and `!a` spellings with lookups using a selected provider. Include the first 256 scalars, UTF-8 boundaries and the largest Unicode scalar. |
 | Stored keys and values | 24,576 | Compare storage retained by a concrete map and returned by a lookup or pop after a branch, insert or bulk update. Include unknown equalities and missing entries. |
 | Range count | 3,468 | Compare direct iteration with the inferred count, using both directions, empty and non-divisible ranges. Separate tests cover integer extremes. |
 | Final list position | 1,980 | Compare the inferred last position with ordinary list arithmetic for 11 loop bodies, four initial lengths, nine counts and five indices. |
@@ -166,19 +168,21 @@ ordinary checking and the experiment. They cover recursion, a function
 value, a callback, a closure, a generator, a joined worker, safe field
 order, relocation, a final insertion after a loop and a dead conditional.
 
-Ten more controls pass. They cover removing the first of nine items, a
+Further controls pass. They cover removing the first of nine items, a
 dead branch tested against an empty list's length, `xs.pop(len(""))` and
 four positions after a loop and a final append. Skipping 22 in `range(40)`
 permits `xs.pop(39)`. Stopping at `len(xs) == 22` permits `xs.pop(22)`,
 with either `break` or `continue`. Dictionary cases remove the only entry
-with `table.pop(7)` or find `"item7"` with `f"item{7}"` and `f"item{7:01d}"`.
+with `table.pop(7)` or find `"item7"` with `f"item{7}"`, `f"item{7:01d}"`
+and `f"item{7!r}"`. The conversion can add a scratch request even when
+the spelling matches.
 These controls say little about rejection rates in applications. Two
 small variations show where the checker loses precision.
 
 | Rejected edit | What remains unknown | Accepted equivalent in this example |
 | --- | --- | --- |
 | `xs.pop(35)` after skipping five separate indices in `range(40)` and appending once more | The fifth comparison exceeds the bound for a single path | `xs.pop()` |
-| Removing `"item7"` with `table.pop(f"item{7!r}"?)` | The effect of the representation conversion | `table.pop("item7")`, which also avoids allocating the query |
+| Removing `"item7"` with `table.pop(f"item{7.0:.0f}"?)` | The spelling of a floating-point field | `table.pop("item7")`, which also avoids allocating the query |
 
 The proof rejects a merge that would erase a destruction right. It also
 excludes uncertain borrowed positions, mutable access to an owner from
@@ -245,14 +249,14 @@ separate compilation.
 
 ## Native results
 
-All 111 runnable cases passed `--check` and produced identical output in
+All 112 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 68 edits that request premature release,
+tries `escapes.arena` and 69 edits that request premature release,
 including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 414 attempts produced a binary.
+combinations. None of the 420 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-222 default and fast-compile runs. These checks cover
+224 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -415,7 +419,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 225 attempts
+The sweeps below refuse each successive request. All 271 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter, JSON and formatting.
 
@@ -432,6 +436,7 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | Collection of 40 yielded items | 7 |
 | Formatting a key with two padded integers | 13 |
 | Formatter buffers, input list, field spelling and publication | 5 + 3 + 4 + 1 |
+| Formatting a key with escaped Unicode text | 46 |
 | Reading list in a separate package, scratch then output | 9 + 21 |
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
@@ -461,6 +466,14 @@ In `format_spec.arena` an invalid fill, alignment or width released both
 providers before the caller printed `InvalidSpec`. A valid specification
 produced `···é🙂···` after the input provider was gone. Both the matched
 text and the original result kept the output storage live.
+
+In `quoted_key.arena` a 48-byte key used 46 requests for 3,680 bytes.
+Rendering `!a` grows the cursor as it writes the escaped text. Peak live
+storage was 976 bytes. A budget of that size sufficed twice. A bump
+region retained earlier buffers, so 3,680 bytes sufficed once. Taking
+one byte away from either limit made the first attempt fail. Releasing
+the input was valid before lookup. Releasing the key's provider required
+removing the entry and dropping the local name.
 
 | Case | Observation |
 | --- | --- |

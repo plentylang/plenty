@@ -1,0 +1,48 @@
+def key(text: str, ok: bool) -> Result[str, AllocError]:
+    f"record {7!r}/{ok!s} {text!a}"
+
+def word() -> str:
+    return "Café \"a\" \n🙂 data"
+
+def limits() -> Result[(), AllocError | IoError]:
+    small = budget(975)?
+    live = budget(976)?
+    short = bump(3679)?
+    region = bump(3680)?
+    for i in range(2):
+        a = with use(&small):
+            key(word(), True).is_ok()
+        b = with use(&live):
+            key(word(), True).is_ok()
+        c = with use(&short):
+            key(word(), True).is_ok()
+        d = with use(&region):
+            key(word(), True).is_ok()
+        print("limits", a, b, c, d)?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    limits()?
+    for at in range(1, 47):
+        keys = trace("keys", at)?
+        with use(&keys):
+            print(key(word(), True).is_err())?
+        drop(keys)
+        print("baseline")?
+    source = trace("source", 0)?
+    input = with use(&source):
+        word()[:]?
+    keys = trace("keys", 0)?
+    name = with use(&keys):
+        key(input, True)?
+    drop(input)
+    drop(source)
+    mut table: dict[str, list[i64]] = {}?
+    table.insert(name, [42]?)?
+    print(name)?
+    drop(name)
+    found = table.pop("record 7/True \"Caf\\u{e9} \\\"a\\\" \\n\\u{1f642} data\"")
+    drop(keys)
+    print(found, len(table))?
+    print("baseline")?
+    Ok(())

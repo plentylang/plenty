@@ -81,6 +81,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   alignment and width. On success both `result.Ok` and the matched
   `text` keep the output alive. On an invalid specification the
   caller can release the provider before printing the error.
+- `quoted_key.arena` compares a live-byte budget with a bump region.
+  The same 48-byte key fits a 976-byte budget twice. A 3,680-byte
+  region can build it once. Change `record 7/True` in the lookup to
+  `record 7/False` to keep the stored key live.
   Compare the exact budget with the one-byte-short budget.
 - Compare `nested_slice.arena` and `shared_slice.arena`. Removing a
   copied numeric row transfers its destination policy. Removing a

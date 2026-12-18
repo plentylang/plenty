@@ -3,9 +3,34 @@
 //! Keep stored keys separate from values even for unknown keys and overflow.
 use super::*;
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 const LIMIT: usize = 8;
 const KEY_BYTES: usize = 64;
+
+// Match std.fmt.Formatter.debug_scalar, followed by ascii_text for !a.
+// In particular quotes and controls use Plenty's own escape spelling.
+fn quote(text: &mut String, value: &str, ascii: bool) -> Option<()> {
+    text.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => text.push_str("\\\""),
+            '\\' => text.push_str("\\\\"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            '\t' => text.push_str("\\t"),
+            _ if ch.is_control() || (ascii && !ch.is_ascii()) => {
+                write!(text, "\\u{{{:x}}}", ch as u32).ok()?;
+            }
+            _ => text.push(ch),
+        }
+        if text.len() >= KEY_BYTES {
+            return None;
+        }
+    }
+    text.push('"');
+    Some(())
+}
 
 // Keep the spelling independent of the allocation facts. A key produced
 // under A can compare equal to a literal and still retain A's backing.
@@ -17,7 +42,6 @@ pub(super) fn formatted_key(f: &CompiledFn, args: &[Operand]) -> Option<Shape> {
     else {
         return None;
     };
-    use std::fmt::Write;
     let start = match scratch {
         None => 0,
         Some(0) => 1,
@@ -37,11 +61,16 @@ pub(super) fn formatted_key(f: &CompiledFn, args: &[Operand]) -> Option<Shape> {
             return None;
         };
         match (part, &value.value.shape, &**inner) {
-            (FormatPart::Plain, Shape::Int(n), t) if t.is_int() => write!(text, "{n}").ok()?,
-            (FormatPart::Plain, Shape::Bool(flag), Ty::Bool) => {
+            (FormatPart::Plain | FormatPart::Repr { .. }, Shape::Int(n), t) if t.is_int() => {
+                write!(text, "{n}").ok()?;
+            }
+            (FormatPart::Plain | FormatPart::Repr { .. }, Shape::Bool(flag), Ty::Bool) => {
                 text.push_str(if *flag { "True" } else { "False" });
             }
             (FormatPart::Plain, Shape::Text(s, _), Ty::Str) => text.push_str(s),
+            (FormatPart::Repr { ascii }, Shape::Text(s, _), Ty::Str) => {
+                quote(&mut text, s, *ascii)?
+            }
             // The integer case of std.fmt.Formatter.number, without a
             // prefix or grouping. Zeros follow the sign, spaces precede it.
             (FormatPart::Decimal { width, zero }, Shape::Int(n), t)

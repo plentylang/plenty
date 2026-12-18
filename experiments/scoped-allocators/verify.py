@@ -80,6 +80,7 @@ PREMATURE = {
     ],
     "padded_key": [("section   5", "section  5")],
     "provider_state": [("    drop(names)\n", ""), ("            drop(child)", "            drop(names)\n            drop(child)")],
+    "quoted_key": [("record 7/True", "record 7/False")],
     "recursion": [("    drop(x)\n", "")],
     "repeat_copy": [("    drop(a)\n", ""), ("    print(final)", "    drop(a)\n    print(final)")],
     "report": [("Result[bool,", "Result[str,"), ("Ok(correct)", "Ok(encoded)")],

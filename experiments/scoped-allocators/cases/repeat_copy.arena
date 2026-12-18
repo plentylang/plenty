@@ -1,11 +1,11 @@
 def main() -> Result[(), IoError | AllocError]:
     a = trace("A", 0)?
-    first = {f"key {1!r}"?: ["plain"]?}?
+    first = {f"key {1.0:.0f}"?: ["plain"]?}?
     mut next = copy(first)?
     drop(first)
     name = with use(&a):
         "the retained second name"[:]?
-    next.insert(f"key {2!r}"?, [name]?)?
+    next.insert(f"key {2.0:.0f}"?, [name]?)?
     drop(name)
     final = copy(next)?
     drop(next)
