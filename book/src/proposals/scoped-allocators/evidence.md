@@ -188,7 +188,7 @@ list that saves titles lives outside the budget.
 
 The first title is a valid owner. Dropping the list and the explicit
 arena handle leaves that title holding the entire arena live. The second
-arena cannot fit. With promotion each job releases all three setup blocks
+arena cannot fit. With promotion each job releases its scratch block
 before the next one starts. The parent observes eight string blocks and
 two budget blocks when the caller inspects the saved titles. All ten
 return when the list is dropped.
@@ -220,11 +220,45 @@ ordinary reverse cleanup on every edge. The checker has three tasks.
    effects that could publish data or suspend execution.
 
 At `20debbbf3` the old checker occupied 6,458 lines of Rust plus 1,570
-lines of internal tests. The new boundary checks fit in roughly 350
-lines in `experiments/scoped-allocators/scratch.rs`. This comparison
-excludes selection, lowering, native copying and integration tests.
+lines of internal tests. The boundary checks in `scratch.rs` take about
+360 lines. The optional cleanup decision in `bulk.rs` takes about 260.
+This comparison excludes selection, lowering, native code and tests.
 The smaller checker gives up decisions about arbitrary `drop(arena)`,
 ownership transfers between arenas and the precise contents of collections.
+
+### One parent block, two cleanup paths
+
+The private arena requests one aligned block. Its first 64 bytes hold
+the provider header, cursor and backing owner. The rest holds the requested
+capacity. A 4 KiB arena charges its parent 4,224 bytes including the
+parent's backing header. Each allocation takes a disjoint range from the
+end. Growth can leave earlier ranges unused until the scope ends.
+
+1. **Ordinary cleanup** gives each range a share of the backing block.
+   Local owners release their children as usual. This preserves the order
+   of `__del__` calls, releases external resources and balances references
+   to data borrowed or copied from the caller. The parent sees one release.
+2. **Bulk cleanup** lets the region own all ranges. Boxes, text and
+   collections can omit the prefix used for individual release. An inert
+   header keeps a drop from scheduling work for children. Growing a list
+   borrows its allocator from the region. Once all local uses finish,
+   releasing the scope's handle returns the whole block.
+
+The second path needs more than a common allocator. A list can hold
+objects with observable cleanup even if every byte came from one region.
+The compiler requires allocation-independent inputs, checks the structural
+types of new owners and follows direct calls through their specialized
+bodies. It accepts known local storage operations and a dedicated
+promotion at the exit. A custom destructor, a captured string, another
+provider or an unsupported operation keeps the first path for that
+scope. An inner scope can qualify independently while its parent keeps
+ordinary cleanup. No per-element allocator identifier or insertion check
+is needed.
+
+The experiment removes the recursive release walk for eligible trees.
+It can still issue a release for a top-level value, run the parent
+callback and clear a returned byte range. The cost of the parent's
+release policy can depend on the block size.
 
 ## Where scratch draws the line
 
@@ -257,17 +291,19 @@ effects, callbacks, compiler-generated temporaries and new operations.
 
 The tracing parent records each request, grant, refusal, release and
 destruction. Live grants have distinguishable extents. At a scratch
-exit the driver tests look for removal of the specific setup blocks
+exit the driver tests look for removal of the specific arena block
 before reading the outcome. A promoted result can own other blocks at
 that point. The tests also check final bytes, block counts and provider
 destruction, including providers with no grants.
 
 | Cases in `experiments/scoped-allocators/cases/` | Observation |
 | --- | --- |
-| `reclaim` and `partial` | 1,000 normal exits and 6,000 attempts spanning three setup refusals, early return, normal completion and exhaustion inside the body reach the expected baseline. |
-| `scratch_exits` | A local destructor runs before the first arena release on completion, `return`, `?`, `break` and `continue`. A later list uses the restored parent. |
-| `scratch_native` | A report keeps values, a key union, decoded text and integers read from columns and a shared owner. The parent recovers the region before the report is read, on all 12 parent refusals and on exhaustion inside the body. The shared handle itself cannot be promoted. |
-| `scratch_promote` | Seven appearances of one shared string in a record, option, list, dictionary, box and set survive. Three of 24 parent blocks return before the caller reads the report. The output owns the other 21. Refusing each request in turn releases the entire successful prefix. |
+| `reclaim` and `partial` | 1,000 normal exits and 4,000 attempts spanning setup refusal, early return, normal completion and exhaustion inside the body reach the expected baseline. |
+| `scratch_bulk` | Nested boxes, a growing list, a dictionary and a set use one parent block. Normal completion, early return, exhaustion, `break` and `continue` give identical traces with either cleanup path. |
+| `scratch_cleanup` and `scratch_exits` | Destructors can read their fields before the grant returns on every exit. Captured text and text from another provider retain ordinary cleanup. |
+| `mixed_owners` | A list grows under one provider and shares a string from another. A dictionary releases a value while a set retains the key. A third test refuses a copy of a boxed list, then moves the box into a spare slot without a request. |
+| `scratch_native` | A report keeps values, a key union, decoded text and integers read from columns and a shared owner. The parent recovers the region before the report is read, on all 10 parent refusals and on exhaustion inside the body. The shared handle itself cannot be promoted. |
+| `scratch_promote` | Seven appearances of one shared string in a record, option, list, dictionary, box and set survive. One of 22 parent blocks returns before the caller reads the report. The output owns the other 21. Refusing each request in turn releases the entire successful prefix. |
 | `scratch_errors` and `scratch_json` | Explicit success and error returns survive promotion. The parser can also reduce a recursive tree to an integer, or publish encoded text and structured errors. |
 | `scratch_nested` | A first promotion goes to the enclosing scratch arena. A second goes to its parent. A nested `with system()` cannot redirect the exit copy. |
 | `scratch_growth` | The first append to an empty promoted list fails through the entry parent. Retrying uses that same parent. A new list uses the later selection. |
@@ -282,7 +318,7 @@ uninitialized destination slot before dropping a partial box or table.
 `scratch_shapes.arena` compares 20 variants against freshly built values,
 including tuple keys, optional text, nested boxes and tables after a
 deletion. Each variant runs until the first success after refusing every
-request in turn. All 277 refusals released the successful prefix before
+request in turn. All 237 refusals released the successful prefix before
 the caller saw the error. All 20 successes matched their controls.
 
 ## Measured costs
@@ -295,6 +331,35 @@ The experiment README gives the commands and raw sample paths. Heap
 calls include provider overhead. A request in the tracing examples
 counts the storage requested from the provider.
 
+### Does cleanup visit each element?
+
+An ordinary helper builds `[Box(i)? for i in range(n)]`. The caller
+checks the length inside a 96 KiB scratch scope. All three builds use
+the same source. Times include constructing 4,000 lists of 512 boxes.
+An independent run increases capacity in 16-byte steps until one list
+fits. The two right columns count calls to `release_collection_content`
+for one list under Callgrind.
+
+| Cleanup | Run ms | User instructions | First fit in bytes | 1 box | 512 boxes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plenty bump provider at `1386e1d73` | 478.65 | 5.52 billion | 74,416 | 2 | 513 |
+| One block with retained ranges | 119.59 | 2.26 billion | 49,376 | 2 | 513 |
+| One block with bulk cleanup | 76.26 | 1.41 billion | 32,944 | 0 | 0 |
+
+Most of the gain comes from using one private block and carving ranges
+directly. The middle row isolates that change. Removing individual
+owner prefixes and the cleanup walk saves another 36% of elapsed time
+on this input. The two top-level `plenty_release` calls remain. With 512
+boxes the runtime's `release_next` calls fall from 1,536 to zero.
+
+Separate profiles of 512 entries count `release_collection_content`
+calls for two hash collections. A dictionary mapping integers to boxed
+lists drops from 1,025 calls to zero. A set of integer and string pairs
+sharing one string drops from 513 to zero. Construction still costs
+work per entry. For example, the dictionary loop calls `plenty_release`
+after each insertion on both paths. These measurements do not predict
+how often a real application will qualify.
+
 ### Keeping the result
 
 Each of 50,000 iterations creates a fresh 4 KiB arena, a long string
@@ -305,17 +370,18 @@ longer lifetime in the budget example.
 
 | Case | Compile ms | Run ms | Text bytes | Heap calls per job | Peak heap bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Count, manual arena | 80.58 | 80.50 | 211,274 | 3 | 4,440 |
-| Count, scratch | 80.19 | 79.29 | 211,338 | 3 | 4,440 |
-| Retain arena through list | 78.48 | 79.34 | 211,510 | 3 | 4,440 |
-| Rebuild list and strings explicitly | 80.58 | 100.43 | 221,511 | 10 | 5,400 |
-| Promote list | 81.13 | 101.53 | 230,790 | 10 | 5,400 |
+| Count, manual arena | 84.15 | 84.58 | 211,174 | 3 | 4,440 |
+| Count, scratch | 83.79 | 18.79 | 185,276 | 1 | 4,224 |
+| Retain arena through list | 84.40 | 82.04 | 211,410 | 3 | 4,440 |
+| Rebuild list and strings explicitly | 86.76 | 108.22 | 221,567 | 10 | 5,400 |
+| Promote list | 83.40 | 39.21 | 204,945 | 8 | 5,184 |
 
-The count kernels have identical allocation and reference-count traffic.
-The copy kernels each add seven heap calls and 960 bytes per job. They
-rebuild the list and duplicate the string four times. Promotion adds
-9,279 text bytes over the hand-written copy. Sharing repeated fields in
-the new output would require additional machinery.
+Scratch saves two setup calls per iteration. Each copy adds seven
+heap calls and 960 bytes over the corresponding count. Both rebuild
+the list and duplicate the string four times. This comparison includes
+the different arena implementations. It does not isolate the cost of
+the copy algorithm. Sharing repeated fields in the new output would
+require additional machinery.
 
 ### Selecting a default
 

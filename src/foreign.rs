@@ -94,6 +94,13 @@ impl Declaration {
 /// These declarations are available only in trusted interface modules.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intrinsic {
+    /// An isolated scope whose direct operations permit bulk cleanup. The
+    /// call-graph pass completes the proof once all specializations exist.
+    #[cfg(feature = "scoped-alloc-spike")]
+    Scratch {
+        calls: Vec<String>,
+        bulk: std::sync::OnceLock<bool>,
+    },
     /// Compiler-generated only: move a complete Plenty slot, including inline
     /// payload relocation. Not admitted by trusted C declaration syntax.
     SlotPut,
@@ -172,6 +179,13 @@ pub(crate) fn may_select_text(opcode: i64) -> bool {
 /// The emitted std allocator primitive (not a function name or a source import).
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;
+    #[cfg(feature = "scoped-alloc-spike")]
+    if let crate::op::Op::ForeignCall { declaration, .. } = op
+        && let Target::Intrinsic(intrinsic) = &declaration.target
+        && matches!(**intrinsic, Intrinsic::Scratch { .. })
+    {
+        return Some(crate::collection_opcodes::ALLOCATOR_SCRATCH);
+    }
     #[cfg(feature = "scoped-alloc-spike")]
     if matches!(op, crate::op::Op::Box(crate::boxed::BoxOp::Selected(_))) {
         return Some(crate::collection_opcodes::ALLOCATOR_BOX);

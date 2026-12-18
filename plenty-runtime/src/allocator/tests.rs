@@ -51,6 +51,100 @@ fn bytes(size: usize) -> Layout {
     Layout::from_size_align(size, 8).unwrap()
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
+fn scratch_reserves_once_and_retained_ranges_keep_the_grant_alive() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    // SAFETY: retained ranges have no lifetime restriction.
+    let scratch = unsafe { Allocator::scratch(&parent, 128, false) }.unwrap();
+    drop(parent);
+    let mut first = scratch.allocate(bytes(64)).unwrap();
+    first.bytes_mut().fill(42);
+    let mut last = scratch
+        .allocate(Layout::from_size_align(64, 64).unwrap())
+        .unwrap();
+    assert!(last.alignment() >= 64);
+    assert_eq!(last.bytes(), &[0; 64]);
+    last.bytes_mut().fill(19);
+    let tail = first.split_off(60);
+    drop(first);
+    assert!(matches!(
+        scratch.allocate(bytes(1)),
+        Err(AllocError::OutOfMemory)
+    ));
+    drop(scratch);
+    assert_eq!(last.bytes(), &[19; 64]);
+    drop(last);
+    assert_eq!(tail.bytes(), &[42; 4]);
+    assert_eq!(counts.allocations.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.releases.load(Ordering::Relaxed), 0);
+    drop(tail);
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
+fn bulk_scratch_needs_only_the_scope_owner_even_for_split_ranges() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    // SAFETY: only plain bytes are accessed, entirely within this scope.
+    let scratch = unsafe { Allocator::scratch(&parent, 4096, true) }.unwrap();
+    for i in 0..256 {
+        let mut range = scratch.allocate(bytes(16)).unwrap();
+        let mut tail = range.split_off(8);
+        assert!(range.backing.owner().is_none() && tail.backing.owner().is_none());
+        tail.bytes_mut().fill(i as u8);
+        assert_eq!(range.bytes(), &[0; 8]);
+        // A bulk owner discards all the ranges without visiting them.
+        std::mem::forget((range, tail));
+    }
+    assert!(matches!(
+        scratch.allocate(bytes(1)),
+        Err(AllocError::OutOfMemory)
+    ));
+    assert_eq!(counts.allocations.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.releases.load(Ordering::Relaxed), 0);
+    drop(scratch);
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+#[test]
+fn scratch_checks_setup_and_range_layout_before_advancing() {
+    let counts = Arc::new(Counts::default());
+    let root = Allocator::system();
+    let parent = create(&root, policy(root.clone(), &counts));
+    // SAFETY: retained ranges have no lifetime restriction.
+    let reserve = |n| unsafe { Allocator::scratch(&parent, n, false) };
+    for n in [-1, i64::MAX] {
+        assert!(matches!(reserve(n), Err(AllocError::CapacityOverflow)));
+    }
+    assert_eq!(counts.allocations.load(Ordering::Relaxed), 0);
+    let empty = reserve(0).unwrap();
+    assert!(empty.allocate(bytes(0)).unwrap().bytes().is_empty());
+    assert!(matches!(
+        empty.allocate(bytes(1)),
+        Err(AllocError::OutOfMemory)
+    ));
+    let odd = reserve(65).unwrap();
+    assert!(matches!(
+        odd.allocate(Layout::from_size_align(1, 128).unwrap()),
+        Err(AllocError::OutOfMemory)
+    ));
+    assert!(matches!(
+        odd.allocate(bytes(66)),
+        Err(AllocError::OutOfMemory)
+    ));
+    assert_eq!(odd.allocate(bytes(65)).unwrap().bytes(), &[0; 65]);
+    drop((odd, empty));
+    assert_eq!(counts.allocations.load(Ordering::Relaxed), 2);
+    assert_eq!(counts.clean.load(Ordering::Relaxed), 2);
+}
+
 #[test]
 fn system_blocks_are_initialized_aligned_and_split_disjointly() {
     for alignment in [1, 2, 8, 16, 64, 4096] {

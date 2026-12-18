@@ -65,6 +65,16 @@ pub(crate) unsafe fn operation(op: i64, a: u128, b: u128, ty: *const Type) -> u1
     }
 }
 
+#[cfg(feature = "scoped-alloc-spike")]
+pub(crate) unsafe fn scratch(parent: u128, size: i64, bulk: bool) -> u128 {
+    // SAFETY: the compiler limits bulk to a closed, isolated scratch body.
+    let parent = unsafe { borrow_handle(parent) };
+    match unsafe { Allocator::scratch(&parent, size, bulk) } {
+        Ok(arena) => ManuallyDrop::new(arena).0.unwrap().as_ptr() as u128,
+        Err(error) => (1 + 2 * error as u128) << 64,
+    }
+}
+
 /// `array[u64, 3]` is three packed words plus eight bytes of inline tail
 /// padding. Only std.alloc owns these arrays; ordinary code cannot obtain or
 /// construct the enclosing ByteBlock's private field. Copying these words is
@@ -73,7 +83,9 @@ pub(super) unsafe fn read_block(storage: u128) -> ManuallyDrop<Block> {
     let words = storage as *const u64;
     unsafe {
         ManuallyDrop::new(Block {
-            backing: NonNull::new(words.read() as *mut Backing).expect("live block backing"),
+            backing: Lease::Retained(
+                NonNull::new(words.read() as *mut Backing).expect("live block backing"),
+            ),
             data: NonNull::new(words.add(1).read() as *mut u8).expect("live block data"),
             len: words.add(2).read() as usize,
         })
@@ -84,7 +96,13 @@ pub(super) unsafe fn write_block(storage: u128, block: Block) -> u128 {
     let block = ManuallyDrop::new(block);
     let words = storage as *mut u64;
     unsafe {
-        words.write(block.backing.as_ptr() as u64);
+        words.write(
+            block
+                .backing
+                .owner()
+                .expect("public block owns its backing")
+                .as_ptr() as u64,
+        );
         words.add(1).write(block.data.as_ptr() as u64);
         words.add(2).write(block.len as u64);
         words.add(3).write(0);

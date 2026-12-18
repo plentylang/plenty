@@ -115,7 +115,7 @@ impl Lower<'_> {
         #[cfg(feature = "scoped-alloc-spike")]
         if let Some((first, spare)) = scratch {
             self.spare_operands.extend(spare);
-            self.check_scratch(&manager.at, start, body, &ops[first..], &result)?;
+            self.check_scratch(&manager.at, start, body, &mut ops[first..], &result)?;
         }
         self.finish_with(start, &result, ops);
         self.contexts.truncate(contexts);

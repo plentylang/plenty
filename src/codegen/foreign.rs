@@ -43,6 +43,17 @@ impl Lowerer<'_, '_> {
         }
         args.reverse();
         let value = match intrinsic {
+            #[cfg(feature = "scoped-alloc-spike")]
+            Intrinsic::Scratch { bulk, .. } => {
+                let approved = bulk.get().copied().unwrap_or(false);
+                args.push(self.bcx.ins().iconst(types::I64, i64::from(approved)));
+                let packed = self.collection_call(
+                    crate::collection_opcodes::ALLOCATOR_SCRATCH,
+                    &args,
+                    None,
+                )?;
+                Some(self.unpack(packed, &sig.outputs[0]))
+            }
             Intrinsic::Allocator { opcode, descriptor } => {
                 use crate::collection_opcodes::{
                     ALLOCATOR_BLOCK, ALLOCATOR_BLOCK_SPLIT, ALLOCATOR_BOX, allocator_copy,

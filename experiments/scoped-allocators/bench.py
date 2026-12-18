@@ -4,15 +4,15 @@ Run at the repository root with both release drivers built. Nothing in this
 program modifies the compiler, the runtime, or a cache entry.
 """
 import argparse
-from collections import Counter
 import json
 import os
-from pathlib import Path
 import platform
 import re
-from statistics import median
 import subprocess
 import sys
+from collections import Counter
+from pathlib import Path
+from statistics import median
 from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -210,9 +210,12 @@ def check_helpers(rounds, previous):
         if previous:
             commands["previous_selection"] = [previous, "--check", selected]
         samples = batches(commands, rounds)
-        print(json.dumps(dict(depth=depth, source_bytes=path.stat().st_size,
-                              check_ms=samples,
-                              medians={k: median(v) for k, v in samples.items()})), flush=True)
+        print(json.dumps({
+            "depth": depth,
+            "source_bytes": path.stat().st_size,
+            "check_ms": samples,
+            "medians": {k: median(v) for k, v in samples.items()},
+        }), flush=True)
 
 
 def atomic_counts(exe):
@@ -274,7 +277,7 @@ def profile(case, n, generate):
     path = exe.with_suffix(".massif")
     run("valgrind", "-q", "--tool=massif", "--time-unit=B", "--peak-inaccuracy=0.0",
         "--max-snapshots=1000", f"--massif-out-file={path}", exe)
-    peak = max(map(int, re.findall(r"^mem_heap_B=(\d+)", path.read_text(), re.M)))
+    peak = max(map(int, re.findall(r"^mem_heap_B=(\d+)", path.read_text(), re.MULTILINE)))
     counts = atomic_counts(exe)
     counts["heap_calls"] = int(allocations.replace(",", ""))
     counts["heap_bytes"] = int(allocated.replace(",", ""))
@@ -301,6 +304,108 @@ def slab_bytes(exe):
     return remaining
 
 
+def cleanup_source(count, width, *, capacity=False):
+    head = """def build(n: i64) -> Result[list[Box[i64]], AllocError]:
+    [Box(i)? for i in range(n)]
+
+def run(n: i64, size: i64) -> Result[i64, AllocError]:
+    count = with scratch(size)?:
+        rows = build(n)?
+        len(rows)
+    Ok(count)
+
+"""
+    if capacity:
+        return head + f"""def main() -> Result[i32, IoError]:
+    for size in range(0, 98305, 16):
+        if run({width}, size).is_ok():
+            print(size)?
+            return Ok(0)
+    Ok(1)
+"""
+    return head + f"""def main() -> Result[i32, AllocError]:
+    for i in range({count}):
+        if run({width}, 98304)? != {width}:
+            return Ok(1)
+    Ok(0)
+"""
+
+
+def cleanup_table(kind, width):
+    rows = {
+        "dict": "{i: Box([i, i]?)? for i in range(n)}?",
+        "set": "{(i, label) for i in range(n)}?",
+    }[kind]
+    label = 'label = ("a long " + "temporary label")?\n        ' if kind == "set" else ""
+    return f"""def run(n: i64) -> Result[i64, AllocError]:
+    count = with scratch(1048576)?:
+        {label}rows = {rows}
+        len(rows)
+    Ok(count)
+
+def main() -> Result[i32, AllocError]:
+    if run({width})? != {width}:
+        return Ok(1)
+    Ok(0)
+"""
+
+
+def cleanup_profile(name, driver, kind, width):
+    """Count calls that resume row destruction, independent of inlining in the caller."""
+    source = WORK / f"{kind}.arena"
+    source.write_text(cleanup_source(1, width) if kind == "list" else cleanup_table(kind, width))
+    exe = WORK / f"{name}-{kind}-{width}"
+    run(driver[0], "--no-strip", *driver[1:], source, "-o", exe)
+    run("valgrind", "-q", "--error-exitcode=2", "--leak-check=full", exe)
+    atomic_counts(exe)
+    releases = Counter()
+    callee = ""
+    for line in exe.with_suffix(".cg").read_text().splitlines():
+        if line.startswith("cfn="):
+            callee = line[4:].split("::")[-1]
+        elif line.startswith("calls="):
+            releases[callee] += int(line.split()[0].split("=")[1])
+    counts = {f: releases[f] for f in ("release_collection_content", "release_next", "plenty_release")}
+    for function in ("release_collection_content", "release_next"):
+        if (counts[function] == 0) != (name == "bulk"):
+            raise RuntimeError(f"unexpected destruction for {name} {kind} of {width}: {counts}")
+    return counts
+
+
+def measure_cleanup(cpu, n, rounds, previous):
+    drivers = {"retained-ranges": [SPIKE, "--retain-scratch"], "bulk": [SPIKE]}
+    if previous:
+        drivers = {"previous": [previous.resolve()], **drivers}
+    source = WORK / "boxes.arena"
+    source.write_text(cleanup_source(n, 512))
+    builds = {name: [*driver, source, "-o", WORK / name] for name, driver in drivers.items()}
+    for command in builds.values():
+        run(*command)
+    runs = {name: ["taskset", "-c", str(cpu), WORK / name] for name in drivers}
+    times = batches(runs, rounds)
+    for name, driver in drivers.items():
+        profiles = {
+            kind: {width: cleanup_profile(name, driver, kind, width) for width in (1, 512)}
+            for kind in ("list", "dict", "set")
+        }
+        source.write_text(cleanup_source(1, 512, capacity=True))
+        probe = WORK / f"{name}-capacity"
+        run(*driver, source, "-o", probe)
+        result = {
+            "case": name, "cpu": cpu, "n": n, "width": 512, "run_ms": times[name],
+            "median_run_ms": median(times[name]), "perf": perf_counts(runs[name]),
+            "calls_per_scope": profiles, "first_capacity_step_16": int(run(probe).stdout),
+        }
+        print(json.dumps(result), flush=True)
+
+
+def perf_counts(command):
+    stats = run("perf", "stat", "-x", ",", "-e", "cycles:u,instructions:u",
+                *command, stderr=subprocess.PIPE)
+    return {parts[2]: int(parts[0]) for line in stats.stderr.splitlines()
+            if len(parts := line.split(",")) > 2 and parts[2] in ("cycles:u", "instructions:u")}
+
+
 def measure(cpu, n, rounds, trace_slabs, cases, generate):
     programs = {case: build(case, n, generate) for case in cases}
     builds = batches({k: cmd for k, (_, cmd) in programs.items()}, rounds)
@@ -315,20 +420,19 @@ def measure(cpu, n, rounds, trace_slabs, cases, generate):
         if binary.read_bytes() != alternate.read_bytes():
             raise RuntimeError(f"compare the generated control executables {binary} and {alternate}")
     for case, (exe, _) in programs.items():
-        stats = run("perf", "stat", "-x", ",", "-e", "cycles:u,instructions:u",
-                    *runs[case], stderr=subprocess.PIPE)
-        counters = {parts[2]: int(parts[0]) for line in stats.stderr.splitlines()
-                    if len(parts := line.split(",")) > 2 and parts[2] in ("cycles:u", "instructions:u")}
+        counters = perf_counts(runs[case])
         peak, before = profile(case, 100, generate)
         second, after = profile(case, 200, generate)
         # A slope removes fixed initialization effects, e.g. one provider
         # registration. Preserve zero and negative differences for inspection.
         rates = {k: (after[k] - before[k]) / 100 for k in sorted(before.keys() | after.keys())}
-        result = dict(case=case, cpu=cpu, n=n, compile_ms=builds[case], run_ms=times[case],
-                      median_compile_ms=median(builds[case]), median_run_ms=median(times[case]),
-                      perf=counters, executable_bytes=exe.stat().st_size,
-                      text_bytes=int(run("size", exe).stdout.splitlines()[1].split()[0]),
-                      peak_heap_bytes=[peak, second], per_iteration=rates)
+        result = {
+            "case": case, "cpu": cpu, "n": n, "compile_ms": builds[case], "run_ms": times[case],
+            "median_compile_ms": median(builds[case]), "median_run_ms": median(times[case]),
+            "perf": counters, "executable_bytes": exe.stat().st_size,
+            "text_bytes": int(run("size", exe).stdout.splitlines()[1].split()[0]),
+            "peak_heap_bytes": [peak, second], "per_iteration": rates,
+        }
         if trace_slabs:
             result["slab_bytes"] = slab_bytes(WORK / f"{case}-200")
         print(json.dumps(result), flush=True)
@@ -337,29 +441,34 @@ def measure(cpu, n, rounds, trace_slabs, cases, generate):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=24)
-    parser.add_argument("--iterations", type=int, help="default 20000 reports, 50000 scratch blocks or 500000 lists")
+    parser.add_argument("--iterations", type=int, help="default 4000 cleanup batches, 20000 reports, 50000 scratch blocks or 500000 lists")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--trace-slabs", action="store_true", help="use strace to measure retained mmap slabs")
-    parser.add_argument("--previous", type=Path, help="also check the selection input with a previous scoped_alloc driver")
+    parser.add_argument("--previous", type=Path, help="include a previous scoped_alloc driver as a control")
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--check-helpers", action="store_true", help="measure repeated helper checks only")
+    workload.add_argument("--cleanup", action="store_true", help="compare element destruction with bulk release")
     workload.add_argument("--scratch", action="store_true", help="compare reduction, retention and deep copies")
     workload.add_argument("--report", action="store_true", help="parse a URL, rank keys and encode JSON")
     args = parser.parse_args()
-    if args.previous and not args.check_helpers:
-        parser.error("--previous requires --check-helpers")
+    if args.previous and not (args.check_helpers or args.cleanup):
+        parser.error("--previous requires --check-helpers or --cleanup")
     if args.iterations is None:
-        args.iterations = 20_000 if args.report else 50_000 if args.scratch else 500_000
+        args.iterations = 4_000 if args.cleanup else 20_000 if args.report else 50_000 if args.scratch else 500_000
     if args.rounds < 1 or args.iterations < 1 or platform.machine() != "x86_64":
         parser.error("requires positive rounds and iterations on Linux x86-64")
     os.environ.update(PLENTY_CACHE="off", LC_ALL="C")
-    if args.report:
+    if args.cleanup:
+        WORK = WORK / "cleanup"
+    elif args.report:
         WORK = WORK / "report"
     elif args.scratch:
         WORK = WORK / "scratch"
     WORK.mkdir(parents=True, exist_ok=True)
     if args.check_helpers:
         check_helpers(args.rounds, args.previous)
+    elif args.cleanup:
+        measure_cleanup(args.cpu, args.iterations, args.rounds, args.previous)
     elif args.scratch:
         measure(args.cpu, args.iterations, args.rounds, args.trace_slabs, SCRATCH_CASES, scratch_source)
     elif args.report:

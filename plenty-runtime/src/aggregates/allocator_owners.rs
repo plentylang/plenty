@@ -5,8 +5,7 @@ use crate::allocator::{Allocator, Block};
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
 
-/// Keep the ordinary object header/content offsets unchanged. Only selected
-/// objects have this prefix, which owns the allocation containing itself.
+/// Selected objects with individual cleanup place this owner before the header.
 #[repr(C, align(16))]
 struct Owner {
     block: ManuallyDrop<Block>,
@@ -22,24 +21,17 @@ fn allocate<H, E>(
     ty: &'static Type,
     count: usize,
 ) -> Result<*mut H, AllocError> {
-    let object = memory::object_layout::<H, E>(count)?;
-    let (whole, offset) = Layout::new::<Owner>()
-        .extend(object)
-        .map_err(|_| AllocError::CapacityOverflow)?;
-    // Only Boxed/u128 and Collection/u8 call this helper. The fixed prefix is
-    // recoverable from either header, including after a queued child finishes.
-    assert_eq!(offset, size_of::<Owner>());
-    let mut block = allocator.allocate(whole.pad_to_align())?;
-    // SAFETY: the validated block contains both aligned regions. Owner keeps
-    // that exact block alive; typed consumers expose no safe byte views of it.
-    unsafe {
-        let base = block.as_mut_ptr();
-        base.cast::<Owner>().write(Owner {
-            block: ManuallyDrop::new(block),
-            ty,
-        });
-        Ok(base.add(offset).cast())
+    let (out, backing) = memory::selected_object::<H, E, Owner>(allocator, count)?;
+    if let Some(block) = backing {
+        // SAFETY: the prefix owns the entire allocation through queued cleanup.
+        unsafe {
+            out.cast::<Owner>().sub(1).write(Owner {
+                block: ManuallyDrop::new(block),
+                ty,
+            });
+        }
     }
+    Ok(out)
 }
 unsafe fn owner(header: *mut Header) -> *mut Owner {
     // SAFETY: only the selected-owner destroy callbacks call this helper.
@@ -62,7 +54,7 @@ unsafe fn try_box_new_in(
     // SAFETY: layout and type match; the caller transfers one initialized value.
     unsafe {
         boxed.write(Boxed {
-            header: Header::new(box_destroy),
+            header: Header::selected(allocator, box_destroy),
             slot: [],
         });
         let field = Boxed::content(boxed, content);
@@ -128,7 +120,7 @@ fn try_list_new_in(
         .checked_mul(stride)
         .ok_or(AllocError::CapacityOverflow)?;
     Layout::array::<u128>(bytes.div_ceil(16)).map_err(|_| AllocError::CapacityOverflow)?;
-    let entries = Entries::new_in(ty.key(), allocator.clone())?;
+    let entries = Entries::new_in(ty.key(), allocator)?;
     try_collection_with_entries_in(allocator, ty, capacity, entries)
 }
 
@@ -288,7 +280,7 @@ pub(super) fn try_collection_with_entries_in(
     entries: Entries,
 ) -> Result<*mut Collection, AllocError> {
     let mut collection = Collection {
-        header: Header::new(collection_destroy_in),
+        header: Header::selected(allocator, collection_destroy_in),
         ty,
         entries,
         table: Buckets::new(),

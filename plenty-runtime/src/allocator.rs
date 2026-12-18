@@ -32,11 +32,20 @@ pub(crate) struct Rejected<P> {
     pub provider: P,
 }
 
+#[derive(Clone, Copy)]
+enum Policy {
+    Provider {
+        allocate: unsafe fn(NonNull<ProviderHeader>, Layout) -> Result<Block, AllocError>,
+        release: unsafe fn(NonNull<ProviderHeader>, Block),
+    },
+    #[cfg(feature = "scoped-alloc-spike")]
+    Scratch { bulk: bool },
+}
+
 #[repr(C)]
 struct ProviderHeader {
     refs: AtomicUsize,
-    allocate: unsafe fn(NonNull<ProviderHeader>, Layout) -> Result<Block, AllocError>,
-    release: unsafe fn(NonNull<ProviderHeader>, Block),
+    policy: Policy,
     destroy: unsafe fn(NonNull<ProviderHeader>),
 }
 #[repr(C)]
@@ -188,6 +197,16 @@ unsafe fn destroy<P: Provider>(header: NonNull<ProviderHeader>) {
 }
 
 impl Allocator {
+    /// The caller must contain the result in its selected row storage and
+    /// skip dropping it for bulk scratch, even on an allocation failure.
+    pub(crate) unsafe fn for_rows(&self) -> Self {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if self.bulk() {
+            return Self(self.0);
+        }
+        self.clone()
+    }
+
     pub(crate) const fn system() -> Self {
         Self(None)
     }
@@ -225,8 +244,10 @@ impl Allocator {
             state.write(State {
                 header: ProviderHeader {
                     refs: AtomicUsize::new(1),
-                    allocate: allocate::<P>,
-                    release: release::<P>,
+                    policy: Policy::Provider {
+                        allocate: allocate::<P>,
+                        release: release::<P>,
+                    },
                     destroy,
                 },
                 active_thread: AtomicUsize::new(0),
@@ -244,8 +265,18 @@ impl Allocator {
         Ok((whole.pad_to_align(), offset))
     }
     pub(crate) fn allocate(&self, layout: Layout) -> Result<Block, AllocError> {
+        let provider = if let Some(header) = self.0 {
+            // SAFETY: this live handle retains the header and its policy.
+            match unsafe { header.as_ref().policy } {
+                Policy::Provider { allocate, .. } => Some((header, allocate)),
+                #[cfg(feature = "scoped-alloc-spike")]
+                Policy::Scratch { bulk } => return unsafe { scratch::carve(header, layout, bulk) },
+            }
+        } else {
+            None
+        };
         let (whole, offset) = Self::backing_layout(layout)?;
-        let (base, source) = match self.0 {
+        let (base, source) = match provider {
             None => {
                 // Explicit system selection, not Rust's ambient global router.
                 #[cfg(feature = "allocation-checks")]
@@ -255,11 +286,11 @@ impl Allocator {
                 let base = NonNull::new(base).ok_or(AllocError::OutOfMemory)?;
                 (base, Source::System(whole))
             }
-            Some(header) => callback(|| {
+            Some((header, allocate)) => callback(|| {
                 // Include validation: an invalid returned block must not escape
                 // through actor recovery after the callback unlocks its mutex.
                 // SAFETY: our live count keeps the matching vtable/state alive.
-                let mut block = unsafe { (header.as_ref().allocate)(header, whole)? };
+                let mut block = unsafe { allocate(header, whole)? };
                 if block.len < whole.size() || block.alignment() < whole.align() {
                     crate::fail("allocator provider returned insufficient extent or alignment");
                 }
@@ -285,7 +316,7 @@ impl Allocator {
                 source,
             });
             Ok(Block {
-                backing,
+                backing: Lease::Retained(backing),
                 data: NonNull::new_unchecked(base.as_ptr().add(offset)),
                 len: layout.size(),
             })
@@ -302,10 +333,37 @@ struct Backing {
     source: Source,
 }
 
+// A private scratch range can borrow the scope's backing. Ordinary blocks,
+// including every public ByteBlock, own a count even after a split.
+#[derive(Clone, Copy)]
+enum Lease {
+    Retained(NonNull<Backing>),
+    #[cfg(feature = "scoped-alloc-spike")]
+    Scoped,
+}
+
+impl Lease {
+    fn owner(self) -> Option<NonNull<Backing>> {
+        match self {
+            Self::Retained(ptr) => Some(ptr),
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Scoped => None,
+        }
+    }
+
+    fn split(self) -> Self {
+        if let Some(ptr) = self.owner() {
+            // SAFETY: the source block holds a count until the split finishes.
+            unsafe { retain(&ptr.as_ref().refs) };
+        }
+        self
+    }
+}
+
 /// Affine initialized bytes. Splitting creates disjoint ranges that retain a
 /// common backing owner. No public constructor or cloning can create overlap.
 pub(crate) struct Block {
-    backing: NonNull<Backing>,
+    backing: Lease,
     data: NonNull<u8>,
     len: usize,
 }
@@ -335,9 +393,8 @@ impl Block {
         assert!(at <= self.len, "Block.split_off: at");
         // SAFETY: both resulting ranges lie inside the retained allocation.
         unsafe {
-            retain(&self.backing.as_ref().refs);
             let result = Self {
-                backing: self.backing,
+                backing: self.backing.split(),
                 data: NonNull::new_unchecked(self.data.as_ptr().add(at)),
                 len: self.len - at,
             };
@@ -353,19 +410,22 @@ impl Block {
 }
 impl Drop for Block {
     fn drop(&mut self) {
+        let Some(backing) = self.backing.owner() else {
+            return;
+        };
         // SAFETY: the final range owns the backing. Move Source out before any
         // clearing/freeing; it may contain the block that physically holds it.
         unsafe {
-            if !final_release(&self.backing.as_ref().refs) {
+            if !final_release(&backing.as_ref().refs) {
                 return;
             }
-            let source = ptr::read(ptr::addr_of!((*self.backing.as_ptr()).source));
+            let source = ptr::read(ptr::addr_of!((*backing.as_ptr()).source));
             match source {
                 Source::System(layout) => {
                     #[cfg(feature = "allocation-checks")]
-                    crate::accounting::system_dealloc(self.backing.as_ptr().cast(), layout);
+                    crate::accounting::system_dealloc(backing.as_ptr().cast(), layout);
                     #[cfg(not(feature = "allocation-checks"))]
-                    System.dealloc(self.backing.as_ptr().cast(), layout);
+                    System.dealloc(backing.as_ptr().cast(), layout);
                 }
                 Source::Provider {
                     allocator,
@@ -375,7 +435,11 @@ impl Drop for Block {
                     // entire range before any safe provider byte inspection.
                     ptr::write_bytes(block.as_mut_ptr(), 0, block.len);
                     let header = allocator.0.expect("provider source");
-                    (header.as_ref().release)(header, block);
+                    match header.as_ref().policy {
+                        Policy::Provider { release, .. } => release(header, block),
+                        #[cfg(feature = "scoped-alloc-spike")]
+                        Policy::Scratch { .. } => unreachable!("scratch carves ranges directly"),
+                    }
                     // Keep allocator alive until its callback has returned.
                 }
             }
@@ -386,6 +450,8 @@ impl Drop for Block {
 pub(crate) mod bindings;
 pub(crate) mod bytes;
 pub(crate) mod compiled;
+#[cfg(feature = "scoped-alloc-spike")]
+mod scratch;
 
 #[cfg(test)]
 mod managed_tests;

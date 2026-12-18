@@ -86,6 +86,9 @@ pub const ALLOCATOR_PATH_COMPONENTS: i64 = 2705;
 pub const ALLOCATOR_PATH_DISPLAY: i64 = 2706;
 #[cfg(feature = "scoped-alloc-spike")]
 pub const ALLOCATOR_CLIST_NEW: i64 = 2707;
+/// Private scratch owner. Only the isolated block lowering emits this.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_SCRATCH: i64 = 2708;
 
 pub const fn allocator_clist(op: i64) -> bool {
     #[cfg(feature = "scoped-alloc-spike")]

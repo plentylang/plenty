@@ -11,6 +11,7 @@ CASES = Path(__file__).resolve().parent / "cases"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", CASES.parents[2] / "target")).resolve()
 DRIVER = TARGET / "release" / "examples" / "scoped_alloc"
 MODES = ((), ("--fast-compile",), ("--shared",))
+CLEANUP_MODES = MODES + tuple((*flags, "--retain-scratch") for flags in MODES)
 MEMCHECK = (
     "valgrind",
     "--quiet",
@@ -71,6 +72,8 @@ EDITS = {
 # Put the selected implementation in a separate package.
 MOVED = {
     "libraries": ("changes", "def publish(", "import std.diff as diff", "def"),
+    "scratch_bulk": ("build", "def step(", "", "def"),
+    "scratch_cleanup": ("other", "def main(", "", "def"),
     "workers": ("prepare", "def main(", "import std.encoding as encoding", "def"),
     "writer_receipt": ("Recording", "def send[", "import std.io"),
     "json_reader": ("Recording", "def first[", "import std.io\nimport std.bytes as binary"),
@@ -148,11 +151,11 @@ def moved_pipeline(app, workspace, memcheck, expected, edits):
 
 
 def check_scratch_exit(output):
-    """At each marker the first three grants to a fresh parent must be gone."""
+    """The first grant to a fresh parent owns the entire scratch region."""
     setup = set()
     for line in output.splitlines():
         match line.split():
-            case [b"grant", label, number, _, size] if int(number) <= 3:
+            case [b"grant", label, b"1", _, size]:
                 setup.add((label, size))
             case [b"free", label, size]:
                 setup.discard((label, size))
@@ -176,9 +179,9 @@ def move_declaration(source, workspace, name, following, imports, kind="class"):
     return app
 
 
-def compare(source, workspace, memcheck, *, compiler=None):
+def compare(source, workspace, memcheck, *, compiler=None, modes=MODES):
     expected = None
-    for flags in MODES:
+    for flags in modes:
         exe = workspace / "program"
         command = driver(source, flags, compiler)
         run((*command, "--check", source), workspace)
@@ -203,8 +206,11 @@ def verify_case(source, memcheck):
         workspace = Path(tmp)
         if relative.parts[0] == "packages":
             shutil.copytree(CASES / "packages", workspace / "packages")
-        expected = compare(source, workspace, memcheck)
         original = source.read_text(encoding="utf-8")
+        # These fixtures give both layouts room for the same successes.
+        # Compare byte for byte, including refusals and destructor order.
+        scratch = "scratch(" in original
+        expected = compare(source, workspace, memcheck, modes=CLEANUP_MODES if scratch else MODES)
         edited = workspace / relative
         for before, after, reason in edits:
             edited.write_text(changed(original, before, after), encoding="utf-8")
@@ -212,13 +218,13 @@ def verify_case(source, memcheck):
         if relative in PIPELINES:
             edited.write_text(original, encoding="utf-8")
             moved_pipeline(edited, workspace, memcheck, expected, edits)
-            return 3, 2 * len(edits)
+            return 3, 2 * len(edits), scratch
         if move := MOVED.get(source.stem):
             app = move_declaration(source, workspace, *move)
             if compare(app, workspace, memcheck) != expected:
                 raise SystemExit(f"moving a declaration in {relative} changed the trace")
-            return 2, len(edits)
-    return 1, len(edits)
+            return 2, len(edits), scratch
+    return 1, len(edits), scratch
 
 
 def main():
@@ -235,18 +241,20 @@ def main():
         raise SystemExit(f"missing sources for scratch checks: {sorted(missing)}")
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         reject(escapes, Path(tmp), b"scratch error propagated by `?`")
-    passed = rejected = 0
+    passed = rejected = controls = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = pool.map(lambda source: verify_case(source, args.memcheck), sources)
-        for source, (programs, edits) in zip(sources, results, strict=True):
+        for source, (programs, edits, scratch) in zip(sources, results, strict=True):
             print(source.relative_to(CASES), flush=True)
             passed += programs
             rejected += edits
+            controls += scratch
     print(f"Escaping error and {rejected} scratch violations rejected in "
           f"check and build modes ({2 * len(MODES) * (1 + rejected)} attempts)")
     print(f"{passed} programs checked and matched in {len(MODES)} modes")
+    print(f"{controls} scratch programs also matched with ordinary cleanup in every mode")
     if args.memcheck:
-        print(f"{2 * passed} Memcheck runs passed")
+        print(f"{2 * (passed + controls)} Memcheck runs passed")
 
 
 if __name__ == "__main__":

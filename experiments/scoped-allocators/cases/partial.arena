@@ -9,16 +9,16 @@ def process(size: i64, early: bool) -> Result[(), AllocError]:
 def main() -> Result[(), AllocError | IoError]:
     p = trace("parent", 0)?
     for iteration in range(1000):
-        for at in range(1, 4):
-            parent = trace("setup", at)?
-            with use(&parent):
-                print(process(4096, False).is_err())?
-            print("baseline parent setup")?
+        parent = trace("setup", 1)?
+        with use(&parent):
+            print(process(4096, False).is_err())?
+        print("baseline parent setup")?
+        drop(parent)
         with use(&p):
             print(process(4096, True).is_ok())?
             print("baseline parent")?
             print(process(4096, False).is_ok())?
             print("baseline parent")?
-            print(process(700, False).is_err())?
+            print(process(400, False).is_err())?
             print("baseline parent")?
     Ok(())

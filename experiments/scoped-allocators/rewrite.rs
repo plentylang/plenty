@@ -359,7 +359,7 @@ impl Rewrite<'_> {
                     if let Some((routes, _)) = &mut self.scan {
                         routes.selects |= !override_root;
                         if scratch.is_some() && self.level == 0 {
-                            // The region and its registration belong to the caller.
+                            // The region is allocated by the caller's provider.
                             routes.fresh = true;
                         }
                         if let Some(args) = scratch {
@@ -383,14 +383,33 @@ impl Rewrite<'_> {
                     let mut previous = None;
                     let is_scratch = scratch.is_some();
                     let selected = if let Some(args) = scratch {
-                        let parent = self.policy(at);
+                        // Bind the root before opening the region. Promotion
+                        // borrows the same parent that supplied the storage.
+                        let parent = if self.selected {
+                            self.policy(at)
+                        } else {
+                            let root = format!("$scratch.parent.{}", self.level);
+                            owners.push(Stmt {
+                                at: at.clone(),
+                                kind: S::Assign {
+                                    name: root.clone(),
+                                    mutable: false,
+                                    annotation: None,
+                                    value: system(at),
+                                },
+                            });
+                            lend(expr(at, E::Name(root)))
+                        };
                         let mut inputs = vec![parent.clone()];
                         for mut arg in args.iter().cloned() {
                             self.expression(&mut arg);
                             inputs.push(arg);
                         }
-                        let owner = format!("$scratch.{}", self.level);
-                        let create = expr(at, E::Call("spike_bump".into(), inputs));
+                        let owner = format!("$scratch.owner.{}", self.level);
+                        // Only the private owner below gets a scratch region.
+                        // An explicit bump() has ordinary retained semantics.
+                        let create =
+                            expr(at, E::GenericCall("$scoped.region".into(), vec![], inputs));
                         owners.push(Stmt {
                             at: at.clone(),
                             kind: S::Assign {
@@ -425,7 +444,11 @@ impl Rewrite<'_> {
                         && special(f, "use")
                         && let [arg] = args.as_slice()
                     {
-                        arg.clone()
+                        // The factory runs under the surrounding selection.
+                        // Install its result only after construction succeeds.
+                        let mut value = arg.clone();
+                        self.expression(&mut value);
+                        value
                     } else {
                         continue;
                     };

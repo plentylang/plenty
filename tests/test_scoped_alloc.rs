@@ -16,7 +16,7 @@ pub(super) fn check(source: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("main.arena");
     std::fs::write(&path, source).unwrap();
-    plenty::scoped_alloc_spike(&path, None, None, &Default::default(), true)
+    plenty::scoped_alloc_spike(&path, None, None, &Default::default(), true, true)
         .map_err(|e| e.to_string())
 }
 
@@ -40,11 +40,15 @@ fn program(body: &str) -> String {
 }
 
 fn native(source: &str) -> String {
+    native_with_cleanup(source, true)
+}
+
+fn native_with_cleanup(source: &str, bulk: bool) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("main.arena");
     let exe = dir.path().join("test");
     std::fs::write(&path, source).unwrap();
-    plenty::scoped_alloc_spike(&path, None, Some(&exe), &Default::default(), true)
+    plenty::scoped_alloc_spike(&path, None, Some(&exe), &Default::default(), true, bulk)
         .unwrap_or_else(|e| panic!("{source}\n{e}"));
     run(source, &exe)
 }
@@ -118,13 +122,12 @@ fn balanced(out: &str) -> Requests {
                 assert!(providers.remove(label).is_some(), "{line}");
                 assert!(!live.keys().any(|(l, _)| l == label), "{line}: {live:?}")
             }
-            // These cases open a fresh parent. Its first three requests
-            // cover the region, provider state and registration. The caller
-            // hasn't touched the result yet, so only output blocks can remain.
+            // These cases open a fresh parent. Its first request owns the
+            // whole region. Only output blocks can remain before observation.
             ["outside"] => {
                 assert_eq!(providers.len(), 1);
                 assert!(
-                    live.values().all(|&(seq, _)| seq > 3),
+                    live.values().all(|&(seq, _)| seq > 1),
                     "scratch still live at exit: {live:?}"
                 );
             }
@@ -203,17 +206,12 @@ fn scratch_reclaims_every_iteration_and_every_partial_exit() {
     let out = native(&case("reclaim"));
     assert_eq!(out.matches("baseline parent\n").count(), 1000);
     for iteration in out.split("baseline parent\n").take(1000) {
-        assert_eq!(iteration.matches("grant parent ").count(), 3);
-        assert_eq!(iteration.matches("free parent ").count(), 3);
+        assert_eq!(iteration.matches("grant parent ").count(), 1);
+        assert_eq!(iteration.matches("free parent ").count(), 1);
     }
     let partial = native(&case("partial"));
-    assert_eq!(partial.matches("True\nbaseline parent").count(), 6000);
-    for n in 1..=3 {
-        assert_eq!(
-            partial.matches(&format!("refuse setup {n}\n")).count(),
-            1000
-        );
-    }
+    assert_eq!(partial.matches("True\nbaseline parent").count(), 4000);
+    assert_eq!(partial.matches("refuse setup 1\n").count(), 1000);
 }
 
 #[test]
@@ -365,7 +363,7 @@ fn byte_validation_precedes_allocation_and_preserves_checked_ranges() {
     let path = dir.path().join("main.arena");
     let exe = dir.path().join("test");
     std::fs::write(&path, source).unwrap();
-    plenty::scoped_alloc_spike(&path, None, Some(&exe), &Default::default(), true).unwrap();
+    plenty::scoped_alloc_spike(&path, None, Some(&exe), &Default::default(), true, true).unwrap();
     let output = Command::new(exe).current_dir(dir.path()).output().unwrap();
     assert!(!output.status.success());
     assert!(
@@ -1399,17 +1397,17 @@ fn scratch_reclaims_native_temporaries_and_promotes_only_the_chosen_fields() {
     let mut runs = out.split_terminator("baseline\n");
     let succeeded = runs.next().unwrap();
     let (built, published) = succeeded.split_once("outside\n").unwrap();
-    assert_eq!(built.matches("grant parent ").count(), 12);
-    assert_eq!(built.matches("free parent ").count(), 3);
+    assert_eq!(built.matches("grant parent ").count(), 10);
+    assert_eq!(built.matches("free parent ").count(), 1);
     assert!(published.starts_with("[11, 22] 3 True maple, oak and lime (11, 22)\n"));
     assert_eq!(published.matches("free parent ").count(), 9);
     let failure = "outside\nbaseline parent\nAllocError.OutOfMemory\ndestroy parent\n";
-    for n in 1..=12 {
+    for n in 1..=10 {
         refused_prefix(succeeded, runs.next().unwrap(), "parent", n, failure);
     }
     assert_eq!(runs.next().unwrap(), succeeded);
     let too_small = runs.next().unwrap();
-    assert_eq!(too_small.matches("grant parent ").count(), 3);
+    assert_eq!(too_small.matches("grant parent ").count(), 1);
     assert!(too_small.ends_with(failure));
     assert!(runs.next().is_none());
 
@@ -1429,7 +1427,7 @@ fn scratch_reclaims_a_combined_report_before_observing_each_library_error() {
     let (setup, _) = source.split_once("    for at in range(").unwrap();
     let isolated = format!(
         r#"{setup}    parent = trace("parent", 0)?
-    for size in [256, 2048, 3072, 4096]?:
+    for size in [128, 2048, 2560, 4096]?:
         result = with use(&parent):
             with scratch(size)?:
                 promote(report(text, &counts, &tree, &bounds))?
@@ -1442,12 +1440,12 @@ fn scratch_reclaims_a_combined_report_before_observing_each_library_error() {
     );
     let out = native(&isolated);
     assert_eq!(out.matches("baseline parent\n").count(), 4);
-    assert_eq!(out.matches("grant parent ").count(), 4 * 3);
+    assert_eq!(out.matches("grant parent ").count(), 4);
     for (size, outcome) in [
-        (256, ".Err(std.url.UrlError.Allocation("),
+        (128, ".Err(std.url.UrlError.Allocation("),
         (2048, ".Err(AllocError.OutOfMemory)"),
         (
-            3072,
+            2560,
             ".Err(std.json.JsonError(fault=std.json.JsonFault.Allocation(",
         ),
         (4096, ".Ok(True)"),
@@ -1592,7 +1590,7 @@ fn compile_package(dir: &Path, source: &str, exe: Option<&Path>) -> Result<(), S
     let graph = plenty::project::SourceGraph::read(&dir.join("graph.toml")).unwrap();
     let path = dir.join("app/main.arena");
     std::fs::write(&path, source).unwrap();
-    plenty::scoped_alloc_spike(&path, Some(&graph), exe, &Default::default(), true)
+    plenty::scoped_alloc_spike(&path, Some(&graph), exe, &Default::default(), true, true)
         .map_err(|e| e.to_string())
 }
 
@@ -2032,10 +2030,133 @@ fn a_small_retained_title_can_prevent_the_next_arena_from_fitting() {
     let (building, kept) = promoted
         .split_once("kept 8 one long shared label\n")
         .unwrap();
-    // Each arena has returned all three blocks before the next iteration.
+    // Each arena has returned its block before the next iteration.
     // At the end only the eight titles and the two budget blocks remain.
-    assert_eq!(building.matches("free parent ").count(), 8 * 3);
+    assert_eq!(building.matches("free parent ").count(), 8);
     assert_eq!(kept.matches("free parent ").count(), 8 + 2);
+}
+
+#[test]
+fn an_owned_selection_builds_under_its_parent_and_releases_on_each_exit() {
+    let out = native(&case("owned_selection"));
+    let runs = out.split_terminator("baseline\n").collect::<Vec<_>>();
+    assert_eq!(runs.len(), 4);
+    for (index, run) in runs.iter().enumerate() {
+        let (body, restored) = run.split_once("baseline outer\n").unwrap();
+        if index == 3 {
+            assert_eq!(body, "create outer\nrefuse outer 1\n");
+        } else {
+            let (setup, used) = body.split_once("create inner\n").unwrap();
+            assert_eq!(setup.matches("grant outer ").count(), 3);
+            assert_eq!(used.matches("free outer ").count(), 3);
+            assert_eq!(used.matches("destroy inner").count(), 1);
+        }
+        assert_eq!(restored.matches("grant outer ").count(), 3);
+        assert!(restored.ends_with("destroy outer\n"));
+    }
+    assert!(runs[0].contains("destroy inner\nfinished\nbaseline outer\nsuccess 2"));
+    assert!(runs[1].contains("destroy inner\nbaseline outer\nsuccess 2"));
+    assert!(runs[2].contains("refuse inner 2\nfree inner "));
+    assert_eq!(
+        out.matches("baseline outer\nAllocError.OutOfMemory")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn temporary_selections_release_their_handles_and_mixed_owners_die_independently() {
+    let out = native(&case("mixed_owners"));
+    let (local, kept) = out.split_once("baseline\n").unwrap();
+    let (kept, tables) = kept.split_once("baseline\n").unwrap();
+    assert!(local.contains("from another allocator\nfree local "));
+    assert!(local.ends_with("destroy local\n"));
+    assert_eq!(kept.matches("grant text ").count(), 1);
+    let (made, grown) = kept.split_once("kept ").unwrap();
+    assert!(!made.contains("destroy"));
+    assert!(
+        grown.starts_with("[\"from another allocator\", \"from another allocator\"]\ngrant rows ")
+    );
+    assert!(grown.contains("grew\nfree text "));
+    assert!(grown.contains("destroy text\ncleared\nfree rows "));
+    assert!(grown.ends_with("destroy rows\n"));
+    let (tables, moved) = tables.split_once("baseline\n").unwrap();
+    let (_, released) = tables.split_once("counts 1 1\n").unwrap();
+    assert!(released.starts_with("free values "));
+    assert!(released.contains("destroy values\ndictionary cleared\nfree keys "));
+    assert!(released.contains("destroy keys\nset cleared\nfree tables "));
+    assert!(released.ends_with("destroy tables\n"));
+    assert!(moved.contains("prepared\nrefuse outer 4\ncopied False\nappended 1\nfree inner "));
+    assert!(moved.contains("destroy inner\ncleared\nfree outer "));
+    assert!(moved.ends_with("destroy outer\nbaseline\n"));
+}
+
+#[test]
+fn a_closed_region_returns_one_grant_on_success_failure_and_loop_exits() {
+    let source = case("scratch_bulk");
+    let out = native(&source);
+    assert_eq!(out, native_with_cleanup(&source, false));
+    assert_eq!(out.matches("grant parent ").count(), 5);
+    assert_eq!(out.matches("free parent ").count(), 5);
+    assert_eq!(balanced(&out).peak_blocks, 1);
+    assert_eq!(out.matches("baseline parent\nvalid True").count(), 2);
+    assert!(out.contains("baseline parent\nAllocError.OutOfMemory"));
+    assert!(out.ends_with("baseline parent\ndestroy parent\nbaseline\n"));
+}
+
+#[test]
+fn bulk_lists_fit_without_a_retained_owner_for_each_box() {
+    // Exercise the generated call and the runtime together. Compare first
+    // fits instead of fixing an ABI size for boxes or collection rows.
+    let source = r#"
+def wrap[T](value: T) -> Result[Box[T], AllocError]:
+    Box(value)
+
+def fits(size: i64) -> Result[i64, AllocError]:
+    count = with scratch(size)?:
+        rows = [wrap(i + 1)? for i in range(8)]?
+        len(rows)
+    Ok(count)
+
+def main() -> Result[(), IoError]:
+    for size in range(0, 2048, 16):
+        if fits(size).is_ok():
+            print(size)?
+            break
+    Ok(())
+"#;
+    let first_fit = |source: &str, bulk| {
+        native_with_cleanup(source, bulk)
+            .trim()
+            .parse::<usize>()
+            .unwrap()
+    };
+    let bulk = first_fit(source, true);
+    let retained = first_fit(source, false);
+    assert!(bulk > 0 && bulk < retained, "{bulk} vs {retained}");
+
+    // The same element type can also come from a different provider.
+    let mixed = source.replace("    Box(value)", "    with system():\n        Box(value)");
+    assert_eq!(first_fit(&mixed, true), first_fit(&mixed, false));
+}
+
+#[test]
+fn nested_destructors_captured_text_and_other_providers_keep_their_cleanup() {
+    let source = case("scratch_cleanup");
+    let out = native(&source);
+    assert_eq!(out, native_with_cleanup(&source, false));
+    assert_eq!(out.matches("drop ").count(), 4);
+    assert!(out.contains("drop 3 3\ndrop 1 1\ndrop 2 2\nfree parent "));
+    let (partial, rest) = out
+        .split_once("after 2\n")
+        .unwrap()
+        .1
+        .split_once("partial True\n")
+        .unwrap();
+    assert!(partial.contains("drop 1 1\nfree parent "));
+    assert!(rest.contains("out 2 outside a scratch block\ngrant parent 5 "));
+    assert!(out.contains("pairs 1\nfree parent "));
+    assert_eq!(balanced(&out).peak_blocks, 2);
 }
 
 #[test]
@@ -2045,8 +2166,8 @@ fn scratch_cleans_locals_before_the_region_on_every_control_flow_exit() {
     assert_eq!(out.matches("local 2\nfree parent ").count(), 2);
     assert_eq!(out.matches("baseline parent\n").count(), 6);
     assert!(out.contains("baseline parent\nAllocError.CapacityOverflow\n"));
-    assert!(out.contains("baseline parent\ngrant parent 16 "));
-    assert_eq!(out.matches("grant parent ").count(), 18);
+    assert!(out.contains("baseline parent\ngrant parent 6 "));
+    assert_eq!(out.matches("grant parent ").count(), 8);
     assert!(out.ends_with("destroy parent\nbaseline\n"));
 }
 
@@ -2056,11 +2177,11 @@ fn promotion_rebuilds_every_string_and_unwinds_every_refused_prefix() {
     let mut runs = out.split_terminator("baseline\n");
     let complete = runs.next().unwrap();
     assert_eq!(complete.matches("one long shared label").count(), 7);
-    assert_eq!(complete.matches("grant parent ").count(), 24);
+    assert_eq!(complete.matches("grant parent ").count(), 22);
     let (before, after) = complete.split_once("outside\n").unwrap();
-    assert_eq!(before.matches("free parent ").count(), 3);
+    assert_eq!(before.matches("free parent ").count(), 1);
     assert_eq!(after.matches("free parent ").count(), 21);
-    for at in 1..=24 {
+    for at in 1..=22 {
         let run = runs.next().unwrap();
         let (before, after) = run.split_once("outside\n").unwrap();
         assert_eq!(before.matches("grant parent ").count(), at - 1);
@@ -2087,7 +2208,7 @@ fn nested_promotions_match_fresh_controls_and_release_every_refused_prefix() {
             "{success}"
         );
         let requests = success.matches("grant parent ").count();
-        assert!(requests > 3, "missing parent output for {expected}");
+        assert!(requests > 1, "missing parent output for {expected}");
         assert_eq!(attempts.len(), requests, "{expected}");
         for (index, attempt) in attempts.iter().enumerate() {
             refused_prefix(
@@ -2106,9 +2227,9 @@ fn nested_promotions_match_fresh_controls_and_release_every_refused_prefix() {
 #[test]
 fn explicit_early_promotion_keeps_the_active_payload_and_can_itself_fail() {
     let out = native(&case("scratch_errors"));
-    assert_eq!(out.matches("outside\n").count(), 13);
-    assert_eq!(out.matches("refuse parent ").count(), 11);
-    assert_eq!(out.matches(".Err(AllocError.OutOfMemory)").count(), 11);
+    assert_eq!(out.matches("outside\n").count(), 9);
+    assert_eq!(out.matches("refuse parent ").count(), 7);
+    assert_eq!(out.matches(".Err(AllocError.OutOfMemory)").count(), 7);
     assert_eq!(
         out.matches(".Ok([\"one long scratch message\"])").count(),
         1
@@ -2120,9 +2241,9 @@ fn explicit_early_promotion_keeps_the_active_payload_and_can_itself_fail() {
 fn an_empty_promoted_list_retries_first_growth_through_the_entry_parent() {
     let out = native(&case("scratch_growth"));
     let (setup, use_list) = out.split_once("outside\n").unwrap();
-    assert_eq!(setup.matches("grant parent ").count(), 5);
-    assert_eq!(setup.matches("free parent ").count(), 3);
-    assert!(use_list.starts_with("create later\nrefuse parent 6\nTrue 0\ngrant parent 7 "));
+    assert_eq!(setup.matches("grant parent ").count(), 3);
+    assert_eq!(setup.matches("free parent ").count(), 1);
+    assert!(use_list.starts_with("create later\nrefuse parent 4\nTrue 0\ngrant parent 5 "));
     assert!(use_list.contains("refuse later 1\nTrue\ndestroy later\n[\"second\"]\n"));
     assert!(use_list.ends_with("destroy parent\nbaseline\n"));
 }
@@ -2144,7 +2265,7 @@ fn nested_promotions_stop_at_the_nearest_parent_even_under_an_override() {
     assert!(full.contains("copy inner\ngrow outer\n"));
     assert!(out.contains("outside\n[\"a long inner string\", \"a long outer string\"]"));
     assert!(out.contains("outside\n[\"a long unselected string\"]"));
-    assert_eq!(out.matches("grant parent ").count(), 3 + 3 + 8 + 7);
+    assert_eq!(out.matches("grant parent ").count(), 1 + 1 + 6 + 5);
 }
 
 #[test]
@@ -2153,8 +2274,8 @@ fn json_can_be_reduced_inside_scratch_or_promoted_as_a_complete_result() {
     assert!(out.contains("2\nbaseline parent\n"));
     assert!(out.contains("outside\n[123,\"a long text stored in scratch\"]"));
     assert!(out.contains("outside\nstd.json.JsonError(fault=std.json.JsonFault.UnexpectedByte"));
-    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 4);
-    assert_eq!(out.matches("refuse parent ").count(), 4);
+    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 2);
+    assert_eq!(out.matches("refuse parent ").count(), 2);
 }
 
 #[test]
@@ -2166,8 +2287,8 @@ fn a_package_edit_that_shares_a_nested_string_cannot_skip_promotion() {
     assert!(out.contains(&format!(
         "outside\n{title} [\"01: Introduction to plants\", \"03: A garden in spring\"]"
     )));
-    assert_eq!(out.matches("refuse out ").count(), 10);
-    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 11);
+    assert_eq!(out.matches("refuse out ").count(), 8);
+    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 9);
     let helper = dir.path().join("helper/lib.plenty");
     let original = std::fs::read_to_string(&helper).unwrap();
     let edited = original
@@ -2178,7 +2299,7 @@ fn a_package_edit_that_shares_a_nested_string_cannot_skip_promotion() {
     assert!(after.contains(&format!(
         "outside\n{title} [\"Introduction to plants\", \"A garden in spring\"]"
     )));
-    assert_eq!(after.matches("refuse out ").count(), 10);
+    assert_eq!(after.matches("refuse out ").count(), 8);
     let shallow = app.replace("promote(draft)?", "copy(draft)?");
     let error = compile_package(dir.path(), &shallow, None).unwrap_err();
     assert!(
@@ -2195,17 +2316,17 @@ fn a_package_error_can_share_the_parsed_title_until_the_result_is_promoted() {
     let mut runs = out.split_terminator("baseline\n");
     for (requests, payload) in [
         (
-            10,
+            8,
             r#"Monthly reading list ["01: Introduction to plants", "02: A garden in spring"]"#,
         ),
-        (4, r#""No books this month""#),
+        (2, r#""No books this month""#),
     ] {
         let complete = runs.next().unwrap();
         let (before, after) = complete.split_once("outside\n").unwrap();
         assert_eq!(before.matches("grant out ").count(), requests);
-        assert_eq!(before.matches("free out ").count(), 3);
+        assert_eq!(before.matches("free out ").count(), 1);
         assert_eq!(after.lines().next(), Some(payload));
-        assert_eq!(after.matches("free out ").count(), requests - 3);
+        assert_eq!(after.matches("free out ").count(), requests - 1);
         for n in 1..=requests {
             refused_prefix(
                 complete,

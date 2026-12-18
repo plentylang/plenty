@@ -4,7 +4,7 @@ def build() -> Result[list[str], AllocError]:
         return promote(Ok(rows))?
 
 def main() -> Result[(), IoError | AllocError]:
-    parent = trace("parent", 6)?
+    parent = trace("parent", 4)?
     mut rows = with use(&parent):
         build()?
     print("outside")?

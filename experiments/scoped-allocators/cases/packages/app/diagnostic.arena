@@ -21,8 +21,8 @@ def attempt(lines: &list[str], refuse: i64) -> Result[(), IoError | AllocError]:
 def main() -> Result[(), IoError | AllocError]:
     full = ["# Monthly reading list", "- Introduction to plants", "- A garden in spring"]?
     empty = ["# No books this month"]?
-    for at in range(11):
+    for at in range(9):
         attempt(&full, at)?
-    for at in range(5):
+    for at in range(3):
         attempt(&empty, at)?
     Ok(())

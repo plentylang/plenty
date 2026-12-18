@@ -2134,7 +2134,7 @@ impl Lower<'_> {
             }
             Expression::GenericCall(name, types, args) => {
                 #[cfg(feature = "scoped-alloc-spike")]
-                if name == "$scoped.rebuild" {
+                if matches!(name.as_str(), "$scoped.rebuild" | "$scoped.region") {
                     return self.retained_allocator(name, types, args, &e.at, ops);
                 }
                 if matches!(
@@ -5501,6 +5501,7 @@ pub(crate) enum Sources<'a> {
         path: &'a std::path::Path,
         graph: Option<&'a crate::project::SourceGraph>,
         specialize: bool,
+        bulk: bool,
     },
     /// A standalone source, which can import only `std`.
     Text(&'a str),
@@ -5536,6 +5537,7 @@ impl<'a> Sources<'a> {
                 path,
                 graph,
                 specialize,
+                ..
             } => lower(
                 scoped_alloc::load(path, *graph, *specialize)?,
                 heap,
@@ -5565,8 +5567,8 @@ impl<'a> Sources<'a> {
     pub(crate) fn check_program(&self, program: &Program) -> Result<()> {
         program.check()?;
         #[cfg(feature = "scoped-alloc-spike")]
-        if matches!(self, Self::Scoped { .. }) {
-            scoped_alloc::scratch::check_calls(&program.ops)?;
+        if let Self::Scoped { bulk, .. } = self {
+            scoped_alloc::scratch::check_calls(&program.ops, *bulk)?;
         }
         Ok(())
     }

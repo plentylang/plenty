@@ -1,0 +1,128 @@
+use super::*;
+
+// Check the decision itself. Correct output alone cannot distinguish an
+// elided walk from successful ordinary destruction.
+fn decisions(source: &str, specialize: bool, bulk: bool) -> Vec<bool> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.arena");
+    std::fs::write(&path, source).unwrap();
+    let sources = Sources::Scoped {
+        path: &path,
+        graph: None,
+        specialize,
+        bulk,
+    };
+    let mut heap = Heap::default();
+    let program = sources.compile(&mut heap).unwrap();
+    sources.check_program(&program).unwrap();
+    let mut decisions = Vec::new();
+    threading::walk(&program.ops, &mut |op| {
+        if let Op::ForeignCall { declaration, .. } = op
+            && let Target::Intrinsic(intrinsic) = &declaration.target
+        {
+            match &**intrinsic {
+                Intrinsic::Scratch { bulk, .. } => {
+                    decisions.push(bulk.get().copied().unwrap_or(false))
+                }
+                Intrinsic::Allocator {
+                    opcode: ALLOCATOR_SCRATCH,
+                    ..
+                } => decisions.push(false),
+                _ => {}
+            }
+        }
+    });
+    decisions.sort_unstable();
+    decisions
+}
+
+#[test]
+fn helpers_growth_records_and_loop_exits_are_bulk_candidates() {
+    let source = include_str!("cases/scratch_bulk.arena");
+    for specialize in [true, false] {
+        assert_eq!(decisions(source, specialize, true), [true, true]);
+        assert_eq!(decisions(source, specialize, false), [false, false]);
+    }
+}
+
+#[test]
+fn arithmetic_inside_a_helper_preserves_bulk_cleanup() {
+    let source = r#"
+def values(n: i64) -> Result[list[Box[i64]], AllocError]:
+    [Box(i + 1)? for i in range(n)]
+
+def main() -> Result[(), AllocError]:
+    with scratch(4096)?:
+        rows = values(8)?
+    Ok(())
+"#;
+    assert_eq!(decisions(source, true, true), [true]);
+    assert!(!local_collection(&CollectionOp::TextTryConcat));
+}
+
+#[test]
+fn promotion_rebuilds_an_independent_result_on_either_exit() {
+    for source in [
+        include_str!("cases/scratch_promote.arena"),
+        include_str!("cases/scratch_errors.arena"),
+        include_str!("cases/scratch_growth.arena"),
+        r#"
+def main() -> Result[(), IoError | AllocError]:
+    names = with scratch(4096)?:
+        name = ("a long " + "local string")?
+        promote([name, name]?)?
+    print(names)?
+    Ok(())
+"#,
+    ] {
+        assert_eq!(decisions(source, true, true), [true], "{source}");
+    }
+}
+
+#[test]
+fn separate_scopes_decide_independently_and_unknown_sources_keep_drops() {
+    let mixed = include_str!("cases/scratch_cleanup.arena");
+    assert_eq!(decisions(mixed, true, true), [false; 4]);
+    let local = mixed.replace("Box(other()?)?", "Box(42)?");
+    assert_eq!(decisions(&local, true, true), [false, false, false, true]);
+    let observer = include_str!("cases/scratch_exits.arena");
+    assert_eq!(decisions(observer, true, true), [false, false]);
+}
+
+#[test]
+fn inner_promotion_makes_the_enclosing_region_a_retained_parent() {
+    let source = r#"
+def main() -> Result[(), AllocError]:
+    with scratch(8192)?:
+        rows = with scratch(4096)?:
+            promote([Box(42)?]?)?
+    Ok(())
+"#;
+    assert_eq!(decisions(source, true, true), [false, true]);
+}
+
+#[test]
+fn a_plain_helper_result_does_not_hide_its_internal_cleanup() {
+    let source = r#"
+class Observed:
+    value: i64
+
+    def __del__(self) -> ():
+        pass
+
+def build() -> Result[i64, AllocError]:
+    items = [Observed(42)]?
+    Ok(len(items))
+
+def count() -> Result[i64, AllocError]:
+    build()
+
+def main() -> Result[(), AllocError]:
+    with scratch(4096)?:
+        rows = [count()?]?
+    Ok(())
+"#;
+    assert_eq!(decisions(source, true, true), [false]);
+    let plain = source.replace("Observed(42)", "42");
+    assert_eq!(decisions(&plain, true, true), [true]);
+}

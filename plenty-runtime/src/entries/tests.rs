@@ -202,7 +202,8 @@ fn reserved_row_uses_destination_provider_for_non_inline_text() {
         },
     )
     .unwrap_or_else(|_| panic!("bootstrap failed"));
-    let mut entries = Entries::new_in(&TEXT, pool).unwrap();
+    let mut entries = Entries::new_in(&TEXT, &pool).unwrap();
+    drop(pool);
     entries.try_reserve(1).unwrap();
     let init = |row: *mut u8, pool: Option<&Allocator>| {
         let text = strings::try_new_in("long selected text", pool.unwrap())?;

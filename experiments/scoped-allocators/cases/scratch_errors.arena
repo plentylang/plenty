@@ -19,8 +19,8 @@ def attempt(fail: bool, at: i64) -> Result[(), IoError | AllocError]:
     Ok(())
 
 def main() -> Result[(), IoError | AllocError]:
-    for at in range(8):
+    for at in range(6):
         attempt(False, at)?
-    for at in range(5):
+    for at in range(3):
         attempt(True, at)?
     Ok(())

@@ -1,0 +1,29 @@
+import std.alloc as alloc
+
+def new_allocator(refuse: i64) -> Result[alloc.Allocator, AllocError]:
+    setup = [1, 2, 3]?
+    trace("inner", refuse)
+
+def attempt(kind: i64) -> Result[i64, AllocError | IoError]:
+    with use(new_allocator(2 if kind == 2 else 0)?):
+        values = [10, 20]?
+        if kind == 1:
+            return Ok(len(values))
+        print("local", len(values))?
+    print("finished")?
+    Ok(2)
+
+def main() -> Result[(), IoError | AllocError]:
+    for kind in range(4):
+        with use(trace("outer", 1 if kind == 3 else 0)?):
+            outcome = attempt(kind)
+            print("baseline outer")?
+            match outcome:
+                case Ok(n):
+                    print("success", n)?
+                case Err(error):
+                    print(error)?
+            restored = [42]?
+            print(restored)?
+        print("baseline")?
+    Ok(())

@@ -16,6 +16,13 @@ impl Lower<'_> {
         let shared = Ty::Ref(Arc::new(storage.clone()), false);
         let exclusive = Ty::Ref(Arc::new(storage.clone()), true);
         let (opcode, mut inputs, output, descriptor) = match name {
+            #[cfg(feature = "scoped-alloc-spike")]
+            "$scoped.region" => (
+                code::ALLOCATOR_SCRATCH,
+                vec![handle.clone(), Ty::I64],
+                Some(crate::sum::result(handle, crate::sum::alloc_error())),
+                None,
+            ),
             "__allocator_system" => (code::ALLOCATOR_SYSTEM, vec![], Some(handle.clone()), None),
             "__allocator_share" => (
                 code::ALLOCATOR_SHARE,
@@ -393,6 +400,15 @@ impl Lower<'_> {
             return Err(at.error(format!("`{name}` requires {} arguments", inputs.len())));
         }
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
+            #[cfg(feature = "scoped-alloc-spike")]
+            if opcode == code::ALLOCATOR_SCRATCH && index == 0 {
+                // The enclosing selection can own or borrow its handle.
+                // Both lend the parent for the duration of this call.
+                let (ty, loan) = self.call_borrow(arg, false, None, ops)?;
+                Self::allocator_reference(ty, at, ops)?;
+                ops.push(Op::UseLoan(loan));
+                continue;
+            }
             let actual = self.value(arg, ops)?;
             if (opcode == code::ALLOCATOR_SQLITE_TEXT || name == "$scoped.rebuild") && index == 0 {
                 Self::allocator_reference(actual, at, ops)?;
@@ -431,6 +447,23 @@ impl Lower<'_> {
                 outputs: output.iter().cloned().collect(),
             }),
         });
+        #[cfg(feature = "scoped-alloc-spike")]
+        if opcode == code::ALLOCATOR_SCRATCH {
+            let Ty::Class(class) = &self
+                .sigs
+                .get("$scoped.current")
+                .expect("allocator prelude")
+                .outputs[0]
+            else {
+                unreachable!("allocator owner")
+            };
+            let class = class.clone();
+            let declared = self
+                .aliases
+                .class_declaration(&class.name)
+                .expect("allocator declaration");
+            return self.rewrap(&class, &declared, output, ops);
+        }
         if opcode == code::ALLOCATOR_BYTES_SLICE {
             let Ty::Class(class) = self.bytes_class(at)? else {
                 unreachable!("verified Bytes class")

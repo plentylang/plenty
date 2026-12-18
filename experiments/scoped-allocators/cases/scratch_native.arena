@@ -39,7 +39,7 @@ def attempt(at: i64, space: i64) -> Result[(), IoError | AllocError]:
     Ok(())
 
 def main() -> Result[(), IoError | AllocError]:
-    for at in range(14):
+    for at in range(12):
         attempt(at, 4096)?
     attempt(0, 512)?
     Ok(())

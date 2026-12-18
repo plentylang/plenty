@@ -29,6 +29,6 @@ def attempt(at: i64) -> Result[(), IoError | AllocError]:
     Ok(())
 
 def main() -> Result[(), IoError | AllocError]:
-    for at in range(25):
+    for at in range(23):
         attempt(at)?
     Ok(())

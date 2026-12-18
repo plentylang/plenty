@@ -40,7 +40,7 @@ def main() -> Result[(), IoError | AllocError]:
         print(count(text)?)?
         print("baseline parent")?
     drop(parent)
-    for at in range(5):
+    for at in range(3):
         attempt(text, at)?
     attempt("[\"a long text stored in scratch\",]", 0)?
     Ok(())

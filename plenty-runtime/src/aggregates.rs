@@ -3932,7 +3932,7 @@ operation_entries! {
 }
 #[cfg(feature = "scoped-alloc-spike")]
 operation_entries! {
-    699 2700 2701 2702 2703 2704 2705 2706 2707
+    699 2700 2701 2702 2703 2704 2705 2706 2707 2708
     // Fallible text range methods, UTF-8 byte range and view copy.
     2034 2035 2036 2046 2047 2053 2054 2055 2056 2071 2072 2107 2129 2135 2136 2363 2599
 }
@@ -4542,6 +4542,10 @@ pub(crate) unsafe fn collection_at(
                 algebra,
                 &*descriptor,
             ));
+        }
+        #[cfg(feature = "scoped-alloc-spike")]
+        if op == ALLOCATOR_SCRATCH {
+            return crate::allocator::bindings::scratch(a, b as i64, value != 0);
         }
         if matches!(
             op,

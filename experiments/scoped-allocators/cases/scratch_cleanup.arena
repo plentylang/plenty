@@ -1,0 +1,42 @@
+class Item:
+    tag: i64
+    rows: list[i64]
+
+    def __del__(self) -> ():
+        print("drop", self.tag, len(self.rows)).unwrap()
+
+def items() -> Result[list[Item], AllocError]:
+    first = Item(1, [7]?)
+    second = Item(2, [8, 9]?)
+    [first, second]
+
+def partial() -> Result[(), AllocError]:
+    with scratch(400)?:
+        entries = items()?
+    Ok(())
+
+pub def other() -> Result[str, AllocError]:
+    with system():
+        "system " + "owned label"
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    with use(&parent):
+        count = with scratch(4096)?:
+            entries = items()?
+            last = Item(3, [0, 1, 2]?)
+            len(entries)
+        print("after", count)?
+        print("partial", partial().is_err())?
+        name = ("outside " + "a scratch block")?
+        size = with scratch(4096)?:
+            names = [name, name]?
+            len(names)
+        print("out", size, name)?
+        total = with scratch(4096)?:
+            pairs = {"key": Box(other()?)?}?
+            len(pairs)
+        print("pairs", total)?
+    drop(parent)
+    print("baseline")?
+    Ok(())

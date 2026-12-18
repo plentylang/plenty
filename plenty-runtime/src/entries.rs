@@ -234,7 +234,7 @@ struct SelectedState {
 /// global Box. Legacy collections carry only an optional pointer to this state.
 struct Selected(NonNull<SelectedState>);
 impl Selected {
-    fn new(allocator: allocator::Allocator) -> Result<Self, memory::AllocError> {
+    fn new(allocator: &allocator::Allocator) -> Result<Self, memory::AllocError> {
         let mut backing = allocator.allocate(Layout::new::<SelectedState>())?;
         // SAFETY: the block provides the complete aligned layout. State owns
         // its backing until Drop moves that block out before freeing the state.
@@ -243,7 +243,9 @@ impl Selected {
             state.write(SelectedState {
                 value: SelectedStorage {
                     block: None,
-                    allocator,
+                    // The private scratch region outlives its own row state.
+                    // Ordinary collections retain their growth allocator.
+                    allocator: allocator.for_rows(),
                 },
                 backing: ManuallyDrop::new(backing),
             });
@@ -266,6 +268,11 @@ impl DerefMut for Selected {
 }
 impl Drop for Selected {
     fn drop(&mut self) {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if self.allocator.bulk() {
+            // Neither the ranges nor the borrowed growth handle owns a share.
+            return;
+        }
         // SAFETY: move backing out first so it outlives field cleanup, including
         // if a Rust provider panics. Release data and handle before state storage.
         unsafe {
@@ -361,7 +368,7 @@ impl Entries {
     }
     pub(crate) fn new_in(
         key: &'static Type,
-        allocator: allocator::Allocator,
+        allocator: &allocator::Allocator,
     ) -> Result<Self, memory::AllocError> {
         let mut entries = Self::new(key, None);
         entries.selected = Some(Selected::new(allocator)?);
@@ -389,7 +396,7 @@ impl Entries {
         allocator::Allocator::backing_layout(
             Layout::array::<u128>(words).map_err(|_| memory::AllocError::CapacityOverflow)?,
         )?;
-        entries.selected = Some(Selected::new(allocator.clone())?);
+        entries.selected = Some(Selected::new(allocator)?);
         entries.order = RowOrder::Linked(Order::new(true));
         Ok(entries)
     }

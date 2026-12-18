@@ -463,22 +463,16 @@ pub(crate) unsafe fn try_fill_utf8<E>(
         return Ok(Ok(pack(&data[..byte_len as usize])));
     }
     let (out, header) = if let Some(allocator) = allocator {
-        // Keep Text (and its compiler-visible offsets) unchanged. The prefix
-        // owns the exact block containing itself, the header and the UTF-8.
-        let layout = memory::object_layout::<Text, u8>(byte_len as usize)?;
-        let (whole, offset) = std::alloc::Layout::new::<Block>()
-            .extend(layout)
-            .map_err(|_| AllocError::CapacityOverflow)?;
         const {
             assert!(align_of::<Block>() >= align_of::<Text>());
         }
-        debug_assert_eq!(offset, size_of::<Block>());
-        let mut block = allocator.allocate(whole.pad_to_align())?;
-        unsafe {
-            let prefix = block.as_mut_ptr().cast::<Block>();
-            prefix.write(block);
-            (prefix.add(1).cast::<Text>(), Header::new(destroy_selected))
+        let (out, backing) =
+            memory::selected_object::<Text, u8, Block>(allocator, byte_len as usize)?;
+        if let Some(block) = backing {
+            // SAFETY: the prefix owns the entire allocation until destroy_selected.
+            unsafe { out.cast::<Block>().sub(1).write(block) };
         }
+        (out, Header::selected(allocator, destroy_selected))
     } else {
         (
             memory::try_allocate_uninit::<Text, u8>(byte_len as usize)?,

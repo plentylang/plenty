@@ -18,6 +18,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !specialize {
         args.remove(0);
     }
+    let bulk = !args.first().is_some_and(|arg| arg == "--retain-scratch");
+    if !bulk {
+        args.remove(0);
+    }
     let graph = if args.len() >= 2 && args[0] == "--package-graph" {
         args.remove(0);
         Some(plenty::project::SourceGraph::read(Path::new(
@@ -29,7 +33,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (source, output) = match args.as_slice() {
         [flag, file] if flag == "--check" => (file, None),
         [file, flag, output] if flag == "-o" => (file, Some(Path::new(output))),
-        _ => return Err("usage: scoped_alloc [--fast-compile] [--no-strip] [--shared] [--package-graph GRAPH] (--check FILE | FILE -o OUT)".into()),
+        _ => return Err("usage: scoped_alloc [--fast-compile] [--no-strip] [--shared] [--retain-scratch] [--package-graph GRAPH] (--check FILE | FILE -o OUT)".into()),
     };
     plenty::scoped_alloc_spike(
         Path::new(source),
@@ -37,6 +41,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         output,
         &options,
         specialize,
+        bulk,
     )
 }
 

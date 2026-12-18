@@ -210,11 +210,13 @@ pub fn scoped_alloc_spike(
     output: Option<&Path>,
     options: &crate::CompileOptions,
     specialize: bool,
+    bulk: bool,
 ) -> Result<()> {
     let sources = Sources::Scoped {
         path,
         graph,
         specialize,
+        bulk,
     };
     if let Some(output) = output {
         compile_sources_to_executable(&sources, output, options, false).map(drop)

@@ -48,11 +48,20 @@ pool in the same way. The output changes from `growth False True` to
 ordinary expressions and has no allocator parameters.
 
 In `selection.arena`, look for a grant **after** `outside`. The list
-continues to use its original provider even after the explicit handle
-is gone. In `scratch_promote.arena` and `packages/app/pipeline.arena`,
-look for the first three parent grants to be released **before**
-`outside`. The output owns the remaining blocks. The runs that refuse a
-request check setup, partially built results and final cleanup.
+continues to use its original provider after the explicit handle is gone.
+`owned_selection.arena` checks which allocator pays for a factory's own
+temporaries, including early exit and failures in setup or in the body.
+`mixed_owners.arena` constructs handles directly in `use`. The list grows
+through one provider and clearing it releases the provider of the string
+shared by both entries. A dictionary and a set also share a key. Clearing
+the dictionary releases the value, but the set keeps the key alive.
+The final example refuses a copy of a boxed list into another provider.
+Moving that box into a spare slot succeeds without a request.
+
+In `scratch_promote.arena` and `packages/app/pipeline.arena`, look for
+the first parent grant to be released **before** `outside`. The output
+owns the remaining blocks. The runs that refuse a request check setup,
+partially built results and final cleanup.
 
 `"$driver" --check "$inputs/escapes.arena"` should fail at `?`. Compare
 `scratch_errors.arena`, which promotes both a successful list and a
@@ -84,7 +93,9 @@ normal results, direct returns, propagated errors and promoted exits.
 `verify.py` checks, builds and compares programs in optimized,
 `--fast-compile` and `--shared` modes. The last mode shares a function
 body between callers using the root and a selected provider. The script
-moves definitions into a separate package, changes the pipeline to share
+repeats each scratch example with `--retain-scratch` in all three modes.
+The output must agree, including the order of destructor calls.
+It also moves definitions into a separate package, changes the pipeline to share
 text and checks intentional errors in temporary copies. Each rejected
 input must give the same diagnostic in all check and build modes and
 leave no executable. On Linux, `--memcheck` also runs the optimized and
@@ -180,6 +191,12 @@ but the provider gets no requests and the refusal check fails.
   refusals and `scratch_nested.arena` for the parent of a promotion.
   `scratch_budget.arena` keeps eight titles under a single byte limit.
   `scratch_growth.arena` retries the first append to an empty promoted list.
+- `bulk.rs` checks whether a scope and its helpers can build only local
+  data without observable destruction. The private region lives in
+  `plenty-runtime/src/allocator/scratch.rs`. Compare `scratch_bulk.arena`
+  with `scratch_cleanup.arena`. Pass `--retain-scratch` to the driver to
+  keep ordinary destruction in the same one-block region. This control
+  can exhaust a tight budget sooner because it needs per-object storage.
 - `promote(value)?` consumes the output at a single exit. The private
   operation reaches `plenty-runtime/src/aggregates/allocator_owners.rs`
   and the structural copy walker in `plenty-runtime/src/aggregates.rs`.
@@ -201,12 +218,20 @@ installs the experimental frontend.
 cargo build --locked --release --features scoped-alloc-spike \
     --bin plenty --example scoped_alloc
 bench=experiments/scoped-allocators/bench.py
+python3 -B "$bench" --cleanup --cpu 4 --iterations 4000 --rounds 24
 python3 -B "$bench" --scratch --cpu 4 --iterations 50000 --rounds 24 --trace-slabs
 python3 -B "$bench" --cpu 4 --iterations 500000 --rounds 24 --trace-slabs
 python3 -B "$bench" --report --cpu 4 --iterations 20000 --rounds 24 --trace-slabs
 python3 -B "$bench" --check-helpers --rounds 24
 ```
 
+- [Cleanup](measurements/cleanup.jsonl) compares retained ranges with
+  bulk cleanup for 512 boxes per list. The timing includes allocation
+  and construction. Independent profiles count calls to the release
+  routines for one and 512 entries in a list of boxes, a dictionary
+  of boxed lists and a set of keys sharing a string. The list capacity
+  probe checks zero up to 96 KiB in 16-byte steps. For the `previous`
+  control add `--previous PATH` with the release driver from `1386e1d73`.
 - [Scratch](measurements/scratch.jsonl) counts four rows, then compares
   retaining the list, rebuilding it by hand and promoting it. The rows
   share one non-inline string.

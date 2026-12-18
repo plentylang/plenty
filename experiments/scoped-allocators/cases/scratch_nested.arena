@@ -33,7 +33,7 @@ def main() -> Result[(), IoError | AllocError]:
         print(read(&values)?)?
         print("baseline parent")?
         # The inner arena fits. There is too little space left for its result.
-        make(4800)
+        make(4352)
     print("baseline parent")?
     print(str.repr(small)?)?
     drop(p)

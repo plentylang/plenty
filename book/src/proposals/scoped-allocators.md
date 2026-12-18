@@ -97,12 +97,57 @@ the initial default. `current()` takes a handle to the current choice.
 completion, `return`, `?`, `break` and `continue`. No reset happens at a
 selection boundary.
 
+Use `with use(&provider)` to borrow a handle that should stay available.
+If the scope owns the handle, construct it in the selection.
+
+```text
+root = alloc.system()
+with use(alloc.pool(&root, 65536, 64)?):
+    rows = [1, 2, 3]?
+    print(rows)?
+```
+
+The constructor runs under the surrounding default. A failed constructor
+leaves that choice in effect. Ordinary cleanup releases the new handle at
+scope exit, including an early exit. No manual `drop` is required.
+A value returned from the block can keep the provider alive.
+Choose `scratch` when temporary storage must return to its parent before
+the caller resumes.
+
 An explicit allocator wins for the role it names. A comprehension can
 require a list, a formatting workspace and a string per element. Choosing
 a list provider alone says nothing about where the strings come from.
 A configured JSON encoder keeps its buffer policy across `take()`, and a
 writer can grow a different buffer. A refusal must reach the operation's
 normal error path.
+
+### Can a collection have more than one allocator?
+
+Yes. The collection chooses storage for its own rows and later growth.
+An element keeps the storage it already owns. For example, `make()` can
+return a long string allocated by a different provider.
+
+```text
+mut names = with use(&rows):
+    label = with use(&text):
+        make()?
+    [label, label]?
+names.reserve(100)?
+names.clear()
+```
+
+The two entries share one string. Reserving rows charges `rows`. Clearing
+the list releases the last references to the string and returns its bytes
+to `text`. A dictionary can also share a key with a set. Clearing the
+dictionary then releases its values while the set keeps the key alive.
+
+A single-provider rule would have to reject some moves or copy the
+contents. In [one experiment](scoped-allocators/evidence.md#what-the-scratch-tests-establish),
+a list has a spare slot but its provider refuses a copy of a boxed list
+from another provider. Moving the box into that slot succeeds without
+an allocation. In a scratch scope, the compiler can
+[skip individual cleanup](#when-can-cleanup-skip-the-elements) when
+it proves that everything can be discarded together.
 
 Some empty values need an explicit construction step. The infallible
 `clist[Row]()` holds no storage, so it cannot remember a choice for its
@@ -156,11 +201,32 @@ empty array. The parser can own a recursive tree, buffers and many strings.
 The result is an integer. The caller needs no arena handle and makes no
 cleanup decision. The `?` on `scratch` makes the fallible setup visible.
 
-A size is a byte capacity for the arena. Alignment and discarded intermediate
-allocations can consume that capacity. The parent also pays for registration
-and provider state. A promotion can require both the region and the new
-output to be live at once. Returning blocks to a parent allows it to cache
-them. Process memory need not fall by the same amount.
+A size is the byte capacity of a fresh arena. The entry allocator
+supplies one block for that capacity and its bookkeeping. Padding,
+growth and discarded temporaries consume capacity until the end of the
+block. A promotion needs room for its output while the arena is live.
+The parent may cache returned storage, so process memory need not fall.
+
+### When can cleanup skip the elements?
+
+```text
+count = with scratch(65536)?:
+    rows = [Box(i)? for i in range(512)]?
+    len(rows)
+```
+
+All the boxes and the list can die together. The driver can release
+the region without visiting each box. The same applies to a tree of
+ordinary records, strings, lists, sets and dictionaries created entirely
+inside the region. A final `promote(value)?` can rebuild the part that
+must survive before the region goes away.
+
+The compiler makes one decision for the block, including its helpers.
+When a value has a custom `__del__`, holds another resource, or could
+refer to storage from outside, the driver keeps ordinary cleanup. This
+also covers a list containing a string shared with its caller. The
+destructors run while their fields are live and the parent gets the
+scratch block back after cleanup. The same rule applies to early exits.
 
 ### Let values in through shared access
 

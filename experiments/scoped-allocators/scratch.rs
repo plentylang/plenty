@@ -3,6 +3,8 @@
 //! No allocator identity flows through locals, calls or collections.
 use super::*;
 use crate::threading::{self, ThreadOp};
+#[path = "bulk.rs"]
+mod bulk;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
@@ -125,7 +127,7 @@ impl Lower<'_> {
         let depth = self
             .names
             .keys()
-            .filter(|n| n.starts_with("$scratch."))
+            .filter(|n| n.starts_with("$scratch.owner."))
             .count();
         if depth == 0 {
             return Ok(());
@@ -146,7 +148,7 @@ impl Lower<'_> {
         at: &Token,
         start: usize,
         body: &[Stmt],
-        ops: &[Op],
+        ops: &mut [Op],
         result: &BlockResult,
     ) -> Result<()> {
         if let BlockResult::Continues(Some(ty)) = result {
@@ -163,6 +165,7 @@ impl Lower<'_> {
         // manufactured through an admitted shared reference.
         let cutoff = self.parameters + start;
         let mut failure = None;
+        let mut plain_inputs = true;
         threading::walk_sited(ops, &mut |op, position| {
             if failure.is_some() || position.is_some_and(|p| p.scope_end) {
                 return;
@@ -222,8 +225,15 @@ impl Lower<'_> {
                     "scratch cannot capture `{name}`: `{field}` is not read-only data"
                 )));
             }
+            plain_inputs &= unsupported(ty, Use::Exit).is_none();
         });
-        failure.map_or(Ok(()), Err)
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        if plain_inputs {
+            bulk::candidate(ops);
+        }
+        Ok(())
     }
 }
 
@@ -261,6 +271,7 @@ fn outside_effect(op: &Op) -> Option<&'static str> {
                 if matches!(
                     **i,
                     Intrinsic::SlotPut
+                        | Intrinsic::Scratch { .. }
                         | Intrinsic::SlotTake
                         | Intrinsic::AllocatorRegister(_)
                         | Intrinsic::AllocatorCommit
@@ -276,7 +287,7 @@ fn outside_effect(op: &Op) -> Option<&'static str> {
     }
 }
 
-pub(in crate::frontend) fn check_calls(ops: &[Op]) -> Result<()> {
+pub(in crate::frontend) fn check_calls(ops: &[Op], bulk: bool) -> Result<()> {
     let mut pending = Vec::new();
     for op in ops {
         if let Op::DefineFn(_, f) = op {
@@ -339,6 +350,9 @@ pub(in crate::frontend) fn check_calls(ops: &[Op]) -> Result<()> {
                 format!("scratch cannot isolate {reason} in {label}"),
             )));
         }
+    }
+    if bulk {
+        bulk::certify(&functions);
     }
     Ok(())
 }
