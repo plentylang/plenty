@@ -42,7 +42,7 @@ pub(super) fn byte_factory(name: &str) -> Option<&'static str> {
     })
 }
 
-// A generic storage or writer argument can call back into user code.
+// A generic storage, reader or writer argument can call back into user code.
 // Follow these bodies even for explicit *_in calls. The argument still
 // controls its named role, and its methods can also allocate independently.
 pub(super) fn forwards_policy(name: &str) -> bool {
@@ -62,6 +62,9 @@ pub(super) fn forwards_policy(name: &str) -> bool {
                 | "std.json.parse_text"
                 | "std.json.parse"
                 | "std.json.builder"
+                | "std.json.read_value"
+                | "std.json.read_event"
+                | "std.json.refill"
                 | "std.json.write_value"
                 | "std.json.write_value_in"
                 | "std.json.write_encoded"
@@ -128,7 +131,7 @@ pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Res
     for f in &mut program.functions {
         if forwards_policy(&f.name) || user(&f.at) && !support_function(&f.name) {
             if arena_arity(&f.name).is_some()
-                || ["current", "use", "system", "detached_copy"]
+                || ["current", "use", "system", "scratch", "promote"]
                     .iter()
                     .any(|name| special(&f.name, name))
             {

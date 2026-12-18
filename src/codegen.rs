@@ -221,7 +221,7 @@ pub fn scoped_alloc_spike(
     } else {
         let mut heap = Heap::default();
         let program = sources.compile(&mut heap)?;
-        sources.check_program(&program, &heap)
+        sources.check_program(&program)
     }
 }
 
@@ -480,7 +480,7 @@ fn application_object(
             build,
         )?;
     } else {
-        sources.check_program(&program, &heap)?;
+        sources.check_program(&program)?;
         compile_to_object(program.ops, &heap, object, program.returns_status, build)?;
     }
     if let Some((cache, key)) = &cached {

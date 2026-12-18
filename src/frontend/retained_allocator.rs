@@ -63,7 +63,7 @@ impl Lower<'_> {
                 Some(storage),
                 None,
             ),
-            "__allocator_copy" => {
+            "__allocator_copy" | "$scoped.rebuild" => {
                 let [element] = types else {
                     return Err(at.error("allocator copy requires one element type"));
                 };
@@ -81,9 +81,17 @@ impl Lower<'_> {
                         "`Allocator.copy` cannot copy a fixed-capacity collection; use `copy(xs)?`, which keeps its capacity",
                     ));
                 }
+                let copy = code::ALLOCATOR_COPY;
+                #[cfg(feature = "scoped-alloc-spike")]
+                let copy = if name == "$scoped.rebuild" {
+                    scoped_alloc::scratch::promotable(&element, at)?;
+                    code::ALLOCATOR_PROMOTE
+                } else {
+                    copy
+                };
                 Self::check_explicit_copy(&element, at)?;
                 (
-                    code::ALLOCATOR_COPY,
+                    copy,
                     vec![handle, Ty::Ref(Arc::new(element.clone()), false)],
                     Some(crate::sum::result(
                         element.clone(),
@@ -386,7 +394,7 @@ impl Lower<'_> {
         }
         for (index, (arg, expected)) in args.iter().zip(&mut inputs).enumerate() {
             let actual = self.value(arg, ops)?;
-            if opcode == code::ALLOCATOR_SQLITE_TEXT && index == 0 {
+            if (opcode == code::ALLOCATOR_SQLITE_TEXT || name == "$scoped.rebuild") && index == 0 {
                 let Ty::Ref(owner, false) = actual else {
                     return Err(at.error("expected a shared allocator reference"));
                 };

@@ -45,7 +45,7 @@ pub(super) fn selected_owners(ops: &[Op], lists: &SelectedLists) -> ProviderEffe
         if let Some(opcode) = crate::foreign::allocator_opcode(op) {
             effects.bytes |= opcode == ALLOCATOR_BYTES_SLICE;
             effects.clists |= opcode == ALLOCATOR_CLIST_SLICE;
-            effects.text |= crate::foreign::selected_text_result(opcode).is_some();
+            effects.text |= crate::foreign::may_select_text(opcode);
         }
     });
     effects
@@ -204,6 +204,8 @@ mod tests {
             (i64::MAX, false, true, true),
             (ALLOCATOR_LIST, false, true, true),
             (ALLOCATOR_COPY, false, true, true),
+            #[cfg(feature = "scoped-alloc-spike")]
+            (ALLOCATOR_PROMOTE, true, true, true),
             (ALLOCATOR_LIST_SLICE, false, true, true),
             (ALLOCATOR_INTO_VALUES, false, true, true),
         ] {

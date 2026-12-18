@@ -106,7 +106,17 @@ impl Lower<'_> {
         let start = self.locals.len();
         let contexts = self.contexts.len();
         self.enter_manager(manager, name, ops)?;
+        #[cfg(feature = "scoped-alloc-spike")]
+        let scratch = matches!(body.first().map(|s| &s.kind), Some(Statement::Assign { name, .. }) if name.starts_with("$scratch."))
+            // Reusing an outer operand slot would put a local on the
+            // wrong side of both the capture cutoff and lexical cleanup.
+            .then(|| (ops.len(), std::mem::take(&mut self.spare_operands)));
         let result = self.block_inner(body, ops, tail)?;
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some((first, spare)) = scratch {
+            self.spare_operands.extend(spare);
+            self.check_scratch(&manager.at, start, body, &ops[first..], &result)?;
+        }
         self.finish_with(start, &result, ops);
         self.contexts.truncate(contexts);
         self.names = saved;

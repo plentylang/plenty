@@ -1,4 +1,4 @@
-"""Compare system and budgeted list factories or library calls. Linux x86-64 only.
+"""Compare system and budgeted list factories or library calls and isolated scratch blocks. Linux x86-64 only.
 
 Run at the repository root with both release drivers built. Nothing in this
 program modifies the compiler, the runtime, or a cache entry.
@@ -21,6 +21,7 @@ PLENTY = TARGET / "release" / "plenty"
 SPIKE = TARGET / "release" / "examples" / "scoped_alloc"
 WORK = TARGET / "scoped-alloc-bench"
 CASES = ("ordinary", "root", "explicit", "explicit-spike", "threaded", "inherited", "shared", "mixed")
+SCRATCH_CASES = ("manual-count", "scratch-count", "retained", "rebuilt", "promoted")
 REPORT_CASES = ("ordinary", "root", "explicit", "explicit-spike", "inherited")
 # The input path is embedded in the binary. Give paired controls the
 # same input file even during timing and profiling.
@@ -104,6 +105,51 @@ def report_source(case, count):
 """
 
 
+def scratch_source(case, count):
+    """Compare the same reduction, then three ways to keep its inputs."""
+    if case in ("manual-count", "scratch-count"):
+        setup = "    arena = bump(4096)?\n" if case == "manual-count" else ""
+        scope = "use(&arena)" if setup else "scratch(4096)?"
+        drop = "    drop(arena)\n" if setup else ""
+        body = f"""{setup}    n = with {scope}:
+        rows = build()?
+        len(rows)
+{drop}    Ok(n == 4)"""
+    else:
+        body = {
+            "retained": """    arena = bump(4096)?
+    kept = with use(&arena):
+        build()?
+    drop(arena)""",
+            "rebuilt": """    parent = current()
+    arena = bump(4096)?
+    kept = with use(&arena):
+        rows = build()?
+        mut result = parent.list_with_capacity[str](len(rows))?
+        for name in &rows:
+            result.append(parent.slice_text(name)?)?
+        result
+    drop(arena)""",
+            "promoted": """    kept = with scratch(4096)?:
+        rows = build()?
+        promote(rows)?""",
+        }[case]
+        body += '\n    Ok(len(kept) == 4 and kept[3] == "a long shared name")'
+    return f"""def build() -> Result[list[str], AllocError]:
+    name = ("a long " + "shared name")?
+    [name, name, name, name]
+
+def trial() -> Result[bool, AllocError]:
+{body}
+
+def main() -> Result[i32, AllocError]:
+    for i in range({count}):
+        if not trial()?:
+            return Ok(1)
+    Ok(0)
+"""
+
+
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, **kwargs)
 
@@ -143,20 +189,30 @@ def batches(commands, rounds):
     return samples
 
 
-def check_helpers(rounds):
+def check_helpers(rounds, previous):
     """Unfolding f_i takes twice the work of f_(i-1). The source is linear."""
     for depth in (8, 12, 15, 16, 24):
         body = "def f0(x: i64) -> i64:\n    x\n"
         for i in range(1, depth + 1):
             body += f"\ndef f{i}(x: i64) -> i64:\n    f{i-1}(f{i-1}(x))\n"
-        body += f"\ndef main() -> ():\n    drop(f{depth}(1))\n"
         path = WORK / f"tree{depth}.plenty"
-        path.write_text(body)
-        samples = batches({"ordinary": [PLENTY, "--check", path],
-                           "experiment": [SPIKE, "--check", path]}, rounds)
+        path.write_text(body + f"\ndef main() -> ():\n    drop(f{depth}(1))\n")
+        selected = WORK / f"selected{depth}.arena"
+        scratch = WORK / f"scratch{depth}.arena"
+        main = "\ndef main() -> Result[(), AllocError]:\n"
+        end = f"        rows = [f{depth}(1)]?\n    Ok(())\n"
+        selected.write_text(body + main + "    a = bump(4096)?\n    with use(&a):\n" + end)
+        scratch.write_text(body + main + "    with scratch(4096)?:\n" + end)
+        commands = {"ordinary": [PLENTY, "--check", path],
+                    "experiment": [SPIKE, "--check", path],
+                    "selection": [SPIKE, "--check", selected],
+                    "scratch": [SPIKE, "--check", scratch]}
+        if previous:
+            commands["previous_selection"] = [previous, "--check", selected]
+        samples = batches(commands, rounds)
         print(json.dumps(dict(depth=depth, source_bytes=path.stat().st_size,
                               check_ms=samples,
-                              medians={k: median(v) for k, v in samples.items()})))
+                              medians={k: median(v) for k, v in samples.items()})), flush=True)
 
 
 def atomic_counts(exe):
@@ -252,6 +308,8 @@ def measure(cpu, n, rounds, trace_slabs, cases, generate):
     runs = {k: ["taskset", "-c", str(cpu), p] for k, (p, _) in programs.items()}
     times = batches(runs, rounds)
     for experiment, control in CONTROLS.items():
+        if control not in programs:
+            continue
         binary, _ = programs[control]
         alternate, _ = programs[experiment]
         if binary.read_bytes() != alternate.read_bytes():
@@ -279,23 +337,31 @@ def measure(cpu, n, rounds, trace_slabs, cases, generate):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=24)
-    parser.add_argument("--iterations", type=int, help="default 20000 reports or 500000 lists")
+    parser.add_argument("--iterations", type=int, help="default 20000 reports, 50000 scratch blocks or 500000 lists")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--trace-slabs", action="store_true", help="use strace to measure retained mmap slabs")
+    parser.add_argument("--previous", type=Path, help="also check the selection input with a previous scoped_alloc driver")
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--check-helpers", action="store_true", help="measure repeated helper checks only")
+    workload.add_argument("--scratch", action="store_true", help="compare reduction, retention and deep copies")
     workload.add_argument("--report", action="store_true", help="parse a URL, rank keys and encode JSON")
     args = parser.parse_args()
+    if args.previous and not args.check_helpers:
+        parser.error("--previous requires --check-helpers")
     if args.iterations is None:
-        args.iterations = 20_000 if args.report else 500_000
+        args.iterations = 20_000 if args.report else 50_000 if args.scratch else 500_000
     if args.rounds < 1 or args.iterations < 1 or platform.machine() != "x86_64":
         parser.error("requires positive rounds and iterations on Linux x86-64")
     os.environ.update(PLENTY_CACHE="off", LC_ALL="C")
     if args.report:
         WORK = WORK / "report"
+    elif args.scratch:
+        WORK = WORK / "scratch"
     WORK.mkdir(parents=True, exist_ok=True)
     if args.check_helpers:
-        check_helpers(args.rounds)
+        check_helpers(args.rounds, args.previous)
+    elif args.scratch:
+        measure(args.cpu, args.iterations, args.rounds, args.trace_slabs, SCRATCH_CASES, scratch_source)
     elif args.report:
         measure(args.cpu, args.iterations, args.rounds, args.trace_slabs, REPORT_CASES, report_source)
     else:

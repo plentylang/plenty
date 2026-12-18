@@ -1,11 +1,11 @@
-//! Opt-in routing for issue #1107. This pass only chooses where to pass a
-//! policy. The ownership checker proves reclamation on the resulting typed IR.
+//! Opt-in scoped defaults and isolated scratch blocks for issue #1107.
 use super::*;
 
 use modules::scoped::LocalUses;
 
 mod plan;
 mod rewrite;
+pub(super) mod scratch;
 
 pub(super) fn load(
     path: &std::path::Path,
@@ -48,7 +48,7 @@ pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -
                 && (arena_arity(name).is_some()
                     || matches!(
                         name.as_str(),
-                        "current" | "detached_copy" | "use" | "system"
+                        "current" | "use" | "system" | "scratch" | "promote"
                     ))
                 && !imported(name)
         })
@@ -61,9 +61,9 @@ fn support_function(name: &str) -> bool {
             | "spike_budget"
             | "spike_pool"
             | "spike_current"
+            | "spike_promote"
             | "spike_box"
             | "spike_trace"
-            | "spike_detach"
             | "spike_spare"
             | "spike_spare_block"
             | "spike_register"
@@ -185,7 +185,13 @@ def build(i: i64) -> Result[list[i64], AllocError]:
     [identity(i)]
 
 def local() -> Result[(), AllocError]:
-    with bump(4096)? as storage:
+    storage = bump(4096)?
+    with use(&storage):
+        rows = build(1)?
+    Ok(())
+
+def temporary() -> Result[(), AllocError]:
+    with scratch(4096)?:
         rows = build(1)?
     Ok(())
 
@@ -201,6 +207,7 @@ def main() -> Result[(), AllocError]:
         first = middle(2)?
         cached = alternate(2)?
         local()?
+        temporary()?
     second = middle(3)?
     Ok(())
 "#;
@@ -208,12 +215,19 @@ def main() -> Result[(), AllocError]:
         let plan = plan::analyze(&mut program, LocalUses::default()).unwrap();
         assert_eq!(
             plan.selected,
-            HashSet::from_iter(["build".into(), "middle".into(), "alternate".into()])
+            HashSet::from_iter([
+                "build".into(),
+                "middle".into(),
+                "alternate".into(),
+                "temporary".into()
+            ])
         );
         rewrite::program(&mut program, &plan);
         for (name, count) in [
             ("main", 0),
             ("local", 0),
+            // Only scratch needs the caller's policy for arena setup.
+            ("temporary", 1),
             ("identity", 1),
             ("alternate", 2),
             ("middle", 1),

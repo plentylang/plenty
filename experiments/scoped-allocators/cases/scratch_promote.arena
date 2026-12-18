@@ -1,0 +1,34 @@
+class Report:
+    title: str
+    optional: Option[str]
+    rows: list[str]
+    items: dict[str, Box[str]]
+    categories: set[str]
+
+def build() -> Result[Report, AllocError]:
+    out = with scratch(16384)?:
+        key = ("one long " + "shared label")?
+        summary = Report(key, Some(key), [key, key]?, {key: Box(key)?}?, {key}?)
+        promote(summary)?
+    Ok(out)
+
+def attempt(at: i64) -> Result[(), IoError | AllocError]:
+    parent = trace("parent", at)?
+    result = with use(&parent):
+        build()
+    print("outside")?
+    match result:
+        case Ok(report):
+            print(report)?
+            drop(report)
+        case Err(cause):
+            print("baseline parent")?
+            print(cause)?
+    drop(parent)
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(25):
+        attempt(at)?
+    Ok(())

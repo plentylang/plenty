@@ -286,7 +286,7 @@ impl Lower<'_> {
                     required: self.generics.requirement_of(self.sigs, &name).cloned(),
                     display: None,
                     #[cfg(feature = "scoped-alloc-spike")]
-                    scoped_source: None,
+                    scratch_calls: Vec::new(),
                 }),
                 generator: Some(plan.item.ty),
                 sig: sig.clone(),

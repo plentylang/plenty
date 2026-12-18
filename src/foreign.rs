@@ -150,6 +150,16 @@ pub(crate) fn selected_text_result(opcode: i64) -> Option<SelectedTextResult> {
     }
 }
 
+/// A deep promotion can allocate text inside an arbitrary aggregate.
+/// Keep its other possible owners visible to the descriptor walk.
+pub(crate) fn may_select_text(opcode: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if opcode == crate::collection_opcodes::ALLOCATOR_PROMOTE {
+        return true;
+    }
+    selected_text_result(opcode).is_some()
+}
+
 /// The emitted std allocator primitive (not a function name or a source import).
 pub(crate) fn allocator_opcode(op: &crate::op::Op) -> Option<i64> {
     use crate::collection::CollectionOp;

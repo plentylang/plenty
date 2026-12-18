@@ -1,0 +1,21 @@
+def build() -> Result[list[str], AllocError]:
+    with scratch(4096)?:
+        rows: list[str] = []?
+        return promote(Ok(rows))?
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 6)?
+    mut rows = with use(&parent):
+        build()?
+    print("outside")?
+    drop(parent)
+    later = trace("later", 1)?
+    with use(&later):
+        print(rows.append("first").is_err(), len(rows))?
+        rows.append("second")?
+        print([1].is_err())?
+    drop(later)
+    print(rows)?
+    drop(rows)
+    print("baseline")?
+    Ok(())

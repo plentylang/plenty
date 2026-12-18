@@ -90,9 +90,6 @@ mod regex;
 #[path = "../experiments/rust-source-backend/emitter/mod.rs"]
 pub mod rust_source_spike;
 pub mod script;
-#[cfg(feature = "scoped-alloc-spike")]
-#[path = "../plenty-runtime/src/aggregates/slice_positions.rs"]
-mod slice_positions;
 mod source_path;
 mod sqlite;
 mod stream;

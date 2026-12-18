@@ -1349,9 +1349,8 @@ pub enum Op {
     Access(u8, bool, Option<usize>),
     /// Source position of the operations that follow; diagnostics only.
     Site(crate::ownership::Site),
-    /// Call expression position after evaluating arguments. Runtime caller
-    /// attribution and the scoped allocator experiment use this marker.
-    /// Ordinary ownership diagnostics keep the enclosing Site.
+    /// Call expression position after evaluating arguments; runtime caller
+    /// attribution only, without changing ownership diagnostic positions.
     CallerSite(crate::ownership::Site),
     /// Endpoint-holding slots that the value of the following `return`, or
     /// of the function's final expression, moves, and that statement's

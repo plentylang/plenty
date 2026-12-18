@@ -161,17 +161,38 @@ fn try_dict_set_new_in(
 pub(super) enum CopyDestination<'a> {
     Ordinary,
     Selected(&'a Allocator),
+    #[cfg(feature = "scoped-alloc-spike")]
+    Promote(&'a Allocator),
 }
 impl CopyDestination<'_> {
+    pub(super) fn allocator(&self) -> Option<&Allocator> {
+        match self {
+            Self::Ordinary => None,
+            Self::Selected(a) => Some(a),
+            #[cfg(feature = "scoped-alloc-spike")]
+            Self::Promote(a) => Some(a),
+        }
+    }
+
+    // Both aggregate fields and the set member fast path must visit
+    // implicitly copyable text when leaving a scratch scope.
+    pub(super) fn rebuild(self, ty: &Type) -> bool {
+        #[cfg(feature = "scoped-alloc-spike")]
+        if matches!(self, Self::Promote(_)) {
+            return true;
+        }
+        ty.affine
+    }
+
     pub(super) fn collection(
         self,
         ty: &'static Type,
         capacity: usize,
     ) -> Result<*mut Collection, AllocError> {
-        match self {
-            Self::Ordinary => try_collection_new(ty, capacity),
-            Self::Selected(a) if ty.kind == b'L' => try_list_new_in(a, ty, capacity),
-            Self::Selected(a) => try_dict_set_new_in(a, ty, capacity),
+        match self.allocator() {
+            None => try_collection_new(ty, capacity),
+            Some(a) if ty.kind == b'L' => try_list_new_in(a, ty, capacity),
+            Some(a) => try_dict_set_new_in(a, ty, capacity),
         }
     }
 
@@ -181,9 +202,9 @@ impl CopyDestination<'_> {
         value: u128,
     ) -> Result<*mut Boxed, AllocError> {
         unsafe {
-            match self {
-                Self::Ordinary => try_box_new(ty, value),
-                Self::Selected(a) => try_box_new_in(a, ty, value),
+            match self.allocator() {
+                None => try_box_new(ty, value),
+                Some(a) => try_box_new_in(a, ty, value),
             }
         }
     }
@@ -194,6 +215,21 @@ impl CopyDestination<'_> {
                 Self::Ordinary => try_copy_shared(value, ty),
                 Self::Selected(_) => {
                     retain(*value, ty);
+                    Ok(())
+                }
+                #[cfg(feature = "scoped-alloc-spike")]
+                Self::Promote(a) => {
+                    // Even an implicitly copyable record can hold a
+                    // string belonging to the arena about to be released.
+                    if ty.kind == b's' {
+                        // The caller rolls back a partially built box or
+                        // dictionary by dropping this slot even on failure.
+                        // Until the copy succeeds it owns nothing.
+                        let source = std::mem::take(value) as *const Text;
+                        *value = strings::try_new_in(strings::utf8(&source), a)? as u128;
+                    } else if ty.managed() {
+                        crate::fail("unsupported managed field in scratch promotion");
+                    }
                     Ok(())
                 }
             }

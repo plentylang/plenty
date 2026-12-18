@@ -38,7 +38,7 @@ impl Owner {
             };
         }
         match crate::foreign::allocator_opcode(op)? {
-            code if crate::foreign::selected_text_result(code).is_some() => Some(Self::Text),
+            code if crate::foreign::may_select_text(code) => Some(Self::Text),
             ALLOCATOR_BYTES_SLICE => Some(Self::Bytes),
             ALLOCATOR_CLIST_SLICE => Some(Self::Clist),
             _ => None,

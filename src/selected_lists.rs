@@ -66,6 +66,8 @@ impl SelectedLists {
             _ => None,
         };
         match (opcode, descriptor) {
+            #[cfg(feature = "scoped-alloc-spike")]
+            (ALLOCATOR_PROMOTE, Some(ty)) => self.copied(ty),
             // Construction and dictionary value transfer allocate only the outer list.
             (ALLOCATOR_LIST | ALLOCATOR_INTO_VALUES, Some(list @ Ty::List(_))) => {
                 self.types.insert(list.clone());

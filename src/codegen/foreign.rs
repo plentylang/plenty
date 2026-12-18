@@ -45,12 +45,12 @@ impl Lowerer<'_, '_> {
         let value = match intrinsic {
             Intrinsic::Allocator { opcode, descriptor } => {
                 use crate::collection_opcodes::{
-                    ALLOCATOR_BLOCK, ALLOCATOR_BLOCK_SPLIT, ALLOCATOR_BOX, ALLOCATOR_COPY,
+                    ALLOCATOR_BLOCK, ALLOCATOR_BLOCK_SPLIT, ALLOCATOR_BOX, allocator_copy,
                 };
                 for (argument, (_, ty)) in args.iter_mut().zip(&sig.inputs) {
                     if let Ty::Ref(inner, _) = ty {
                         *argument = self.read_typed_reference(*argument, inner);
-                        if matches!(*opcode, ALLOCATOR_BOX | ALLOCATOR_COPY) {
+                        if *opcode == ALLOCATOR_BOX || allocator_copy(*opcode) {
                             // Reference reads leave narrow scalars unpacked; the
                             // runtime expects the ordinary packed value.
                             let value = self.unpack(*argument, inner);
@@ -58,7 +58,7 @@ impl Lowerer<'_, '_> {
                         }
                     }
                 }
-                if *opcode == ALLOCATOR_COPY {
+                if allocator_copy(*opcode) {
                     // The native walk writes any inline payload into private frame
                     // storage. Its packed Result points here, not into the source.
                     let bytes = descriptor.as_ref().expect("copy descriptor").inline_bytes();
@@ -74,7 +74,7 @@ impl Lowerer<'_, '_> {
                 let packed = self.collection_call(*opcode, &args, descriptor.as_ref())?;
                 sig.outputs.first().map(|ty| {
                     let value = self.unpack(packed, ty);
-                    if *opcode == ALLOCATOR_COPY {
+                    if allocator_copy(*opcode) {
                         value
                     } else {
                         self.snapshot_inline(value, ty)

@@ -3,8 +3,7 @@
 # and all metadata have an explicit parent, independent of any selection.
 import std.alloc as spike_alloc
 
-# Give controlled constructors distinct resolved symbols. Calls that
-# explicitly name std.alloc.budget or pool keep the retained contract.
+# Selection alone uses the usual retained handles.
 def spike_budget(parent: &spike_alloc.Allocator, size: NonNegative[i64]) -> Result[spike_alloc.Allocator, AllocError]:
     spike_alloc.budget(parent, size)
 
@@ -13,6 +12,11 @@ def spike_pool(parent: &spike_alloc.Allocator, size: NonNegative[i64], count: No
 
 def spike_current(provider: &spike_alloc.Allocator) -> spike_alloc.Allocator:
     provider.share()
+
+# Keep the operand alive through a refused copy and drop it on either exit.
+# The driver resolves this private operation only in the generated helper.
+def spike_promote[T](parent: &spike_alloc.Allocator, value: T) -> Result[T, AllocError]:
+    spike_rebuild[T](parent, &value)
 
 # Ordinary Box(value) consumes its input even on refusal. Only the
 # explicit Allocator.box operation returns the original value for retry.
@@ -111,13 +115,6 @@ def spike_trace(parent: &spike_alloc.Allocator, label: str, fail_at: i64) -> Res
         case Err(spike_alloc.RegistrationError.UnsupportedContext(original)):
             drop(original)
             Err(AllocError.OutOfMemory)
-
-def spike_detach(out: &spike_alloc.Allocator, source: &list[str]) -> Result[list[str], AllocError]:
-    mut result = out.list_with_capacity[str](len(source))?
-    for name in source:
-        result.append(out.slice_text(name)?)?
-    Ok(result)
-
 
 # Serialization stack certification requires a direct system bootstrap, a
 # finite callback and plain provider fields. No parent handle or custom drop.

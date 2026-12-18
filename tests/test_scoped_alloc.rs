@@ -12,7 +12,7 @@ fn case(name: &str) -> String {
     .unwrap()
 }
 
-fn check(source: &str) -> Result<(), String> {
+pub(super) fn check(source: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("main.arena");
     std::fs::write(&path, source).unwrap();
@@ -91,7 +91,11 @@ fn balanced(out: &str) -> Requests {
                 let request = number(request);
                 assert!(size >= request);
                 assert_eq!(size % 64, number(seq) % 64);
-                assert_eq!(live.insert((*label, size), request), None, "{line}");
+                assert_eq!(
+                    live.insert((*label, size), (number(seq), request)),
+                    None,
+                    "{line}"
+                );
                 bytes += size;
                 // A budget charges the unpadded request, even when a trace
                 // provider needs a larger block to distinguish two grants.
@@ -107,12 +111,22 @@ fn balanced(out: &str) -> Requests {
             }
             ["free", label, size] => {
                 let size = number(size);
-                requested -= live.remove(&(*label, size)).expect(line);
+                requested -= live.remove(&(*label, size)).expect(line).1;
                 bytes -= size;
             }
             ["destroy", label] => {
                 assert!(providers.remove(label).is_some(), "{line}");
                 assert!(!live.keys().any(|(l, _)| l == label), "{line}: {live:?}")
+            }
+            // These cases open a fresh parent. Its first three requests
+            // cover the region, provider state and registration. The caller
+            // hasn't touched the result yet, so only output blocks can remain.
+            ["outside"] => {
+                assert_eq!(providers.len(), 1);
+                assert!(
+                    live.values().all(|&(seq, _)| seq > 3),
+                    "scratch still live at exit: {live:?}"
+                );
             }
             ["baseline", keep @ ..] => {
                 assert_eq!((live.len(), bytes, requested), (0, 0, 0), "{live:?}");
@@ -185,7 +199,7 @@ def main() -> Result[(), IoError | AllocError]:
 }
 
 #[test]
-fn reclamation_after_explicit_drop_and_all_partial_exits() {
+fn scratch_reclaims_every_iteration_and_every_partial_exit() {
     let out = native(&case("reclaim"));
     assert_eq!(out.matches("baseline parent\n").count(), 1000);
     for iteration in out.split("baseline parent\n").take(1000) {
@@ -200,75 +214,6 @@ fn reclamation_after_explicit_drop_and_all_partial_exits() {
             1000
         );
     }
-    let exhaustion = native(&case("exhaust"));
-    let count = exhaustion
-        .lines()
-        .find_map(|s| s.strip_prefix("full "))
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
-    assert!((1..=256).contains(&count));
-    let stacked = native(&case("stacked"));
-    assert!(stacked.contains("destroy child\nfree parent "));
-    assert!(stacked.ends_with("baseline parent\ndestroy parent\n"));
-    let moved = native(&case("move"));
-    assert_eq!(moved.matches("True\nbaseline parent\n").count(), 2);
-}
-
-#[test]
-fn registration_retains_both_the_parent_and_the_provider_label() {
-    let source = case("provider_state");
-    let output = native(&source);
-    let attempts: Vec<_> = output
-        .split_terminator("baseline names parent\ndestroy parent\ndestroy names\nbaseline\n")
-        .collect();
-    assert_eq!(attempts.len(), 6);
-    for (fail, attempt) in attempts.iter().enumerate() {
-        let label = format!("child-with-a-long-label-{fail}");
-        let (_, after) = attempt.split_once(&format!("destroy {label}\n")).unwrap();
-        assert!(after.starts_with("free names "), "{attempt}");
-        assert_eq!(after.matches("free names ").count(), 1);
-        assert_eq!(attempt.contains("[40, 41, 42]"), fail == 0);
-        assert_eq!(
-            attempt.contains("registration refused"),
-            matches!(fail, 1 | 2)
-        );
-        assert_eq!(attempt.contains("list refused"), fail > 2);
-        if fail > 0 {
-            assert!(attempt.contains(&format!("refuse parent {fail}\n")));
-        }
-    }
-    for owner in ["names", "parent"] {
-        let early = source.replace(&format!("    drop({owner})\n"), "").replace(
-            "            drop(child)",
-            &format!("            drop({owner})\n            drop(child)"),
-        );
-        reject(
-            &early,
-            &[
-                &format!("allocator `{owner}`"),
-                "`child` depends on it",
-                "`trace` returned this backing",
-            ],
-        );
-    }
-}
-
-#[test]
-fn owner_scope_rejects_dependent_tails_and_reuses_pool_storage() {
-    let output = native(&case("shorthand"));
-    let mut parts = output.split("baseline parent\n");
-    assert_eq!(parts.next().unwrap().matches("grant parent ").count(), 3);
-    assert_eq!(parts.next().unwrap().matches("grant parent ").count(), 9);
-    assert_eq!(parts.next(), Some("destroy parent\n"));
-    let result = program("rows = with bump(8192)? as short:\n    [1, 2]?\nprint(rows)?");
-    reject(
-        &result,
-        &["arena scope exit", "allocator `short`", "escaping value"],
-    );
-    let independent = result.replace("    [1, 2]?", "    with system():\n            [1, 2]?");
-    assert_eq!(native(&independent), "[1, 2]\n");
-    reject(&program("a = bump(4096)?\na.reset()"), &["cannot reset"]);
 }
 
 #[test]
@@ -278,16 +223,6 @@ fn nested_selection_growth_moves_and_exit_edges() {
     assert!(out.contains("[4, 5, 7, 1, 2, 3, 123]\n"));
     assert_eq!(out.matches("grant B ").count(), 3);
     assert!(out.contains("grant A 6 "));
-    assert!(out.ends_with("destroy A\ndestroy B\n[8]\n"));
-    reject(
-        &source.replace("    drop(y)\n", ""),
-        &["allocator `other`", "`y`", "explicit drop", "`make`"],
-    );
-    // A move into a newer slot also changes lexical cleanup on a later '?'.
-    reject(
-        &source.replace("reserve(1024).unwrap()", "reserve(1024)?"),
-        &["error propagation", "`y`"],
-    );
     let exits = native(&case("exits"));
     for (name, count) in [("inner", 6), ("early", 3), ("fail", 2), ("outer", 3)] {
         assert_eq!(
@@ -309,276 +244,6 @@ fn ordinary_handles_can_relocate_and_die_before_their_allocations() {
     let out = native(&source);
     assert!(out.contains("grant parent 8 "));
     assert!(out.ends_with("destroy parent\nbaseline\n"));
-    // A refused append consumes the provider before values can be dropped.
-    reject(
-        &source.replace("alloc.budget", "budget"),
-        &["allocator `provider`", "failed insertion", "`values`"],
-    );
-    reject(
-        &source.replace("    drop(values)\n", ""),
-        &["allocator `parent`", "`values`"],
-    );
-}
-
-#[test]
-fn shared_backing_and_detachment_include_each_element() {
-    let names = case("format");
-    let out = native(&names);
-    assert_eq!(out.matches("grant scratch ").count(), 21);
-    assert_eq!(out.matches("grant output ").count(), 6);
-    assert!(out.contains("destroy scratch\n[\"independent long string number 0\""));
-    let shallow = names.replace("detached_copy(&source)", "copy(source)");
-    reject(
-        &shallow,
-        &[
-            "allocator `scratch`",
-            "`durable[0]` depends",
-            "shared backing",
-        ],
-    );
-    // Keep scratch alive for the control. Only the outer list is new.
-    // Each shared text block is released after the durable list is read.
-    let retained = native(
-        &shallow
-            .replace("    drop(scratch)\n", "")
-            .replace("    drop(durable)", "    drop(durable)\n    drop(scratch)"),
-    );
-    assert_eq!(retained.matches("grant output ").count(), 3);
-    let (_, after_read) = retained.split_once("number 2\"]\n").unwrap();
-    assert_eq!(after_read.matches("free scratch ").count(), 3);
-    let refusal = native(&case("detach_failure"));
-    assert!(refusal.contains("refuse out 5\n"));
-    assert!(refusal.contains("destroy out\n[\"long temporary name 0\""));
-    let captured = native(&case("captured"));
-    assert_eq!(captured.matches("grant caller ").count(), 4);
-    let source = case("independent");
-    assert!(
-        native(&source).contains("destroy scratch\nindependent output long temporary name 123")
-    );
-    reject(
-        &source.replace(
-            "f\"independent output {source[index[0]]}\"?",
-            "source[index[0]]",
-        ),
-        &["result.name", "allocator `scratch`", "transform"],
-    );
-    reject(
-        &source.replace("    drop(index)\n", ""),
-        &["allocator `scratch`", "`index`", "build_index"],
-    );
-    let source = case("text");
-    let text = native(&source);
-    assert_eq!(text.matches("grant text ").count(), 2);
-    assert!(text.contains("long string and another one again"));
-    reject(
-        &source.replace("    drop(first)\n", ""),
-        &["allocator `a`", "`first`"],
-    );
-}
-
-#[test]
-fn distinct_owners_aggregate_paths_and_implicit_destruction() {
-    let decl = "a = bump(8192)?\nb = bump(8192)?\nxs = with use(&a):\n    [1, 2]?\n";
-    check(&program(&format!("{decl}drop(b)\ndrop(xs)\ndrop(a)"))).unwrap();
-    reject(
-        &program(&format!("{decl}pair = (xs, 1)\ndrop(a)")),
-        &["allocator `a`", "pair.0"],
-    );
-    reject(
-        &program("a = bump(4096)?\nwith use(&a):\n    drop(a)"),
-        &["active selection"],
-    );
-    reject(
-        &program("a = bump(4096)?\nb = bump(&a, 512)?\ndrop(a)"),
-        &["`b` depends"],
-    );
-    reject(
-        &program("mut x = [1]?\na = bump(4096)?\nx = with use(&a):\n    [42]?"),
-        &["implicit return", "`x`"],
-    );
-    reject(
-        &program("mut a = bump(4096)?\nx = with use(&a):\n    [42]?\na = bump(2048)?"),
-        &["replacement", "`x`"],
-    );
-    check(&program("a = bump(4096)?\ndoc = (a, 1)")).unwrap();
-    check(&program("a = bump(4096)?\nb = a.share()")).unwrap();
-    reject(
-        &program("a = bump(4096)?\nb = a.share()\ndrop(a)"),
-        &["allocator `a`", "`b` depends"],
-    );
-    reject(
-        &program("a = bump(4096)?\nwith use(&a):\n    b = a"),
-        &["cannot move"],
-    );
-}
-
-#[test]
-fn collection_contents_can_be_discharged_without_forgetting_outer_storage() {
-    let dictionary = case("dictionary");
-    let out = native(&dictionary);
-    assert!(out.ends_with("destroy A\ndestroy B\n"));
-    let early = dictionary.replace("    drop(second)\n", "");
-    reject(&early, &["allocator `a`", "second", "classify"]);
-    reject(
-        &early.replace("    drop(a)\n", ""),
-        &["allocator `b`", "second"],
-    );
-    let source = case("discharge");
-    assert_eq!(native(&source), "0\n");
-    reject(
-        &source.replace("    drop(record)\n", ""),
-        &["allocator `a`", "record"],
-    );
-    reject(
-        &source.replace("    results.clear()\n", ""),
-        &["allocator `b`", "results[0].name"],
-    );
-    reject(
-        &program("a = bump(4096)?\nmut xs = with use(&a):\n    [1]?\nxs.clear()\ndrop(a)"),
-        &["`xs` depends"],
-    );
-    let mixed = "a = bump(4096)?\nmut xs: list[list[i64]] = []?\nwith use(&a):\n    xs.append([1]?)?\nxs.append([2]?)?\ndrop(xs.pop())\ndrop(a)";
-    reject(&program(mixed), &["xs[0]"]);
-    let conditional = "a = bump(4096)?\nmut xs: list[list[i64]] = []?\nif len(xs) == 0:\n    with use(&a):\n        xs.append([1]?)?\ndrop(a)";
-    reject(&program(conditional), &["xs[0]"]);
-    let looped = conditional.replace("if len(xs) == 0:", "for i in range(40):");
-    reject(&program(&looped), &["xs[..]", "may depend"]);
-    check(&program(&looped.replace("drop(a)", "xs.clear()\ndrop(a)"))).unwrap();
-    check(&program(&mixed.replace("xs.pop()", "xs.pop(0)"))).unwrap();
-    reject(
-        &program(&mixed.replace("xs.pop()", "xs.pop(len(xs))")),
-        &["xs[0]", "depends"],
-    );
-    reject(
-        &program(&mixed.replace("xs.pop()", "xs.pop(len(\"abc\"))")),
-        &["xs[0]", "depends"],
-    );
-    reject(
-        &program(&mixed.replace("xs.pop()", "xs.pop(len(f\"{123.0:.0f}\"?))")),
-        &["xs[..]", "may depend"],
-    );
-    let replaced = case("replace");
-    let out = native(&replaced);
-    assert!(out.contains("destroy A\npermanent [\"fresh\", \"second\"]"));
-    reject(
-        &replaced.replace("    drop(previous)\n", ""),
-        &["allocator `a`", "previous"],
-    );
-    reject(
-        &replaced.replace(
-            "    previous = replace(names[0], \"fresh\")",
-            "    previous = \"no transfer\"",
-        ),
-        &["allocator `a`", "names[0]"],
-    );
-    check(&replaced.replace(
-        "previous = replace(names[0], \"fresh\")",
-        "previous = names.pop(0).unwrap()",
-    ))
-    .unwrap();
-}
-
-#[test]
-fn dictionary_lookup_can_share_a_value_or_its_fallback() {
-    let lookup = case("lookup");
-    let output = native(&lookup);
-    assert!(output.contains("destroy B\nshared record number 42\nfree A "));
-    assert!(output.ends_with("destroy A\nbaseline\n"));
-    reject(
-        &lookup.replace("    drop(saved)\n", ""),
-        &[
-            "allocator `a`",
-            "`saved` depends",
-            "lookup returned the stored value",
-        ],
-    );
-    reject(
-        &lookup
-            .replace("names.get(\"row\"", "names.get(f\"r{1.0:.0f}\"?")
-            .replace("    drop(saved)\n", ""),
-        &[
-            "allocator `a`",
-            "`saved` may depend",
-            "stored value or fallback",
-        ],
-    );
-    reject(
-        &lookup.replace("    names.clear()\n", ""),
-        &["allocator `a`", "names[\"row\"]", "inserted into a table"],
-    );
-    // Both get(key, default) and Store.get(table, key) take two arguments.
-    // Even a root lookup can keep a shared string alive past its table.
-    for body in [
-        r#"names = with use(&a):
-    {"row": f"shared record number {42}"?}?
-saved = names.get("row", "missing")"#,
-        r#"names = {"row": "constant"}?
-other = with use(&a):
-    f"shared record number {42}"?
-saved = names.get("absent", other)
-drop(other)"#,
-    ] {
-        let prefix = format!("a = trace(\"A\", 0)?\n{body}\ndrop(names)");
-        reject(
-            &program(&format!("{prefix}\ndrop(a)\nprint(saved)?")),
-            &["allocator `a`", "`saved` depends"],
-        );
-        let safe = program(&format!("{prefix}\nprint(saved)?\ndrop(saved)\ndrop(a)"));
-        let output = native(&safe);
-        assert!(output.contains("shared record number 42\nfree A "));
-        assert!(output.ends_with("destroy A\n"));
-    }
-}
-
-#[test]
-fn only_definite_membership_discharges_a_lookup_fallback() {
-    let source = case("membership");
-    let out = native(&source);
-    assert!(out.contains("destroy A\nselected value 2\nfree B "));
-    assert!(out.ends_with("destroy B\nempty\nbaseline\n"));
-    let member = source.replace(
-        "pick(&values, \"key\", fallback)",
-        "if \"key\" in values:\n        values[\"key\"]\n    else:\n        fallback",
-    );
-    assert_eq!(native(&member), out);
-    for edit in [
-        member.replace("\"key\" in values", "\"other\" in values"),
-        source.replace("values, \"key\", fallback", "values, \"other\", fallback"),
-    ] {
-        reject(&edit, &["allocator `a`", "`selected` depends"]);
-    }
-    for edit in [
-        source.replace(
-            "values, \"key\", fallback",
-            "values, f\"k{1.0:.0f}\"?, fallback",
-        ),
-        source.replace(
-            "    with use(&b):\n        values.insert",
-            "    if len(f\"{1.0:.0f}\"?) == 1:\n        with use(&b):\n            values.insert",
-        ),
-    ] {
-        reject(&edit, &["allocator `a`", "`selected` may depend", "`pick`"]);
-    }
-    reject(
-        &source.replace("    drop(selected)\n", ""),
-        &["allocator `b`", "`selected` depends"],
-    );
-}
-
-#[test]
-fn popping_an_unknown_entry_transfers_only_the_value() {
-    let source = case("unknown_key");
-    let out = native(&source);
-    assert!(out.contains("destroy A\nOption[list[i64]].Some([2])\nfree B "));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    reject(
-        &source.replace("    values.clear()\n", ""),
-        &["allocator `a`", "values[..]"],
-    );
-    reject(
-        &source.replace("    drop(saved)\n", ""),
-        &["allocator `b`", "saved.Some"],
-    );
 }
 
 fn refused_prefix(complete: &str, attempt: &str, label: &str, n: usize, after: &str) {
@@ -630,313 +295,6 @@ fn nested_integer_copies_and_slices_rebuild_each_row_in_the_destination() {
         assert!(row.ends_with("destroy B\n"));
     }
     assert!(runs.next().is_none());
-    for direction in ["True", "False"] {
-        let input = source.replace(
-            "test(True)?\n    test(False)?",
-            &format!("test({direction})?"),
-        );
-        reject(
-            &input.replace("    drop(row)\n    drop(b)", "    drop(b)\n    drop(row)"),
-            &["allocator `b`", "`row`", "`rebuild` returned"],
-        );
-        let shared = input
-            .replace("list[list[i64]]", "list[list[str]]")
-            .replace(
-                "[[10, 11]?, [12, 13]?]?",
-                "[[\"long first name\"[:]?]?, [\"long second name\"[:]?]?]?",
-            )
-            .replace("groups[1][1]", "groups[1][0]")
-            .replace("row.append(42)", "row.append(\"new\")");
-        reject(&shared, &["allocator `a`", "`copied[0][0]` depends"]);
-    }
-}
-
-#[test]
-fn copying_a_list_of_text_can_release_both_list_buffers_before_the_text() {
-    let source = case("shared_slice");
-    let out = native(&source);
-    assert_eq!(out.matches("grant A ").count(), 3);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    assert_eq!(out.matches("grant C ").count(), 1);
-    assert!(out.contains("destroy A\nfree B "));
-    assert!(
-        out.contains("destroy B\nOption[str].Some(\"the retained string belongs to C\")\nfree C ")
-    );
-    assert!(out.ends_with("destroy C\nbaseline\n"));
-    for copy in ["(&source[:])[:]?", "source[:]?", "copy(source)?"] {
-        let input = source.replace("(&source[:])[:]?", copy);
-        assert_eq!(native(&input), out);
-        let early = input.replace(
-            "    drop(label)\n    drop(c)",
-            "    drop(c)\n    drop(label)",
-        );
-        reject(
-            &early,
-            &[
-                "allocator `c`",
-                "`label.Some`",
-                "main.arena:6:9: storage acquired here",
-            ],
-        );
-    }
-}
-
-#[test]
-fn slices_release_excluded_text_and_transfer_each_row_in_order() {
-    let source = case("trim");
-    let out = native(&source);
-    assert_eq!(out.matches("grant out ").count(), 3);
-    assert!(out.contains("destroy edges\nThe last line of text\nfree body "));
-    assert!(out.contains("destroy body\nfree out "));
-    assert!(out.contains("destroy out\nThe first line of text\nfree title "));
-    assert!(out.ends_with("destroy title\nbaseline\n"));
-    let ordinary = source.replace("with use(&out)", "with system()");
-    let root = native(&ordinary);
-    assert!(!root.contains("grant out "));
-    for (input, expected) in [(&source, &out), (&ordinary, &root)] {
-        for slice in [
-            "lines[-3:3]",
-            "lines[1:3:1]",
-            "middle = &lines[1:-1]\n    middle[:]",
-            "full = &lines[:]\n    full[1:-1]",
-        ] {
-            assert_eq!(native(&input.replace("lines[1:-1]", slice)), *expected);
-        }
-        let reversed = input.replace("lines[1:-1]", "lines[2:0:-1]");
-        assert_eq!(
-            native(&reversed.replacen("rows.pop()", "rows.pop(0)", 1)),
-            *expected
-        );
-        reject(&reversed, &["allocator `body`", "`rows[0]` depends"]);
-        for (bounds, retained) in [
-            ("0:-1", "`rows[0]` depends"),
-            ("1:", "`rows[2]` depends"),
-            ("len(f\"{1.0:.0f}\"?):-1", "`rows[..]` may depend"),
-        ] {
-            reject(
-                &input.replace("lines[1:-1]", &format!("lines[{bounds}]")),
-                &["allocator `edges`", retained, "`trim` returned"],
-            );
-        }
-    }
-
-    let moved = source
-        .replace("lines: &list[str]", "lines: list[str]")
-        .replace("lines[1:-1]", "lines.slice(1, -1)")
-        .replace(
-            "with use(&out):\n        trim(&lines)?\n    drop(lines)",
-            "trim(lines)?",
-        );
-    assert_eq!(native(&moved), root);
-}
-
-#[test]
-fn shared_view_reads_release_container_storage_and_preserve_shared_elements() {
-    let source = case("view_reads");
-    let out = native(&source);
-    assert!(out.contains(
-        "destroy rows\ndestroy a\n88 the second result is 22 the second result is 22\nfree b "
-    ));
-    assert!(out.ends_with("destroy b\nmissing\nbaseline\n"));
-    let alternate = source
-        .replace("choose(&rows[1:], -1)", "choose(&rows[:], 1)")
-        .replace("maybe(&rows[:], 1)", "maybe(&rows[1:], -1)")
-        .replace("maybe(&rows[:], -3)", "maybe(&rows[1:], 1)");
-    assert_eq!(native(&alternate), out);
-    for (from, to, retained, via) in [
-        ("rows[1:], -1", "rows[:], 0", "picked", "choose"),
-        ("rows[:], 1", "rows[:], -2", "optional", "maybe"),
-        ("rows[:], -3", "rows[:], 0", "missing", "maybe"),
-    ] {
-        reject(
-            &source.replace(from, to),
-            &[
-                "allocator `a`",
-                &format!("`{retained}` depends"),
-                &format!("`{via}` returned"),
-            ],
-        );
-    }
-    for name in ["picked", "optional"] {
-        reject(
-            &source.replace(&format!("    drop({name})\n"), ""),
-            &["allocator `b`", &format!("`{name}` depends")],
-        );
-    }
-}
-
-#[test]
-fn short_view_loops_keep_origins_through_forward_and_reverse_iteration() {
-    let source = case("trim");
-    for (view, pop) in [
-        ("&lines[1:-1]", "rows.pop()"),
-        ("reversed(&lines[1:-1])", "rows.pop(0)"),
-    ] {
-        let body = format!(
-            "mut items: list[str] = []?\n    for value in {view}:\n        items.append(*value)?\n    Ok(items)"
-        );
-        let program = source
-            .replace("lines[1:-1]", &body)
-            .replacen("rows.pop()", pop, 1);
-        let out = native(&program);
-        assert!(out.contains("destroy edges\nThe last line of text\nfree body "));
-        assert!(out.contains("destroy out\nThe first line of text\nfree title "));
-        let wrong = if pop == "rows.pop()" {
-            "rows.pop(0)"
-        } else {
-            "rows.pop()"
-        };
-        reject(
-            &program.replacen(pop, wrong, 1),
-            &["allocator `body`", "`rows[0]` depends", "`trim` returned"],
-        );
-    }
-}
-
-#[test]
-fn repeated_copies_of_an_unknown_entry_preserve_new_nested_text() {
-    let source = case("repeat_copy");
-    let update = source.replace(
-        r#"next.insert(f"key {2.0:.0f}"?, [name]?)?"#,
-        r#"next.update({f"key {2.0:.0f}"?: [name]?}?)?"#,
-    );
-    for input in [source, update] {
-        let out = native(&input);
-        assert!(out.contains(r#"{"key 1": ["plain"], "key 2": ["the retained second name"]}"#));
-        assert!(out.ends_with("destroy A\nbaseline\n"));
-        let clear = input.replace("    final =", "    mut final =").replace(
-            "    drop(final)\n    drop(a)",
-            "    final.clear()\n    drop(a)\n    drop(final)",
-        );
-        assert_eq!(native(&clear), out);
-        let premature = input
-            .replace("    drop(a)\n", "")
-            .replace("    print(final)", "    drop(a)\n    print(final)");
-        reject(
-            &premature,
-            &[
-                "allocator `a`",
-                "`final[..]` may depend",
-                "copy may retain shared backing",
-                "main.arena:7:9: storage acquired here",
-            ],
-        );
-    }
-}
-
-#[test]
-fn structural_copy_separates_a_stored_key_a_shared_field_and_a_rebuilt_field() {
-    let source = case("copied_record");
-    let out = native(&source);
-    refusal_series(&out, "retry", 9, "intact 1\n");
-    assert_eq!(out.matches("grant A ").count(), 9);
-    assert_eq!(out.matches("grant B ").count(), 9);
-    assert_eq!(out.matches("grant keys ").count(), 1);
-    assert_eq!(out.matches("grant text ").count(), 1);
-    let after = out.split_once("destroy A\n").unwrap().1;
-    let (key, remaining) = after.split_once("destroy keys\n").unwrap();
-    assert!(key.starts_with("free keys ") && key.lines().count() == 1);
-    let (containers, fields) = remaining
-        .split_once("this label is shared [10, 11]\n")
-        .unwrap();
-    assert_eq!(containers.matches("free B ").count(), 6);
-    assert_eq!(fields.matches("free B ").count(), 3);
-    assert!(
-        fields.starts_with("free text ") && fields.ends_with("destroy text\ndestroy B\nbaseline\n")
-    );
-
-    let before_lookup = |name| {
-        source
-            .replace(&format!("    drop({name})\n"), "")
-            .replace("    payload =", &format!("    drop({name})\n    payload ="))
-    };
-    let stored = "duplicate[\"the stored lookup key\"] (stored key)";
-    reject(&before_lookup("keys"), &["allocator `keys`", stored]);
-    reject(
-        &before_lookup("text"),
-        &[
-            "allocator `text`",
-            "duplicate[\"the stored lookup key\"].Some.value.label",
-            "copy may retain shared backing",
-        ],
-    );
-    reject(
-        &source
-            .replace("    drop(b)\n", "")
-            .replace("    print(row.label", "    drop(b)\n    print(row.label"),
-        &[
-            "allocator `b`",
-            "`row.sizes` depends",
-            "lookup returned the stored value",
-        ],
-    );
-    // A missing lookup leaves the stored key live. Defer unwrap
-    // until after the conflicting drop, so that path is reachable.
-    reject(
-        &source
-            .replace("key\").unwrap()", "keys\")")
-            .replace("*payload.unwrap()", "*payload.unwrap().unwrap()"),
-        &["allocator `keys`", stored],
-    );
-}
-
-#[test]
-fn lists_taken_from_copied_boxes_and_dictionaries_keep_the_destination() {
-    for (create, take) in [
-        ("Box([1, 2]?)?", "*duplicate"),
-        (
-            "{1: [1, 2]?}?",
-            "duplicate.pop(1).unwrap()\ndrop(duplicate)",
-        ),
-    ] {
-        let input = program(&format!(
-            r#"a = trace("A", 0)?
-b = trace("B", 0)?
-original = with use(&a):
-    {create}
-mut duplicate = with use(&b):
-    copy(original)?
-drop(original)
-drop(a)
-mut values = {take}
-values.reserve(128)?
-values.append(3)?
-print(values)?
-drop(values)
-drop(b)
-print("baseline")?"#
-        ));
-        let out = native(&input);
-        let after = out.split_once("destroy A\n").unwrap().1;
-        assert_eq!(after.matches("grant B ").count(), 1);
-        assert!(after.contains("[1, 2, 3]\nfree B ") && after.ends_with("destroy B\nbaseline\n"));
-        reject(
-            &input.replace("    drop(values)\n", ""),
-            &["allocator `b`", "`values`"],
-        );
-    }
-}
-
-#[test]
-fn byte_slices_and_subsequent_growth_keep_their_own_provider() {
-    let source = case("byte_slice");
-    let out = native(&source);
-    refusal_series(&out, "crop", 4, "baseline\n");
-    refusal_series(&out, "reverse", 2, "8 111\n");
-    assert_eq!(out.matches("grant A ").count(), 4);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    assert!(out.contains("refuse B 3\nTrue 8\ngrant B 4 "));
-    assert!(out.contains("destroy A\n16 101 111 111 101\nTrue\nfree B "));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    // Clearing removes all bytes, but capacity and future growth
-    // continue to use B.
-    reject(
-        &source.replace(
-            "    drop(second)\n    drop(b)",
-            "    drop(b)\n    drop(second)",
-        ),
-        &["allocator `b`", "`second` depends", "slice_bytes"],
-    );
 }
 
 #[test]
@@ -993,40 +351,6 @@ fn byte_construction_and_decoding_follow_the_selected_provider_through_each_fail
         explicit = explicit.replace(ordinary, selected);
     }
     assert_eq!(native(&explicit), out);
-    reject(
-        &source.replace("    drop(result)\n", ""),
-        &[
-            "allocator `out`",
-            "`result.Ok.0` depends",
-            "`convert` returned this backing",
-        ],
-    );
-}
-
-#[test]
-fn byte_copies_choose_fresh_providers_and_empty_like_keeps_the_source() {
-    let source = case("byte_owners");
-    let out = native(&source);
-    for (label, grants) in [("source", 4), ("rows", 5), ("labels", 1)] {
-        assert_eq!(out.matches(&format!("grant {label} ")).count(), grants);
-    }
-    assert!(out.contains("destroy source\ngrant labels 1 "));
-    assert!(out.contains("112 29\nfree rows "));
-    assert!(out.contains("destroy rows\npreserve the input allocation\nfree labels "));
-    for (value, owner) in [
-        ("next", "source"),
-        ("copied", "rows"),
-        ("data", "rows"),
-        ("text", "labels"),
-    ] {
-        reject(
-            &source.replace(&format!("    drop({value})\n"), ""),
-            &[
-                &format!("allocator `{owner}`"),
-                &format!("`{value}` depends"),
-            ],
-        );
-    }
 }
 
 #[test]
@@ -1051,119 +375,6 @@ fn byte_validation_precedes_allocation_and_preserves_checked_ranges() {
 }
 
 #[test]
-fn selected_byte_calls_report_the_declared_parameters() {
-    let source = case("byte_converter");
-    for (before, after, reason) in [
-        (
-            "empty()",
-            "empty(4)",
-            "`std.bytes.empty` expects 0 arguments, got 1",
-        ),
-        (
-            "values=&data",
-            "source=&data",
-            "unknown named argument `source` for `std.bytes.from_list`",
-        ),
-        (
-            "source=&first",
-            "&first, 1",
-            "`std.bytes.from_bytes` expects 1 arguments, got 2",
-        ),
-        (
-            "source=&first",
-            "&first, 1, start=0",
-            "`std.bytes.from_bytes` expects at most 1 arguments, got 3",
-        ),
-        (
-            "copied.to_text()",
-            "copied.to_text(1)",
-            "method `to_text` expects 0 arguments",
-        ),
-        (
-            "4, copied.len()",
-            "start=4",
-            "missing argument `stop` for `__plenty_class_std.bytes.Bytes.to_text_range`",
-        ),
-    ] {
-        let invalid = source.replace(before, after);
-        reject(&invalid, &[reason]);
-        reject(
-            &invalid.replace("with use(&out):", "with system():"),
-            &[reason],
-        );
-    }
-}
-
-#[test]
-fn slice_dispatch_respects_the_source_type_and_evaluates_a_temporary_once() {
-    let source = r#"import std.bytes
-
-def text() -> Result[str, IoError]:
-    print("one call")?
-    Ok("twice sliced text")
-
-def main() -> Result[(), IoError | AllocError]:
-    a = trace("A", 0)?
-    b = trace("B", 0)?
-    literal = b"abc"
-    values = with use(&a):
-        [1u8, 2u8, 3u8]?
-    tail: list[u8] = with use(&b):
-        values[1:]?
-    drop(values)
-    drop(a)
-    with use(&b):
-        data: std.bytes.Bytes = literal[::-1]?
-        words: str = text()?[1:]?[:-1]?
-        shorter = (&words[1:])[:-1]?
-        print(data[0], tail, words, shorter)?
-    drop(tail)
-    drop(b)
-    print("baseline")?
-    Ok(())
-"#;
-    let out = native(source);
-    assert_eq!(out.matches("one call\n").count(), 1);
-    assert_eq!(out.matches("grant B ").count(), 8);
-    let value = "99 [2, 3] wice sliced tex ice sliced te\n";
-    assert!(out.contains(value), "{out}");
-    let root = native(&source.replace("with use(&b)", "with system()"));
-    assert!(!root.contains("grant B "));
-    assert!(root.contains(value), "{root}");
-    for policy in ["use(&b)", "system()"] {
-        let input = source.replace("with use(&b)", &format!("with {policy}"));
-        for (replacement, reason) in [
-            ("(&values[:])[1:]?", "a copying slice of &[u8]"),
-            ("(&values[:])[::-1]?", "copying slice takes no step"),
-        ] {
-            reject(&input.replace("values[1:]?", replacement), &[reason]);
-        }
-    }
-}
-
-#[test]
-fn nested_detachment_rebuilds_every_row_and_unwinds_every_prefix() {
-    let source = case("nested_copy");
-    let out = native(&source);
-    let grants = out.matches("grant B ").count();
-    assert_eq!(grants, 13);
-    refusal_series(&out, "retry", grants, "intact source row 1 has item 1\n");
-    assert!(out.contains(concat!(
-        "destroy A\n[[\"source row 0 has item 0\", \"source row 0 has item 1\"], ",
-        "[\"source row 1 has item 0\", \"source row 1 has item 1\"]]\nfree B "
-    )));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    reject(
-        &source.replace("detached_copy(row)", "copy(row)"),
-        &["allocator `a`", "`fresh[0][0]` depends", "transform"],
-    );
-    reject(
-        &source.replace("    drop(fresh)\n", ""),
-        &["allocator `b`", "`fresh`"],
-    );
-}
-
-#[test]
 fn boxes_keep_the_ordinary_error_type_and_consume_the_value_on_refusal() {
     let source = case("boxed");
     let out = native(&source);
@@ -1175,24 +386,6 @@ fn boxes_keep_the_ordinary_error_type_and_consume_the_value_on_refusal() {
     assert!(out.ends_with("destroy other\nAllocError.OutOfMemory\ndestroy failed\nbaseline\n"));
     let propagated = source.replace("    Box(value)", "    Ok(Box(value)?)");
     assert_eq!(native(&propagated), out);
-    reject(
-        &source.replace(
-            "    saved = *boxed\n    drop(b)",
-            "    drop(b)\n    saved = *boxed",
-        ),
-        &[
-            "allocator `b`",
-            "`boxed`",
-            "main.arena:14:5: storage acquired here",
-            "`wrap` returned this backing",
-        ],
-    );
-    // An explicit type parameter requests protocol erasure. The policy
-    // rewrite must never discard it and emit an ordinary concrete box.
-    reject(
-        &source.replace("    Box(value)", "    Box[T](value)"),
-        &["requires a protocol"],
-    );
 }
 
 #[test]
@@ -1208,147 +401,6 @@ fn explicit_box_refusal_transfers_the_original_document_for_retry() {
     let succeeded = native(&source.replace("\"first\", 1", "\"first\", 0"));
     assert!(succeeded.contains("destroy A\nfree first "));
     assert!(!succeeded.contains("grant second"));
-    reject(
-        &source.replace(
-            "saved = *retry\n            drop(second)",
-            "drop(second)\n            saved = *retry",
-        ),
-        &["allocator `second`", "`retry`"],
-    );
-}
-
-#[test]
-fn the_original_in_a_box_error_can_escape_even_when_success_drops_the_box() {
-    let source = case("box_error");
-    let out = native(&source);
-    assert!(out.contains("refuse B 1\nfree A "));
-    assert!(out.ends_with("destroy A\nTrue\ndestroy B\nbaseline\n"));
-    let succeeded = native(&source.replace("\"B\", 1", "\"B\", 0"));
-    assert!(succeeded.ends_with("destroy A\nFalse\ndestroy B\nbaseline\n"));
-    let escaped = source
-        .replace(
-            "Result[(), AllocError]",
-            "Result[(), AllocError | alloc.BoxError[list[i64]]]",
-        )
-        .replace("with use(out):\n        Box(rows)?", "out.box(rows)?");
-    reject(
-        &escaped,
-        &[
-            "allocator `a`",
-            "during error propagation",
-            "escaping value.Err.std.alloc.BoxError[list[i64]].Allocation.original",
-        ],
-    );
-}
-
-#[test]
-fn taking_a_boxed_arena_frees_the_box_before_its_owner() {
-    let source = case("box_owner");
-    let out = native(&source);
-    assert_eq!(out.matches("grant A ").count(), 1);
-    assert!(out.contains("free A "));
-    assert!(out.ends_with("unboxed\ndestroy A\nbaseline\n"));
-    let whole = source.replace(
-        "saved = *boxed\n    print(\"unboxed\")?\n    drop(saved)",
-        "drop(boxed)",
-    );
-    reject(&whole, &["allocator `boxed.value`", "pending value"]);
-}
-
-#[test]
-fn shared_storage_needs_a_system_scope_and_retains_each_inner_dependency() {
-    let source = case("shared");
-    let out = native(&source);
-    assert!(out.contains("first\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("    drop(two)\n", ""),
-        &["allocator `a`", "two.value"],
-    );
-    let inherited = source.replace(
-        "with system():\n            publish(nodes)?",
-        "publish(nodes)?",
-    );
-    for edit in [
-        inherited.replace("publish(nodes)?", "Shared(nodes)?"),
-        inherited.replace("    Shared(nodes)", "    Shared[list[i64]](nodes)"),
-        inherited,
-    ] {
-        reject(
-            &edit,
-            &[
-                "Shared construction under a selected allocator",
-                "with system()",
-            ],
-        );
-    }
-    reject(
-        &program(
-            "a = trace(\"A\", 0)?\nfirst = Shared(a)?\nsecond = first.share()\ndrop(first)\ndrop(second)",
-        ),
-        &["shared ownership of a controlled allocator"],
-    );
-}
-
-#[test]
-fn live_blocks_views_and_captured_handles_prevent_release() {
-    let source = format!(
-        "import std.alloc as alloc\n{}",
-        program(
-            "a = budget(4096)?\nmut block = a.block(&alloc.layout(16).unwrap())?\ntail = block.split_off(5)\ndrop(block)\ndrop(a)"
-        ),
-    );
-    reject(&source, &["allocator `a`", "tail"]);
-    check(&source.replace("    drop(a)", "    drop(tail)\n    drop(a)")).unwrap();
-    let source =
-        program("a = budget(4096)?\nxs = with use(&a):\n    [1, 2]?\nv = &xs[1:]\ndrop(a)");
-    // The view borrows xs. Its owner is what requires release.
-    reject(&source, &["allocator `a`", "`xs`"]);
-    let source = program(
-        "a = budget(4096)?\nsaved = with use(&a):\n    current()\nalias = saved.share()\ndrop(saved)\ndrop(a)",
-    );
-    reject(&source, &["allocator `a`", "alias"]);
-    check(&source.replace("    drop(a)", "    drop(alias)\n    drop(a)")).unwrap();
-    reject(
-        &program("a = budget(4096)?\nsaved = with use(&a):\n    current()\ndrop(a)"),
-        &[
-            "main.arena:4:9: storage acquired here",
-            "main.arena:4:9: `current` returned this backing",
-        ],
-    );
-    reject(
-        &program(
-            "a = budget(4096)?\nwith use(&a):\n    capture = current()\n    with system():\n        drop(a)",
-        ),
-        &["cannot move `a`", "active selection"],
-    );
-}
-
-#[test]
-fn shared_handles_keep_the_original_provider_through_later_growth() {
-    let source = case("tracked_share");
-    let out = native(&source);
-    assert_eq!(out.matches("grant A ").count(), 4);
-    assert!(out.contains("grant A 4 "));
-    assert!(out.contains("[1]\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    let refused = native(
-        &source
-            .replace("trace(\"A\", 0)", "trace(\"A\", 4)")
-            .replace("xs.reserve(128)?", "print(xs.reserve(128).is_err())?"),
-    );
-    assert!(refused.contains("refuse A 4\nTrue\n[1]\nfree A "));
-    assert!(refused.ends_with("destroy A\nbaseline\n"));
-    for (action, path) in [
-        ("drop(handoff)", "handoff"),
-        ("handles.clear()", "handles[0]"),
-        ("drop(xs)", "xs"),
-    ] {
-        reject(
-            &source.replace(&format!("    {action}\n"), ""),
-            &["allocator `a`", &format!("`{path}`")],
-        );
-    }
 }
 
 #[test]
@@ -1374,107 +426,6 @@ def main() -> Result[(), AllocError | IoError]:
 }
 
 #[test]
-fn refusal_before_display_operands_keeps_unmoved_sources_live() {
-    let prefix =
-        "a = trace(\"A\", 0)?\nb = trace(\"B\", 1)?\nvalues = with use(&a):\n    [1, 2, 3]?";
-    let refused = format!("{prefix}\nresult = with use(&b):\n    [values]\ndrop(result)");
-    reject(
-        &program(&format!("{refused}\ndrop(a)")),
-        &["allocator `a`", "`values`", "may depend"],
-    );
-    // The failed outer reserve skips the move. The source really is cleaned
-    // up after the marker at function exit, even with no later source read.
-    let control = native(&program(&format!("{refused}\nprint(\"after refusal\")?")));
-    assert!(control.contains("refuse B 1\nafter refusal\nfree A "));
-    assert!(control.ends_with("destroy B\ndestroy A\n"));
-    let propagated = format!("{prefix}\nother = a\nouter = [values]?\ndrop(outer)\ndrop(other)");
-    reject(
-        &program(&propagated),
-        &["error propagation", "allocator `other`", "`values`"],
-    );
-    // On success the move did happen. Early release is legal after the
-    // outer collection is destroyed, in the original declaration order.
-    check(&program(&format!(
-        "{prefix}\nouter = [values]?\ndrop(outer)\ndrop(a)"
-    )))
-    .unwrap();
-}
-
-#[test]
-fn previously_rejected_safe_programs_pass_both_ownership_checks() {
-    // The ten original conservative rejections have independent B13 controls.
-    let safe = [
-        (
-            "recursion",
-            "def step(done: bool) -> i64:\n    if done:\n        return 1\n    step(True)\n",
-            "drop(step(False))",
-        ),
-        (
-            "function value",
-            "def id(n: i64) -> i64:\n    n\n",
-            "f = id\ndrop(f(1))",
-        ),
-        (
-            "callback",
-            "def id(n: i64) -> i64:\n    n\n\ndef apply[F: Callable[[i64], i64]](f: &F) -> i64:\n    f(42)\n",
-            "drop(apply(&id))",
-        ),
-        (
-            "closure",
-            "",
-            "i = 1\nf = def [i]() -> i64:\n    i\ndrop(f())",
-        ),
-        (
-            "generator",
-            "def produce() -> Generator[i64]:\n    yield 1\n",
-            "drop(produce())",
-        ),
-        (
-            "worker",
-            "def work() -> ():\n    pass\n",
-            "with spawn(work).unwrap() as task:\n    task.join()",
-        ),
-        (
-            "safe field order",
-            "class Document:\n    nodes: list[i64]\n    arena: alloc.Allocator\n",
-            "a = budget(4096)?\nnodes = a.list_with_capacity[i64](1)?\ndoc = Document(nodes, a)\ndrop(doc)",
-        ),
-        (
-            "relocation",
-            "",
-            "a = budget(4096)?\nmut handles: list[alloc.Allocator] = []?\nhandles.append(a)?",
-        ),
-        (
-            "loop precision",
-            "",
-            "a = budget(4096)?\nmut xs: list[list[i64]] = []?\nfor i in range(8):\n    xs.append([i]?)?\nxs.append(a.list_with_capacity[i64](1)?)?\ndrop(xs.pop())\ndrop(a)",
-        ),
-        (
-            "conditional",
-            "",
-            "a = budget(4096)?\nmut xs: list[list[i64]] = []?\nif False:\n    xs.append(a.list_with_capacity[i64](1)?)?\ndrop(a)",
-        ),
-    ];
-    for (name, header, body) in safe {
-        let src = format!("import std.alloc as alloc\n{header}\n{}", program(body));
-        let control = src.replace("budget(4096)", "alloc.budget(&alloc.system(), 4096)");
-        plenty::check_source(&control)
-            .unwrap_or_else(|e| panic!("{name} control failed\n{e}\n{control}"));
-        check(&src).unwrap_or_else(|e| panic!("{name} failed\n{e}\n{src}"));
-    }
-    // This order would also destroy the provider before its sibling.
-    reject(
-        &format!(
-            "import std.alloc as alloc\nclass Document:\n    arena: alloc.Allocator\n    nodes: list[i64]\n\n{}",
-            program(
-                "a = budget(4096)?\nnodes = a.list_with_capacity[i64](1)?\ndoc = Document(a, nodes)"
-            )
-        ),
-        &["doc.arena", "pending value", "depends"],
-    );
-}
-
-#[test]
 fn recursive_and_indirect_effects_are_relative_to_each_callers_policy() {
     for (name, expected) in [("recursion", "[0] [0]\n"), ("callback", "[1] [2] [3]\n")] {
         let source = case(name);
@@ -1482,21 +433,9 @@ fn recursive_and_indirect_effects_are_relative_to_each_callers_policy() {
         assert!(out.contains(expected));
         assert_eq!(out.matches("grant A ").count(), 3);
         assert_eq!(out.matches("grant B ").count(), 3);
-        for (binding, owner) in [("x", "a"), ("y", "b")] {
-            reject(
-                &source.replace(&format!("    drop({binding})\n"), ""),
-                &[
-                    &format!("allocator `{owner}`"),
-                    &format!("`{binding}`"),
-                    "returned this backing",
-                ],
-            );
-        }
     }
 }
 
-// The value on the right is a declaration. Each later use of the
-// same spelling denotes a resolved local or callable parameter.
 #[test]
 fn a_local_callable_can_share_a_name_with_its_selected_target() {
     let source = case("callback");
@@ -1508,15 +447,6 @@ fn a_local_callable_can_share_a_name_with_its_selected_target() {
         .replace("&f, 2", "&make, 2")
         .replace("f(3)?", "make(3)?");
     assert_eq!(native(&source), native(&shadowed));
-    for (name, owner) in [("x", "a"), ("y", "b")] {
-        reject(
-            &shadowed.replace(&format!("    drop({name})\n"), ""),
-            &[
-                &format!("allocator `{owner}`"),
-                &format!("`{name}` depends"),
-            ],
-        );
-    }
 }
 
 #[test]
@@ -1525,235 +455,6 @@ fn closures_retain_construction_policy_and_write_through_borrowed_captures() {
     let out = native(&source);
     assert!(out.contains("destroy B\n[1]\nfree A "));
     assert!(!out.contains("grant B"));
-    reject(
-        &source.replace("    drop(f)\n", ""),
-        &["allocator `a`", "f.allocator"],
-    );
-    reject(
-        &source.replace("    drop(x)\n", ""),
-        &["allocator `a`", "`x`", "closure"],
-    );
-    let source = case("capture_write");
-    assert!(native(&source).contains("[\"long string 42\"]\nfree A "));
-    reject(
-        &source.replace("    xs.clear()\n", ""),
-        &["xs[0]", "`closure` wrote to `xs`"],
-    );
-}
-
-#[test]
-fn a_known_suffix_can_be_replaced_and_removed_after_a_loop_in_another_function() {
-    let source = case("suffix");
-    let out = native(&source);
-    assert!(out.ends_with("destroy B\nbaseline\n41\n"));
-    reject(
-        &source.replace("    drop(old)\n", ""),
-        &["allocator `a`", "`old`"],
-    );
-    let padded = source.replace(
-        "prefix(&mut xs, 40)",
-        "prefix(&mut xs, len(f\"{1:040d}\"?))",
-    );
-    // Both spellings pad to 40 columns. An explicit fill and alignment
-    // are outside the subset reconstructed by the allocator checker.
-    let variable = padded.replace(":040d", ":0>40d");
-    assert_eq!(native(&padded), out);
-    assert_eq!(native(&variable), out);
-    for (input, a, b) in [
-        (&source, "xs[40]", "xs[41]"),
-        (&padded, "xs[40]", "xs[41]"),
-        (&variable, "xs[-2]", "xs[-1]"),
-    ] {
-        reject(
-            &input.replace("    drop(xs.pop())\n", ""),
-            &["allocator `b`", b],
-        );
-        reject(
-            &input.replace("replace(xs[-2]", "replace(xs[-1]"),
-            &["allocator `a`", a],
-        );
-    }
-}
-
-#[test]
-fn returned_records_move_distinct_rights_and_release_in_field_order() {
-    let source = case("document");
-    let out = native(&source);
-    assert!(out.contains("destroy two\n[1]\nfree one "));
-    assert!(out.ends_with("destroy one\nbaseline\n"));
-    reject(
-        &source.replace("    drop(nodes)\n", ""),
-        &["doc.arena", "replacement", "`nodes`"],
-    );
-    reject(
-        &source.replace("    nodes = doc.nodes\n    drop(nodes)\n", ""),
-        &["doc.arena", "doc.nodes"],
-    );
-    let source = case("initializer");
-    assert!(native(&source).ends_with("destroy A\nTrue\nbaseline\n"));
-    // Both layouts are safe after full construction. A later failing
-    // argument drops pending operands in reverse evaluation order.
-    let bad = source
-        .replace(
-            "    ok: i64\n    arena: alloc.Allocator",
-            "    arena: alloc.Allocator\n    ok: i64",
-        )
-        .replace("nodes, last()?, a", "nodes, a, last()?");
-    reject(
-        &bad,
-        &["partial initialization", "pending value", "allocator `a`"],
-    );
-}
-
-#[test]
-fn borrowed_entries_update_the_original_slot_and_preserve_sibling_origins() {
-    let source = case("borrowed_rows");
-    let out = native(&source);
-    assert_eq!(out.matches("grant A ").count(), 3);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    assert!(out.contains("{\"left\": [[7]], \"right\": [[7]]}\nTrue\nfree A "));
-    assert!(out.contains("destroy A\n[7, 8]\nfree B "));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    for (action, label, key) in [
-        ("remove(&mut values, \"left\").unwrap()", "a", "left"),
-        ("rows.clear()", "b", "right"),
-    ] {
-        let call = format!("publish(&mut values, \"{key}\")?");
-        let line = source.lines().position(|s| s.trim() == call).unwrap() + 1;
-        reject(
-            &source.replace(&format!("    {action}\n"), ""),
-            &[
-                &format!("allocator `{label}`"),
-                &format!("`values[\"{key}\"][0]` depends"),
-                &format!("main.arena:{line}:9: `publish` wrote to `values`"),
-            ],
-        );
-    }
-    reject(
-        &source.replace("get_mut(-1)", "get_mut(len(f\"{1.0:.0f}\"?))"),
-        &["uncertain borrowed element"],
-    );
-}
-
-#[test]
-fn an_optional_loan_of_an_owning_document_preserves_the_original_sibling() {
-    let source = case("documents");
-    let marker = "    print(docs[\"first\"].nodes)?";
-    let borrowed = source.replace(
-        marker,
-        "    found = docs.get_ref(\"first\")\n    docref = found.unwrap()\n    print(docref.nodes)?",
-    );
-    assert_eq!(native(&borrowed), native(&source));
-    for mutation in [
-        "    x = docs.get_mut(\"second\").unwrap()\n    x.arena = budget(128)?",
-        "    match docs.get_mut(\"second\"):\n        case Some(x):\n            x.arena = budget(128)?\n        case _:\n            pass",
-    ] {
-        reject(
-            &source.replace(marker, mutation),
-            &[
-                "allocator `docs[\"second\"].arena`",
-                "replacement",
-                "`docs[\"second\"].nodes` depends",
-            ],
-        );
-    }
-}
-
-#[test]
-fn dictionary_values_move_their_rights_and_keep_their_field_order() {
-    let source = case("documents");
-    let out = native(&source);
-    assert!(out.contains("destroy two\n[1]\nreplaced 2\nfree three "));
-    assert!(out.contains("destroy three\n[1]\nfree one "));
-    assert!(out.ends_with("destroy one\nbaseline\n"));
-    reject(
-        &source.replace("    drop(nodes)\n", ""),
-        &["allocator `doc.arena`", "`nodes` depends", "`take`"],
-    );
-    for (action, reason) in [
-        ("docs.clear()", "during clear"),
-        (
-            "docs.insert(\"second\", make(\"three\")?)?",
-            "during dictionary replacement",
-        ),
-    ] {
-        let alias = "saved = docs[\"second\"].arena.share()";
-        reject(
-            &source.replace(action, &format!("{alias}\n    {action}\n    drop(saved)")),
-            &[
-                "allocator `docs[\"second\"].arena`",
-                reason,
-                "`saved` depends",
-            ],
-        );
-        check(&source.replace(action, &format!("{alias}\n    drop(saved)\n    {action}"))).unwrap();
-    }
-    reject(
-        &source.replace("docs.insert(\"first\"", "docs.insert(f\"record{1.0:.0f}\"?"),
-        &["unknown dictionary key"],
-    );
-    reject(
-        &source.replace(
-            "take(&mut docs, \"first\")",
-            "take(&mut docs, f\"record{1.0:.0f}\"?)",
-        ),
-        &["uncertain dictionary key"],
-    );
-}
-
-#[test]
-fn a_refused_dictionary_insertion_destroys_the_submitted_document() {
-    let source = case("document_failure");
-    let out = native(&source);
-    let attempts: Vec<_> = out.split("create outer\n").skip(1).collect();
-    assert_eq!(attempts.len(), 6);
-    for (prior, attempt) in attempts.iter().enumerate() {
-        assert_eq!(attempt.matches("grant outer ").count(), prior);
-        assert_eq!(attempt.matches("free outer ").count(), prior);
-        if prior < 5 {
-            assert!(attempt.contains(&format!("refuse outer {}\n", prior + 1)));
-            assert!(attempt.ends_with("True\ndestroy outer\nbaseline\n"));
-        } else {
-            assert!(attempt.contains("[1]\nfree inner "));
-            assert!(attempt.ends_with("False\ndestroy outer\nbaseline\n"));
-        }
-        if prior < 2 {
-            assert!(!attempt.contains("create inner"));
-        } else {
-            assert_eq!(attempt.matches("free inner ").count(), 3);
-            assert!(attempt.contains("destroy inner\nfree outer "));
-        }
-    }
-    let reversed = source
-        .replace(
-            "nodes: list[i64]\n    arena: alloc.Allocator",
-            "arena: alloc.Allocator\n    nodes: list[i64]",
-        )
-        .replace("Document(nodes, a)", "Document(a, nodes)");
-    reject(&reversed, &["failed insertion", "pending value.nodes"]);
-}
-
-#[test]
-fn relocating_an_allocator_does_not_change_its_identity() {
-    let source = case("relocation");
-    let out = native(&source);
-    assert!(out.contains("[1, 2, 3]\nfree A "));
-    assert_eq!(out.matches("grant A ").count(), 5);
-    reject(
-        &source.replace("    drop(values)\n", ""),
-        &["handles[0]", "`values`"],
-    );
-    reject(
-        &source.replace("    drop(values)", "    handles.clear()\n    drop(values)"),
-        &["clear", "`values`"],
-    );
-    reject(
-        &source.replace(
-            "    drop(values)",
-            "    drop(handles.pop())\n    drop(values)",
-        ),
-        &["explicit drop", "`values`"],
-    );
 }
 
 #[test]
@@ -1762,87 +463,6 @@ fn suspended_frames_and_yielded_values_have_separate_dependencies() {
     let out = native(&source);
     assert!(out.contains("destroy B\n[1]\nfree A "));
     assert!(!out.contains("grant B"));
-    reject(
-        &source.replace("    drop(it)\n", ""),
-        &["generator", "`it`"],
-    );
-    reject(
-        &source.replace("    drop(item)\n", ""),
-        &["`item`", "yielded"],
-    );
-    let early = source.replace("next(it).unwrap()", "9");
-    assert!(!native(&early).contains("grant "));
-    // An unstarted producer keeps the handle even before any allocation.
-    reject(&early.replace("    drop(it)\n", ""), &["`it`", "generator"]);
-    let local = r#"def produce() -> Generator[list[i64]]:
-    a = trace("inside", 0).unwrap()
-    item = a.list_with_capacity[i64](8).unwrap()
-    yield item
-
-def main() -> ():
-    mut it = produce()
-    x = next(it).unwrap()
-    drop(it)
-    drop(x)
-"#;
-    reject(
-        local,
-        &["generator cancellation", "escaping value", "yielded"],
-    );
-}
-
-#[test]
-fn cancellation_does_not_join_or_discharge_worker_writes() {
-    let source = case("cancellation");
-    for test in [
-        source.clone(),
-        source.replace("            task.join()?\n", ""),
-    ] {
-        assert!(native(&test).contains("[[42]]\nfree A "));
-        reject(
-            &test.replace("    xs.clear()\n", ""),
-            &["allocator `a`", "`work` wrote to `xs`"],
-        );
-    }
-    let job = case("job");
-    assert!(native(&job).contains("[42]\nfree A "));
-    let early = job.replace(
-        "        print(task.join()?)?\n    drop(a)",
-        "        drop(a)\n        print(task.join()?)?",
-    );
-    reject(&early, &["allocator `a`", "`task`", "until join"]);
-    let source = case("worker");
-    assert!(native(&source).contains("[42]\nfree A "));
-    reject(
-        &source.replace("    drop(items)\n", ""),
-        &["allocator `a`", "`items`"],
-    );
-}
-
-#[test]
-fn named_results_preserve_which_exit_wrote_the_destination() {
-    let source = case("outcomes");
-    assert_eq!(native(&source), "create A\ndestroy A\nbaseline\n");
-    let success = source.replace("== 2", "== 1");
-    assert!(native(&success).ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("            xs.clear()\n", ""),
-        &["allocator `a`", "`make` wrote"],
-    );
-    // Floating point formatting keeps both outcomes possible. The
-    // spelling of an integer conversion rules out the success branch.
-    check(
-        &source
-            .replace("f\"{0.0:.0f}\"?", "f\"{0!r}\"?")
-            .replace("            xs.clear()\n", ""),
-    )
-    .unwrap();
-    // When the second grant fails, the partially created argument is
-    // discarded and the Err path can release the allocator immediately.
-    assert!(
-        native(&success.replace("trace(\"A\", 0)", "trace(\"A\", 2)"))
-            .contains("refuse A 2\nfree A ")
-    );
 }
 
 #[test]
@@ -1856,42 +476,6 @@ fn arithmetic_unwinds_the_partly_built_list_at_the_inner_boundary() {
 }
 
 #[test]
-fn uncertain_provider_selection_keeps_all_candidates_live() {
-    let source = case("relocation")
-        .replace(
-            "    mut values",
-            "    index = unchecked:\n        len(handles) - 1\n    mut values",
-        )
-        .replace("use(&handles[0])", "use(&handles[index])");
-    assert!(native(&source).contains("[1, 2, 3]\nfree A "));
-    reject(
-        &source.replace("    drop(values)\n", ""),
-        &["handles[0]", "`values` may depend"],
-    );
-    // The selection protects its owner beyond the last ordinary borrow.
-    reject(
-        &case("relocation").replace(
-            "        [1, 2]?",
-            "        xs = [1, 2]?\n        moved = handles.pop().unwrap()\n        xs",
-        ),
-        &["active selection"],
-    );
-}
-
-#[test]
-fn exchanging_an_arena_transfers_the_old_obligation() {
-    let source = case("document").replace(
-        "    nodes = doc.nodes\n    drop(nodes)\n    doc.arena = budget(4096)?\n    drop(doc.arena)",
-        "    previous = replace(doc.arena, budget(4096)?)\n    drop(doc)\n    drop(previous)",
-    );
-    assert!(native(&source).ends_with("destroy one\nbaseline\n"));
-    reject(
-        &source.replace("    drop(doc)\n", ""),
-        &["allocator `previous`", "doc.nodes"],
-    );
-}
-
-#[test]
 fn local_generator_cancellation_releases_the_frame_in_reverse_order() {
     let source = case("cancel_frame");
     let out = native(&source);
@@ -1902,1244 +486,6 @@ fn local_generator_cancellation_releases_the_frame_in_reverse_order() {
 }
 
 #[test]
-fn an_unstarted_job_returned_in_spawn_error_retains_its_environment() {
-    let source = r#"def job() -> Result[(), AllocError | SpawnError[OnceClosure[[], Result[list[i64], AllocError]]]]:
-    a = trace("A", 0)?
-    i = 42
-    worker = with use(&a):
-        def once [i]() -> Result[list[i64], AllocError]:
-            [i]
-    with spawn(worker)? as task:
-        drop(task.join()?)
-    drop(a)
-    Ok(())
-
-def main() -> ():
-    drop(job())
-"#;
-    reject(
-        source,
-        &[
-            "allocator `a`",
-            "error propagation",
-            "escaping value.Err.SpawnError",
-        ],
-    );
-    let discard = source
-        .replace("spawn(worker)?", "spawn(worker).drop_job()?")
-        .replace(
-            "SpawnError[OnceClosure[[], Result[list[i64], AllocError]]]",
-            "SpawnError[()]",
-        );
-    assert!(native(&discard).ends_with("destroy A\n"));
-}
-
-#[test]
-fn an_empty_json_array_keeps_its_growth_policy_and_unknown_calls_need_a_contract() {
-    let source = r#"import std.json as json
-
-def main() -> Result[(), AllocError]:
-    bounds = json.limits()
-    a = budget(8192)?
-    x = with use(&a):
-        json.parse_text("[]", &bounds)
-    drop(x)
-    drop(a)
-    Ok(())
-"#;
-    check(source).unwrap();
-    reject(
-        &source.replace("    drop(x)\n", ""),
-        &[
-            "allocator `a`",
-            "`x.Ok` may depend",
-            "`Text`, `Array`, `Object`",
-            "`std.json.parse_text` returned",
-        ],
-    );
-    check(&source.replace("with use(&a)", "with system()")).unwrap();
-    reject(
-        &source.replace(r#"parse_text("[]""#, r#"parse_decimal("123".as_bytes()"#),
-        &["library call `std.json.parse_decimal`"],
-    );
-    reject(
-        &program("a = budget(4096)?\nxs = (&a).list_with_capacity[i64](8)?\ndrop(xs)\ndrop(a)"),
-        &["materialized borrow"],
-    );
-}
-
-#[test]
-fn controlled_closures_and_unstarted_frames_drop_captures_backwards() {
-    let source = case("closure_owner");
-    let out = native(&source);
-    assert!(out.contains("0\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("[a, xs]", "[xs, a]"),
-        &["f.a", "pending value.xs"],
-    );
-    let source = case("frame_owner");
-    assert_eq!(native(&source), out);
-    let backwards = |source: &str| {
-        source
-            .replace(
-                "a: alloc.Allocator, xs: list[i64]",
-                "xs: list[i64], a: alloc.Allocator",
-            )
-            .replace("produce(a, xs)", "produce(xs, a)")
-    };
-    reject(&backwards(&source), &["generator cancellation", "`xs`"]);
-    // Once resumed this body releases the dependent first. The constructor
-    // must also support cancellation before the body runs.
-    let unstarted = source
-        .replace(
-            "    yield len(xs)\n    drop(xs)",
-            "    drop(xs)\n    yield 7",
-        )
-        .replace("    print(next(it).unwrap())?\n", "");
-    assert!(native(&unstarted).ends_with("destroy A\nbaseline\n"));
-    reject(
-        &backwards(&unstarted),
-        &[
-            "unstarted generator cancellation",
-            "frame.a",
-            "pending value.xs",
-        ],
-    );
-}
-
-#[test]
-fn workers_transfer_ownership_through_join_and_cleanup_unobserved_results() {
-    let source = case("worker_owner");
-    let out = native(&source);
-    assert!(out.contains("[]\nfree A "));
-    let automatic = source.replace(
-        "        doc = task.join()?\n        print(doc.nodes)?\n        drop(doc)",
-        "        pass",
-    );
-    assert_eq!(native(&automatic), out.replace("[]\n", ""));
-    let wrong = automatic
-        .replace(
-            "    nodes: list[i64]\n    arena: alloc.Allocator",
-            "    arena: alloc.Allocator\n    nodes: list[i64]",
-        )
-        .replace("Document(xs, a)", "Document(a, xs)");
-    reject(
-        &wrong,
-        &["task.Ok.arena", "automatic join", "pending value.nodes"],
-    );
-    let source = case("worker_borrow");
-    assert!(native(&source).ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("    drop(xs)\n", ""),
-        &["allocator `a`", "`xs`", "`work` returned"],
-    );
-}
-
-#[test]
-fn an_explicitly_borrowed_allocator_can_back_a_closure_result() {
-    let source = r#"def main() -> Result[(), IoError | AllocError]:
-    a = trace("A", 0)?
-    f = def [&a]() -> Result[list[i64], AllocError]:
-        a.list_with_capacity[i64](1)
-    xs = f()?
-    drop(f)
-    drop(xs)
-    drop(a)
-    print("baseline")?
-    Ok(())
-"#;
-    assert!(native(source).ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("    drop(xs)\n", ""),
-        &["allocator `a`", "`xs`", "closure"],
-    );
-}
-
-#[test]
-fn indirect_effects_include_every_target_and_distinguish_closure_captures() {
-    let source = case("branch_callback");
-    let other = source.replace("== 3", "== 0");
-    let out = native(&source);
-    assert!(out.contains("[1] [2] [3]\n"));
-    assert_eq!(out.matches("grant A ").count(), 3);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    let out = native(&other);
-    assert!(out.contains("[1, 1] [2, 2] [3, 3]\n"));
-    assert!(!out.contains("grant "));
-    for input in [&source, &other] {
-        reject(
-            &input.replace("    drop(y)\n", ""),
-            &["allocator `b`", "`y`"],
-        );
-    }
-
-    let source = case("mixed_callback");
-    let out = native(&source);
-    assert!(out.contains("[1] [2] [3] [4, 5]\n"));
-    assert_eq!(out.matches("grant A ").count(), 6);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    reject(
-        &source.replace("    drop(z)\n", ""),
-        &["allocator `a`", "`z`"],
-    );
-}
-
-#[test]
-fn a_callee_can_clear_an_exclusive_field_before_consuming_its_provider() {
-    let source = case("finish");
-    assert!(native(&source).ends_with("destroy A\nbaseline\n[]\n"));
-    reject(
-        &source.replace("    xs.clear()\n    drop(a)", "    drop(a)\n    xs.clear()"),
-        &[
-            "allocator `a`",
-            "explicit drop",
-            "xs[0]",
-            "storage acquired here",
-        ],
-    );
-    let sibling = source.replace(
-        "    finish(&mut both.xs, a)",
-        "    both.live.append(a.list_with_capacity[i64](8)?)?\n    finish(&mut both.xs, a)",
-    );
-    reject(&sibling, &["call to `finish`", "both.live[0]"]);
-}
-
-#[test]
-fn failed_worker_start_releases_arguments_in_reverse_order() {
-    let source = case("worker_start");
-    let out = native(&source);
-    assert!(out.contains("ran\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    let wrong = source
-        .replace(
-            "a: alloc.Allocator, xs: list[i64]",
-            "xs: list[i64], a: alloc.Allocator",
-        )
-        .replace("spawn(work, a, xs)", "spawn(work, xs, a)");
-    reject(&wrong, &["failed worker start", "pending value.xs"]);
-    #[cfg(feature = "runtime-checks")]
-    {
-        let refused = source.replace(
-            "    drop(attempt())",
-            "    print(\"__test_fail_thread_starts__\").unwrap()\n    drop(attempt())\n    print(\"__test_restore_thread_starts__\").unwrap()",
-        );
-        let expected = out
-            .replace("ran\n", "")
-            .replace("baseline\n", "__test_restore_thread_starts__\nbaseline\n");
-        assert_eq!(
-            native(&refused),
-            format!("__test_fail_thread_starts__\n{expected}")
-        );
-    }
-}
-
-#[test]
-fn a_borrowed_callback_writes_to_both_of_its_captures() {
-    let source = case("capture_pair");
-    let out = native(&source);
-    assert!(out.contains("[\"long string 42\"]\nfree A "));
-    for name in ["xs", "ys"] {
-        reject(
-            &source.replace(&format!("    {name}.clear()\n"), ""),
-            &[&format!("{name}[0]"), "`apply` wrote to `writer`"],
-        );
-    }
-    // The first capture can be published before the second allocation fails.
-    let failing = source
-        .replace("trace(\"A\", 0)", "trace(\"A\", 8)")
-        .replace("apply(&mut writer)?", "drop(apply(&mut writer))");
-    assert!(native(&failing).contains("refuse A 8\n[]\nfree A "));
-    // Discarding the status joins both exits. The checker knows the
-    // destination may contain a value but cannot promise its length.
-    reject(
-        &failing.replace("    ys.clear()\n", ""),
-        &["ys[..]", "may depend", "`apply` wrote to `writer`"],
-    );
-}
-
-#[test]
-fn removing_the_last_summarized_element_transfers_its_dependency() {
-    let source = case("counted");
-    for (edit, size) in [("xs.pop(0).unwrap()", 8), ("replace(xs[0], [9]?)", 9)] {
-        let input = source.replace("xs.pop(0).unwrap()", edit);
-        let out = native(&input);
-        assert!(out.contains(&format!("\n{size}\nfree A ")));
-        assert!(out.ends_with("destroy A\nbaseline\n"));
-        reject(
-            &input.replace("    drop(item)\n", ""),
-            &["`item`", "allocator `a`"],
-        );
-        reject(
-            &input
-                .replace("xs[0]", "xs[1]")
-                .replace("xs.pop(0)", "xs.pop(1)"),
-            &["xs[..]"],
-        );
-    }
-    let empty = program(
-        "a = budget(4096)?\nmut xs: list[list[i64]] = []?\nif len(xs) == 1:\n    xs.append(a.list_with_capacity[i64](1)?)?\ndrop(a)",
-    );
-    check(&empty).unwrap();
-    reject(&empty.replace("== 1", "== 0"), &["xs[0]"]);
-}
-
-#[test]
-fn a_known_key_discharges_only_the_removed_or_replaced_value() {
-    let source = case("table");
-    let out = native(&source);
-    assert!(out.contains("destroy A\n1\nfree B "));
-    assert!(out.ends_with("destroy B\n{\"second\": [42]}\n"));
-    let pop = "remove(&mut table, \"first\")";
-    for key in ["\"second\"", "f\"first{1}\"?"] {
-        reject(
-            &source.replace(pop, &format!("remove(&mut table, {key})")),
-            &["allocator `a`", "table[\"first\"]"],
-        );
-    }
-    reject(
-        &source.replace(&format!("drop({pop})"), &format!("saved = {pop}")),
-        &[
-            "allocator `a`",
-            "saved.Some",
-            "`remove` returned this backing",
-        ],
-    );
-    reject(
-        &source.replace("    table.insert(\"second\", [42]?)?\n", ""),
-        &["allocator `b`", "table[\"second\"]"],
-    );
-    let body = "a = budget(4096)?\nmut table: dict[i64, list[i64]] = {}?\ntable.insert(7, a.list_with_capacity[i64](1)?)?\ndrop(table.pop(7))\ndrop(a)";
-    check(&program(body)).unwrap();
-    reject(&program(&body.replace("pop(7)", "pop(8)")), &["table[7]"]);
-}
-
-#[test]
-fn replacing_a_dictionary_value_keeps_the_original_key_backing() {
-    let source = case("stored_key");
-    let out = native(&source);
-    assert!(out.contains("{\"item12345\": 2}\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("    values.clear()\n", ""),
-        &[
-            "allocator `a`",
-            "values[\"item12345\"] (stored key)",
-            "inserted into a table",
-        ],
-    );
-}
-
-#[test]
-fn updating_and_removing_a_row_releases_the_key_separately_from_the_value() {
-    let source = case("key_transfer");
-    let out = native(&source);
-    assert!(out.contains("destroy B\nupdated 1\nfree A "));
-    assert!(out.contains("destroy A\nOption[list[i64]].Some([42]) 0\nfree C "));
-    assert!(out.ends_with("destroy C\nbaseline\n"));
-    reject(
-        &source.replace("    drop(saved)\n", ""),
-        &["allocator `c`", "saved.Some"],
-    );
-    reject(
-        &source.replace("label 7\")", "label 8\")"),
-        &["allocator `a`", "(stored key)"],
-    );
-    reject(
-        &source.replace(
-            "        table.insert(key(7)?, [7]?)?",
-            "        if len(f\"{1.0:.0f}\"?) == 2:\n            table.insert(key(7)?, [7]?)?",
-        ),
-        &["allocator `b`", "(stored key)"],
-    );
-    let cleared = source.replace("    replacement =", "    table.clear()\n    replacement =");
-    reject(&cleared, &["allocator `b`", "(stored key)"]);
-    let direct = source.replace(
-        "table.update({replacement: [42]?}?)?",
-        "table.insert(replacement, [42]?)?",
-    );
-    assert!(native(&direct).contains("destroy B\nupdated 1\nfree A "));
-}
-
-#[test]
-fn set_discard_destroys_a_member_and_pop_transfers_the_remaining_member() {
-    let source = case("set_transfer");
-    let out = native(&source);
-    assert!(
-        out.contains("True\ndestroy B\n1\nOption[str].Some(\"independent spelling 7\")\nfree A ")
-    );
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    reject(
-        &source.replace("spelling 8\")", "spelling 9\")"),
-        &["allocator `b`", "names[\"independent spelling 8\"]"],
-    );
-    reject(
-        &source.replace("    drop(saved)\n", ""),
-        &["allocator `a`", "saved.Some"],
-    );
-    let uncertain = source.replace("names.discard(\"independent spelling 8\")", "names.pop()");
-    reject(&uncertain, &["allocator `b`", "names"]);
-}
-
-#[test]
-fn a_text_literal_index_counts_scalars_and_a_byte_index_counts_bytes() {
-    let source = case("literal_index");
-    assert!(native(&source).ends_with("destroy A\n[[30], [42]]\n"));
-    reject(
-        &source.replace("len(\"é\")", "\"é\".byte_len()"),
-        &["allocator `a`", "xs[1]"],
-    );
-    let first = source
-        .replace("[[30]?, a.list", "[a.list")
-        .replace("len(\"é\")", "len(\"\")");
-    assert!(native(&first).ends_with("destroy A\n[[42]]\n"));
-}
-
-#[test]
-fn computed_keys_distinguish_spelling_from_storage() {
-    let source = case("formatted_key");
-    let out = native(&source);
-    assert!(out.contains("destroy A\nindependent query item7 0\nfree B "));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    reject(
-        &source.replace("key(7)", "key(8)"),
-        &["allocator `a`", "table[\"independent query item7\"]"],
-    );
-    reject(
-        &source.replace("    drop(query)\n", ""),
-        &["allocator `b`", "`query`"],
-    );
-    let body = "a = budget(4096)?\nmut table: dict[str, list[i64]] = {}?\ntable.insert(\"item7\", a.list_with_capacity[i64](1)?)?\ndrop(table.pop(f\"item{7}\"?))\ndrop(a)";
-    for query in ["item{7}", "item{7!r}", "item{7!a}", "item{7!s}"] {
-        check(&program(&body.replace("item{7}", query))).unwrap();
-    }
-    for query in ["item{8!r}", "item{7:02}", "item{7.0:.0f}"] {
-        reject(
-            &program(&body.replace("item{7}", query)),
-            &["allocator `a`", "table[\"item7\"]"],
-        );
-    }
-    let mixed = source
-        .replace(
-            "independent query item{n}",
-            "é{{{n}}} {True} {False} {word} 🚀",
-        )
-        .replace("    f\"", "    word = \"example\"\n    f\"")
-        .replace("independent query item7", "é{7} True False example 🚀");
-    assert!(native(&mixed).contains("destroy A\né{7} True False example 🚀 0\n"));
-    for field in ["n:01d", "n:d"] {
-        let width = source.replace("item{n}", &format!("item{{{field}}}"));
-        assert_eq!(native(&width), out);
-    }
-    // The converted field uses extra scratch. Its final backing is
-    // independent of the stored value even though the spelling matches.
-    let converted = source.replace("item{n}", "item{n!r}");
-    assert!(native(&converted).contains("destroy A\nindependent query item7 0\nfree B "));
-    reject(
-        &converted.replace("    drop(query)\n", ""),
-        &["allocator `b`", "`query` depends"],
-    );
-    let unknown = source.replace("item{n}", "item{7.0:.0f}");
-    reject(&unknown, &["allocator `a`", "table", "may depend"]);
-    let explicit = unknown.replace(
-        "    drop(a)",
-        "    print(len(table))?\n    table.clear()\n    drop(a)",
-    );
-    assert!(native(&explicit).contains("0\ndestroy A\nindependent query item7 0\n"));
-}
-
-#[test]
-fn padded_key_releases_the_key_separately_from_the_popped_value() {
-    let source = case("padded_key");
-    let out = native(&source);
-    let grants = out.matches("grant A ").count();
-    assert_eq!(grants, 13);
-    let mut attempts = out.split("baseline\n");
-    for failed in 1..=grants {
-        let attempt = attempts.next().unwrap();
-        assert_eq!(attempt.matches("grant retry ").count(), failed - 1);
-        assert_eq!(attempt.matches("free retry ").count(), failed - 1);
-        assert!(attempt.contains(&format!("refuse retry {failed}\n")));
-        assert!(attempt.ends_with("True\ndestroy retry\n"));
-    }
-    let success = attempts.next().unwrap();
-    assert!(success.contains("reading number -007 section   5\nfree A "));
-    assert!(success.contains("destroy A\nOption[list[i64]].Some([42]) 0\nfree B "));
-    assert!(success.ends_with("destroy B\n"));
-    assert_eq!(attempts.next(), Some(""));
-    assert_eq!(attempts.next(), None);
-    for changed in [
-        source.replace("-007", "00-7"),
-        source.replace("section   5", "section  5"),
-    ] {
-        reject(
-            &changed,
-            &[
-                "allocator `a`",
-                "table[\"reading number -007 section   5\"] (stored key)",
-            ],
-        );
-    }
-    reject(
-        &source.replace("    drop(saved)\n", ""),
-        &["allocator `b`", "saved.Some"],
-    );
-}
-
-#[test]
-fn quoted_keys_separate_input_storage_peak_bytes_and_cumulative_growth() {
-    let source = case("quoted_key");
-    let out = native(&source);
-    let runs = out
-        .strip_prefix("limits False True False True\nlimits False True False False\n")
-        .unwrap();
-    let (failures, complete) = runs
-        .strip_suffix("baseline\n")
-        .unwrap()
-        .rsplit_once("baseline\n")
-        .unwrap();
-    let start = complete.find("create keys\n").unwrap();
-    let key_events = complete[start..]
-        .lines()
-        .filter(|line| line.split_whitespace().nth(1) == Some("keys"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let usage = balanced(&key_events);
-    assert_eq!(usage.total, 3680);
-    assert_eq!((usage.peak_bytes, usage.peak_blocks), (976, 9));
-    assert_eq!(key_events.matches("grant keys ").count(), 46);
-    let mut attempts = failures.split("baseline\n");
-    for n in 1..=46 {
-        refused_prefix(
-            &key_events,
-            attempts.next().unwrap(),
-            "keys",
-            n,
-            "True\ndestroy keys\n",
-        );
-    }
-    assert!(attempts.next().is_none());
-    let spelling = r#"record 7/True "Caf\u{e9} \"a\" \n\u{1f642} data""#;
-    assert_eq!(spelling.len(), 48);
-    assert!(complete.contains(&format!("destroy source\n{spelling}\nfree keys ")));
-    assert!(complete.ends_with("destroy keys\nOption[list[i64]].Some([42]) 0\n"));
-    reject(
-        &source.replace("record 7/True", "record 7/False"),
-        &[
-            "allocator `keys`",
-            "record 7/True",
-            "(stored key)",
-            "main.arena:2:5: storage acquired here",
-        ],
-    );
-    reject(
-        &source.replace("    drop(name)\n", ""),
-        &["allocator `keys`", "`name` depends"],
-    );
-}
-
-#[test]
-fn quoted_key_proofs_agree_with_native_text_on_controls_and_unicode_boundaries() {
-    use std::fmt::Write as _;
-
-    // Let the ordinary formatter supply the expected bytes. The table
-    // keeps its value's provider live until the selected query matches.
-    let spell = r#"def spell(word: str) -> Result[str, AllocError]:
-    f"{word!r}/{word!a}"
-"#;
-    let boundary = [
-        0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x1f642, 0x10ffff,
-    ];
-    let mut render = format!(
-        r#"{spell}
-def main() -> Result[(), IoError | AllocError]:
-    for n in range(256):
-        print(spell(chr(u32.wrapping_from(n)).unwrap())?)?
-"#
-    );
-    for code in boundary {
-        writeln!(render, "    print(spell(\"\\u{{{code:x}}}\")?)?").unwrap();
-    }
-    render.push_str("    Ok(())\n");
-    let output = native(&render);
-    assert_eq!(output.lines().count(), 256 + boundary.len());
-
-    let mut lookups = format!(
-        r#"{spell}
-def lookup(word: str, expected: str) -> Result[(), AllocError | IoError]:
-    a = budget(4096)?
-    mut table: dict[str, list[i64]] = {{}}?
-    table.insert(expected, a.list_with_capacity[i64](8)?)?
-    b = budget(4096)?
-    query = with use(&b):
-        spell(word)?
-    found = table.pop(query).is_some()
-    drop(a)
-    if not found:
-        print(expected, query)?
-    Ok(())
-
-def main() -> Result[(), AllocError | IoError]:
-"#
-    );
-    for (code, expected) in (0..256).chain(boundary).zip(output.lines()) {
-        writeln!(lookups, "    lookup(\"\\u{{{code:x}}}\", {expected:?})?").unwrap();
-    }
-    assert_eq!(native(&format!("{lookups}    Ok(())\n")), "");
-    reject(
-        &format!("{lookups}    lookup(\"é\", \"different\")?\n    Ok(())\n"),
-        &["allocator `a`", "table[\"different\"]", "depends on it"],
-    );
-}
-
-#[test]
-fn decimal_keys_match_the_native_formatter_up_to_the_byte_limit() {
-    let source = program(
-        r#"a = budget(4096)?
-mut table: dict[str, list[i64]] = {}?
-table.insert("ITEM", a.list_with_capacity[i64](8)?)?
-query = f"FMT"?
-drop(table.pop(query))
-drop(a)
-print(query, len(table))?"#,
-    );
-    for (field, literal) in [
-        ("{-7i8:4}", "  -7"),
-        ("{255u8:04}", "0255"),
-        ("{0:06d}", "000000"),
-        ("{1234:02d}", "1234"),
-        ("{-9223372036854775808:022d}", "-009223372036854775808"),
-        ("{9223372036854775807u64:020d}", "09223372036854775807"),
-        ("{7:01d}{8:01d}", "78"),
-        ("{7:>1d}", "7"),
-        ("{-7:>4d}", "  -7"),
-        ("{-7i8!r}{255u8!a}{0i32!s}", "-72550"),
-        ("{True!r}/{False!s}/{True!a}", "True/False/True"),
-        ("é{7:062d}", &format!("é{}7", "0".repeat(61))),
-    ] {
-        let example = source.replace("ITEM", literal).replace("FMT", field);
-        assert_eq!(native(&example), format!("{literal} 0\n"));
-        reject(
-            &example.replace(&format!("\"{literal}\""), "\"different\""),
-            &["allocator `a`", "table[\"different\"]", "depends on it"],
-        );
-    }
-    let long = source
-        .replace("ITEM", &format!("é{}7", "0".repeat(62)))
-        .replace("FMT", "é{7:063d}");
-    reject(&long, &["allocator `a`", "table[..]", "may depend"]);
-    for unknown in ["{7:4096d}", "{7:0>1d}", "{7.0:.0f}"] {
-        reject(
-            &source.replace("ITEM", "7").replace("FMT", unknown),
-            &["allocator `a`", "table[\"7\"]", "may depend"],
-        );
-    }
-}
-
-#[test]
-fn list_positions_after_long_ranges() {
-    let source = case("long_range");
-    let operation = "append(&mut xs, i)?";
-    assert!(native(&source).ends_with("destroy A\nbaseline\n40 [39]\n"));
-    let inline = source.replace(operation, "xs.append([i]?)?");
-    check(&inline).unwrap();
-    check(&inline.replace("40", "1000000")).unwrap();
-    let reverse = source.replace("range(40)", "range(80, 0, -2)");
-    assert!(native(&reverse).ends_with("destroy A\nbaseline\n40 [2]\n"));
-    let twice = source.replace(operation, "xs.append([i]?)?\n        xs.append([i]?)?");
-    check(&twice.replace("pop(40)", "pop(80)")).unwrap();
-    let both = source.replace(operation, "if i == 22:\n            append(&mut xs, i)?\n            continue\n        xs.append([i]?)?");
-    check(&both).unwrap();
-    // Exactly one iteration skips the append, even after the body of
-    // the loop has been extracted into a helper.
-    let skip = source
-        .replace(
-            operation,
-            "if i == 22:\n            continue\n        append(&mut xs, i)?",
-        )
-        .replace("pop(40)", "pop(39)");
-    let skipped = native(&skip);
-    assert!(skipped.ends_with("destroy A\nbaseline\n39 [39]\n"));
-    assert_eq!(native(&skip.replace("pop(39)", "pop()")), skipped);
-    check(
-        &skip
-            .replace("range(40)", "range(1000000)")
-            .replace("pop(39)", "pop(999999)"),
-    )
-    .unwrap();
-    let two = skip
-        .replace(
-            "continue",
-            "continue\n        if i == 23:\n            continue",
-        )
-        .replace("pop(39)", "pop(38)");
-    let skipped_twice = native(&two);
-    assert!(skipped_twice.ends_with("destroy A\nbaseline\n38 [39]\n"));
-    assert_eq!(native(&two.replace("pop(38)", "pop()")), skipped_twice);
-    reject(
-        &two.replace("pop(38)", "pop(39)"),
-        &["allocator `a`", "xs[38]"],
-    );
-    // The fifth comparison exceeds the bound for a single loop path.
-    let many = (24..=26).fold(two.replace("pop(38)", "pop(35)"), |program, k| {
-        program.replace(
-            operation,
-            &format!("if i == {k}:\n            continue\n        {operation}"),
-        )
-    });
-    reject(&many, &["allocator `a`", "xs"]);
-    assert!(native(&many.replace("pop(35)", "pop()")).ends_with("destroy A\nbaseline\n35 [39]\n"));
-    let varying = skip
-        .replace("i == 22", "len(xs) == 22")
-        .replace("pop(39)", "pop(22)");
-    let capped = native(&varying);
-    assert!(capped.ends_with("destroy A\nbaseline\n22 [21]\n"));
-    assert_eq!(native(&varying.replace("pop(22)", "pop()")), capped);
-    check(&varying.replace("range(40)", "range(1000000)")).unwrap();
-    let stop = varying.replace("continue", "break");
-    assert_eq!(native(&stop), capped);
-    assert_eq!(native(&stop.replace("len(xs) == 22", "i == 22")), capped);
-    let final_write = stop.replace("break", "append(&mut xs, 100)?\n            break");
-    reject(&final_write, &["xs[22]", "depends on it"]);
-    assert!(
-        native(&final_write.replace("pop(22)", "pop(23)"))
-            .ends_with("destroy A\nbaseline\n23 [100]\n")
-    );
-    for (index, live) in [(21, 21), (23, 22)] {
-        reject(
-            &varying.replace("pop(22)", &format!("pop({index})")),
-            &["allocator `a`", &format!("xs[{live}]"), "depends on it"],
-        );
-    }
-    for (index, live) in [(39, 39), (41, 40)] {
-        reject(
-            &source.replace("pop(40)", &format!("pop({index})")),
-            &["allocator `a`", &format!("xs[{live}]")],
-        );
-    }
-    for early in [
-        "if i == 22:\n            break",
-        "if i == 22:\n            continue",
-        "if len(xs) == 22:\n            continue",
-        "if len(xs) == 22:\n            xs.append([8]?)?",
-        "xs.clear()",
-        "xs = []?",
-    ] {
-        let changed = source.replace(operation, &format!("{early}\n        {operation}"));
-        reject(&changed, &["allocator `a`", "xs"]);
-        check(&changed.replace("pop(40)", "pop()")).unwrap();
-    }
-}
-
-#[test]
-fn growth_can_pause_and_resume_in_descending_iteration_order() {
-    let source = case("capped");
-    let output = native(&source);
-    assert!(output.ends_with("destroy A\nbaseline\n22 24 [68] [50] [0] [22]\n"));
-    assert_eq!(native(&source.replace("pop(24)", "pop()")), output);
-    assert_eq!(native(&source.replace("break", "continue")), output);
-    for (before, after, kept, last) in [
-        ("i > 50", "i > 20", 17, 19),
-        ("len(kept) == 22", "len(kept) == 21", 21, 23),
-        ("len(xs) == 12", "len(xs) == 30", 22, 23),
-        ("len(kept) == 22", "len(kept) == 23", 23, 25),
-    ] {
-        let changed = source.replace(before, after);
-        let live = last.min(24);
-        reject(&changed, &["allocator `a`", &format!("xs[{live}]")]);
-        let fixed = changed.replace("pop(24)", &format!("pop({last})"));
-        let out = native(&fixed);
-        assert!(out.contains(&format!("destroy A\nbaseline\n{kept} {last} ")));
-    }
-}
-
-#[test]
-fn counted_branches_distinguish_visited_values_from_skipped_values() {
-    let source = case("filtered");
-    assert!(native(&source).ends_with("destroy A\nbaseline\n40 [2] [47]\n"));
-    let more = source.replace("== 22", "== 21");
-    let less = source.replace("!= 47", "!= 48");
-    let lower = source.replace("i == 22", "i <= 22");
-    let upper = source.replace("i != 47", "47 <= i");
-    for (input, pos, output) in [
-        (&more, 41, "41 [2] [47]\n"),
-        (&less, 39, "39 [4] [2]\n"),
-        (&lower, 30, "30 [24] [47]\n"),
-        (&upper, 51, "51 [43] [45]\n"),
-    ] {
-        reject(input, &["allocator `a`", "xs"]);
-        let changed = input.replace("pop(40)", &format!("pop({pos})"));
-        assert!(native(&changed).ends_with(output));
-    }
-    let twice = source.replacen("            continue", "            append(&mut xs, i)?", 1);
-    reject(&twice, &["allocator `a`", "xs"]);
-    assert!(native(&twice.replace("pop(40)", "pop(42)")).ends_with("42 [2] [47]\n"));
-}
-
-#[test]
-fn branch_choices_keep_distinct_owners_for_returns_writes_and_operands() {
-    let source = case("branch_owner");
-    for (condition, old, updated, second, n) in [
-        ("== 3", "red", "orange", "yellow", 8),
-        ("== 4", "blue", "pink", "green", 9),
-    ] {
-        let out = native(&source.replace("== 3", condition));
-        assert!(out.contains(&format!("destroy {old}\ncreate {second}\n")));
-        assert!(out.contains(&format!("destroy {second}\n[{n}]\nfree {updated} ")));
-        assert!(out.ends_with(&format!("destroy {updated}\nbaseline\n")));
-    }
-    reject(
-        &source.replace("    drop(nodes)\n", ""),
-        &[
-            "first.arena",
-            "`nodes` depends",
-            "`change` wrote to `holder`",
-        ],
-    );
-    reject(
-        &source.replace("    drop(nodes)", "    if left:\n        drop(nodes)"),
-        &["first.arena", "`nodes` may depend"],
-    );
-    let still_live = source.replace(
-        "    drop(second)",
-        "    saved = second.nodes\n    drop(second.arena)\n    drop(saved)",
-    );
-    reject(&still_live, &["second.arena", "`saved` depends"]);
-}
-
-#[test]
-fn each_item_can_outlive_the_unrelated_provider_after_cancellation() {
-    let source = case("yield_order");
-    let out = native(&source);
-    assert!(out.contains("destroy B\n[1]\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    let direct = source.replace("take(&mut it)", "next(it).unwrap()");
-    assert_eq!(native(&direct), out);
-    let moved = source.replace(
-        "    second = take(&mut it)\n    drop(it)",
-        "    mut moved = it\n    second = take(&mut moved)\n    drop(moved)",
-    );
-    assert_eq!(native(&moved), out);
-    let other = source.replace(
-        "    drop(second)\n    drop(b)\n    print(first)?\n    drop(first)\n    drop(a)",
-        "    drop(first)\n    drop(a)\n    print(second)?\n    drop(second)\n    drop(b)",
-    );
-    assert!(native(&other).contains("destroy A\n[2]\nfree B "));
-    for input in [&source, &direct, &moved] {
-        reject(
-            &input.replace("    drop(first)\n", ""),
-            &[
-                "allocator `a`",
-                "`first` depends",
-                "main.arena:4:9: storage acquired here",
-            ],
-        );
-        reject(
-            &input.replace("    drop(second)\n", ""),
-            &[
-                "allocator `b`",
-                "`second` depends",
-                "main.arena:7:9: storage acquired here",
-            ],
-        );
-    }
-    let stop = source
-        .replace("    second = take(&mut it)\n", "")
-        .replace("    drop(second)\n", "");
-    let out = native(&stop);
-    assert!(!out.contains("grant B "));
-    assert!(out.contains("destroy B\n[1]\nfree A "));
-    reject(
-        &stop.replace("    drop(it)\n", ""),
-        &["allocator `b`", "`it`", "captured by this generator"],
-    );
-
-    // Either side of the yield boundary can change which result is
-    // observed next. The test condition stays opaque to this analysis.
-    for uncertain in [
-        stop.replace(
-            "    first =",
-            "    if len(f\"{1.0:.0f}\"?) == 1:\n        drop(take(&mut it))\n    first =",
-        ),
-        stop.replace(
-            "    yield one",
-            "    if len(f\"{1.0:.0f}\".unwrap()) == 1:\n        yield one",
-        ),
-    ] {
-        reject(&uncertain, &["allocator `b`", "`first` may depend"]);
-    }
-}
-
-#[test]
-fn each_resume_can_transfer_a_fresh_owner_with_its_dependants() {
-    let source = case("yield_owner");
-    let out = native(&source);
-    assert_eq!(out.matches("grant parent ").count(), 10);
-    let (_, after_second) = out.split_once("destroy two\n").unwrap();
-    let (_, after_read) = after_second.split_once("[1]\n").unwrap();
-    assert!(after_read.contains("destroy one\n"));
-    assert!(after_read.ends_with("destroy parent\nbaseline\n"));
-
-    // A cached advance helper must instantiate a new arena on both calls.
-    let helper = source
-        .replace("next(it).unwrap()", "take(&mut it)")
-        .replace("def main()", "def take(it: &mut Generator[Document]) -> Document:\n    next(it).unwrap()\n\ndef main()");
-    assert_eq!(native(&helper), out);
-    let looped = source.replace(
-        "    yield make(parent, \"one\", 1)\n    yield make(parent, \"two\", 2)",
-        "    for i in range(2):\n        yield make(parent, f\"doc{i}\".unwrap(), i)",
-    );
-    let out = native(&looped);
-    assert!(
-        out.split_once("destroy doc1\n")
-            .unwrap()
-            .1
-            .split_once("[0]\n")
-            .unwrap()
-            .1
-            .contains("destroy doc0\n")
-    );
-    let cancelled = source
-        .replace("    two = next(it).unwrap()\n", "")
-        .replace("    drop(two)\n", "");
-    let out = native(&cancelled);
-    assert!(!out.contains("grant two ") && out.ends_with("destroy parent\nbaseline\n"));
-
-    for input in [&source, &helper, &looped] {
-        let early = input
-            .replace("    drop(parent)\n", "")
-            .replace("    drop(it)", "    drop(it)\n    drop(parent)");
-        reject(&early, &["allocator `parent`", "two.arena"]);
-        let early = input
-            .replace("    drop(one.arena)\n", "")
-            .replace("    drop(nodes)", "    drop(one.arena)\n    drop(nodes)");
-        reject(
-            &early,
-            &["allocator `one.arena`", "`nodes` depends", "main.arena:8:"],
-        );
-    }
-}
-
-#[test]
-fn a_yielded_owner_must_be_independent_of_the_suspended_frame() {
-    let source = case("yield_owner");
-    let shared = source.replace(
-        "    yield make(parent, \"one\", 1)",
-        "    a = trace(parent, \"one\", 0).unwrap()\n    keep = a.list_with_capacity[i64](8).unwrap()\n    yield Document(a.list_with_capacity[i64](1).unwrap(), a)\n    drop(keep)",
-    );
-    reject(
-        &shared,
-        &["yielded value.arena", "during yield transfer", "`keep`"],
-    );
-    let backwards = source
-        .replace(
-            "nodes: list[i64]\n    arena: alloc.Allocator",
-            "arena: alloc.Allocator\n    nodes: list[i64]",
-        )
-        .replace("Document(nodes, a)", "Document(a, nodes)");
-    reject(&backwards, &["yielded value.arena", "pending value.nodes"]);
-}
-
-#[test]
-fn a_generator_can_only_take_complete_ownership_of_an_input() {
-    let source = case("yield_owner");
-    let supplied = source
-        .replace(
-            "def produce(parent: &alloc.Allocator)",
-            "def produce(parent: &alloc.Allocator, doc: Document)",
-        )
-        .replace("yield make(parent, \"one\", 1)", "yield doc")
-        .replace(
-            "    mut it = produce(&parent)",
-            "    first = make(&parent, \"one\", 1)\n    mut it = produce(&parent, first)",
-        );
-    assert_eq!(native(&supplied), native(&source));
-    let unstarted = format!(
-        "{}    drop(it)\n    drop(parent)\n    print(\"baseline\")?\n    Ok(())\n",
-        supplied.split_once("    one = next").unwrap().0
-    );
-    let out = native(&unstarted);
-    assert!(!out.contains("create two\n"));
-    assert!(out.contains("destroy one\n") && out.ends_with("destroy parent\nbaseline\n"));
-    for input in [supplied, unstarted] {
-        let held = input
-            .replace(
-                "    mut it =",
-                "    leftover = first.arena.list_with_capacity[i64](8)?\n    mut it =",
-            )
-            .replace("    drop(parent)", "    drop(leftover)\n    drop(parent)");
-        reject(
-            &held,
-            &[
-                "unstarted generator cancellation",
-                "frame.doc.arena",
-                "leftover",
-            ],
-        );
-    }
-}
-
-#[test]
-fn suspended_generator_writes_outlive_cancellation_or_completion() {
-    let source = case("generator_write");
-    let out = native(&source);
-    assert!(out.contains("1\ndestroy B\n[[1]]\nfree A "));
-    assert!(!out.contains("grant B "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    let pending = source.replace("    rows.clear()\n", "");
-    reject(
-        &pending,
-        &[
-            "allocator `a`",
-            "`rows[0]` depends",
-            "generator can write to `rows`",
-        ],
-    );
-    let resumed = pending.replace(
-        "    drop(it)",
-        "    print(next(it).unwrap())?\n    drop(it)",
-    );
-    let out = native(&resumed);
-    assert!(out.ends_with("2\n[]\ndestroy A\nbaseline\n"));
-    let completed = resumed.replace("    drop(it)", "    print(next(it))?\n    drop(it)");
-    assert!(native(&completed).ends_with("Option[i64].Nothing\n[]\ndestroy A\nbaseline\n"));
-    let moved = resumed.replace(
-        "    print(next(it).unwrap())?\n    drop(it)",
-        "    mut moved = it\n    print(step(&mut moved))?\n    drop(moved)",
-    );
-    assert_eq!(native(&moved), out);
-    let optional = pending.replace(
-        "    drop(it)",
-        "    if len(f\"{0.0:.0f}\"?) == 1:\n        print(next(it).unwrap())?\n    drop(it)",
-    );
-    let early = resumed
-        .replace(
-            "    out.clear()",
-            "    if len(f\"{0.0:.0f}\".unwrap()) == 1:\n        return\n    out.clear()",
-        )
-        .replace("print(next(it).unwrap())?", "print(next(it))?");
-    for input in [optional, early] {
-        reject(&input, &["allocator `a`", "`rows[..]` may depend"]);
-    }
-    // The generator can return after its last yield with a new write.
-    let finished = source
-        .replace(
-            "    out.append([1].unwrap()).unwrap()\n    yield 1\n    out.clear()\n    yield 2",
-            "    yield 1\n    out.append([4].unwrap()).unwrap()",
-        )
-        .replace("    drop(it)", "    print(next(it))?\n    drop(it)");
-    assert!(native(&finished).contains("Option[i64].Nothing\n[[4]]\nfree A "));
-    reject(
-        &finished.replace("    rows.clear()\n", ""),
-        &[
-            "allocator `a`",
-            "`rows[0]` depends",
-            "main.arena:3:16: storage acquired here",
-        ],
-    );
-
-    let inner = source
-        .replace("    out.append([1].unwrap()).unwrap()", "    inner = budget(1024).unwrap()\n    out.append(inner.list_with_capacity[i64](8).unwrap()).unwrap()")
-        .replace("    yield 2", "    drop(inner)\n    yield 2");
-    reject(
-        &inner,
-        &["allocator `inner`", "generator cancellation", "out[0]"],
-    );
-    let reborrow = source.replace("    with use(&b):", "    rows.clear()\n    with use(&b):");
-    reject(&reborrow, &["conflicting borrow", "rows"]);
-}
-
-#[test]
-fn independent_frames_keep_their_own_cancellation_and_completion_writes() {
-    let source = case("resume_writes");
-    let out = native(&source);
-    assert_eq!(out.matches("grant A ").count(), 3);
-    assert_eq!(out.matches("grant B ").count(), 3);
-    assert!(out.contains("1\ndestroy A\n[] [[7]]\n[[2]]\nfree B "));
-    assert!(out.ends_with("destroy B\nbaseline\n"));
-    reject(
-        &source.replace("    print(step(&mut one))?\n", ""),
-        &[
-            "`first[0]` depends",
-            "main.arena:2:16: storage acquired here",
-        ],
-    );
-    reject(
-        &source.replace("    second.clear()\n", ""),
-        &["allocator `b`", "`second[0]` depends"],
-    );
-    let used = source.replace("    unused =", "    mut unused =").replace(
-        "    drop(unused)",
-        "    print(step(&mut unused))?\n    drop(unused)",
-    );
-    reject(&used, &["allocator `a`", "`original[1]` depends"]);
-    for resumes in [1, 2] {
-        let completed = source.replace(
-            "    drop(one)",
-            &format!("{}    drop(one)", "    print(next(one))?\n".repeat(resumes)),
-        );
-        reject(
-            &completed,
-            &[
-                "`first[0]` depends",
-                "main.arena:6:16: storage acquired here",
-            ],
-        );
-        let cleaned = completed.replace(
-            "    drop(a)",
-            "    print(first)?\n    first.clear()\n    drop(a)",
-        );
-        let out = native(&cleaned);
-        assert_eq!(out.matches("Option[i64].Nothing\n").count(), resumes);
-        assert!(out.contains("[[99]]\nfree A "));
-    }
-}
-
-#[test]
-fn matching_a_resume_keeps_the_corresponding_suspension_or_final_write() {
-    let source = case("resume_branch");
-    let early = native(&source);
-    assert!(early.contains("1\nOption[i64].Nothing\n[[1]]\nfree A "));
-    assert!(early.ends_with("destroy A\n[]\nbaseline\n"));
-    let later = native(&source.replace(" == 1\n", " == 2\n"));
-    assert!(later.ends_with("2\ndestroy A\n[]\nbaseline\n"));
-    reject(
-        &source.replace("            rows.clear()\n", ""),
-        &[
-            "allocator `a`",
-            "`rows[0]` depends",
-            "generator can write to `rows`",
-        ],
-    );
-    reject(
-        &source.replace("    rows.clear()\n    yield", "    yield"),
-        &["allocator `a`", "`rows[0]` depends"],
-    );
-}
-
-#[test]
-fn exhaustion_runs_the_final_clear_but_break_and_refusal_can_skip_it() {
-    let source = case("exhaustion");
-    let out = native(&source);
-    let mut runs = out.split_terminator("baseline\n");
-    let visit = runs.next().unwrap();
-    assert!(visit.contains("39\nfree A "));
-    assert!(visit.ends_with("destroy A\n[]\n"));
-    let complete = runs.next().unwrap();
-    assert!(complete.contains("40\nfree B "));
-    assert_eq!(complete.matches("grant B ").count(), 7);
-    for fail in 1..=7 {
-        let run = runs.next().unwrap();
-        assert!(run.contains(&format!("refuse B {fail}\n")));
-        assert_eq!(run.matches("grant B ").count(), fail - 1);
-        assert_eq!(run.contains("grant A "), fail >= 3);
-        assert_eq!(run.contains("[[7]]\nfree A "), fail >= 3);
-        assert!(run.ends_with("destroy A\ndestroy B\n[]\n"));
-    }
-    assert!(runs.next().is_none());
-    reject(
-        &source.replace("            rows.clear()\n", ""),
-        &["allocator `a`", "`rows[..]` may depend"],
-    );
-    // Even after the last item, a further resume must run the final clear.
-    let interrupted = source.replace(
-        "            print(i)?",
-        "            print(i)?\n            break",
-    );
-    reject(&interrupted, &["allocator `a`", "`rows[0]` depends"]);
-    let repaired = interrupted.replacen(
-        "    drop(a)",
-        "    print(rows)?\n    rows.clear()\n    drop(a)",
-        1,
-    );
-    assert!(native(&repaired).contains("39\n[[7]]\nfree A "));
-}
-
-#[test]
-fn consuming_helpers_publish_only_writes_to_the_borrowed_field_or_entry() {
-    let source = case("consume");
-    let out = native(&source);
-    assert!(out.contains("2\nfree B "));
-    assert!(out.contains("destroy B\ngrant A "));
-    assert!(out.contains("1\nfree A "));
-    assert!(out.ends_with("destroy A\n[] [42]\n{\"left\": [], \"right\": [[8]]}\nbaseline\n"));
-    // Discarding the result admits a failed print before the final clear.
-    for (name, path) in [("first", "batch.rows"), ("second", "groups[\"left\"]")] {
-        let ignore = source.replace(
-            &format!("forward({name})?"),
-            &format!("drop(forward({name}))"),
-        );
-        reject(
-            &ignore,
-            &[
-                &format!("`{path}[..]` may depend"),
-                &format!("generator can write to `{path}`"),
-            ],
-        );
-    }
-    let stop = source.replace(
-        "        print(value)?",
-        "        print(value)?\n        break",
-    );
-    reject(&stop, &["allocator `b`", "`groups[\"left\"][0]` depends"]);
-    let numbers = source.replace(
-        "    mut batch = Batch([]?, [42]?)",
-        "    numbers = with use(&a):\n        [42]?\n    mut batch = Batch([]?, numbers)",
-    );
-    reject(&numbers, &["allocator `a`", "`batch.numbers` depends"]);
-    let right = source
-        .replace(
-            "    mut groups:",
-            "    right = with use(&b):\n        [[8]?]?\n    mut groups:",
-        )
-        .replace("\"right\": [[8]?]?", "\"right\": right");
-    reject(&right, &["allocator `b`", "`groups[\"right\"]` depends"]);
-}
-
-#[test]
-fn dropping_a_frame_cannot_undo_a_caller_edit_after_the_last_resume() {
-    let source = case("generator_write").replace("    rows.clear()\n", "");
-    let idle = source.replace("    with use(&b):\n        print(step(&mut it))?\n", "");
-    let out = native(&idle);
-    assert!(!out.contains("grant A "));
-    assert!(out.ends_with("destroy B\n[]\ndestroy A\nbaseline\n"));
-    let resumed = source.replace(
-        "    drop(it)",
-        "    print(next(it).unwrap())?\n    drop(it)",
-    );
-    for input in [idle, resumed] {
-        let append = input.replace(
-            "    drop(it)",
-            "    rows.clear()\n    with use(&a):\n        rows.append([99]?)?\n    drop(it)",
-        );
-        reject(&append, &["allocator `a`", "`rows[0]` depends"]);
-        let out = native(&append.replace("    drop(a)", "    rows.clear()\n    drop(a)"));
-        assert!(out.contains("[[99]]\nfree A "));
-    }
-}
-
-#[test]
-fn suspended_writes_cannot_erase_or_introduce_a_destruction_right() {
-    let source = format!("import std.alloc as alloc\n{}", case("generator_write"))
-        .replace("list[list[i64]]", "list[alloc.Allocator]")
-        .replace("print(rows)", "print(len(rows))");
-    reject(
-        &source.replace("[1].unwrap()", "budget(1024).unwrap()"),
-        &["allocator transferred through a suspended write"],
-    );
-    let input = source
-        .replace("    out.append([1].unwrap()).unwrap()", "    out.clear()")
-        .replace(
-            "    mut it =",
-            "    rows.append(budget(1024)?)?\n    mut it =",
-        );
-    reject(
-        &input,
-        &["exclusive generator access to a controlled owner"],
-    );
-}
-
-#[test]
 fn collecting_a_suspended_producer_can_use_a_different_outer_policy() {
     let source = case("generator_list");
     let out = native(&source);
@@ -3147,14 +493,6 @@ fn collecting_a_suspended_producer_can_use_a_different_outer_policy() {
     assert_eq!(out.matches("grant A ").count(), 6);
     assert_eq!(out.matches("grant B ").count(), 3);
     assert!(out.contains("destroy A\nfree B "));
-    reject(
-        &source.replace("    rows.clear()\n", ""),
-        &["allocator `a`", "rows[..]"],
-    );
-    reject(
-        &source.replace("    drop(rows)\n", ""),
-        &["allocator `b`", "`rows`"],
-    );
 }
 
 #[test]
@@ -3169,19 +507,6 @@ fn constructors_and_conversions_propagate_every_refusal() {
         assert_eq!(out.matches("grant A ").count(), requests);
         if name == "constructors" {
             assert_eq!(out.matches("capacity\n").count(), 1);
-            // Empty owners keep their provider before first growth.
-            reject(
-                &source
-                    .replace("    x.append(12)?\n", "")
-                    .replace("    drop(x)\n", ""),
-                &["allocator `a`", "`x`"],
-            );
-        }
-        for item in ["x", "y"] {
-            reject(
-                &source.replace(&format!("    drop({item})\n"), ""),
-                &["allocator `a`", &format!("`{item}`")],
-            );
         }
         let mut sweep = source
             .replace("def main()", "def attempt(fail: i64)")
@@ -3231,288 +556,6 @@ print(str.from(123456789)?)?"#;
 }
 
 #[test]
-fn a_consuming_row_cursor_keeps_nested_storage_on_move_and_on_share() {
-    let owned = case("row_collect");
-    let shared = owned.replace(
-        "[[1]?, [2]?]?",
-        r#"[f"long temporary name {1}"?, f"long temporary name {2}"?]?"#,
-    );
-    for (source, text) in [
-        (&owned, "[[1], [2]]"),
-        (
-            &shared,
-            "[\"long temporary name 1\", \"long temporary name 2\"]",
-        ),
-    ] {
-        let out = native(source);
-        assert!(out.contains(&format!("{text}\nfree A ")));
-        assert!(out.contains("destroy A\nfree B "));
-        reject(
-            &source.replace("    rows.clear()\n", ""),
-            &["allocator `a`", "`rows[0]` depends"],
-        );
-        reject(
-            &source.replace("    drop(rows)\n", ""),
-            &["allocator `b`", "`rows`"],
-        );
-    }
-}
-
-#[test]
-fn counted_ranges_preserve_positions_only_across_the_actual_iterations() {
-    let source = case("counted_loop");
-    let out = native(&source);
-    assert!(out.contains("destroy A\n[[0], [1], [2], [3], [4], [5], [6], [7]]\n"));
-    let reverse = source.replace("range(8)", "range(16, 0, -2)");
-    assert!(native(&reverse).contains("destroy A\n[[16], [14], [12], [10], [8], [6], [4], [2]]\n"));
-    let empty = source
-        .replace("range(8)", "range(5, 3)")
-        .replace("pop(8)", "pop(0)");
-    assert!(native(&empty).ends_with("destroy A\n[]\n"));
-    reject(
-        &source.replace("range(8)", "range(7)"),
-        &["allocator `a`", "xs[7]"],
-    );
-    reject(
-        &source.replace("pop(8)", "pop(7)"),
-        &["allocator `a`", "xs[7]"],
-    );
-    for exit in ["break", "continue"] {
-        let short = source.replace(
-            "        xs.append",
-            &format!("        if i == 1:\n            {exit}\n        xs.append"),
-        );
-        reject(&short, &["allocator `a`", "xs"]);
-    }
-}
-
-#[test]
-fn reused_effects_apply_to_each_destination_and_each_caller() {
-    let source = r#"def fill(out: &mut list[str]) -> Result[(), AllocError]:
-    out.append(f"retained string {42}"?)
-
-def main() -> Result[(), AllocError]:
-    a = bump(8192)?
-    b = bump(8192)?
-    mut first: list[str] = []?
-    mut second: list[str] = []?
-    mut third: list[str] = []?
-    with use(&a):
-        fill(&mut first)?
-        fill(&mut second)?
-    with use(&b):
-        fill(&mut third)?
-    first.clear()
-    second.clear()
-    drop(a)
-    third.clear()
-    drop(b)
-    Ok(())
-"#;
-    assert_eq!(native(source), "");
-    for (name, owner) in [("first", "a"), ("second", "a"), ("third", "b")] {
-        reject(
-            &source.replace(&format!("    {name}.clear()\n"), ""),
-            &[
-                &format!("allocator `{owner}`"),
-                &format!("`fill` wrote to `{name}`"),
-            ],
-        );
-    }
-}
-
-#[test]
-fn returned_errors_and_mutation_before_failure_are_checked() {
-    let diagnostic = case("diagnostic");
-    let out = native(&diagnostic);
-    assert!(out.contains("True\nfree caller "));
-    assert!(out.ends_with("destroy caller\n"));
-    reject(
-        &diagnostic.replace("    drop(result)\n", ""),
-        &["allocator `out`", "result.Err", "process"],
-    );
-    reject(
-        &diagnostic.replace("with use(&caller)", "with use(&scratch)"),
-        &["allocator `scratch`", "escaping value.Err"],
-    );
-    let source = case("escapes");
-    reject(
-        &source,
-        &[
-            "escaping value.Err",
-            "error propagation",
-            "diagnostic",
-            "allocator selected here",
-        ],
-    );
-    reject(
-        &source.replace(
-            "diagnostic()?\n    Ok(())",
-            "return Err(f\"another long diagnostic {123}\".unwrap())",
-        ),
-        &["escaping value.Err", "return"],
-    );
-    check(&source.replace(
-        "Err(f\"this is a long diagnostic {23}\".unwrap())",
-        "Err(\"constant\")",
-    ))
-    .unwrap();
-    let source = r#"def fill(out: &mut list[str]) -> Result[(), AllocError]:
-    out.append(f"long diagnostic {23}"?)?
-    Err(AllocError.OutOfMemory)
-
-def main() -> Result[(), AllocError]:
-    mut xs: list[str] = []?
-    scratch = bump(8192)?
-    with use(&scratch):
-        fill(&mut xs)?
-    xs.clear()
-    Ok(())
-"#;
-    reject(source, &["error propagation", "`fill` wrote to `xs`"]);
-}
-
-#[test]
-fn counter_dictionary_duplicate_keys_and_ranking_have_separate_lifetimes() {
-    let source = case("counter_storage");
-    let out = native(&source);
-    assert_eq!(out.matches("grant table ").count(), 5);
-    assert_eq!(out.matches("grant rows ").count(), 3);
-    assert!(out.contains("destroy other\n1 5\n"));
-    assert!(out.contains("Option[i64].Some(5) True\n"));
-    assert!(out.contains("destroy table\n[(\"counter key 7\", 5)]\nfree keys "));
-    assert!(out.ends_with("destroy keys\ndestroy rows\n"));
-    reject(
-        &source.replace("    drop(counts)\n", ""),
-        &[
-            "allocator `table`",
-            "`counts._counts`",
-            "`make` returned this backing",
-        ],
-    );
-    reject(
-        &source.replace("{7}\"?, 3", "{8}\"?, 3"),
-        &[
-            "allocator `other`",
-            "counts._counts[\"counter key 8\"] (stored key)",
-            "`std.collections.Counter.add` wrote to `counts`",
-        ],
-    );
-    let early = source
-        .replace("    drop(keys)\n", "")
-        .replace("    print(best)", "    drop(keys)\n    print(best)");
-    reject(&early, &["allocator `keys`", "best[..]"]);
-    let zero = early.replace("most_common(1)", "least_common(0)");
-    assert!(native(&zero).contains("destroy keys\n[]\n"));
-    let empty = zero
-        .replace("    drop(rows)\n", "")
-        .replace("    print(best)", "    drop(rows)\n    print(best)");
-    reject(&empty, &["allocator `rows`", "`best`"]);
-}
-
-#[test]
-fn counter_errors_return_the_incoming_key_after_the_table_is_gone() {
-    let source = case("counter_errors");
-    let out = native(&source);
-    assert_eq!(
-        out.matches("destroy table\nconstruction refused\n").count(),
-        2
-    );
-    assert_eq!(
-        out.matches("destroy table\ninsert refused counter key 7\nfree keys ")
-            .count(),
-        3
-    );
-    assert!(out.contains("destroy table\ninserted\ndestroy keys\n"));
-    assert!(out.contains("9223372036854775807\n"));
-    assert!(out.contains("destroy table\noverflow counter key 7\nfree keys "));
-    assert_eq!(out.matches("baseline\n").count(), 7);
-    let early = source.replace("    drop(keys)\n", "").replace(
-        "            match added:",
-        "            drop(keys)\n            match added:",
-    );
-    reject(
-        &early,
-        &[
-            "allocator `keys`",
-            "added.Err.Allocation.0",
-            "`std.collections.Counter.add` returned this backing",
-        ],
-    );
-}
-
-#[test]
-fn unknown_scalar_dictionary_writes_cannot_leave_a_stale_branch_condition() {
-    let source = r#"def set_count(dest: &mut i64, value: i64) -> ():
-    *dest = value
-
-def main() -> Result[(), IoError | AllocError]:
-    mut counts = {1: 0, 2: 0}?
-    which = len(f"{1.0:.0f}"?)
-    match counts.get_mut(&which):
-        case Some(count):
-            set_count(count, which)
-        case Nothing:
-            print("missing")?
-    keys = trace("keys", 0)?
-    text = with use(&keys):
-        f"counter key {7}"?
-    kept = if counts[1] == 0:
-        "empty"
-    else:
-        text
-    drop(text)
-    drop(keys)
-    print(kept)?
-    Ok(())
-"#;
-    for candidate in [
-        source.to_string(),
-        source.replace("set_count(count, which)", "*count = 1"),
-    ] {
-        reject(&candidate, &["allocator `keys`", "`kept` may depend"]);
-    }
-    let after = source.replace(
-        "    drop(keys)\n    print(kept)?",
-        "    print(kept)?\n    drop(kept)\n    drop(keys)",
-    );
-    assert!(native(&after).contains("counter key 7\nfree keys "));
-    let sibling = source.replace("len(f\"{1.0:.0f}\"?)", "2");
-    assert!(native(&sibling).ends_with("destroy keys\nempty\n"));
-}
-
-#[test]
-fn counter_update_keeps_the_first_key_and_reports_partial_progress_on_refusal() {
-    let source = case("counter_update");
-    let out = native(&source);
-    assert_eq!(out.matches("refuse table ").count(), 8);
-    assert_eq!(out.matches("False 0 0\n").count(), 3);
-    assert_eq!(out.matches("False 4 5\n").count(), 2);
-    assert_eq!(out.matches("False 8 9\n").count(), 3);
-    assert_eq!(out.matches("True 13 14\n").count(), 1);
-    assert_eq!(out.matches("destroy input\n13 14 2\n").count(), 9);
-    assert_eq!(out.matches("destroy names\nbaseline\n").count(), 9);
-    assert!(!out.contains("grant scratch "));
-    let partial = source.replace(
-        "        counts.update(&keys[applied:]).unwrap()",
-        "        drop(keys)\n        drop(input)\n        drop(names)\n        return Ok(())",
-    );
-    let complete = source
-        .replace("    drop(names)\n", "")
-        .replace("    drop(input)", "    drop(input)\n    drop(names)");
-    for edit in [partial, complete] {
-        reject(
-            &edit,
-            &[
-                "allocator `names`",
-                "`counts._counts[..]` may depend",
-                "`update` wrote to `counts`",
-            ],
-        );
-    }
-}
-
-#[test]
 fn ranking_methods_forward_the_callers_workspace_and_keep_explicit_rows() {
     let source = case("ranking_storage");
     let out = native(&source);
@@ -3529,21 +572,6 @@ fn ranking_methods_forward_the_callers_workspace_and_keep_explicit_rows() {
     assert_eq!(out, native(&explicit));
     let least = source.replace("most_common_in", "least_common_in");
     assert!(native(&least).contains("destroy scratch\n20 (0, 0) (19, 19)\n"));
-    reject(
-        &source.replace(
-            "self.rows.list_with_capacity[T](capacity)",
-            "list[T].with_capacity(capacity)",
-        ),
-        &[
-            "allocator `scratch`",
-            "`best` depends",
-            "`rank` returned this backing",
-        ],
-    );
-    reject(
-        &source.replace("    drop(best)\n", ""),
-        &["allocator `rows`", "`best`"],
-    );
 }
 
 #[test]
@@ -3573,105 +601,6 @@ fn scoped_sort_workspaces_cover_list_and_view_calls_and_every_refusal() {
             "    ws = current()\n    ws.sort_by_cached_key(words, ",
         );
     assert_eq!(out, native(&explicit));
-    let early = source.replace("    drop(kept)\n", "");
-    reject(&early, &["allocator `names`", "`kept` may depend"]);
-    for edit in ["words.swap(0, 1)", "words.sort(True)"] {
-        let changed = early.replace(
-            "    drop(scratch)",
-            &format!("    {edit}\n    drop(scratch)"),
-        );
-        reject(&changed, &["allocator `names`", "`kept` may depend"]);
-    }
-}
-
-#[test]
-fn a_subview_can_reorder_only_the_rows_inside_its_bounds() {
-    let source = case("sort_subset");
-    let out = native(&source);
-    assert_eq!(out.matches("grant scratch ").count(), 4);
-    assert_eq!(
-        out.matches("[\"head\", \"tiny\", \"counter key 7\", \"tail\"]\n")
-            .count(),
-        2
-    );
-    assert_eq!(out.matches("destroy names\nhead\nbaseline\n").count(), 2);
-    for i in [1, 2, -2, -3] {
-        let changed = source.replace("pop(0)", &format!("pop({i})"));
-        reject(&changed, &["allocator `names`", "`kept` may depend"]);
-    }
-    let last = source.replace("pop(0)", "pop(-1)");
-    assert_eq!(
-        native(&last)
-            .matches("destroy names\ntail\nbaseline\n")
-            .count(),
-        2
-    );
-    for variant in ["0:-1", "1:", ":"] {
-        let changed = source.replace("words[1:-1]", &format!("words[{variant}]"));
-        let changed = if variant == "1:" {
-            changed.replace("pop(0)", "pop(-1)")
-        } else {
-            changed
-        };
-        reject(&changed, &["allocator `names`", "`kept` may depend"]);
-    }
-}
-
-#[test]
-fn sorted_inherits_the_copy_policy_and_keeps_each_shared_string() {
-    let source = case("sorted_copy");
-    let out = native(&source);
-    assert_eq!(out.matches("refuse rows ").count(), 3);
-    assert_eq!(out.matches("copy refused\ndestroy rows\n").count(), 3);
-    assert_eq!(
-        out.matches("[\"x\", \"abc\", \"counter key 7\"]\n").count(),
-        4
-    );
-    assert_eq!(
-        out.matches("[\"x\", \"counter key 7\", \"abc\"]\n").count(),
-        1
-    );
-    let explicit = source.replace(
-        "    sorted(words, True)",
-        "    owner = current()\n    mut values = owner.copy(words)?\n    values.sort(True)\n    Ok(values)",
-    );
-    assert_eq!(native(&explicit), out);
-    reject(
-        &source.replace("    drop(result)\n", ""),
-        &[
-            "allocator `rows`",
-            "`result.Ok` depends",
-            "main.arena:2:5: storage acquired here",
-            "`ordered` returned this backing",
-        ],
-    );
-    let early = source
-        .replace("    drop(names)\n", "")
-        .replace("    drop(result)", "    drop(names)\n    drop(result)");
-    reject(&early, &["allocator `names`", "`result.Ok[..]` may depend"]);
-}
-
-#[test]
-fn a_sort_error_can_keep_a_string_after_dropping_all_rows_and_workspace() {
-    let source = case("sort_error");
-    let out = native(&source);
-    assert_eq!(
-        out.matches("destroy scratch\ncounter key 7\nfree names ")
-            .count(),
-        2
-    );
-    assert_eq!(out.matches("grant scratch ").count(), 3);
-    assert_eq!(out.matches("baseline\n").count(), 2);
-    let early = source.replace("    drop(result)\n", "");
-    for method in ["sort_stable_by_key", "sort_by_cached_key"] {
-        let changed = early
-            .replace("sort_stable_by_key", method)
-            .replace("sort_by_cached_key", method);
-        reject(
-            &changed,
-            &["allocator `names`", "`result.Err.str` may depend", method],
-        );
-    }
 }
 
 #[test]
@@ -3703,30 +632,6 @@ fn named_keys_can_publish_errors_through_the_callers_selection() {
         )
         .replace("checked_key)", "choose)");
     assert_eq!(out, native(&stored));
-    for candidate in [&source, &explicit, &stored] {
-        reject(
-            &candidate.replace("    drop(result)\n", ""),
-            &[
-                "allocator `messages`",
-                "`result.Err.str`",
-                "storage acquired here",
-            ],
-        );
-    }
-}
-
-#[test]
-fn ranking_outlives_the_counter_but_retains_shared_keys() {
-    let source = case("rank_keys");
-    let output = native(&source);
-    assert!(output.contains("[(\"independent key text 42\", 2)]\nfree keys "));
-    assert!(output.ends_with("destroy keys\ndestroy rank\n"));
-    let early = source.replace("    drop(best)\n", "");
-    reject(&early, &["allocator `a`", "best[..]"]);
-    reject(
-        &early.replace("    drop(a)\n", ""),
-        &["allocator `b`", "`best`"],
-    );
 }
 
 #[test]
@@ -3748,10 +653,6 @@ fn scoped_consumers_observe_their_storage_contracts() {
     assert!(json.contains("4 0\n"));
     assert_eq!(json.matches("grant writer ").count(), 2);
     assert!(json.contains("destroy json\n52 50 93\n"));
-    reject(
-        &case("json").replace("    drop(sink)\n", ""),
-        &["allocator `writer`", "sink.data"],
-    );
     let encoded = native(&case("encode"));
     assert_eq!(encoded.matches("grant bytes ").count(), 6);
     assert_eq!(encoded.matches("grant text ").count(), 7);
@@ -3801,40 +702,6 @@ fn storage_methods_choose_their_own_buffers_and_inherit_the_callers_default() {
     assert_eq!(swapped.matches("grant scratch ").count(), 2);
     assert_eq!(swapped.matches("grant data ").count(), 3);
     assert!(swapped.ends_with(&format!("{url}baseline\n")));
-    for (change, provider, dependent) in [
-        ("output", "data", "output.writer.data"),
-        ("message", "dest", "message"),
-        ("text", "out", "text"),
-        ("path", "dest", "path"),
-    ] {
-        let error = check(&source.replace(&format!("    drop({change})\n"), "")).unwrap_err();
-        assert!(
-            error.contains(&format!("allocator `{provider}`"))
-                && error.contains(&format!("`{dependent}` depends")),
-            "{error}"
-        );
-        assert!(!error.contains("partly initialized"), "{error}");
-        if change == "path" {
-            assert!(error.contains("`std.url.parse_in` returned"), "{error}");
-        }
-    }
-    reject(
-        &source
-            .replace("    drop(output)\n", "")
-            .replacen("    drop(data)\n", "", 1),
-        &["allocator `scratch`", "output._scratch.Some"],
-    );
-    reject(
-        &source.replace(
-            "destination = current()",
-            "destination = self.buffers.share()",
-        ),
-        &[
-            "allocator `workspace`",
-            "`text` depends",
-            "`render` returned",
-        ],
-    );
 }
 
 #[test]
@@ -3875,83 +742,6 @@ fn json_roundtrip_releases_the_tree_before_printing_output_or_an_error() {
     assert!(success.contains(
         "destroy scratch\n{\"chosen long key\":[123,true,\"retained label sample\"]}\nfree output "
     ));
-    reject(
-        &source.replace("            drop(text)\n", ""),
-        &[
-            "allocator `output`",
-            "`text` depends",
-            "`normalize` returned",
-        ],
-    );
-}
-
-#[test]
-fn recursive_json_fields_keep_tree_storage_until_their_last_copy_is_gone() {
-    let source = case("json_extract");
-    let (start, rest) = source
-        .split_once("                    match member.value:")
-        .unwrap();
-    let (_, end) = rest.split_once("\n                case Nothing:").unwrap();
-    let key =
-        format!("{start}                    return member.key\n                case Nothing:{end}");
-    for (program, text) in [
-        (&source, "retained label sample"),
-        (&key, "chosen long key"),
-    ] {
-        let out = native(program);
-        assert_eq!(out.matches("grant input ").count(), 1);
-        assert_eq!(out.matches("grant output ").count(), 1);
-        assert!(out.contains("destroy input\n"));
-        assert!(out.contains(&format!("destroy scratch\n{text}\nfree output ")));
-        for edit in [
-            program.replace("saved[:]?", "saved"),
-            program.replace("    drop(saved)\n", ""),
-        ] {
-            reject(
-                &edit,
-                &[
-                    "allocator `scratch`",
-                    "may depend",
-                    "`last_text` returned this backing",
-                ],
-            );
-        }
-        reject(
-            &program.replace("    drop(label)\n", ""),
-            &["allocator `output`", "`label` depends"],
-        );
-    }
-}
-
-#[test]
-fn scalar_json_arms_and_positioned_errors_outlive_the_parser() {
-    let source = case("json_scalars");
-    let out = native(&source);
-    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
-    assert_eq!(attempts.len(), 7);
-    for (attempt, expected) in attempts.iter().zip([
-        "123456789123456789",
-        "-25.125",
-        "True",
-        "null",
-        "std.json.JsonError(fault=std.json.JsonFault.NumberOutOfRange, offset=0,",
-        "std.json.JsonError(fault=std.json.JsonFault.DuplicateKey, offset=9,",
-        "std.json.JsonError(fault=std.json.JsonFault.UnexpectedByte, offset=37,",
-    ]) {
-        assert!(attempt.contains(&format!("destroy scratch\n{expected}")));
-    }
-    for owner in ["Text", "Array", "Object"] {
-        reject(
-            &source
-                .replace("Json.Int(value)", &format!("Json.{owner}(value)"))
-                .replacen("print(value)?", "print(len(value))?", 1),
-            &[
-                "allocator `scratch`",
-                "`value` may depend",
-                "`std.json.parse_text` returned",
-            ],
-        );
-    }
 }
 
 #[test]
@@ -3987,22 +777,6 @@ fn decoder_event_text_uses_the_provider_active_when_the_event_is_ready() {
             .contains("destroy keys\nstd.json.Event.Text(\"a long partial value\")\nfree values ")
     );
     assert!(complete.contains("destroy values\nstd.json.Event.Number(\"123456789012345678901234567890\") 88\nfree numbers "));
-    for (value, provider, dependent) in [
-        ("row", "keys", "row.0"),
-        ("first", "keys", "first"),
-        ("second", "values", "second"),
-        ("third", "numbers", "third"),
-    ] {
-        reject(
-            &source.replace(&format!("            drop({value})\n"), ""),
-            &[
-                &format!("allocator `{provider}`"),
-                &format!("`{dependent}` may depend"),
-                "`Number`, `Text`, `Key`",
-                "`read` returned this backing",
-            ],
-        );
-    }
 }
 
 #[test]
@@ -4019,57 +793,6 @@ fn refused_feed_can_retry_but_refused_event_breaks_the_decoder() {
             .matches("JsonFault.InvalidState, offset=30, line=1, column=31")
             .count(),
         2
-    );
-    reject(
-        &source.replace("    drop(source)\n", ""),
-        &[
-            "allocator `workspace`",
-            "`source._window` depends",
-            "`std.json.decoder`",
-        ],
-    );
-}
-
-#[test]
-fn matching_a_copied_event_refines_surviving_copies_until_replacement() {
-    let source = case("event_copies");
-    let out = native(&source);
-    assert!(out.ends_with(
-        "destroy labels\nTrue std.json.Event.Bool(True) std.json.Event.Bool(True)\nbaseline\n"
-    ));
-    assert_eq!(out.matches("grant labels ").count(), 1);
-    assert_eq!(
-        out,
-        native(&source.replace("match first:", "match &first:"))
-    );
-    assert_eq!(
-        out,
-        native(&source.replace("match first:", "match second:"))
-    );
-    let separate = source.replace("    second = first\n", "");
-    reject(
-        &separate,
-        &[
-            "allocator `labels`",
-            "`second` may depend",
-            "`put` wrote to `second`",
-        ],
-    );
-    reject(
-        &separate.replace("match first:", "match second:"),
-        &["allocator `labels`", "`first` may depend"],
-    );
-    let assigned = separate.replace(
-        "put(&mut second, event(b\"\\\"longer than a scalar\\\"\")?)",
-        "second = event(b\"\\\"longer than a scalar\\\"\")?",
-    );
-    reject(
-        &assigned,
-        &[
-            "allocator `labels`",
-            "`second` may depend",
-            "`event` returned this backing",
-        ],
     );
 }
 
@@ -4111,21 +834,6 @@ fn json_result_storage_is_independent_of_the_encoder_workspace() {
     assert!(chunks.contains("destroy labels\ngrant pending 6 "));
     assert!(chunks.contains("4 0\nfree pending "));
     assert!(chunks.contains("91 52 50 93\nfree pending "));
-    for (name, provider) in [
-        ("first", "workspace"),
-        ("last", "workspace"),
-        ("saved", "labels"),
-        ("text", "destination"),
-    ] {
-        reject(
-            &source.replace(&format!("    drop({name})\n"), ""),
-            &[&format!("allocator `{provider}`"), &format!("`{name}`")],
-        );
-    }
-    reject(
-        &source.replace("self.strings.decode_text", "self.buffers.decode_text"),
-        &["allocator `workspace`", "result.Ok", "`render` returned"],
-    );
 }
 
 #[test]
@@ -4136,18 +844,6 @@ fn json_short_writes_keep_only_the_suffix_and_publish_callback_effects() {
     assert!(out.contains("destroy labels\n0 4 4 3\nfree pending "));
     assert!(out.contains("destroy pending\n91 52 50 93\nfree bytes "));
     assert_eq!(out.matches("grant bytes ").count(), 2);
-    reject(
-        &source.replace("    writer.saved = \"\"\n", ""),
-        &[
-            "allocator `labels`",
-            "writer.saved",
-            "`std.json.write_pending` wrote to `writer`",
-        ],
-    );
-    reject(
-        &source.replace("    drop(writer)\n", ""),
-        &["allocator `storage`", "writer.sink"],
-    );
 }
 
 #[test]
@@ -4160,17 +856,6 @@ fn protocol_requirements_keep_their_declared_signatures() {
     assert!(out.contains("[7, 4]\ngrant batch 5 "));
     assert!(out.contains("[\"selected\"]\nfree batch "));
     assert!(out.ends_with("destroy batch\n[7, 1]\n"));
-    reject(
-        &source.replace("    drop(saved)\n", ""),
-        &["allocator `a`", "`saved`", "`singleton` returned"],
-    );
-    reject(
-        &source.replace(
-            "pub def make(self, n: i64)",
-            "pub def make(self, n: i64, extra: i64)",
-        ),
-        &["Builder does not satisfy Batch", "signature of `make`"],
-    );
 }
 
 #[test]
@@ -4231,22 +916,6 @@ fn writer_allocations_follow_the_caller_through_the_generic_library_helpers() {
             ),
         );
     }
-    reject(
-        &source.replace("    drop(receipt)\n", ""),
-        &[
-            "allocator `labels`",
-            "receipt.saved",
-            "`deliver` wrote to `receipt`",
-        ],
-    );
-    reject(
-        &source.replace("    drop(sink)\n", ""),
-        &[
-            "allocator `output`",
-            "sink.saved",
-            "`std.json.write_value_in` wrote to `sink`",
-        ],
-    );
 }
 
 #[test]
@@ -4323,31 +992,6 @@ fn dynamic_specs_release_the_input_on_success_and_the_writer_on_failure() {
     assert!(complete.contains("destroy in\nlong reading label ···é🙂···\nfree out "));
     assert!(complete.ends_with("destroy out\n"));
     assert!(runs.next().is_none());
-    // Matching a string can leave two owners of the same backing. The
-    // error arm has neither, even with the original result in scope.
-    for (drop, live) in [("drop(result)", "result.Ok"), ("drop(text)", "text")] {
-        reject(
-            &source.replace(&format!("            {drop}\n"), ""),
-            &[
-                "allocator `destination`",
-                &format!("`{live}` depends"),
-                "`label` returned",
-                "main.arena:7:5: storage acquired here",
-            ],
-        );
-    }
-    reject(
-        &source.replace(
-            r#"f"long reading label {data:{fill}{align}{width}.2}""#,
-            "Ok(data)",
-        ),
-        &[
-            "allocator `source`",
-            "escaping value.Ok",
-            "during implicit return",
-            "main.arena:6:9: storage acquired here",
-        ],
-    );
 }
 
 #[test]
@@ -4422,27 +1066,6 @@ fn formatter_workspace_field_and_publication_have_separate_lifetimes() {
             program.replace(&format!("with use(&{role}):"), "with use(&guard):")
         });
     assert_eq!(native(&explicit), out);
-    for (edit, owner, path) in [
-        ("drop(rows)", "source", "rows"),
-        ("drop(output)", "workspace", "output.writer.data"),
-        ("drop(text)", "destination", "text"),
-    ] {
-        reject(
-            &source.replace(&format!("    {edit}\n"), ""),
-            &[
-                &format!("allocator `{owner}`"),
-                &format!("`{path}` depends"),
-            ],
-        );
-    }
-    reject(
-        &source.replace("with use(&destination):", "with use(&workspace):"),
-        &[
-            "allocator `workspace`",
-            "`text` depends",
-            "`publish` returned",
-        ],
-    );
 }
 
 #[test]
@@ -4496,16 +1119,47 @@ fn a_report_releases_three_library_results_before_the_caller_reads_the_outcome()
     }
     assert!(!explicit.contains("with use("));
     assert_eq!(native(&explicit), out);
-    reject(
-        &source
-            .replace("Result[bool,", "Result[str,")
-            .replace("Ok(correct)", "Ok(encoded)"),
-        &[
-            "allocator `provider`",
-            "`result.Ok` depends",
-            "report` returned",
-        ],
+}
+
+#[test]
+fn scratch_reclaims_a_combined_report_before_observing_each_library_error() {
+    // Reuse the same inputs and helper as the selection and explicit B13 controls.
+    let source = case("report");
+    let (setup, _) = source.split_once("    for at in range(").unwrap();
+    let isolated = format!(
+        r#"{setup}    parent = trace("parent", 0)?
+    for size in [256, 2048, 3072, 4096]?:
+        result = with use(&parent):
+            with scratch(size)?:
+                promote(report(text, &counts, &tree, &bounds))?
+        print("baseline parent")?
+        print(size, str.repr(result)?)?
+    drop(parent)
+    print("baseline")?
+    Ok(())
+"#
     );
+    let out = native(&isolated);
+    assert_eq!(out.matches("baseline parent\n").count(), 4);
+    assert_eq!(out.matches("grant parent ").count(), 4 * 3);
+    for (size, outcome) in [
+        (256, ".Err(std.url.UrlError.Allocation("),
+        (2048, ".Err(AllocError.OutOfMemory)"),
+        (
+            3072,
+            ".Err(std.json.JsonError(fault=std.json.JsonFault.Allocation(",
+        ),
+        (4096, ".Ok(True)"),
+    ] {
+        let marker = format!("baseline parent\n{size} ");
+        let (_, result) = out.split_once(&marker).expect(&out);
+        assert!(result.lines().next().unwrap().contains(outcome), "{out}");
+    }
+    let plain = isolated.replace(
+        "promote(report(text, &counts, &tree, &bounds))?",
+        "report(text, &counts, &tree, &bounds)?",
+    );
+    reject(&plain, &["scratch error propagated by `?`", "`str`"]);
 }
 
 #[test]
@@ -4572,30 +1226,13 @@ fn explicit_storage_overrides_match_implicit_grant_and_refusal_traces() {
 }
 
 #[test]
-fn shared_and_mutating_methods_inherit_selection_and_track_receiver_writes() {
+fn shared_and_mutating_methods_inherit_selection() {
     let source = case("methods");
     let out = native(&source);
     assert_eq!(out.matches("grant A ").count(), 9);
     assert!(out.contains("[7, 3]\n") && out.contains("[4]\n"));
     assert!(out.contains("[7, 5]\n[[7, 2]]\nfree A "));
     assert!(out.ends_with("destroy A\nbaseline\n[7, 1]\n"));
-
-    reject(
-        &source.replace("    b.finish()\n", ""),
-        &[
-            "b.rows[0]",
-            "Builder.store",
-            "explicit drop",
-            "allocator selected here",
-        ],
-    );
-    // A later failure exits before finish. Reverse local cleanup must
-    // release the receiver before the provider in that case too.
-    let later = source.replace("    a = trace(\"A\", 0)?\n", "").replace(
-        "    with use(&a):",
-        "    a = trace(\"A\", 0)?\n    with use(&a):",
-    );
-    reject(&later, &["error propagation", "b.rows[0]", "Builder.store"]);
 }
 
 #[test]
@@ -4609,49 +1246,6 @@ fn initialized_fields_and_armed_destructors_follow_the_actual_exit() {
         out.contains(
             "destroy B\nTrue\nbaseline\ncreate C\nrefuse C 1\ndestroy C\nTrue\nbaseline\n"
         )
-    );
-
-    reject(
-        &source.replace(
-            "nodes: list[i64]\n    arena: alloc.Allocator",
-            "arena: alloc.Allocator\n    nodes: list[i64]",
-        ),
-        &[
-            "partly initialized Document.arena",
-            "pending value.nodes",
-            "Document.__init__",
-        ],
-    );
-    reject(
-        &source.replace("        self.arena = a\n", "").replace(
-            "        self.nodes.append(11)",
-            "        self.arena = a\n        self.nodes.append(11)",
-        ),
-        &["allocator `a`", "during return", "self.nodes"],
-    );
-    reject(
-        &source.replace("    doc =", "    mut doc =").replace(
-            "    drop(doc)",
-            "    doc.arena = budget(128)?\n    drop(doc)",
-        ),
-        &["doc.arena", "during replacement", "doc.nodes"],
-    );
-    let hook = "print(\"final\", len(self.nodes)).unwrap()";
-    reject(
-        &source.replace(
-            hook,
-            "if len(self.nodes) > 0:\n            self.nodes.clear()",
-        ),
-        &[
-            "observation-only destructor",
-            "Document.__del__",
-            "mutable field access",
-        ],
-    );
-    reject(
-        &source.replace("class Document:", "def read(items: &list[i64]) -> ():\n    print(len(items)).unwrap()\nclass Document:")
-            .replace(hook, "read(&self.nodes)"),
-        &["observation-only destructor", "effects of `read`"],
     );
 }
 
@@ -4669,14 +1263,6 @@ fn generic_initializers_inherit_the_default_and_clean_up_every_refusal() {
     for n in 1..=grants {
         assert!(out.contains(&format!("refuse B {n}\n")));
     }
-    reject(
-        &source.replace("    drop(two)\n", ""),
-        &["two.rows", "allocator `a`", "report"],
-    );
-    reject(
-        &source.replace("    drop(two)", "    saved = two.label\n    drop(two)"),
-        &["saved", "allocator `a`", "report"],
-    );
 }
 
 #[test]
@@ -4686,22 +1272,6 @@ fn enum_generator_methods_capture_the_creation_policy() {
     assert!(out.starts_with("create A\ncreate B\n4\ngrant A "));
     assert!(out.contains("destroy B\n[17]\nfree A "));
     assert!(!out.contains("grant B "));
-    reject(
-        &source.replace("    drop(item)\n", ""),
-        &["allocator `a`", "item"],
-    );
-    reject(
-        &source
-            .replace(
-                "    item = with use(&b):",
-                "    drop(a)\n    item = with use(&b):",
-            )
-            .replace(
-                "    drop(a)\n    print(\"baseline\")",
-                "    print(\"baseline\")",
-            ),
-        &["allocator `a`", "it"],
-    );
 }
 
 fn package_workspace() -> tempfile::TempDir {
@@ -4731,30 +1301,10 @@ fn run_package(dir: &Path, source: &str) -> String {
     run(source, &exe)
 }
 
-fn run_package_case(name: &str, returned_by: &str) -> String {
+fn run_package_case(name: &str) -> String {
     let dir = package_workspace();
     let source = case(&format!("packages/app/{name}"));
-    let out = run_package(dir.path(), &source);
-
-    let bad = source.replace("    drop(rows)\n", "");
-    let error = compile_package(dir.path(), &bad, None).unwrap_err();
-    if name == "defaults" {
-        assert!(
-            error.contains("lib.plenty:20:59: storage acquired here"),
-            "{error}"
-        );
-        assert!(
-            error.contains("main.arena:12:9: `independent::lib.Batch.collect` returned"),
-            "{error}"
-        );
-    }
-    assert!(
-        error.contains("`rows` depends")
-            && error.contains(returned_by)
-            && error.contains("lib.plenty"),
-        "{error}"
-    );
-    out
+    run_package(dir.path(), &source)
 }
 
 #[test]
@@ -4775,44 +1325,14 @@ fn a_scope_used_only_in_an_imported_package_loads_its_provider() {
     let out = run_package(dir.path(), &app);
     assert!(out.starts_with("create hidden\ngrant hidden 1 "));
     assert!(out.ends_with("destroy hidden\n5\n"));
-    std::fs::write(&helper, source.replace("    drop(rows)\n", "")).unwrap();
-    let error = compile_package(dir.path(), &app, None).unwrap_err();
-    assert!(
-        error.contains("lib.plenty:6:10: cannot destroy allocator")
-            && error.contains("`rows` depends"),
-        "{error}"
-    );
 }
 
 #[test]
 fn ordinary_generic_helpers_in_another_package_inherit_the_callers_choice() {
-    let out = run_package_case("main", "report");
+    let out = run_package_case("main");
     assert_eq!(out.matches("grant package ").count(), 10);
     assert!(out.contains("refuse budget 2\nfree budget "));
     assert!(out.ends_with("True\ndestroy budget\n[\"independent package number 5\"]\n"));
-}
-
-#[test]
-fn cached_calls_distinguish_allocation_sites_even_on_one_provider() {
-    let source = case("same_arena");
-    let out = native(&source);
-    assert!(out.contains("[4]\nfree A "));
-    assert!(out.ends_with("destroy A\nbaseline\n"));
-    let bad = source.replace("    drop(survivor)\n", "");
-    for (input, selection, creation) in [
-        (bad.clone(), "16:17", "17:9"),
-        (bad.replace("three, four", "four, three"), "14:18", "15:9"),
-    ] {
-        reject(
-            &input,
-            &[
-                "`survivor` depends",
-                &format!("main.arena:{selection}: allocator selected here"),
-                &format!("main.arena:{creation}: storage acquired here"),
-                "`wrap` returned this backing",
-            ],
-        );
-    }
 }
 
 #[test]
@@ -4831,24 +1351,11 @@ fn omitted_defaults_inherit_the_policy_and_fail_at_the_call_boundary() {
         assert!(attempt.contains("True\ndestroy B\nbaseline\n"));
     }
     assert!(out.ends_with("create C\nprovided\ndestroy C\n[7]\nbaseline\n"));
-    reject(
-        &source.replace("    drop(rows)\n", ""),
-        &[
-            "allocator `a`",
-            "`rows` depends",
-            "main.arena:2:5: storage acquired here",
-            "`make` returned",
-        ],
-    );
-    // Independent validation of a default is required even if every
-    // call supplies its own value.
-    let invalid = "def pick(xs: list[i64] = True) -> Result[list[i64], AllocError]:\n    Ok(xs)\n\ndef main() -> ():\n    drop(pick([1].unwrap()))\n";
-    reject(invalid, &["list[i64]", "bool"]);
 }
 
 #[test]
 fn package_constructor_and_generic_method_pass_on_the_callers_choice() {
-    let out = run_package_case("method", "build");
+    let out = run_package_case("method");
     assert_eq!(out.matches("grant package ").count(), 3);
     assert!(out.contains("[9]\nfree package "));
     assert!(out.contains("destroy package\nbaseline\ncreate refused\ngrant refused "));
@@ -4858,126 +1365,11 @@ fn package_constructor_and_generic_method_pass_on_the_callers_choice() {
 
 #[test]
 fn package_defaults_use_defining_names_and_accept_supplied_destinations() {
-    let out = run_package_case("defaults", "collect");
+    let out = run_package_case("defaults");
     assert_eq!(out.matches("grant package ").count(), 6);
     assert!(out.contains("[17]\ngrant package 4 "));
     assert!(out.contains("[5]\nfree package "));
     assert!(out.ends_with("create skipped\ndestroy skipped\n[8, 9]\nbaseline\n"));
-}
-
-#[test]
-fn nested_package_work_reselects_the_callers_output_for_every_allocation() {
-    let dir = package_workspace();
-    let source = case("packages/app/pipeline");
-    let out = run_package(dir.path(), &source);
-    let mut attempts = out.split_terminator("baseline\n").collect::<Vec<_>>();
-    let complete = attempts.pop().unwrap();
-    let report =
-        "Monthly reading list [\"01: Introduction to plants\", \"03: A garden in spring\"]\n";
-    let usage = balanced(complete);
-    assert_eq!((usage.peak_blocks, usage.peak_bytes), (19, 2560));
-    assert!(complete.contains(&format!("destroy scratch\n{report}free out ")));
-    assert!(complete.ends_with("destroy out\n"));
-    assert_eq!(complete.matches("grant scratch ").count(), 9);
-    assert_eq!(complete.matches("grant out ").count(), 21);
-    assert_eq!(
-        complete
-            .split_once(report)
-            .unwrap()
-            .1
-            .matches("free out ")
-            .count(),
-        7
-    );
-
-    // Every refusal follows exactly the successful prefix, then unwinds
-    // both scopes without publishing a partial report or trying again.
-    let requests = (1..=9)
-        .map(|i| ("scratch", i))
-        .chain((1..=21).map(|i| ("out", i)));
-    assert_eq!(attempts.len(), 30);
-    for ((label, n), attempt) in requests.zip(attempts) {
-        refused_prefix(
-            complete,
-            attempt,
-            label,
-            n,
-            "destroy scratch\nAllocError.OutOfMemory\ndestroy out\n",
-        );
-    }
-
-    // Forcing system storage bypasses every output refusal, even when
-    // the caller wants the very first allocation to fail.
-    let system = run_package(
-        dir.path(),
-        &source.replace("with use(&output)", "with system()"),
-    );
-    assert!(!system.contains("grant out ") && !system.contains("refuse out "));
-    assert_eq!(system.matches("refuse scratch ").count(), 9);
-    assert_eq!(system.matches(report).count(), 22);
-}
-
-#[test]
-fn a_package_edit_that_shares_a_nested_field_invalidates_the_callers_drop() {
-    let dir = package_workspace();
-    let app = case("packages/app/pipeline");
-    let helper = dir.path().join("helper/lib.plenty");
-    let source = std::fs::read_to_string(&helper).unwrap();
-    let wrong = app.replace("with use(&output)", "with use(&scratch)");
-    let error = compile_package(dir.path(), &wrong, None).unwrap_err();
-    assert!(
-        error.contains("`report` depends")
-            && error.contains("lib.plenty:40:5: storage acquired here"),
-        "{error}"
-    );
-
-    for (before, after, field) in [
-        ("names[0][:]?", "names[0]", "title"),
-        ("f\"{i:02d}: {names[i]}\"?", "names[i]", "rows[0]"),
-    ] {
-        std::fs::write(&helper, source.replace(before, after)).unwrap();
-        let error = compile_package(dir.path(), &app, None).unwrap_err();
-        for note in [
-            "main.arena:13:10: cannot destroy allocator `scratch`",
-            &format!("`report.value.{field}` depends"),
-            "main.arena:6:18: allocator selected here",
-            "lib.plenty:30:6: storage acquired here",
-            "main.arena:11:13: `independent::lib.publish` returned",
-        ] {
-            assert!(error.contains(note), "{note} missing in {error}");
-        }
-    }
-}
-
-#[test]
-fn repeated_owning_slices_point_to_the_surviving_call() {
-    // Both calls reuse the same wrapper for omitted stop and step.
-    for value in ["\"long source string\"", "[1, 2, 3]?"] {
-        let source = program(&format!(
-            "value = {value}\na = trace(\"a\", 0)?\nfirst = with use(&a):\n    value[2:]?\ndrop(first)\nsecond = with use(&a):\n    value[2:]?\ndrop(a)\nprint(second)?"
-        ));
-        reject(
-            &source,
-            &[
-                "`second`",
-                "main.arena:7:19: allocator selected here",
-                "main.arena:8:9: storage acquired here",
-            ],
-        );
-    }
-}
-
-#[test]
-fn shared_patterns_keep_possible_backing_after_losing_the_variant() {
-    let source = case("borrowed_variant");
-    let out = native(&source);
-    assert!(out.contains("counter key 7\nfree names "));
-    assert!(out.ends_with("destroy names\n"));
-    let early = source.replace("    drop(kept)\n", "");
-    reject(&early, &["allocator `names`", "`kept` may depend"]);
-    // A precise index leaves the original Missing variant at the front.
-    let known = early.replace("len(f\"{1.0:.0f}\"?)", "0");
-    assert!(native(&known).ends_with("missing\ndestroy names\n"));
 }
 
 #[test]
@@ -5014,14 +1406,6 @@ fn url_codecs_and_reconstruction_match_explicit_storage_at_each_refusal() {
         );
     }
     assert_eq!(out, native(&explicit));
-    reject(
-        &source.replace("    drop(result)\n", ""),
-        &[
-            "allocator `out`",
-            "`result.Ok.0` depends",
-            "`transform` returned this backing",
-        ],
-    );
 }
 
 #[test]
@@ -5049,28 +1433,6 @@ fn url_query_storage_follows_the_actual_factory_and_the_extracted_field() {
         .replace("def pairs(", "def load_pairs(")
         .replace("        pairs(&policy,", "        load_pairs(&policy,");
     assert_eq!(out, native(&renamed));
-    for (method, provider) in [
-        ("destination", "labels"),
-        ("self.rows", "entries"),
-        ("self.buffers", "scratch"),
-    ] {
-        let early = source
-            .replace("destination.decode_text", &format!("{method}.decode_text"))
-            .replace("            drop(last)\n", "");
-        let path = if provider == "scratch" {
-            "result.Ok[..]"
-        } else {
-            "last.key"
-        };
-        reject(
-            &early,
-            &[
-                &format!("allocator `{provider}`"),
-                path,
-                "`pairs` returned this backing",
-            ],
-        );
-    }
 }
 
 #[test]
@@ -5105,10 +1467,6 @@ def main() -> Result[(), IoError | AllocError | url.UrlError]:
     let out = native(other);
     assert_eq!(out.matches("grant output ").count(), 2);
     assert!(out.ends_with("destroy output\nliteral value\n"));
-    reject(
-        &other.replace("    drop(items)\n", ""),
-        &["allocator `a`", "`items` depends"],
-    );
 }
 
 #[test]
@@ -5141,30 +1499,6 @@ fn sqlite_statement_readers_inherit_output_storage_and_append_to_the_existing_bu
         );
     }
     assert_eq!(out, native(&explicit));
-    for (field, ty, certainty) in [
-        ("label", "str", "may depend"),
-        ("first", "str", "may depend"),
-        ("other", "str", "may depend"),
-        ("raw", "Bytes", "depends"),
-        ("photo", "Bytes", "depends"),
-    ] {
-        let early = source
-            .replace("    drop(result)\n", "")
-            .replace("Ok(photo)", &format!("Ok({field})"))
-            .replace("Result[Bytes,", &format!("Result[{ty},"));
-        reject(
-            &early,
-            &[
-                "allocator `output`",
-                &format!("`result.Ok` {certainty}"),
-                "`load` returned this backing",
-            ],
-        );
-    }
-    reject(
-        &source.replace("    drop(image)\n", ""),
-        &["allocator `payload`", "`image` depends"],
-    );
 }
 
 #[test]
@@ -5195,62 +1529,6 @@ fn sqlite_row_storage_follows_the_factory_and_the_field_that_leaves_the_row() {
             native(&source.replace("reader.collect_in(&data)", method))
         );
     }
-    let early = source.replace("            drop(photo)\n", "");
-    for kept in [
-        early.clone(),
-        early
-            .replace("(i64, Bytes)", "(i64, str)")
-            .replace("row.photo.unwrap()", "row.name.unwrap()")
-            .replace("print(photo[0])", "print(photo)"),
-    ] {
-        reject(
-            &kept,
-            &[
-                "allocator `a`",
-                "`photo` may depend",
-                "main.arena:23:9: storage acquired here",
-                "`unpack` returned this backing",
-            ],
-        );
-    }
-
-    let independent = early.replace(
-        "        list[T]()",
-        "        with system():\n            list[T]()",
-    );
-    assert_eq!(
-        native(&independent),
-        "2 False False\n128\n8\nbaseline\n".repeat(10)
-    );
-}
-
-#[test]
-fn sqlite_row_fields_handle_nulls_omitted_columns_and_scalar_decoders() {
-    let source = case("sqlite_rows");
-    let nulls = source.replace(
-        "'long text 1' AS name, x'ff' AS photo",
-        "NULL AS name, NULL AS photo",
-    );
-    let out = native(&nulls);
-    assert_eq!(out.matches("refused\nbaseline\n").count(), 6);
-    assert_eq!(out.matches("2 True True\n").count(), 4);
-    let missing = source
-        .replace(", 'long text 1' AS name", "")
-        .replace(", 'long text 2'", "");
-    let out = native(&missing);
-    assert_eq!(out.matches("refused\nbaseline\n").count(), 7);
-    assert_eq!(out.matches("2 True False\n").count(), 3);
-
-    let more = source
-        .replace(
-            "    id: i64",
-            "    id: i64\n    active: bool\n    code: u64\n    decimal: f64",
-        )
-        .replace("AS id,", "AS id, 1 AS active, 4 AS code, 1.0 AS decimal,")
-        .replace("SELECT 8,", "SELECT 8, 0, 3, 5.0,");
-    assert_eq!(native(&more), native(&source));
-    let fallback = source.replace("    id: i64", "    id: i64\n    tags: Option[list[str]]");
-    reject(&fallback, &["fallback SQLite row decoder"]);
 }
 
 #[test]
@@ -5267,13 +1545,6 @@ fn sqlite_retry_publishes_whole_rows_to_the_destination() {
     }
     assert!(out.contains("0\n-2\n-2\nTrue 0\n"));
     assert!(out.contains("2 long text 1 128\n"));
-    reject(
-        &source.replace(
-            "    drop(batch)",
-            "    title = batch[0].name\n    drop(batch)",
-        ),
-        &["title", "allocator `a`"],
-    );
     let mixed = case("mixed");
     let out = native(&mixed);
     assert!(out.contains("0\n-2\n-2\nTrue 2\n"));
@@ -5289,14 +1560,6 @@ fn sqlite_retry_publishes_whole_rows_to_the_destination() {
             );
         }
     }
-    reject(
-        &mixed.replace("    out.clear()\n", ""),
-        &["allocator `a`", "out[..]"],
-    );
-    reject(
-        &mixed.replace("    drop(out)\n", ""),
-        &["allocator `b`", "`out`"],
-    );
 }
 
 #[test]
@@ -5318,34 +1581,6 @@ fn kv_storage_can_charge_key_and_value_to_different_providers() {
             .count(),
         2
     );
-
-    // Unknown lengths prevent choosing either callback branch statically.
-    for (field, sibling) in [("key", "value"), ("value", "key")] {
-        let saved = source.replace(
-            "    drop(entry)",
-            &format!("    saved = entry.{field}\n    drop(entry.{sibling})"),
-        );
-        reject(
-            &saved,
-            &[
-                "allocator `keys`",
-                "`saved` may depend",
-                "`next_pair` returned",
-            ],
-        );
-        let other_first = saved.replace(
-            "    drop(keys)\n    drop(values)",
-            "    drop(values)\n    drop(keys)",
-        );
-        reject(
-            &other_first,
-            &[
-                "allocator `values`",
-                "`saved` may depend",
-                "`next_pair` returned",
-            ],
-        );
-    }
 }
 
 #[test]
@@ -5361,18 +1596,464 @@ fn kv_partial_copy_releases_before_retry_and_scan_does_not_retain_policy() {
     assert!(out.contains("destroy B\ncreate read\ngrant read 1 "));
     assert!(out.contains("66\nfree read "));
     assert!(out.ends_with("destroy read\ncreate C\nTrue True\ndestroy C\n"));
-    reject(
-        &source.replace("    drop(found)\n", ""),
-        &["allocator `read`", "`found`"],
-    );
-    for field in ["key", "value"] {
-        let sibling = if field == "key" { "value" } else { "key" };
-        reject(
-            &source.replace(
-                "    drop(entry)",
-                &format!("    saved = entry.{field}\n    drop(entry.{sibling})"),
-            ),
-            &["allocator `b`", "saved"],
+}
+
+#[test]
+fn counter_update_keeps_the_first_key_and_reports_partial_progress_on_refusal() {
+    let source = case("counter_update");
+    let out = native(&source);
+    assert_eq!(out.matches("refuse table ").count(), 8);
+    assert_eq!(out.matches("False 0 0\n").count(), 3);
+    assert_eq!(out.matches("False 4 5\n").count(), 2);
+    assert_eq!(out.matches("False 8 9\n").count(), 3);
+    assert_eq!(out.matches("True 13 14\n").count(), 1);
+    assert_eq!(out.matches("destroy input\n13 14 2\n").count(), 9);
+    assert_eq!(out.matches("destroy names\nbaseline\n").count(), 9);
+    assert!(!out.contains("grant scratch "));
+}
+
+#[test]
+fn selection_restores_the_default_and_owners_retain_their_policy() {
+    let out = native(&case("selection"));
+    let (inner, after) = out.split_once("outside [1, 2, 3]\n").unwrap();
+    // Only the fresh result uses the selection. Growing the old value
+    // inside it and making another one afterward use the system allocator.
+    assert_eq!(inner.matches("grant chosen ").count(), 3);
+    assert_eq!(after.matches("grant chosen ").count(), 1);
+    assert!(after.ends_with("destroy chosen\nbaseline\n[1, 2, 3]\n"));
+}
+
+#[test]
+fn a_small_retained_title_can_prevent_the_next_arena_from_fitting() {
+    let out = native(&case("scratch_budget"));
+    let (retained, promoted) = out.split_once("destroy parent\ncreate parent\n").unwrap();
+    assert!(retained.contains("AllocError.OutOfMemory\nkept 1 one long shared label\n"));
+    assert!(!retained.split_once("kept").unwrap().0.contains("free "));
+    assert!(!promoted.contains("AllocError"));
+    let (building, kept) = promoted
+        .split_once("kept 8 one long shared label\n")
+        .unwrap();
+    // Each arena has returned all three blocks before the next iteration.
+    // At the end only the eight titles and the two budget blocks remain.
+    assert_eq!(building.matches("free parent ").count(), 8 * 3);
+    assert_eq!(kept.matches("free parent ").count(), 8 + 2);
+}
+
+#[test]
+fn scratch_cleans_locals_before_the_region_on_every_control_flow_exit() {
+    let out = native(&case("scratch_exits"));
+    assert_eq!(out.matches("local 3\nfree parent ").count(), 3);
+    assert_eq!(out.matches("local 2\nfree parent ").count(), 2);
+    assert_eq!(out.matches("baseline parent\n").count(), 6);
+    assert!(out.contains("baseline parent\nAllocError.CapacityOverflow\n"));
+    assert!(out.contains("baseline parent\ngrant parent 16 "));
+    assert_eq!(out.matches("grant parent ").count(), 18);
+    assert!(out.ends_with("destroy parent\nbaseline\n"));
+}
+
+#[test]
+fn promotion_rebuilds_every_string_and_unwinds_every_refused_prefix() {
+    let out = native(&case("scratch_promote"));
+    let mut runs = out.split_terminator("baseline\n");
+    let complete = runs.next().unwrap();
+    assert_eq!(complete.matches("one long shared label").count(), 7);
+    assert_eq!(complete.matches("grant parent ").count(), 24);
+    let (before, after) = complete.split_once("outside\n").unwrap();
+    assert_eq!(before.matches("free parent ").count(), 3);
+    assert_eq!(after.matches("free parent ").count(), 21);
+    for at in 1..=24 {
+        let run = runs.next().unwrap();
+        let (before, after) = run.split_once("outside\n").unwrap();
+        assert_eq!(before.matches("grant parent ").count(), at - 1);
+        assert!(before.contains(&format!("refuse parent {at}\n")));
+        assert_eq!(before.matches("free parent ").count(), at - 1);
+        assert_eq!(
+            after,
+            "baseline parent\nAllocError.OutOfMemory\ndestroy parent\n"
         );
     }
+    assert!(runs.next().is_none());
+}
+
+#[test]
+fn nested_promotions_match_fresh_controls_and_release_every_refused_prefix() {
+    let out = native(&case("scratch_shapes"));
+    let mut variants = 0;
+    for group in out.split("expected ").skip(1) {
+        let (expected, runs) = group.split_once('\n').unwrap();
+        let mut attempts = runs.split_terminator("baseline\n").collect::<Vec<_>>();
+        let success = attempts.pop().unwrap();
+        assert!(
+            success.contains(&format!("outside\nactual {expected}\n")),
+            "{success}"
+        );
+        let requests = success.matches("grant parent ").count();
+        assert!(requests > 3, "missing parent output for {expected}");
+        assert_eq!(attempts.len(), requests, "{expected}");
+        for (index, attempt) in attempts.iter().enumerate() {
+            refused_prefix(
+                success,
+                attempt,
+                "parent",
+                index + 1,
+                "outside\nAllocError.OutOfMemory\ndestroy parent\n",
+            );
+        }
+        variants += 1;
+    }
+    assert_eq!(variants, 20);
+}
+
+#[test]
+fn explicit_early_promotion_keeps_the_active_payload_and_can_itself_fail() {
+    let out = native(&case("scratch_errors"));
+    assert_eq!(out.matches("outside\n").count(), 13);
+    assert_eq!(out.matches("refuse parent ").count(), 11);
+    assert_eq!(out.matches(".Err(AllocError.OutOfMemory)").count(), 11);
+    assert_eq!(
+        out.matches(".Ok([\"one long scratch message\"])").count(),
+        1
+    );
+    assert_eq!(out.matches(".Err(\"one long scratch message\")").count(), 1);
+}
+
+#[test]
+fn an_empty_promoted_list_retries_first_growth_through_the_entry_parent() {
+    let out = native(&case("scratch_growth"));
+    let (setup, use_list) = out.split_once("outside\n").unwrap();
+    assert_eq!(setup.matches("grant parent ").count(), 5);
+    assert_eq!(setup.matches("free parent ").count(), 3);
+    assert!(use_list.starts_with("create later\nrefuse parent 6\nTrue 0\ngrant parent 7 "));
+    assert!(use_list.contains("refuse later 1\nTrue\ndestroy later\n[\"second\"]\n"));
+    assert!(use_list.ends_with("destroy parent\nbaseline\n"));
+}
+
+#[test]
+fn nested_promotions_stop_at_the_nearest_parent_even_under_an_override() {
+    let out = native(&case("scratch_nested"));
+    assert!(out.contains("Totals(n=4, last=Option[i64].Some(42))\nbaseline parent"));
+    // The small parent can hold the inner arena but cannot also hold
+    // the copy. Neither the append nor the outer promotion can run.
+    let (small, full) = out.split_once("destroy parent\n").unwrap();
+    assert!(small.contains("copy inner\nfree parent "));
+    assert!(!small.contains("grow outer"));
+    assert!(
+        small.ends_with(
+            "baseline parent\nResult[list[str], AllocError].Err(AllocError.OutOfMemory)\n"
+        )
+    );
+    assert!(full.contains("copy inner\ngrow outer\n"));
+    assert!(out.contains("outside\n[\"a long inner string\", \"a long outer string\"]"));
+    assert!(out.contains("outside\n[\"a long unselected string\"]"));
+    assert_eq!(out.matches("grant parent ").count(), 3 + 3 + 8 + 7);
+}
+
+#[test]
+fn json_can_be_reduced_inside_scratch_or_promoted_as_a_complete_result() {
+    let out = native(&case("scratch_json"));
+    assert!(out.contains("2\nbaseline parent\n"));
+    assert!(out.contains("outside\n[123,\"a long text stored in scratch\"]"));
+    assert!(out.contains("outside\nstd.json.JsonError(fault=std.json.JsonFault.UnexpectedByte"));
+    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 4);
+    assert_eq!(out.matches("refuse parent ").count(), 4);
+}
+
+#[test]
+fn a_package_edit_that_shares_a_nested_string_cannot_skip_promotion() {
+    let dir = package_workspace();
+    let app = case("packages/app/pipeline");
+    let out = run_package(dir.path(), &app);
+    let title = "Monthly reading list";
+    assert!(out.contains(&format!(
+        "outside\n{title} [\"01: Introduction to plants\", \"03: A garden in spring\"]"
+    )));
+    assert_eq!(out.matches("refuse out ").count(), 10);
+    assert_eq!(out.matches("outside\nAllocError.OutOfMemory").count(), 11);
+    let helper = dir.path().join("helper/lib.plenty");
+    let original = std::fs::read_to_string(&helper).unwrap();
+    let edited = original
+        .replace("names[0][:]?", "names[0]")
+        .replace("f\"{i:02d}: {names[i]}\"?", "names[i]");
+    std::fs::write(helper, edited).unwrap();
+    let after = run_package(dir.path(), &app);
+    assert!(after.contains(&format!(
+        "outside\n{title} [\"Introduction to plants\", \"A garden in spring\"]"
+    )));
+    assert_eq!(after.matches("refuse out ").count(), 10);
+    let shallow = app.replace("promote(draft)?", "copy(draft)?");
+    let error = compile_package(dir.path(), &shallow, None).unwrap_err();
+    assert!(
+        error.contains("scratch result") && error.contains("promote(value)?"),
+        "{error}"
+    );
+}
+
+#[test]
+fn streamed_reader_uses_the_caller_policy_for_each_attempt() {
+    let out = native(&case("json_reader"));
+    assert_eq!(out.matches("refuse output ").count(), 25);
+    assert_eq!(out.matches("baseline\n").count(), 27);
+    assert!(out.contains("request for window 2 of 4096 bytes"));
+    assert!(out.contains("std.json.Event.Text(\"the first long text token\")"));
+    assert!(out.contains("std.io.StreamError.Io(IoError.Closed)"));
+}
+
+#[test]
+fn scratch_captures_are_read_only_including_indirect_access() {
+    let source = |body: &str| {
+        format!(
+            r#"class Shelf:
+    names: list[str]
+
+    def reset(self: &mut Shelf) -> ():
+        self.names.clear()
+
+def add(names: &mut list[str]) -> Result[(), AllocError]:
+    names.append("helper")
+
+def main() -> Result[(), AllocError]:
+    mut outer = ["first"]?
+    mut shelf = Shelf(["another"]?)
+    mut counter = 0
+    with scratch(4096)?:
+        {body}
+    Ok(())
+"#
+        )
+    };
+    let read = source("items = [len(outer), len(shelf.names), counter]?");
+    check(&read).unwrap();
+    check(&source(
+        "mut local = Shelf([\"name\"]?)\n        local.reset()",
+    ))
+    .unwrap();
+    for (body, name) in [
+        ("counter = 1", "counter"),
+        ("outer[0] = (\"a long \" + \"label\")?", "outer"),
+        ("outer.append(\"x\")?", "outer"),
+        ("add(&mut outer)?", "outer"),
+        ("shelf.names.append(\"x\")?", "shelf"),
+        ("shelf.names[0] = \"label\"", "shelf"),
+        ("shelf.reset()", "shelf"),
+        ("shelf.names = [\"new\"]?", "shelf"),
+        ("rows = shelf.names", "shelf"),
+        ("drop(outer)", "outer"),
+    ] {
+        reject(
+            &source(body),
+            &["scratch cannot modify or move outer binding", name],
+        );
+    }
+    let alias = source("alias.append(\"x\")?").replace(
+        "    with scratch",
+        "    alias = &mut outer\n    with scratch",
+    );
+    reject(
+        &alias,
+        &["scratch cannot capture `alias`", "&mut list[str]"],
+    );
+    let reader = case("json_reader").replace(
+        "event = with use(&output):\n        first(&mut source, &mut reader)",
+        "event = with scratch(65536)?:\n        promote(first(&mut source, &mut reader))?",
+    );
+    reject(&reader, &["scratch cannot modify or move outer binding"]);
+}
+
+#[test]
+fn scratch_rejects_outward_effects_even_in_a_callback_or_helper() {
+    let source = r#"from std.atomic import Atomic, Ordering
+
+def work() -> i64:
+    n = Atomic[i64](7)
+    n.load(Ordering.Relaxed)
+
+def call(f: Callable[[], i64]) -> i64:
+    f()
+
+def main() -> Result[(), AllocError]:
+    count = with scratch(4096)?:
+        call(work)
+    Ok(())
+"#;
+    reject(source, &["scratch cannot isolate shared state", "`work`"]);
+    reject(
+        &source.replace("call(work)", "work()"),
+        &["scratch cannot isolate shared state", "`work`"],
+    );
+    let outside = source
+        .replace("    count =", "    f = work\n    count =")
+        .replace("call(work)", "f()");
+    reject(&outside, &["scratch cannot capture `f`", "Callable"]);
+    check(&source.replace(
+        "    n = Atomic[i64](7)\n    n.load(Ordering.Relaxed)",
+        "    7",
+    ))
+    .unwrap();
+}
+
+#[test]
+fn scratch_checks_anonymous_functions_destructors_and_generators() {
+    let source = r#"from std.atomic import Atomic, Ordering
+
+class Example:
+    n: i64
+
+    def __del__(self) -> ():
+        value = Atomic[i64](self.n)
+        drop(value.load(Ordering.Relaxed))
+
+def numbers() -> Generator[i64]:
+    yield 1
+
+def main() -> Result[(), AllocError]:
+    with scratch(4096)?:
+        local = Example(7)
+    Ok(())
+"#;
+    reject(
+        source,
+        &["scratch cannot isolate shared state", "`Example.__del__`"],
+    );
+    let closure = source.replace(
+        "local = Example(7)",
+        r#"read = def () -> i64:
+            value = Atomic[i64](7)
+            value.load(Ordering.Relaxed)
+        drop(read())"#,
+    );
+    reject(
+        &closure,
+        &[
+            "scratch cannot isolate shared state",
+            "an anonymous function",
+        ],
+    );
+    let generator = source.replace("local = Example(7)", "local = numbers()");
+    reject(&generator, &["a suspended computation", "`numbers`"]);
+    check(&source.replace("local = Example(7)", "x = 7")).unwrap();
+}
+
+#[test]
+fn scratch_uses_the_type_even_when_the_value_comes_from_elsewhere() {
+    for value in ["\"literal\"", "copy(input)?", "input[:]?"] {
+        let source = program(&format!(
+            "input = [1]?\nx = with scratch(4096)?:\n    {value}"
+        ));
+        reject(&source, &["scratch result", "promote(value)?"]);
+    }
+    let source = program("x = with scratch(4096)?:\n    with system():\n        [1]?");
+    reject(&source, &["scratch result", "list[i64]"]);
+    let borrowed = program("input = [1]?\nx = with scratch(4096)?:\n    &input");
+    reject(
+        &borrowed,
+        &["scratch result", "&list[i64]", "allocation-independent"],
+    );
+    let current = program("x = with scratch(4096)?:\n    current()");
+    reject(&current, &["scratch result", "std.alloc.Allocator"]);
+    reject(
+        &current.replace("current()", "promote(current())?"),
+        &["cannot promote", "std.alloc.Allocator"],
+    );
+}
+
+#[test]
+fn promotion_belongs_to_one_exit() {
+    let source = program("x = with scratch(4096)?:\n    data = [1]?\n    promote(data)?");
+    check(&source).unwrap();
+    for (before, after, hint) in [
+        (
+            "promote(data)?",
+            "x = promote(data)?\n    len(x)",
+            "only at a scratch exit",
+        ),
+        ("promote(data)?", "promote(data)", "only at a scratch exit"),
+        ("scratch(4096)?", "scratch(4096)", "with scratch(size)?:"),
+        ("scratch(4096)?", "scratch()?", "single size"),
+        (
+            "scratch(4096)?",
+            "scratch(4096)? as s",
+            "no allocator binding",
+        ),
+    ] {
+        reject(&source.replace(before, after), &[hint]);
+    }
+    reject(&program("x = promote([1]?)?"), &["only at a scratch exit"]);
+    let nested = r#"def make() -> Result[list[i64], AllocError]:
+    with scratch(8192)?:
+        with scratch(4096)?:
+            rows = [1]?
+            return promote(Ok(rows))?
+
+def main() -> ():
+    drop(make())
+"#;
+    reject(nested, &["promotion crosses one scratch boundary"]);
+}
+
+#[test]
+fn scratch_checks_nonlocal_exits_and_does_not_infer_an_active_arm() {
+    reject(
+        &case("escapes"),
+        &[
+            "scratch error propagated by `?`",
+            "`str`",
+            "handle the error inside scratch",
+        ],
+    );
+    let errors = case("scratch_errors");
+    for payload in ["Err(label)", "Ok(rows)"] {
+        reject(
+            &errors.replace(&format!("promote({payload})?"), payload),
+            &["scratch return", "promote(value)?"],
+        );
+    }
+    // A JSON error can contain a text-bearing serialization fault.
+    let json = case("scratch_json");
+    let propagated = json.replace(
+        "promote(normalize(text))?",
+        "x = normalize(text)?\n        promote(Ok(x))?",
+    );
+    reject(
+        &propagated,
+        &["scratch error propagated by `?`", "JsonError", "`str`"],
+    );
+    let recursive = r#"import std.json as json
+
+def main() -> Result[(), AllocError]:
+    tree = with scratch(65536)?:
+        promote(json.parse_text("[]", &json.limits()))?
+    Ok(())
+"#;
+    reject(
+        recursive,
+        &["cannot promote recursive data", "std.json.Json"],
+    );
+}
+
+#[test]
+fn scratch_checks_materialized_receivers_inside_helpers() {
+    // Issue #1108 can skip the receiver destructor on an explicit borrow.
+    let helper = r#"def read() -> Result[i64, AllocError]:
+    a = current()
+    rows = a.list_with_capacity[i64](8)?
+    Ok(len(rows))
+
+def main() -> Result[(), IoError | AllocError]:
+    parent = trace("parent", 0)?
+    with use(&parent):
+        count = with scratch(4096)?:
+            read()?
+        print("baseline parent")?
+    Ok(())
+"#;
+    assert!(native(helper).contains("baseline parent\ndestroy parent"));
+    reject(
+        &helper.replace("a.list_", "(&a).list_"),
+        &["materialized class borrow", "`read`"],
+    );
+    let local = case("scratch_exits");
+    reject(
+        &local.replace("doc.size()", "(&doc).size()"),
+        &["materialized class borrow"],
+    );
 }

@@ -1,22 +1,18 @@
 import helper
 
-def process(lines: &list[str], fail_at: i64) -> Result[Box[helper.Report], AllocError]:
-    output = current()
-    scratch = trace("scratch", fail_at)?
-    names = with use(&scratch):
-        helper.parse(lines)?
-    report = with use(&scratch):
+def process(lines: &list[str], size: i64) -> Result[Box[helper.Report], AllocError]:
+    report = with scratch(size)?:
+        names = helper.parse(lines)?
         order = helper.index(&names)?
-        with use(&output):
-            helper.publish(&names, &order)?
-    drop(names)
-    drop(scratch)
+        draft = helper.publish(&names, &order)?
+        promote(draft)?
     Ok(report)
 
-def attempt(lines: &list[str], scratch_at: i64, output_at: i64) -> Result[(), IoError | AllocError]:
-    out = trace("out", output_at)?
+def attempt(lines: &list[str], size: i64, refuse: i64) -> Result[(), IoError | AllocError]:
+    out = trace("out", refuse)?
     result = with use(&out):
-        process(lines, scratch_at)
+        process(lines, size)
+    print("outside")?
     match result:
         case Ok(report):
             print(report.title, report.rows)?
@@ -29,9 +25,8 @@ def attempt(lines: &list[str], scratch_at: i64, output_at: i64) -> Result[(), Io
 
 def main() -> Result[(), IoError | AllocError]:
     lines = ["# Monthly reading list", "- Introduction to plants", "- ", "- A garden in spring"]?
-    for at in range(1, 10):
-        attempt(&lines, at, 0)?
-    for at in range(1, 22):
-        attempt(&lines, 0, at)?
-    attempt(&lines, 0, 0)?
+    attempt(&lines, 100, 0)?
+    for at in range(1, 11):
+        attempt(&lines, 32768, at)?
+    attempt(&lines, 32768, 0)?
     Ok(())

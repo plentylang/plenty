@@ -1024,6 +1024,14 @@ struct Local {
 /// Names the Plenty spelling of a Python builtin that Plenty deliberately
 /// omits; numeric helpers live in `std.math` (issue #573).
 fn unknown_function(name: &str) -> String {
+    #[cfg(feature = "scoped-alloc-spike")]
+    match name {
+        "$scoped.bad_promotion" => return "use `promote(value)?` only at a scratch exit".into(),
+        "$scoped.bad_scratch" => {
+            return "open an isolated scope with `with scratch(size)?:`".into();
+        }
+        _ => {}
+    }
     let hint = match name {
         "abs" => "import `std.math` and call `math.abs(x)`",
         "min" => {
@@ -1367,6 +1375,8 @@ struct Lower<'a> {
     /// the receiver's token and the integer type.
     accessors: Vec<(usize, Ty, crate::interval::Interval)>,
     contexts: Vec<contexts::Context>,
+    #[cfg(feature = "scoped-alloc-spike")]
+    scratch_calls: Vec<(String, crate::ownership::Site)>,
     return_origin: Option<u8>,
     /// Source name of each slot, kept after the binding leaves scope so an
     /// ownership diagnostic can still name it.
@@ -1848,8 +1858,12 @@ impl Lower<'_> {
             _ => None,
         };
         let mut open = None;
+        let allocation_error = literal == Some(FixedError::Collection);
+        #[cfg(feature = "scoped-alloc-spike")]
+        let allocation_error = allocation_error
+            || matches!(&value.kind, Expression::Call(name, _) if name == "$scoped.promote");
         let operand_context = expected.map(|ty| {
-            if literal == Some(FixedError::Collection) {
+            if allocation_error {
                 crate::sum::result(ty, crate::sum::alloc_error())
             } else if target.is_option()
                 || matches!(&ungroup(value).kind, Expression::Call(name, _) if name == "Some")
@@ -2119,6 +2133,10 @@ impl Lower<'_> {
                 Some(self.function_value(&symbol, &e.at, ops)?)
             }
             Expression::GenericCall(name, types, args) => {
+                #[cfg(feature = "scoped-alloc-spike")]
+                if name == "$scoped.rebuild" {
+                    return self.retained_allocator(name, types, args, &e.at, ops);
+                }
                 if matches!(
                     name.as_str(),
                     "__sqlite_reserve_append" | "__sqlite_row_text" | "__sqlite_row_bytes"
@@ -4149,6 +4167,8 @@ impl Lower<'_> {
         };
         // Only the value's own operations: an exit guard also moves its
         // binding, to drop it before the join.
+        #[cfg(feature = "scoped-alloc-spike")]
+        self.scratch_return(e, &ty, at)?;
         let marker = self.returning(at, &returned);
         let ty = self.join_returned_frame(ty, &mut returned);
         let lends_frame = ty.as_ref().is_some_and(Ty::lends_frame);
@@ -5542,13 +5562,11 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// Both check-only and native builds use the literal pool belonging to
-    /// this program. Two occurrences of the same text have different IDs.
-    pub(crate) fn check_program(&self, program: &Program, _heap: &Heap) -> Result<()> {
+    pub(crate) fn check_program(&self, program: &Program) -> Result<()> {
         program.check()?;
         #[cfg(feature = "scoped-alloc-spike")]
         if matches!(self, Self::Scoped { .. }) {
-            crate::ownership::scoped::check(&program.ops, _heap)?;
+            scoped_alloc::scratch::check_calls(&program.ops)?;
         }
         Ok(())
     }
@@ -6057,6 +6075,8 @@ fn lower_body(
                 connectives: HashSet::default(),
                 accessors: Vec::new(),
                 contexts: Vec::new(),
+                #[cfg(feature = "scoped-alloc-spike")]
+                scratch_calls: Vec::new(),
                 return_origin: if f.name.ends_with(".__init__")
                     && sig.inputs.first().is_some_and(
                         |(_, ty)| matches!(ty, Ty::Ref(inner, _) if inner.is_view_class()),
@@ -6334,19 +6354,7 @@ fn lower_body(
                 required: lower.generics.requirement(symbol).cloned(),
                 display: lower.generics.display_names.get(&f.name).cloned(),
                 #[cfg(feature = "scoped-alloc-spike")]
-                scoped_source: if lower.sigs.contains_key("$scoped.current") {
-                    use crate::ownership::scoped::Source;
-                    if let Some(wrapper) = lower.generics.wrapper_sources.get(&f.name) {
-                        Some(Arc::new(Source::Wrapper {
-                            callee: wrapper.callee.clone(),
-                            file: f.body.first().and_then(|stmt| stmt.at.source()),
-                        }))
-                    } else {
-                        fstrings::scoped_source(&f).map(Arc::new)
-                    }
-                } else {
-                    None
-                },
+                scratch_calls: lower.scratch_calls,
             }),
             generator: yield_type,
             sig,

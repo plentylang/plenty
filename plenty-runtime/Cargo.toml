@@ -12,6 +12,7 @@ crate-type = ["rlib", "staticlib"]
 # For one Cargo-built native support archive linked to a Plenty application object.
 executable = []
 allocation-checks = []
+scoped-alloc-spike = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plenty_runtime_embedded)', 'cfg(plenty_runtime_sqlite)', 'cfg(pool_trial, values("transfer", "grow", "front", "adaptive", "full", "prearmed", "expired"))'] }

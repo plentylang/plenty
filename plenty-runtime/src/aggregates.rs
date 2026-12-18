@@ -8,7 +8,6 @@ use crate::ranges::{self, Range};
 use crate::strings::{self, Text};
 use allocator_owners::CopyDestination;
 use buckets::{Buckets, KeyHash};
-pub(crate) use slice_positions::{slice_position, slice_positions};
 use std::cmp::Ordering;
 use std::io::Write;
 
@@ -46,7 +45,6 @@ mod removal_tests;
 mod reserved_row;
 #[cfg(test)]
 mod set_hash_tests;
-mod slice_positions;
 #[cfg(plenty_runtime_sqlite)]
 mod sqlite;
 mod text_ranges;
@@ -1123,6 +1121,60 @@ pub(crate) fn slice_bounds(start: i64, stop: i64, len: usize) -> std::ops::Range
     start..normalize(stop).max(start)
 }
 
+/// The positions `[start:stop:step]` selects from `len` elements: the first
+/// position, then `count` positions `step` apart. This is CPython's
+/// `PySlice_AdjustIndices`: a negative bound counts from the end, and an
+/// out-of-range bound clamps to just before the first element or just after
+/// the last in the step's direction. `flags` says which bounds were written
+/// (`SLICE_START`, `SLICE_STOP`). Wide arithmetic keeps extreme bounds exact.
+pub(crate) fn slice_positions(
+    len: usize,
+    start: i64,
+    stop: i64,
+    step: i64,
+    flags: i64,
+) -> (usize, i64, usize) {
+    assert!(step != 0, "slice step cannot be zero");
+    let len = len as i128;
+    let forward = step > 0;
+    let (low, high) = if forward { (0, len) } else { (-1, len - 1) };
+    let adjust = |bound: i64| {
+        let bound = bound as i128;
+        if bound < 0 {
+            (bound + len).max(low)
+        } else {
+            bound.min(high)
+        }
+    };
+    let first = if flags & SLICE_START != 0 {
+        adjust(start)
+    } else if forward {
+        0
+    } else {
+        len - 1
+    };
+    let end = if flags & SLICE_STOP != 0 {
+        adjust(stop)
+    } else if forward {
+        len
+    } else {
+        -1
+    };
+    // Both distances fit in `u64`, so the division stays narrow.
+    let stride = step.unsigned_abs();
+    let count = if forward && first < end {
+        (end - first - 1) as u64 / stride + 1
+    } else if !forward && end < first {
+        (first - end - 1) as u64 / stride + 1
+    } else {
+        0
+    };
+    if count == 0 {
+        return (0, step, 0);
+    }
+    (first as usize, step, count as usize)
+}
+
 /// As for element access, plus the position just past the last element.
 fn insertion_index(index: i64, len: usize) -> Option<usize> {
     if index as i128 == len as i128 {
@@ -1130,6 +1182,11 @@ fn insertion_index(index: i64, len: usize) -> Option<usize> {
     } else {
         checked_index(index, len)
     }
+}
+
+/// The `k`th position of a non-empty slice from `slice_positions`.
+pub(crate) fn slice_position(first: usize, step: i64, k: usize) -> usize {
+    (first as i128 + k as i128 * step as i128) as usize
 }
 
 pub(crate) fn checked_index(index: i64, len: usize) -> Option<usize> {
@@ -1322,7 +1379,7 @@ impl Collection {
                     continue;
                 }
                 let row = self.entries.vacant();
-                if key_ty.affine {
+                if destination.rebuild(key_ty) {
                     // Copy into the destination row before duplicating its
                     // fields: affine records must never share inline storage.
                     self.entries.push(Entry { key, value: 0 });
@@ -2684,9 +2741,9 @@ unsafe fn try_text_pieces_in<'a>(
         };
         for piece in pieces {
             let piece = OwnedValue {
-                value: match destination {
-                    CopyDestination::Ordinary => strings::try_new(piece),
-                    CopyDestination::Selected(a) => strings::try_new_in(piece, a),
+                value: match destination.allocator() {
+                    None => strings::try_new(piece),
+                    Some(a) => strings::try_new_in(piece, a),
                 }? as u128,
                 ty: ty.key(),
             };
@@ -2839,7 +2896,7 @@ unsafe fn try_copy_into(
     destination: CopyDestination<'_>,
 ) -> Result<(), AllocError> {
     unsafe {
-        if !ty.affine {
+        if !destination.rebuild(ty) {
             return destination.copy_shared(value, ty);
         }
         if let Some(record) = ty.record(*value) {
@@ -2962,7 +3019,7 @@ unsafe fn try_copy_collection(
     unsafe {
         let source = &*(value as *const Collection);
         if let Some(entries) = source.entries.copy_bitset() {
-            if let CopyDestination::Selected(allocator) = destination {
+            if let Some(allocator) = destination.allocator() {
                 return allocator_owners::try_collection_with_entries_in(
                     allocator,
                     &*source.ty,
@@ -3871,6 +3928,8 @@ operation_entries! {
     689 690 691 692 693 694 695 696 697
     650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682
 }
+#[cfg(feature = "scoped-alloc-spike")]
+operation_entries! { 699 }
 // Checked UTF-8 range forms of existing text builtins (original opcode +1000).
 operation_entries! {
     604 605
@@ -3985,29 +4044,30 @@ pub(crate) unsafe fn operation(
     // followed by 32 bytes of scratch range storage. `site` is null for
     // operations that cannot trap.
     unsafe {
-        if matches!(
-            op,
-            ALLOCATOR_COPY
-                | ALLOCATOR_INTO_VALUES
-                | ALLOCATOR_KEY_VIEW_TO_SET
-                | ALLOCATOR_LIST_SLICE
-                | ALLOCATOR_BYTES_SLICE
-                | ALLOCATOR_TEXT_SLICE
-                | ALLOCATOR_CLIST_SLICE
-                | ALLOCATOR_TEXT_CONCAT
-                | ALLOCATOR_TEXT_JOIN
-                | ALLOCATOR_TEXT_FINISH
-                | ALLOCATOR_TEXT_REPEAT
-                | ALLOCATOR_TEXT_REPLACE
-                | ALLOCATOR_TEXT_STRIP
-                | ALLOCATOR_TEXT_CASE
-                | ALLOCATOR_TEXT_QUOTE
-                | ALLOCATOR_FIELD_REPR
-                | ALLOCATOR_SQLITE_TEXT
-                | ALLOCATOR_TEXT_SPLIT
-                | ALLOCATOR_TEXT_SPLIT_WHITESPACE
-                | ALLOCATOR_TEXT_SPLITLINES
-        ) {
+        if allocator_copy(op)
+            || matches!(
+                op,
+                ALLOCATOR_INTO_VALUES
+                    | ALLOCATOR_KEY_VIEW_TO_SET
+                    | ALLOCATOR_LIST_SLICE
+                    | ALLOCATOR_BYTES_SLICE
+                    | ALLOCATOR_TEXT_SLICE
+                    | ALLOCATOR_CLIST_SLICE
+                    | ALLOCATOR_TEXT_CONCAT
+                    | ALLOCATOR_TEXT_JOIN
+                    | ALLOCATOR_TEXT_FINISH
+                    | ALLOCATOR_TEXT_REPEAT
+                    | ALLOCATOR_TEXT_REPLACE
+                    | ALLOCATOR_TEXT_STRIP
+                    | ALLOCATOR_TEXT_CASE
+                    | ALLOCATOR_TEXT_QUOTE
+                    | ALLOCATOR_FIELD_REPR
+                    | ALLOCATOR_SQLITE_TEXT
+                    | ALLOCATOR_TEXT_SPLIT
+                    | ALLOCATOR_TEXT_SPLIT_WHITESPACE
+                    | ALLOCATOR_TEXT_SPLITLINES
+            )
+        {
             // Reject an ambient context before reading even the operand buffer.
             crate::allocator::bindings::require_supported_context();
         }
@@ -4401,14 +4461,16 @@ pub(crate) unsafe fn collection_at(
                 .map(|text| text as u128),
             );
         }
-        if op == ALLOCATOR_COPY {
+        if allocator_copy(op) {
             let allocator = crate::allocator::bindings::borrow_handle(a);
-            return fallible(try_copy(
-                b,
-                &*descriptor,
-                value as *mut u128,
-                CopyDestination::Selected(&allocator),
-            ));
+            let destination = CopyDestination::Selected(&allocator);
+            #[cfg(feature = "scoped-alloc-spike")]
+            let destination = if op == ALLOCATOR_PROMOTE {
+                CopyDestination::Promote(&allocator)
+            } else {
+                destination
+            };
+            return fallible(try_copy(b, &*descriptor, value as *mut u128, destination));
         }
         if op == ALLOCATOR_KEY_VIEW_TO_SET {
             let allocator = crate::allocator::bindings::borrow_handle(a);

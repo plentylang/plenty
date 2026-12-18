@@ -44,6 +44,12 @@ impl Callbacks {
                 }
                 if let Some(code) = crate::foreign::allocator_opcode(op) {
                     result.producers.insert(code);
+                    #[cfg(feature = "scoped-alloc-spike")]
+                    if code == ALLOCATOR_PROMOTE {
+                        // Promotion can produce selected text as well as every
+                        // nested owner produced by an ordinary structural copy.
+                        result.producers.insert(ALLOCATOR_COPY);
+                    }
                 }
             });
         }
@@ -86,7 +92,7 @@ impl Callbacks {
                     || self
                         .producers
                         .iter()
-                        .any(|&code| crate::foreign::selected_text_result(code).is_some())
+                        .any(|&code| crate::foreign::may_select_text(code))
             }
             Ty::ByteStorage => has(ALLOCATOR_BYTES_SLICE) || self.row_bytes,
             Ty::Box(_) => has(ALLOCATOR_BOX) || has(ALLOCATOR_COPY) || has(ALLOCATOR_LIST_SLICE),
@@ -127,10 +133,16 @@ impl Callbacks {
                 match code {
                     ALLOCATOR_RELEASE => final_handle = true,
                     ALLOCATOR_BLOCK_RELEASE => release = true,
-                    ALLOCATOR_LIST
-                    | ALLOCATOR_BLOCK
-                    | ALLOCATOR_SQLITE_TEXT
-                    | ALLOCATOR_REGISTER..=ALLOCATOR_FIELD_REPR => {
+                    op if allocator_copy(op)
+                        || matches!(
+                            op,
+                            ALLOCATOR_LIST
+                                | ALLOCATOR_BLOCK
+                                | ALLOCATOR_SQLITE_TEXT
+                                | ALLOCATOR_REGISTER
+                                ..=ALLOCATOR_FIELD_REPR
+                        ) =>
+                    {
                         alloc = true;
                         release = true;
                     }

@@ -1,7 +1,0 @@
-def main() -> Result[(), IoError | AllocError]:
-    a = trace("A", 0)?
-    mut xs = [[30]?, a.list_with_capacity[i64](8)?, [42]?]?
-    drop(xs.pop(len("é")))
-    drop(a)
-    print(xs)?
-    Ok(())

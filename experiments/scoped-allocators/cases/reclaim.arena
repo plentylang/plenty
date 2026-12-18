@@ -1,16 +1,15 @@
-import std.alloc as alloc
-
-def one(parent: &alloc.Allocator, size: i64) -> Result[(), AllocError]:
-    region = bump(&parent, size)?
-    with use(&region):
+def one(size: i64) -> Result[i64, AllocError]:
+    count = with scratch(size)?:
         values = [1, 2, 3]?
-    drop(region)
-    Ok(())
+        len(values)
+    Ok(count)
 
 def main() -> Result[(), AllocError | IoError]:
     p = trace("parent", 0)?
-    for i in range(1000):
-        one(&p, 4096)?
-        print("baseline parent")?
+    with use(&p):
+        for i in range(1000):
+            count = one(4096)?
+            print("baseline parent")?
+            print(count)?
     drop(p)
     Ok(())

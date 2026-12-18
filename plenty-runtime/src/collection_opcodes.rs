@@ -21,6 +21,17 @@ pub const ALLOCATOR_SET_INTERSECTION: i64 = 661;
 pub const ALLOCATOR_SET_DIFFERENCE: i64 = 662;
 pub const ALLOCATOR_SET_SYMMETRIC_DIFFERENCE: i64 = 663;
 pub const ALLOCATOR_COPY: i64 = 664;
+/// Same arguments and result as ALLOCATOR_COPY. Rebuild shared text too.
+#[cfg(feature = "scoped-alloc-spike")]
+pub const ALLOCATOR_PROMOTE: i64 = 699;
+
+pub const fn allocator_copy(op: i64) -> bool {
+    #[cfg(feature = "scoped-alloc-spike")]
+    if op == ALLOCATOR_PROMOTE {
+        return true;
+    }
+    op == ALLOCATOR_COPY
+}
 /// Inputs: output allocator handle, borrowed dictionary handle. Descriptor: set[K].
 pub const ALLOCATOR_KEY_VIEW_TO_SET: i64 = 665;
 /// Inputs: allocator, packed list view, two packed Option[i64] bounds, nonzero step.

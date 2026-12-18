@@ -33,6 +33,7 @@ pub(super) fn routes(
         level: 0,
         selected: false,
         owned_policy: None,
+        parent: None,
     }
     .definition(f);
     routes
@@ -41,6 +42,18 @@ pub(super) fn routes(
 pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
     let mut additional = Vec::new();
     for f in &mut program.functions {
+        if f.name == "spike_promote" {
+            f.name = "$scoped.promote".into();
+            let S::Expr(Expr {
+                kind: E::GenericCall(name, ..),
+                ..
+            }) = &mut f.body[0].kind
+            else {
+                unreachable!("promotion helper in the experiment prelude")
+            };
+            *name = "$scoped.rebuild".into();
+            continue;
+        }
         if f.name == "spike_box" {
             f.name = "$scoped.box".into();
             continue;
@@ -210,6 +223,7 @@ fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
         level,
         selected,
         owned_policy: frame_policy.then_some(level),
+        parent: None,
     }
     .definition(f);
 }
@@ -248,6 +262,8 @@ struct Rewrite<'a> {
     level: usize,
     selected: bool,
     owned_policy: Option<usize>,
+    // Frozen at scratch entry. Nested selections cannot redirect promotion.
+    parent: Option<Expr>,
 }
 
 impl Rewrite<'_> {
@@ -299,6 +315,23 @@ impl Rewrite<'_> {
         })
     }
 
+    // Only the final scratch expression and a direct return can promote.
+    // After that copy the body has no chance to mutate the result.
+    fn exit(&self, value: &mut Expr) {
+        let Some(parent) = &self.parent else { return };
+        let E::Try(call) = &mut value.kind else {
+            return;
+        };
+        if let E::Call(name, args) = &mut call.kind
+            && special(name, "promote")
+            && args.len() == 1
+            && !self.locals.contains(&call.at)
+        {
+            *name = "$scoped.promote".into();
+            args.insert(0, parent.clone());
+        }
+    }
+
     fn block(&mut self, body: &mut [Stmt]) {
         for s in body {
             match &mut s.kind {
@@ -311,15 +344,36 @@ impl Rewrite<'_> {
                     let mut owners = vec![];
                     let override_root =
                         matches!(&manager.kind, E::Call(f, _) if special(f, "system"));
-                    let scoped_owner = matches!(&manager.kind, E::Try(inner) if matches!(&inner.kind, E::Call(f, _) if arena_arity(f).is_some()));
                     let selection = matches!(&manager.kind, E::Call(f, _) if special(f, "use"));
-                    if self.locals.contains(at) || !(override_root || scoped_owner || selection) {
+                    let scratch = match &manager.kind {
+                        E::Try(inner) if !self.locals.contains(&inner.at) => match &inner.kind {
+                            E::Call(f, args) if special(f, "scratch") => Some(args),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if self.locals.contains(at)
+                        || !(override_root || selection || scratch.is_some())
+                    {
                         self.expression(manager);
                         self.block(body);
                         continue;
                     }
                     if let Some((routes, _)) = &mut self.scan {
                         routes.selects |= !override_root;
+                        if scratch.is_some() && self.level == 0 {
+                            // The region and its registration belong to the caller.
+                            routes.fresh = true;
+                        }
+                        if let Some(args) = scratch {
+                            if args.len() != 1 {
+                                routes.error =
+                                    Some(at.error("scratch expects a single size in bytes"));
+                            } else if name.is_some() {
+                                routes.error =
+                                    Some(at.error("a scratch scope has no allocator binding"));
+                            }
+                        }
                         self.expression(manager);
                         self.level += 1;
                         let outer = self.selected;
@@ -329,20 +383,34 @@ impl Rewrite<'_> {
                         self.level -= 1;
                         continue;
                     }
-                    let selected = if scoped_owner && let Some(owner) = name.take() {
-                        // The initializer sees the enclosing policy. Its
-                        // binding precedes both selection and all dependants.
-                        let mut value = manager.clone();
-                        self.expression(&mut value);
+                    let mut previous = None;
+                    let is_scratch = scratch.is_some();
+                    let selected = if let Some(args) = scratch {
+                        let parent = self.policy(at);
+                        let mut inputs = vec![parent.clone()];
+                        for mut arg in args.iter().cloned() {
+                            self.expression(&mut arg);
+                            inputs.push(arg);
+                        }
+                        let owner = format!("$scratch.{}", self.level);
+                        let create = expr(at, E::Call("spike_bump".into(), inputs));
                         owners.push(Stmt {
                             at: at.clone(),
                             kind: S::Assign {
                                 name: owner.clone(),
                                 mutable: false,
                                 annotation: None,
-                                value,
+                                value: expr(at, E::Try(Box::new(create))),
                             },
                         });
+                        previous = self.parent.replace(parent);
+                        if let Some(Stmt {
+                            kind: S::Expr(value),
+                            ..
+                        }) = body.last_mut()
+                        {
+                            self.exit(value);
+                        }
                         lend(expr(at, E::Name(owner)))
                     } else if override_root {
                         let root = format!("$root.{}", self.level);
@@ -382,6 +450,9 @@ impl Rewrite<'_> {
                         },
                     });
                     self.block(body);
+                    if is_scratch {
+                        self.parent = previous;
+                    }
                     body.splice(..0, owners);
                     self.level -= 1;
                     self.selected = outer;
@@ -396,9 +467,11 @@ impl Rewrite<'_> {
                     }
                     self.expression(value);
                 }
-                S::Expr(e) | S::Yield(e) | S::Return(Some(e)) | S::Unpack { value: e, .. } => {
-                    self.expression(e)
+                S::Return(Some(e)) => {
+                    self.exit(e);
+                    self.expression(e);
                 }
+                S::Expr(e) | S::Yield(e) | S::Unpack { value: e, .. } => self.expression(e),
                 S::SetIndex { target, value } | S::Augment { target, value, .. } => {
                     self.expression(target);
                     self.expression(value);
@@ -438,6 +511,38 @@ impl Rewrite<'_> {
         }
     }
 
+    fn anonymous(&mut self, f: &mut Function) {
+        if self.scan.is_some() || !self.selected {
+            self.block(&mut f.body);
+            return;
+        }
+        let demand = routes(f, &mut HashSet::default(), self.locals);
+        if !demand.fresh
+            && !(self.plan.dispatch && demand.indirect)
+            && !demand
+                .calls
+                .iter()
+                .any(|(target, mode)| mode.is_none() && self.plan.selected.contains(target))
+        {
+            self.block(&mut f.body);
+            return;
+        }
+        // A closure can escape its construction scope. Give it a
+        // retained handle in its environment.
+        self.level += 1;
+        let name = binding(self.level);
+        let outer = self.owned_policy;
+        self.owned_policy = f.once.then_some(self.level);
+        self.block(&mut f.body);
+        self.owned_policy = outer;
+        self.level -= 1;
+        f.captures.push(Capture {
+            name,
+            borrowed: false,
+            mutable: false,
+        });
+    }
+
     fn expression(&mut self, e: &mut Expr) {
         let at = &e.at;
         // A local and a declaration in another module can share a
@@ -465,7 +570,6 @@ impl Rewrite<'_> {
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
                         special(f, "current")
-                            || special(f, "detached_copy")
                             || selected_function(f).is_some()
                             || matches!(
                                 f.as_str(),
@@ -499,25 +603,17 @@ impl Rewrite<'_> {
                     _ => false,
                 };
             }
+            let mut method = |name: &str| {
+                routes.calls.push((
+                    plan::method_group(name),
+                    (self.level > 0).then_some(self.selected),
+                ));
+            };
             match &e.kind {
-                E::Method(_, name, ..) if name != "reset" => {
-                    routes.calls.push((
-                        plan::method_group(name),
-                        (self.level > 0).then_some(self.selected),
-                    ));
-                }
-                E::GenericMethod(_, name, ..) => {
-                    routes.calls.push((
-                        plan::method_group(name),
-                        (self.level > 0).then_some(self.selected),
-                    ));
-                }
+                E::Method(_, name, ..) => method(name),
+                E::GenericMethod(_, name, ..) => method(name),
                 E::Name(name) | E::GenericValue(name, _) => {
                     addresses.insert(name.clone());
-                }
-                E::Method(_, name, _, _) if name == "reset" => {
-                    routes.error =
-                        Some(at.error("cannot reset an owned allocator in this experiment"));
                 }
                 _ => {}
             }
@@ -568,15 +664,16 @@ impl Rewrite<'_> {
                         _ => "spike_trace",
                     }
                     .into();
+                } else if f != "$scoped.promote" && special(f, "promote") {
+                    *f = "$scoped.bad_promotion".into();
+                } else if special(f, "scratch") {
+                    *f = "$scoped.bad_scratch".into();
                 } else if special(f, "current") {
                     e.kind = if !self.selected {
                         system(at).kind
                     } else {
                         E::Call("$scoped.current".into(), vec![self.policy(at)])
                     };
-                } else if special(f, "detached_copy") {
-                    *f = "spike_detach".into();
-                    args.insert(0, self.policy(at));
                 } else if self.selected {
                     if let Some(target) = selected_function(f) {
                         *f = target.into();
@@ -656,35 +753,11 @@ impl Rewrite<'_> {
                 }
             }
             E::Anonymous(f) => {
-                if self.scan.is_some() || !self.selected {
-                    self.block(&mut f.body);
-                    return;
-                }
-                let demand = routes(f, &mut HashSet::default(), self.locals);
-                if !demand.fresh
-                    && !(self.plan.dispatch && demand.indirect)
-                    && !demand
-                        .calls
-                        .iter()
-                        .any(|(target, mode)| mode.is_none() && self.plan.selected.contains(target))
-                {
-                    self.block(&mut f.body);
-                    return;
-                }
-                // A closure can escape its construction scope. Give it a
-                // retained handle, tracked as a dependency in its environment.
-                self.level += 1;
-                let name = binding(self.level);
-                let outer = self.owned_policy;
-                self.owned_policy = f.once.then_some(self.level);
-                self.block(&mut f.body);
-                self.owned_policy = outer;
-                self.level -= 1;
-                f.captures.push(Capture {
-                    name,
-                    borrowed: false,
-                    mutable: false,
-                });
+                // A closure returns to its caller, not from the surrounding
+                // scratch scope. Only its own scratch exits may promote.
+                let saved = self.parent.take();
+                self.anonymous(f);
+                self.parent = saved;
             }
             // Until names resolve, either reading of a bracketed call
             // can require the prelude.

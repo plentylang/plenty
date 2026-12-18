@@ -1,4 +1,4 @@
-"""Check native cases and premature drops with a release build of scoped_alloc."""
+"""Check native cases and scratch boundaries with a release build of scoped_alloc."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -20,136 +20,54 @@ MEMCHECK = (
     "--errors-for-leak-kinds=definite,indirect",
 )
 
-# Derive each premature release from a working input. The original must
-# compile and run, and the edited source must fail for a lifetime reason.
-PREMATURE = {
-    "borrowed_rows": [("    rows.clear()\n", "")],
-    "borrowed_variant": [("    drop(kept)\n", "")],
-    "channels": [("    drop(path)\n", "")],
-    "box_error": [
-        ("Result[(), AllocError]", "Result[(), AllocError | alloc.BoxError[list[i64]]]"),
-        ("with use(out):\n        Box(rows)?", "out.box(rows)?"),
+PIPELINE = Path("packages/app/pipeline.arena")
+
+# Each edit starts from an input that must also compile and run.
+EDITS = {
+    "scratch_exits": [
+        ("doc.size()", "(&doc).size()", b"materialized class borrow"),
     ],
-    "box_owner": [('saved = *boxed\n    print("unboxed")?\n    drop(saved)', "drop(boxed)")],
-    "boxed": [("    saved = *boxed\n    drop(b)", "    drop(b)\n    saved = *boxed")],
-    "branch_callback": [("    drop(y)\n", "")],
-    "branch_owner": [("    drop(nodes)\n", "")],
-    "byte_converter": [("    drop(result)\n", "")],
-    "byte_owners": [("    drop(next)\n", "")],
-    "byte_slice": [("    drop(second)\n    drop(b)", "    drop(b)\n    drop(second)")],
-    "cancellation": [("    xs.clear()\n", "")],
-    "capped": [("i > 50", "i > 20")],
-    "capture_pair": [("    xs.clear()\n", "")],
-    "closure_owner": [("def [a, xs]", "def [xs, a]")],
-    "consume": [("forward(second)?", "drop(forward(second))")],
-    "copied_record": [("    drop(text)\n", ""), ("    payload =", "    drop(text)\n    payload =")],
-    "counter_errors": [
-        ("    drop(keys)\n", ""),
-        ("            match added:", "            drop(keys)\n            match added:"),
+    "scratch_promote": [
+        ("promote(summary)?", "summary", b"scratch result"),
+        ("promote(summary)?", "copy(summary)?", b"scratch result"),
+        ("promote(summary)?", "saved = promote(summary)?\n        saved", b"only at a scratch exit"),
     ],
-    "counter_storage": [('{7}"?, 3', '{8}"?, 3')],
-    "counter_update": [
-        ("        counts.update(&keys[applied:]).unwrap()",
-         "        drop(keys)\n        drop(input)\n        drop(names)\n        return Ok(())"),
+    "scratch_errors": [
+        ("return promote(Err(label))?", "return Err(label)", b"scratch return"),
+        ("return promote(Ok(rows))?", "return Ok(rows)", b"scratch return"),
     ],
-    "counted_loop": [("range(8)", "range(7)")],
-    "defaults": [("    drop(rows)\n", "")],
-    "document": [("    drop(nodes)\n", "")],
-    "document_failure": [
-        ("nodes: list[i64]\n    arena: alloc.Allocator",
-         "arena: alloc.Allocator\n    nodes: list[i64]"),
-        ("Document(nodes, a)", "Document(a, nodes)"),
+    "scratch_shapes": [
+        ("promote(sample(index)?)?", "sample(index)?", b"scratch result"),
     ],
-    "documents": [("    drop(nodes)\n", "")],
-    "exhaustion": [("            rows.clear()\n", "")],
-    "factory": [("    drop(two)\n", "")],
-    "filtered": [("== 22", "== 21")],
-    "format_roles": [("with use(&destination):", "with use(&workspace):")],
-    "format_spec": [("            drop(result)\n", "")],
-    "formatted_key": [("key(7)?", "key(8)?")],
-    "generator_list": [("    rows.clear()\n", "")],
-    "generator_write": [("    rows.clear()\n", "")],
-    "hook": [
-        ("nodes: list[i64]\n    arena: alloc.Allocator",
-         "arena: alloc.Allocator\n    nodes: list[i64]"),
+    "scratch_nested": [
+        ("promote(names)?", "names", b"scratch result"),
+        ("promote(labels)?", "labels", b"scratch result"),
+        ("return promote(Ok(names))?", "return Ok(names)", b"scratch return"),
+        ("with scratch(4096)?:", "with scratch(4096)? as s:", b"no allocator binding"),
     ],
-    "independent": [('f"independent output {source[index[0]]}"?', "source[index[0]]")],
-    "initializer": [
-        ("    ok: i64\n    arena: alloc.Allocator", "    arena: alloc.Allocator\n    ok: i64"),
-        ("nodes, last()?, a", "nodes, a, last()?"),
+    "scratch_json": [
+        ("promote(normalize(text))?", "x = normalize(text)?\n        promote(Ok(x))?",
+         b"scratch error propagated by `?`"),
     ],
-    "event_copies": [("    second = first\n", "")],
-    "json_chunks": [("            drop(row)\n", "")],
-    "json_extract": [("saved[:]?", "saved")],
-    "json_progress": [("    drop(source)\n", "")],
-    "json_roundtrip": [("            drop(text)\n", "")],
-    "json_scalars": [("Json.Int(value)", "Json.Text(value)")],
-    "json_storage": [("self.strings.decode_text", "self.buffers.decode_text")],
-    "json_writer": [('    writer.saved = ""\n', "")],
-    "kv_storage": [("    drop(entry)", "    saved = entry.key\n    drop(entry.value)")],
-    "key_transfer": [("    drop(replacement)\n", "")],
-    "literal_index": [('len("é")', '"é".byte_len()')],
-    "long_range": [("pop(40)", "pop(39)")],
-    "membership": [('values, "key", fallback', 'values, "other", fallback')],
-    "method_generator": [("    drop(item)\n", "")],
-    "methods": [("    b.finish()\n", "")],
-    "nested_copy": [("detached_copy(row)", "copy(row)")],
-    "nested_slice": [("    drop(row)\n    drop(b)", "    drop(b)\n    drop(row)")],
-    "packages/app/defaults": [("    drop(rows)\n", "")],
-    "packages/app/main": [("    drop(rows)\n", "")],
-    "packages/app/method": [("    drop(rows)\n", "")],
+    "json_reader": [
+        ("with use(&output):\n        first(&mut source, &mut reader)",
+         "with scratch(65536)?:\n        promote(first(&mut source, &mut reader))?",
+         b"scratch cannot modify or move outer binding"),
+    ],
     "packages/app/pipeline": [
-        ("            drop(report)", "            drop(out)\n            drop(report)\n            return Ok(())"),
-    ],
-    "padded_key": [("section   5", "section  5")],
-    "protocol": [("    drop(saved)\n", "")],
-    "provider_state": [("    drop(names)\n", ""), ("            drop(child)", "            drop(names)\n            drop(child)")],
-    "quoted_key": [("record 7/True", "record 7/False")],
-    "ranking_storage": [("self.rows.list_with_capacity[T](capacity)", "list[T].with_capacity(capacity)")],
-    "recursion": [("    drop(x)\n", "")],
-    "repeat_copy": [("    drop(a)\n", ""), ("    print(final)", "    drop(a)\n    print(final)")],
-    "report": [("Result[bool,", "Result[str,"), ("Ok(correct)", "Ok(encoded)")],
-    "resume_branch": [("            rows.clear()\n", "")],
-    "resume_writes": [("    print(step(&mut one))?\n", "")],
-    "retry_box": [("saved = *retry\n            drop(second)", "drop(second)\n            saved = *retry")],
-    "row_collect": [("    drop(rows)\n", "")],
-    "same_arena": [("    drop(survivor)\n", "")],
-    "sort_callback": [("    drop(result)\n", "")],
-    "sort_error": [("    drop(result)\n", "")],
-    "sort_storage": [("    drop(kept)\n", "")],
-    "sort_subset": [("words.pop(0)", "words.pop(2)")],
-    "sorted_copy": [("    drop(result)\n", "")],
-    "sqlite_rows": [("            drop(photo)\n", "")],
-    "sqlite_values": [("    drop(result)\n", "")],
-    "set_transfer": [("    drop(saved)\n", "")],
-    "shared": [("    drop(two)\n", "")],
-    "shared_slice": [("    drop(label)\n    drop(c)", "    drop(c)\n    drop(label)")],
-    "stored_key": [("    values.clear()\n", "")],
-    "suffix": [("    drop(xs.pop())\n", "")],
-    "table": [('remove(&mut table, "first")', 'remove(&mut table, "second")')],
-    "tracked_share": [("    handles.clear()\n", "")],
-    "trim": [("lines[1:-1]", "lines[1:]")],
-    "unknown_key": [("    drop(saved)\n", "")],
-    "url_codec": [("    drop(result)\n", "")],
-    "url_storage": [("            drop(last)\n", "")],
-    "view_reads": [("maybe(&rows[:], -3)", "maybe(&rows[:], -2)")],
-    "worker_borrow": [("    drop(xs)\n", "")],
-    "writer_receipt": [("    drop(receipt)\n", "")],
-    "yield_order": [("    drop(second)\n", "")],
-    "yield_owner": [("    drop(nodes)\n", "")],
-    "worker_start": [
-        ("a: alloc.Allocator, xs: list[i64]", "xs: list[i64], a: alloc.Allocator"),
-        ("spawn(work, a, xs)", "spawn(work, xs, a)"),
+        ("promote(draft)?", "draft", b"scratch result"),
+        ("promote(draft)?", "copy(draft)?", b"scratch result"),
     ],
 }
 
-PIPELINE = Path("packages/app/pipeline.arena")
-# Change only the dependency. The original scratch drop must fail and
-# name the retained field, wherever the caller placed the scope.
-SHARED_FIELDS = (
-    ("names[0][:]?", "names[0]", b"report.value.title"),
-    ('f"{i:02d}: {names[i]}"?', "names[i]", b"report.value.rows[0]"),
-)
+# Put a library callback, constructor or decoder in a separate package.
+MOVED = {
+    "writer_receipt": ("Recording", "def send[", "import std.io"),
+    "json_reader": ("Recording", "def first[", "import std.io\nimport std.bytes as binary"),
+    "url_storage": ("Pieces", "def pairs(", "import std.alloc as alloc\nimport std.bytes as binary"),
+    "kv_storage": ("Copies", "def next_pair(", "import std.alloc as alloc\nimport std.bytes as binary"),
+    "json_chunks": ("read", "def attempt(", "import std.alloc as alloc\nimport std.json as json", "def"),
+}
 
 
 def run(args, cwd, *, error=None):
@@ -187,30 +105,14 @@ def reject(source, workspace, reason, *notes):
             expected = message
 
 
-def premature_drop(source, edited, workspace, edits):
-    program = source.read_text(encoding="utf-8")
-    for before, after in edits:
-        if program.count(before) != 1:
-            raise SystemExit(f"{source} needs exactly one occurrence of {before!r}")
-        program = program.replace(before, after)
-    edited.write_text(program, encoding="utf-8")
-    reject(edited, workspace, b"cannot destroy allocator")
-
-
-def check_fields(workspace, location):
-    helper = workspace / "packages/helper/lib.plenty"
-    original = helper.read_text(encoding="utf-8")
-    for before, after, field in SHARED_FIELDS:
-        if original.count(before) != 1:
-            raise SystemExit(f"{helper} needs exactly one occurrence of {before!r}")
-        helper.write_text(original.replace(before, after), encoding="utf-8")
-        reject(workspace / PIPELINE, workspace, location + b" cannot destroy allocator `scratch`",
-               field, b"lib.plenty:30:6: storage acquired here")
-    helper.write_text(original, encoding="utf-8")
+def changed(source, before, after):
+    if source.count(before) != 1:
+        raise SystemExit(f"expected exactly one occurrence of {before!r}")
+    return source.replace(before, after)
 
 
 def moved_pipeline(workspace, memcheck, expected):
-    """Make selection itself cross the package boundary, including current()."""
+    """Move the entire scratch block into the dependency, then share fields."""
     app = workspace / PIPELINE
     helper = workspace / "packages/helper/lib.plenty"
     source = app.read_text(encoding="utf-8")
@@ -220,8 +122,30 @@ def moved_pipeline(workspace, memcheck, expected):
     caller = source.replace(process, "").replace("process(lines,", "helper.process(lines,")
     app.write_text(caller, encoding="utf-8")
     if compare(app, workspace, memcheck) != expected:
-        raise SystemExit("moving process into the dependency changed the allocation trace")
-    check_fields(workspace, b"lib.plenty:52:10:")
+        raise SystemExit("moving the scratch block changed the allocation trace")
+    definition = helper.read_text(encoding="utf-8")
+    shared = changed(definition, "names[0][:]?", "names[0]")
+    shared = changed(shared, 'f"{i:02d}: {names[i]}"?', "names[i]")
+    helper.write_text(shared, encoding="utf-8")
+    output = compare(app, workspace, memcheck)
+    if b'outside\nMonthly reading list ["Introduction to plants", "A garden in spring"]' not in output:
+        raise SystemExit("the copied package fields did not survive promotion")
+    for before, after, reason in EDITS["packages/app/pipeline"]:
+        helper.write_text(changed(shared, before, after), encoding="utf-8")
+        reject(app, workspace, reason, b"lib.plenty:", b"promote(value)?")
+
+
+def check_scratch_exit(output):
+    """At each marker the first three grants to a fresh parent must be gone."""
+    setup = set()
+    for line in output.splitlines():
+        match line.split():
+            case [b"grant", label, number, _, size] if int(number) <= 3:
+                setup.add((label, size))
+            case [b"free", label, size]:
+                setup.discard((label, size))
+            case [b"outside"] if setup:
+                raise SystemExit(f"scratch blocks still live at exit: {setup}")
 
 
 def move_declaration(source, workspace, name, following, imports, kind="class"):
@@ -237,48 +161,7 @@ def move_declaration(source, workspace, name, following, imports, kind="class"):
     app = root / "app" / source.name
     caller = text.replace(body, f"from helper import {name}\n\n")
     app.write_text(caller, encoding="utf-8")
-    return app, caller
-
-
-def moved_writer(source, workspace, memcheck, expected):
-    app, caller = move_declaration(source, workspace, "Recording", "def send[", "import std.io")
-    if compare(app, workspace, memcheck) != expected:
-        raise SystemExit("moving the writer into the dependency changed the allocation trace")
-    app.write_text(caller.replace("    drop(receipt)\n", ""), encoding="utf-8")
-    reject(app, workspace, b"cannot destroy allocator `labels`", b"receipt.saved",
-           b"lib.plenty:7:22: storage acquired here", b"`deliver` wrote to `receipt`")
-
-
-def moved_copies(source, workspace, memcheck, expected):
-    app, caller = move_declaration(source, workspace, "Copies", "def next_pair(",
-                             "import std.alloc as alloc\nimport std.bytes as binary")
-    if compare(app, workspace, memcheck) != expected:
-        raise SystemExit("moving the storage callback changed the scan or lookup trace")
-    edited = caller.replace("    drop(entry)", "    saved = entry.value\n    drop(entry.key)")
-    edited = edited.replace("    drop(keys)\n    drop(values)", "    drop(values)\n    drop(keys)")
-    app.write_text(edited, encoding="utf-8")
-    reject(app, workspace, b"cannot destroy allocator `values`", b"`saved` may depend",
-           b"lib.plenty:10:9: storage acquired here", b"`next_pair` returned this backing")
-
-
-def moved_pieces(source, workspace, memcheck, expected):
-    app, caller = move_declaration(source, workspace, "Pieces", "def pairs(",
-                             "import std.alloc as alloc\nimport std.bytes as binary")
-    if compare(app, workspace, memcheck) != expected:
-        raise SystemExit("moving the query storage callback changed the allocation trace")
-    app.write_text(caller.replace("            drop(last)\n", ""), encoding="utf-8")
-    reject(app, workspace, b"cannot destroy allocator `labels`", b"`last.key` may depend",
-           b"lib.plenty:16:9: storage acquired here", b"`pairs` returned this backing")
-
-
-def moved_decoder(source, workspace, memcheck, expected):
-    app, caller = move_declaration(source, workspace, "read", "def attempt(",
-                                   "import std.alloc as alloc\nimport std.json as json", kind="def")
-    if compare(app, workspace, memcheck) != expected:
-        raise SystemExit("moving a decoder across packages changed its allocation trace")
-    app.write_text(caller.replace("            drop(third)\n", ""), encoding="utf-8")
-    reject(app, workspace, b"cannot destroy allocator `numbers`", b"`third` may depend",
-           b"lib.plenty:22:13: storage acquired here", b"`independent::lib.read` returned this backing")
+    return app
 
 
 def compare(source, workspace, memcheck):
@@ -289,6 +172,7 @@ def compare(source, workspace, memcheck):
         run((*command, "--check", source), workspace)
         run((*command, source, "-o", exe), workspace)
         output = run((exe,), workspace)
+        check_scratch_exit(output)
         if memcheck and "--shared" not in flags:
             if run((*MEMCHECK, exe), workspace) != output:
                 raise SystemExit(f"{source} {flags} output changed under Memcheck")
@@ -301,32 +185,29 @@ def compare(source, workspace, memcheck):
 
 def verify_case(source, memcheck):
     relative = source.relative_to(CASES)
-    releases = 0
-    # Keep executables, edited inputs and the package graph private to
-    # each example. Within one example all modes use the same paths.
+    edits = EDITS.get(relative.with_suffix("").as_posix(), ())
+    # Give each example its own graph and executables, but keep paths
+    # identical across modes so diagnostics can be compared byte for byte.
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         workspace = Path(tmp)
         if relative.parts[0] == "packages":
             shutil.copytree(CASES / "packages", workspace / "packages")
-        if edits := PREMATURE.get(relative.with_suffix("").as_posix()):
-            premature_drop(source, workspace / relative, workspace, edits)
-            releases += 1
         expected = compare(source, workspace, memcheck)
+        original = source.read_text(encoding="utf-8")
+        edited = workspace / relative
+        for before, after, reason in edits:
+            edited.write_text(changed(original, before, after), encoding="utf-8")
+            reject(edited, workspace, reason)
         if relative == PIPELINE:
-            shutil.copyfile(source, workspace / relative)
-            check_fields(workspace, b"pipeline.arena:13:10:")
+            edited.write_text(original, encoding="utf-8")
             moved_pipeline(workspace, memcheck, expected)
-            return 2, releases + 2 * len(SHARED_FIELDS)
-        moved = {
-            "writer_receipt.arena": moved_writer,
-            "url_storage.arena": moved_pieces,
-            "kv_storage.arena": moved_copies,
-            "json_chunks.arena": moved_decoder,
-        }.get(relative.as_posix())
-        if moved:
-            moved(source, workspace, memcheck, expected)
-            return 2, releases + 1
-    return 1, releases
+            return 3, 2 * len(edits)
+        if move := MOVED.get(source.stem):
+            app = move_declaration(source, workspace, *move)
+            if compare(app, workspace, memcheck) != expected:
+                raise SystemExit(f"moving a declaration in {relative} changed the trace")
+            return 2, len(edits)
+    return 1, len(edits)
 
 
 def main():
@@ -338,20 +219,20 @@ def main():
         parser.error("--jobs must be positive")
     escapes = CASES / "escapes.arena"
     sources = sorted(set(CASES.rglob("*.arena")) - {escapes})
-    missing = {CASES / f"{name}.arena" for name in PREMATURE} - set(sources)
+    missing = {CASES / f"{name}.arena" for name in EDITS.keys() | MOVED.keys()} - set(sources)
     if missing:
-        raise SystemExit(f"missing sources for premature release checks: {sorted(missing)}")
+        raise SystemExit(f"missing sources for scratch checks: {sorted(missing)}")
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
-        reject(escapes, Path(tmp), b"escaping value.Err")
-    passed = releases = 0
+        reject(escapes, Path(tmp), b"scratch error propagated by `?`")
+    passed = rejected = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = pool.map(lambda source: verify_case(source, args.memcheck), sources)
         for source, (programs, edits) in zip(sources, results, strict=True):
             print(source.relative_to(CASES), flush=True)
             passed += programs
-            releases += edits
-    print(f"Escaping error and {releases} premature releases rejected in "
-          f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)")
+            rejected += edits
+    print(f"Escaping error and {rejected} scratch violations rejected in "
+          f"check and build modes ({2 * len(MODES) * (1 + rejected)} attempts)")
     print(f"{passed} programs checked and matched in {len(MODES)} modes")
     if args.memcheck:
         print(f"{2 * passed} Memcheck runs passed")

@@ -135,10 +135,10 @@ remaining migration and audit scope stays in
 [B13](../backlog.md#b13-explicit-allocator-implementation-sequence).
 
 The [scoped allocator investigation](../proposals/scoped-allocators.md)
-uses a separate driver to check arena destruction on typed ownership
-operations. It follows package calls and defaults, nested storage,
-partial construction, yielded owners, cancellation and worker joins.
-The [measured limits](../proposals/scoped-allocators/evidence.md)
+uses a separate driver to test two guarantees. A selected default follows
+synchronous calls and leaves existing owners in charge of their storage.
+An isolated scratch block restricts captures and results so the parent can
+recover its arena at exit. The [measurements and remaining limits](../proposals/scoped-allocators/evidence.md)
 support keeping explicit control in the public API.
 
 ### Fixed table operations

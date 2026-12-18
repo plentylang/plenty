@@ -1,9 +1,0 @@
-def main() -> Result[(), IoError | AllocError]:
-    a = trace("A", 0)?
-    xs = a.list_with_capacity[i64](8)?
-    f = def [a, xs]() -> i64:
-        len(xs)
-    print(f())?
-    drop(f)
-    print("baseline")?
-    Ok(())

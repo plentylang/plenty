@@ -2,8 +2,7 @@ def diagnostic() -> Result[(), str]:
     Err(f"this is a long diagnostic {23}".unwrap())
 
 def process() -> Result[(), str | AllocError]:
-    scratch = bump(8192)?
-    with use(&scratch):
+    with scratch(8192)?:
         diagnostic()?
     Ok(())
 

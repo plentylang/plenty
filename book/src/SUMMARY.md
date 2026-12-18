@@ -742,7 +742,7 @@
     - [Generated library contracts and C headers](proposals/ffi-export-contracts.md)
     - [Choosing storage for library results](proposals/result-storage.md)
     - [Package-declared allocators](proposals/package-allocators.md)
-    - [Scoped defaults and owned arenas](proposals/scoped-allocators.md)
+    - [Scoped defaults and isolated scratch blocks](proposals/scoped-allocators.md)
         - [Scoped allocator evidence](proposals/scoped-allocators/evidence.md)
     - [Portable SIMD without everyday bookkeeping](proposals/std-simd.md)
         - [A small portable API](proposals/std-simd/api.md)
