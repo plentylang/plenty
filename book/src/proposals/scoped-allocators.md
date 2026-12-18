@@ -60,6 +60,12 @@ Compiler-generated storage needs the same audit as library code. The scope
 does not bound native SQLite pages or execution workspace, process metadata,
 foreign allocations or arbitrary I/O internals.
 
+For example, `fmt.string_formatter` selects the provider for a writer's
+buffers. A later `output.format(f"rows={rows!r}")` can use another
+provider for the field spelling. The writer keeps its own policy when it
+grows. A third selection around `fmt.finish(&output)` supplies the final
+string. If publication fails, the caller can retry with the same writer.
+
 An override must preserve the operation's failure contract. `Box(value)`
 consumes `value` on refusal and returns `AllocError`. The explicit
 `out.box(value)` returns the original value alongside the cause so the
@@ -253,15 +259,15 @@ work.
 
 ## Compatibility and adoption
 
-The experiment routes nine ordinary operations through their explicit
+The experiment routes twelve ordinary operations through explicit
 counterparts. They cover URL parsing, three JSON factories, two Counter
-rankings, SQLite row collection and two key-value reads. One selection can
-replace provider arguments throughout a caller's helper chain. It removes
-none of the 18 library entry points or their implementation work. The
-experiment adds four conveniences (`use`, `system`, `current` and
-`detached_copy`), a controlled owner distinction and a compiler contract
-for each operation. Removing nine variants would be an upper bound even
-within this sample.
+rankings, SQLite row collection, two key-value reads and three formatting
+operations. One selection can replace provider arguments throughout a
+helper chain. All 24 call forms and their implementations remain available.
+The experiment adds four conveniences (`use`, `system`, `current` and
+`detached_copy`), a controlled owner distinction and compiler checks at
+each boundary. Selecting field workspace independently of a writer
+illustrates why removing all twelve variants would lose useful choices.
 
 Keep `*_into`, append operations such as `blob_append`, configured producers,
 low-level factories and separate output, workspace and writer choices.

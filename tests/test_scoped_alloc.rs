@@ -3119,6 +3119,142 @@ fn every_refusal_in_a_fresh_result_releases_the_completed_prefix() {
 }
 
 #[test]
+fn dynamic_specs_release_the_input_on_success_and_the_writer_on_failure() {
+    let source = case("format_spec");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n");
+    for _ in 0..3 {
+        let invalid = runs.next().unwrap();
+        assert_eq!(invalid.matches("grant out ").count(), 4);
+        assert!(invalid.ends_with("destroy in\ndestroy out\nstd.fmt.FormatError.InvalidSpec\n"));
+    }
+    let complete = runs.next().unwrap();
+    assert!(complete.contains("destroy in\nlong reading label ···é🙂···\nfree out "));
+    assert!(complete.ends_with("destroy out\n"));
+    assert!(runs.next().is_none());
+    // Matching a string can leave two owners of the same backing. The
+    // error arm has neither, even with the original result in scope.
+    for (drop, live) in [("drop(result)", "result.Ok"), ("drop(text)", "text")] {
+        reject(
+            &source.replace(&format!("            {drop}\n"), ""),
+            &[
+                "allocator `destination`",
+                &format!("`{live}` depends"),
+                "`label` returned",
+                "main.arena:7:5: storage acquired here",
+            ],
+        );
+    }
+    reject(
+        &source.replace(
+            r#"f"long reading label {data:{fill}{align}{width}.2}""#,
+            "Ok(data)",
+        ),
+        &[
+            "allocator `source`",
+            "escaping value.Ok",
+            "during implicit return",
+            "main.arena:6:9: storage acquired here",
+        ],
+    );
+}
+
+#[test]
+fn formatter_workspace_field_and_publication_have_separate_lifetimes() {
+    let source = case("format_roles");
+    let out = native(&source);
+    let (failures, complete) = out
+        .strip_suffix("baseline\n")
+        .unwrap()
+        .rsplit_once("baseline\n")
+        .unwrap();
+    let mut runs = failures.split("baseline\n");
+    assert!(
+        complete.contains("destroy input\ncreate denied\nrefuse denied 1\nTrue\ndestroy denied\n")
+    );
+    assert!(complete.contains("destroy writer\nrows=[123456789, 987654321]\nfree destination "));
+    assert!(complete.ends_with("destroy destination\npublished\n"));
+    for (name, count) in [("writer", 5), ("input", 3), ("field", 4)] {
+        assert_eq!(complete.matches(&format!("grant {name} ")).count(), count);
+        for n in 1..=count {
+            let attempt = runs.next().unwrap();
+            let (prefix, cleanup) = attempt.split_once(&format!("refuse {name} {n}\n")).unwrap();
+            assert_eq!(
+                prefix,
+                complete
+                    .split_once(&format!("grant {name} {n} "))
+                    .unwrap()
+                    .0
+            );
+            assert!(
+                !cleanup.contains("grant ") && !cleanup.contains("refuse "),
+                "{cleanup}"
+            );
+            let partial = cleanup.lines().find(|line| line.starts_with("prefix "));
+            let expected = match (name, n) {
+                ("writer", 4) => Some("prefix "),
+                ("writer", 5) | ("field", _) => Some("prefix rows="),
+                _ => None,
+            };
+            assert_eq!(partial, expected);
+            let error = if name == "input" {
+                "AllocError.OutOfMemory"
+            } else {
+                "std.fmt.FormatError.Allocation(AllocError.OutOfMemory)"
+            };
+            assert!(
+                cleanup.ends_with(&format!("destroy writer\n{error}\n")),
+                "{cleanup}"
+            );
+        }
+    }
+    assert!(runs.next().is_none());
+
+    // Explicit overrides must reproduce every grant even with an ambient
+    // budget too small for the first allocation in any of the three roles.
+    let (_, body) = source.split_once("def attempt(").unwrap();
+    let explicit = format!("import std.fmt as fmt\n\ndef attempt({body}")
+        .replace("    workspace =", "    guard = budget(1)?\n    workspace =")
+        .replace("start()?", "fmt.string_formatter_in(&workspace, 4096, 8)?")
+        .replace(
+            "render(&mut output, &rows)",
+            r#"output.format_in(&field, f"rows={rows!r}")"#,
+        )
+        .replace(
+            "publish(&output).is_err()",
+            "fmt.finish_in(&denied, &output).is_err()",
+        )
+        .replace("publish(&output)?", "fmt.finish_in(&destination, &output)?");
+    let explicit = ["workspace", "field", "denied", "destination"]
+        .into_iter()
+        .fold(explicit, |program, role| {
+            program.replace(&format!("with use(&{role}):"), "with use(&guard):")
+        });
+    assert_eq!(native(&explicit), out);
+    for (edit, owner, path) in [
+        ("drop(rows)", "source", "rows"),
+        ("drop(output)", "workspace", "output.writer.data"),
+        ("drop(text)", "destination", "text"),
+    ] {
+        reject(
+            &source.replace(&format!("    {edit}\n"), ""),
+            &[
+                &format!("allocator `{owner}`"),
+                &format!("`{path}` depends"),
+            ],
+        );
+    }
+    reject(
+        &source.replace("with use(&destination):", "with use(&workspace):"),
+        &[
+            "allocator `workspace`",
+            "`text` depends",
+            "`publish` returned",
+        ],
+    );
+}
+
+#[test]
 fn a_report_releases_three_library_results_before_the_caller_reads_the_outcome() {
     let source = case("report");
     let out = native(&source);

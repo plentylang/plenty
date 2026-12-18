@@ -9,12 +9,20 @@ const KEY_BYTES: usize = 64;
 
 // Keep the spelling independent of the allocation facts. A key produced
 // under A can compare equal to a literal and still retain A's backing.
-pub(super) fn formatted_key(f: &CompiledFn, args: &[Operand], selected: bool) -> Option<Shape> {
-    let Source::Format(parts) = f.origins.scoped_source.as_deref()? else {
+pub(super) fn formatted_key(f: &CompiledFn, args: &[Operand]) -> Option<Shape> {
+    let Source::Format {
+        scratch,
+        parts: Some(parts),
+    } = f.origins.scoped_source.as_deref()?
+    else {
         return None;
     };
     use std::fmt::Write;
-    let start = usize::from(selected);
+    let start = match scratch {
+        None => 0,
+        Some(0) => 1,
+        _ => return None,
+    };
     let mut fields = args.get(start..)?.iter().zip(f.sig.inputs.get(start..)?);
     let mut text = String::new();
     for part in parts.iter() {

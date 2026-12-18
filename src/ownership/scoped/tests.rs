@@ -2,6 +2,76 @@ use super::*;
 
 mod ranges;
 
+// Change only the call that publishes a string. The helper's name,
+// signature, template, writer and field operations are identical.
+#[test]
+fn formatted_text_follows_the_generated_helpers_actual_finish_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("publish.arena");
+    std::fs::write(&path, r#"import std.alloc as alloc
+import std.fmt as fmt
+import std.io as io
+
+def independent(provider: &alloc.Allocator, output: &fmt.Formatter[io.Cursor]) -> Result[str, fmt.FormatError]:
+    fmt.finish_in(&alloc.system(), output)
+
+def main() -> Result[(), AllocError | IoError]:
+    a = budget(4096)?
+    text = with use(&a):
+        f"this is the long key {42:04d}"?
+    drop(a)
+    print(text)?
+    Ok(())
+"#).unwrap();
+    let mut heap = Heap::default();
+    let mut program = crate::frontend::Sources::Scoped {
+        path: &path,
+        graph: None,
+        specialize: true,
+    }
+    .compile(&mut heap)
+    .unwrap();
+    program.check().unwrap();
+    let error = check(&program.ops, &heap).unwrap_err().to_string();
+    assert!(error.contains("`text` depends"), "{error}");
+
+    let mut changed = 0;
+    let functions = Checker::new(&program.ops, &heap).functions;
+    let original = functions
+        .iter()
+        .find_map(|(&name, f)| {
+            calls::display(name, f)
+                .starts_with("std.fmt.finish_in[")
+                .then(|| name.to_owned())
+        })
+        .unwrap();
+    for op in &mut program.ops {
+        if let Op::DefineFn(_, f) = op
+            && matches!(
+                f.origins.scoped_source.as_deref(),
+                Some(Source::Format {
+                    scratch: Some(0),
+                    parts: Some(_)
+                })
+            )
+        {
+            for operation in Arc::make_mut(&mut f.body) {
+                if let Op::Call(name) | Op::TailCall(name) = operation
+                    && *name == original
+                {
+                    *name = "independent".into();
+                    changed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(changed, 1);
+    program.check().unwrap();
+    let mut checker = Checker::new(&program.ops, &heap);
+    checker.infer("main", Vec::new(), 0, &[]).unwrap();
+    assert!(checker.cache.contains_key("independent"));
+}
+
 // Each helper calls its predecessor twice. Unfolding the call tree would
 // visit over a million leaves. The same effect must serve both calls even
 // when one argument carries diagnostic evidence from a different site.

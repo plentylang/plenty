@@ -87,6 +87,8 @@ fn arena_arity(name: &str) -> Option<usize> {
 
 fn selected_function(name: &str) -> Option<&'static str> {
     Some(match name {
+        "std.fmt.string_formatter" => "std.fmt.string_formatter_in",
+        "std.fmt.finish" => "std.fmt.finish_in",
         "std.url.parse" => "std.url.parse_in",
         "std.json.encode" => "std.json.encode_in",
         "std.json.encode_text" => "std.json.encode_text_in",

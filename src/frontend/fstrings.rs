@@ -272,12 +272,15 @@ pub(super) struct Template {
     pieces: Vec<Piece>,
 }
 
-// Only generated formatter bodies contain Format::Field. Use that template,
-// including decoded escapes, rather than recovering syntax from the source.
+// The scratch argument follows the writer or receiver for some helpers.
+// Keep it separate from the optional key spelling, which is available
+// only for a subset of the helpers producing text.
 #[cfg(feature = "scoped-alloc-spike")]
-pub(super) fn known_template(body: &[Stmt]) -> Option<Arc<[crate::ownership::scoped::FormatPart]>> {
-    use crate::ownership::scoped::FormatPart;
-    let template = body.iter().find_map(|s| {
+pub(super) fn scoped_source(f: &Function) -> Option<crate::ownership::scoped::Source> {
+    let scratch = f.inputs.iter().position(|(name, _)| name == SCRATCH);
+    // Only generated formatter bodies contain Format::Field. Use the
+    // decoded template, including escapes, directly.
+    let template = f.body.iter().find_map(|s| {
         if let Statement::Expr(Expr {
             kind: Expression::Try(expr),
             ..
@@ -289,7 +292,19 @@ pub(super) fn known_template(body: &[Stmt]) -> Option<Arc<[crate::ownership::sco
         } else {
             None
         }
-    })?;
+    });
+    if scratch.is_none() && template.is_none() {
+        return None;
+    }
+    let parts = template
+        .filter(|_| !f.inputs.iter().any(|(name, _)| name == OUT))
+        .and_then(|template| known_template(template));
+    Some(crate::ownership::scoped::Source::Format { scratch, parts })
+}
+
+#[cfg(feature = "scoped-alloc-spike")]
+fn known_template(template: &Template) -> Option<Arc<[crate::ownership::scoped::FormatPart]>> {
+    use crate::ownership::scoped::FormatPart;
     let mut parts = Vec::new();
     for piece in &template.pieces {
         let part = match piece {
@@ -1274,6 +1289,13 @@ fn formatter(ty: &Ty) -> Option<bool> {
 }
 
 impl Lower<'_> {
+    fn format_policy(&self, _at: &Token) -> Option<Expr> {
+        #[cfg(feature = "scoped-alloc-spike")]
+        return self.scoped_policy(_at);
+        #[cfg(not(feature = "scoped-alloc-spike"))]
+        None
+    }
+
     pub(super) fn format(
         &mut self,
         format: &Format,
@@ -1311,10 +1333,7 @@ impl Lower<'_> {
     ) -> Result<Type> {
         let start = self.locals.len();
         let call_start = ops.len();
-        #[cfg(feature = "scoped-alloc-spike")]
-        let policy = self.scoped_policy(at);
-        #[cfg(not(feature = "scoped-alloc-spike"))]
-        let policy: Option<Expr> = None;
+        let policy = self.format_policy(at);
         let site = policy.as_ref().map_or(Site::Ordinary, Site::Selected);
         let built = self.format_literal(template, values, None, site, at, ops)?;
         let callee = ops[call_start..]
@@ -1391,8 +1410,14 @@ impl Lower<'_> {
         ops: &mut Vec<Op>,
     ) -> Option<Result<Type>> {
         let reference = formatter(self.expression_type_hint(base).as_ref()?)?;
+        // The destination owns its buffers. Only a field's temporary
+        // spelling can inherit the caller's choice of workspace.
+        let policy = self.format_policy(at);
         let (literal, site) = match (method, args) {
-            ("format", [literal]) => (Some(literal), Site::Ordinary),
+            ("format", [literal]) => (
+                Some(literal),
+                policy.as_ref().map_or(Site::Ordinary, Site::Selected),
+            ),
             ("format_in", [scratch, literal]) => (Some(literal), Site::Selected(scratch)),
             _ => (None, Site::Ordinary),
         };

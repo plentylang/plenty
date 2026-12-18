@@ -73,6 +73,14 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `report.arena` runs URL parsing, Counter ranking and JSON encoding
   under one provider. Change `Result[bool,` to `Result[str,` and
   `Ok(correct)` to `Ok(encoded)` to keep a dependency in `result.Ok`.
+- `format_roles.arena` gives a writer, its field conversions and its
+  final string separate providers. Select `workspace` in place of
+  `destination` to see `text` prevent the early drop. Removing
+  `drop(output)` keeps `output.writer.data` live instead.
+- `format_spec.arena` renders a Unicode label with a dynamic fill,
+  alignment and width. On success both `result.Ok` and the matched
+  `text` keep the output alive. On an invalid specification the
+  caller can release the provider before printing the error.
   Compare the exact budget with the one-byte-short budget.
 - Compare `nested_slice.arena` and `shared_slice.arena`. Removing a
   copied numeric row transfers its destination policy. Removing a

@@ -6346,8 +6346,7 @@ fn lower_body(
                             file: f.body.first().and_then(|stmt| stmt.at.source()),
                         }))
                     } else {
-                        fstrings::known_template(&f.body)
-                            .map(|parts| Arc::new(Source::Format(parts)))
+                        fstrings::scoped_source(&f).map(Arc::new)
                     }
                 } else {
                     None

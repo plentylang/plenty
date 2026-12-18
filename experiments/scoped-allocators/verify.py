@@ -50,6 +50,8 @@ PREMATURE = {
     "exhaustion": [("            rows.clear()\n", "")],
     "factory": [("    drop(two)\n", "")],
     "filtered": [("== 22", "== 21")],
+    "format_roles": [("with use(&destination):", "with use(&workspace):")],
+    "format_spec": [("            drop(result)\n", "")],
     "formatted_key": [("key(7)?", "key(8)?")],
     "generator_list": [("    rows.clear()\n", "")],
     "generator_write": [("    rows.clear()\n", "")],

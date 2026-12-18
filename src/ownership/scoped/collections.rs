@@ -343,6 +343,9 @@ impl Frame<'_, '_> {
                     .fallible()
             }
             _ if independent => Fact::unknown().fallible(),
+            // A single Unicode scalar fits inline. Neither spec validation
+            // step retains the source text or its view.
+            _ if matches!(operation, C::TextOrd | C::TextChr) => Fact::unknown().fallible(),
             C::TryPrint(_)
             | C::TryPrintMany(_)
             | C::FormatScalar(_)
@@ -360,7 +363,7 @@ impl Frame<'_, '_> {
             | C::ListRFind(_)
             | C::TextByteLen
             | C::TextIndex
-            | C::TextView(TextViewOp::Len)
+            | C::TextView(TextViewOp::Len | TextViewOp::Compare(..))
             | C::Bytes(BytesOp::Item | BytesOp::Len | BytesOp::Capacity) => {
                 for arg in args.iter().rev() {
                     if arg.place.is_none() {

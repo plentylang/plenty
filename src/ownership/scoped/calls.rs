@@ -320,12 +320,13 @@ impl<'p> Frame<'_, 'p> {
         {
             return Err(self.unknown("passing a raw list cursor to another frame"));
         }
-        if f.origins.standard_library || super::contracts::intrinsic(symbol) {
-            return self.contract(s, symbol, args, f);
+        if let Some(contract) = self.contract_name(&s, symbol, f)? {
+            return self.contract(s, symbol, &contract, args, f);
         }
         if f.sig.outputs.iter().any(Ty::carries_mutable_loan) {
             return Err(self.unknown("a returned mutable reference"));
         }
+        let spelling = super::tables::formatted_key(f, &args);
         let mut ids = Identities::default();
         let relative = args.iter().map(|x| ids.normalize(x)).collect();
         // A failure inside the callee needs absolute sites. Its reusable
@@ -427,9 +428,17 @@ impl<'p> Frame<'_, 'p> {
             }
             self.finish_inputs(&mut path, edge.stops, &args, f)?;
             if let Some(mut out) = edge.result.take() {
-                // Point to the call for acquisitions in the support
-                // module, preserving earlier input and scope sites.
-                if support.is_some()
+                // Only refine the spelling on success. The formatter's
+                // actual finish call determines which backing survives.
+                if let Some(shape) = &spelling
+                    && let Shape::Variants(arms) = &mut out.shape
+                    && let Some((_, text)) = arms.get_mut(&0)
+                {
+                    text.shape = shape.clone();
+                }
+                // Point to the call for acquisitions inside the library
+                // or prelude, preserving the user's input and scope sites.
+                if (support.is_some() || f.origins.standard_library)
                     && let Some(start) = &f.location
                 {
                     out.traces(|_, trace| {
@@ -443,7 +452,7 @@ impl<'p> Frame<'_, 'p> {
                         }
                     });
                 }
-                if !label.starts_with("__plenty_") {
+                if !f.origins.standard_library && !label.starts_with("__plenty_") {
                     out.via(&self.at, &format!("`{label}` returned this backing"));
                 }
                 path.push(out);

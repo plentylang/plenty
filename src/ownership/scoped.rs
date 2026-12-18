@@ -45,7 +45,10 @@ pub(crate) enum FormatPart {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Source {
-    Format(Arc<[FormatPart]>),
+    Format {
+        scratch: Option<usize>,
+        parts: Option<Arc<[FormatPart]>>,
+    },
     // A wrapper is created at the first call, but its default expressions
     // originate at the declaration, possibly in a different package.
     Wrapper {

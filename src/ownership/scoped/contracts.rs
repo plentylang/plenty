@@ -17,15 +17,6 @@ pub(super) fn constructor(name: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn intrinsic(name: &str) -> bool {
-    matches!(
-        name,
-        "__plenty_class_SpikeSelection.new"
-            | "__plenty_class_SpikeSelection.__enter__"
-            | "__plenty_class_SpikeSelection.__exit__"
-    ) || name.starts_with("__plenty_fstring_")
-}
-
 // Display names of generic instances keep their receiver and method type
 // parameters. Erase only the brackets, not the declaring module or class.
 fn family(name: &str) -> String {
@@ -40,6 +31,11 @@ fn family(name: &str) -> String {
         }
     }
     out
+}
+
+fn cursor_writer(f: &CompiledFn, i: usize) -> bool {
+    matches!(f.sig.inputs.get(i), Some((_, Ty::Ref(t, true)))
+        if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.fmt.Formatter[std.io.Cursor]"))
 }
 
 fn success(ty: &Ty) -> Ty {
@@ -60,6 +56,13 @@ impl Frame<'_, '_> {
                     .inputs
                     .iter()
                     .any(|(n, _)| n.starts_with("$scoped."))
+                    || matches!(
+                        self.f.origins.scoped_source.as_deref(),
+                        Some(Source::Format {
+                            scratch: Some(_),
+                            ..
+                        })
+                    )
             },
             |a| {
                 a.binding
@@ -68,20 +71,40 @@ impl Frame<'_, '_> {
         )
     }
 
-    pub(super) fn contract(
-        &mut self,
-        mut s: State,
+    // Keep the construction and final decoding of a formatter visible to
+    // the same analysis as its generated caller. In particular no symbol
+    // suffix can decide which of the writer and result providers escapes.
+    pub(super) fn contract_name(
+        &self,
+        s: &State,
         symbol: &str,
-        args: Vec<Operand>,
         f: &CompiledFn,
-    ) -> Result<Paths> {
+    ) -> Result<Option<String>> {
+        if !f.origins.standard_library
+            && !matches!(
+                symbol,
+                "__plenty_class_SpikeSelection.new"
+                    | "__plenty_class_SpikeSelection.__enter__"
+                    | "__plenty_class_SpikeSelection.__exit__"
+            )
+        {
+            return Ok(None);
+        }
         let name = family(symbol);
-        if self.selected(&s)
+        if self.selected(s)
             && matches!(
                 name.as_str(),
                 "std.collections.Counter.new"
                     | "std.json.parse_text"
                     | "std.bytes.with_capacity"
+                    | "std.fmt.string_formatter"
+                    | "std.fmt.finish"
+                    | "std.fmt.represent"
+                    | "std.fmt.represent_view"
+                    | "std.fmt.repr_string"
+                    | "std.fmt.repr_view_string"
+                    | "std.fmt.ascii_string"
+                    | "std.fmt.debug_string"
                     | "std.url.parse"
                     | "std.json.encode_text"
                     | "std.json.encode"
@@ -97,6 +120,50 @@ impl Frame<'_, '_> {
                 "an unrouted factory `{name}` under a selected allocator"
             )));
         }
+        if matches!(
+            name.as_str(),
+            "std.fmt.Spec.new"
+                | "std.fmt.Spec.__init__"
+                | "$const.std.fmt.depth_ceiling"
+                | "NonNegative.get"
+                | "std.fmt.spec"
+                | "std.fmt.spec_count"
+                | "std.fmt.spec_align"
+                | "std.fmt.spec_fill"
+                | "std.fmt.repr_result"
+                | "std.fmt.allocation_only"
+                | "std.fmt.allocation_or_format"
+                | "std.fmt.string_formatter"
+                | "std.fmt.string_formatter_in"
+                | "std.fmt.finish"
+                | "std.fmt.finish_in"
+                | "std.fmt.stored"
+                | "std.fmt.Formatter.new"
+                | "std.fmt.Formatter"
+                | "std.fmt.Formatter.__init__"
+                | "std.io.Cursor.new"
+                | "std.io.Cursor.__init__"
+                | "std.io.cursor"
+                | "std.fmt._debug_string_in"
+                | "std.fmt.ascii_string_in"
+                | "std.fmt.ascii_string"
+                | "std.fmt.debug_string"
+                | "std.fmt.Formatter.enter"
+                | "std.fmt.Formatter.leave"
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(name))
+    }
+
+    pub(super) fn contract(
+        &mut self,
+        mut s: State,
+        symbol: &str,
+        name: &str,
+        args: Vec<Operand>,
+        f: &CompiledFn,
+    ) -> Result<Paths> {
         let ty = f.sig.outputs.first().unwrap_or(&Ty::Unit);
         let provider = |i: usize| args[i].value.provider(&self.at);
         let fresh = |i: usize| Fact::fresh(provider(i), &self.at);
@@ -105,7 +172,7 @@ impl Frame<'_, '_> {
             shape: Shape::List(List::many(items)),
         };
         let empty = Fact::unknown;
-        let result = match name.as_str() {
+        let result = match name {
             "SpikeSelection.new" => empty(),
             "SpikeSelection.__enter__" => {
                 s.active.push(memory::Selection {
@@ -160,15 +227,33 @@ impl Frame<'_, '_> {
                 s.push(arena.ok());
                 return Ok(vec![s, refused]);
             }
-            n if n.starts_with("__plenty_fstring_") => {
-                let selected = n.ends_with("_in");
-                let mut text = if selected { fresh(0) } else { empty() };
-                if let Some(shape) = super::tables::formatted_key(f, &args, selected) {
-                    text.shape = shape;
-                }
-                text.fallible()
+            "std.alloc._field_repr"
+            | "std.alloc._view_field_repr"
+            | "std.alloc.Allocator.decode_text" => fresh(0).fallible(),
+            "std.fmt.repr_string" | "std.fmt.repr_view_string" => empty().fallible(),
+            "std.fmt.represent" | "std.fmt.represent_view" if cursor_writer(f, 1) => {
+                empty().fallible()
             }
-            "std.fmt.allocation_only" | "std.fmt.allocation_or_format" => args[0].value.clone(),
+            "std.fmt.Formatter.text"
+            | "std.fmt.Formatter.integer"
+            | "std.fmt.Formatter.boolean"
+            | "std.fmt.Formatter.unsigned"
+            | "std.fmt.Formatter.debug_text"
+            | "std.fmt.Formatter.ascii_text"
+            | "std.fmt.Formatter.debug_text_spec"
+            | "std.fmt.Formatter.float_spec"
+            | "std.fmt.Formatter.float32_spec"
+            | "std.fmt.Formatter.signed_spec"
+            | "std.fmt.Formatter.unsigned_spec"
+            | "std.fmt.Formatter.text_spec"
+            | "std.fmt.Formatter.char_spec"
+                if cursor_writer(f, 0) =>
+            {
+                empty().fallible()
+            }
+            "std.bytes.Bytes.to_text" | "std.fmt.reserve_spelling" | "std.bytes.Bytes.resize" => {
+                empty().fallible()
+            }
             "std.alloc.system" => empty(),
             "std.alloc.pool" | "std.alloc.budget" => {
                 let mut arena = fresh(0);

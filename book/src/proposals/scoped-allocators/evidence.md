@@ -185,9 +185,10 @@ excludes uncertain borrowed positions, mutable access to an owner from
 a suspended generator, arbitrary destructor effects, foreign calls and
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
-breaks the proof at the caller. Registration, provider callbacks, generated
-formatting and selected library operations use trusted contracts. There
-is no independently checked interface for separate compilation.
+breaks the proof at the caller. Registration, provider callbacks, individual
+cursor writes, field conversion primitives and selected library operations
+use trusted contracts. There is no independently checked interface for
+separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -229,6 +230,11 @@ is no independently checked interface for separate compilation.
   empty owners first grown after selection. `str.repr` and `str.from` use
   selected formatting. Fourteen comparisons with ordinary conversions
   reproduced the same text.
+- The checker follows generated formatting helpers through writer
+  construction, specification checks, final decoding and error conversion.
+  A test redirects only the helper's final call to independent storage.
+  The caller can then release its provider with the string live, even
+  though the template and helper signature are identical.
 - An explicit borrowed method receiver can delay teardown even when all
   grants balance. With the ordinary compiler, `(&a).list_with_capacity`
   lost 280 bytes including indirect storage in a reduced Valgrind case.
@@ -239,14 +245,14 @@ is no independently checked interface for separate compilation.
 
 ## Native results
 
-All 109 runnable cases passed `--check` and produced identical output in
+All 111 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 66 edits that request premature release,
+tries `escapes.arena` and 68 edits that request premature release,
 including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 402 attempts produced a binary.
+combinations. None of the 414 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-218 default and fast-compile runs. These checks cover
+222 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -409,9 +415,9 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 212 attempts
+The sweeps below refuse each successive request. All 225 attempts
 reported the error and released the successful prefix. Explicit
-selection matched the traces for URL, Counter and JSON.
+selection matched the traces for URL, Counter, JSON and formatting.
 
 | Refused operation | Attempts |
 | --- | ---: |
@@ -425,6 +431,7 @@ selection matched the traces for URL, Counter and JSON.
 | Detachment of two rows with shared text | 13 |
 | Collection of 40 yielded items | 7 |
 | Formatting a key with two padded integers | 13 |
+| Formatter buffers, input list, field spelling and publication | 5 + 3 + 4 + 1 |
 | Reading list in a separate package, scratch then output | 9 + 21 |
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
@@ -441,6 +448,19 @@ success and all 17 refusals. Each failure preserved the operation's
 error type, including the JSON offset. The provider was destroyed
 before the caller inspected the boolean or error. Returning the
 encoded string instead left `result.Ok` dependent on the provider.
+
+In `format_roles.arena` three ordinary helpers start a writer, render a
+list and publish the text. Explicit selections under a one-byte ambient
+budget reproduced all 269 trace lines. Each field refusal preserved
+the writer's `rows=` prefix. The input and field providers were gone
+before publication. The first publication failed. Retrying under a
+different provider produced `rows=[123456789, 987654321]`, which was
+printed after destroying the writer and its provider.
+
+In `format_spec.arena` an invalid fill, alignment or width released both
+providers before the caller printed `InvalidSpec`. A valid specification
+produced `···é🙂···` after the input provider was gone. Both the matched
+text and the original result kept the output storage live.
 
 | Case | Observation |
 | --- | --- |
