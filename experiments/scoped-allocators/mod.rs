@@ -1,4 +1,4 @@
-//! Opt-in scoped defaults and isolated scratch blocks for issue #1107.
+//! Opt-in scoped defaults and isolated scratch blocks for issue #1109.
 use super::*;
 
 use modules::scoped::LocalUses;
