@@ -164,7 +164,11 @@ For email body transfer, `base64mime_text` wraps padded base64 at 76 columns usi
 lines. Only the MIME decoder skips ASCII space, tab, CR and LF; other invalid
 characters, incorrect padding and nonzero trailing bits still fail. It does
 not parse MIME headers or append a final CRLF. Ordinary `base64_from_text`
-continues to reject all whitespace.
+rejects all whitespace.
+
+Use `std.encoding.base64mime_from_text_in(&out, &body)?` to charge both
+the whitespace-free copy and the decoded bytes to `out`. Budget for both
+buffers at once, even when the message contains no whitespace.
 
 See the [encoding reference](../../design/stdlib/encoding.md) for every
 operation, its errors, and its costs.

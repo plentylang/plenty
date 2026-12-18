@@ -145,8 +145,11 @@ pub def base32hex_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, 
 
 # MIME's 76-column layout, CRLF between lines, no final line terminator.
 pub def base64mime_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
-    encoded = base64_encode(source)?
-    mut wrapped = std.bytes.with_capacity(mime_capacity(encoded.len())?).map_error(EncodingError.Allocation)?
+    base64mime_encode_in(&Ordinary(), source)
+
+pub def base64mime_encode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
+    encoded = base64_encode_in(storage, source)?
+    mut wrapped = storage.bytes_with_capacity(mime_capacity(encoded.len())?).map_error(EncodingError.Allocation)?
     # The cursor is bounded by encoded.len(); 76 is a nonzero constant.
     unchecked:
         for index in range(encoded.len()):
@@ -159,17 +162,20 @@ pub def base64mime_encode(source: &[u8]) -> Result[Bytes, EncodingError]:
 # Deliberately narrower than MIME's liberal recovery: skip SP/HT/CR/LF only,
 # and retain the strict base64 alphabet, padding and trailing-bit checks.
 pub def base64mime_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
+    base64mime_decode_in(&Ordinary(), source)
+
+pub def base64mime_decode_in[A](storage: &A, source: &[u8]) -> Result[Bytes, EncodingError]:
     mut size = 0
     # Count only source bytes; size <= len(source) even at the representation limit.
     unchecked:
         for index in range(len(source)):
             if not mime_space(source[index]):
                 size += 1
-    mut compact = std.bytes.with_capacity(size).map_error(EncodingError.Allocation)?
+    mut compact = storage.bytes_with_capacity(size).map_error(EncodingError.Allocation)?
     for index in range(len(source)):
         if not mime_space(source[index]):
             emit(&mut compact, i64(source[index]))?
-    match base64_decode(&compact):
+    match base64_decode_in(storage, &compact):
         case Ok(decoded):
             Ok(decoded)
         case Err(error):
@@ -184,11 +190,18 @@ pub def base64mime_decode(source: &[u8]) -> Result[Bytes, EncodingError]:
                     Err(error)
 
 pub def base64mime_text(source: &[u8]) -> Result[str, EncodingError]:
-    lifted(base64mime_encode(source)?.to_text())
+    base64mime_text_in(&Ordinary(), source)
+
+pub def base64mime_text_in[A](storage: &A, source: &[u8]) -> Result[str, EncodingError]:
+    encoded = base64mime_encode_in(storage, source)?
+    lifted(storage.decode_text(&encoded))
 
 pub def base64mime_from_text(text: &strview) -> Result[Bytes, EncodingError]:
+    base64mime_from_text_in(&Ordinary(), text)
+
+pub def base64mime_from_text_in[A](storage: &A, text: &strview) -> Result[Bytes, EncodingError]:
     source = text.as_bytes()
-    base64mime_decode(source)
+    base64mime_decode_in(storage, source)
 
 # RFC 7468 strict PEM: one BEGIN line, base64 lines of exactly 64 symbols
 # except a shorter last line, the matching END line and one line terminator.

@@ -170,6 +170,13 @@ byte to two lowercase digits. Base64 and Base64url share `encode64` and
 | Decode text | Borrow the UTF-8 range via `as_bytes` and follow the byte decoder path. |
 | Encode text | Stage encoded bytes, then call `decode_text` on the same storage. Up to seven ASCII bytes fit inline. Success and refusal both release staging. |
 
+[MIME Base64](../../stdlib/encoding-codecs.md#mime-line-wrapping)
+passes the same storage through both stages. Encoding reserves the wrapped
+size after encoding and releases the unwrapped bytes before `decode_text`.
+Decoding counts non-whitespace bytes, allocates that exact capacity and
+calls `base64_decode_in`. Indexed failures rescan the borrowed input to
+recover the original offset without allocating an index table.
+
 `append_base64` checks the padded size, reserves the entire suffix on
 the destination and emits directly. Empty or already-reserved output
 needs no new allocation.
