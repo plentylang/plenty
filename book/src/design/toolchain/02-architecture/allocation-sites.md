@@ -135,6 +135,20 @@ it keeps only the unaccepted suffix on error and does not flush the writer.
 Typed serialization hooks have separate [stack checks](../../stdlib/serial.md).
 A checked call that might invoke an unbounded provider can fail before entry.
 
+## Shell words
+
+[`std.shlex`](../../stdlib/shlex.md#choose-storage) passes a private
+`Ordinary` adapter for calls without a provider. `split_in` creates two
+`empty_list[str]` owners before scanning. Each scalar fits inline. The
+parser joins a completed word with `join_text`, appends it to the result
+and reuses the piece list's capacity. A failed append drops the new word.
+Errors also release both lists and earlier words.
+
+`quote_in` validates the borrowed range before copying a plain argument
+with `slice_text`. Other arguments go through `replace_text` and two
+`concat_text` calls. The escaped string is released before appending
+the closing quote. All three calls use the same provider.
+
 ## Base32 storage
 
 [Base32 and Base32hex](../../stdlib/encoding-codecs.md#base32) share
