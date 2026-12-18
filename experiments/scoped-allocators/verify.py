@@ -39,6 +39,11 @@ PREMATURE = {
     "closure_owner": [("def [a, xs]", "def [xs, a]")],
     "consume": [("forward(second)?", "drop(forward(second))")],
     "copied_record": [("    drop(text)\n", ""), ("    payload =", "    drop(text)\n    payload =")],
+    "counter_errors": [
+        ("    drop(keys)\n", ""),
+        ("            match added:", "            drop(keys)\n            match added:"),
+    ],
+    "counter_storage": [('{7}"?, 3', '{8}"?, 3')],
     "counted_loop": [("range(8)", "range(7)")],
     "defaults": [("    drop(rows)\n", "")],
     "document": [("    drop(nodes)\n", "")],

@@ -8,6 +8,9 @@ pub(super) enum Part {
     Variant(usize),
     Element(Option<i64>),
     Key(tables::Key),
+    // A numeric or Boolean value at an unknown dictionary key.
+    // It carries no storage, but a write can change future branches.
+    ScalarValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +63,7 @@ impl Place {
                         ty = (**value).clone();
                     }
                 }
+                (Part::ScalarValue, _) => name.push_str("[..]"),
                 (Part::Field(i), _) => name.push_str(&format!(".{i}")),
                 (Part::Variant(_), _) => {}
             }
@@ -234,6 +238,11 @@ impl State {
                 (Part::Key(k), Shape::Table(table)) if table.exact(k) => {
                     Some(&table.entries[k].value)
                 }
+                (Part::ScalarValue, Shape::Table(_)) => {
+                    static UNKNOWN: std::sync::LazyLock<Fact> =
+                        std::sync::LazyLock::new(Fact::unknown);
+                    Some(&*UNKNOWN)
+                }
                 _ => None,
             }
             .ok_or("cannot prove the identity of a projected allocator place")?;
@@ -257,8 +266,20 @@ impl State {
                     }
                     xs.known(*i).map(|i| &mut xs.tail[i])
                 }
-                (Part::Key(k), Shape::Table(table)) if table.exact(k) => {
+                (Part::Key(k), Shape::Table(table)) => {
+                    if !table.exact(k) {
+                        return Err("cannot prove the destination of a dictionary write".into());
+                    }
                     table.entries.get_mut(k).map(|e| &mut e.value)
+                }
+                (Part::ScalarValue, Shape::Table(table)) if n + 1 == place.path.len() => {
+                    if value.controls() || !value.all().is_empty() {
+                        return Err("cannot store an owner through an unknown scalar key".into());
+                    }
+                    for entry in table.entries_mut() {
+                        entry.value = Fact::unknown();
+                    }
+                    return Ok(Fact::unknown());
                 }
                 _ => None,
             }

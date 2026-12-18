@@ -73,6 +73,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `report.arena` runs URL parsing, Counter ranking and JSON encoding
   under one provider. Change `Result[bool,` to `Result[str,` and
   `Ok(correct)` to `Ok(encoded)` to keep a dependency in `result.Ok`.
+- `counter_storage.arena` sets separate providers for the dictionary,
+  keys and ranking. Change `{7}` to `{8}` in the second insertion to
+  retain both keys. In `counter_errors.arena` move `drop(keys)` above
+  `match added` to see which error holds the submitted key.
 - `json_storage.arena` puts encoder buffers and text in separate
   providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
   to make the workspace escape. Remove `drop(first)` or `drop(last)`

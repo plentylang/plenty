@@ -249,9 +249,25 @@ impl Frame<'_, '_> {
                 if present == Some(false) {
                     Fact::variant(0, "None", Fact::unknown())
                 } else {
-                    let part = part.ok_or_else(|| self.unknown("an uncertain borrowed element"))?;
+                    let part = match (part, op) {
+                        (Some(part), _) => part,
+                        (None, C::DictGetRef(Ty::Dict(_, v), _))
+                            if v.is_numeric() || matches!(v.as_ref(), Ty::Bool) =>
+                        {
+                            Part::ScalarValue
+                        }
+                        _ => return Err(self.unknown("an uncertain borrowed element")),
+                    };
+                    let invalidate =
+                        part == Part::ScalarValue && matches!(op, C::DictGetRef(_, true));
                     let target = args[0].target()?.clone().project(part);
-                    Fact::variant(1, "Some", Fact::new(Shape::Referent(target)))
+                    if invalidate {
+                        // A helper can write an unknown scalar to an unknown
+                        // scalar. Its before/after facts then compare equal,
+                        // so forget possible old values as the loan starts.
+                        s.replace(&target, Fact::unknown())?;
+                    }
+                    Fact::new(Shape::Referent(target)).option_if(present)
                 }
             }
             C::SetDiscard(_) | C::SetPop(_) => {

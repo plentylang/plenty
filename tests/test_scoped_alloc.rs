@@ -1757,19 +1757,18 @@ def main() -> ():
 
 #[test]
 fn unsupported_selected_library_factories_cannot_silently_use_system_storage() {
-    let source = r#"from std.collections import Counter
-def make() -> Result[Counter[i64], AllocError]:
-    Counter[i64]()
+    let source = r#"import std.json as json
 
 def main() -> Result[(), AllocError]:
+    bounds = json.limits()
     a = budget(8192)?
     x = with use(&a):
-        make()?
-    drop(a)
+        json.parse_text("[]", &bounds)
     drop(x)
+    drop(a)
     Ok(())
 "#;
-    reject(source, &["std.collections.Counter.new", "unrouted factory"]);
+    reject(source, &["std.json.parse_text", "unrouted factory"]);
     check(&source.replace("with use(&a)", "with system()")).unwrap();
     reject(
         &program("a = budget(4096)?\nxs = (&a).list_with_capacity[i64](8)?\ndrop(xs)\ndrop(a)"),
@@ -3179,6 +3178,115 @@ def main() -> Result[(), AllocError]:
     Ok(())
 "#;
     reject(source, &["error propagation", "`fill` wrote to `xs`"]);
+}
+
+#[test]
+fn counter_dictionary_duplicate_keys_and_ranking_have_separate_lifetimes() {
+    let source = case("counter_storage");
+    let out = native(&source);
+    assert_eq!(out.matches("grant table ").count(), 5);
+    assert_eq!(out.matches("grant rows ").count(), 3);
+    assert!(out.contains("destroy other\n1 5\n"));
+    assert!(out.contains("Option[i64].Some(5) True\n"));
+    assert!(out.contains("destroy table\n[(\"counter key 7\", 5)]\nfree keys "));
+    assert!(out.ends_with("destroy keys\ndestroy rows\n"));
+    reject(
+        &source.replace("    drop(counts)\n", ""),
+        &[
+            "allocator `table`",
+            "`counts._counts`",
+            "`make` returned this backing",
+        ],
+    );
+    reject(
+        &source.replace("{7}\"?, 3", "{8}\"?, 3"),
+        &[
+            "allocator `other`",
+            "counts._counts[\"counter key 8\"] (stored key)",
+            "`std.collections.Counter.add` wrote to `counts`",
+        ],
+    );
+    let early = source
+        .replace("    drop(keys)\n", "")
+        .replace("    print(best)", "    drop(keys)\n    print(best)");
+    reject(&early, &["allocator `keys`", "best[..]"]);
+    let zero = early.replace("most_common(1)", "least_common(0)");
+    assert!(native(&zero).contains("destroy keys\n[]\n"));
+    let empty = zero
+        .replace("    drop(rows)\n", "")
+        .replace("    print(best)", "    drop(rows)\n    print(best)");
+    reject(&empty, &["allocator `rows`", "`best`"]);
+}
+
+#[test]
+fn counter_errors_return_the_incoming_key_after_the_table_is_gone() {
+    let source = case("counter_errors");
+    let out = native(&source);
+    assert_eq!(
+        out.matches("destroy table\nconstruction refused\n").count(),
+        2
+    );
+    assert_eq!(
+        out.matches("destroy table\ninsert refused counter key 7\nfree keys ")
+            .count(),
+        3
+    );
+    assert!(out.contains("destroy table\ninserted\ndestroy keys\n"));
+    assert!(out.contains("9223372036854775807\n"));
+    assert!(out.contains("destroy table\noverflow counter key 7\nfree keys "));
+    assert_eq!(out.matches("baseline\n").count(), 7);
+    let early = source.replace("    drop(keys)\n", "").replace(
+        "            match added:",
+        "            drop(keys)\n            match added:",
+    );
+    reject(
+        &early,
+        &[
+            "allocator `keys`",
+            "added.Err.Allocation.0",
+            "`std.collections.Counter.add` returned this backing",
+        ],
+    );
+}
+
+#[test]
+fn unknown_scalar_dictionary_writes_cannot_leave_a_stale_branch_condition() {
+    let source = r#"def set_count(dest: &mut i64, value: i64) -> ():
+    *dest = value
+
+def main() -> Result[(), IoError | AllocError]:
+    mut counts = {1: 0, 2: 0}?
+    which = len(f"{1.0:.0f}"?)
+    match counts.get_mut(&which):
+        case Some(count):
+            set_count(count, which)
+        case Nothing:
+            print("missing")?
+    keys = trace("keys", 0)?
+    text = with use(&keys):
+        f"counter key {7}"?
+    kept = if counts[1] == 0:
+        "empty"
+    else:
+        text
+    drop(text)
+    drop(keys)
+    print(kept)?
+    Ok(())
+"#;
+    for candidate in [
+        source.to_string(),
+        source.replace("set_count(count, which)", "*count = 1"),
+    ] {
+        reject(&candidate, &["allocator `keys`", "`kept` may depend"]);
+    }
+    let after = source.replace(
+        "    drop(keys)\n    print(kept)?",
+        "    print(kept)?\n    drop(kept)\n    drop(keys)",
+    );
+    assert!(native(&after).contains("counter key 7\nfree keys "));
+    let sibling = source.replace("len(f\"{1.0:.0f}\"?)", "2");
+    assert!(native(&sibling).ends_with("destroy keys\nempty\n"));
 }
 
 #[test]

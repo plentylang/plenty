@@ -110,10 +110,16 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
         .map(|e| (&e.at, &e.name, &mut e.methods));
     let mut destructors = Vec::new();
     for (at, owner, methods) in classes.chain(enums) {
-        if !user(at) || support_class(owner) {
+        let library = !user(at);
+        if support_class(owner) || library && owner != "std.collections.Counter" {
             continue;
         }
         for f in methods {
+            // Counter creates a fresh dictionary in its initializer. Later
+            // insertions grow that dictionary through its original owner.
+            if library && f.name != "__init__" {
+                continue;
+            }
             if matches!(f.name.as_str(), "__encode__" | "__decode__") {
                 continue;
             }

@@ -192,8 +192,8 @@ small variations show where the checker loses precision.
 | Removing `"item7"` with `table.pop(f"item{7.0:.0f}"?)` | The spelling of a floating-point field | `table.pop("item7")`, which also avoids allocating the query |
 
 The proof rejects a merge that would erase a destruction right. It also
-excludes uncertain borrowed positions, mutable access to an owner from
-a suspended generator, arbitrary destructor effects, foreign calls and
+excludes uncertain borrowed positions for managed elements, mutable access
+to an owner from a suspended generator, arbitrary destructor effects, foreign calls and
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
 breaks the proof at the caller. Registration, provider callbacks, byte
@@ -437,7 +437,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 296 attempts
+The sweeps below refuse each successive request. All 301 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter, JSON and formatting.
 
@@ -445,6 +445,7 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | --- | ---: |
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
+| Counter construction and the first insertion | 2 + 3 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | JSON encoding with separate workspace and string storage | 6 + 1 |
 | JSON delivery with a writer receipt, then delivery from a configured encoder | 11 + 7 |
@@ -461,6 +462,24 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | Copy and reversed slice of two numeric rows | 9 + 9 |
 | Successive byte slices and reversal | 4 + 2 |
 | Copying a dictionary of optional boxed rows | 9 |
+
+In `counter_storage.arena` a generic factory selects the dictionary.
+Adding a key from a different provider grows the original table.
+Adding equal text from a third provider changes the count from two
+to five. That third provider can be destroyed immediately. The first
+key outlives removal and destruction of the table through the ranking.
+A zero limit keeps only the result list's provider.
+
+The checker follows the initializer, `add` and `remove` through their
+dictionary operations. A mutable loan of a number at an unknown key
+discards the old counts before a helper can change one. Otherwise two
+unknown values at the call boundary could hide a write and leave a
+stale branch condition. An exact key preserves the other counts.
+
+In `counter_errors.arena` the caller releases the table before reading
+the submitted key from `Allocation` or `Overflow`. Moving the key
+provider's drop above the match identifies `added.Err.Allocation.0`.
+After overflow the original count was `i64.MAX`.
 
 In `report.arena` the parsed URL and ranking remain live while the
 helper encodes JSON. The 17 requests totalled 3,488 bytes. Peak live
@@ -542,7 +561,7 @@ removing the entry and dropping the local name.
 | Case | Observation |
 | --- | --- |
 | [URL](../../design/stdlib/url.md) | Two helper calls reached parsing. Three component grants succeeded. Refusal on the first request returned an error. |
-| [Counter](../../design/stdlib/collections.md) | Ranking 40 keys down to 20 used three heap requests, three result requests and one stable-sort workspace request. Refusing the seventh cleaned up the result. A string key survived destruction of the Counter until the ranking was dropped. Construction under an override is unsupported. |
+| [Counter](../../design/stdlib/collections.md) | Ranking 40 keys down to 20 used three heap requests, three result requests and one stable-sort workspace request. Refusing the seventh cleaned up the result. |
 | [JSON](../../design/stdlib/json.md) | Encoding to bytes took six grants, text seven. Refusing the text conversion propagated an error. A separately configured encoder refused the replacement in `take` at request five, preserved one pending byte and succeeded at six. `write_pending` used a cursor with its own two writer grants. |
 | [SQLite](../../design/stdlib/sqlite-rows.md) | Fresh collection of two TEXT/BLOB rows used nine grants. Existing-list refusal at six released the partial row. With a pre-existing A row in a B list, refusal at ten preserved that row and one complete new row. Retry appended only the pending row. Clearing discharged A while B remained live. A surviving name also blocks release. |
 | [Key-value reads](../../design/stdlib/kv.md) | With a limit of one, A granted two key requests then refused the value. Both grants returned before A was dropped. B granted four requests for the same row. Either buffer blocks destruction of B. A successful lookup used two grants. A missing key and the exhausted scan made zero grants. |

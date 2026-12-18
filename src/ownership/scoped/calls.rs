@@ -353,10 +353,8 @@ impl<'p> Frame<'_, 'p> {
                 .map_or(callee.as_str(), |target| display(callee, target)),
             _ => symbol,
         };
-        let label = label
-            .split('[')
-            .next()
-            .unwrap_or(label)
+        let family = super::contracts::family(label);
+        let label = family
             .trim_end_matches("$selected")
             .trim_end_matches("$dispatch");
         let support = match label {
@@ -369,7 +367,7 @@ impl<'p> Frame<'_, 'p> {
             if label.starts_with("__plenty_closure_") {
                 "closure"
             } else {
-                crate::record::method_display(label)
+                label
             }
         });
         if f.generator.is_some() {

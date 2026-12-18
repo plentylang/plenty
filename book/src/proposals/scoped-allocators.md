@@ -174,6 +174,12 @@ documents. The checker must be able to identify each owner on every path.
 It rejects moves that would lose an identity in a list prefix or among
 unknown keys.
 
+With `Counter[str]` the dictionary, the stored keys and the returned
+ranking can each use a different provider. Adding an equal key updates
+the count and keeps the first key. Destroying the Counter releases its
+dictionary. A ranked row can keep the first key alive. A refused
+insertion or an overflow returns the submitted key in the error.
+
 ## How to escape safely
 
 ```text

@@ -19,7 +19,7 @@ pub(super) fn constructor(name: &str) -> Option<&'static str> {
 
 // Display names of generic instances keep their receiver and method type
 // parameters. Erase only the brackets, not the declaring module or class.
-fn family(name: &str) -> String {
+pub(super) fn family(name: &str) -> String {
     let mut depth = 0;
     let mut out = String::new();
     for c in name.trim_start_matches("__plenty_class_").chars() {
@@ -69,6 +69,13 @@ fn inferred(name: &str) -> bool {
             | "std.fmt.Formatter.enter"
             | "std.fmt.Formatter.leave"
             | "std.error.map_error"
+            | "std.collections.Counter.new"
+            | "std.collections.Counter.__init__"
+            | "std.collections.Counter.add"
+            | "std.collections.Counter.len"
+            | "std.collections.Counter.count"
+            | "std.collections.Counter.is_empty"
+            | "std.collections.Counter.remove"
             | "std.url.parse"
             | "std.url.parse_in"
             | "std.url.Ordinary.new"
@@ -181,31 +188,36 @@ impl Frame<'_, '_> {
             return Ok(None);
         }
         let name = family(symbol);
+        let plain_constructor = name == "std.collections.Counter.new"
+            && f.sig
+                .inputs
+                .first()
+                .is_none_or(|(n, _)| !n.starts_with("$scoped."));
         if self.selected(s)
-            && matches!(
-                name.as_str(),
-                "std.collections.Counter.new"
-                    | "std.json.parse_text"
-                    | "std.bytes.with_capacity"
-                    | "std.fmt.string_formatter"
-                    | "std.fmt.finish"
-                    | "std.fmt.represent"
-                    | "std.fmt.represent_view"
-                    | "std.fmt.repr_string"
-                    | "std.fmt.repr_view_string"
-                    | "std.fmt.ascii_string"
-                    | "std.fmt.debug_string"
-                    | "std.url.parse"
-                    | "std.json.encode_text"
-                    | "std.json.encode"
-                    | "std.json.encoder"
-                    | "std.json.write_value"
-                    | "std.collections.Counter.most_common"
-                    | "std.collections.Counter.least_common"
-                    | "std.db.kv.Store.get"
-                    | "std.db.kv.Scan.next"
-                    | "std.db.sqlite.rows.Reader.collect"
-            )
+            && (plain_constructor
+                || matches!(
+                    name.as_str(),
+                    "std.json.parse_text"
+                        | "std.bytes.with_capacity"
+                        | "std.fmt.string_formatter"
+                        | "std.fmt.finish"
+                        | "std.fmt.represent"
+                        | "std.fmt.represent_view"
+                        | "std.fmt.repr_string"
+                        | "std.fmt.repr_view_string"
+                        | "std.fmt.ascii_string"
+                        | "std.fmt.debug_string"
+                        | "std.url.parse"
+                        | "std.json.encode_text"
+                        | "std.json.encode"
+                        | "std.json.encoder"
+                        | "std.json.write_value"
+                        | "std.collections.Counter.most_common"
+                        | "std.collections.Counter.least_common"
+                        | "std.db.kv.Store.get"
+                        | "std.db.kv.Scan.next"
+                        | "std.db.sqlite.rows.Reader.collect"
+                ))
         {
             return Err(self.unknown(&format!(
                 "an unrouted factory `{name}` under a selected allocator"
@@ -238,6 +250,22 @@ impl Frame<'_, '_> {
             shape: Shape::List(List::many(items)),
         };
         let empty = Fact::unknown;
+        // These contracts describe the concrete B13 operations. An arbitrary
+        // callback can use different providers for workspace and output.
+        let storage = match name {
+            "std.collections.Counter.most_common_in"
+            | "std.collections.Counter.least_common_in"
+            | "std.db.kv.Scan.next_in"
+            | "std.db.sqlite.rows.Reader.collect_in" => Some(1),
+            "std.db.kv.Store.get_in" => Some(args.len() - 1),
+            _ => None,
+        };
+        if let Some(i) = storage
+            && !matches!(&f.sig.inputs[i].1, Ty::Ref(t, false)
+                if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.alloc.Allocator"))
+        {
+            return Err(self.unknown(&format!("custom storage in `{name}`")));
+        }
         let result = match name {
             "SpikeSelection.new" => empty(),
             "SpikeSelection.__enter__" => {
@@ -399,22 +427,6 @@ impl Frame<'_, '_> {
             | "std.bytes.to_text" => empty().fallible(),
             "std.url.byte_find_range" => empty().option(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
-            "std.collections.Counter.add" => {
-                if args[1].value.controls() {
-                    return Err(self.unknown("a controlled owner in a Counter key"));
-                }
-                let mut counter = args[0].value.clone();
-                let mut key = Fact::opaque(args[1].value.all());
-                include(&mut counter.own, key.all());
-                key.uncertain();
-                // Only the success edge publishes the key. An error may
-                // instead return the supplied key to the caller.
-                let mut failed = s.clone();
-                failed.push(key.err());
-                s.replace(args[0].target()?, counter)?;
-                s.push(empty().ok());
-                return Ok(vec![s, failed]);
-            }
             "std.collections.Counter.most_common_in"
             | "std.collections.Counter.least_common_in"
             | "std.collections.Counter.most_common"
@@ -424,9 +436,24 @@ impl Frame<'_, '_> {
                 } else {
                     Deps::new()
                 };
-                let mut items = args[0].value.all();
-                include(&mut items, deps.clone());
-                list(deps, items).fallible()
+                let table = args[0].value.field(0);
+                let Shape::Table(entries) = &table.shape else {
+                    return Err(self.unknown("ranking a counter without its dictionary"));
+                };
+                let limit = args.last().and_then(|arg| arg.value.integer());
+                // KeyType permits shared strings, but the original dictionary
+                // and the temporary heap are never part of a ranking row.
+                let mut rows = List::many(entries.contents());
+                if entries.len() == Some(0) || limit.is_some_and(|n| n <= 0) {
+                    rows = List::default();
+                } else if let (Some(n), Some(limit)) = (entries.len(), limit) {
+                    rows.complete(n.min(limit as usize));
+                }
+                Fact {
+                    own: deps,
+                    shape: Shape::List(rows),
+                }
+                .fallible()
             }
             "std.db.kv.Store.get_in" => fresh(args.len() - 1).option().fallible(),
             "std.db.kv.Scan.next_in" => {
@@ -463,7 +490,6 @@ impl Frame<'_, '_> {
             | "std.bytes.Bytes.clear"
             | "std.bytes.Bytes.is_empty"
             | "std.bytes.with_capacity"
-            | "std.collections.Counter.new"
             | "std.bytes.Bytes.set"
             | "std.bytes.Bytes.get"
             | "std.bytes.Bytes.truncate"

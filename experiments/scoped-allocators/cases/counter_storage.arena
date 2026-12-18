@@ -1,0 +1,28 @@
+from std.collections import Counter
+
+def make[K: KeyType]() -> Result[Counter[K], AllocError]:
+    Counter[K]()
+
+def main() -> Result[(), IoError | AllocError]:
+    keys = trace("keys", 0)?
+    table = trace("table", 0)?
+    mut counts = with use(&table):
+        make[str]()?
+    with use(&keys):
+        counts.add(f"counter key {7}"?, 2).unwrap()
+    other = trace("other", 0)?
+    with use(&other):
+        counts.add(f"counter key {7}"?, 3).unwrap()
+    drop(other)
+    print(counts.len(), counts.count(&"counter key 7"))?
+    rows = trace("rows", 0)?
+    best = with use(&rows):
+        counts.most_common(1)?
+    print(counts.remove(&"counter key 7"), counts.is_empty())?
+    drop(counts)
+    drop(table)
+    print(best)?
+    drop(best)
+    drop(keys)
+    drop(rows)
+    Ok(())
