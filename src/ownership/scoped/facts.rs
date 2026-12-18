@@ -456,6 +456,20 @@ impl Fact {
     }
 
     pub fn written_via(&mut self, before: &Fact, at: &Position, label: &str) {
+        // A callback may save a share from another field of the same
+        // receiver. Compare matching fields before collapsing their
+        // dependencies to one trace per provider.
+        if self.own == before.own
+            && let (Shape::Fields(new), Shape::Fields(old)) = (&mut self.shape, &before.shape)
+            && new.len() == old.len()
+        {
+            for ((_, value), (_, prior)) in new.iter_mut().zip(old) {
+                if value != prior {
+                    value.written_via(prior, at, label);
+                }
+            }
+            return;
+        }
         // Updating one dictionary entry or field leaves its siblings'
         // origins alone. A later clear must not take credit for storage
         // introduced by an earlier call.

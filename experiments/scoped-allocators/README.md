@@ -73,6 +73,13 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `report.arena` runs URL parsing, Counter ranking and JSON encoding
   under one provider. Change `Result[bool,` to `Result[str,` and
   `Ok(correct)` to `Ok(encoded)` to keep a dependency in `result.Ok`.
+- `json_storage.arena` puts encoder buffers and text in separate
+  providers. Change `self.strings.decode_text` to `self.buffers.decode_text`
+  to make the workspace escape. Remove `drop(first)` or `drop(last)`
+  to see which chunk outlives the encoder.
+- `json_writer.arena` delivers one byte, fails and retries the remaining
+  three. Remove `writer.saved = ""` to see how `json.write_pending`
+  can leave the destination holding a share even on failure.
 - `format_roles.arena` gives a writer, its field conversions and its
   final string separate providers. Select `workspace` in place of
   `destination` to see `text` prevent the early drop. Removing

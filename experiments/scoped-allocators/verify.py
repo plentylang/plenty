@@ -64,6 +64,8 @@ PREMATURE = {
         ("    ok: i64\n    arena: alloc.Allocator", "    arena: alloc.Allocator\n    ok: i64"),
         ("nodes, last()?, a", "nodes, a, last()?"),
     ],
+    "json_storage": [("self.strings.decode_text", "self.buffers.decode_text")],
+    "json_writer": [('    writer.saved = ""\n', "")],
     "key_transfer": [("    drop(replacement)\n", "")],
     "literal_index": [('len("é")', '"é".byte_len()')],
     "long_range": [("pop(40)", "pop(39)")],

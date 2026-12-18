@@ -33,6 +33,86 @@ fn family(name: &str) -> String {
     out
 }
 
+// These library helpers can choose storage or forward calls into user
+// code. Follow the instantiated bodies just like ordinary source. In
+// particular, one provider argument can use distinct fields for a byte
+// buffer and for the string decoded from it.
+fn inferred(name: &str) -> bool {
+    matches!(
+        name,
+        "std.fmt.Spec.new"
+            | "std.fmt.Spec.__init__"
+            | "$const.std.fmt.depth_ceiling"
+            | "NonNegative.get"
+            | "std.fmt.spec"
+            | "std.fmt.spec_count"
+            | "std.fmt.spec_align"
+            | "std.fmt.spec_fill"
+            | "std.fmt.repr_result"
+            | "std.fmt.allocation_only"
+            | "std.fmt.allocation_or_format"
+            | "std.fmt.string_formatter"
+            | "std.fmt.string_formatter_in"
+            | "std.fmt.finish"
+            | "std.fmt.finish_in"
+            | "std.fmt.stored"
+            | "std.fmt.Formatter.new"
+            | "std.fmt.Formatter"
+            | "std.fmt.Formatter.__init__"
+            | "std.io.Cursor.new"
+            | "std.io.Cursor.__init__"
+            | "std.io.cursor"
+            | "std.fmt._debug_string_in"
+            | "std.fmt.ascii_string_in"
+            | "std.fmt.ascii_string"
+            | "std.fmt.debug_string"
+            | "std.fmt.Formatter.enter"
+            | "std.fmt.Formatter.leave"
+            | "std.error.map_error"
+            | "std.json.limits"
+            | "std.json.Limits.new"
+            | "std.json.Limits.__init__"
+            | "std.json.encoder"
+            | "std.json.encoder_in"
+            | "$const.std.json.depth_ceiling"
+            | "std.json.make_encoder"
+            | "$const.std.json.emit_top"
+            | "std.json.Encoder.new"
+            | "std.json.Encoder.__init__"
+            | "std.json.JsonError.new"
+            | "std.json.JsonError.__init__"
+            | "std.json.Encoder.take"
+            | "std.json.Encoder.pending"
+            | "std.json.Encoder.written"
+            | "std.json.Encoder.is_complete"
+            | "$const.std.json.emit_done"
+            | "std.json.complete"
+            | "std.json.Encoder.start_array"
+            | "std.json.Encoder.end_array"
+            | "$const.std.json.in_array"
+            | "std.json.Encoder.integer"
+            | "std.json.Encoder.value"
+            | "std.json.Encoder.settle"
+            | "std.json.encode"
+            | "std.json.encode_in"
+            | "std.json.encode_text"
+            | "std.json.encode_text_in"
+            | "std.json.encoded_text"
+            | "std.json.encoded_value"
+            | "std.json.reserved"
+            | "std.json.unplaced"
+            | "std.json.faulted"
+            | "std.json.bytes_fault"
+            | "std.json.write_pending"
+            | "std.io.write_all"
+            | "std.io.interrupted"
+            | "std.io.Partial.new"
+            | "std.io.Partial.__init__"
+            | "std.io.Cursor.write"
+            | "std.io.displaced"
+    )
+}
+
 fn cursor_writer(f: &CompiledFn, i: usize) -> bool {
     matches!(f.sig.inputs.get(i), Some((_, Ty::Ref(t, true)))
         if matches!(t.as_ref(), Ty::Class(c) if c.name.as_ref() == "std.fmt.Formatter[std.io.Cursor]"))
@@ -71,9 +151,6 @@ impl Frame<'_, '_> {
         )
     }
 
-    // Keep the construction and final decoding of a formatter visible to
-    // the same analysis as its generated caller. In particular no symbol
-    // suffix can decide which of the writer and result providers escapes.
     pub(super) fn contract_name(
         &self,
         s: &State,
@@ -120,37 +197,9 @@ impl Frame<'_, '_> {
                 "an unrouted factory `{name}` under a selected allocator"
             )));
         }
-        if matches!(
-            name.as_str(),
-            "std.fmt.Spec.new"
-                | "std.fmt.Spec.__init__"
-                | "$const.std.fmt.depth_ceiling"
-                | "NonNegative.get"
-                | "std.fmt.spec"
-                | "std.fmt.spec_count"
-                | "std.fmt.spec_align"
-                | "std.fmt.spec_fill"
-                | "std.fmt.repr_result"
-                | "std.fmt.allocation_only"
-                | "std.fmt.allocation_or_format"
-                | "std.fmt.string_formatter"
-                | "std.fmt.string_formatter_in"
-                | "std.fmt.finish"
-                | "std.fmt.finish_in"
-                | "std.fmt.stored"
-                | "std.fmt.Formatter.new"
-                | "std.fmt.Formatter"
-                | "std.fmt.Formatter.__init__"
-                | "std.io.Cursor.new"
-                | "std.io.Cursor.__init__"
-                | "std.io.cursor"
-                | "std.fmt._debug_string_in"
-                | "std.fmt.ascii_string_in"
-                | "std.fmt.ascii_string"
-                | "std.fmt.debug_string"
-                | "std.fmt.Formatter.enter"
-                | "std.fmt.Formatter.leave"
-        ) {
+        // A mapper closure is specialized with its enclosing helper.
+        // Infer the actual callable, including its capture effects.
+        if inferred(&name) || symbol.starts_with("__plenty_closure_") {
             return Ok(None);
         }
         Ok(Some(name))
@@ -251,7 +300,7 @@ impl Frame<'_, '_> {
             {
                 empty().fallible()
             }
-            "std.bytes.Bytes.to_text" | "std.fmt.reserve_spelling" | "std.bytes.Bytes.resize" => {
+            "std.bytes.Bytes.to_text" | "std.fmt.reserve_spelling" | "std.bytes.empty" => {
                 empty().fallible()
             }
             "std.alloc.system" => empty(),
@@ -301,13 +350,29 @@ impl Frame<'_, '_> {
             "std.bytes.Bytes.new" => Fact::fields([("_owner".into(), args[0].value.clone())]),
             // Growth writes bytes into the receiver. It never keeps
             // the source view or switches to the active allocator.
-            "std.bytes.Bytes.extend" => empty().fallible(),
-            "std.io.cursor" => Fact::fields([("data".into(), args[0].value.clone())]),
-            "std.url.parse_in"
-            | "std.json.encode_text_in"
-            | "std.json.encode_in"
-            | "std.json.encoder_in" => fresh(0).fallible(),
-            "std.json.Encoder.take" => Fact::fresh(args[0].value.own.clone(), &self.at).fallible(),
+            "std.bytes.Bytes.extend" | "std.bytes.Bytes.reserve" | "std.bytes.Bytes.resize" => {
+                empty().fallible()
+            }
+            "std.bytes.Bytes.empty_like" => fresh(0).fallible(),
+            // Emission grows the two buffers in place and retains no
+            // input. Either exit can change the state and byte count.
+            // In particular a later error can expose the new offset.
+            "std.json.Encoder.emit_value"
+            | "std.json.Encoder.emit_open"
+            | "std.json.Encoder.emit_close"
+            | "std.json.Encoder.emit_integer" => {
+                let mut encoder = args[0].value.clone();
+                if let Shape::Fields(fields) = &mut encoder.shape {
+                    for (_, field) in fields {
+                        if matches!(field.shape, Shape::Int(_) | Shape::Bool(_)) {
+                            field.shape = Shape::Opaque;
+                        }
+                    }
+                    s.replace(args[0].target()?, encoder)?;
+                }
+                empty().fallible()
+            }
+            "std.url.parse_in" => fresh(0).fallible(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
             "std.collections.Counter.add" => {
                 if args[1].value.controls() {
@@ -375,16 +440,10 @@ impl Frame<'_, '_> {
             | "std.bytes.with_capacity"
             | "std.collections.Counter.new"
             | "std.url.parse"
-            | "std.json.limits"
-            | "std.json.encoder"
-            | "std.json.encode"
-            | "std.json.encode_text"
-            | "std.json.write_pending"
-            | "std.json.Encoder.start_array"
-            | "std.json.Encoder.end_array"
-            | "std.json.Encoder.integer"
-            | "std.json.Encoder.pending"
-            | "std.json.Encoder.written"
+            | "std.bytes.Bytes.set"
+            | "std.bytes.Bytes.get"
+            | "std.bytes.Bytes.truncate"
+            | "std.bytes.Bytes.overwrite"
             | "std.db.kv.memory"
             | "std.db.kv.Store.scan_all"
             | "std.db.kv.Store.put"

@@ -189,10 +189,10 @@ excludes uncertain borrowed positions, mutable access to an owner from
 a suspended generator, arbitrary destructor effects, foreign calls and
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
-breaks the proof at the caller. Registration, provider callbacks, individual
-cursor writes, field conversion primitives and selected library operations
-use trusted contracts. There is no independently checked interface for
-separate compilation.
+breaks the proof at the caller. Registration, provider callbacks, byte
+buffer primitives, JSON emission, field conversions and selected library
+operations use trusted contracts. There is no independently checked
+interface for separate compilation.
 
 ### Why checking the lowered program matters
 
@@ -239,6 +239,11 @@ separate compilation.
   A test redirects only the helper's final call to independent storage.
   The caller can then release its provider with the string live, even
   though the template and helper signature are identical.
+- A JSON encoder starts with zero bytes written. Emission can change the
+  count on either exit. Keeping the initial zero would skip an error
+  branch that saves a label at offset one. The checker forgets the
+  count and follows `take` through replacement and error construction.
+  The saved label prevents early release of its provider.
 - An explicit borrowed method receiver can delay teardown even when all
   grants balance. With the ordinary compiler, `(&a).list_with_capacity`
   lost 280 bytes including indirect storage in a reduced Valgrind case.
@@ -249,14 +254,14 @@ separate compilation.
 
 ## Native results
 
-All 112 runnable cases passed `--check` and produced identical output in
+All 114 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 69 edits that request premature release,
+tries `escapes.arena` and 71 edits that request premature release,
 including edits in four package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 420 attempts produced a binary.
+combinations. None of the 432 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-224 default and fast-compile runs. These checks cover
+228 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -419,7 +424,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 271 attempts
+The sweeps below refuse each successive request. All 278 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter, JSON and formatting.
 
@@ -428,6 +433,7 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
+| JSON encoding with separate workspace and string storage | 6 + 1 |
 | Comprehension formatting three names | 21 |
 | Empty, sized and range-based lists and two text conversions | 9 + 22 |
 | Generic initializer and omitted argument expressions | 10 + 10 |
@@ -453,6 +459,20 @@ success and all 17 refusals. Each failure preserved the operation's
 error type, including the JSON offset. The provider was destroyed
 before the caller inspected the boolean or error. Returning the
 encoded string instead left `result.Ok` dependent on the provider.
+
+In `json_storage.arena` one argument supplies two providers. Six grants
+held the encoding workspace. One held the final text. The checker follows
+`encode_text_in` through both user methods, so the caller can destroy the
+workspace before printing the text. Decoding through the buffer provider
+instead keeps it live through `result.Ok`. On each refusal both providers
+were destroyed before the caller printed the error.
+
+In `json_writer.arena` a writer accepted `[`, saved a label and returned
+an error on its second call. The checker follows `write_pending` through
+`write_all` into the resolved writer. Clearing the source label alone
+leaves `writer.saved` live. Clearing both releases the label before retry.
+Only `42]` remained pending. The writer held `[42]` after the encoder
+and its workspace were gone.
 
 In `format_roles.arena` three ordinary helpers start a writer, render a
 list and publish the text. Explicit selections under a one-byte ambient

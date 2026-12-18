@@ -3200,6 +3200,83 @@ fn scoped_consumers_observe_their_storage_contracts() {
 }
 
 #[test]
+fn json_result_storage_is_independent_of_the_encoder_workspace() {
+    let source = case("json_storage");
+    let out = native(&source);
+    let mut runs = out.split_terminator("baseline\n").collect::<Vec<_>>();
+    let chunks = runs.pop().unwrap();
+    let complete = runs.pop().unwrap();
+    assert_eq!(complete.matches("grant workspace ").count(), 6);
+    assert_eq!(complete.matches("grant out ").count(), 1);
+    assert!(complete.contains("destroy workspace\n[123456789,987654321]\nfree out "));
+    assert_eq!(runs.len(), 7);
+    for (index, attempt) in runs.iter().enumerate() {
+        let offset = [0, 0, 0, 0, 1, 11, 21][index];
+        let (label, request) = if index < 6 {
+            ("workspace", index + 1)
+        } else {
+            ("out", 1)
+        };
+        refused_prefix(
+            complete,
+            attempt,
+            label,
+            request,
+            &format!(
+                "destroy workspace\ndestroy out\nstd.json.JsonError(fault=std.json.JsonFault.Allocation(AllocError.OutOfMemory), offset={offset}, line=0, column=0)\n"
+            ),
+        );
+    }
+
+    // take() first needs an empty replacement. Failure leaves the old
+    // byte and its offset intact. Each successful chunk outlives the encoder.
+    assert!(chunks.contains("destroy unused\ngrant pending 3 "));
+    assert!(!chunks.contains("grant unused "));
+    assert!(chunks.contains("refuse pending 5\n"));
+    assert!(chunks.contains("failed after 1 byte 1\nfree labels "));
+    assert!(chunks.contains("destroy labels\ngrant pending 6 "));
+    assert!(chunks.contains("4 0\nfree pending "));
+    assert!(chunks.contains("91 52 50 93\nfree pending "));
+    for (name, provider) in [
+        ("first", "workspace"),
+        ("last", "workspace"),
+        ("saved", "labels"),
+        ("text", "destination"),
+    ] {
+        reject(
+            &source.replace(&format!("    drop({name})\n"), ""),
+            &[&format!("allocator `{provider}`"), &format!("`{name}`")],
+        );
+    }
+    reject(
+        &source.replace("self.strings.decode_text", "self.buffers.decode_text"),
+        &["allocator `workspace`", "result.Ok", "`render` returned"],
+    );
+}
+
+#[test]
+fn json_short_writes_keep_only_the_suffix_and_publish_callback_effects() {
+    let source = case("json_writer");
+    let out = native(&source);
+    assert!(out.contains("True\n3 4 1 recording a partial write 42\nfree labels "));
+    assert!(out.contains("destroy labels\n0 4 4 3\nfree pending "));
+    assert!(out.contains("destroy pending\n91 52 50 93\nfree bytes "));
+    assert_eq!(out.matches("grant bytes ").count(), 2);
+    reject(
+        &source.replace("    writer.saved = \"\"\n", ""),
+        &[
+            "allocator `labels`",
+            "writer.saved",
+            "`std.json.write_pending` wrote to `writer`",
+        ],
+    );
+    reject(
+        &source.replace("    drop(writer)\n", ""),
+        &["allocator `storage`", "writer.sink"],
+    );
+}
+
+#[test]
 fn every_refusal_in_a_fresh_result_releases_the_completed_prefix() {
     let source = case("refusals");
     let output = native(&source);
