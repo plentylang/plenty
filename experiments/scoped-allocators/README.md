@@ -73,6 +73,15 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `report.arena` runs URL parsing, Counter ranking and JSON encoding
   under one provider. Change `Result[bool,` to `Result[str,` and
   `Ok(correct)` to `Ok(encoded)` to keep a dependency in `result.Ok`.
+- `url_codec.arena` encodes and decodes bytes and text, normalizes
+  query pairs and writes a URL. Remove `drop(result)` to retain the
+  last string in `result.Ok.0`. Compare the independent errors in
+  `url_errors.arena`.
+- `url_storage.arena` separates temporary buffers, pairs and decoded
+  fields. Change `destination.decode_text` to `self.rows.decode_text`
+  to keep the list provider alive through `last.key`. The user helper
+  and a library local both use the name `pairs`. The loader records
+  which uses resolve to local bindings before the routing pass.
 - `counter_storage.arena` sets separate providers for the dictionary,
   keys and ranking. Change `{7}` to `{8}` in the second insertion to
   retain both keys. In `counter_errors.arena` move `drop(keys)` above

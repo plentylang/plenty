@@ -5,6 +5,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub locals: LocalUses,
     pub selected: HashSet<String>,
     pub ordinary: HashSet<String>,
     pub addresses: HashSet<String>,
@@ -32,22 +33,20 @@ pub(super) fn method_group(name: &str) -> String {
 // Follow these bodies even for explicit *_in calls. The argument still
 // controls its named role, and its methods can also allocate independently.
 pub(super) fn forwards_policy(name: &str) -> bool {
-    matches!(
-        name,
-        "std.fmt.string_formatter_in"
-            | "std.fmt.finish_in"
-            | "std.url.parse_in"
-            | "std.url.optional"
-            | "std.url.text_of"
-            | "std.json.encoder_in"
-            | "std.json.encode_in"
-            | "std.json.encode_text_in"
-            | "std.json.write_value"
-            | "std.json.write_value_in"
-            | "std.json.write_encoded"
-            | "std.json.write_pending"
-            | "std.io.write_all"
-    )
+    name.strip_suffix("_in")
+        .and_then(selected_function)
+        .is_some()
+        || matches!(
+            name,
+            "std.url.optional"
+                | "std.url.text_of"
+                | "std.url.decoded_part"
+                | "std.json.write_value"
+                | "std.json.write_value_in"
+                | "std.json.write_encoded"
+                | "std.json.write_pending"
+                | "std.io.write_all"
+        )
 }
 
 pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
@@ -60,6 +59,7 @@ pub(super) fn forwards_method(owner: &str, name: &str) -> bool {
             | ("std.db.kv.Scan", "next_in")
             | ("std.db.sqlite.Statement", "blob_in" | "optional_blob_in")
             | ("std.db.sqlite.rows.Reader", "collect_in")
+            | ("std.url.Url", "to_string_in")
             | (
                 "std.alloc.Allocator",
                 "sort_stable_by_key" | "sort_by_cached_key"
@@ -74,11 +74,13 @@ pub(super) struct Routes {
     pub error: Option<Box<dyn Error>>,
     pub selects: bool,
     pub indirect: bool,
-    pub bindings: HashSet<String>,
 }
 
-pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
-    let mut plan = Plan::default();
+pub(super) fn analyze(program: &mut modules::Resolved, locals: LocalUses) -> Result<Plan> {
+    let mut plan = Plan {
+        locals,
+        ..Plan::default()
+    };
     let user = |at: &Token| {
         !at.source()
             .is_some_and(|s| program.standard_sources.contains(&s))
@@ -103,7 +105,7 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
             if f.output.name.as_deref() == Some("Generator") {
                 plan.generators.insert(f.name.clone());
             }
-            let mut routes = rewrite::routes(f, &mut plan.addresses);
+            let mut routes = rewrite::routes(f, &mut plan.addresses, &plan.locals);
             if let Some(error) = routes.error.take() {
                 return Err(error);
             }
@@ -175,7 +177,7 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
                     .calls
                     .push((symbol.clone(), None));
             }
-            let mut routes = rewrite::routes(f, &mut plan.addresses);
+            let mut routes = rewrite::routes(f, &mut plan.addresses, &plan.locals);
             // The allocator's sort intrinsics call the user's key indirectly.
             if library && owner == "std.alloc.Allocator" {
                 routes.indirect = true;

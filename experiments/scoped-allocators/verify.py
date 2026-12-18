@@ -121,6 +121,8 @@ PREMATURE = {
     "tracked_share": [("    handles.clear()\n", "")],
     "trim": [("lines[1:-1]", "lines[1:]")],
     "unknown_key": [("    drop(saved)\n", "")],
+    "url_codec": [("    drop(result)\n", "")],
+    "url_storage": [("            drop(last)\n", "")],
     "view_reads": [("maybe(&rows[:], -3)", "maybe(&rows[:], -2)")],
     "worker_borrow": [("    drop(xs)\n", "")],
     "writer_receipt": [("    drop(receipt)\n", "")],
@@ -257,6 +259,16 @@ def moved_copies(source, workspace, memcheck, expected):
            b"lib.plenty:10:9: storage acquired here", b"`next_pair` returned this backing")
 
 
+def moved_pieces(source, workspace, memcheck, expected):
+    app, caller = move_class(source, workspace, "Pieces", "def pairs(",
+                             "import std.alloc as alloc\nimport std.bytes as binary")
+    if compare(app, workspace, memcheck) != expected:
+        raise SystemExit("moving the query storage callback changed the allocation trace")
+    app.write_text(caller.replace("            drop(last)\n", ""), encoding="utf-8")
+    reject(app, workspace, b"cannot destroy allocator `labels`", b"`last.key` may depend",
+           b"lib.plenty:16:9: storage acquired here", b"`pairs` returned this backing")
+
+
 def compare(source, workspace, memcheck):
     expected = None
     for flags in MODES:
@@ -297,6 +309,10 @@ def main():
                     releases += len(SHARED_FIELDS)
                 if source == CASES / "writer_receipt.arena":
                     moved_writer(source, workspace, args.memcheck, expected)
+                    passed += 1
+                    releases += 1
+                if source == CASES / "url_storage.arena":
+                    moved_pieces(source, workspace, args.memcheck, expected)
                     passed += 1
                     releases += 1
                 if source == CASES / "kv_storage.arena":

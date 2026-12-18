@@ -278,16 +278,17 @@ work.
 
 ## Compatibility and adoption
 
-The experiment compares twenty pairs of ordinary and explicit calls.
-Nineteen route through explicit counterparts for URL parsing, three JSON
-factories, two Counter rankings, two sorts, SQLite row collection, five
-SQLite column reads, two key-value reads and three formatting operations. The remaining call,
+The experiment compares 27 pairs of ordinary and explicit calls.
+Of these, 26 route through explicit counterparts for eight URL operations,
+three JSON factories, two Counter rankings, two sorts, SQLite row
+collection, five SQLite column reads, two key-value reads and three
+formatting operations. The remaining call,
 `json.write_value`, inherits the choice through encoder construction and
 the writer callback.
 With `write_value_in` the explicit argument controls the encoder and a
 separate selection can pay for fresh work in the writer.
 
-All 40 call forms remain available. The experiment adds four conveniences
+All 54 call forms remain available. The experiment adds four conveniences
 (`use`, `system`, `current` and `detached_copy`), a controlled owner
 distinction and compiler checks at each boundary.
 
@@ -296,6 +297,10 @@ low-level factories and separate output, workspace and writer choices.
 They express reuse, partial progress and retry points a default cannot
 supply. A caller may also need to select one role inside a library where
 it cannot place a scope.
+
+A URL query can use three providers. Decoding escapes needs temporary
+bytes. The list stores pairs, and the strings in each pair can outlive
+both the list and the temporary bytes.
 
 A SQLite statement can read a fresh blob using the caller's choice.
 Appending that column to an existing buffer uses the buffer's provider.

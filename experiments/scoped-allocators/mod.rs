@@ -2,6 +2,8 @@
 //! policy. The ownership checker proves reclamation on the resulting typed IR.
 use super::*;
 
+use modules::scoped::LocalUses;
+
 mod plan;
 mod rewrite;
 
@@ -17,8 +19,8 @@ pub(super) fn load(
         single = modules::file_graph(path, None)?.1;
         &single
     };
-    let mut program = modules::scoped::load(path, graph)?;
-    let mut plan = plan::analyze(&mut program)?;
+    let (mut program, locals) = modules::scoped::load(path, graph)?;
+    let mut plan = plan::analyze(&mut program, locals)?;
     if !specialize {
         plan.ordinary.retain(|name| plan.addresses.contains(name));
     }
@@ -33,7 +35,7 @@ pub(super) fn reserved(name: &str) -> bool {
 // Before name resolution, only unqualified calls can name an experiment
 // primitive. An explicit import like "from std.alloc import budget" wins.
 pub(super) fn needs_support(f: &mut Function, imported: impl Fn(&str) -> bool) -> bool {
-    rewrite::routes(f, &mut HashSet::default())
+    rewrite::routes(f, &mut HashSet::default(), &LocalUses::default())
         .calls
         .iter()
         .any(|(name, _)| {
@@ -90,6 +92,12 @@ fn selected_function(name: &str) -> Option<&'static str> {
         "std.fmt.string_formatter" => "std.fmt.string_formatter_in",
         "std.fmt.finish" => "std.fmt.finish_in",
         "std.url.parse" => "std.url.parse_in",
+        "std.url.encode_bytes" => "std.url.encode_bytes_in",
+        "std.url.decode_bytes" => "std.url.decode_bytes_in",
+        "std.url.encode" => "std.url.encode_in",
+        "std.url.decode" => "std.url.decode_in",
+        "std.url.query_pairs" => "std.url.query_pairs_in",
+        "std.url.query_text" => "std.url.query_text_in",
         "std.json.encode" => "std.json.encode_in",
         "std.json.encode_text" => "std.json.encode_text_in",
         "std.json.encoder" => "std.json.encoder_in",
@@ -109,6 +117,7 @@ fn selected_method(name: &str, arity: usize) -> Option<&'static str> {
         ("optional_text", 1) => "optional_text_in",
         ("optional_blob", 1) => "optional_blob_in",
         ("collect", 0) => "collect_in",
+        ("to_string", 0) => "to_string_in",
         _ => return None,
     })
 }
@@ -156,7 +165,7 @@ def main() -> Result[(), AllocError]:
         }
         source.push_str("\ndef main() -> ():\n    drop(f24(1))\n");
         let mut program = modules::single(&source).unwrap();
-        let plan = plan::analyze(&mut program).unwrap();
+        let plan = plan::analyze(&mut program, LocalUses::default()).unwrap();
         assert_eq!(plan.ordinary.len(), 26);
         assert!(plan.selected.is_empty());
     }
@@ -191,7 +200,7 @@ def main() -> Result[(), AllocError]:
     Ok(())
 "#;
         let mut program = modules::single(source).unwrap();
-        let plan = plan::analyze(&mut program).unwrap();
+        let plan = plan::analyze(&mut program, LocalUses::default()).unwrap();
         assert_eq!(
             plan.selected,
             HashSet::from_iter(["build".into(), "middle".into(), "alternate".into()])

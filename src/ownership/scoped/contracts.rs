@@ -165,6 +165,51 @@ fn inferred(name: &str) -> bool {
             | "std.db.sqlite.Statement.optional_blob_in"
             | "std.url.parse"
             | "std.url.parse_in"
+            | "std.url.encode_bytes"
+            | "std.url.encode_bytes_in"
+            | "std.url.decode_bytes"
+            | "std.url.decode_bytes_in"
+            | "std.url.encode"
+            | "std.url.encode_in"
+            | "std.url.decode"
+            | "std.url.decode_in"
+            | "std.url.query_pairs"
+            | "std.url.query_pairs_in"
+            | "std.url.query_text"
+            | "std.url.query_text_in"
+            | "std.url.Url.to_string"
+            | "std.url.Url.to_string_in"
+            | "std.url.Ordinary.bytes_with_capacity"
+            | "std.url.Ordinary.empty_list"
+            | "std.url.Pair.new"
+            | "std.url.Pair.__init__"
+            | "std.url.allocated"
+            | "std.url.emit"
+            | "std.url.put"
+            | "std.url.append_encoded"
+            | "std.url.decoded_part"
+            | "std.url.escaped_size"
+            | "std.url.encoded_size"
+            | "std.url.kind_of"
+            | "std.url.percent_from"
+            | "std.url.literal"
+            | "std.url.unreserved"
+            | "std.url.sub_delim"
+            | "std.url.alpha"
+            | "std.url.digit"
+            | "std.url.hex_digit"
+            | "std.url.hex_value"
+            | "$const.std.url.max_port"
+            | "std.url.check"
+            | "std.url.check_host"
+            | "std.url.check_scheme"
+            | "std.url.port_number"
+            | "std.url.until"
+            | "std.url.earliest"
+            | "std.url.byte_find_range"
+            | "std.url.ipv4"
+            | "std.url.ipv6"
+            | "std.url.future"
             | "std.url.Ordinary.new"
             | "std.url.Ordinary.__init__"
             | "std.url.Ordinary.decode_text"
@@ -300,6 +345,13 @@ impl Frame<'_, '_> {
                         | "std.fmt.ascii_string"
                         | "std.fmt.debug_string"
                         | "std.url.parse"
+                        | "std.url.encode_bytes"
+                        | "std.url.decode_bytes"
+                        | "std.url.encode"
+                        | "std.url.decode"
+                        | "std.url.query_pairs"
+                        | "std.url.query_text"
+                        | "std.url.Url.to_string"
                         | "std.json.encode_text"
                         | "std.json.encode"
                         | "std.json.encoder"
@@ -498,9 +550,10 @@ impl Frame<'_, '_> {
             "std.bytes.Bytes.new" => Fact::fields([("_owner".into(), args[0].value.clone())]),
             // Growth writes bytes into the receiver. It never keeps
             // the source view or switches to the active allocator.
-            "std.bytes.Bytes.extend" | "std.bytes.Bytes.reserve" | "std.bytes.Bytes.resize" => {
-                empty().fallible()
-            }
+            "std.bytes.Bytes.push"
+            | "std.bytes.Bytes.extend"
+            | "std.bytes.Bytes.reserve"
+            | "std.bytes.Bytes.resize" => empty().fallible(),
             "std.bytes.Bytes.empty_like" => fresh(0).fallible(),
             // Emission grows the two buffers in place and retains no
             // input. Either exit can change the state and byte count.
@@ -520,15 +573,7 @@ impl Frame<'_, '_> {
                 }
                 empty().fallible()
             }
-            // These grammar checks return positions or scalar faults.
-            // Only the component decoder can choose and retain storage.
-            "std.url.check"
-            | "std.url.check_host"
-            | "std.url.check_scheme"
-            | "std.url.port_number"
-            | "std.url.until"
-            | "std.bytes.to_text" => empty().fallible(),
-            "std.url.byte_find_range" => empty().option(),
+            "std.bytes.to_text" => empty().fallible(),
             "std.json.parse_text" => Fact::opaque(args[0].value.all()).fallible(),
             // SQLite copies bindings. Only a selected text result can
             // retain the caller's provider at this boundary. A blob

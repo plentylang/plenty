@@ -20,12 +20,14 @@ fn selected_name(name: &str, plan: &Plan) -> String {
     }
 }
 
-pub(super) fn routes(f: &mut Function, addresses: &mut HashSet<String>) -> Routes {
+pub(super) fn routes(
+    f: &mut Function,
+    addresses: &mut HashSet<String>,
+    locals: &LocalUses,
+) -> Routes {
     let mut routes = Routes::default();
-    routes
-        .bindings
-        .extend(f.inputs.iter().map(|(name, _)| name.clone()));
     Rewrite {
+        locals,
         plan: &Plan::default(),
         scan: Some((&mut routes, addresses)),
         level: 0,
@@ -158,6 +160,7 @@ fn function(f: &mut Function, plan: &Plan, selected: bool, index: usize) {
         }
     }
     Rewrite {
+        locals: &plan.locals,
         plan,
         scan: None,
         level,
@@ -195,6 +198,7 @@ fn method(policy: Expr, name: &str, args: Vec<Expr>) -> E {
 }
 
 struct Rewrite<'a> {
+    locals: &'a LocalUses,
     plan: &'a Plan,
     scan: Option<(&'a mut Routes, &'a mut HashSet<String>)>,
     level: usize,
@@ -265,7 +269,7 @@ impl Rewrite<'_> {
                         matches!(&manager.kind, E::Call(f, _) if special(f, "system"));
                     let scoped_owner = matches!(&manager.kind, E::Try(inner) if matches!(&inner.kind, E::Call(f, _) if arena_arity(f).is_some()));
                     let selection = matches!(&manager.kind, E::Call(f, _) if special(f, "use"));
-                    if !(override_root || scoped_owner || selection) {
+                    if self.locals.contains(at) || !(override_root || scoped_owner || selection) {
                         self.expression(manager);
                         self.block(body);
                         continue;
@@ -339,14 +343,9 @@ impl Rewrite<'_> {
                     self.selected = outer;
                 }
                 S::Assign {
-                    name,
-                    annotation,
-                    value,
-                    ..
+                    annotation, value, ..
                 } => {
-                    if let Some((routes, _)) = &mut self.scan {
-                        routes.bindings.insert(name.clone());
-                    } else if self.plan.dispatch
+                    if self.plan.dispatch
                         && let Some(ty) = annotation
                     {
                         widen_callable(ty);
@@ -397,10 +396,28 @@ impl Rewrite<'_> {
 
     fn expression(&mut self, e: &mut Expr) {
         let at = &e.at;
+        // A local and a declaration in another module can share a
+        // spelling. Only the declaration takes a direct policy argument.
+        if matches!(e.kind, E::Name(_) | E::Call(..)) && self.locals.contains(at) {
+            match &mut e.kind {
+                E::Name(_) => return,
+                E::Call(_, args) => {
+                    if self.level == 0
+                        && let Some((routes, _)) = &mut self.scan
+                    {
+                        routes.indirect = true;
+                    }
+                    for arg in args {
+                        self.expression(arg);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Some((routes, addresses)) = &mut self.scan {
             if self.level == 0 {
-                routes.indirect |= matches!(&e.kind, E::Invoke(..))
-                    || matches!(&e.kind, E::Call(name, _) if routes.bindings.contains(name));
+                routes.indirect |= matches!(&e.kind, E::Invoke(..));
                 routes.fresh |= match &e.kind {
                     E::Call(f, _) | E::GenericCall(f, _, _) => {
                         special(f, "current")
@@ -477,6 +494,7 @@ impl Rewrite<'_> {
             E::Call(f, args) | E::GenericCall(f, _, args) => {
                 if f == "spawn"
                     && let Some((worker, inputs)) = args.split_first_mut()
+                    && !self.locals.contains(&worker.at)
                     && let E::Name(target) = &mut worker.kind
                 {
                     for arg in inputs {
@@ -603,7 +621,7 @@ impl Rewrite<'_> {
                     self.block(&mut f.body);
                     return;
                 }
-                let demand = routes(f, &mut HashSet::default());
+                let demand = routes(f, &mut HashSet::default(), self.locals);
                 if !demand.fresh
                     && !(self.plan.dispatch && demand.indirect)
                     && !demand
@@ -840,6 +858,7 @@ impl Lower<'_> {
                     "text" | "blob" | "optional_text" | "optional_blob" | "column_name"
                 )
                 | ("std.db.sqlite.rows.Reader", "collect")
+                | ("std.url.Url", "to_string")
                 | ("std.collections.Counter", "most_common" | "least_common")
         ) {
             return None;

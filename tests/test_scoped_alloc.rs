@@ -1340,6 +1340,30 @@ fn recursive_and_indirect_effects_are_relative_to_each_callers_policy() {
     }
 }
 
+// The value on the right is a declaration. Each later use of the
+// same spelling denotes a resolved local or callable parameter.
+#[test]
+fn a_local_callable_can_share_a_name_with_its_selected_target() {
+    let source = case("callback");
+    let shadowed = source
+        .replace("f: &F", "make: &F")
+        .replace("    f(n)", "    make(n)")
+        .replace("    f = make", "    make = make")
+        .replace("f(1)?", "make(1)?")
+        .replace("&f, 2", "&make, 2")
+        .replace("f(3)?", "make(3)?");
+    assert_eq!(native(&source), native(&shadowed));
+    for (name, owner) in [("x", "a"), ("y", "b")] {
+        reject(
+            &shadowed.replace(&format!("    drop({name})\n"), ""),
+            &[
+                &format!("allocator `{owner}`"),
+                &format!("`{name}` depends"),
+            ],
+        );
+    }
+}
+
 #[test]
 fn closures_retain_construction_policy_and_write_through_borrowed_captures() {
     let source = case("closure");
@@ -4550,6 +4574,137 @@ fn shared_patterns_keep_possible_backing_after_losing_the_variant() {
     // A precise index leaves the original Missing variant at the front.
     let known = early.replace("len(f\"{1.0:.0f}\"?)", "0");
     assert!(native(&known).ends_with("missing\ndestroy names\n"));
+}
+
+#[test]
+fn url_codecs_and_reconstruction_match_explicit_storage_at_each_refusal() {
+    let source = case("url_codec");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 30);
+    for (n, attempt) in attempts[..29].iter().enumerate() {
+        assert_eq!(attempt.matches("grant url ").count(), n);
+        assert!(attempt.contains(&format!("refuse url {}\n", n + 1)));
+        assert!(
+            attempt.ends_with("std.url.UrlError.Allocation(AllocError.OutOfMemory)\ndestroy url\n")
+        );
+    }
+    assert_eq!(attempts[29].matches("grant url ").count(), 29);
+    assert!(attempts[29].contains(
+        r#"("https://example.test:8080/a?long%20key=value%26other&short=two%2Bparts#frag", 40, 2)"#
+    ));
+    let mut explicit = source
+        .replace("    bytes = url.", "    pool = current()\n    bytes = url.")
+        .replace("result.to_string()", "result.to_string_in(&pool)");
+    for operation in [
+        "encode_bytes",
+        "decode_bytes",
+        "encode",
+        "decode",
+        "query_pairs",
+        "query_text",
+    ] {
+        explicit = explicit.replace(
+            &format!("url.{operation}("),
+            &format!("url.{operation}_in(&pool, "),
+        );
+    }
+    assert_eq!(out, native(&explicit));
+    reject(
+        &source.replace("    drop(result)\n", ""),
+        &[
+            "allocator `out`",
+            "`result.Ok.0` depends",
+            "`transform` returned this backing",
+        ],
+    );
+}
+
+#[test]
+fn url_query_storage_follows_the_actual_factory_and_the_extracted_field() {
+    // The local list inside std.url.query_pairs_in and the user
+    // function that calls it are both named pairs.
+    let source = case("url_storage");
+    let out = native(&source);
+    let attempts: Vec<_> = out.split_terminator("baseline\n").collect();
+    assert_eq!(attempts.len(), 14);
+    for (provider, calls) in [("scratch", 6), ("entries", 3), ("labels", 4)] {
+        assert_eq!(out.matches(&format!("refuse {provider} ")).count(), calls);
+        assert_eq!(
+            attempts[13].matches(&format!("grant {provider} ")).count(),
+            calls
+        );
+    }
+    for attempt in &attempts[..13] {
+        assert!(attempt.ends_with(
+            "destroy entries\ndestroy labels\nstd.url.UrlError.Allocation(AllocError.OutOfMemory)\n"
+        ));
+    }
+    assert!(attempts[13].contains("destroy entries\nsecond name two+parts\nfree labels "));
+    let renamed = source
+        .replace("def pairs(", "def load_pairs(")
+        .replace("        pairs(&policy,", "        load_pairs(&policy,");
+    assert_eq!(out, native(&renamed));
+    for (method, provider) in [
+        ("destination", "labels"),
+        ("self.rows", "entries"),
+        ("self.buffers", "scratch"),
+    ] {
+        let early = source
+            .replace("destination.decode_text", &format!("{method}.decode_text"))
+            .replace("            drop(last)\n", "");
+        let path = if provider == "scratch" {
+            "result.Ok[..]"
+        } else {
+            "last.key"
+        };
+        reject(
+            &early,
+            &[
+                &format!("allocator `{provider}`"),
+                path,
+                "`pairs` returned this backing",
+            ],
+        );
+    }
+}
+
+#[test]
+fn url_errors_outlive_the_workspace_and_an_empty_list_keeps_its_provider() {
+    let source = case("url_errors");
+    let out = native(&source);
+    assert!(out.ends_with(concat!(
+        "destroy scratch\n(std.url.UrlError.InvalidEscape(10), std.url.UrlError.InvalidEscape(28), ",
+        "std.url.UrlError.InvalidUtf8, std.url.UrlError.InvalidPort(21))\nbaseline\n"
+    )));
+    // A user-defined method has the same spelling as Url.to_string.
+    let other = r#"import std.url as url
+
+class Record:
+    value: str
+    def to_string(self) -> str:
+        self.value
+
+def main() -> Result[(), IoError | AllocError | url.UrlError]:
+    a = trace("output", 0)?
+    value = Record("literal value")
+    message = with use(&a):
+        value.to_string()
+    items = with use(&a):
+        url.query_pairs("")?
+    print(len(items))?
+    drop(items)
+    drop(a)
+    print(message)?
+    Ok(())
+"#;
+    let out = native(other);
+    assert_eq!(out.matches("grant output ").count(), 2);
+    assert!(out.ends_with("destroy output\nliteral value\n"));
+    reject(
+        &other.replace("    drop(items)\n", ""),
+        &["allocator `a`", "`items` depends"],
+    );
 }
 
 #[test]

@@ -1,0 +1,22 @@
+import std.url as url
+
+def failure[T](result: Result[T, url.UrlError]) -> url.UrlError:
+    match result:
+        case Ok(_):
+            url.UrlError.MissingScheme
+        case Err(e):
+            e
+
+def main() -> Result[(), IoError | AllocError]:
+    scratch = trace("scratch", 0)?
+    errors = with use(&scratch):
+        first = failure(url.decode_bytes(b"unfinished%"))
+        second = failure(url.query_pairs("long%20key=a%20value&second=%gg"))
+        third = failure(url.decode("%FF"))
+        mut bad = url.parse("https://example.test/invalid", 256).unwrap()
+        bad.port = Some(-2)
+        (first, second, third, failure(bad.to_string()))
+    drop(scratch)
+    print(errors)?
+    print("baseline")?
+    Ok(())

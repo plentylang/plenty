@@ -200,7 +200,7 @@ to an owner from a suspended generator, arbitrary destructor effects, foreign ca
 unresolved indirect targets. It checks the bodies of `current`, the selected
 `Box` adapter and `detached_copy`. A shallow string copy in `detached_copy`
 breaks the proof at the caller. Registration, provider callbacks, byte
-buffer primitives, URL grammar checks, JSON emission, field conversions,
+buffer primitives, JSON emission, field conversions,
 SQLite statement primitives and writes to a reserved slot use trusted
 contracts. The checker follows the generated code that fills, publishes
 or discards each slot. There is no independently checked interface for
@@ -264,17 +264,25 @@ separate compilation.
   such a borrow. The underlying compiler defect is tracked separately as
   issue #1108.
 
+The module resolver distinguishes local uses from global function
+references before the experiment rewrites calls. In `url_storage.arena`
+the user function `pairs` used to change how the compiler interpreted a
+list called `pairs` inside the library. The test also renames the helper
+and compares the traces. In a separate check, `make = make` takes a
+function as a value and subsequent calls use the local binding. Both
+the local and a same-named callable parameter inherit the selection.
+
 ## Native results
 
-All 133 runnable cases passed `--check` and produced identical output in
+All 137 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 90 edits that request premature release.
-These include moving the reading list pipeline, a writer and a storage
-callback across packages before making the edits. Each diagnostic agreed
-across the six check and build combinations. None of the 546 attempts
+tries `escapes.arena` and 93 edits that request premature release.
+These include moving the reading list pipeline, a writer and two storage
+callbacks across packages before making the edits. Each diagnostic agreed
+across the six check and build combinations. None of the 564 attempts
 produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-266 default and fast-compile runs. These checks cover
+274 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -443,7 +451,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 350 attempts
+The sweeps below refuse each successive request. All 392 attempts
 reported the error. A caller can retain earlier published writes.
 Unpublished storage was released. Explicit selection matched the
 traces for URL, Counter ranking, JSON, SQLite and formatting.
@@ -452,6 +460,8 @@ traces for URL, Counter ranking, JSON, SQLite and formatting.
 | --- | ---: |
 | Child registration and list construction through the same parent | 2 + 3 |
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
+| URL bytes, text, query pairs and final string | 29 |
+| Query pairs with separate buffers, list and string providers | 6 + 3 + 4 |
 | Counter construction and the first insertion | 2 + 3 |
 | Counter updates after construction | 8 |
 | Ranking with a separate stable sort workspace | 1 |
@@ -619,6 +629,23 @@ removing the entry and dropping the local name.
 | [JSON](../../design/stdlib/json.md) | Encoding to bytes took six grants, text seven. Refusing the text conversion propagated an error. A separately configured encoder refused the replacement in `take` at request five, preserved one pending byte and succeeded at six. `write_pending` used a cursor with its own two writer grants. |
 | [SQLite](../../design/stdlib/sqlite-rows.md) | Fresh collection of two TEXT/BLOB rows used nine grants. Existing-list refusal at six released the partial row. With a pre-existing A row in a B list, refusal at ten preserved that row and one complete new row. Retry appended only the pending row. Clearing discharged A while B remained live. A surviving name also blocks release. |
 | [Key-value reads](../../design/stdlib/kv.md) | With a limit of one, A granted two key requests then refused the value. Both grants returned before A was dropped. B granted four requests for the same row. Either buffer blocks destruction of B. A successful lookup used two grants. A missing key and the exhausted scan made zero grants. |
+
+In `url_codec.arena` the checker follows the URL grammar, percent
+encoding and decoding, query conversion and final assembly. The seven
+operations after parsing used 29 grants. Ordinary calls and explicit
+B13 calls produced the same 1,019 lines across the refusal sweep and a
+successful round trip. A literal plus in the query value became `%2B`.
+Only the final string kept the result provider alive. In `url_errors.arena`
+the caller printed escape offsets 10 and 28, an invalid UTF-8 error and
+an invalid port at byte 21 after dropping the provider.
+
+In `url_storage.arena` the query needed six requests for temporary bytes,
+three for the list and four for strings. Every refusal released all
+three providers before the caller printed the error. After success the
+last key and value needed only the string provider. Moving the storage
+factory into a package reproduced all 307 lines. Changing one method
+to decode through the list provider made `last.key` keep it alive.
+An empty query also retains the list provider for later growth.
 
 In `sqlite_values.arena` reading a column name, two text values and
 two blobs used seven requests. The explicit and inherited calls matched

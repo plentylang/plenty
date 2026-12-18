@@ -421,7 +421,7 @@ impl Frame<'_, '_> {
             | C::TextByteLen
             | C::TextIndex
             | C::TextView(TextViewOp::Len | TextViewOp::Compare(..))
-            | C::Bytes(BytesOp::Item | BytesOp::Len | BytesOp::Capacity) => {
+            | C::Bytes(BytesOp::Item | BytesOp::Len | BytesOp::Capacity | BytesOp::Find) => {
                 for arg in args.iter().rev() {
                     if arg.place.is_none() {
                         self.destroy(&mut s, &arg.value, &arg.name(self.f), "temporary cleanup")?;

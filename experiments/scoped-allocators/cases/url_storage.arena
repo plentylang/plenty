@@ -1,0 +1,55 @@
+import std.alloc as alloc
+import std.bytes as binary
+import std.url as url
+
+pub class Pieces:
+    pub buffers: alloc.Allocator
+    pub rows: alloc.Allocator
+
+    pub def bytes_with_capacity(self, count: i64) -> Result[binary.Bytes, AllocError]:
+        self.buffers.bytes_with_capacity(count)
+
+    pub def empty_list[T](self) -> Result[list[T], AllocError]:
+        self.rows.empty_list[T]()
+
+    pub def decode_text(self, value: &[u8]) -> Result[str, binary.BytesError]:
+        destination = current()
+        destination.decode_text(value)
+
+def pairs(storage: &Pieces, input: &strview) -> Result[list[url.Pair], url.UrlError]:
+    url.query_pairs_in(storage, input)
+
+def attempt(work: i64, rows: i64, text: i64) -> Result[(), IoError | AllocError]:
+    scratch = trace("scratch", work)?
+    entries = trace("entries", rows)?
+    labels = trace("labels", text)?
+    policy = Pieces(scratch.share(), entries.share())
+    result = with use(&labels):
+        pairs(&policy, "long%20key=value%26other&second%20name=two+parts")
+    drop(policy)
+    drop(scratch)
+    match result:
+        case Ok(values):
+            mut items = values
+            last = items.pop().unwrap()
+            drop(items)
+            drop(entries)
+            print(last.key, last.value)?
+            drop(last)
+            drop(labels)
+        case Err(error):
+            drop(entries)
+            drop(labels)
+            print(error)?
+    print("baseline")?
+    Ok(())
+
+def main() -> Result[(), IoError | AllocError]:
+    for at in range(1, 7):
+        attempt(at, 0, 0)?
+    for at in range(1, 4):
+        attempt(0, at, 0)?
+    for at in range(1, 5):
+        attempt(0, 0, at)?
+    attempt(0, 0, 0)?
+    Ok(())

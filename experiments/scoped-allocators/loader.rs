@@ -3,10 +3,43 @@
 use super::*;
 use crate::frontend::scoped_alloc;
 
+// Keep source positions rather than another copy of each identifier.
+// The position survives specialization and cloning of the selected body.
+#[derive(Default)]
+pub(in crate::frontend) struct LocalUses(HashSet<(Option<FileId>, u32, u32)>);
+
+impl LocalUses {
+    pub(in crate::frontend) fn contains(&self, at: &Token) -> bool {
+        self.0.contains(&(at.file, at.line, at.column))
+    }
+}
+
+// Local calls may dispatch indirectly. A bare local value matters only
+// when a declaration in the entry module has the same spelling. Other
+// modules' declaration names are already qualified.
+#[derive(Default)]
+pub(super) struct CollectLocals {
+    names: HashSet<String>,
+    uses: std::sync::Mutex<LocalUses>,
+}
+
+impl CollectLocals {
+    pub(super) fn record(&self, e: &Expr) {
+        if let Expression::Name(name) = &e.kind
+            && !self.names.contains(name)
+        {
+            return;
+        }
+        let at = &e.at;
+        let mut uses = self.uses.lock().unwrap();
+        uses.0.insert((at.file, at.line, at.column));
+    }
+}
+
 pub(in crate::frontend) fn load(
     path: &Path,
     graph: &crate::project::SourceGraph,
-) -> Result<Resolved> {
+) -> Result<(Resolved, LocalUses)> {
     let (mut loader, at) = read_graph(path, graph, None, false)?;
     let mut support = false;
     for (source, &index) in &loader.loaded {
@@ -37,16 +70,37 @@ pub(in crate::frontend) fn load(
             })
         };
     }
-    if support {
-        let (prelude, _) = parse(
-            include_str!("support.inc"),
-            Some(Path::new("<scoped prelude>")),
-            String::new(),
-        )?;
-        let deps = loader.standard_imports(&prelude)?;
-        loader.modules.push(prelude);
-        loader.dependencies.push(deps);
-        loader.owners.push(0);
+    if !support {
+        return Ok((
+            resolve_graph(loader, at, Resolution::normal(true))?,
+            LocalUses::default(),
+        ));
     }
-    resolve_graph(loader, at, true)
+    let names = loader
+        .modules
+        .iter()
+        .filter(|module| module.name.is_empty())
+        .flat_map(Module::names)
+        .cloned()
+        .collect();
+    let (prelude, _) = parse(
+        include_str!("support.inc"),
+        Some(Path::new("<scoped prelude>")),
+        String::new(),
+    )?;
+    let deps = loader.standard_imports(&prelude)?;
+    loader.modules.push(prelude);
+    loader.dependencies.push(deps);
+    loader.owners.push(0);
+    let collector = Arc::new(CollectLocals {
+        names,
+        ..CollectLocals::default()
+    });
+    let options = Resolution {
+        require_main: true,
+        local_uses: Some(Arc::clone(&collector)),
+    };
+    let program = resolve_graph(loader, at, options)?;
+    let locals = std::mem::take(&mut *collector.uses.lock().unwrap());
+    Ok((program, locals))
 }

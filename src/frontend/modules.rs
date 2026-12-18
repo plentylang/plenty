@@ -1280,9 +1280,13 @@ pub(super) fn single(source: &str) -> Result<Resolved> {
     let mut dependencies = std::mem::take(&mut loader.dependencies);
     modules.push(module);
     dependencies.push(entry);
-    let mut result = resolve(modules, dependencies, at, true, &|_, import| {
-        loader.module_import_error(import, 0)
-    })?;
+    let mut result = resolve(
+        modules,
+        dependencies,
+        at,
+        Resolution::normal(true),
+        &|_, import| loader.module_import_error(import, 0),
+    )?;
     result.standard_sources.extend(standard_sources);
     Ok(result)
 }
@@ -1292,7 +1296,13 @@ pub(super) fn generated_interface(source: &str) -> Result<Resolved> {
     if !module.imports.is_empty() {
         return Err(at.error("generated runtime interfaces must be self-contained"));
     }
-    resolve(vec![module], vec![vec![]], at, false, &|_, _| None)
+    resolve(
+        vec![module],
+        vec![vec![]],
+        at,
+        Resolution::normal(false),
+        &|_, _| None,
+    )
 }
 
 #[cfg_attr(feature = "profile", hotpath::measure)]
@@ -1898,7 +1908,7 @@ pub(super) fn load_graph_with(
     script: bool,
 ) -> Result<Resolved> {
     let (loader, at) = read_graph(path, graph, appendix, script)?;
-    resolve_graph(loader, at, require_main)
+    resolve_graph(loader, at, Resolution::normal(require_main))
 }
 
 fn read_graph(
@@ -1936,14 +1946,30 @@ fn read_graph(
     Ok((loader, at))
 }
 
-fn resolve_graph(mut loader: Loader, at: Token, require_main: bool) -> Result<Resolved> {
+struct Resolution {
+    require_main: bool,
+    #[cfg(feature = "scoped-alloc-spike")]
+    local_uses: Option<Arc<scoped::CollectLocals>>,
+}
+
+impl Resolution {
+    fn normal(require_main: bool) -> Self {
+        Self {
+            require_main,
+            #[cfg(feature = "scoped-alloc-spike")]
+            local_uses: None,
+        }
+    }
+}
+
+fn resolve_graph(mut loader: Loader, at: Token, options: Resolution) -> Result<Resolved> {
     loader.decimal_literals(None).map_err(|e| at.error(e))?;
     loader.merge_support(None).map_err(|e| at.error(e))?;
     loader.slice_bytes(None).map_err(|e| at.error(e))?;
     let inputs = inputs::Inputs::new(std::mem::take(&mut loader.inputs));
     let modules = std::mem::take(&mut loader.modules);
     let dependencies = std::mem::take(&mut loader.dependencies);
-    let mut result = resolve(modules, dependencies, at, require_main, &|i, import| {
+    let mut result = resolve(modules, dependencies, at, options, &|i, import| {
         loader.module_import_error(import, loader.owners[i])
     })?;
     result.inputs = inputs;
@@ -2199,6 +2225,8 @@ struct ModuleBinding {
 struct Scope {
     block_imports: Arc<Vec<BlockImport>>,
     aliases: Arc<HashMap<String, (Pos, TypeRef)>>,
+    #[cfg(feature = "scoped-alloc-spike")]
+    local_uses: Option<Arc<scoped::CollectLocals>>,
     captures: HashSet<String>,
     uncaptured: HashSet<String>,
     module: String,
@@ -2926,6 +2954,15 @@ impl Scope {
             };
             return Ok(());
         }
+        // The scoped experiment rewrites function values and direct
+        // calls before lowering. Retain the binding decision made here.
+        #[cfg(feature = "scoped-alloc-spike")]
+        if let Some(uses) = &self.local_uses
+            && let Expression::Name(name) | Expression::Call(name, _) = &e.kind
+            && locals.contains_key(name)
+        {
+            uses.record(e);
+        }
         let builtin_call = matches!(&e.kind, Expression::Call(name, _) | Expression::GenericCall(name, _, _) if SHADOWABLE_BUILTINS.contains(&name.as_str()));
         match &mut e.kind {
             Expression::Name(n)
@@ -3413,7 +3450,7 @@ fn resolve(
     mut modules: Vec<Module>,
     mut dependencies: Vec<Vec<usize>>,
     at: Token,
-    require_main: bool,
+    options: Resolution,
     submodule: &SubmoduleError,
 ) -> Result<Resolved> {
     let (errors, _) = parse(
@@ -3586,7 +3623,7 @@ fn resolve(
         public_api: vec![],
         dimension_names,
         at,
-        require_main,
+        require_main: options.require_main,
         inputs: inputs::Inputs::default(),
     };
     for (i, deps) in dependencies.iter().enumerate() {
@@ -3598,6 +3635,8 @@ fn resolve(
         let mut scope = Scope {
             block_imports: Arc::default(),
             aliases: Arc::default(),
+            #[cfg(feature = "scoped-alloc-spike")]
+            local_uses: options.local_uses.clone(),
             captures: HashSet::default(),
             uncaptured: HashSet::default(),
             type_params: Vec::new(),
