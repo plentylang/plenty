@@ -3277,6 +3277,128 @@ fn json_short_writes_keep_only_the_suffix_and_publish_callback_effects() {
 }
 
 #[test]
+fn protocol_requirements_keep_their_declared_signatures() {
+    let source = case("protocol");
+    let out = native(&source);
+    assert!(out.starts_with("create batch\nrefuse batch 1\nTrue\n"));
+    assert_eq!(out.matches("grant batch ").count(), 6);
+    assert!(out.contains("[7, 3]\nfree batch "));
+    assert!(out.contains("[7, 4]\ngrant batch 5 "));
+    assert!(out.contains("[\"selected\"]\nfree batch "));
+    assert!(out.ends_with("destroy batch\n[7, 1]\n"));
+    reject(
+        &source.replace("    drop(saved)\n", ""),
+        &["allocator `a`", "`saved`", "`singleton` returned"],
+    );
+    reject(
+        &source.replace(
+            "pub def make(self, n: i64)",
+            "pub def make(self, n: i64, extra: i64)",
+        ),
+        &["Builder does not satisfy Batch", "signature of `make`"],
+    );
+}
+
+#[test]
+fn writer_allocations_follow_the_caller_through_the_generic_library_helpers() {
+    let source = case("writer_receipt");
+    let out = native(&source);
+    let explicit = source.replace(
+        "json.write_value(writer, tree, bounds)",
+        "provider = current()\n    json.write_value_in(&provider, writer, tree, bounds)",
+    );
+    assert_ne!(explicit, source);
+    assert_eq!(native(&explicit), out);
+
+    let mut runs = out.split("baseline\n").collect::<Vec<_>>();
+    let receipt = "recording a write of 4 bytes\n";
+    assert_eq!(runs.pop().unwrap(), receipt);
+    let split = runs.pop().unwrap();
+    assert_eq!(split.matches("grant buffers ").count(), 4);
+    assert_eq!(split.matches("grant output ").count(), 7);
+    assert!(split.contains(&format!("destroy buffers\n{receipt}free output ")));
+
+    let retry = runs.pop().unwrap();
+    assert_eq!(retry.matches("grant pending ").count(), 4);
+    assert_eq!(retry.matches("grant retry ").count(), 7);
+    let (failures, success) = retry.split_once("create retry\n").unwrap();
+    for (index, attempt) in failures.split("create receipt\n").skip(1).enumerate() {
+        assert_eq!(attempt.matches("grant receipt ").count(), index);
+        assert!(attempt.contains(&format!("refuse receipt {}\n", index + 1)));
+        assert!(attempt.ends_with("True 4 4 unsent\ndestroy receipt\n"));
+    }
+    assert_eq!(failures.matches("refuse receipt ").count(), 7);
+    assert!(success.contains("0 4\nfree pending "));
+    assert!(success.contains(&format!("destroy pending\n{receipt}free retry ")));
+
+    let complete = runs.pop().unwrap();
+    assert_eq!(complete.matches("grant all ").count(), 11);
+    assert!(complete.contains(&format!("{receipt}free all ")));
+    assert!(complete.ends_with("destroy all\npublished\n"));
+    assert_eq!(runs.len(), 11);
+    for (index, attempt) in runs.iter().enumerate() {
+        // The first four requests build the encoder. Failures after that
+        // carry the writer's stream error at the full encoded length.
+        let (fault, offset) = if index < 4 {
+            ("Allocation(AllocError.OutOfMemory)", 0)
+        } else {
+            (
+                "Stream(std.io.StreamError.Allocation(AllocError.OutOfMemory))",
+                4,
+            )
+        };
+        refused_prefix(
+            complete,
+            attempt,
+            "all",
+            index + 1,
+            &format!(
+                "unsent\ndestroy all\nstd.json.JsonError(fault=std.json.JsonFault.{fault}, offset={offset}, line=0, column=0)\n"
+            ),
+        );
+    }
+    reject(
+        &source.replace("    drop(receipt)\n", ""),
+        &[
+            "allocator `labels`",
+            "receipt.saved",
+            "`deliver` wrote to `receipt`",
+        ],
+    );
+    reject(
+        &source.replace("    drop(sink)\n", ""),
+        &[
+            "allocator `output`",
+            "sink.saved",
+            "`std.json.write_value_in` wrote to `sink`",
+        ],
+    );
+}
+
+#[test]
+fn direct_write_all_skips_empty_input_and_restores_the_ordinary_callback() {
+    let source = case("writer_receipt");
+    let (writer, _) = source.split_once("def send[").unwrap();
+    let main = program(
+        r#"policy = trace("label", 1)?
+mut writer = Recording("unsent")
+with use(&policy):
+    print(std.io.write_all(&mut writer, b"Hello").is_err(), writer.saved)?
+    print(std.io.write_all(&mut writer, b"Goodbye").is_ok(), writer.saved)?
+    print(std.io.write_all(&mut writer, b"").is_ok(), writer.saved)?
+print(std.io.write_all(&mut writer, b"Hi").is_ok(), writer.saved)?
+drop(writer)
+drop(policy)"#,
+    );
+    let out = native(&format!("{writer}{main}"));
+    let receipt = "True recording a write of 7 bytes\n";
+    assert!(out.contains("refuse label 1\nTrue unsent\ngrant label 2 "));
+    assert_eq!(out.matches("grant label ").count(), 7);
+    assert!(out.contains(&format!("{receipt}{receipt}free label ")));
+    assert!(out.ends_with("True recording a write of 2 bytes\ndestroy label\n"));
+}
+
+#[test]
 fn every_refusal_in_a_fresh_result_releases_the_completed_prefix() {
     let source = case("refusals");
     let output = native(&source);

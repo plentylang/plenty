@@ -47,39 +47,55 @@ pub(super) fn program(program: &mut modules::Resolved, plan: &Plan) {
             f.name = "$scoped.current".into();
             continue;
         }
-        if f.at
-            .source()
-            .is_some_and(|s| program.standard_sources.contains(&s))
-            || support_function(&f.name)
-        {
+        let standard =
+            f.at.source()
+                .is_some_and(|s| program.standard_sources.contains(&s));
+        if support_function(&f.name) || standard && !plan::forwards_writer(&f.name) {
             continue;
         }
         let selected = plan.selected.contains(&f.name);
-        if selected && plan.ordinary.contains(&f.name) {
+        let separate = selected && plan.separate_body(&f.name);
+        if separate {
             let mut clone = f.clone();
             clone.name = selected_name(&f.name, plan);
             function(&mut clone, plan, true, 0);
             additional.push(clone);
-            function(f, plan, false, 0);
-        } else {
-            function(f, plan, selected, 0);
+        }
+        if !standard {
+            function(f, plan, selected && !separate, 0);
         }
     }
     program.functions.extend(additional);
+    // Conformance is checked before generic specialization. Keep the
+    // required method at its declared arity. Only a selected call to
+    // the resolved implementation can use its hidden policy argument.
+    let required: HashSet<_> = program
+        .protocols
+        .iter()
+        .flat_map(|p| p.methods.iter().map(|m| m.name.as_str()))
+        .collect();
     let classes = program
         .classes
         .iter_mut()
         .map(|c| (&c.name, &mut c.methods));
     let enums = program.enums.iter_mut().map(|e| (&e.name, &mut e.methods));
     for (owner, methods) in classes.chain(enums) {
-        for f in methods {
+        let mut additional = Vec::new();
+        for f in methods.iter_mut() {
             let symbol = crate::record::method(owner, &f.name);
             if plan.methods.contains(&symbol) {
-                // Method dispatch and generic substitution both expect
-                // self first. Share one body across callers of a method.
-                function(f, plan, plan.selected.contains(&symbol), 1);
+                let selected = plan.selected.contains(&symbol);
+                let separate = selected && required.contains(f.name.as_str());
+                if separate {
+                    let mut clone = f.clone();
+                    clone.name.push_str("$selected");
+                    function(&mut clone, plan, true, 1);
+                    additional.push(clone);
+                }
+                function(f, plan, selected && !separate, 1);
             }
         }
+        methods.extend(additional);
     }
 }
 
@@ -219,7 +235,7 @@ impl Rewrite<'_> {
             return None;
         }
         let generator = self.plan.generators.contains(f);
-        if self.plan.ordinary.contains(f) && !self.plan.constructors.contains(f) {
+        if self.plan.separate_body(f) {
             if !self.selected {
                 return None;
             }
@@ -620,10 +636,22 @@ impl Rewrite<'_> {
 impl Lower<'_> {
     pub(in crate::frontend) fn scoped_method_args(
         &self,
-        callee: &str,
+        callee: &mut String,
         at: &Token,
         args: &[Expr],
     ) -> Option<Vec<Expr>> {
+        if !self.sigs.contains_key("$scoped.current") {
+            return None;
+        }
+        let policy = self.scoped_policy(at);
+        if policy.is_some() {
+            let selected = format!("{callee}$selected");
+            if self.sigs.contains_key(&selected) || self.generics.templates.contains_key(&selected)
+            {
+                *callee = selected;
+            }
+        }
+        let callee = callee.as_str();
         let owned = if let Some(template) = self.generics.templates.get(callee) {
             let (name, ty) = template.inputs.get(1)?;
             name.starts_with(PREFIX)
@@ -633,7 +661,7 @@ impl Lower<'_> {
             name.starts_with(PREFIX)
                 .then_some(!matches!(ty, Ty::Ref(..)))?
         };
-        let policy = self.scoped_policy(at).unwrap_or_else(|| lend(system(at)));
+        let policy = policy.unwrap_or_else(|| lend(system(at)));
         let policy = if owned {
             expr(at, E::Call("$scoped.current".into(), vec![policy]))
         } else {

@@ -237,6 +237,7 @@ without removing the need to check lifetime dependencies.
 | --- | --- |
 | Direct and recursive calls | Borrow the caller's choice when needed. Infer results, writes and destruction against the actual inputs. Revisit recursive calls until the effects agree. |
 | Constructors and methods | Resolve the receiver before supplying a policy. Fresh values can use the caller's choice while an existing field grows through its own provider. |
+| Protocol methods | Check the declared signature. A selected call can use a separate body after resolving the implementation. A writer's fresh receipt inherits the selection while its destination retains its own provider. |
 | Omitted arguments | Resolve names in the defining package and evaluate the default with the caller's selection. Explicit arguments skip the default. |
 | Named function value | Select at invocation. Check every possible known target. The targets need a common calling convention, including ones that make no requests. |
 | Capturing closure | Capture the choice when constructing a closure that needs it. A later call can write dependent values through mutable captures. Dropping the closure alone cannot release those values. |
@@ -259,15 +260,17 @@ work.
 
 ## Compatibility and adoption
 
-The experiment routes twelve ordinary operations through explicit
-counterparts. They cover URL parsing, three JSON factories, two Counter
-rankings, SQLite row collection, two key-value reads and three formatting
-operations. One selection can replace provider arguments throughout a
-helper chain. All 24 call forms and their implementations remain available.
-The experiment adds four conveniences (`use`, `system`, `current` and
-`detached_copy`), a controlled owner distinction and compiler checks at
-each boundary. Selecting field workspace independently of a writer
-illustrates why removing all twelve variants would lose useful choices.
+The experiment compares thirteen pairs of ordinary and explicit calls.
+Twelve route through explicit counterparts for URL parsing, three JSON
+factories, two Counter rankings, SQLite row collection, two key-value
+reads and three formatting operations. The thirteenth, `json.write_value`,
+inherits the choice through encoder construction and the writer callback.
+With `write_value_in` the explicit argument controls the encoder and a
+separate selection can pay for fresh work in the writer.
+
+All 26 call forms remain available. The experiment adds four conveniences
+(`use`, `system`, `current` and `detached_copy`), a controlled owner
+distinction and compiler checks at each boundary.
 
 Keep `*_into`, append operations such as `blob_append`, configured producers,
 low-level factories and separate output, workspace and writer choices.

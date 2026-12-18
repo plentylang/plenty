@@ -81,6 +81,7 @@ PREMATURE = {
         ("            drop(report)", "            drop(out)\n            drop(report)\n            return Ok(())"),
     ],
     "padded_key": [("section   5", "section  5")],
+    "protocol": [("    drop(saved)\n", "")],
     "provider_state": [("    drop(names)\n", ""), ("            drop(child)", "            drop(names)\n            drop(child)")],
     "quoted_key": [("record 7/True", "record 7/False")],
     "recursion": [("    drop(x)\n", "")],
@@ -101,6 +102,7 @@ PREMATURE = {
     "trim": [("lines[1:-1]", "lines[1:]")],
     "unknown_key": [("    drop(saved)\n", "")],
     "worker_borrow": [("    drop(xs)\n", "")],
+    "writer_receipt": [("    drop(receipt)\n", "")],
     "yield_order": [("    drop(second)\n", "")],
     "yield_owner": [("    drop(nodes)\n", "")],
     "worker_start": [
@@ -197,6 +199,26 @@ def moved_pipeline(workspace, memcheck, expected):
     check_fields(workspace, b"lib.plenty:52:10:")
 
 
+def moved_writer(source, workspace, memcheck, expected):
+    """Keep the caller's selection while moving the writer into a dependency."""
+    root = workspace / "writer"
+    (root / "helper").mkdir(parents=True)
+    (root / "app").mkdir()
+    shutil.copyfile(CASES / "packages/graph.toml", root / "graph.toml")
+    text = source.read_text(encoding="utf-8")
+    writer = text[text.index("pub class Recording:"):text.index("def send[")]
+    helper = root / "helper/lib.plenty"
+    helper.write_text("import std.io\n\n" + writer, encoding="utf-8")
+    app = root / "app" / source.name
+    caller = text.replace(writer, "from helper import Recording\n\n")
+    app.write_text(caller, encoding="utf-8")
+    if compare(app, workspace, memcheck) != expected:
+        raise SystemExit("moving the writer into the dependency changed the allocation trace")
+    app.write_text(caller.replace("    drop(receipt)\n", ""), encoding="utf-8")
+    reject(app, workspace, b"cannot destroy allocator `labels`", b"receipt.saved",
+           b"lib.plenty:7:22: storage acquired here", b"`deliver` wrote to `receipt`")
+
+
 def compare(source, workspace, memcheck):
     expected = None
     for flags in MODES:
@@ -235,6 +257,10 @@ def main():
                     moved_pipeline(workspace, args.memcheck, expected)
                     passed += 1
                     releases += len(SHARED_FIELDS)
+                if source == CASES / "writer_receipt.arena":
+                    moved_writer(source, workspace, args.memcheck, expected)
+                    passed += 1
+                    releases += 1
     print(f"Escaping error and {releases} premature releases rejected in "
           f"check and build modes ({2 * len(MODES) * (1 + releases)} attempts)")
     print(f"{passed} programs checked and matched in {len(MODES)} modes")

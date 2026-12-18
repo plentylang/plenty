@@ -80,6 +80,10 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
 - `json_writer.arena` delivers one byte, fails and retries the remaining
   three. Remove `writer.saved = ""` to see how `json.write_pending`
   can leave the destination holding a share even on failure.
+- `writer_receipt.arena` selects storage across a generic writer call.
+  The verification script moves the writer into a package and compares
+  the whole trace. Removing `drop(receipt)` identifies both the call in
+  the application and the allocation in the dependency.
 - `format_roles.arena` gives a writer, its field conversions and its
   final string separate providers. Select `workspace` in place of
   `destination` to see `text` prevent the early drop. Removing
@@ -106,7 +110,8 @@ python3 -B experiments/scoped-allocators/verify.py --memcheck
   routes policies through ordinary calls, function values, closures, workers
   and generators. The frontend resolves the receiver before adapting a
   method. Try `methods.arena` and `packages/app/defaults.arena` for
-  receiver writes and allocation in omitted arguments.
+  receiver writes and allocation in omitted arguments. `protocol.arena`
+  covers ordinary and generic methods with declared protocol signatures.
 - `src/ownership/scoped.rs` starts the proof at `main` after ordinary
   certification. In `src/ownership/scoped/`, `control.rs` follows typed
   branches and cleanup. `memory.rs` checks releases against live places,

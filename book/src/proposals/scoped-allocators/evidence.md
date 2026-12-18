@@ -254,14 +254,14 @@ interface for separate compilation.
 
 ## Native results
 
-All 114 runnable cases passed `--check` and produced identical output in
+All 117 runnable cases passed `--check` and produced identical output in
 the default, `--fast-compile` and `--shared` builds. The harness also
-tries `escapes.arena` and 71 edits that request premature release,
-including edits in four package applications and four changes to a
+tries `escapes.arena` and 74 edits that request premature release,
+including edits in five package applications and four changes to a
 dependency. Each diagnostic agreed across the six check and build
-combinations. None of the 432 attempts produced a binary.
+combinations. None of the 450 attempts produced a binary.
 Valgrind Memcheck found no errors or definite or indirect leaks in
-228 default and fast-compile runs. These checks cover
+234 default and fast-compile runs. These checks cover
 only the tested inputs.
 
 The counting parent logs its grants and releases. It pads extents to encode
@@ -374,6 +374,12 @@ even for a provider with no successful requests.
   returns `[17]`. That call and a generic method's empty list default
   cost six requests in the application's provider. Supplying a list to
   the method makes zero requests there, even when it grows to `[8, 9]`.
+- In `protocol.arena`, `Builder` satisfies both a concrete and a generic
+  method requirement. Adding an allocator parameter to `make` would
+  invalidate the declaration. The compiler preserves its signature and
+  selects a second body at the call. A refusal reached the caller. The
+  retry and the generic `pack` used three grants each. A nested system
+  override made no requests to that provider.
 - `method_generator.arena` creates an iterator through an enum method
   under A and advances it under B. The yielded list uses A. A class
   method with the same name returns a scalar and makes no requests.
@@ -424,7 +430,7 @@ for the corresponding calls. The routing adapters call the audited B13
 implementations. They do not establish coverage for all overloads or for
 arbitrary library internals.
 
-The sweeps below refuse each successive request. All 278 attempts
+The sweeps below refuse each successive request. All 296 attempts
 reported the error and released the successful prefix. Explicit
 selection matched the traces for URL, Counter, JSON and formatting.
 
@@ -434,6 +440,7 @@ selection matched the traces for URL, Counter, JSON and formatting.
 | URL parsing, Counter ranking and JSON text encoding | 3 + 7 + 7 |
 | All three operations in one helper with overlapping lifetimes | 17 |
 | JSON encoding with separate workspace and string storage | 6 + 1 |
+| JSON delivery with a writer receipt, then delivery from a configured encoder | 11 + 7 |
 | Comprehension formatting three names | 21 |
 | Empty, sized and range-based lists and two text conversions | 9 + 22 |
 | Generic initializer and omitted argument expressions | 10 + 10 |
@@ -473,6 +480,22 @@ an error on its second call. The checker follows `write_pending` through
 leaves `writer.saved` live. Clearing both releases the label before retry.
 Only `42]` remained pending. The writer held `[42]` after the encoder
 and its workspace were gone.
+
+In `writer_receipt.arena` the caller's selection reached a generic
+writer through `json.write_value`, `write_pending` and `io.write_all`.
+Four requests built the encoder. Seven formatted the writer's receipt.
+Refusals during encoding returned an allocation fault at offset zero.
+Refusals in the writer returned a stream fault at offset four. Retrying
+delivery from a configured encoder preserved all four bytes through
+seven failures, then sent them once.
+
+Calling `write_value_in` with the current provider reproduced all 331
+trace lines. Moving the writer to another package did too. Passing an
+independent provider to `write_value_in` released the encoder workspace
+before the caller read the receipt. The diagnostic for early release of
+the receipt's provider identifies the allocation in the dependency and
+the call that wrote `receipt.saved`. The experiment follows these
+specific library helpers. Other callbacks need their own coverage.
 
 In `format_roles.arena` three ordinary helpers start a writer, render a
 list and publish the text. Explicit selections under a one-byte ambient

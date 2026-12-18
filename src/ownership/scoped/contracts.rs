@@ -104,6 +104,9 @@ fn inferred(name: &str) -> bool {
             | "std.json.faulted"
             | "std.json.bytes_fault"
             | "std.json.write_pending"
+            | "std.json.write_value"
+            | "std.json.write_value_in"
+            | "std.json.write_encoded"
             | "std.io.write_all"
             | "std.io.interrupted"
             | "std.io.Partial.new"
@@ -186,6 +189,7 @@ impl Frame<'_, '_> {
                     | "std.json.encode_text"
                     | "std.json.encode"
                     | "std.json.encoder"
+                    | "std.json.write_value"
                     | "std.collections.Counter.most_common"
                     | "std.collections.Counter.least_common"
                     | "std.db.kv.Store.get"
@@ -199,7 +203,10 @@ impl Frame<'_, '_> {
         }
         // A mapper closure is specialized with its enclosing helper.
         // Infer the actual callable, including its capture effects.
-        if inferred(&name) || symbol.starts_with("__plenty_closure_") {
+        let body = name
+            .trim_end_matches("$selected")
+            .trim_end_matches("$dispatch");
+        if inferred(body) || symbol.starts_with("__plenty_closure_") {
             return Ok(None);
         }
         Ok(Some(name))

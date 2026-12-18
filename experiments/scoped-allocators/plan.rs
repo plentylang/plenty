@@ -14,10 +14,32 @@ pub(super) struct Plan {
     pub dispatch: bool,
 }
 
+impl Plan {
+    // A selected library forwarder always needs a separate body. The
+    // untouched library can call its ordinary entry even in shared mode.
+    pub fn separate_body(&self, name: &str) -> bool {
+        forwards_writer(name) || self.ordinary.contains(name) && !self.constructors.contains(name)
+    }
+}
+
 // Receiver types are resolved later. Include every candidate in demand
 // analysis, then inspect the resolved signature at the actual call.
 pub(super) fn method_group(name: &str) -> String {
     format!("$method.{name}")
+}
+
+// These standard helpers forward a user writer, potentially through
+// several generic calls. Their ordinary entry points are also called
+// from library code outside the experiment's call graph.
+pub(super) fn forwards_writer(name: &str) -> bool {
+    matches!(
+        name,
+        "std.json.write_value"
+            | "std.json.write_value_in"
+            | "std.json.write_encoded"
+            | "std.json.write_pending"
+            | "std.io.write_all"
+    )
 }
 
 #[derive(Default)]
@@ -38,7 +60,7 @@ pub(super) fn analyze(program: &mut modules::Resolved) -> Result<Plan> {
     };
     let mut graph = HashMap::default();
     for f in &mut program.functions {
-        if user(&f.at) && !support_function(&f.name) {
+        if forwards_writer(&f.name) || user(&f.at) && !support_function(&f.name) {
             if arena_arity(&f.name).is_some()
                 || ["current", "use", "system", "detached_copy"]
                     .iter()
